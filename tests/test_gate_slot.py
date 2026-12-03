@@ -43,6 +43,8 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_MEMPRESSURE="1",
         DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
+        DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_TEST_HOOKS="1",
     )
     if str(load) == "45":  # historical: load 45 meant only s1 was eligible
         env["DOTFILES_GATE_LANE_COUNT"] = "1"
@@ -201,6 +203,8 @@ def test_repository_worker_default_gated_and_ungated(
             DOTFILES_GATE_MAX_WAIT="1",
             DOTFILES_GATE_NCPU=ncpus,
             DOTFILES_GATE_LANE_COUNT="3",
+            DOTFILES_GATE_DISK_USED="10",
+            DOTFILES_GATE_TEST_HOOKS="1",
         )
         command = [*GATE, "--", *command]
     result = subprocess.run(
@@ -975,6 +979,8 @@ def test_mise_does_not_erase_an_explicit_empty_grant(tmp_path: Path) -> None:
         DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_MAX_WAIT="1",
         DOTFILES_GATE_NCPU="12",
+        DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_TEST_HOOKS="1",
         MISE_AUTO_INSTALL="0",
         MISE_NOT_FOUND_AUTO_INSTALL="0",
     )
@@ -1335,3 +1341,211 @@ def test_heavy_reports_an_unparsable_command(tmp_path: Path) -> None:
     ran = heavy_run(tmp_path, "echo 'unterminated", None)
     assert ran.returncode != 0 and "unbound" not in ran.stderr
     assert "bg:heavy" in ran.stderr
+
+
+# ------------------------------------------------------------------ disk guard (2026-12-02 disk-full)
+
+
+def test_disk_at_fail_threshold_refuses_without_running(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    res = gate(
+        tmp_path / "slots", 5, "--", "touch", str(marker), DOTFILES_GATE_DISK_USED="95"
+    )
+    assert res.returncode == 73, res.stderr
+    assert "95% used" in res.stderr and "fail threshold 95%" in res.stderr
+    assert "host:reclaim" in res.stderr
+    assert not marker.exists()
+
+
+def test_disk_below_fail_threshold_runs(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    res = gate(
+        tmp_path / "slots", 5, "--", "touch", str(marker), DOTFILES_GATE_DISK_USED="94"
+    )
+    assert res.returncode == 0, res.stderr
+    assert marker.exists()
+
+
+def test_disk_threshold_comes_from_the_registry(tmp_path: Path) -> None:
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 50}}))
+    res = gate(
+        tmp_path / "slots",
+        5,
+        "--",
+        "true",
+        DOTFILES_GATE_DISK_USED="60",
+        DOTFILES_GATE_REGISTRY=str(reg),
+    )
+    assert res.returncode == 73 and "fail threshold 50%" in res.stderr
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}")
+    res = gate(tmp_path / "slots", 5, "--", "true", DOTFILES_GATE_REGISTRY=str(bad))
+    assert res.returncode == 70 and "disk_fail_percent" in res.stderr
+
+
+def test_shipped_registry_threshold_is_used_by_default(tmp_path: Path) -> None:
+    shipped = json.loads(
+        (ROOT / "unix/home/.config/mise/assets/fleet-registry.json").read_text()
+    )
+    limit = shipped["retention"]["disk_fail_percent"]
+    res = gate(tmp_path / "slots", 5, "--", "true", DOTFILES_GATE_DISK_USED=str(limit))
+    assert res.returncode == 73 and f"fail threshold {limit}%" in res.stderr
+
+
+def test_status_shows_disk(tmp_path: Path) -> None:
+    (tmp_path / "slots").mkdir()
+    res = gate(tmp_path / "slots", 5, "--status", DOTFILES_GATE_DISK_USED="96")
+    assert res.returncode == 0, res.stderr
+    assert (
+        "96% used (fail at 95%)" in res.stdout and "admission: DISK FULL" in res.stdout
+    )
+
+
+def test_real_statvfs_reading_is_sane() -> None:
+    mod = load_module("gate_slot")
+    path, percent, free = mod.disk_reading()
+    assert path and 0 <= percent <= 100 and free is not None and free >= 0
+
+
+def test_disk_stubs_are_ignored_without_the_test_hooks_switch(monkeypatch) -> None:
+    # A stale DOTFILES_GATE_DISK_USED in a shell must not disable the guard: without the switch the disk is read.
+    mod = load_module("gate_slot")
+    monkeypatch.delenv("DOTFILES_GATE_TEST_HOOKS", raising=False)
+    monkeypatch.setenv("DOTFILES_GATE_DISK_USED", "10")
+    monkeypatch.setenv("DOTFILES_GATE_DISK_PATH", "/nonexistent-stub-path")
+    nearly_full = type(
+        "S", (), {"f_blocks": 100, "f_bfree": 1, "f_bavail": 1, "f_frsize": 4096}
+    )()
+    monkeypatch.setattr(mod.os, "statvfs", lambda p: nearly_full)
+    path, percent, free = mod.disk_reading()
+    assert path != "/nonexistent-stub-path" and percent == 99 and free == 4096
+
+
+def test_nested_gate_is_refused_on_a_full_disk(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    marker = tmp_path / "inner-ran"
+    inner = shlex.join([*GATE, "--", "touch", str(marker)])
+    # The outer gate holds a lane; the disk is full by the time the nested call runs.
+    script = f"DOTFILES_GATE_DISK_USED=96 {inner}; echo inner=$?"
+    res = gate(slots, 5, "--", "sh", "-c", script)
+    assert res.returncode == 0, res.stderr
+    assert "inner=73" in res.stdout and not marker.exists()
+
+
+def test_disk_rechecked_after_the_lane_is_acquired(tmp_path: Path, monkeypatch) -> None:
+    mod = load_module("gate_slot")
+    reg = tmp_path / "registry.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    monkeypatch.setenv("DOTFILES_GATE_TEST_HOOKS", "1")
+    monkeypatch.setenv("DOTFILES_GATE_DISK_USED", "10")
+    monkeypatch.setenv("DOTFILES_GATE_REGISTRY", str(reg))
+    monkeypatch.setattr(mod, "lock_dir", lambda **kwargs: tmp_path)
+    monkeypatch.setattr(mod, "nested_fd", lambda _: None)
+    acquire = mod.acquire
+
+    def acquire_then_fill(*args, **kwargs):
+        held = acquire(*args, **kwargs)
+        updated = tmp_path / "updated.json"
+        updated.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated.replace(reg)
+        return held
+
+    monkeypatch.setattr(mod, "acquire", acquire_then_fill)
+    monkeypatch.setattr(mod, "admission", lambda *_: (None, None))
+    monkeypatch.setattr(mod, "signals", lambda: {})
+    monkeypatch.setattr(
+        mod, "exec_gate", lambda *_a, **_kw: pytest.fail("full disk admitted")
+    )
+    with pytest.raises(SystemExit) as exc:
+        mod.main(["--", "true"])
+    assert exc.value.code == 73
+
+
+def test_zero_capacity_reading_fails_closed(monkeypatch) -> None:
+    mod = load_module("gate_slot")
+    monkeypatch.delenv("DOTFILES_GATE_TEST_HOOKS", raising=False)
+    fake = type(
+        "S", (), {"f_blocks": 0, "f_bfree": 0, "f_bavail": 0, "f_frsize": 4096}
+    )()
+    monkeypatch.setattr(mod.os, "statvfs", lambda p: fake)
+    with pytest.raises(SystemExit) as exc:
+        mod.disk_reading()
+    assert exc.value.code == 70
+
+
+def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    flag = tmp_path / "done"
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    holder = spawn(
+        slots,
+        5,
+        "--",
+        "sh",
+        "-c",
+        f"while [ ! -e {flag} ]; do sleep 0.1; done",
+        DOTFILES_GATE_LANE_COUNT="1",
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not any(slots.glob("s1.lock")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        waiter = spawn(
+            slots,
+            5,
+            "--",
+            "touch",
+            str(tmp_path / "late"),
+            DOTFILES_GATE_LANE_COUNT="1",
+            DOTFILES_GATE_REGISTRY=str(reg),
+            DOTFILES_GATE_STATUS_EVERY="0.2",
+            DOTFILES_GATE_MAX_WAIT="60",
+        )
+        # Wait until the waiter is queued (it announces it is waiting), then fill the disk; the lane stays busy.
+        assert waiter.stderr is not None
+        line = waiter.stderr.readline()
+        assert "waiting" in line, line
+        updated = tmp_path / "registry-next.json"
+        updated.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated.replace(reg)
+        _, err = waiter.communicate(timeout=30)
+        assert waiter.returncode == 73, err
+        assert not (tmp_path / "late").exists()
+    finally:
+        flag.touch()
+        holder.wait(timeout=30)
+
+
+def test_disk_full_is_reported_even_when_the_lock_dir_cannot_be_created(
+    tmp_path: Path,
+) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    # mkdir under a regular file fails, as it would on a full disk; the disk refusal must come first.
+    res = gate(blocker / "slots", 5, "--", "true", DOTFILES_GATE_DISK_USED="96")
+    assert res.returncode == 73, res.stderr
+    assert "host:reclaim" in res.stderr
+
+
+def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
+    monkeypatch, tmp_path: Path
+) -> None:
+    mod = load_module("gate_slot")
+    calls = {"disk": 0}
+
+    def disk() -> str | None:
+        calls["disk"] += 1
+        return None if calls["disk"] == 1 else "disk full"
+
+    ticks = iter([0.0, 10.0, 10.0, 10.0])
+    monkeypatch.setattr(mod, "disk_full_reason", disk)
+    monkeypatch.setattr(mod, "signals", lambda: {})
+    monkeypatch.setattr(mod, "admission", lambda base, sig: (None, None))
+    monkeypatch.setattr(mod, "lanes", lambda: ["s1"])
+    monkeypatch.setattr(mod, "try_lock", lambda path: os.open(os.devnull, os.O_RDONLY))
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(SystemExit) as exc:
+        mod.acquire(tmp_path, deadline=5.0, poll=0.1)
+    assert exc.value.code == 73

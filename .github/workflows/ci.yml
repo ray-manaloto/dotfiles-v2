@@ -8,6 +8,8 @@ on:
     branches:
       - main
       - wt/**
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -118,7 +120,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.1
           cache: false
           install: false
 
@@ -142,7 +144,7 @@ jobs:
           fi
 
       - name: Run hk check suite
-        # private-paths uses repotools to scan for the machine's own $HOME and $USER paths.
+        # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
         run: hk check --all --skip-step private-paths
 
@@ -182,7 +184,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.1
           cache: false
           install: false
 
@@ -250,7 +252,8 @@ jobs:
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=gha,scope=${{ matrix.scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+          # PR-ref exports compete with main's indexes for the repository cache quota.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
 
   compose-config:
     name: Compose Config

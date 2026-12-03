@@ -90,8 +90,18 @@ re-add a rule the preset covers; change the preset instead.
 - `rebaseWhen` is `conflicted`: Renovate rebases a branch only when it conflicts. The
   default (`auto`) force-pushed each Renovate PR about 15 times in 6 hours, and every
   push cancelled the in-flight CI run (`cancel-in-progress` in `ci.yml`).
-- `tailscale` is held on the dashboard while its release asset 404s on
-  `pkgs.tailscale.com/stable`; `allowedVersions` keeps the `>= 1.104.4` floor.
+- `tailscale` remains held on the dashboard while its stable release asset is
+  unavailable; `allowedVersions` keeps the `>= 1.104.4` floor. The container
+  pin is separately configured against Tailscale's `release-candidate` track
+  with explicit `http:tailscale` URLs. The dependency audit reads that track
+  only when the configured amd64 and arm64 URLs name the same channel and
+  pinned version. It matches archive links exactly and requires successful
+  availability checks for both architecture tarballs before reporting an
+  update. A transport failure or ambiguous channel is `unknown`; an older
+  channel version is not reported as an update. This avoids comparing a
+  release-candidate pin against stale stable-track results.
+  This does not change Renovate's stable-track hold policy; revisit that policy
+  separately if Renovate should manage the container's release-candidate pin.
 - `minimumReleaseAge` is `1 hour` (the preset, matching mise's global
   `minimum_release_age = "1h"`), and none for `ray-manaloto/**` and `jdx/**` packages
   (mise's per-tool `"0s"` overrides). `minimumReleaseAgeBehaviour` is
@@ -139,6 +149,26 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   tarball provenance marker and also pins `LLVM_SRC_SHA256` (digest of the
   matching `llvm-project-<version>.src.tar.xz` release asset): bump it in the
   same PR, with a fourth digest from the same release page.
+- C++ compiler lanes (every project container): (1) GCC 16 with P2996 (primary,
+  `g++-16`); (2) the pinned `clang-p2996` packslip tool (Bloomberg LLVM 21 fork:
+  reflection, IWYU, flang), reached through `mise run cpp:reflection` (run it from the
+  dotfiles checkout, or `mise -C <checkout> run cpp:reflection`) or by full path with
+  `"$(mise which --tool packslip:github.com/ray-manaloto/toolchains/clang-p2996 clang++)"`;
+  (3) official LLVM 23 plus libc++, which owns the unversioned `clang`, `clang++`,
+  `clangd`, `clang-tidy`, `clang-format` and `lldb` names (`/usr/lib/llvm-23/bin`).
+  The packslip archive lists unversioned bin names, which a consumer cannot rename, so
+  two native controls in `config.container.toml` keep LLVM 23 in front. `shims.exclude`
+  keeps the p2996 shims for `clang`, `clang++`, `clang-format`, `clang-tidy`, `clangd`,
+  `lldb`, `lldb-dap`, `llvm-bolt` and `opt` out of `/opt/mise/shims` (shim-only shells
+  such as non-login SSH and agents). `env._.path` puts `/usr/lib/llvm-23/bin` ahead of
+  tool bin dirs for `mise activate`, `mise x` and `mise run` (the macOS config uses the
+  same ordering for Homebrew LLVM). mise still installs the tool, and its unique
+  `include-what-you-use`, `flang` and `mlir-opt` shims remain. A container that already
+  has the old shims needs `mise reshim` as `dev` (a fresh image or `container:sync`
+  regenerates them). The Mac host and Tart VM are unchanged: their shims stay, because a
+  shim-only shell there has no Homebrew LLVM on `PATH`.
+  `cpp:cert` probes B2 (including the `mise x` ordering), C1, C4, E2 and H2 catch a
+  regression.
 - Ubuntu archive pins are skipped (`enabled: false` for the `deb` datasource) because
   the Ubuntu 26.10 archive `InRelease` is SHA512-only and the `deb` datasource
   cannot validate it yet

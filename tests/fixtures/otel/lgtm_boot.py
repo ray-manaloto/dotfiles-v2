@@ -43,6 +43,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,6 +71,13 @@ NAMES = (
     "grafana_admin_password",
     "grafana_viewer_password",
 )
+EXPECTED_GUARD_REFUSALS = {
+    "short_admin_password_fails_closed": "grafana_admin_password is shorter than 32 characters",
+    "default_admin_password_fails_closed": "grafana_admin_password is a default or an unresolved reference",
+    "empty_ingest_token_fails_closed": "otel_ingest_token is shorter than 32 characters",
+    "shared_producer_and_hop_tokens_fail_closed": "otel_hop_token reuses another secret's value",
+    "reused_secret_fails_closed": "grafana_viewer_password reuses another secret's value",
+}
 
 
 def http(
@@ -164,6 +173,8 @@ def prepare_stack(work: Path) -> Path:
     text = (stack / "compose.yaml").read_text(encoding="utf-8")
     text = re.sub(r"127\.0\.0\.1:\d+:(\d+)", r"127.0.0.1::\1", text)
     text = re.sub(r"^\s*platform: .*\n", "", text, flags=re.MULTILINE)
+    # Let Compose scope container names to the qualification case, including failed creates.
+    text = re.sub(r"^    container_name: .*\n", "", text, flags=re.MULTILINE)
     (stack / "compose.yaml").write_text(text, encoding="utf-8")
     return stack
 
@@ -187,30 +198,84 @@ def clear_dir(directory: Path) -> None:
         )
 
 
+def _command_failure(result: subprocess.CompletedProcess[str]) -> str:
+    output = (result.stdout + result.stderr).strip()
+    return f"rc={result.returncode}: {output[-500:]}"
+
+
+def _project_resources(kind: str, project: str) -> subprocess.CompletedProcess[str]:
+    filters = ["--filter", f"label=com.docker.compose.project={project}"]
+    if kind == "containers":
+        return replay.docker("ps", "-aq", *filters, check=False)
+    if kind == "networks":
+        return replay.docker("network", "ls", "-q", *filters, check=False)
+    if kind == "volumes":
+        return replay.docker("volume", "ls", "-q", *filters, check=False)
+    raise ValueError(f"unsupported Docker resource kind: {kind}")
+
+
 def teardown(project: str, stack: Path, env: dict[str, str]) -> None:
-    """`compose down`, then force-remove any container of the project that a failed `up` left half-created.
+    """Remove and verify every Compose resource owned by a project, failing closed on uncertainty."""
+    errors: list[str] = []
+    first_down = compose(project, stack, env, "down", "-v", "--remove-orphans")
+    if first_down.returncode != 0:
+        errors.append(f"compose down: {_command_failure(first_down)}")
 
-    The services use fixed container_name values, so one container that a failing `up` finished creating after
-    `down` listed the project would collide with the next `up` (the native runner hit this; Docker Desktop's
-    slower daemon did not).
-    """
-    compose(project, stack, env, "down", "-v", "--remove-orphans")
+    removal = {
+        "containers": ("rm", "-f"),
+        "networks": ("network", "rm"),
+        "volumes": ("volume", "rm", "-f"),
+    }
     for _ in range(5):
-        left = replay.docker(
-            "ps",
-            "-aq",
-            "--filter",
-            f"label=com.docker.compose.project={project}",
-            check=False,
-        ).stdout.split()
-        if not left:
-            return
-        replay.docker("rm", "-f", *left, check=False)
+        found_any = False
+        for kind, command in removal.items():
+            listing = _project_resources(kind, project)
+            if listing.returncode != 0:
+                errors.append(f"{kind} listing: {_command_failure(listing)}")
+                continue
+            ids = listing.stdout.split()
+            if not ids:
+                continue
+            found_any = True
+            removed = replay.docker(*command, *ids, check=False)
+            if removed.returncode != 0:
+                errors.append(f"{kind} removal: {_command_failure(removed)}")
+        if not found_any:
+            break
         time.sleep(1)
-    compose(project, stack, env, "down", "-v", "--remove-orphans")
+
+    final_down = compose(project, stack, env, "down", "-v", "--remove-orphans")
+    if final_down.returncode != 0:
+        errors.append(f"final compose down: {_command_failure(final_down)}")
+    for kind in removal:
+        listing = _project_resources(kind, project)
+        if listing.returncode != 0:
+            errors.append(f"final {kind} listing: {_command_failure(listing)}")
+        elif listing.stdout.split():
+            errors.append(
+                f"project still has {kind}: {', '.join(listing.stdout.split())[:300]}"
+            )
+    if errors:
+        raise RuntimeError("Compose cleanup failed: " + "; ".join(errors)[:1200])
 
 
-def running_services(project: str) -> list[str]:
+@contextmanager
+def project_scope(
+    project: str,
+    stack: Path,
+    env: dict[str, str],
+    projects_to_clean: list[str],
+) -> Generator[None]:
+    """Register a project before `up` and always clean it before leaving its case."""
+    projects_to_clean.append(project)
+    try:
+        yield
+    finally:
+        teardown(project, stack, env)
+        projects_to_clean.remove(project)
+
+
+def running_services(project: str) -> subprocess.CompletedProcess[str]:
     return replay.docker(
         "ps",
         "--filter",
@@ -220,7 +285,52 @@ def running_services(project: str) -> list[str]:
         "--format",
         '{{.Label "com.docker.compose.service"}}',
         check=False,
-    ).stdout.split()
+    )
+
+
+def guard_refusal(project: str, expected_reason: str) -> tuple[bool, str]:
+    guard = container_of(project, "telemetry-guard")
+    if not guard:
+        return False, "telemetry-guard container was not created"
+    exit_code = replay.docker(
+        "inspect", "-f", "{{.State.ExitCode}}", guard, check=False
+    )
+    logs = replay.docker("logs", "--tail", "10", guard, check=False)
+    output = logs.stdout + logs.stderr
+    return (
+        exit_code.returncode == 0
+        and exit_code.stdout.strip() == "64"
+        and expected_reason in output,
+        f"inspect={_command_failure(exit_code)} logs={output[-500:]}",
+    )
+
+
+def missing_bind_refusal(output: str) -> bool:
+    lowered = output.lower()
+    bind_error = any(
+        marker in lowered
+        for marker in (
+            "bind source path does not exist",
+            "source path does not exist",
+            "no such file or directory",
+        )
+    )
+    return bind_error and any(name in output for name in NAMES)
+
+
+def negative_case_passed(
+    up_returncode: int,
+    refusal_proven: bool,
+    services: subprocess.CompletedProcess[str],
+) -> bool:
+    """A negative case passes only when its refusal is proven and service state is observable."""
+    live = set(services.stdout.split())
+    return (
+        up_returncode != 0
+        and refusal_proven
+        and services.returncode == 0
+        and not ({"lgtm", "otelcol", "telemetry-gate"} & live)
+    )
 
 
 def container_of(project: str, service: str) -> str:
@@ -445,10 +555,14 @@ def fresh_values() -> dict[str, str]:
 
 def run() -> dict:
     project = f"pchubb{os.getpid()}"
+    projects_to_clean = [project]
     work = Path(tempfile.mkdtemp(prefix="pchub-boundary-"))
     stack = prepare_stack(work)
     state = work / "state"
     (state / "lgtm_data").mkdir(parents=True)
+    caddy_state = state / "caddy"
+    caddy_state.mkdir()
+    shutil.copy2(stack / "Caddyfile.b1", caddy_state / "Caddyfile")
     secret_dir = work / "secrets"
     values = fresh_values()
     env = {
@@ -467,35 +581,43 @@ def run() -> dict:
         report["services"] = sorted(services)
 
         # Direct `compose up` must fail closed on each bad secret file; nothing may stay running.
-        def fails_closed(
-            label: str, mutated: dict[str, str] | None, *, guard_ran: bool = True
-        ) -> None:
+        def fails_closed(label: str, mutated: dict[str, str] | None) -> None:
             clear_dir(secret_dir) if secret_dir.exists() else None
             if mutated is not None:
                 write_secrets(secret_dir, mutated)
-            res = compose(project, stack, env, "up", "-d")
-            time.sleep(2)
-            live = running_services(project)
-            output = res.stdout + res.stderr
-            # The refusal must come from the telemetry-guard one-shot (exit 64), not an unrelated failure.
-            guarded = not guard_ran or (
-                "telemetry-guard" in output and "exit 64" in output
-            )
-            checks[label] = (
-                res.returncode != 0
-                and guarded
-                and not ({"lgtm", "otelcol", "telemetry-gate"} & set(live))
-            )
-            if not checks[label]:
-                # Bounded compose output and live services; the secret files are never echoed.
-                report.setdefault("fails_closed_debug", {})[label] = {
-                    "rc": res.returncode,
-                    "live": sorted(live),
-                    "output_tail": output[-1500:],
-                }
-            teardown(project, stack, env)
+            case_project = f"{project}-{label.replace('_', '-')}"
+            with project_scope(case_project, stack, env, projects_to_clean):
+                res = compose(case_project, stack, env, "up", "-d")
+                time.sleep(2)
+                live_result = running_services(case_project)
+                live = live_result.stdout.split()
+                output = res.stdout + res.stderr
+                if label == "missing_secrets_fail_closed":
+                    guarded = missing_bind_refusal(output)
+                    guard_diagnostic = "missing-file bind diagnostic was not present"
+                    if not guarded:
+                        guarded, guard_diagnostic = guard_refusal(
+                            case_project, "otel_ingest_token is missing or unreadable"
+                        )
+                else:
+                    expected_reason = EXPECTED_GUARD_REFUSALS[label]
+                    guarded, guard_diagnostic = guard_refusal(
+                        case_project, expected_reason
+                    )
+                checks[label] = negative_case_passed(
+                    res.returncode, guarded, live_result
+                )
+                if not checks[label]:
+                    # Bounded diagnostics only; never print secret file contents.
+                    report.setdefault("fails_closed_debug", {})[label] = {
+                        "rc": res.returncode,
+                        "service_list_rc": live_result.returncode,
+                        "live": sorted(live),
+                        "refusal": guard_diagnostic,
+                        "output_tail": output[-1500:],
+                    }
 
-        fails_closed("missing_secrets_fail_closed", None, guard_ran=False)
+        fails_closed("missing_secrets_fail_closed", None)
         fails_closed(
             "short_admin_password_fails_closed",
             {**values, "grafana_admin_password": "sh" + "ort"},
@@ -868,7 +990,17 @@ def run() -> dict:
                     report.setdefault("log_tails", {})[service] = (
                         logs.stdout + logs.stderr
                     )[-1200:]
-        compose(project, stack, env, "down", "-v", "--remove-orphans")
+        cleanup_errors = []
+        for cleanup_project in reversed(projects_to_clean):
+            try:
+                teardown(cleanup_project, stack, env)
+            except Exception as exc:
+                cleanup_errors.append(
+                    f"{cleanup_project}: {type(exc).__name__}: {str(exc)[:500]}"
+                )
+        if cleanup_errors:
+            report["ok"] = False
+            report["cleanup_errors"] = cleanup_errors[:10]
         # lgtm writes as root inside the container; clean with a throwaway container, then the tree.
         replay.docker(
             "run",

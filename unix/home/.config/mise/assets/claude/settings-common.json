@@ -113,7 +113,6 @@
       "Artifact",
       "ArtifactComments",
       "ArtifactData",
-      "Bash(env -u GH_TOKEN git -c credential.https://github.com.helper= -c credential.https://github.com.helper='!mise run -q agent:token' push -u origin *)",
       "Bash(git diff --stat)"
     ],
     "ask": [
@@ -163,7 +162,8 @@
       "Bash(* push * -f*)",
       "Bash(* push +*)",
       "Bash(* push * +*)",
-      "Bash(* push * :*)"
+      "Bash(* push *)",
+      "Bash(* push)"
     ]
   }
 }

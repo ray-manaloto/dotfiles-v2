@@ -40,6 +40,9 @@ case "$task" in
   env:doctor) exit 0 ;;
   *) exit 0 ;;
 esac
+if [ "$task" = container:up ]; then
+  [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
+fi
 case "$task" in *:up) exit 0 ;; esac
 : > "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
@@ -52,8 +55,9 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
 if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
-  git -C "$FAKE_ROOT" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m landed-mid-run
-  git -C "$FAKE_ROOT" update-ref refs/remotes/origin/main HEAD
+  tip=$(cat "$FAKE_DIR/advance")
+  printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
+    git -C "$FAKE_ROOT" update-ref --stdin || exit 1
 fi
 if [ -e "$FAKE_DIR/floor-$key" ]; then rm "$FAKE_DIR/floor-$key"; exit 5; fi
 [ -e "$FAKE_DIR/rc-$key" ] && exit "$(cat "$FAKE_DIR/rc-$key")"
@@ -101,6 +105,18 @@ class Env:
         mise = bindir / "mise"
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
+        for name, body in {
+            "docker": 'case "$*" in *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
+            + "1" * 64
+            + '}|false" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
+            + "1" * 64
+            + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
+            "ssh": 'echo "hostname pc"',
+            "curl": "exit 1",
+        }.items():
+            executable = bindir / name
+            executable.write_text("#!/bin/sh\n" + body + "\n")
+            executable.chmod(0o755)
         gh = bindir / "gh"
         gh.write_text(FAKE_GH, encoding="utf-8")
         gh.chmod(0o755)
@@ -135,6 +151,28 @@ class Env:
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", f"pin {version}")
         git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def record_build(self) -> None:
+        inventory = self.state / "dotfiles-v2/inventory"
+        inventory.mkdir(parents=True, exist_ok=True)
+        args = {
+            "vcs:revision": git(self.root, "rev-parse", "HEAD"),
+            "vcs:localdir:context": ".",
+            "vcs:localdir:dockerfile": "docker/ubuntu",
+        }
+        invocation = {
+            "configSource": {"entryPoint": "Dockerfile"},
+            "parameters": {"root": {"request": {"args": args}}},
+        }
+        for target in ("mac", "pc"):
+            (inventory / f"buildx-{target}.metadata.json").write_text(
+                json.dumps(
+                    {
+                        "containerimage.digest": "sha256:" + "1" * 64,
+                        "buildx.build.provenance": {"invocation": invocation},
+                    }
+                )
+            )
 
     def run(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {**self.env, **extra}
@@ -216,6 +254,130 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
     assert not any(" pc:up" in c for c in calls)  # pin unchanged: no up
 
 
+@pytest.mark.parametrize(
+    "change,rebuild",
+    [
+        ("README.md", False),
+        ("payload", True),
+        ("docker/ubuntu/Dockerfile", True),
+        (".dockerignore", True),
+        ("assets/local.json.lock", True),
+    ],
+)
+def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -> None:
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text() + "COPY payload /workspace/\nCOPY assets/ /assets/\n"
+    )
+    (lk.root / "payload").write_text("before")
+    (lk.root / "assets").mkdir()
+    (lk.root / "assets/tracked").touch()
+    (lk.root / ".gitignore").write_text("*.json.lock\n")
+    git(
+        lk.root,
+        "add",
+        "docker/ubuntu/Dockerfile",
+        "payload",
+        "assets/tracked",
+        ".gitignore",
+    )
+    git(lk.root, "commit", "-qm", "build inputs")
+    lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    assert all(result["up_ran"] for result in lk.last()["targets"].values())
+    with (lk.root / change).open("a") as out:
+        out.write("# change\n")
+    if not change.endswith(".json.lock"):
+        git(lk.root, "add", change)
+        git(lk.root, "commit", "-qm", "new revision")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    for result in lk.last()["targets"].values():
+        assert result["up_ran"] is rebuild
+        labels = [step["name"] for step in result["steps"]]
+        assert "container:sync" in labels
+        assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
+    lk.record_build()
+    path = lk.state / "dotfiles-v2/inventory/buildx-mac.metadata.json"
+    meta = json.loads(path.read_text())
+    meta["containerimage.config.digest"] = meta["containerimage.digest"]
+    meta["containerimage.digest"] = "sha256:" + "2" * 64
+    path.write_text(json.dumps(meta))
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"]
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_non_main_sync_only_does_not_build(lk: Env) -> None:
+    git(lk.root, "update-ref", "refs/remotes/origin/topic", "HEAD")
+    assert (
+        lk.run("run", "--ref", "topic", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    )
+    for result in lk.last()["targets"].values():
+        assert not result["up_ran"]
+        assert [s["name"] for s in result["steps"]] == ["container:sync", "env:doctor"]
+
+
+def test_dirty_build_revision_cannot_authorize_reuse_after_restore(lk: Env) -> None:
+    lk.record_build()
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    original = recipe.read_bytes()
+    recipe.write_bytes(original + b"ENV DRIFT=true\n")
+    path = lk.state / "dotfiles-v2/inventory/buildx-pc.metadata.json"
+    meta = json.loads(path.read_text())
+    args = meta["buildx.build.provenance"]["invocation"]["parameters"]["root"][
+        "request"
+    ]["args"]
+    args["vcs:revision"] += "-dirty"
+    path.write_text(json.dumps(meta))
+    recipe.write_bytes(original)
+    for _ in range(2):
+        assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+        assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+        assert not (lk.state / "dotfiles-v2/lockstep/build-ctr-pc.json").exists()
+
+
+@pytest.mark.parametrize("case", ["manual-drift", "stopped", "dirty-context"])
+def test_lockstep_build_record_requires_own_image_and_running_container(
+    lk: Env, case: str
+) -> None:
+    lk.record_build()
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+    if case == "manual-drift":
+        replacement = "sha256:" + "2" * 64
+        path = lk.state / "dotfiles-v2/inventory/buildx-pc.metadata.json"
+        meta = json.loads(path.read_text())
+        meta["containerimage.digest"] = replacement
+        path.write_text(json.dumps(meta))
+        env = {"FAKE_IMAGE": replacement}
+    elif case == "stopped":
+        env = {"FAKE_RUNNING": "false"}
+    else:
+        with (lk.root / "docker/ubuntu/Dockerfile").open("a") as file:
+            file.write("ENV CHANGED=true\n")
+        env = {}
+    assert lk.run("run", "--targets", "ctr-pc", **env).returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+
+
+def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 1
+    result = lk.last()["targets"]["ctr-mac"]
+    assert result["rc"] == 9
+    assert [(step["name"], step["rc"]) for step in result["steps"]] == [
+        ("up", 0),
+        ("prune build cache", 9),
+        ("container:sync", 0),
+        ("env:doctor", 0),
+    ]
+
+
 def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
     (lk.fake / "rc-vm").write_text("3")
     proc = lk.run("run")
@@ -254,6 +416,8 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     assert any("container:up --target mac" in c for c in lk.calls())
     assert lk.last()["targets"]["pc"]["up_ran"] is True
     # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
+    lk.record_build()
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
     (lk.fake / "calls").unlink()
     (lk.fake / "floor-vm").write_text("")
     (lk.fake / "floor-ctr-pc").write_text(
@@ -553,11 +717,15 @@ def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
 
 def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
-    (lk.fake / "advance").write_text("")  # a leaf lands a newer commit while it syncs
+    # Prepare the commit before fan-out so advancing the refs never needs the worktree index.
+    landed = git(
+        lk.root, "commit-tree", "HEAD^{tree}", "-p", verified, "-m", "landed-mid-run"
+    )
+    (lk.fake / "advance").write_text(landed)
     assert lk.run("run", "--sha", verified).returncode == 0
     receipt = lk.last()
     tip = git(lk.root, "rev-parse", "origin/main")
-    assert tip != verified
+    assert tip == landed
     assert receipt["status"] == "synced-unverified"
     assert receipt["sha"] == verified and receipt["synced_sha"] == tip
     LockstepReceipt.model_validate(receipt)
@@ -631,8 +799,12 @@ def test_leaves_receive_the_verified_sha(lk: Env) -> None:
     ):
         assert any(task in c and f"--sha {verified}" in c for c in calls), (task, calls)
     before = len(calls)
-    assert lk.run("run").returncode == 0  # a manual run pins nothing
-    assert not any("--sha" in c for c in lk.calls()[before:] if "sync" in c)
+    assert lk.run("run").returncode == 0
+    for call in lk.calls()[before:]:
+        if "container:sync" in call:
+            assert f"--sha {verified}" in call
+        elif "sync" in call:
+            assert "--sha" not in call
 
 
 PIN_SNIPPET = r"""

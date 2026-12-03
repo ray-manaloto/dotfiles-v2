@@ -30,7 +30,7 @@ LOGGER = get_logger("pc_hub")
 
 BESZEL_VERSION = "0.21.2"
 QMD_VERSION = "2.9.0"
-OLLAMA_VERSION = "0.40.18"
+OLLAMA_VERSION = "0.40.19"
 CODEBASE_MEMORY_MCP_VERSION = "0.12.1"
 
 # 8087: Scrutiny's tailnet-bound web UI (SCRUTINY_PORT in assets/pc/disk-health.conf); outside compose.

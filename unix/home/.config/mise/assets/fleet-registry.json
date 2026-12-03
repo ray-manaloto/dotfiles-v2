@@ -13,13 +13,6 @@
     {
       "host": "mac",
       "kind": "tart_vm",
-      "name": "cs-guest",
-      "lifecycle": "protected",
-      "purpose": "Owner's Tart VM outside dotfiles-v2. Never touched by any automation."
-    },
-    {
-      "host": "mac",
-      "kind": "tart_vm",
       "name": "dotfiles-v2-macos",
       "lifecycle": "persistent",
       "purpose": "Environment vm: the macOS guest that vm:up and vm:sync manage.",
@@ -239,6 +232,24 @@
       "lifecycle": "ephemeral",
       "purpose": "C++ toolchain certification run containers (one per run id).",
       "source": "tasks/cpp/cert"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "proj-*",
+      "lifecycle": "persistent",
+      "purpose": "Project guests (D39): one dotfiles-v2 container per repository, made by container:up --project and removed only by container:down.",
+      "source": "tasks/container/up",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "volume",
+      "name": "proj-*",
+      "lifecycle": "persistent",
+      "purpose": "Project guest data volumes (project checkout, agent state, Tailscale identity), removed only by container:down --volumes.",
+      "source": "tasks/container/up",
+      "optional": true
     },
     {
       "host": "pc",
