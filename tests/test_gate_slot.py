@@ -44,6 +44,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
         DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_TEST_HOOKS="1",
     )
     if str(load) == "45":  # historical: load 45 meant only s1 was eligible
         env["DOTFILES_GATE_LANE_COUNT"] = "1"
@@ -202,6 +203,8 @@ def test_repository_worker_default_gated_and_ungated(
             DOTFILES_GATE_MAX_WAIT="1",
             DOTFILES_GATE_NCPU=ncpus,
             DOTFILES_GATE_LANE_COUNT="3",
+            DOTFILES_GATE_DISK_USED="10",
+            DOTFILES_GATE_TEST_HOOKS="1",
         )
         command = [*GATE, "--", *command]
     result = subprocess.run(
@@ -976,6 +979,8 @@ def test_mise_does_not_erase_an_explicit_empty_grant(tmp_path: Path) -> None:
         DOTFILES_GATE_CPU_AVAILABLE="50",
         DOTFILES_GATE_MAX_WAIT="1",
         DOTFILES_GATE_NCPU="12",
+        DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_TEST_HOOKS="1",
         MISE_AUTO_INSTALL="0",
         MISE_NOT_FOUND_AUTO_INSTALL="0",
     )
@@ -1400,4 +1405,84 @@ def test_status_shows_disk(tmp_path: Path) -> None:
 def test_real_statvfs_reading_is_sane() -> None:
     mod = load_module("gate_slot")
     path, percent, free = mod.disk_reading()
-    assert path and 0 <= percent <= 100 and free is not None and free > 0
+    assert path and 0 <= percent <= 100 and free is not None and free >= 0
+
+
+def test_disk_stubs_are_ignored_without_the_test_hooks_switch(tmp_path: Path) -> None:
+    # A stale DOTFILES_GATE_DISK_USED in a shell must not disable the guard: without the switch the live disk is read.
+    env = env_for(tmp_path / "slots", 5, DOTFILES_GATE_DISK_USED="99")
+    env.pop("DOTFILES_GATE_TEST_HOOKS")
+    (tmp_path / "slots").mkdir()
+    res = subprocess.run(
+        [*GATE, "--status"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "99% used" not in res.stdout
+
+
+def test_nested_gate_is_refused_on_a_full_disk(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    marker = tmp_path / "inner-ran"
+    inner = shlex.join([*GATE, "--", "touch", str(marker)])
+    # The outer gate holds a lane; the disk is full by the time the nested call runs.
+    script = f"DOTFILES_GATE_DISK_USED=96 {inner}; echo inner=$?"
+    res = gate(slots, 5, "--", "sh", "-c", script)
+    assert res.returncode == 0, res.stderr
+    assert "inner=73" in res.stdout and not marker.exists()
+
+
+def test_disk_rechecked_after_the_lane_is_acquired(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    flag = tmp_path / "full"
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
+    holder = spawn(
+        slots,
+        5,
+        "--",
+        "sh",
+        "-c",
+        f"while [ ! -e {flag} ]; do sleep 0.1; done",
+        DOTFILES_GATE_LANE_COUNT="1",
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not any(slots.glob("s1.lock")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        # The waiter is admitted at 10% and waits for the only lane; a real 96% disk is simulated by the registry
+        # threshold dropping to 5% before the lane frees.
+        waiter = spawn(
+            slots,
+            5,
+            "--",
+            "touch",
+            str(tmp_path / "late"),
+            DOTFILES_GATE_LANE_COUNT="1",
+            DOTFILES_GATE_REGISTRY=str(reg),
+        )
+        time.sleep(1.0)
+        reg.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        flag.touch()
+        _, err = waiter.communicate(timeout=30)
+        assert waiter.returncode == 73, err
+        assert not (tmp_path / "late").exists()
+    finally:
+        flag.touch()
+        holder.wait(timeout=30)
+
+
+def test_zero_capacity_reading_fails_closed(monkeypatch) -> None:
+    mod = load_module("gate_slot")
+    monkeypatch.delenv("DOTFILES_GATE_TEST_HOOKS", raising=False)
+    fake = type(
+        "S", (), {"f_blocks": 0, "f_bfree": 0, "f_bavail": 0, "f_frsize": 4096}
+    )()
+    monkeypatch.setattr(mod.os, "statvfs", lambda p: fake)
+    with pytest.raises(SystemExit) as exc:
+        mod.disk_reading()
+    assert exc.value.code == 70

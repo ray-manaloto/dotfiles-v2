@@ -66,6 +66,10 @@ UV_LOCK_TIMEOUT_S = "300"
 # One retry for `mise cache prune`: a concurrent mise process can write into a directory the prune is
 # evicting whole, which mise does not excuse (it only forgives entries that are already gone).
 MISE_RETRY_DELAY_S = 30.0
+# The retry is skipped after a timeout and gets a shorter limit, so both attempts plus the delay fit inside the
+# remote leaf's 3600 s deadline (fleet/cli.py) with APPLY_TIMEOUT_S for the first attempt.
+MISE_RETRY_TIMEOUT_S = 600.0
+TIMEOUT_RC = 124
 TAIL_LINES = 20
 TAIL_WIDTH = 300
 # mise always closes an error with this hint; it says nothing about the cause.
@@ -621,22 +625,27 @@ def _recheck(action: ReclaimAction, runner: Runner, now: datetime) -> ReclaimAct
     )
 
 
+def _lines(err: str, out: str) -> list[str]:
+    """Every non-empty line of stderr, then stdout."""
+    return [ln.rstrip() for ln in f"{err}\n{out}".splitlines() if ln.strip()]
+
+
 def _tail(err: str, out: str) -> list[str]:
     """The last TAIL_LINES non-empty lines of stderr then stdout, each cut to TAIL_WIDTH."""
-    lines = [
-        ln.rstrip()[:TAIL_WIDTH] for ln in f"{err}\n{out}".splitlines() if ln.strip()
-    ]
-    return lines[-TAIL_LINES:]
+    return [ln[:TAIL_WIDTH] for ln in _lines(err, out)[-TAIL_LINES:]]
 
 
-def _failure_note(lines: Sequence[str], rc: int) -> str:
-    """The first line that names an error and is not mise's closing hint, else the last line."""
-    for line in lines:
-        if re.search(r"\berror\b", line, re.IGNORECASE) and not MISE_FOOTER.search(
-            line
-        ):
-            return line[:TAIL_WIDTH]
-    return lines[-1][:TAIL_WIDTH] if lines else f"exit {rc}"
+def _failure_note(err: str, out: str, rc: int) -> str:
+    """From the whole output: the first stderr line that names an error, else the first stdout one, else the last
+    line that is not mise's closing hint. The hint never becomes the note."""
+    for stream in (err, out):
+        for line in stream.splitlines():
+            if re.search(r"\berror\b", line, re.IGNORECASE) and not MISE_FOOTER.search(
+                line
+            ):
+                return line.strip()[:TAIL_WIDTH]
+    rest = [ln for ln in _lines(err, out) if not MISE_FOOTER.search(ln)]
+    return rest[-1][:TAIL_WIDTH] if rest else f"exit {rc}"
 
 
 def _measure(free: Callable[[], int | None] | None) -> int | None:
@@ -672,10 +681,11 @@ def apply_actions(
         before = _measure(free)
         rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
         retried = False
-        if rc != 0 and action.source is ReclaimSource.MISE_CACHE:
-            first = _failure_note(_tail(err, out), rc)
+        first = ""
+        if rc not in (0, TIMEOUT_RC) and action.source is ReclaimSource.MISE_CACHE:
+            first = _failure_note(err, out, rc)
             sleep(MISE_RETRY_DELAY_S)
-            rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
+            rc, out, err = runner(action.argv, MISE_RETRY_TIMEOUT_S)
             retried = True
         after = _measure(free)
         freed = after - before if before is not None and after is not None else None
@@ -694,8 +704,7 @@ def apply_actions(
             )
             continue
         tail = _tail(err, out)
-        text = "\n".join(tail)
-        if action.source is ReclaimSource.UV_CACHE and UV_BUSY.search(text):
+        if action.source is ReclaimSource.UV_CACHE and UV_BUSY.search(f"{err}\n{out}"):
             done.append(
                 action.model_copy(
                     update={
@@ -707,8 +716,10 @@ def apply_actions(
                 )
             )
             continue
-        note = _failure_note(tail, rc)
+        note = _failure_note(err, out, rc)
         if retried:
+            if note.startswith("exit ") and first:
+                note = first
             note = f"failed twice ({MISE_RETRY_DELAY_S:g}s apart): {note}"[:TAIL_WIDTH]
         done.append(
             action.model_copy(

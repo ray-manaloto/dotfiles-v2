@@ -347,6 +347,10 @@ def disk_full_refusal(
     reading = read_disk(
         Target(host, [], local=True), _no_runner, registry.retention, usage
     )
+    if reading.total_bytes <= 0:
+        raise RuntimeError(
+            f"{reading.path} reports no capacity; cannot judge free space"
+        )
     if reading.level is not FleetDiskLevel.FAIL:
         return None
     return (

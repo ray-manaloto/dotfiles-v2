@@ -33,8 +33,9 @@ Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprio
   alone never admits anything. A stale marker is dropped and the lane is acquired normally.
 
 Test hooks: `DOTFILES_GATE_LANE_COUNT`, `DOTFILES_GATE_LOAD` (load stub), `DOTFILES_GATE_POLL`, `DOTFILES_GATE_NCPU`, `DOTFILES_GATE_PSI_CPU`,
-`DOTFILES_GATE_PSI_MEM`, `DOTFILES_GATE_MEMPRESSURE` (signal stubs), `DOTFILES_GATE_DISK_USED` (disk use percent stub),
-`DOTFILES_GATE_DISK_PATH`, `DOTFILES_GATE_REGISTRY`, `DOTFILES_GATE_STATUS_EVERY`, `DOTFILES_GATE_MAX_WAIT`.
+`DOTFILES_GATE_PSI_MEM`, `DOTFILES_GATE_MEMPRESSURE` (signal stubs), and, only with `DOTFILES_GATE_TEST_HOOKS=1` so a
+stale shell cannot disable the disk guard, `DOTFILES_GATE_DISK_USED` (disk use percent stub), `DOTFILES_GATE_DISK_PATH`,
+`DOTFILES_GATE_REGISTRY`; `DOTFILES_GATE_STATUS_EVERY`, `DOTFILES_GATE_MAX_WAIT`.
 Runs under the mise-managed python3 (`python3 -I -B`): stdlib only.
 Usage: gate_slot.py [--status] [--grant REASON] [--revoke] [--timeout N] [--label X] [--cmd-string "<shell-quoted cmd>"] [-- cmd args...]
 """
@@ -241,9 +242,16 @@ def signals() -> dict[str, float | None]:
     }
 
 
+def disk_hook(name: str) -> str | None:
+    """A disk test hook, honoured only under DOTFILES_GATE_TEST_HOOKS=1 so an inherited value cannot weaken the guard."""
+    if os.environ.get("DOTFILES_GATE_TEST_HOOKS") != "1":
+        return None
+    return os.environ.get(name) or None
+
+
 def disk_fail_percent() -> int:
     """The fleet registry's fail threshold; fail closed when it cannot be read."""
-    path = Path(os.environ.get("DOTFILES_GATE_REGISTRY") or REGISTRY)
+    path = Path(disk_hook("DOTFILES_GATE_REGISTRY") or REGISTRY)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))["retention"][
             "disk_fail_percent"
@@ -260,26 +268,37 @@ def disk_fail_percent() -> int:
 
 def disk_reading() -> tuple[str, int, int | None]:
     """(path, used percent as df reports it, free bytes or None when stubbed)."""
-    path = os.environ.get("DOTFILES_GATE_DISK_PATH") or (
-        MAC_DATA if sys.platform == "darwin" and os.path.isdir(MAC_DATA) else "/"
+    # macOS: always the data volume (never a fallback to the sealed system volume `/`); fail closed if unreadable.
+    path = disk_hook("DOTFILES_GATE_DISK_PATH") or (
+        MAC_DATA if sys.platform == "darwin" else "/"
     )
-    stub = env_float("DOTFILES_GATE_DISK_USED", None)
+    stub = disk_hook("DOTFILES_GATE_DISK_USED")
     if stub is not None:
-        return path, math.ceil(stub), None
+        try:
+            value = float(stub)
+        except ValueError:
+            value = -1.0
+        if not (math.isfinite(value) and 0 <= value <= 100):
+            die(EX_USAGE, "DOTFILES_GATE_DISK_USED must be a number from 0 to 100")
+        return path, math.ceil(value), None
     try:
         st = os.statvfs(path)
     except OSError as exc:
         die(EX_FAIL_CLOSED, f"cannot stat {path}: {exc}")
     used = (st.f_blocks - st.f_bfree) * st.f_frsize
     free = st.f_bavail * st.f_frsize
-    percent = math.ceil(100 * used / (used + free)) if used + free else 0
+    if st.f_blocks <= 0 or used + free <= 0:
+        die(EX_FAIL_CLOSED, f"{path} reports no capacity; cannot judge free space")
+    percent = math.ceil(100 * used / (used + free))
     return path, min(percent, 100), free
 
 
-def disk_full_reason() -> str | None:
+def disk_full_reason(
+    reading: tuple[str, int, int | None] | None = None, limit: int | None = None
+) -> str | None:
     """Why the disk is too full for a gate (same rule as fleet:status: used% >= fail%), or None."""
-    path, percent, free = disk_reading()
-    limit = disk_fail_percent()
+    path, percent, free = reading or disk_reading()
+    limit = disk_fail_percent() if limit is None else limit
     if percent < limit:
         return None
     left = "unknown" if free is None else f"{free / GIB:.1f} GiB"
@@ -680,10 +699,11 @@ def status(base: Path) -> int:
     sig = signals()
     gnt = active_grant(base)
     reason = blocked_reason(sig, waive_cpu=bool(gnt))
-    full = disk_full_reason()
-    path, percent, _ = disk_reading()
+    reading, limit = disk_reading(), disk_fail_percent()
+    full = disk_full_reason(reading, limit)
+    path, percent, _ = reading
     out(
-        f"slots dir: {base} ({describe(sig)}; disk {path} {percent}% used (fail at {disk_fail_percent()}%)"
+        f"slots dir: {base} ({describe(sig)}; disk {path} {percent}% used (fail at {limit}%)"
         f"; admission: {('DISK FULL' if full else None) or reason or 'open'}"
         f"; {len(lanes())} lanes, at most {cpu_budget() // lane_limit()} xdist workers per lane"
         + (
@@ -803,12 +823,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     if shutil.which(args.cmd[0]) is None:
         die(127, f"command not found: {args.cmd[0]}")
-    held = nested_fd(base)
-    if held is not None:
-        exec_gate(args.cmd, *held)
+    # The disk guard comes first: a nested gate (an outer job may be what filled the disk) is refused as well.
     full = disk_full_reason()
     if full is not None:
         die(EX_DISK_FULL, full)
+    held = nested_fd(base)
+    if held is not None:
+        exec_gate(args.cmd, *held)
     if os.environ.get(HELD_ENV):
         sys.stderr.write(
             "gate:slot: ignoring a stale DOTFILES_GATE_HELD marker (no matching open lock); acquiring\n"
@@ -872,6 +893,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(
             f"gate:slot: holding {lane} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
         )
+    # Re-checked once the lane is held: the disk may have filled while this gate waited.
+    full = disk_full_reason()
+    if full is not None:
+        os.close(fd)
+        die(EX_DISK_FULL, full)
     write_label(fd, label, args.cmd)
     try:
         high = fcntl.fcntl(

@@ -1376,3 +1376,66 @@ def test_roll_start_apply_refuses_on_a_full_disk(monkeypatch, capsys) -> None:
     assert not called and "96% used" in capsys.readouterr().err
     # A dry run never checks the disk and still plans.
     assert roll_cli.main(["start", "--all"]) == 0 and called
+
+
+def test_failure_note_reads_the_whole_output_and_never_the_footer() -> None:
+    progress = "\n".join(f"INFO pruning {i}" for i in range(30))
+    note = reclaim._failure_note(
+        "mise ERROR Permission denied (os error 13)\n", progress, 1
+    )
+    assert note.startswith("mise ERROR Permission denied")
+    footer_only = reclaim._failure_note(
+        "denied here\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n",
+        "",
+        1,
+    )
+    assert footer_only == "denied here"
+    assert reclaim._failure_note("", "", 3) == "exit 3"
+
+
+def test_uv_busy_is_classified_from_the_full_output() -> None:
+    noisy = "error: Timed out waiting for the cache lock\n" + "\n".join(
+        f"x{i}" for i in range(40)
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.UV_CACHE, ["uv", "cache", "prune"])],
+        FakeRunner({"uv": (2, "", noisy)}),
+    )
+    assert done.status is ReclaimStatus.SKIPPED
+
+
+def test_mise_is_not_retried_after_a_timeout_and_the_retry_is_bounded() -> None:
+    seen: list[float] = []
+
+    def runner(argv, timeout):
+        seen.append(timeout)
+        return (124, "", "timed out after 1800s: mise cache prune -v")
+
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        runner,
+        sleep=lambda s: pytest.fail("no retry after a timeout"),
+    )
+    assert seen == [reclaim.APPLY_TIMEOUT_S] and done.status is ReclaimStatus.FAILED
+    assert (
+        reclaim.APPLY_TIMEOUT_S
+        + reclaim.MISE_RETRY_DELAY_S
+        + reclaim.MISE_RETRY_TIMEOUT_S
+        < 3600
+    )
+    seen.clear()
+    results = iter([(1, "", MISE_FAIL), (1, "", "")])
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])],
+        lambda argv, timeout: seen.append(timeout) or next(results),
+        sleep=lambda s: None,
+    )
+    assert seen == [reclaim.APPLY_TIMEOUT_S, reclaim.MISE_RETRY_TIMEOUT_S]
+    # A silent retry keeps the first attempt's cause.
+    assert "Directory not empty" in (done.note or "")
+
+
+def test_disk_full_refusal_rejects_a_zero_capacity_reading(registry) -> None:
+    zero = Usage(total=0, used=0, free=0)
+    with pytest.raises(RuntimeError, match="no capacity"):
+        core.disk_full_refusal(registry, usage=lambda p: zero, platform="darwin")

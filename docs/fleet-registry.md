@@ -76,7 +76,7 @@ are candidates only in the `exited`, `dead` or `created` state with a real name 
 - **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window.
 - **Volumes:** removed only with `--include-volumes`, and only when unused and undeclared. There is no age test, which is why this needs the explicit flag.
 - **Tart:** `tart prune --entries caches --older-than <tart_cache_older_than_days>`. Local VMs (`--entries vms`) are never pruned.
-- **mise:** `mise cache prune -v`, retried once after 30 seconds when it fails (a concurrent mise process can write into a directory the prune is evicting whole). There is no `mise prune`: `host:prune` owns it, and a running build may use an undeclared tool.
+- **mise:** `mise cache prune -v`, retried once after 30 seconds (with a 10-minute limit, and never after a timeout) when it fails (a concurrent mise process can write into a directory the prune is evicting whole). There is no `mise prune`: `host:prune` owns it, and a running build may use an undeclared tool.
 - **uv:** `uv cache prune` with `UV_LOCK_TIMEOUT=300` (uv's own default; 60 seconds skipped the 2026-12-02 run). A cache still busy after that is skipped until the next run. It never runs with `--force`.
 - **npm:** `npm cache verify`.
 
