@@ -1,10 +1,17 @@
 # Offline replay sink (dotfiles-v2 #285 wave 1a): stands in for grafana/otel-lgtm at `lgtm:4318`
 # and writes everything the pc Hub collector exports to /out/sink.jsonl. Test-only; never deployed.
+extensions:
+  bearertokenauth/hop:
+    scheme: Bearer
+    filename: /run/secrets/otel_hop_token
+
 receivers:
   otlp:
     protocols:
       http:
         endpoint: 0.0.0.0:4318
+        auth:
+          authenticator: bearertokenauth/hop
 
 exporters:
   file:
@@ -12,6 +19,7 @@ exporters:
     flush_interval: 200ms
 
 service:
+  extensions: [bearertokenauth/hop]
   telemetry:
     logs:
       level: warn

@@ -18,7 +18,6 @@ import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from functools import lru_cache
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -114,14 +113,10 @@ def _earliest(resets: Iterable[str | None]) -> str | None:
     return min(parsed).isoformat() if parsed else None
 
 
-@lru_cache(maxsize=1)
-def _privacy_ctx() -> dict[str, Any]:
-    return build_privacy_context(runner=lambda *_a, **_kw: (1, "", ""))
-
-
 def sanitize_diagnostic(text: str) -> str:
     """Scrub private paths, usernames, hostnames, and tokens from diagnostics."""
-    return sanitize_text(text, _privacy_ctx())
+    ctx = build_privacy_context(runner=lambda *_a, **_kw: (1, "", ""))
+    return sanitize_text(text, ctx)
 
 
 def _exhausted(
