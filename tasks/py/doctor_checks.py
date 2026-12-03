@@ -3424,6 +3424,23 @@ def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
         return [f"codex-hook-trust: invalid JSON ({exc})"], ""
     if not isinstance(data, dict):
         return ["codex-hook-trust: expected a JSON object from hook-trust --check"], ""
+    for field, required in (
+        ("findings", {"key": str, "status": str, "issue": str}),
+        ("errors", {"code": str}),
+        (
+            "stale_sessions",
+            {"pid": int, "kind": str, "started_at": str, "command": str},
+        ),
+    ):
+        items = data.get(field)
+        if not isinstance(items, list) or any(
+            not isinstance(item, dict)
+            or any(type(item.get(key)) is not kind for key, kind in required.items())
+            for item in items
+        ):
+            return [f"codex-hook-trust: invalid {field} in hook-trust response"], ""
+    if any(type(item.get("advisory", False)) is not bool for item in data["findings"]):
+        return ["codex-hook-trust: invalid advisory flag in hook-trust response"], ""
     errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
     rpc_failed = any(
         isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"

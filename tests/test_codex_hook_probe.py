@@ -851,8 +851,23 @@ def test_probe_pool_never_exceeds_requested_workers(
     assert resp.hooks_probed == 8 and peak <= 2
 
 
-@pytest.mark.parametrize("payload", ["null", "[]", "1"])
-def test_doctor_rejects_non_object_trust_json(tmp_path, monkeypatch, payload):
+@pytest.mark.parametrize(
+    ("payload", "diagnostic"),
+    [
+        ("null", "expected a JSON object"),
+        ("[]", "expected a JSON object"),
+        ("1", "expected a JSON object"),
+        ('{"findings":"bad","errors":"bad","stale_sessions":{}}', "invalid findings"),
+        ('{"findings":[],"errors":[{}],"stale_sessions":[]}', "invalid errors"),
+        (
+            '{"findings":[],"errors":[],"stale_sessions":[null]}',
+            "invalid stale_sessions",
+        ),
+    ],
+)
+def test_doctor_rejects_malformed_trust_json(
+    tmp_path, monkeypatch, payload, diagnostic
+):
     import subprocess
 
     doctor = _doctor_module()
@@ -867,7 +882,7 @@ def test_doctor_rejects_non_object_trust_json(tmp_path, monkeypatch, payload):
         lambda *args: subprocess.CompletedProcess([], 0, payload, ""),
     )
     errors, _ = doctor.check_codex_hook_trust(REPO_ROOT)
-    assert errors and "expected a JSON object" in errors[0]
+    assert errors and diagnostic in errors[0]
 
 
 def test_replay_requires_live(tmp_path, monkeypatch):
