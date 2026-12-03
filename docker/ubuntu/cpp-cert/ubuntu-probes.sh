@@ -974,6 +974,22 @@ if want V4; then
 	fi
 fi
 
+if want V5; then
+	if o="$("${G}" "${PROBE}/mlock.cpp" -o "${PROBE}/mlock" 2>&1 && "${PROBE}/mlock" 2>&1)"; then
+		res V5 PASS "mlock and munlock succeeded on a 4 KiB buffer"
+	else
+		res V5 FAIL "memory lock probe: ${o}"
+	fi
+fi
+
+if want V6; then
+	if o="$(chrt --fifo 1 /bin/true 2>&1)"; then
+		res V6 PASS "child ran under SCHED_FIFO at priority 1"
+	else
+		res V6 FAIL "SCHED_FIFO probe: ${o}"
+	fi
+fi
+
 total=$((pass_cnt + fail_cnt + na_cnt))
 printf 'SUMMARY pass=%d fail=%d na=%d total=%d\n' "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${total}"
 

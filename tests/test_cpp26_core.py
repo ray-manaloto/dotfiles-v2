@@ -1953,6 +1953,39 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
         assert not log.exists()
 
 
+@pytest.mark.parametrize("scheduler_rc", [0, 1])
+def test_scheduler_probe_reports_child_result(
+    tmp_path: Path, scheduler_rc: int
+) -> None:
+    cert = REPO_ROOT / "docker/ubuntu/cpp-cert"
+    chrt = tmp_path / "chrt"
+    chrt.write_text(
+        '#!/bin/sh\n[ "$*" = "--fifo 1 /bin/true" ] || exit 2\n'
+        f"echo scheduler-fixture\nexit {scheduler_rc}\n"
+    )
+    chrt.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            str(cert / "ubuntu-probes.sh"),
+            "--probes",
+            str(cert / "probes"),
+            "--only",
+            "V6",
+        ],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == scheduler_rc
+    assert (
+        "SCHED_FIFO probe: scheduler-fixture"
+        if scheduler_rc
+        else "child ran under SCHED_FIFO"
+    ) in result.stdout
+
+
 def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
     probes_dir = tmp_path / "probes"
