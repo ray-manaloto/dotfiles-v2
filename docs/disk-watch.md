@@ -32,10 +32,11 @@ The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB 
 
 monit's `GB` is 1024^3 bytes. Its `space free` is `f_bavail`, the space a normal user can write
 (`src/device/sysdep_DARWIN.c`). Its percent can differ from `df`'s `used/(used+avail)` by the volume's reserved blocks.
-`disk:log` also starts `disk:snapshot` when two samples a minute apart differ by 20 GiB or more. Both see only what is
+`disk:log` also starts `disk:snapshot` when free space drops by 20 GiB or more between two samples a minute apart. Both see only what is
 visible at a poll: a write and delete between two samples leaves no drop, and writes are named only for processes
 still running at a scan. A snapshot that fails to start
-leaves its error in `snapshot.err` in the state folder.
+leaves its error in `snapshot.err` in the state folder; when that file cannot be opened, `disk:log` exits 1 (so
+monit alerts) and the snapshot's errors go to `disk:log`'s own stderr.
 
 ## What disk:log can and cannot see
 

@@ -674,3 +674,43 @@ def test_a_snapshot_log_that_cannot_open_is_reported(
             clock=lambda: 1,
         )
     assert record.snapshot and problem and "snapshot.err" in problem
+
+
+def test_monit_6_summary_with_ok_program_passes(tmp_path: Path) -> None:
+    exe = tmp_path / "monit"
+    exe.write_text("")
+    rows = " Service Name    Status    Type\n data    OK    Filesystem\n disk-log    OK    Program\n"
+    assert (
+        check.monit(runner_for({"summary": (0, rows, "")}), str(exe), tmp_path).level
+        is DiskCheckLevel.OK
+    )
+
+
+def test_a_snapshot_log_failure_still_saves_the_baseline(tmp_path: Path) -> None:
+    frees = iter([300 * GIB, 270 * GIB, 269 * GIB])
+    totals = iter(
+        [
+            ({"1:5": (1, 0, "/bin/a")}, 0),
+            ({"1:5": (1, 2 << 30, "/bin/a")}, 0),
+            ({"1:5": (1, 4 << 30, "/bin/a")}, 0),
+        ]
+    )
+    results = []
+    for _ in range(3):
+        results.append(
+            watch.sample(
+                tmp_path,
+                "/x",
+                usage=lambda p: (next(frees), 80),
+                counters=lambda: next(totals),
+                snap=lambda: "snapshot.err cannot be opened",
+                clock=lambda: 1,
+            )
+        )
+    (_, p1), (second, p2), (third, p3) = results
+
+    assert p1 is None and p3 is None and second.snapshot and p2 and "snapshot.err" in p2
+    # The snapshot problem did not cost the next minute its writer attribution.
+    assert third.writers_measured and [
+        (w.pid, w.written_mib) for w in third.writers
+    ] == [(1, 2048)]

@@ -41,7 +41,8 @@ WATCHED = ("data", "disk-log")
 # watch doing its job.
 EXPECTED = {
     "data": ("filesystem", {"ok", "accessible", "resource limit matched"}),
-    "disk-log": ("program", {"status ok"}),
+    # monit 6.0's summary shows a healthy program as OK (Status ok in some states).
+    "disk-log": ("program", {"ok", "status ok"}),
 }
 CACHE_LIMIT = re.compile(r"^\s*CacheLimit:\s*(.+?)\s*$", re.MULTILINE)
 Run = Callable[[list[str], float], tuple[int, str, str]]

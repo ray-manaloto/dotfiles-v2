@@ -361,9 +361,10 @@ def _sample(
     repair_tail(log)
     with log.open("a") as out:
         out.write(record.model_dump_json() + "\n")
-    if scan_problem is not None or snap_problem is not None:
+    if scan_problem is not None:
         return record, "; ".join(p for p in (scan_problem, snap_problem) if p)
-    problem = write_atomic(
+    # A good scan always saves its baseline, even when the snapshot could not log; both problems are reported.
+    baseline_problem = write_atomic(
         kept,
         json.dumps(
             {
@@ -373,6 +374,7 @@ def _sample(
             }
         ),
     )
+    problem = "; ".join(p for p in (snap_problem, baseline_problem) if p) or None
     return record, problem
 
 
