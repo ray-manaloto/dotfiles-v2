@@ -880,6 +880,8 @@ if want R8; then
 		res R8 N/A "unsupported-on-target: rr certification runs on pc"
 	elif o="$(timeout 30 rr record -o "${PROBE}/rr-trace" /bin/true 2>&1)" && [[ -d ${PROBE}/rr-trace ]]; then
 		res R8 PASS "rr recorded /bin/true"
+	elif timeout 30 rr record -n -o "${PROBE}/rr-trace-unbuffered" /bin/true >/dev/null 2>&1; then
+		res R8 FAIL "rr record -n succeeded, default recording failed: ${o}"
 	else
 		res R8 FAIL "rr record: ${o}"
 	fi
@@ -888,6 +890,8 @@ fi
 if want R9; then
 	if [[ ${CERT_TARGET:-} == mac ]]; then
 		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
+	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
+		res R9 FAIL "tracefs is not mounted at /sys/kernel/tracing"
 	elif [[ ! -r /sys/kernel/btf/vmlinux ]]; then
 		res R9 FAIL "kernel BTF unavailable at /sys/kernel/btf/vmlinux"
 	elif o="$(timeout 30 bpftrace -q -e 'BEGIN { printf("cert-bpf-ok\n"); exit(); }' 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
@@ -900,6 +904,8 @@ fi
 if want R10; then
 	if [[ ${CERT_TARGET:-} == mac ]]; then
 		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
+	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
+		res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
 	else
 		# Exercise all CPUs with an event filter specific to this run's executable.
 		if ln -s /bin/true "${PROBE}/perf-child" &&

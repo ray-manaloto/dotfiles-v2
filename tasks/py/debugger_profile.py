@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 PINNED_DEBUGGER_PROFILE_SHA256 = (
-    "e02f94bb4ad9b16ec9ae1420778ffa22f69627fdb13a16b7da40780a1e490c73"
+    "d8e5288a1e13f74520782ecb32d9cbb6735e99392f2cf3fa55e045224f5b1db6"
 )
 
 
