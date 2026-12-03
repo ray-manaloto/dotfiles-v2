@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1309,12 +1311,53 @@ def test_uv_apply_classifies_command_launch_failure_as_infrastructure(
 
 
 @pytest.mark.parametrize(
+    ("diagnostic", "expected"),
+    [
+        (
+            "No solution: failed to resolve hostname-tools==3.0",
+            RuntimeError,
+        ),
+        (
+            "Caused by: HTTP status server error (503 Service Unavailable) "
+            "for url (https://pypi.org/simple/tool)",
+            deps_bulk_sources.ResolverInfrastructureError,
+        ),
+    ],
+)
+def test_uv_apply_wrapper_classifies_structured_solver_and_http_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    diagnostic: str,
+    expected: type[BaseException],
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_uv = bin_dir / "uv"
+    fake_uv.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"print({diagnostic!r}, file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+
+    with pytest.raises(expected) as error:
+        deps_bulk_sources._run_update(tmp_path, ["uv", "lock"])
+
+    assert diagnostic not in str(error.value)
+
+
+@pytest.mark.parametrize(
     "stderr",
     [
         "No solution found because networkx==9.9 was unavailable",
+        "No solution: failed to resolve hostname-tools==3.0",
         "failed to resolve networkx package metadata",
         "HTTP 404 from https://networkx.org/simple/networkx/",
         "HTTP 403 from https://pypi.org/simple/networkx/",
+        "Caused by: HTTP status client error (404 Not Found) for url (...) ",
         "networkx-HTTP 503 package metadata unavailable",
     ],
 )
@@ -1335,6 +1378,8 @@ def test_resolver_classifier_does_not_treat_package_or_http_client_errors_as_out
         "client error (Connect)",
         "HTTP 429 Too Many Requests",
         "status code: 503 from package index",
+        "Caused by: HTTP status server error (503 Service Unavailable) for url (...) ",
+        "Caused by: HTTP status client error (429 Too Many Requests) for url (...) ",
     ],
 )
 def test_resolver_classifier_recognizes_transport_and_retryable_http_failures(

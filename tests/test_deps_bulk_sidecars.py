@@ -385,6 +385,42 @@ def test_publish_rolls_back_partially_copied_new_sidecars(
     assert not (target / py_new).exists()
 
 
+def test_publish_rechecks_installed_digest_and_rolls_back_scratch_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    npm_old, _, keep_dir = _seed_old(target, scratch)
+    npm_new = "locks/npm-tool/1.1.0"
+    npm_digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
+    keep_digest = _sidecar(scratch, "aube", keep_dir, "name: kept\n")
+    _locks(
+        scratch,
+        _entry("npm:tool", "1.1.0", "aube", npm_new, npm_digest),
+        _entry("npm:kept", "3.0.0", "aube", keep_dir, keep_digest),
+    )
+    original_copy = sidecars._copy_directory_into_fd
+    changed_source = False
+
+    def mutate_after_preflight(source: Path, destination_fd: int) -> None:
+        nonlocal changed_source
+        lock = source / "aube-lock.yaml"
+        lock.write_text(
+            lock.read_text(encoding="utf-8") + "# changed after preflight\n"
+        )
+        changed_source = True
+        original_copy(source, destination_fd)
+
+    monkeypatch.setattr(sidecars, "_copy_directory_into_fd", mutate_after_preflight)
+
+    with pytest.raises(ValueError, match="digest mismatch"):
+        sidecars.publish_sidecars(target, scratch, {"npm:tool"})
+
+    assert changed_source
+    assert (target / npm_old / "aube-lock.yaml").exists()
+    assert not (target / npm_new).exists()
+
+
 def test_publish_does_not_delete_racing_unowned_sidecar_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1045,4 +1081,73 @@ def test_uv_sidecar_resolves_edge_identity_before_selected_version(
         with pytest.raises(ValueError, match="edge does not uniquely resolve"):
             sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
     else:
+        sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
+
+
+@pytest.mark.parametrize(
+    "qualifier",
+    [
+        "marker = \"sys_platform == 'linux'\"",
+        "marker = \"sys_platform == 'darwin'\"",
+        "marker = \"sys_platform == 'win32'\"",
+        'extras = ["security"]',
+    ],
+)
+def test_uv_sidecar_rejects_matching_conditional_or_extra_edges(
+    tmp_path: Path, qualifier: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    relative = "locks/pypi-tool/1.2.0"
+    _sidecar(config, "uv", relative, "")
+    directory = config / relative
+    (directory / "uv.lock").write_text(
+        "version = 1\nrevision = 5\n"
+        '\n[[package]]\nname = "mise-pypi-tool-environment"\n'
+        'version = "0.0.0"\nsource = { virtual = "." }\n'
+        f'dependencies = [{{ name = "tool", {qualifier} }}]\n'
+        "\n[package.metadata]\n"
+        f'requires-dist = [{{ name = "tool", specifier = "==1.2.0", {qualifier} }}]\n'
+        '\n[[package]]\nname = "tool"\nversion = "1.2.0"\n'
+        'source = { registry = "https://pypi.org/simple/" }\n',
+        encoding="utf-8",
+    )
+    graph = directory / "uv.lock"
+    digest = "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+    _locks(config, _entry("pypi:tool", "1.2.0", "uv", relative, digest))
+
+    with pytest.raises(ValueError, match="root dependency does not match"):
+        sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    ["tool[security]==1.2.0", "tool==1.2.0; sys_platform == 'linux'"],
+)
+def test_uv_sidecar_manifest_requires_plain_unconditional_pin(
+    tmp_path: Path, requirement: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    relative = "locks/pypi-tool/1.2.0"
+    _sidecar(config, "uv", relative, "")
+    manifest = config / relative / "pyproject.toml"
+    manifest.write_text(
+        '[project]\nname = "mise-pypi-tool-environment"\n'
+        f'dependencies = ["{requirement}"]\n',
+        encoding="utf-8",
+    )
+    _locks(
+        config,
+        _entry(
+            "pypi:tool",
+            "1.2.0",
+            "uv",
+            relative,
+            "sha256:"
+            + hashlib.sha256((config / relative / "uv.lock").read_bytes()).hexdigest(),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="manifest identity does not match"):
         sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])

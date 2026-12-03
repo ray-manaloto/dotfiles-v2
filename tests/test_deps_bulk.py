@@ -1216,8 +1216,12 @@ def test_candidate_uv_sync_failure_or_gate_slot_refusal(
 @pytest.mark.parametrize(
     ("diagnostic", "infrastructure"),
     [
-        ("No solution found because networkx==9.9 was unavailable", False),
-        ("TLS connection timed out to pypi.org", True),
+        ("No solution: failed to resolve hostname-tools==3.0", False),
+        (
+            "Caused by: HTTP status server error (503 Service Unavailable) "
+            "for url (https://pypi.org/simple/tool)",
+            True,
+        ),
     ],
 )
 def test_real_sync_wrapper_distinguishes_candidate_conflict_from_outage(

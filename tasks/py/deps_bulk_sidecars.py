@@ -339,7 +339,7 @@ def _verify_pypi_identity(
         if match and _normalized_distribution(match.group(1)) == normalized:
             matching.append(dependency)
     exact_pin = re.compile(
-        rf"^\s*{re.escape(package)}(?:\[[^]]+\])?\s*===?\s*{re.escape(version)}\s*(?:;.*)?$",
+        rf"^\s*{re.escape(package)}\s*===?\s*{re.escape(version)}\s*$",
         re.IGNORECASE,
     )
     if len(matching) != 1 or not exact_pin.fullmatch(matching[0]):
@@ -392,9 +392,8 @@ def _verify_pypi_identity(
     edge, requirement = root_edges[0], metadata_edges[0]
     if (
         requirement.get("specifier") != f"=={version}"
-        or edge.get("marker") != requirement.get("marker")
-        or edge.get("extra", edge.get("extras"))
-        != requirement.get("extras", requirement.get("extra"))
+        or any(field in edge for field in ("marker", "extra", "extras"))
+        or any(field in requirement for field in ("marker", "extra", "extras"))
     ):
         raise ValueError(
             f"uv sidecar root dependency does not match {package}=={version}: {relative}"
@@ -777,6 +776,12 @@ def publish_sidecars(
                         f"sidecar destination changed during install: {directory}"
                     )
                 owned_directories.append((directory, identity.st_dev, identity.st_ino))
+                # Recheck the bytes actually installed, not just the scratch
+                # source read during preflight. The ownership record must exist
+                # first so a failed verification rolls this directory back.
+                for ref in new_selected:
+                    if ref["path"] == directory:
+                        _verify_sidecar(target_config, ref)
                 created_dirs.append(directory)
             finally:
                 if graph_fd >= 0:
@@ -793,11 +798,17 @@ def publish_sidecars(
                         stage_identity.st_ino,
                     ):
                         shutil.rmtree(stage_root)
-    except BaseException:
-        discard_staged_sidecars(
-            target_config,
-            owned_directories[owned_start:],
-        )
+    except BaseException as publish_error:
+        try:
+            discard_staged_sidecars(
+                target_config,
+                owned_directories[owned_start:],
+            )
+        except BaseException as cleanup_error:
+            publish_error.add_note(
+                "sidecar staging rollback failed "
+                f"({type(cleanup_error).__name__}); staged sidecars may remain"
+            )
         raise
 
     return sorted(delete_dirs), created_dirs

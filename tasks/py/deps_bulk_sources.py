@@ -31,9 +31,9 @@ _COMMAND_TIMEOUT_SECONDS = 180
 _UBUNTU_HOST_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
 _RESOLVER_TRANSPORT_FAILURE = re.compile(
     r"(?ix)\b(?:"
-    r"temporary\s+failure\s+resolving\s+[\w.-]+"
+    r"temporary\s+failure\s+resolving\s+['\"]?(?:[\w-]+\.)+[a-z]{2,}['\"]?(?=$|[\s:;,.)\]])"
     r"|temporary\s+failure\s+in\s+name\s+resolution"
-    r"|(?:could\s+not|failed\s+to)\s+resolve\s+(?:host|hostname|name)"
+    r"|(?:could\s+not|failed\s+to)\s+resolve\s+(?:host|hostname|name)(?=$|[\s:.,;)\]])"
     r"|name\s+or\s+service\s+not\s+known"
     r"|dns\s+(?:lookup|resolution)\s+(?:failed|error)"
     r"|network\s+is\s+unreachable"
@@ -55,7 +55,9 @@ _RESOLVER_TRANSPORT_FAILURE = re.compile(
 _TRANSIENT_HTTP_STATUS = re.compile(
     r"(?im)(?:^\s*|[:(]\s*)HTTP(?:/\d(?:\.\d)?)?\s+"
     r"(?:408|425|429|5\d\d)\b|"
-    r"\bstatus(?:\s+code)?\s*[:=]\s*(?:408|425|429|5\d\d)\b"
+    r"\bstatus(?:\s+code)?\s*[:=]\s*(?:408|425|429|5\d\d)\b|"
+    r"\bHTTP\s+status\s+(?:client|server)\s+error\s*\(\s*"
+    r"(?:408|425|429|5\d\d)\b"
 )
 
 

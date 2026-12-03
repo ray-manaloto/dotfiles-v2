@@ -881,6 +881,80 @@ def test_publish_sigterm_survives_sidecar_discard_identity_error(
         )
 
 
+def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps_bulk_sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", deps_bulk_sidecars)
+
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    target.mkdir()
+    scratch.mkdir()
+    old_dir = "locks/pypi-ruff/1.0.0"
+    new_dir = "locks/pypi-ruff/1.1.0"
+    old_digest = _write_pypi_sidecar(target, old_dir, "version = 1\n")
+    new_digest = _write_pypi_sidecar(scratch, new_dir, "version = 2\n")
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    before = {
+        config: b'[tools]\n"pypi:ruff" = "1.0.0"\n',
+        lock: (
+            'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.0.0"\n'
+            'backend = "pypi:ruff"\nspecifiers = ["1.0.0"]\n'
+            f'uv = {{ path = "{old_dir}", digest = "{old_digest}" }}\n'
+        ).encode(),
+    }
+    after = {
+        config: b'[tools]\n"pypi:ruff" = "1.1.0"\n',
+        lock: (
+            'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.1.0"\n'
+            'backend = "pypi:ruff"\nspecifiers = ["1.1.0"]\n'
+            f'uv = {{ path = "{new_dir}", digest = "{new_digest}" }}\n'
+        ).encode(),
+    }
+    (target / config).write_bytes(before[config])
+    (target / lock).write_bytes(before[lock])
+    (scratch / config).write_bytes(after[config])
+    (scratch / lock).write_bytes(after[lock])
+    original_copy = deps_bulk_sidecars._copy_directory_into_fd
+    interrupted = False
+
+    def corrupt_live_lock_during_copy(source_fd: int, destination_fd: int) -> None:
+        nonlocal interrupted
+        original_copy(source_fd, destination_fd)
+        if not interrupted:
+            interrupted = True
+            (target / lock).write_bytes(b"[tools\nmalformed")
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(
+        deps_bulk_sidecars,
+        "_copy_directory_into_fd",
+        corrupt_live_lock_during_copy,
+    )
+    with pytest.raises(InterruptedError, match="SIGTERM") as captured:
+        deps_bulk_mise._publish_lock_changes(
+            target,
+            scratch,
+            before,
+            after,
+            {"pypi:ruff": "1.1.0"},
+            selected_requests={"pypi:ruff": "1.1.0"},
+            planned_scopes={""},
+        )
+
+    notes = "\n".join(getattr(captured.value, "__notes__", ()))
+    assert interrupted
+    assert "sidecar staging rollback failed (ValueError)" in notes
+    assert "publication rollback was incomplete" in notes
+    assert (target / config).read_bytes() == before[config]
+    assert (target / lock).read_bytes() == b"[tools\nmalformed"
+    assert (target / old_dir / "uv.lock").is_file()
+    assert not (target / new_dir).exists()
+    assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN
+
+
 def test_publish_lock_changes_rejects_lock_from_unplanned_scope(tmp_path: Path) -> None:
     config_dir = tmp_path / "target"
     scratch_dir = tmp_path / "scratch"
