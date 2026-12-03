@@ -242,6 +242,33 @@ def validate_mutable_hk_inputs(env: dict[str, str], repo_root: Path) -> None:
         sys.exit(f"{hidden}. No local gates receipt may be reused or issued.")
 
 
+def gate_input_environment(
+    repo_root: Path, source_env: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Validate the same effective inputs used for exact-head local gates."""
+    env = dict(os.environ if source_env is None else source_env)
+    for key in (
+        "DOTFILES_DOCTOR_SCOPE",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+    ):
+        env.pop(key, None)
+    for key in (
+        "HK_SKIP_STEP",
+        "HK_SKIP_STEPS",
+        "HK_SKIP_HOOK",
+        "HK_SKIP_HOOKS",
+        "HK_EXCLUDE",
+        "HK_FILE",
+    ):
+        if env.get(key):
+            sys.exit(f"Unset {key} before qualifying the full local gates.")
+    validate_mutable_hk_inputs(env, repo_root)
+    validate_hk_plan(env, repo_root)
+    return env
+
+
 def run_gates(receipt: Path, repo_root: Path) -> int:
     with receipt.with_suffix(".lock").open("a") as lock:
         try:
@@ -253,21 +280,7 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         head = clean_head(repo_root)
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
-        env = os.environ.copy()
-        for key in ("DOTFILES_DOCTOR_SCOPE", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
-            env.pop(key, None)
-        for key in (
-            "HK_SKIP_STEP",
-            "HK_SKIP_STEPS",
-            "HK_SKIP_HOOK",
-            "HK_SKIP_HOOKS",
-            "HK_EXCLUDE",
-            "HK_FILE",
-        ):
-            if env.get(key):
-                sys.exit(f"Unset {key} before qualifying the full local gates.")
-        validate_mutable_hk_inputs(env, repo_root)
-        validate_hk_plan(env, repo_root)
+        env = gate_input_environment(repo_root)
         if matches(receipt, head):
             if clean_head(repo_root) != head:
                 sys.exit(

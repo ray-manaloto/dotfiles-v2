@@ -50,6 +50,57 @@ re-add a rule the preset covers; change the preset instead.
 | `mise` version pins (`MISE_VER`, `mise-action`, `env:doctor`, `AGENTS.md`, skill prose) | regex managers here; they use the `jdx/mise` and `ghcr.io/jdx/mise` packages, so the preset's one `mise` group covers them |
 | apt pins `"apt:<pkg>" = "<version>"` in `config.container*.toml` | regex manager with the `deb` datasource |
 
+For GHCR Docker pins, `deps:bulk` reads the registry tag inventory and uses the
+configured Renovate `versioningTemplate` to select the newest matching tag. It
+then resolves that tag's manifest digest, including when only the digest changed.
+Registry pagination is accepted only for the same GHCR repository path, and the
+registry token is sent only after that check. The Scrutiny `-omnibus` tag uses
+this path instead of relying on a matching GitHub release.
+
+## Coordinated bulk updates
+
+Use Renovate for routine updates that fit its existing groups and checks. Use
+`mise run deps:bulk` when you want to discover and review a broad set of updates
+in one batch, especially when a dependency needs repository-specific fixups or
+lock regeneration. It prints a plan first and defaults to a dry run. Pass
+`--apply` to create one update worktree. `--ship` asks the task to invoke
+`pr:ship` after its local verification gates pass; the task cannot create the
+independent Stage 1 review or Stage 2 verification receipts that `pr:ship`
+requires for that exact commit. If the receipt gate stops the first
+`--apply --ship` run, keep the printed worktree and PR body, complete the
+receipt steps in the [shipping protocol](pr-shipping-protocol.md#steps), then
+resume from that same worktree with `MISE_YES=1 mise run gate:slot -- mise run pr:ship --title "chore(deps): update selected dependencies" --body-file <printed-pr-body-path> </dev/null`.
+Each `--apply` starts a new batch. If a run stops in `pending-commit`, do not
+start another batch. The JSON summary records the existing `branch`, expected
+parent `head`, and accepted `index_tree`. In that worktree, confirm
+`git rev-parse HEAD` equals `head`, `git symbolic-ref --short HEAD` equals
+`branch`, and `git write-tree` equals `index_tree`. Confirm `git diff --quiet` succeeds,
+`git ls-files --others --exclude-standard` lists no paths and the run directory
+contains a readable `pr-body.md` before retrying the commit:
+`git -C <worktree> commit -m "chore(deps): update selected dependencies"`.
+Afterward, confirm the commit has parent `head` and tree `index_tree` before
+running `mise run gate:slot -- mise run pr:ship-gates` from that worktree.
+Afterward, use the saved branch and PR body for shipping. If any identity
+differs, stop and inspect that worktree; do not apply the batch again.
+Incomplete discovery exits before the task creates a worktree. Majors require
+`--include-majors`. Select a held dependency with `--only <name>`, or include
+all held dependencies with `--include-held`. When selecting a new mise version,
+first run `mise self-update <version>` if the host binary is older.
+
+Before discovery and before every gate, `deps:bulk` compares the standalone
+host mise with the proposed checkout's root `mise.toml` `min_version`. If mise
+rejects `mise run deps:bulk` before the task starts, invoke the task script
+directly with the same options, for example `tasks/deps/bulk --dry-run`. It
+prints the required `mise self-update <version>` command and stops before
+discovery when the host version is too old. Run that command with the
+standalone binary (`~/.local/bin/mise self-update <version>` on the host or
+`/usr/local/bin/mise self-update <version>` in a container), then retry through
+`mise run deps:bulk`.
+
+Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
+single reviewed batch, and keep dashboard approval for the specific held items
+that require owner review.
+
 ## Known behaviours
 
 - There is no schedule window and no `timezone`; `minimumReleaseAge` is the settling guard. Merging is not time-limited
@@ -95,9 +146,11 @@ re-add a rule the preset covers; change the preset instead.
   pin is separately configured against Tailscale's `release-candidate` track
   with explicit `http:tailscale` URLs. The dependency audit reads that track
   only when the configured amd64 and arm64 URLs name the same channel and
-  pinned version. It matches archive links exactly and requires successful
-  availability checks for both architecture tarballs before reporting an
-  update. A transport failure or ambiguous channel is `unknown`; an older
+  pinned version. For bulk updates, `deps:bulk` also matches archive and `.sha256` sidecar URLs exactly and
+  requires successful availability checks for both architecture tarballs and
+  checksum sidecars before reporting an update. The isolated relock updates
+  both architecture URLs and checksum URLs for the selected channel before
+  writing the lock. A transport failure or ambiguous channel is `unknown`; an older
   channel version is not reported as an update. This avoids comparing a
   release-candidate pin against stale stable-track results.
   This does not change Renovate's stable-track hold policy; revisit that policy
