@@ -470,17 +470,16 @@ def fence_drops() -> str:
 def runner_config() -> str:
     installed = "/etc/gha-runner/runner.json"
     declared = Path.home() / ".config/mise/assets/pc/runner.json"
-    hint = "mise run pc:apply-system --apply --allow-runner-change"
     rows = ["slot  memory  cpus  state"]
     problems = []
+    drift = False
     try:
-        if run(
-            "sudo", "-n", "cmp", "-s", installed, str(declared), accepted=(0, 1)
-        ).returncode:
-            problems.append("installed runner config differs from source")
+        hashes = run("sudo", "-n", "sha256sum", installed, str(declared)).stdout
+        installed_hash, declared_hash = hashes.splitlines()
+        drift = installed_hash.split(" ", 1)[0] != declared_hash.split(" ", 1)[0]
     except ValueError as error:
         problems.append(
-            f"cannot compare installed and declared runner config ({error})"
+            f"cannot compare runner configs ({error}); fix the comparison probe"
         )
     try:
         inventory = run(
@@ -492,6 +491,8 @@ def runner_config() -> str:
             "[.key, (.value.memory // $d.memory), (.value.cpus // $d.cpus)] | @tsv",
             installed,
         )
+        if not inventory.stdout.strip():
+            raise ValueError("empty installed slot inventory")
         for line in inventory.stdout.splitlines():
             name, memory, cpus = line.split("\t")
             if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", name):
@@ -507,12 +508,21 @@ def runner_config() -> str:
                 f"{name}  {memory}  {cpus}  {state or 'unknown'}/{active or 'unknown'}"
             )
             if state != "enabled" or active != "active":
-                problems.append(f"{unit} requires enabled/active")
+                problems.append(
+                    f"{unit} is not enabled/active; inspect the unit and fix or re-qualify the slot"
+                )
     except ValueError as error:
-        problems.append(str(error))
+        problems.append(
+            f"cannot inspect installed slots ({error}); fix the inventory or service probe and re-check the candidate"
+        )
     table = "\n" + "\n".join(rows)
+    if drift:
+        message = "installed runner config differs from source"
+        if not problems:
+            message += "; run mise run pc:apply-system --apply --allow-runner-change"
+        problems.insert(0, message)
     if problems:
-        raise ValueError(", ".join(problems) + f"; run {hint}" + table)
+        raise ValueError(", ".join(problems) + table)
     return table
 
 

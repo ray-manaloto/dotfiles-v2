@@ -169,7 +169,9 @@ Owner rollout sequence:
 4. Reserve room for the candidate first. The four production slots currently use
    all 32 GiB. Qualification requires a reviewed capacity change before adding
    the disabled slot. Its temporary live configuration will show as drift in
-   `pc:doctor`; the next guarded apply restores the declared production table.
+   `pc:doctor`. Keep the candidate installed while fixing a failed probe or
+   re-qualifying a disabled slot. Applying the production table removes the
+   temporary slot.
    Add the disabled slot with the verified group ID. Run as the pc operator;
    the command contacts GitHub to reject a wrong group before atomically
    changing `/etc/gha-runner/runner.json`. It also dry-runs the candidate
