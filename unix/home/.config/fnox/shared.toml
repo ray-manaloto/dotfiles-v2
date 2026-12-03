@@ -55,6 +55,25 @@ PC_HUB_GRAFANA_VIEWER_PASSWORD = { provider = "doppler_dotfiles_dev_personal", v
 PC_LAN_HOST = { provider = "doppler_dotfiles_dev_personal", value = "PC_LAN_HOST", env = "exec", if_missing = "warn" }
 
 # Shared DOPPLER_TOKEN auth profile inherited by scoped profiles when invoked with `--no-defaults`.
+[profiles.offload-modal]
+inherits = ["doppler-auth"]
+
+[profiles.offload-modal.secrets]
+MODAL_TOKEN_ID = { provider = "doppler_dotfiles_dev_personal", value = "MODAL_TOKEN_ID", env = "exec" }
+MODAL_TOKEN_SECRET = { provider = "doppler_dotfiles_dev_personal", value = "MODAL_TOKEN_SECRET", env = "exec" }
+
+[profiles.offload-amd]
+inherits = ["doppler-auth"]
+
+[profiles.offload-amd.secrets]
+DIGITALOCEAN_ACCESS_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "OFFLOAD_AMD_DO_TOKEN", env = "exec" }
+
+[profiles.offload-oracle]
+inherits = ["doppler-auth"]
+
+[profiles.offload-oracle.secrets]
+OCI_CLI_KEY_CONTENT = { provider = "doppler_dotfiles_dev_personal", value = "OCI_CLI_KEY_CONTENT", env = "exec" }
+
 [profiles.doppler-auth.secrets]
 DOPPLER_TOKEN = { provider = "age", value = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBvenQvY0o3bGFPTVJkS2xqYmczYXVtZGpYbUNmNHNudVl1Tk1waVJ0bTM0CndHL29BWWpza3Y0S2MzYmFRWFlYYk9tbHVJVTlXSjFMTWIyK0c3UW1EbTAKLT4gV2guXC1ncmVhc2UgfVZ0WGIgfgpscTJNSEFSUVdBbFU4ZDN3MlVlYS90OHZadHBPdjc4Ci0tLSBsT2JNZUw3TUM5Nm02L3VtUjZyMm8vSHJVQklYWGRrcjZzdzlRak44OTJRCppGClEbYWrtucIUZUnMN7za4O2J0ESzPbktwzADDK2g1ezltbrRde+6xEBCuYVoctmaSW9jnVgCPaUyoahVJbD4glH0+0x9wcbHGMGwy7yXiZPJrgqH07IRV/ZAEX0=", env = false }
 

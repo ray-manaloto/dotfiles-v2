@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read  # check out the trusted default-branch reviewer code
       pull-requests: read  # read PR metadata and file patches via the REST API
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Up to four sequential review and triage requests (60 s HTTP timeout each).
     timeout-minutes: 10
     environment: openai-pr-review
@@ -107,7 +107,7 @@ jobs:
     if: ${{ needs.review.outputs.artifact != '' || needs.review.outputs.decline_note != '' }}
     permissions:
       pull-requests: write  # post the advisory comment
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 3
     steps:
       - name: Download the review

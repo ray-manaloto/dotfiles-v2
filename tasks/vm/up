@@ -92,7 +92,7 @@ fi
 ref="$(resolve_ref)"
 gh_token="$(github_token)"
 
-if ! tart list --quiet | grep -Fxq "${VM_NAME}"; then
+if ! tart list --quiet | grep -Fx "${VM_NAME}" >/dev/null; then
 	echo "Cloning ${BASE_IMAGE} -> ${VM_NAME}"
 	tart clone "${BASE_IMAGE}" "${VM_NAME}"
 	tart set "${VM_NAME}" --cpu 4 --memory 8192

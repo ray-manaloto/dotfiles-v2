@@ -19,7 +19,7 @@ dry_run="${usage_dry_run:-false}"
 	echo "hub:mac-pull-key: run this on the Mac" >&2
 	exit 1
 }
-printf '%s' "${alias_name}" | grep -qxE '[A-Za-z0-9][A-Za-z0-9._-]*' || {
+grep -qxE '[A-Za-z0-9][A-Za-z0-9._-]*' <<<"${alias_name}" || {
 	echo "hub:mac-pull-key: --alias must be a plain ssh alias" >&2
 	exit 1
 }
@@ -29,7 +29,7 @@ gate="${HOME}/.config/mise/assets/agentsview/pull-gate.sh"
 	echo "hub:mac-pull-key: ${gate} is missing or not executable; land the repo and sync ~/.config/mise first" >&2
 	exit 1
 }
-printf '%s' "${gate}" | grep -qxE '/[A-Za-z0-9._/+-]+' || {
+grep -qxE '/[A-Za-z0-9._/+-]+' <<<"${gate}" || {
 	echo "hub:mac-pull-key: gate path ${gate} has characters unsafe for authorized_keys" >&2
 	exit 1
 }
@@ -38,7 +38,7 @@ mac_dns="$(tailscale status --json | jq -er '.Self.DNSName | sub("\\.$"; "")')"
 mac_user="$(id -un)"
 mac_hostkey="$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
 hub_ip="$(ssh -o BatchMode=yes "${host}" 'tailscale ip -4 | head -n1' </dev/null)"
-printf '%s' "${hub_ip}" | grep -qxE '100\.([0-9]{1,3}\.){2}[0-9]{1,3}' || {
+grep -qxE '100\.([0-9]{1,3}\.){2}[0-9]{1,3}' <<<"${hub_ip}" || {
 	echo "hub:mac-pull-key: ${host} reported no tailnet IPv4 (${hub_ip:-empty})" >&2
 	exit 1
 }
@@ -81,7 +81,7 @@ cat "$key.pub"
 HUB
 )"
 pub="$(printf '%s\n' "${pub}" | tail -n1)"
-printf '%s' "${pub}" | grep -qxE 'ssh-ed25519 [A-Za-z0-9+/=]+ [^ ]+' || {
+grep -qxE 'ssh-ed25519 [A-Za-z0-9+/=]+ [^ ]+' <<<"${pub}" || {
 	echo "hub:mac-pull-key: ${host} returned no public key" >&2
 	exit 1
 }

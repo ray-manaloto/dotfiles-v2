@@ -33,6 +33,26 @@ REQUIRED_TEST = {
     "deny": ["tag:pc-x86:22"],
 }
 EXIT_OK, EXIT_MISSING, EXIT_ERROR = 0, 1, 2
+OFFLOAD_SOURCES = ["autogroup:admin", "tag:pc-x86"]
+OFFLOAD_GRANT = {"src": OFFLOAD_SOURCES, "dst": ["tag:offload"], "ip": ["tcp:22"]}
+OFFLOAD_SSH = {
+    "action": "accept",
+    "src": OFFLOAD_SOURCES,
+    "dst": ["tag:offload"],
+    "users": ["dev"],
+}
+OFFLOAD_TEST = {
+    "src": "tag:offload",
+    "deny": ["tag:pc-x86:22", "tag:pc-x86:443", "tag:dev-env:22"],
+}
+RULES = (
+    ("grants", REQUIRED_GRANT),
+    ("tests", REQUIRED_TEST),
+    ("grants", OFFLOAD_GRANT),
+    ("ssh", OFFLOAD_SSH),
+    ("tests", OFFLOAD_TEST),
+)
+OWNER_ENTRY = '"tag:offload": ["autogroup:admin"],'
 
 
 class PolicyError(RuntimeError):
@@ -148,7 +168,7 @@ def present(policy: dict, section: str, required: dict) -> bool:
     return isinstance(entries, list) and any(_same(e, required) for e in entries)
 
 
-def _top_level_key(text: str, key: str) -> int | None:
+def _top_level_key(text: str, key: str, opener: str = "[") -> int | None:
     """Index just after the `[` that opens top-level `key`'s array, or None if the key is absent."""
     events = list(_scan(text))
     needle = json.dumps(key)
@@ -158,9 +178,10 @@ def _top_level_key(text: str, key: str) -> int | None:
         rest = events[pos + 1 : pos + 3]
         if not rest or rest[0][1] != ":":
             continue  # a string value that happens to equal the key name, not the key
-        if len(rest) == 2 and rest[1][1] == "[":
+        if len(rest) == 2 and rest[1][1] == opener:
             return rest[1][0] + 1
-        raise PolicyError(f"top-level {key!r} is not an array")
+        expected = "an array" if opener == "[" else "an object"
+        raise PolicyError(f"top-level {key!r} is not {expected}")
     return None
 
 
@@ -192,13 +213,32 @@ def plan(text: str) -> tuple[str, list[str]]:
     """Return (new_text, missing_sections) after adding every missing required rule."""
     policy = to_json(text)
     new, missing = text, []
-    for section, required in (("grants", REQUIRED_GRANT), ("tests", REQUIRED_TEST)):
+    owners = policy.get("tagOwners", {})
+    if not isinstance(owners, dict):
+        raise PolicyError("tagOwners must be an object")
+    if "tag:offload" in owners:
+        if owners["tag:offload"] != ["autogroup:admin"]:
+            raise PolicyError("tag:offload has conflicting owners")
+    else:
+        at = _top_level_key(text, "tagOwners", "{")
+        block = f"\n\t\t{OWNER_ENTRY}"
+        if at is None:
+            at = next(
+                i + 1
+                for i, c, string, depth in _scan(text)
+                if c == "{" and not string and depth == 1
+            )
+            block = '\n\t"tagOwners": {' + block + "\n\t},"
+        new = text[:at] + block + text[at:]
+        missing.append("tagOwners")
+    for section, required in RULES:
         if not present(policy, section, required):
             new = insert(new, section, required)
-            missing.append(section)
+            if section not in missing:
+                missing.append(section)
     if missing:
         after = to_json(new)
-        for section, required in (("grants", REQUIRED_GRANT), ("tests", REQUIRED_TEST)):
+        for section, required in RULES:
             if not present(after, section, required):
                 raise PolicyError(f"internal: {section} rule still absent after insert")
     return new, missing
@@ -211,9 +251,9 @@ def added_lines(old: str, new: str) -> list[str]:
     that line; it is replaced by a count so emails, hosts and IPs never reach the terminal.
     """
     ours = (
-        {_render(r, "").strip() for r in (REQUIRED_GRANT, REQUIRED_TEST)}
-        | {f"{json.dumps(s)}: [" for s in ("grants", "tests")}
-        | {"],"}
+        {_render(r, "").strip() for _, r in RULES}
+        | {f"{json.dumps(s)}: [" for s, _ in RULES}
+        | {"],", "},", '"tagOwners": {', OWNER_ENTRY}
     )
     shown: list[str] = []
     hidden = 0
@@ -335,7 +375,7 @@ def _out(line: str) -> None:
 def run(apply: bool) -> int:
     text, etag = fetch()
     new, missing = plan(text)
-    for section in ("grants", "tests"):
+    for section in ("tagOwners", "grants", "tests", "ssh"):
         _out(
             f"tailnet-policy: {section} rule {'missing' if section in missing else 'present'}"
         )
