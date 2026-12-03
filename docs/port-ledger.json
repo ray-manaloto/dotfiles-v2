@@ -753,7 +753,7 @@
         "sha": null
       },
       "status": "ported",
-      "location": "hk.pkl",
+      "location": "tasks/py/privacy_scan.py",
       "slug": null,
       "notes": "hk private-paths-outgoing and betterleaks-commits. PR title/body scan remains pending (ship-body-scan).",
       "verified": "2026-11-30"
