@@ -176,6 +176,9 @@ def new_worktree(root, base, record=None):
                 environment={
                     "DOTFILES_BULK_UV_SCOPE": "1",
                     "DOTFILES_SKIP_HOST_TRUST": "1",
+                    "UV_EXCLUDE_NEWER": _uv_scoped_environment(root)[
+                        "UV_EXCLUDE_NEWER"
+                    ],
                 },
             )
         except (OSError, KeyboardInterrupt, subprocess.CalledProcessError) as exc:
@@ -339,6 +342,22 @@ def _prepare_discovery_python(checkout, scratch):
 def _uv_scoped_environment(root):
     """Clear uv's project and interpreter redirects, then pin this worktree."""
     root = Path(root).resolve()
+    exclude_newer = None
+    project_file = root / "pyproject.toml"
+    try:
+        project = tomllib.loads(project_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        project = {}
+    tool_config = project.get("tool", {})
+    uv_config = tool_config.get("uv", {}) if isinstance(tool_config, dict) else {}
+    if isinstance(uv_config, dict) and "exclude-newer" in uv_config:
+        value = uv_config["exclude-newer"]
+        if isinstance(value, str):
+            exclude_newer = value
+        elif value is False:
+            exclude_newer = "false"
+        else:
+            raise ValueError("project tool.uv.exclude-newer must be a string or false")
     return {
         "UV_WORKING_DIR": None,
         "UV_ENV_FILE": None,
@@ -348,6 +367,7 @@ def _uv_scoped_environment(root):
         "UV_CONFIG_FILE": "/dev/null",
         "UV_NO_CONFIG": "1",
         "UV_PYTHON_DOWNLOADS": "never",
+        "UV_EXCLUDE_NEWER": exclude_newer,
     }
 
 

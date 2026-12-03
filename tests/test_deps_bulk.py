@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -334,6 +335,48 @@ def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
     assert environment["UV_CACHE_DIR"].startswith(str(output))
     assert environment["HOME"].startswith(str(output))
     assert preflight_order == [("floor", checkout), ("prepare", checkout)]
+
+
+def test_private_discovery_sync_preserves_relative_exclude_newer_policy(
+    tmp_path, monkeypatch
+):
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is required for the offline project-policy regression")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text(
+        '[project]\nname = "policy-fixture"\nversion = "0.1.0"\n'
+        'requires-python = ">=3.15"\n\n'
+        '[tool.uv]\nexclude-newer = "1 hour"\n',
+        encoding="utf-8",
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path / "home"),
+        "UV_PROJECT": str(checkout),
+        "UV_PYTHON": str(Path(sys.executable).resolve()),
+        "UV_PYTHON_DOWNLOADS": "never",
+        "UV_CACHE_DIR": str(scratch / "lock-cache"),
+    }
+    subprocess.run(
+        [uv, "lock", "--offline"],
+        cwd=checkout,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lock = (checkout / "uv.lock").read_text(encoding="utf-8")
+    assert 'exclude-newer-span = "PT1H"' in lock
+
+    monkeypatch.setenv("UV_EXCLUDE_NEWER", "false")
+    bulk._prepare_discovery_python(checkout, scratch)
+
+    python = checkout / ".venv" / "bin" / "python"
+    assert python.is_file() and os.access(python, os.X_OK)
 
 
 def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
@@ -1226,13 +1269,20 @@ def test_snapshot_binds_head_index_worktree_and_rejects_hidden_index_flags(tmp_p
 
 
 def test_new_worktree_allocates_distinct_date_prefixed_branches(tmp_path, monkeypatch):
-    _git_repo(tmp_path, {"README": "base\n"})
+    _git_repo(
+        tmp_path,
+        {
+            "README": "base\n",
+            "pyproject.toml": '[tool.uv]\nexclude-newer = "1 hour"\n',
+        },
+    )
     original_command = bulk.command
     created = []
 
     def run(root, *args, **kwargs):
         if args[:3] == ("mise", "run", "worktree:new"):
             assert kwargs["environment"]["DOTFILES_SKIP_HOST_TRUST"] == "1"
+            assert kwargs["environment"]["UV_EXCLUDE_NEWER"] == "1 hour"
             slug = args[-1]
             target = tmp_path.parent / f"{slug}-checkout"
             subprocess.run(
@@ -1749,7 +1799,7 @@ def test_worktree_post_hook_clears_uv_redirects_for_initial_sync(tmp_path):
         "#!/usr/bin/env bash\n"
         'printf \'%s\\n\' "${UV_WORKING_DIR-unset}" "${UV_ENV_FILE-unset}" '
         '"${UV_PYTHON-unset}" "${UV_PROJECT-unset}" '
-        '"${UV_PROJECT_ENVIRONMENT-unset}" > "${CAPTURE}"\n',
+        '"${UV_PROJECT_ENVIRONMENT-unset}" "${UV_EXCLUDE_NEWER-unset}" > "${CAPTURE}"\n',
         encoding="utf-8",
     )
     mise.chmod(0o755)
@@ -1762,6 +1812,7 @@ def test_worktree_post_hook_clears_uv_redirects_for_initial_sync(tmp_path):
         UV_WORKING_DIR="/outside/project",
         UV_ENV_FILE="/outside/uv.env",
         UV_PYTHON="/outside/python",
+        UV_EXCLUDE_NEWER="1 hour",
     )
 
     subprocess.run(
@@ -1778,6 +1829,7 @@ def test_worktree_post_hook_clears_uv_redirects_for_initial_sync(tmp_path):
         "unset",
         str(tmp_path),
         str(tmp_path / ".venv"),
+        "1 hour",
     ]
 
 
