@@ -297,6 +297,13 @@ def _wrapper_env(tmp_path: Path, secrets: Path | None) -> tuple[dict[str, str], 
 {{ printf 'token=%s\\n' "${{GH_TOKEN:-<unset>}}"; printf 'github=%s\\n' "${{GITHUB_TOKEN:-<unset>}}"; printf 'argv=%s\\n' "$*"; }} >"{out}"
 """,
     )
+    _write_executable(
+        real / "mise",
+        f'''#!/bin/sh
+[ "$*" = "-C $HOME which --tool github-cli gh" ] || exit 1
+printf '%s\\n' "{real}/gh"
+''',
+    )
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()
     (wrapper_dir / "gh").write_bytes(GH_WRAPPER.read_bytes())

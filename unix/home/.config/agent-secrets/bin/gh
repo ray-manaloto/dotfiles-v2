@@ -4,28 +4,9 @@
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
 # `credential.https://github.com.helper = !gh auth git-credential`. With no token file this is plain gh.
-# Its own folder is found with built-ins only (no dirname), so it never runs itself.
-case "$0" in
-*/*) _as_self_dir="${0%/*}" ;;
-*) _as_self_dir=. ;;
-esac
-_as_self_dir="$(cd "${_as_self_dir}" 2>/dev/null && pwd -P)" || _as_self_dir=""
-_as_real=""
-_as_ifs="${IFS}"
-IFS=:
-set -f
-for _as_d in ${PATH}; do
-	[ -n "${_as_d}" ] || continue
-	[ -n "${_as_self_dir}" ] && [ "$(cd "${_as_d}" 2>/dev/null && pwd -P)" = "${_as_self_dir}" ] && continue
-	if [ -x "${_as_d}/gh" ] && [ ! -d "${_as_d}/gh" ]; then
-		_as_real="${_as_d}/gh"
-		break
-	fi
-done
-set +f
-IFS="${_as_ifs}"
-if [ -z "${_as_real}" ]; then
-	echo "gh: no gh found on PATH besides ${_as_self_dir:-this wrapper}" >&2
+# Resolve the pinned executable from the user's managed config before reading the token.
+if ! _as_real="$(mise -C "${HOME}" which --tool github-cli gh)" || [ ! -x "${_as_real}" ]; then
+	echo "gh: no gh found in the managed github-cli installation" >&2
 	exit 127
 fi
 # AGENT_SECRETS_DIR (tests, or a guest with its folder elsewhere) is checked first.
@@ -42,5 +23,5 @@ for _as_dir in ${AGENT_SECRETS_DIR:+"${AGENT_SECRETS_DIR}"} /run/agent-secrets "
 		break
 	fi
 done
-unset _as_self_dir _as_ifs _as_d _as_dir _as_tok
+unset _as_dir _as_tok
 exec "${_as_real}" "$@"
