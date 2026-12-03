@@ -563,7 +563,7 @@ run_doctor() {
 	printf '\n'
 	out="$(run_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/plan-doctor.sh")"
 	printf '%s\n' "${out}"
-	if printf '%s\n' "${out}" | grep -q '^FAIL '; then
+	if grep -q '^FAIL ' <<<"${out}"; then
 		return 1
 	fi
 	return 0
