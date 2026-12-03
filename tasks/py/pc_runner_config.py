@@ -18,7 +18,9 @@ def unique_keys(pairs):
 
 
 def memory_bytes(value, units):
-    match = re.fullmatch(rf"([1-9][0-9]*)([{units}]?)", str(value))
+    if not isinstance(value, str):
+        raise ValueError("memory limit must be a string")
+    match = re.fullmatch(rf"([1-9][0-9]*)([{units}]?)", value)
     if not match:
         raise ValueError(f"invalid memory limit: {value!r}")
     return int(match[1]) * 1024 ** (
