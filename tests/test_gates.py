@@ -5443,3 +5443,34 @@ def test_codex_daemon_guest_ignores_host_processes_under_pid_host(
     # 102 lives in another mount namespace (the host or a sibling guest).
     assert "pid 101" in warnings[0] and "pid 102" not in warnings[0]
     assert "`kill 101`" in warnings[0] and "pkill" not in warnings[0]
+
+
+def test_codex_daemon_guest_never_advises_killing_an_unverifiable_pid(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    (proc / "self" / "ns").mkdir(parents=True)
+    (proc / "self" / "ns" / "mnt").symlink_to("mnt:[1]")
+    # pid 101 is ours; pid 102's namespace link is unreadable (no /proc/102 entry).
+    (proc / "101" / "ns").mkdir(parents=True)
+    (proc / "101" / "ns" / "mnt").symlink_to("mnt:[1]")
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 2
+    assert "`kill 101`" in warnings[0] and "102" not in warnings[0]
+    assert "could not verify" in warnings[1] and "102" in warnings[1]
+    assert "kill 102" not in warnings[1]
+
+    # Only unverifiable daemons: a warning, but no kill advice at all.
+    (proc / "101" / "ns" / "mnt").unlink()
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "kill 10" not in warnings[0]

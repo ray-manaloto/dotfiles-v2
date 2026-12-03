@@ -4955,15 +4955,22 @@ def _codex_daemon_pids(ps_rows: str) -> dict[int, str]:
 _PROC = Path("/proc")
 
 
-def _in_own_mount_ns(pid: int) -> bool:
+def _in_own_mount_ns(pid: int) -> bool | None:
     """Whether `pid` shares this process's mount namespace. Development guests run with
-    --pid host (D46), so `ps -A` also lists the host's and sibling guests' processes. An
-    unreadable namespace link counts as ours: the check stays fail-closed."""
+    --pid host (D46), so `ps -A` also lists the host's and sibling guests' processes.
+
+    True when there are no namespaces to compare (no readable /proc/self/ns/mnt, e.g. the
+    macOS Tart VM, where every listed process is local). None when this process has a
+    namespace but `pid`'s link is unreadable (another user's process, or one that exited):
+    ownership is unverifiable, so it must never get kill advice."""
     try:
         mine = os.readlink(_PROC / "self" / "ns" / "mnt")
-        theirs = os.readlink(_PROC / str(pid) / "ns" / "mnt")
     except OSError:
         return True
+    try:
+        theirs = os.readlink(_PROC / str(pid) / "ns" / "mnt")
+    except OSError:
+        return None
     return mine == theirs
 
 
@@ -4992,21 +4999,29 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
         return [
             f"codex-daemon-guest: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
         ], ""
-    pids = {
-        pid: started
-        for pid, started in _codex_daemon_pids(ps.stdout).items()
-        if _in_own_mount_ns(pid)
-    }
-    if not pids:
+    found = _codex_daemon_pids(ps.stdout)
+    owned = {pid: found[pid] for pid in found if _in_own_mount_ns(pid) is True}
+    unverifiable = sorted(pid for pid in found if _in_own_mount_ns(pid) is None)
+    warnings: list[str] = []
+    if owned:
+        listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(owned.items()))
+        kill = " ".join(str(p) for p in sorted(owned))
+        warnings.append(
+            f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
+            "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
+            f"`kill {kill}` (this guest's processes only; guests share the host PID namespace), "
+            "then start guest Codex with `codex --no-daemon`."
+        )
+    if unverifiable:
+        # Never advise killing a process that may belong to the host or a sibling guest.
+        warnings.append(
+            "codex-daemon-guest: could not verify which guest owns codex app-server pid(s) "
+            f"{', '.join(map(str, unverifiable))} (mount namespace unreadable); not listed for "
+            "`kill`. Check them with `codex app-server daemon stop` inside the guest that started them."
+        )
+    if not warnings:
         return [], "no codex app-server daemon in this guest"
-    listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(pids.items()))
-    kill = " ".join(str(p) for p in sorted(pids))
-    return [
-        f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
-        "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
-        f"`kill {kill}` (this guest's processes only; guests share the host PID namespace), "
-        "then start guest Codex with `codex --no-daemon`."
-    ], ""
+    return warnings, ""
 
 
 def check_agentsview_pc_only() -> tuple[list[str], str]:
