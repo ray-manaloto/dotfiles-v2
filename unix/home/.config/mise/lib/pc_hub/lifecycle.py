@@ -459,11 +459,14 @@ def lgtm_otlp_auth_ready(ctx: Ctx) -> bool:
     try:
         producer = (secret_dir / "otel_ingest_token").read_bytes()
         hop = (secret_dir / "otel_hop_token").read_bytes()
-        if not producer or not hop or producer == hop:
-            return False
-        producer.decode("ascii", "strict")
-        hop.decode("ascii", "strict")
-    except OSError, UnicodeError:
+    except OSError:
+        return False
+    if (
+        not producer
+        or not hop
+        or producer == hop
+        or not (producer.isascii() and hop.isascii())
+    ):
         return False
     inspected = ctx.runner(
         [
@@ -575,7 +578,7 @@ def require_safe_collector_activation(ctx: Ctx) -> None:
         )
     try:
         fact = json.loads(res.out)
-    except TypeError, ValueError:
+    except ValueError:
         _refuse_b2_activation(
             "cannot parse the running collector's credential mount state"
         )
