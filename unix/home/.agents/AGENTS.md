@@ -152,8 +152,8 @@ select the personal login with `--owner --project dotfiles --config pc`.
 - **Remote Linux host (`pc`) upgrades:** Upgrade `pc` only with owner approval
   via `OMARCHY_PATH=/usr/share/omarchy omarchy update -y` instead of
   `pacman -Syu`.
-- **Sunset repositories:** `ray-manaloto/cpp-standard` and the legacy
-  `ray-manaloto/dotfiles` are read-only. File and fix in `dotfiles-v2`.
+- **Sunset repositories:** `ray-manaloto/cpp-standard` and
+  `ray-manaloto/dotfiles-legacy` are archived. File and fix in `dotfiles-v2`.
 - **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see
   `docs/pc-machine-bootstrap.md`).
 
