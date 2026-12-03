@@ -60,7 +60,10 @@ def test_clean_project_passes_and_empty_project_is_a_noop(tmp_path: Path) -> Non
         {
             ".claude/settings.json": {
                 "permissions": {"allow": ["Bash(ls -l)"], "deny": ["Bash(rm -rf *)"]},
-                "enabledPlugins": {"skills@ray-manaloto-skills": True},
+                "enabledPlugins": {
+                    "skills@ray-manaloto-skills": True,
+                    "unlisted-project-plugin": True,
+                },
             },
             ".mcp.json": {"mcpServers": {"disabled-one": {"disabled": True}}},
             ".codex/config.toml": 'model = "x"\n[mcp_servers.off]\nenabled = false\n',

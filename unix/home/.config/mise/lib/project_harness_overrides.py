@@ -21,8 +21,8 @@ Scanned (fixed root-level paths, never a recursive walk):
             decisions only WARN (printed as `WARN ...`, exit 0). No remote, any owned or
             unclassifiable remote, a non-root directory, or a failed git lookup stays strict.
             cli/skill decisions and every other rule fail in all checkouts.
-  plugin    a plugin enabled that the policy does not `keep`, or disabled although the global
-            manifest (assets/reviewer-plugins.json) requires it for that harness
+  plugin    an enabled plugin with a deny, cli or skill policy decision, or a disabled plugin
+            required by the global manifest (assets/reviewer-plugins.json). Unlisted plugins pass.
   pin       a version/commit pin on a plugin, marketplace or the harness update channel
             (harnesses and plugins stay always-latest)
   safety    a project value that wins over the global and weakens it: disableAllHooks,
