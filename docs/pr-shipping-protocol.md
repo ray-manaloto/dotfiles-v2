@@ -144,6 +144,8 @@ ambiguous and has produced live settings without owner approval.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
+   Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
+   exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
    Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
    non-draft open and ready-for-review events. Batch review fixes into one push per reviewed head.
    Managed Claude settings deny every direct push (`Bash(* push *)`

@@ -581,7 +581,9 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     runs = [
         r
         for r in out.get("workflow_runs") or []
-        if r.get("head_sha") == args.sha and run_targets_pr(r, args.pr)
+        if r.get("head_sha") == args.sha
+        and r.get("conclusion") != "skipped"
+        and run_targets_pr(r, args.pr)
     ]
     if runs:
         latest = max(
@@ -603,15 +605,31 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     workflow = f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}"
     title = f"OpenAI review PR {args.pr} head {args.sha}"
     endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
-    for page in gh_pages(endpoint):
-        for candidate in page["workflow_runs"]:
+    page = 1
+    while True:
+        candidates = gh_json(["api", f"{endpoint}&page={page}"])["workflow_runs"]
+        for candidate in candidates:
+            if candidate.get("head_branch") != "main":
+                continue
+            name = candidate.get("display_title")
             if (
-                candidate.get("display_title") == title
-                and candidate.get("head_branch") == "main"
+                name in {"Manual OpenAI review", "OpenAI PR review"}
+                and candidate.get("conclusion") == "success"
             ):
+                # Older and ad hoc dispatches omit expected_head from the title.
+                # Only this run's exact PR/head artifact establishes its identity.
+                marks = review_marks(args, repo, candidate)
+                if marks:
+                    return classify_review_run(
+                        args, repo, issue_comments, candidate, marks
+                    )
+            if name == title:
                 if candidate["status"] == "completed" or args.dry_run:
                     return classify_review_run(args, repo, issue_comments, candidate)
                 return wait_for_review(args, repo, candidate["id"])
+        if len(candidates) < 100:
+            break
+        page += 1
 
     if args.dry_run or args.skip_openai_review:
         return verdict
@@ -675,17 +693,7 @@ def wait_for_review(args, repo, run_id):
     return classify_review_run(args, repo, comments, latest)
 
 
-def classify_review_run(args, repo, issue_comments, latest):
-    if latest.get("status") != "completed":
-        return {
-            "kind": "running",
-            "detail": f"run {latest.get('id')} is {latest.get('status')}",
-        }
-    if latest.get("conclusion") != "success":
-        return {
-            "kind": "failed",
-            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
-        }
+def review_marks(args, repo, latest):
     artifacts = (
         gh_json(
             ["api", f"repos/{repo['name']}/actions/runs/{latest['id']}/artifacts"]
@@ -699,7 +707,22 @@ def classify_review_run(args, repo, issue_comments, latest):
         + re.escape(args.sha)
         + r"-(ready|empty|untriaged)$"
     )
-    marks = [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
+    return [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
+
+
+def classify_review_run(args, repo, issue_comments, latest, marks=None):
+    if latest.get("status") != "completed":
+        return {
+            "kind": "running",
+            "detail": f"run {latest.get('id')} is {latest.get('status')}",
+        }
+    if latest.get("conclusion") != "success":
+        return {
+            "kind": "failed",
+            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
+        }
+    if marks is None:
+        marks = review_marks(args, repo, latest)
     advisories = [
         c
         for c in issue_comments

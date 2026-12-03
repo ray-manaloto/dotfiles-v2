@@ -17,6 +17,7 @@ ancestor there is nothing to judge here: the hk pre-push `review-receipts` step 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -420,9 +421,50 @@ def check_errors_table(
     ]
 
 
+def draft_receipt_error(root: Path, common: Path, head: str, base: str) -> str:
+    """Check the exact report for promotion, including a re-recorded clean base merge."""
+    entry = load_receipts(common).get(head, {})
+    report = entry.get("review_report") or {}
+    path = root / (report.get("path") or "")
+    if (
+        entry.get("commit_sha") != head
+        or entry.get("tree_sha") != _git(root, "rev-parse", "HEAD^{tree}")[1]
+        or not path.is_file()
+        or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
+    ):
+        return f"record Stage 1 for {head} before marking the draft ready"
+    if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")) and (
+        os.environ.get("CLAUDECODE") or os.environ.get("AGY_CLI_LOG_PID")
+    ):
+        return ""
+    pool = re.fullmatch(r"agy-stage1-([0-9a-f]{8})\.md", path.name)
+    if pool:
+        reviewed = _git(root, "rev-parse", "--verify", f"{pool[1]}^{{commit}}")[1]
+        if reviewed != head and unreviewed_commits(root, reviewed, head, base):
+            return "the pool verdict predates unreviewed changes"
+        queue = Path.home() / "dev/tmp/agy-review-queue"
+        for result in queue.glob(f"*-{pool[1]}.result.json"):
+            verdict = json.loads(result.read_bytes())
+            if (
+                verdict.get("verdict") == "PASS"
+                and verdict.get("sha", reviewed) == reviewed
+                and (root / (verdict.get("report") or "")).resolve() == path.resolve()
+            ):
+                return ""
+        return "no passing agy pool result for the recorded report"
+    timeout = re.fullmatch(
+        r"review:stage1 fallback: agy request unclaimed for ([0-9]{1,12}) seconds",
+        entry.get("summary", ""),
+    )
+    if timeout and int(timeout[1]) > 1800:
+        return ""
+    return "an agy pool receipt or a recorded unclaimed timeout over 1800 seconds is required"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
+    parser.add_argument("--draft-receipt", action="store_true")
     parser.add_argument(
         "--base",
         help="Target branch on origin (default: main, or master for legacy repos)",
@@ -430,12 +472,16 @@ def main() -> int:
     args = parser.parse_args()
     rc, top = _git(Path(args.repo), "rev-parse", "--show-toplevel")
     if rc != 0:
+        if args.draft_receipt:
+            return 4
         return 0
     root = Path(top)
     _, head = _git(root, "rev-parse", "HEAD")
     _, branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     _, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not head or not branch.startswith("wt/") or not common:
+        if args.draft_receipt:
+            return 4
         return 0
     bases = [args.base] if args.base is not None else ["main", "master"]
     for name in bases:
@@ -452,6 +498,15 @@ def main() -> int:
                 "expected an existing remote-tracking base distinct from the current branch"
             )
         base = None
+    if args.draft_receipt:
+        try:
+            error = draft_receipt_error(root, Path(common), head, base or "origin/main")
+        except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+            error = f"unreadable draft promotion receipt: {exc}"
+        if error:
+            sys.stderr.write(f"pr:ship: {error}\n")
+            return 4
+        return 0
     problems = check_stale(root, Path(common), head, branch, base)
     if not problems:
         problems = check_errors_table(root, Path(common), head, base)

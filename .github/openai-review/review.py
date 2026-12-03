@@ -756,7 +756,7 @@ def run(env, send=None):
     pr = send(pr_url, gh_token)
     base, head, count, private = identity(pr, repo)
     note_base = expected_base if automatic else base
-    note_head = expected_head if automatic else head
+    note_head = expected_head or head
     try:
         if (
             pr["state"] != "open"

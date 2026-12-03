@@ -642,7 +642,10 @@ def test_openai_run_for_other_sha_does_not_count(tmp_path):
     assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
 
 
-@pytest.mark.parametrize("existing", ["none", "manual", "automatic"])
+@pytest.mark.parametrize(
+    "existing",
+    ["none", "manual", "legacy", "automatic", "skipped", "skipped-and-manual", "saved"],
+)
 def test_finish_requests_only_missing_review(tmp_path, existing):
     f = make_fx(tmp_path)
     completed = {
@@ -652,17 +655,38 @@ def test_finish_requests_only_missing_review(tmp_path, existing):
         "head_branch": "main",
         "display_title": f"OpenAI review PR 9 head {f.sha}",
     }
+    if existing == "legacy":
+        completed["display_title"] = "Manual OpenAI review"
     if existing != "automatic":
-        f.put(
-            "runs.json", {"workflow_runs": [completed] if existing == "manual" else []}
+        runs = (
+            [completed]
+            if existing in {"manual", "legacy", "skipped-and-manual"}
+            else []
         )
+        if existing.startswith("skipped"):
+            runs.append(
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "skipped",
+                }
+            )
+        f.put("runs.json", {"workflow_runs": runs})
+        f.put(
+            "artifacts.json",
+            {"artifacts": [{"name": f"openai-review-manual-9-main-{f.sha}-empty"}]},
+        )
+    if existing == "saved":
+        (f.main / ".git" / f"pr-review-9-{f.sha}.run").write_text("81")
     f.put("dispatch.json", {"workflow_run_id": 81})
     f.put("dispatched-run.json", completed)
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
-    assert f.log().count("/dispatches") == int(existing == "none")
-    assert ("gh:watch-run" in f.log()) == (existing == "none")
-    if existing == "none":
+    dispatch = existing in {"none", "skipped"}
+    assert f.log().count("/dispatches") == int(dispatch)
+    assert ("gh:watch-run" in f.log()) == (dispatch or existing == "saved")
+    if dispatch:
         assert f"inputs[expected_head]={f.sha}" in f.log()
         assert f.log().index("gh:watch-run") < f.log().index("pr merge")
 

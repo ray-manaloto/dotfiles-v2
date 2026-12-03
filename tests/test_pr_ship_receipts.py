@@ -167,6 +167,9 @@ def repo(tmp_path: Path) -> Repo:
         ("missing", None, False),
         ("agy", None, True),
         ("agy-pending", None, False),
+        ("agy-merge", None, True),
+        ("agy-unreviewed", None, False),
+        ("claude", None, True),
         ("stage1", None, False),
         ("stage1", 1800, False),
         ("stage1", 1801, True),
@@ -175,7 +178,7 @@ def repo(tmp_path: Path) -> Repo:
 def test_ship_creates_draft_and_promotes_only_reviewed_head(
     repo, tmp_path, source, elapsed, ready
 ):
-    head = repo.commit("f.txt", "reviewed content")
+    head = repo.commit("README.md", "reviewed content")
     repo.plan(EMPTY_TABLE)
     if source != "missing":
         report = Path(repo.report(head, None))
@@ -183,7 +186,7 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
             pool_report = report.with_name(f"agy-stage1-{head[:8]}.md")
             (repo.work / report).rename(repo.work / pool_report)
             report = pool_report
-            if source == "agy":
+            if source != "agy-pending":
                 queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
                 queue.mkdir(parents=True)
                 (queue / f"demo-{head[:8]}.result.json").write_text(
@@ -195,6 +198,19 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
                         }
                     )
                 )
+        if source in {"agy-merge", "agy-unreviewed"}:
+            reviewed = head
+            if source == "agy-merge":
+                repo.git("switch", "main")
+                repo.commit("base.txt", "upstream change")
+                repo.git("push", "origin", "main")
+                repo.git("switch", "wt/demo")
+                repo.git("merge", "--no-edit", "origin/main")
+                head = repo.git("rev-parse", "HEAD")
+            else:
+                head = repo.commit("README.md", "unreviewed change")
+            path = repo.work / report
+            path.write_text(path.read_text().replace(reviewed, head))
         summary = (
             "round 1 clean"
             if elapsed is None
@@ -232,6 +248,9 @@ echo READY
         cwd=repo.work,
         env={
             **repo.env,
+            "CLAUDECODE": "1" if source == "claude" else "",
+            "CODEX_THREAD_ID": "" if source == "claude" else "test-codex",
+            "CODEX_SESSION_ID": "",
             "PATH": f"{tmp_path}:{repo.env['PATH']}",
             "DOTFILES_SHIPKIT_BIN": str(shipkit),
         },
@@ -242,7 +261,7 @@ echo READY
     assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
     assert commands[1].startswith("pr view ")
     assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
-    assert (result.returncode == 0) == ready, result.stderr
+    assert result.returncode == (0 if ready else 4), result.stderr
 
 
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(

@@ -1084,15 +1084,17 @@ class ReviewTests(unittest.TestCase):
     def test_mismatched_event_keeps_original_head_for_note(self):
         pull = pr()
         pull["head"] = {"sha": "c" * 40, "repo": {"full_name": "example/repo"}}
-        send = Mock(return_value=pull)
-        self.assert_decline(
-            "The PR closed, moved, or does not match the event.",
-            send,
-            GITHUB_EVENT_NAME="pull_request_target",
-            EXPECTED_HEAD="a" * 40,
-            EXPECTED_BASE="b" * 40,
-        )
-        send.assert_called_once()
+        for event in ("pull_request_target", "workflow_dispatch"):
+            with self.subTest(event=event):
+                send = Mock(return_value=pull)
+                self.assert_decline(
+                    "The PR closed, moved, or does not match the event.",
+                    send,
+                    GITHUB_EVENT_NAME=event,
+                    EXPECTED_HEAD="a" * 40,
+                    EXPECTED_BASE="b" * 40,
+                )
+                send.assert_called_once()
 
     def test_genuine_faults_fail_at_the_entry_point(self):
         malformed = item()
