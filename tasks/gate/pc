@@ -99,7 +99,7 @@ export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise
 export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}"
 mkdir -p ../install-home
 env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
-	HOME="$PWD/../install-home" mise install --locked
+	HOME="$PWD/../install-home" MISE_CEILING_PATHS="${PWD%/*}" mise install --locked
 exec mise exec -- uv run --locked pytest -c pyproject.toml -n auto --junitxml=../junit.xml
 CHECK
 GUEST
