@@ -22,10 +22,12 @@ from codex_trust.sessions import (
     record_trust_change,
 )
 from codex_trust.trust import legacy_trust_path, list_stale_sessions
-from dotfiles_py.generated import (
+from dotfiles_py.generated.codex_hook_probe_schema import (
+    ProbeErrorCode,
+)
+from dotfiles_py.generated.codex_trust_schema import (
     CodexTrustErrorCode,
     CodexTrustReturnCode,
-    ProbeErrorCode,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
