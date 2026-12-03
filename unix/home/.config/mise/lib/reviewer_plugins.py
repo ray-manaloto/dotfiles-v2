@@ -960,7 +960,8 @@ def main(argv: list[str] | None = None) -> int:
             and line.endswith(": rc=0")
             for line in log
         )
-        if changed:
+        host = _platform(home)
+        if changed and host["os"] == "macos" and host["env"] == "host":
             restart = subprocess.run(
                 ["mise", "run", "-q", "codex:restart-stale", "--plugin-changed"],
                 check=False,
