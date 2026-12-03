@@ -3,7 +3,7 @@ def port: type == "number" and floor == . and . >= 1024 and . <= 65535;
 def distinct: length == (unique | length);
 if type != "array" or length == 0
   or (all(.[]; (keys == ["guest","proxy","udp"])
-    and (.guest | test("^(dotfiles-v2|proj-[a-z0-9][a-z0-9-]*)$"))
+    and (.guest | test("\\A(dotfiles-v2|proj-[a-z0-9][a-z0-9-]*)\\z"))
     and (.udp | port and . != 41641) and (.proxy | port and . != 1055)) | not)
   or (map(.guest) | distinct | not)
   or (map(.udp) | distinct | not)

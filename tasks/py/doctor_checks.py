@@ -4952,6 +4952,21 @@ def _codex_daemon_pids(ps_rows: str) -> dict[int, str]:
     return found
 
 
+_PROC = Path("/proc")
+
+
+def _in_own_mount_ns(pid: int) -> bool:
+    """Whether `pid` shares this process's mount namespace. Development guests run with
+    --pid host (D46), so `ps -A` also lists the host's and sibling guests' processes. An
+    unreadable namespace link counts as ours: the check stays fail-closed."""
+    try:
+        mine = os.readlink(_PROC / "self" / "ns" / "mnt")
+        theirs = os.readlink(_PROC / str(pid) / "ns" / "mnt")
+    except OSError:
+        return True
+    return mine == theirs
+
+
 def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
     """Warn-only: a `codex app-server` daemon in a guest re-syncs plugins and can silently
     invalidate the owner's Codex /hooks trust (seen 2026-11-28: plain `codex` started one in the
@@ -4977,15 +4992,20 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
         return [
             f"codex-daemon-guest: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
         ], ""
-    pids = _codex_daemon_pids(ps.stdout)
+    pids = {
+        pid: started
+        for pid, started in _codex_daemon_pids(ps.stdout).items()
+        if _in_own_mount_ns(pid)
+    }
     if not pids:
         return [], "no codex app-server daemon in this guest"
     listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(pids.items()))
+    kill = " ".join(str(p) for p in sorted(pids))
     return [
         f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
         "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
-        "`pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with "
-        "`codex --no-daemon`."
+        f"`kill {kill}` (this guest's processes only; guests share the host PID namespace), "
+        "then start guest Codex with `codex --no-daemon`."
     ], ""
 
 

@@ -81,7 +81,7 @@ trap cleanup EXIT
 if [[ -n ${json_out} && ${json_out} != /* ]]; then
 	json_out="${PWD}/${json_out}"
 fi
-cp -r "${probes}"/. "${PROBE}"/
+cp -R "${probes}"/. "${PROBE}"/
 cd "${PROBE}" || exit 2
 
 pass_cnt=0
@@ -854,7 +854,7 @@ if want R4; then
 	printf 'int dot(const int*a,const int*b,int n){int s=0;for(int i=0;i<n;++i)s+=a[i]*b[i];return s;}\n' >"${PROBE}/k.cpp"
 	[[ ${ARCH} == "aarch64" ]] && cpu=apple-m2 cf=-mcpu=apple-m2 || cpu=znver3 cf=-march=znver3
 	o="$("${L}" -O2 "${cf}" -S "${PROBE}/k.cpp" -o "${PROBE}/k.s" 2>&1 &&
-		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | grep -m1 Iterations || true)"
+		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | awk '/Iterations/ { print; exit }' || true)"
 	[[ ${o} == *100* ]] &&
 		res R4 PASS "llvm-mca-23 -mcpu=${cpu}: Iterations 100" ||
 		res R4 FAIL "llvm-mca-23 failed: ${o:-empty}"
@@ -895,6 +895,20 @@ if want R8; then
 	fi
 fi
 
+# kfs_mounted TYPE PATH: is a TYPE filesystem mounted at PATH? Sets kfs_rc (findmnt's
+# status: 1 = not mounted) and kfs_why; a missing or failing findmnt is never "absent".
+kfs_mounted() {
+	if ! command -v findmnt >/dev/null; then
+		kfs_rc=127 kfs_why="findmnt is not installed"
+		return 1
+	fi
+	kfs_rc=0
+	kfs_why="$(findmnt -n -t "$1" -M "$2" 2>&1 >/dev/null)" || kfs_rc=$?
+	[[ ${kfs_rc} -eq 0 ]] && return 0
+	[[ ${kfs_rc} -eq 1 ]] && kfs_why="$1 is not mounted" || kfs_why="findmnt exited ${kfs_rc}: ${kfs_why}"
+	return 1
+}
+
 # R9/R10: tracefs and bpffs are root-only on the host (mode 0700), so as on a
 # workstation the developer reaches them through passwordless sudo (D46).
 if want R9; then
@@ -902,14 +916,19 @@ if want R9; then
 		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
 	elif ! sudo -n true 2>/dev/null; then
 		res R9 FAIL "passwordless sudo unavailable for $(id -un)"
-	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
+	elif ! kfs_mounted tracefs /sys/kernel/tracing; then
 		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
-		[[ ${probe_target} == local ]] && res R9 N/A "unsupported-on-target: eBPF needs the pc tracefs bind" ||
-			res R9 FAIL "tracefs is not mounted at /sys/kernel/tracing"
+		[[ ${probe_target} == local && -n ${CERT_TARGET:-} && ${kfs_rc} -eq 1 ]] &&
+			res R9 N/A "unsupported-on-target: eBPF needs the pc tracefs bind" ||
+			res R9 FAIL "tracefs at /sys/kernel/tracing: ${kfs_why}"
+	elif ! kfs_mounted debugfs /sys/kernel/debug || [[ -z "$(sudo -n ls -A /sys/kernel/debug 2>/dev/null)" ]]; then
+		res R9 FAIL "debugfs at /sys/kernel/debug: ${kfs_why:-not listable through sudo}"
+	elif ! kfs_mounted bpf /sys/fs/bpf || ! sudo -n test -w /sys/fs/bpf; then
+		res R9 FAIL "bpffs at /sys/fs/bpf: ${kfs_why:-not writable through sudo}"
 	elif [[ ! -r ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux} ]]; then
 		res R9 FAIL "kernel BTF unavailable at ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux}"
-	elif o="$(timeout 30 sudo -n bpftrace -q -e 'tracepoint:sched:sched_process_exec /pid == cpid/ { printf("cert-bpf-ok\n"); exit(); }' -c /usr/bin/true 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
-		res R9 PASS "sudo bpftrace attached a tracepoint program"
+	elif o="$(sudo -n timeout -k 5 30 bpftrace -q -e 'tracepoint:sched:sched_process_exec /pid == cpid/ { printf("cert-bpf-ok\n"); exit(); }' -c /usr/bin/true 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
+		res R9 PASS "debugfs and bpffs usable; sudo bpftrace attached a tracepoint program"
 	else
 		res R9 FAIL "bpftrace: ${o}"
 	fi
@@ -920,18 +939,19 @@ if want R10; then
 		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
 	elif ! sudo -n true 2>/dev/null; then
 		res R10 FAIL "passwordless sudo unavailable for $(id -un)"
-	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
+	elif ! kfs_mounted tracefs /sys/kernel/tracing; then
 		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
-		[[ ${probe_target} == local ]] && res R10 N/A "unsupported-on-target: system-wide perf needs the pc tracefs bind" ||
-			res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
+		[[ ${probe_target} == local && -n ${CERT_TARGET:-} && ${kfs_rc} -eq 1 ]] &&
+			res R10 N/A "unsupported-on-target: system-wide perf needs the pc tracefs bind" ||
+			res R10 FAIL "tracefs at /sys/kernel/tracing: ${kfs_why}"
 	else
 		# Exercise all CPUs with an event filter specific to this run's executable.
 		# A script, not a /bin/true link: Ubuntu's uutils multicall binary rejects a
 		# foreign argv[0].
 		if printf '#!/bin/sh\nexit 0\n' >"${PROBE}/perf-child" && chmod 0755 "${PROBE}/perf-child" &&
-			o="$(timeout 20 sudo -n perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
+			o="$(sudo -n timeout -k 5 20 perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
 				--filter "filename == \"${PROBE}/perf-child\"" -- "${PROBE}/perf-child" 2>&1)" &&
-			o="$(timeout 15 sudo -n perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
+			o="$(sudo -n timeout -k 5 15 perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
 			grep -Fq "filename=${PROBE}/perf-child" <<<"${o}"; then
 			res R10 PASS "sudo perf record -a captured the probe exec tracepoint"
 		else

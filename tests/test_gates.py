@@ -5420,3 +5420,26 @@ def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None
     errs = doc_mod.check_mise_lock_integrity(tmp_path)
     assert any("platforms.macos-arm64" in e for e in errs)
     assert not any("platforms.linux-x64" in e for e in errs)
+
+
+def test_codex_daemon_guest_ignores_host_processes_under_pid_host(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    for pid, ns in (("self", "mnt:[1]"), ("101", "mnt:[1]"), ("102", "mnt:[2]")):
+        (proc / pid / "ns").mkdir(parents=True)
+        (proc / pid / "ns" / "mnt").symlink_to(ns)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 1
+    # 102 lives in another mount namespace (the host or a sibling guest).
+    assert "pid 101" in warnings[0] and "pid 102" not in warnings[0]
+    assert "`kill 101`" in warnings[0] and "pkill" not in warnings[0]

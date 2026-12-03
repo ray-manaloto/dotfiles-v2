@@ -287,9 +287,9 @@ def _probe(
         ],
         env={
             **os.environ,
-            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "CERT_TARGET": target,
             **(env or {}),
+            "PATH": f"{bin_dir}{os.pathsep}{(env or {}).get('PATH', os.environ['PATH'])}",
         },
         capture_output=True,
         text=True,
@@ -300,7 +300,26 @@ def _probe(
 
 
 MOUNTED = {"findmnt": "#!/bin/sh\nexit 0\n"}
-SUDO_OK = {"sudo": '#!/bin/sh\n[ "$1" = -n ] || exit 1\nshift\nexec "$@"\n'}
+SUDO_OK = {
+    "sudo": r"""#!/bin/bash
+[ "$1" = -n ] || exit 1
+shift
+case "$1 $*" in
+  "ls "*"/sys/kernel/debug"*) echo tracing; exit 0 ;;
+  "test "*"/sys/fs/bpf"*) exit 0 ;;
+esac
+exec "$@"
+"""
+}
+
+
+# findmnt that reports one filesystem type as not mounted (exit 1).
+def _findmnt_without(fstype: str) -> dict[str, str]:
+    return {
+        "findmnt": f'#!/bin/bash\n[[ " $* " == *" -t {fstype} "* ]] && exit 1\nexit 0\n'
+    }
+
+
 SUDO_DENIED = {"sudo": "#!/bin/sh\necho 'sudo: a password is required' >&2\nexit 1\n"}
 
 
@@ -360,6 +379,13 @@ def test_r9_r10_pass_through_sudo_with_tracepoint_output(tmp_path: Path) -> None
         ({"findmnt": "#!/bin/sh\nexit 1\n"}, True, "tracefs is not mounted"),
         (MOUNTED, False, "kernel BTF unavailable"),
         ({**MOUNTED, "bpftrace": "#!/bin/sh\nexit 0\n"}, True, "bpftrace:"),
+        (_findmnt_without("debugfs"), True, "debugfs at /sys/kernel/debug"),
+        (_findmnt_without("bpf"), True, "bpffs at /sys/fs/bpf"),
+        (
+            {"findmnt": "#!/bin/sh\necho 'findmnt: boom' >&2\nexit 2\n"},
+            True,
+            "findmnt exited 2",
+        ),
     ],
 )
 def test_r9_fails_without_tracefs_btf_or_a_tracepoint_hit(
@@ -378,14 +404,34 @@ def test_r9_fails_without_tracefs_btf_or_a_tracepoint_hit(
     assert fragment in checks[0]["evidence"]
 
 
-def test_r10_fails_when_perf_drops_the_system_wide_filter(tmp_path: Path) -> None:
-    unfiltered = (
-        PERF_OK["perf"]
-        .replace("exit 5", "exit 0")
-        .replace('"$child" && echo', 'echo "/elsewhere" >"$out"; false && echo')
-    )
-    checks = _probe(tmp_path, "R10", {**MOUNTED, **SUDO_OK, "perf": unfiltered})
+def test_r10_fails_when_the_sample_is_not_the_probe_child(tmp_path: Path) -> None:
+    # perf record and script both succeed, but the recorded exec is someone else's:
+    # only the probe's filename check can turn this into FAIL.
+    foreign = PERF_OK["perf"].replace('"$child" && echo "$child"', 'echo "/elsewhere"')
+    checks = _probe(tmp_path, "R10", {**MOUNTED, **SUDO_OK, "perf": foreign})
     assert checks[0]["status"] == "FAIL"
+    assert "filename=/elsewhere" in checks[0]["evidence"]
+
+
+@pytest.mark.parametrize(
+    ("findmnt", "env"),
+    [
+        # findmnt missing from PATH: a broken probe, never an absent mount.
+        (None, {"PATH": "/usr/bin:/bin"}),
+        # No explicit target: a pc guest run by hand must not hide a missing bind.
+        ("#!/bin/sh\nexit 1\n", {"CERT_TARGET": ""}),
+    ],
+)
+def test_r9_r10_fail_closed_without_findmnt_or_an_explicit_target(
+    tmp_path: Path, findmnt: str | None, env: dict[str, str]
+) -> None:
+    tools = dict(SUDO_OK)
+    if findmnt is not None:
+        tools["findmnt"] = findmnt
+    elif Path("/usr/bin/findmnt").exists() or Path("/bin/findmnt").exists():
+        pytest.skip("this host ships findmnt in /usr/bin or /bin")
+    checks = _probe(tmp_path, "R9,R10", tools, target="local", env=env)
+    assert [c["status"] for c in checks] == ["FAIL", "FAIL"], checks
 
 
 def test_r9_r10_unsupported_on_a_local_guest_without_tracefs(tmp_path: Path) -> None:
@@ -455,3 +501,49 @@ def test_pc_doctor_allows_only_development_guests_to_run_privileged(
     else:
         with pytest.raises(ValueError, match=fragment.replace("--", r"\-\-")):
             doctor.privileged()
+
+
+def _needs_recreate(tmp_path: Path, hostconfig: dict[str, Any], env: list[str]) -> int:
+    """Run container:up's needs_recreate against a stub inspect; 1 = reuse, 0 = recreate."""
+    up = (REPO_ROOT / "tasks/container/up").read_text()
+    start = up.index("needs_recreate() {")
+    body = up[start : up.index("\n}\n", start) + 3]
+    fake = tmp_path / "fake-docker"
+    (tmp_path / "hostconfig.json").write_text(json.dumps(hostconfig))
+    (tmp_path / "config.json").write_text(
+        json.dumps({"Hostname": "dotfiles-v2-pc", "Env": env})
+    )
+    _write_exe(
+        fake,
+        "#!/bin/bash\n"
+        'case "$4" in\n'
+        "  '{{.Image}}') echo sha256:want ;;\n"
+        f"  '{{{{json .HostConfig}}}}') cat {tmp_path}/hostconfig.json ;;\n"
+        f"  '{{{{json .Config}}}}') cat {tmp_path}/config.json ;;\n"
+        "  *) exit 9 ;;\n"
+        "esac\n",
+    )
+    script = (
+        f"root={REPO_ROOT}\nguest_id=abc\nts_udp_port=41700\nts_proxy_port=10550\n{body}\n"
+        f"needs_recreate sha256:want dotfiles-v2-pc false true {fake}\n"
+    )
+    return subprocess.run(["bash", "-c", script], check=False).returncode
+
+
+def test_needs_recreate_reuses_only_an_exact_guest(tmp_path: Path) -> None:
+
+    from test_container_sync_fanout import _guest_inspect
+
+    good = _guest_inspect(pc=True)["HostConfig"]
+    good["ExtraHosts"] = ["dotfiles-v2-pc:127.0.1.1"]
+    env = [
+        "MISE_ENV=container",
+        "DOTFILES_TS_UDP_PORT=41700",
+        "DOTFILES_TS_PROXY_PORT=10550",
+    ]
+    assert _needs_recreate(tmp_path, good, env) == 1
+    assert _needs_recreate(tmp_path, {**good, "ExtraHosts": []}, env) == 0
+    assert _needs_recreate(tmp_path, {**good, "Privileged": False}, env) == 0
+    assert (
+        _needs_recreate(tmp_path, good, [*env[:2], "DOTFILES_TS_PROXY_PORT=1055"]) == 0
+    )

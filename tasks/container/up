@@ -149,18 +149,27 @@ mint_tailscale_authkey() {
 # default caps only) so the two sets match. Idempotent; a no-op when the runtime adds no extra groups.
 ensure_runtime_supplementary_groups() {
 	local -a dcmd=("$@")
-	local main_pid=1 pid_mode
+	local main_pid=1 pid_mode full_id
 	# Under --pid=host /proc/1 is the host init: read the guest's main process, which shares the
 	# host pid namespace, by its host PID instead.
 	pid_mode="$("${dcmd[@]}" container inspect --format '{{.HostConfig.PidMode}}' "${guest_id:?}")" || return 1
 	if [[ ${pid_mode} == host ]]; then
 		main_pid="$("${dcmd[@]}" container inspect --format '{{.State.Pid}}' "${guest_id:?}")" || return 1
+		full_id="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${guest_id:?}")" || return 1
 		[[ ${main_pid} =~ ^[1-9][0-9]*$ ]] || return 1
 	fi
 	# As root with a system-only PATH: the image PATH starts with folders dev can write.
-	"${dcmd[@]}" exec -i -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin -e "GUEST_MAIN_PID=${main_pid}" "${guest_id:?}" /bin/bash -euo pipefail -s <<'EOF'
+	"${dcmd[@]}" exec -i -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin -e "GUEST_MAIN_PID=${main_pid}" \
+		-e "GUEST_PID_MODE=${pid_mode}" -e "GUEST_ID=${full_id:-${guest_id:?}}" "${guest_id:?}" /bin/bash -euo pipefail -s <<'EOF'
+# A host PID can be recycled between the inspect and this exec: it must still be in this
+# guest's cgroup (the container ID is part of the path under --cgroupns host).
+if [[ ${GUEST_PID_MODE} == host ]] && ! grep -Fq "${GUEST_ID}" "/proc/${GUEST_MAIN_PID}/cgroup"; then
+	echo "container:up: pid ${GUEST_MAIN_PID} is not this guest's main process" >&2
+	exit 1
+fi
 want="$(id -G dev | tr ' ' '\n' | sort -u)"
-for gid in $(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' "/proc/${GUEST_MAIN_PID}/status" | sort -u); do
+gids="$(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' "/proc/${GUEST_MAIN_PID}/status" | sort -u)"
+for gid in ${gids}; do
 	grep -qx "${gid}" <<<"${want}" && continue
 	grp="$(getent group "${gid}" | cut -d: -f1 || true)"
 	if [[ -z ${grp} ]]; then

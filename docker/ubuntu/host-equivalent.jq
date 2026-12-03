@@ -36,6 +36,7 @@ def matches_host_equivalent_runtime($is_pc):
 
 def matches_development_hostconfig($cuda; $is_pc):
   matches_host_equivalent_runtime($is_pc)
+  and ((.Ulimits // []) | length == 4)
   and ((.Ulimits // [] | map({key: .Name, value: [.Soft, .Hard]}) | from_entries) as $limits
     | $limits.memlock == [-1, -1] and $limits.nofile == [1048576, 1048576]
     and $limits.core == [-1, -1] and $limits.rtprio == [99, 99])
