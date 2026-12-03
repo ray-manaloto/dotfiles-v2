@@ -187,6 +187,7 @@ ambiguous and has produced live settings without owner approval.
    the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
    The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
+   If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which

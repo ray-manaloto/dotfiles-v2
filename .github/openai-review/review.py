@@ -745,6 +745,8 @@ def run(env, send=None):
         env.get("EXPECTED_BASE", ""),
         env.get("EXPECTED_HEAD", ""),
     )
+    if expected_head and not SHA.fullmatch(expected_head):
+        raise ReviewError("Invalid event revision SHA.")
     if automatic and not (
         SHA.fullmatch(expected_base) and SHA.fullmatch(expected_head)
     ):

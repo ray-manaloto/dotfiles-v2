@@ -170,6 +170,7 @@ def repo(tmp_path: Path) -> Repo:
         ("agy-merge", None, True),
         ("agy-unreviewed", None, False),
         ("claude", None, True),
+        ("shell", None, True),
         ("stage1", None, False),
         ("stage1", 1800, False),
         ("stage1", 1801, True),
@@ -249,7 +250,7 @@ echo READY
         env={
             **repo.env,
             "CLAUDECODE": "1" if source == "claude" else "",
-            "CODEX_THREAD_ID": "" if source == "claude" else "test-codex",
+            "CODEX_THREAD_ID": "" if source in {"claude", "shell"} else "test-codex",
             "CODEX_SESSION_ID": "",
             "PATH": f"{tmp_path}:{repo.env['PATH']}",
             "DOTFILES_SHIPKIT_BIN": str(shipkit),

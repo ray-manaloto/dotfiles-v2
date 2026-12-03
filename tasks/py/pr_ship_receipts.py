@@ -433,9 +433,7 @@ def draft_receipt_error(root: Path, common: Path, head: str, base: str) -> str:
         or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
     ):
         return f"record Stage 1 for {head} before marking the draft ready"
-    if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")) and (
-        os.environ.get("CLAUDECODE") or os.environ.get("AGY_CLI_LOG_PID")
-    ):
+    if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")):
         return ""
     pool = re.fullmatch(r"agy-stage1-([0-9a-f]{8})\.md", path.name)
     if pool:

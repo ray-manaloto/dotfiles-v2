@@ -1009,6 +1009,12 @@ class ReviewTests(unittest.TestCase):
             review.run(self.env, send)
         self.assertEqual(send.call_count, 2)
 
+    def test_dispatch_rejects_invalid_expected_head_before_fetch(self):
+        send = Mock()
+        with self.assertRaisesRegex(review.ReviewError, "Invalid event revision SHA"):
+            review.run(dict(self.env, EXPECTED_HEAD="invalid"), send)
+        send.assert_not_called()
+
     def test_automatic_revalidates_base_branch_and_head_repository(self):
         initial = pr()
         initial["head"]["repo"] = {"full_name": "example/repo"}
