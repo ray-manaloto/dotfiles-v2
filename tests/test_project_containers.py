@@ -395,6 +395,18 @@ def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) 
         }
 
 
+@pytest.mark.parametrize("content", ["", "\n"])
+def test_gh_wrapper_rejects_empty_mounted_token(tmp_path: Path, content: str) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "gh-token").write_text(content)
+    env, out = _wrapper_env(tmp_path, secrets)
+    res = subprocess.run(["gh", "--version"], env=env, capture_output=True, check=False)
+    assert res.returncode == 1
+    assert b"mounted gh-token" in res.stderr
+    assert not out.exists()
+
+
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()

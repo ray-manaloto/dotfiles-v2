@@ -4,28 +4,31 @@
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
 # `credential.https://github.com.helper = !gh auth git-credential`. With no token file this is plain gh.
-_as_token_file=""
+_as_tok=""
 # AGENT_SECRETS_DIR (tests, or a guest with its folder elsewhere) is checked first.
 for _as_dir in ${AGENT_SECRETS_DIR:+"${AGENT_SECRETS_DIR}"} /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
-	if [ -s "${_as_dir}/gh-token" ] && [ -r "${_as_dir}/gh-token" ]; then
-		_as_token_file="${_as_dir}/gh-token"
+	_as_file="${_as_dir}/gh-token"
+	if [ -e "${_as_file}" ] || [ -L "${_as_file}" ]; then
+		if [ -f "${_as_file}" ] && [ -r "${_as_file}" ]; then
+			IFS= read -r _as_tok <"${_as_file}" || [ -n "${_as_tok}" ]
+		fi
+		if [ -z "${_as_tok}" ]; then
+			echo "gh: mounted gh-token is unreadable or empty" >&2
+			exit 1
+		fi
 		break
 	fi
 done
 # Only the managed executable receives the rotating token.
 if _as_real="$(mise -C "${HOME}" which --tool github-cli gh 2>/dev/null)" && [ -x "${_as_real}" ]; then
-	if [ -n "${_as_token_file}" ]; then
-		_as_tok=""
-		IFS= read -r _as_tok <"${_as_token_file}" || [ -n "${_as_tok}" ]
-		if [ -n "${_as_tok}" ]; then
-			export GH_TOKEN="${_as_tok}"
-			unset GITHUB_TOKEN
-		fi
+	if [ -n "${_as_tok}" ]; then
+		export GH_TOKEN="${_as_tok}"
+		unset GITHUB_TOKEN
 	fi
 	exec "${_as_real}" "$@"
 fi
 # Before bootstrap installs github-cli, a tokenless guest can use an existing gh.
-if [ -z "${_as_token_file}" ]; then
+if [ -z "${_as_tok}" ]; then
 	_as_path="${PATH}:"
 	_as_data="${MISE_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/mise}"
 	_as_mise="$(command -v mise)" || _as_mise=""
