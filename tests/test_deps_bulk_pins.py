@@ -412,6 +412,69 @@ def test_docker_resolution_rolls_registry_digest_without_version_change(
     assert metadata == {"digest": NEXT_DIGEST}
 
 
+def test_docker_resolution_refuses_downgrade_when_pinned_tag_is_excluded_by_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = "v0.9.0-legacy"
+    monkeypatch.setattr(pins, "_registry_tags", lambda _image: [old, "v0.8.1-stable"])
+    monkeypatch.setattr(
+        pins,
+        "image_digest",
+        lambda _image: pytest.fail("must not resolve an older image"),
+    )
+    site = {
+        "kind": "docker",
+        "name": "ghcr.io/example/tool",
+        "repo": "ghcr.io/example/tool",
+        "old": old,
+        "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-stable$",
+    }
+
+    with pytest.raises(ValueError, match="pinned container tag does not match"):
+        pins.resolve([site])
+
+
+def test_ghcr_registry_failure_keeps_other_pin_rows_and_sanitizes_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(
+        r"^docker/[^/]+$",
+        r"(?<depName>ghcr.io/example/(?:failing|working)):(?<currentValue>\d+\.\d+\.\d+)",
+        datasourceTemplate="docker",
+        versioningTemplate=r"regex:^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)$",
+    )
+    root = _repo(tmp_path, monkeypatch, [manager])
+    _track(root, "docker/failing", "ghcr.io/example/failing:1.0.0\n")
+    _track(root, "docker/working", "ghcr.io/example/working:1.0.0\n")
+
+    original_registry_tags = pins._registry_tags
+
+    def fail_token_request(_request, *, timeout: int):
+        assert timeout == 30
+        raise OSError("sensitive transport detail")
+
+    monkeypatch.setattr(pins.urllib.request, "urlopen", fail_token_request)
+
+    def registry_tags(image: str) -> list[str]:
+        if image.endswith("/failing"):
+            return original_registry_tags(image)
+        return ["1.0.0", "1.1.0"]
+
+    monkeypatch.setattr(pins, "_registry_tags", registry_tags)
+    monkeypatch.setattr(pins, "image_digest", lambda _image: NEXT_DIGEST)
+
+    rows = pins.discover(root)
+
+    failed = next(row for row in rows if row["name"] == "ghcr.io/example/failing")
+    resolved = next(row for row in rows if row["name"] == "ghcr.io/example/working")
+    assert failed["status"] == "error"
+    assert failed["error_code"] == "ERR_IO_FAILURE"
+    assert failed["reason"] == "GHCR tag lookup failed"
+    assert "sensitive transport detail" not in failed["reason"]
+    assert resolved["new_pin"] == "1.1.0"
+    assert resolved["pin_sites"][0]["path"] == "docker/working"
+
+
 @pytest.mark.parametrize(
     "next_link",
     [

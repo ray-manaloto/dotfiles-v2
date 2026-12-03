@@ -1101,6 +1101,14 @@ def prune_obsolete_sidecars(
     for item in directories:
         directory, device, inode = item[:3]
         expected_manifest = item[3] if len(item) > 3 else None
+        if expected_manifest is None:
+            warnings.warn(
+                "mise obsolete sidecar has no captured graph manifest and was "
+                f"retained: {directory}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            continue
         if directory in referenced:
             warnings.warn(
                 f"mise obsolete sidecar remains referenced and was retained: {directory}",

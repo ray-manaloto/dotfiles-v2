@@ -682,6 +682,7 @@ def test_retired_graph_cleanup_failure_stays_in_ignored_planning_area(
         check=True,
     )
     identity = old_directory.stat(follow_symlinks=False)
+    manifest = sidecars._graph_manifest(old_directory)
 
     def fail_retired_cleanup(_directory_fd: int) -> None:
         raise OSError("injected retired graph cleanup failure")
@@ -690,7 +691,7 @@ def test_retired_graph_cleanup_failure_stays_in_ignored_planning_area(
     with pytest.warns(RuntimeWarning, match="replacement locks were published"):
         sidecars.prune_obsolete_sidecars(
             target,
-            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino, manifest)],
         )
 
     retired = list(planning.glob("deps-bulk-retired-*"))
@@ -738,16 +739,40 @@ def test_prune_does_not_remove_replacement_directory_after_identity_change(
     (old / "aube-lock.yaml").write_text("old graph\n")
 
     identity = old.stat(follow_symlinks=False)
+    manifest = sidecars._graph_manifest(old)
     shutil.rmtree(old)
     old.mkdir()
     (old / "owner.txt").write_text("replacement graph\n")
 
-    sidecars.prune_obsolete_sidecars(
-        target,
-        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
-    )
+    with pytest.warns(RuntimeWarning, match="changed during trial and was preserved"):
+        sidecars.prune_obsolete_sidecars(
+            target,
+            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino, manifest)],
+        )
 
     assert (old / "owner.txt").read_text() == "replacement graph\n"
+
+
+def test_prune_retains_legacy_identity_without_graph_manifest(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "mise.lock").write_text("lockfile_version = 5\n")
+    old = target / "locks/npm-tool/1.0.0"
+    old.mkdir(parents=True)
+    (old / "aube-lock.yaml").write_text("original graph\n")
+    identity = old.stat(follow_symlinks=False)
+
+    with pytest.warns(
+        RuntimeWarning, match="no captured graph manifest and was retained"
+    ):
+        sidecars.prune_obsolete_sidecars(
+            target,
+            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+        )
+
+    assert (old / "aube-lock.yaml").read_text() == "original graph\n"
 
 
 def test_prune_restores_directory_replaced_between_check_and_quarantine(
@@ -760,6 +785,7 @@ def test_prune_restores_directory_replaced_between_check_and_quarantine(
     old.mkdir(parents=True)
     (old / "aube-lock.yaml").write_text("original graph\n")
     identity = old.stat(follow_symlinks=False)
+    manifest = sidecars._graph_manifest(old)
     original_rename = sidecars._rename_noreplace
     raced = False
 
@@ -775,7 +801,7 @@ def test_prune_restores_directory_replaced_between_check_and_quarantine(
     monkeypatch.setattr(sidecars, "_rename_noreplace", replace_before_quarantine)
     sidecars.prune_obsolete_sidecars(
         target,
-        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino, manifest)],
     )
 
     assert raced
@@ -793,6 +819,7 @@ def test_prune_retains_mismatched_quarantine_if_restore_destination_is_taken(
     old.mkdir(parents=True)
     (old / "aube-lock.yaml").write_text("original graph\n")
     identity = old.stat(follow_symlinks=False)
+    manifest = sidecars._graph_manifest(old)
     original_rename = sidecars._rename_noreplace
     raced = False
 
@@ -812,7 +839,7 @@ def test_prune_retains_mismatched_quarantine_if_restore_destination_is_taken(
     with pytest.warns(RuntimeWarning, match="cleanup failed"):
         sidecars.prune_obsolete_sidecars(
             target,
-            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino, manifest)],
         )
 
     retired = list(target.glob("deps-bulk-retired-*"))
@@ -832,6 +859,7 @@ def test_retired_cleanup_keeps_replacement_after_graph_fd_is_opened(
     old.mkdir(parents=True)
     (old / "aube-lock.yaml").write_text("original graph\n")
     identity = old.stat(follow_symlinks=False)
+    manifest = sidecars._graph_manifest(old)
     original_clear = sidecars._clear_directory_fd
     replaced = False
 
@@ -851,7 +879,7 @@ def test_retired_cleanup_keeps_replacement_after_graph_fd_is_opened(
     )
     sidecars.prune_obsolete_sidecars(
         target,
-        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino, manifest)],
     )
 
     quarantine = next(target.glob("deps-bulk-retired-*"))

@@ -1213,18 +1213,18 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
     }
     _git_repo(tmp_path, files)
     raced_path = tmp_path / "tasks/hub/up"
-    original_write_text = Path.write_text
+    original_replace = bulk.fixups.os.replace
     signalled = False
 
-    def write_text_then_signal(path, *args, **kwargs):
+    def replace_then_signal(source, destination):
         nonlocal signalled
-        result = original_write_text(path, *args, **kwargs)
-        if path == raced_path and not signalled:
+        result = original_replace(source, destination)
+        if Path(destination) == raced_path and not signalled:
             signalled = True
             os.kill(os.getpid(), signal.SIGTERM)
         return result
 
-    monkeypatch.setattr(Path, "write_text", write_text_then_signal)
+    monkeypatch.setattr(bulk.fixups.os, "replace", replace_then_signal)
     row = {
         "name": "ollama",
         "source": "mise-tool",

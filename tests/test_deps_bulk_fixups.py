@@ -4,6 +4,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import tempfile
 from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError
@@ -19,6 +20,75 @@ assert SPEC is not None and SPEC.loader is not None
 deps_bulk_fixups = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(deps_bulk_fixups)
 REGISTRY_PATH = deps_bulk_fixups.REGISTRY_PATH
+
+
+def test_fixup_write_failure_preserves_existing_file_and_skips_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "tasks" / "example"
+    target.parent.mkdir(parents=True)
+    target.write_text("original contents\n", encoding="utf-8")
+    original_write_text = Path.write_text
+    original_temporary_file = tempfile.NamedTemporaryFile
+    receipts: list[str] = []
+
+    def partial_target_write(path: Path, content: str, *args, **kwargs):
+        if path == target:
+            path.write_bytes(content.encode("utf-8")[:8])
+            raise OSError("injected partial target write")
+        return original_write_text(path, content, *args, **kwargs)
+
+    class PartialTemporaryFile:
+        def __init__(self, stream):
+            self.stream = stream
+            self.name = stream.name
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.stream.__exit__(*args)
+
+        def write(self, content: str):
+            self.stream.write(content[:8])
+            raise OSError("injected temporary write failure")
+
+        def flush(self):
+            return self.stream.flush()
+
+        def fileno(self):
+            return self.stream.fileno()
+
+    def partial_temporary_file(*args, **kwargs):
+        return PartialTemporaryFile(original_temporary_file(*args, **kwargs))
+
+    monkeypatch.setattr(Path, "write_text", partial_target_write)
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", partial_temporary_file)
+
+    with pytest.raises(
+        OSError, match=r"injected (?:partial target write|temporary write failure)"
+    ):
+        deps_bulk_fixups._write_text(
+            tmp_path, "tasks/example", "replacement contents\n", receipts.append
+        )
+
+    assert target.read_text(encoding="utf-8") == "original contents\n"
+    assert receipts == []
+    assert not list(target.parent.glob(".deps-bulk-fixup-*"))
+
+
+def test_fixup_atomic_replacement_preserves_existing_mode(tmp_path: Path) -> None:
+    target = tmp_path / "tasks" / "example"
+    target.parent.mkdir(parents=True)
+    target.write_text("original contents\n", encoding="utf-8")
+    target.chmod(0o751)
+
+    deps_bulk_fixups._write_text(
+        tmp_path, "tasks/example", "replacement contents\n", None
+    )
+
+    assert target.read_text(encoding="utf-8") == "replacement contents\n"
+    assert target.stat().st_mode & 0o777 == 0o751
 
 
 def _registry(root: Path) -> None:

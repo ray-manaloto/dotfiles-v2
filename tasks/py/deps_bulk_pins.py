@@ -26,6 +26,10 @@ REGISTRY_PAGE_LIMIT = 10
 _GIT_ENV_KEYS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
 
+class RegistryLookupError(RuntimeError):
+    """A registry transport failure with a safe public diagnostic."""
+
+
 class _GHCRRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Keep authenticated registry requests on their exact GHCR endpoint."""
 
@@ -245,7 +249,7 @@ def _registry_tags(image):
             f"GHCR tag inventory is truncated after {REGISTRY_PAGE_LIMIT} pages"
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError("GHCR tag lookup failed") from exc
+        raise RegistryLookupError("GHCR tag lookup failed") from exc
 
 
 def _docker_version(tag, versioning):
@@ -269,6 +273,14 @@ def _docker_version(tag, versioning):
 def _docker_resolve(site):
     image = site["repo"]
     tags = _registry_tags(image)
+    old = site["old"]
+    if old not in tags:
+        raise ValueError(f"pinned container tag {old!r} is missing from the registry")
+    old_version = _docker_version(old, site.get("versioning"))
+    if old_version is None:
+        raise ValueError(
+            "pinned container tag does not match the configured versioning rule"
+        )
     candidates = [
         (version, tag)
         for tag in tags
@@ -278,10 +290,11 @@ def _docker_resolve(site):
         raise ValueError(
             "container registry has no stable tags matching the configured version rule"
         )
-    _, new = max(candidates)
-    old = site["old"]
-    if old not in tags:
-        raise ValueError(f"pinned container tag {old!r} is missing from the registry")
+    new_version, new = max(candidates)
+    if new_version < old_version:
+        raise ValueError(
+            "container registry stable tags are older than the pinned version"
+        )
     digest = image_digest(f"{image}:{new}")
     if not re.fullmatch(DIGEST, digest):
         raise ValueError("registry returned an invalid manifest digest")
@@ -594,18 +607,21 @@ def discover(root):
             KeyError,
             TypeError,
             AttributeError,
+            RegistryLookupError,
             subprocess.SubprocessError,
         ) as exc:
             reason = (
                 f"upstream lookup failed ({type(exc).__name__})"
                 if isinstance(exc, subprocess.SubprocessError)
+                else "GHCR tag lookup failed"
+                if isinstance(exc, RegistryLookupError)
                 else str(exc)
             )
             error_code = (
                 "ERR_SUBPROCESS_FAILED"
                 if isinstance(exc, subprocess.SubprocessError)
                 else "ERR_IO_FAILURE"
-                if isinstance(exc, OSError)
+                if isinstance(exc, (OSError, RegistryLookupError))
                 else "ERR_PRECONDITION_FAILED"
             )
             rows.append(dict(row, status="error", reason=reason, error_code=error_code))

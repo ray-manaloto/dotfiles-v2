@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import urllib.error
 import urllib.request
@@ -138,10 +140,28 @@ def apply(
 
 
 def _write_text(repo_root: Path, relative_path: str, content: str, on_write) -> None:
-    """Write one fixup file and record ownership before deferred cancellation."""
+    """Atomically replace one fixup file and record ownership before cancellation."""
     path = _repo_file(repo_root, relative_path)
     with cancellation.rollback_boundary():
-        path.write_text(content, encoding="utf-8")
+        mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=".deps-bulk-fixup-",
+                delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(temporary, mode)
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         if on_write is not None:
             on_write(relative_path)
 

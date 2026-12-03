@@ -92,7 +92,9 @@ def _fake_mise(tmp_path: Path) -> Path:
 
 def test_reconcile_covers_config_and_actual_lock_tools_with_links(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr(inventory, "_host_os", lambda: "macos")
     root = _root(tmp_path)
     fake = _fake_mise(tmp_path)
     existing_vcpkg = {
@@ -151,7 +153,9 @@ def test_reconcile_covers_config_and_actual_lock_tools_with_links(
 
 def test_reconcile_overwrites_mutable_candidate_for_immutable_git_sha(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr(inventory, "_host_os", lambda: "macos")
     root = _root(tmp_path)
     fake = _fake_mise(tmp_path)
     candidate = {
@@ -311,7 +315,9 @@ def test_arch_only_restriction_is_widened_for_supplemental_query(
 
 def test_inventory_rejects_missing_outdated_versions_as_incomplete(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr(inventory, "_host_os", lambda: "macos")
     root = _root(tmp_path)
     config = root / inventory.CONFIG_RELATIVE
     (config / "config.container.toml").write_text(
@@ -427,7 +433,9 @@ def test_declared_environments_and_bootstrap_packages_are_observed(
 
 def test_reconcile_surfaces_query_failures_instead_of_silently_dropping(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
+    monkeypatch.setattr(inventory, "_host_os", lambda: "macos")
     root = _root(tmp_path)
     fake = tmp_path / "mise-fail"
     fake.write_text(
