@@ -102,6 +102,17 @@ ambiguous and has produced live settings without owner approval.
         (issues/PRs/discussions/code). Extra routes you ran may be added (`^[a-z0-9][a-z0-9_-]{0,39}$`).
       - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
         `not-applicable` (cannot bear on this change).
+      - If any last30days source degrades, keep its actual result and start its note with
+        `Degraded:` and the source error. A failed run or a note marked degraded requires a
+        `browser-browse` entry before every other browser route. If the harness cannot load Browse, record why with
+        `not-applicable` and a `Load blocker: <reason>` note on that entry, then add the browser route actually attempted. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
+        then `agent-browser --cdp`. Visit X/Twitter, Hacker News,
+        Reddit, Discord and GitHub issues, PRs and discussions. Record the query, sites or
+        public permalinks visited and outcomes. Keep private channel names and links out of
+        public reports. Use `failed` with the actual blocker for an unsuccessful browser
+        attempt. Only hand login, consent or CAPTCHA steps to the owner. For example:
+        `Research checked: … last30days used (Degraded: Reddit HTTP 402), browser-browse used
+        (visited Reddit search and GitHub issues; …), …`. See the `last30days-browser-fallback` skill.
       - Rules: at least one of the eight canonical routes is `used` (reading the files you changed counts: `local`); `used`/`no-hit`/`failed`
         need a `query`; `failed` and `not-applicable` need a `note` (the error and what you did instead, or why the
         route cannot bear on this change). So a docs-only or tiny change is `local` used plus seven one-line
@@ -282,7 +293,7 @@ home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of wh
 gate still runs after their launcher dies).
 
 - **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
-  checkout). The default dir is never created by the task; an explicit `DOTFILES_GATE_SLOTS_DIR` is. Never unlink or
+  checkout). The first gate creates the directory with mode 0700 on each host or guest. Status is read-only. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
 - **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
   `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
@@ -361,25 +372,6 @@ gate still runs after their launcher dies).
   long pytest took to unwind. Measured exception: xdist workers start with `close_fds=True`, so they do not hold the lane.
   Their final exit came 0.16 to 0.17 s after the lane freed in two of three runs; a gate admitted in that window overlaps
   dying workers that are already shutting down.
-
-### Cutover from the mkdir wrappers
-
-mkdir holders and flock holders cannot see each other, so there is no shared directory, symlink or hybrid period: a
-symlink at the old path would let both kinds take `s1` at once. Until the cutover, agents on the old wrapper use
-`~/dev/tmp/lead-2026-12-01-gate-slots`, and `~/dev/tmp/gate-slots` must stay absent. The lead (with the harness owner of
-the other wrappers) runs these steps after this task merges:
-
-1. **Qualify** in a scratch dir (`DOTFILES_GATE_SLOTS_DIR=<temp>`): `mise run gate:slot --status` and one real
-   `mise run gate:slot -- <gate>` per entry point.
-2. **Freeze** admission: tell every agent to start no new gate on the old wrapper.
-3. **Drain:** wait until every old slot directory is empty (`ls ~/dev/tmp/lead-2026-12-01-gate-slots/s*/owner` finds
-   nothing, and no gate process is left running).
-4. **Switch** one entry point at a time while frozen: create `~/dev/tmp/gate-slots`, then repoint the callers (agent
-   briefs and the `task-agent-brief` skill already use `mise run gate:slot`). Leave the old directory in place, unused.
-5. **Reopen** once, with one canary gate and `mise run gate:slot --status`, then announce.
-
-Rollback is the same sequence in reverse: freeze, drain `gate:slot --status` to all free, repoint to the old wrapper,
-reopen.
 
 ## Enforcement
 

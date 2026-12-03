@@ -87,7 +87,14 @@ hosts, Linux containers, and macOS VMs.
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),
   `ctx7` (`find-docs` skill), `exa` (`exa-search` skill), `firecrawl`
   (`firecrawl` skill), `last30days` (the `last30days:last30days` skill; `exa` and
-  `last30days` are skills, not PATH binaries), `github` (`gh`).
+  `last30days` are skills, not PATH binaries), `github` (`gh`). If any last30days
+  source degrades (including credit exhaustion, 403 or rate limits), continue research in
+  the owner's signed-in Chrome profile. Use the paired Browse MCP first in every harness,
+  Claude in Chrome second where available, then mise-managed `agent-browser --cdp`. Visit X/Twitter, Hacker News, Reddit, Discord
+  and GitHub issues, PRs and discussions for the topic. Record the tool, visits and
+  outcomes, including inaccessible sites. Hand off only the step that needs the owner
+  (login, browser consent or CAPTCHA) and continue the other sources. The
+  `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
   backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
@@ -124,14 +131,15 @@ as `tab-name (id)`.
 ## Environment credentials and Doppler
 
 Use `fnox --non-interactive proxy run -- <cmd>` when a command requires managed
-provider authentication (and avoid `fnox set` on a Doppler provider). Manage Doppler entries
+provider authentication. The fnox Doppler provider reads secrets. Manage Doppler entries
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
 new name, which refuses an existing one; `set --replace` to change an existing
 name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
 closed: any run aborts on an unreadable Doppler names listing, and `--replace`
 also refuses a missing name, an unreadable current value, or a `${...}`
-reference (change that at the referenced config).
+reference (change that at the referenced config). Only the owner's terminal may
+select the personal login with `--owner --project dotfiles --config pc`.
 
 ## Scratch, Spotlight & remote Linux host (`pc`) upgrades
 

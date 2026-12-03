@@ -32,7 +32,7 @@ defaults:
 jobs:
   lgtm-boot-amd64:
     name: LGTM boot, hop auth, backup and restore (native amd64)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read

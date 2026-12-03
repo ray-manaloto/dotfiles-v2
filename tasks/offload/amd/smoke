@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Run a CPU probe and one ROCm calculation on the selected MI300X droplet"
+set -euo pipefail
+id=${OFFLOAD_AMD_DROPLET_ID:?}
+image=${OFFLOAD_AMD_ROCM_IMAGE:?}
+[[ $id =~ ^[0-9]+$ && $image =~ ^rocm/pytorch@sha256:[a-f0-9]{64}$ ]]
+address=$(fnox --non-interactive -c "$HOME/.config/fnox/config.toml" -P offload-amd --no-defaults exec -- doctl compute droplet get "$id" --format PublicIPv4 --no-header)
+address=$(python3 -c 'import ipaddress, sys; print(ipaddress.IPv4Address(sys.argv[1]))' "$address")
+remote=(ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o ForwardAgent=no "root@$address")
+"${remote[@]}" python3 - <"${MISE_PROJECT_ROOT:?}/tools/offload/probe.py"
+"${remote[@]}" "docker run --rm -i -e container=docker --network=none --device=/dev/kfd --device=/dev/dri $image python3 -" <<'PY'
+import json
+import torch
+
+device = torch.cuda.get_device_properties(0)
+if not torch.version.hip or device.gcnArchName.split(":")[0] != "gfx942":
+    raise RuntimeError("Expected an Instinct gfx942 device and a HIP build of PyTorch")
+value = torch.tensor(list(range(11)), device="cuda").sum().item()
+if value != 55:
+    raise RuntimeError("GPU checksum failed")
+print(json.dumps({"gpu": device.name, "arch": device.gcnArchName, "hip": torch.version.hip, "sum": value}))
+PY
