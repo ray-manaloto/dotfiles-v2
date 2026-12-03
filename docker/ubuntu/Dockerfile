@@ -1,4 +1,4 @@
-FROM ghcr.io/jdx/mise:2026.12.1@sha256:df1e7a7765524120a3a86ae2902181f2fa0eccdc302622c83676714ab4ce2c1c AS mise
+FROM ghcr.io/jdx/mise:2026.12.2@sha256:a10cf4151d6a109c4a13279bc05b5008c0b507966bd15c8997ce37bf96649d79 AS mise
 
 # Install the LLVM 23 toolchain from the checksum-pinned official release tarball (llvm/llvm-project
 # GitHub release asset digests), not apt.llvm.org: that suite keeps only the newest build, so exact apt
