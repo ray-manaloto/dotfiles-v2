@@ -12,7 +12,7 @@ import cyclopts
 import orjson
 from pydantic import ValidationError
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.env_inventory_schema import (
     EnvInventoryResponse,
     EnvInventorySummary,
     InventoryErrorCode,

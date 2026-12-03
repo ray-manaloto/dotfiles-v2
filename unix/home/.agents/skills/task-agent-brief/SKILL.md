@@ -59,7 +59,7 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
   and prints the local JUnit path. Require exit zero on the SHA being shipped.
 - Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
-  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure for up to 4h, with each use logged and lane and memory limits enforced), and the Shared gate slots section of
+  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/pr-shipping-protocol.md` has the protocol. The first gate creates a private slot directory on each host or guest.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.

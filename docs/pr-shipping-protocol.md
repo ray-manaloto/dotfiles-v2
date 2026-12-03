@@ -206,7 +206,7 @@ Decision D20: every merged change reaches every target (the Mac host, `pc`, the 
 is verified, with no manual step. `pr:land` triggers it as its last step (`tasks/py/lockstep_sync.py trigger`); it never
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 
-- **What it runs:** per target, concurrently with a buffered log each: `mac` is `reviewer_plugins.py sync` then
+- **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
@@ -216,8 +216,10 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
-  syncs (the running one plus one against the latest `main`). It runs under `mise run gate:slot --label lockstep-sync --`
-  when `tasks/gate/slot` exists, and the receipt's `gate` field says `ungated: ...` otherwise.
+  syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only
+  the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
+  if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
+  and retries setup with the same immutable image while its inputs still match.
 - **Main CI gate:** only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
@@ -284,10 +286,11 @@ gate still runs after their launcher dies).
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
 - **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
   `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
-  at least one and at most three. Each suite gets the integer share of the budget divided by the host lane limit
-  through `PYTEST_XDIST_AUTO_NUM_WORKERS`. Nested mise tasks preserve that share. Outside a gate the project defaults
-  to four workers. On the 8P+4E Mac this gives three lanes with two workers each.
-  On the 24-thread remote host it gives three with four workers each. The five runner containers in the organization's
+  at least one and at most three. Linux divides the budget by the host lane limit. On the 8P+4E Mac a new suite
+  starts with six, four or two workers when zero, one or two sibling lanes are occupied. Running suites retain
+  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
+  Outside a gate the project defaults to six workers.
+  On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
@@ -310,10 +313,11 @@ gate still runs after their launcher dies).
   Without a user systemd scope it uses nice 19 and adds `ionice -c3` when available.
   Measured on the Mac host at load 117: `taskpolicy -b` (strict background QoS) did not run even `echo` within 100 s, so the
   lead can select `DOTFILES_BG_QOS=utility` for a build that needs to make progress during sustained foreground work.
-- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` records a four-hour grant in
+- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>" --label "$PLAN_ID" --max-uses 1 --ttl 900` records a single-use, 15-minute grant for the matching label in
   `<slots dir>/bypass-grants.jsonl`. A grant may waive the CPU threshold. Each use still acquires a lane and obeys
-  memory pressure limits and the worker budget. The gate records the lane, label, command, reason and expiry in
-  `<slots dir>/bypass.log` and prints the use on stderr. Agents share a local OS account. Only the lead is authorized
+  memory pressure limits and the worker budget. After admission checks pass, one ledger entry consumes the grant
+  and records the lane, label, command, reason and expiry. A refused admission or failed append leaves the grant
+  available until expiry. The gate prints successful use on stderr. Agents share a local OS account. Only the lead is authorized
   to issue a grant, and the lead reports each grant to the owner. The ledger records the OS account and reason.
   `--status` shows the active grant. `--revoke` appends a revocation and preserves history. The detached lock-step
   sync runner records failed admission in its normal receipt.

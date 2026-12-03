@@ -243,6 +243,30 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
     assert not (state / "buildx-pc.metadata.json").exists()
 
 
+def test_project_candidate_with_unexpected_mounts_is_rejected(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env)
+    tools = tmp_path / "bin"
+    (tools / "docker").rename(tools / "docker-volumes")
+    _write_executable(
+        tools / "docker",
+        """#!/bin/sh
+case "$1 $2" in
+  'create --init') printf '%064d\\n' 1; exit 0 ;;
+  'container inspect') if [ "$4" = '{{json .Mounts}}' ]; then echo '[]'; exit 0; fi ;;
+esac
+exec "${0%/*}/docker-volumes" "$@"
+""",
+    )
+    result = _run_up(env, target="pc", project="ray-manaloto/Cpp-Core")
+    assert result.returncode and "unexpected persistent mounts" in result.stderr
+    assert not any(
+        "workspace-helper" in cmd or cmd.startswith("start ")
+        for _, cmd in _records(log)
+    )
+
+
 @pytest.mark.parametrize(
     ("usage", "message"),
     [
@@ -803,6 +827,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             require_project_owner() { :; }
             ensure_project_volumes() { :; }
             require_unchanged_container() { :; }
+            require_persistent_mounts() { :; }
             needs_recreate() { return 1; }
             read_build_image_id() { echo image; }
             cleanup_build_metadata() { :; }

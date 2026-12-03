@@ -19,7 +19,7 @@ from codex_trust import (
     update_plugin,
 )
 from codex_trust.rpc import CodexAppServerClient, CodexRpcError, parse_semver, semver_ge
-from dotfiles_py.generated import (
+from dotfiles_py.generated.codex_trust_schema import (
     CodexHookStatus,
     CodexTrustErrorCode,
     CodexTrustReturnCode,
