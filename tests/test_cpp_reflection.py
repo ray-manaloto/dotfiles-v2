@@ -205,6 +205,29 @@ def test_reflection_reads_the_container_pin(tmp_path: Path) -> None:
     assert result.stdout == f"clang-p2996@{PIN}: reflection returned 42\n"
 
 
+@pytest.mark.parametrize(
+    "fragment",
+    ["conf.d/30-reflection.toml", "conf.d/reflection/mise.toml"],
+)
+def test_reflection_reads_flat_and_folder_fragment_pins(
+    tmp_path: Path, fragment: str
+) -> None:
+    env, managed = _mise_fixture(tmp_path)
+    managed.write_text("[tools]\n", encoding="utf-8")
+    fragment_path = managed.parent / fragment
+    fragment_path.parent.mkdir(parents=True, exist_ok=True)
+    fragment_path.write_text(f'[tools."{TOOL}"]\nversion = "{PIN}"\n', encoding="utf-8")
+    home = Path(env["HOME"])
+    exact = tmp_path / "native-exact"
+    _write_compiler(exact, 42)
+    _link(env, home, exact, PIN)
+
+    result = _run_probe(env, home)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"clang-p2996@{PIN}: reflection returned 42\n"
+
+
 def test_reflection_reports_a_missing_pin(tmp_path: Path) -> None:
     env, managed = _mise_fixture(tmp_path)
     managed.write_text("[tools]\n", encoding="utf-8")

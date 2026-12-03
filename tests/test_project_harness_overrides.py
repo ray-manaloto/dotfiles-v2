@@ -312,7 +312,6 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
         "MISE_DATA_DIR": str(tmp_path / "data"),
         "MISE_CACHE_DIR": str(tmp_path / "cache"),
         "MISE_STATE_DIR": str(tmp_path / "state"),
-        "MISE_GLOBAL_CONFIG_FILE": str(ROOT / "unix/home/.config/mise/config.toml"),
     }
 
     def verdict(name: str, files: dict, remote: str | None = None) -> str:

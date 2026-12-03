@@ -1,33 +1,107 @@
 """Locate repository-managed mise declarations in low-to-high precedence order."""
 
+import os
 import tomllib
 from collections.abc import Iterable
-from glob import glob
 from pathlib import Path
-from typing import Any
+from stat import S_ISDIR, S_ISLNK, S_ISREG
+from typing import Any, NoReturn
+
+
+def _raise_path_error(path: Path, exc: OSError) -> NoReturn:
+    raise type(exc)(f"{path}: {exc}") from exc
+
+
+def _is_config_file(path: Path) -> bool:
+    """Return whether a candidate is a file, surfacing broken/unreadable links."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _raise_path_error(path, exc)
+
+    if S_ISLNK(info.st_mode):
+        try:
+            info = path.stat()
+        except OSError as exc:
+            _raise_path_error(path, exc)
+    return S_ISREG(info.st_mode)
+
+
+def _entries(directory: Path) -> list[Path]:
+    try:
+        with os.scandir(directory) as entries:
+            return [Path(entry.path) for entry in entries]
+    except OSError as exc:
+        _raise_path_error(directory, exc)
+
+
+def _fragment_files(directory: Path, *, folders: bool) -> list[Path]:
+    if not _path_exists(directory):
+        return []
+    result: list[Path] = []
+    for entry in _entries(directory):
+        name = entry.name
+        if name.startswith("."):
+            continue
+        if not folders:
+            if name.endswith(".toml") and _is_config_file(entry):
+                result.append(entry)
+            continue
+        try:
+            info = entry.stat()
+        except OSError as exc:
+            _raise_path_error(entry, exc)
+        if S_ISDIR(info.st_mode):
+            nested = entry / "mise.toml"
+            if _is_config_file(nested):
+                result.append(nested)
+    return sorted(result)
+
+
+def _optional_file(path: Path) -> list[Path]:
+    return [path] if _is_config_file(path) else []
+
+
+def _path_exists(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        _raise_path_error(path, exc)
+    return True
 
 
 def global_config_paths(config_dir: Path, *, environments: bool = False) -> list[Path]:
     """Include role files only for callers inspecting declarations across all roles."""
     fragments = config_dir / "conf.d"
     paths = [
-        *(fragments / name for name in sorted(glob("*.toml", root_dir=fragments))),
-        *(fragments / name for name in sorted(glob("*/mise.toml", root_dir=fragments))),
-        config_dir / "config.toml",
+        *_fragment_files(fragments, folders=False),
+        *_fragment_files(fragments, folders=True),
+        *_optional_file(config_dir / "config.toml"),
     ]
-    if environments:
-        paths.extend(sorted(config_dir.glob("config.*.toml")))
-    return [path for path in paths if path.is_file()]
+    if environments and _path_exists(config_dir):
+        paths.extend(
+            path
+            for path in sorted(_entries(config_dir))
+            if path.name.startswith("config.")
+            and path.name.endswith(".toml")
+            and len(path.name) > len("config..toml")
+            and _is_config_file(path)
+        )
+    return paths
 
 
 def project_config_paths(root: Path) -> list[Path]:
     """Project doctor declarations use flat fragments to preserve their working directory."""
     fragments = root / "mise/conf.d"
     paths = [
-        *(fragments / name for name in sorted(glob("*.toml", root_dir=fragments))),
-        root / "mise.toml",
+        *_fragment_files(fragments, folders=False),
+        *_optional_file(root / "mise.toml"),
     ]
-    return [path for path in paths if path.is_file()]
+    return paths
 
 
 def _merge_settings(target: dict[str, Any], source: dict[str, Any]) -> None:
@@ -58,6 +132,46 @@ def merged_config(paths: Iterable[Path]) -> dict[str, Any]:
             raise UnicodeDecodeError(
                 exc.encoding, exc.object, exc.start, exc.end, f"{path}: {exc.reason}"
             ) from exc
+        except OSError as exc:
+            _raise_path_error(path, exc)
+        for section in (
+            "settings",
+            "doctor",
+            "tools",
+            "vars",
+            "alias",
+            "tasks",
+            "task_config",
+            "plugins",
+            "dotfiles",
+            "dotfile_groups",
+            "bootstrap",
+        ):
+            if section in config and not isinstance(config[section], dict):
+                raise ValueError(f"{path}: expected [{section}] to be a TOML table")
+        for name, value in config.get("dotfiles", {}).items():
+            if not isinstance(value, (str, dict)):
+                raise ValueError(
+                    f"{path}: expected [dotfiles.{name}] to be a source string or TOML table"
+                )
+        for name, value in config.get("dotfile_groups", {}).items():
+            if not isinstance(value, dict):
+                raise ValueError(
+                    f"{path}: expected [dotfile_groups.{name}] to be a TOML table"
+                )
+        doctor_value = config.get("doctor")
+        if (
+            doctor_value is not None
+            and "checks" in doctor_value
+            and not isinstance(doctor_value["checks"], dict)
+        ):
+            raise ValueError(f"{path}: expected [doctor.checks] to be a TOML table")
+        if doctor_value is not None:
+            for check_name, check_value in doctor_value.get("checks", {}).items():
+                if not isinstance(check_value, dict):
+                    raise ValueError(
+                        f"{path}: expected [doctor.checks.{check_name}] to be a TOML table"
+                    )
         for section, value in config.items():
             if section == "settings":
                 previous = result.get(section)
@@ -65,12 +179,16 @@ def merged_config(paths: Iterable[Path]) -> dict[str, Any]:
                     _merge_settings(previous, value)
                 else:
                     result[section] = value
-            elif section == "doctor" and isinstance(value, dict):
+            elif section == "doctor":
                 doctor = result.setdefault("doctor", {})
                 doctor.setdefault("checks", {}).update(value.get("checks", {}))
                 doctor.update({k: v for k, v in value.items() if k != "checks"})
             elif isinstance(value, dict):
-                result.setdefault(section, {}).update(value)
+                previous = result.get(section)
+                if isinstance(previous, dict):
+                    previous.update(value)
+                else:
+                    result[section] = value
             else:
                 result[section] = value
     return result

@@ -441,6 +441,58 @@ def test_ship_protocol_requires_base_mise_config_with_pack_fragment(
         "missing required unix/home/.config/mise/config.toml" in error
         for error in errors
     ), errors
+    assert not any("[dotfiles] does not link" in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    ("base_entry", "fragment_entry", "linked"),
+    [
+        (
+            '{ mode = "absent" }',
+            '"assets/dcg/packs/ship-protocol.yaml"',
+            False,
+        ),
+        (
+            '"assets/dcg/packs/ship-protocol.yaml"',
+            '{ mode = "absent" }',
+            True,
+        ),
+    ],
+)
+def test_ship_protocol_pack_link_modes(
+    tmp_path: Path,
+    hermetic: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_entry: str,
+    fragment_entry: str | None,
+    linked: bool,
+) -> None:
+    if shutil.which("pkl") is None:
+        pytest.skip("pkl is not installed")
+    monkeypatch.setenv("CI", "1")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    repo = _linked_repo(tmp_path)
+    (repo / "unix").unlink()
+    home = repo / "unix/home"
+    mise_dir = home / ".config/mise"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (home / ".gemini").symlink_to(ROOT / "unix/home/.gemini")
+    (home / ".config/dcg").symlink_to(ROOT / "unix/home/.config/dcg")
+    target = '"~/.config/dcg/packs/ship-protocol.yaml"'
+    (mise_dir / "config.toml").write_text(
+        f"[dotfiles]\n{target} = {base_entry}\n",
+        encoding="utf-8",
+    )
+    if fragment_entry is not None:
+        (mise_dir / "conf.d/ship.toml").write_text(
+            f"[dotfiles]\n{target} = {fragment_entry}\n", encoding="utf-8"
+        )
+
+    errors, _ = load_module("doctor_checks").check_ship_protocol(repo)
+
+    assert any("[dotfiles] does not link" in error for error in errors) is not linked, (
+        errors
+    )
 
 
 @pytest.mark.parametrize(

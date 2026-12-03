@@ -220,6 +220,20 @@ def test_inventory_reads_ordered_global_fragment_owners(tmp_path: Path) -> None:
     )
 
 
+def test_inventory_reads_flat_global_fragments(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    fragment = config / "conf.d" / "python.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text('[tools]\npython = "3.14"\n')
+
+    record = inventory._inventory(config)["\0python"]
+
+    assert record["request"] == "3.14"
+    assert record["config_file"] == "conf.d/python.toml"
+    assert record["location"] == str(inventory.CONFIG_RELATIVE / "conf.d/python.toml")
+
+
 def test_inventory_ignores_unsupported_top_level_config_names(tmp_path: Path) -> None:
     config = tmp_path / inventory.CONFIG_RELATIVE
     config.mkdir(parents=True)

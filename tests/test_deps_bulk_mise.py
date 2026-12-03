@@ -16,6 +16,7 @@ import pytest
 from tasks_py_loader import load_module
 
 deps_bulk_mise = load_module("deps_bulk_mise")
+deps_bulk_mise_inventory = load_module("deps_bulk_mise_inventory")
 
 
 def _fixture_root(tmp_path: Path) -> Path:
@@ -56,6 +57,95 @@ def test_global_fragment_locations_and_config_precedence(tmp_path: Path) -> None
         }
     ) == Path("conf.d/10-runtime/mise.toml")
     assert deps_bulk_mise._managed_config_files(config_dir).keys() >= paths.keys()
+
+
+def test_effective_global_config_anchors_base_config_to_config_directory(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "repo"
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "conf.d").mkdir(parents=True)
+    nested = config_dir / "conf.d" / "config.toml"
+    nested.write_text('[tools]\nruff = "0.14"\n')
+    with pytest.raises(RuntimeError, match="no global mise config found"):
+        deps_bulk_mise._effective_global_config_path(config_dir, [nested], "python")
+
+
+def test_global_config_validation_ignores_hidden_and_rejects_role_fragments(
+    tmp_path: Path,
+) -> None:
+    config_dir = tmp_path / "mise"
+    fragments = config_dir / "conf.d"
+    (fragments / ".hidden-topic").mkdir(parents=True)
+    (fragments / ".hidden-topic" / "mise.toml").write_text('[tools]\npython = "3.14"\n')
+    hidden_fragment = fragments / ".hidden.toml"
+    hidden_fragment.write_text('[tools]\npython = "3.14"\n')
+    hidden_paths = deps_bulk_mise._validated_global_config_paths(config_dir)
+    assert not any(path.name == ".hidden.toml" for path in hidden_paths)
+    assert not any(path.parent.name == ".hidden-topic" for path in hidden_paths)
+
+    hidden_fragment.unlink()
+    (fragments / "topic").mkdir()
+    (fragments / "topic" / "mise.pc.toml").write_text('[tools]\npython = "3.15"\n')
+    with pytest.raises(ValueError, match="environment-specific mise fragments"):
+        deps_bulk_mise._validated_global_config_paths(config_dir, environments=True)
+
+
+def test_discover_returns_structured_error_for_effective_config_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "config.toml").write_text("[tools\n")
+
+    def outdated(command, **kwargs):
+        payload = {
+            "python": {
+                "requested": "3.14.0",
+                "current": "3.14.0",
+                "latest": "3.14.2",
+            }
+        }
+        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(deps_bulk_mise.cancellation, "run", outdated)
+    rows = deps_bulk_mise.discover(root, "mise")
+    failures = [row for row in rows if row.get("status") == "error"]
+
+    assert {row["environment"] for row in failures if row["name"] == "mise"} >= {
+        "",
+        "pc",
+    }
+    assert all(isinstance(row.get("reason"), str) and row["reason"] for row in failures)
+
+
+def test_relock_rejects_malformed_environment_tools_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _fixture_root(tmp_path)
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
+    (config_dir / "config.toml").write_text('[tools]\npython = "3.14"\n')
+    (config_dir / "config.pc.toml").write_text('tools = "python"\n')
+    monkeypatch.setattr(deps_bulk_mise, "_lock_owners", lambda *_: {"pc"})
+
+    with pytest.raises(
+        RuntimeError, match=r"malformed tools table in config\.pc\.toml"
+    ):
+        deps_bulk_mise.relock(
+            root,
+            [
+                {
+                    "source": "mise-tool",
+                    "status": "selected",
+                    "name": "python",
+                    "old": "3.14",
+                    "new": "3.14.2",
+                    "environment": "",
+                    "location": "unix/home/.config/mise/config.toml",
+                }
+            ],
+            "must-not-run",
+        )
 
 
 def test_lock_config_resolution_respects_fragment_and_environment_owner() -> None:
@@ -159,12 +249,17 @@ def test_discover_and_snapshot_accept_toml_named_folder_fragment(
         and row.get("location", "").endswith("conf.d/sdk.toml/mise.toml")
         for row in rows
     )
+    assert not any(
+        row.get("name") == "mise inventory" and row.get("status") == "error"
+        for row in rows
+    )
 
 
 def test_managed_snapshot_ignores_unrelated_symlink_but_isolation_fails_closed(
     tmp_path: Path,
 ) -> None:
-    config_dir = tmp_path / "mise"
+    root = tmp_path / "repo"
+    config_dir = root / deps_bulk_mise.CONFIG_RELATIVE
     (config_dir / "conf.d").mkdir(parents=True)
     (config_dir / "config.toml").write_text('[tools]\npython = "3.14.0"\n')
     target = tmp_path / "README-target.md"
@@ -172,8 +267,14 @@ def test_managed_snapshot_ignores_unrelated_symlink_but_isolation_fails_closed(
     (config_dir / "conf.d" / "README.md").symlink_to(target)
 
     managed = deps_bulk_mise._managed_config_files(config_dir)
+    records = deps_bulk_mise_inventory._inventory(config_dir)
 
     assert Path("config.toml") in managed
+    assert records["\0python"]["request"] == "3.14.0"
+    assert not any(
+        row.get("name") == "mise inventory" and row.get("status") == "error"
+        for row in deps_bulk_mise.discover(root, "must-not-run")
+    )
     with pytest.raises(ValueError, match="mise config contains symlinks"):
         deps_bulk_mise._isolated_environment(config_dir, "")
 

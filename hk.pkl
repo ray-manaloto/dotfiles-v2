@@ -262,6 +262,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/config*.toml",
         "unix/home/.config/mise/conf.d/*.toml",
         "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "unix/home/.config/mise/mise.lock",
         "unix/home/.config/mise/mise.*.lock",
         "unix/home/.config/mise/locks/**",
@@ -323,6 +324,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/mise/config*.toml",
         "unix/home/.config/mise/conf.d/*.toml",
         "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "mise/conf.d/*.toml",
         "unix/home/.config/herdr-app/programs.json",
         "unix/home/.config/fnox/*.toml",
@@ -335,6 +337,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       List(
         "unix/home/.config/mise/config.container*.toml",
         "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "tasks/py/doctor_checks.py",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
@@ -434,7 +439,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "mise.toml",
-        "mise/conf.d/*.toml",
+        "mise/**",
         "hk.pkl",
         "tasks/**",
         "docs/**",

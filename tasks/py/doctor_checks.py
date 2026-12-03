@@ -238,7 +238,7 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
         return ["mise.lock missing required unix/home/.config/mise/config.toml"]
     try:
         cfg = _mise_config_files().global_config(cfg_path.parent)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:  # fmt: skip
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
         return [f"mise.lock cannot read global mise config: {exc}"]
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     platforms = [str(p) for p in cfg.get("settings", {}).get("lockfile_platforms", [])]
@@ -713,7 +713,10 @@ def check_host_option_a(
             f"host-mise-parity: ~/.config/mise must be an existing symlink to {expected_mise} (got {resolved_mise})"
         )
 
-    cfg = _mise_config_files().global_config(mise_dir)
+    try:
+        cfg = _mise_config_files().global_config(mise_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
+        return [f"host-mise-parity: cannot read global mise config: {exc}"], ""
     cur_os = _current_mise_os()
     try:
         ls_raw = subprocess.check_output(
@@ -2514,15 +2517,29 @@ def _check_flag_fetch_env(
         "(scope it per command)"
     )
     # Global env files: user config*.toml, conf.d/<topic>/mise.toml fragments, and repo-root/doctor mise configs.
+    try:
+        global_paths = _mise_config_files().global_config_paths(
+            mise_dir, environments=True
+        )
+    except (OSError, ValueError) as exc:
+        errors.append(f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}")
+        global_paths = []
+    try:
+        project_paths = _mise_config_files().project_config_paths(repo_root)
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"config-hygiene: {repo_root / 'mise'}: cannot list project mise configs: {exc}"
+        )
+        project_paths = []
     env_files = {
-        *_mise_config_files().global_config_paths(mise_dir, environments=True),
+        *global_paths,
         *mise_dir.glob("conf.d/**/mise.toml"),
         *mise_dir.glob("conf.d/*.toml"),
         *repo_root.glob("mise.toml"),
         *repo_root.glob("mise.*.toml"),
         *repo_root.glob(".mise.toml"),
         *repo_root.glob(".mise.*.toml"),
-        *_mise_config_files().project_config_paths(repo_root),
+        *project_paths,
         *repo_root.glob("mise/doctor/mise.toml"),
     }
     for env_file in sorted(f for f in env_files if f.is_file()):
@@ -2644,9 +2661,16 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across config*.toml.
     # Short-name rule: a backend-qualified key is an error only when `mise registry` already maps it to a
     # short name (so upstream can switch backends). Tools absent from the registry keep an explicit backend.
-    for cfg_file in _mise_config_files().global_config_paths(
-        mise_dir, environments=True
-    ):
+    try:
+        config_paths = _mise_config_files().global_config_paths(
+            mise_dir, environments=True
+        )
+    except (OSError, ValueError) as exc:
+        return [
+            *errors,
+            f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}",
+        ]
+    for cfg_file in config_paths:
         if cfg_file in malformed_configs:
             continue
         rel = cfg_file.relative_to(repo_root).as_posix()
@@ -2815,7 +2839,7 @@ def check_p2996_host_tools(repo_root: Path) -> list[str]:
                 f"p2996-host-tools: {rel}: unreadable (missing required config.toml)"
             ]
         data = _mise_config_files().global_config(mise_dir)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:
         return [f"p2996-host-tools: {rel}: unreadable ({exc})"]
     tools = data.get("tools")
     spec = tools.get("pypi:swig") if isinstance(tools, dict) else None
@@ -2984,11 +3008,17 @@ def _check_dotfiles_parity(
     declared_targets: set[str] = set()
     referenced_tilde_sources: list[tuple[str, str]] = []
     groups: list[tuple[str, str, list[str], dict[str, Any]]] = []
+    shared_group_defs: dict[str, tuple[dict[str, Any], str]] = {}
+    role_group_defs: list[tuple[str, tuple[dict[str, Any], str]]] = []
     has_real_dotfiles_tree = (home_root / ".zshenv").is_file()
 
-    for cfg_file in _mise_config_files().global_config_paths(
-        mise_dir, environments=True
-    ):
+    try:
+        config_paths = _mise_config_files().global_config_paths(
+            mise_dir, environments=True
+        )
+    except (OSError, ValueError) as exc:
+        return [f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}"]
+    for cfg_file in config_paths:
         if cfg_file in malformed_configs:
             continue
         try:
@@ -3045,31 +3075,53 @@ def _check_dotfiles_parity(
 
         dot_groups = cfg_data.get("dotfile_groups")
         if isinstance(dot_groups, dict):
-            for gname, gdata in dot_groups.items():
-                if not isinstance(gdata, dict):
-                    continue
-                g_root = str(gdata.get("root") or ".")
-                g_target = str(gdata.get("target") or "~")
-                g_excl = [str(x) for x in gdata.get("exclude") or []]
-                g_entries = gdata.get("entries")
-                entries_dict = g_entries if isinstance(g_entries, dict) else {}
-                base_dir = home_root if g_root == "." else home_root / g_root
-                if has_real_dotfiles_tree and not base_dir.exists():
+            valid_groups = {
+                gname: (gdata, rel_cfg)
+                for gname, gdata in dot_groups.items()
+                if isinstance(gdata, dict)
+            }
+            if (
+                cfg_file.parent == mise_dir
+                and cfg_file.name.startswith("config.")
+                and cfg_file.name != "config.toml"
+            ):
+                role_group_defs.extend(valid_groups.items())
+            else:
+                # Each later shared file replaces same-name custom groups as mise does.
+                shared_group_defs.update(valid_groups)
+
+    for gname, (gdata, rel_cfg) in [
+        *shared_group_defs.items(),
+        *role_group_defs,
+    ]:
+        g_root_value = gdata.get("root")
+        if not isinstance(g_root_value, str) or not g_root_value:
+            errors.append(
+                f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing required root"
+            )
+            continue
+        g_root = g_root_value
+        g_target = str(gdata.get("target") or "~")
+        g_excl = [str(x) for x in gdata.get("exclude") or []]
+        g_entries = gdata.get("entries")
+        entries_dict = g_entries if isinstance(g_entries, dict) else {}
+        base_dir = home_root if g_root == "." else home_root / g_root
+        if has_real_dotfiles_tree and not base_dir.exists():
+            errors.append(
+                f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing root {g_root!r}"
+            )
+        for e_key, e_spec in entries_dict.items():
+            declared_targets.add(str(e_key))
+            if isinstance(e_spec, dict) and isinstance(
+                e_src := e_spec.get("source"), str
+            ):
+                if e_src.startswith("~/"):
+                    referenced_tilde_sources.append((rel_cfg, e_src))
+                elif has_real_dotfiles_tree and not (base_dir / e_src).exists():
                     errors.append(
-                        f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing root {g_root!r}"
+                        f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}.entries].{e_key!r} missing source {e_src!r}"
                     )
-                for e_key, e_spec in entries_dict.items():
-                    declared_targets.add(str(e_key))
-                    if isinstance(e_spec, dict) and isinstance(
-                        e_src := e_spec.get("source"), str
-                    ):
-                        if e_src.startswith("~/"):
-                            referenced_tilde_sources.append((rel_cfg, e_src))
-                        elif has_real_dotfiles_tree and not (base_dir / e_src).exists():
-                            errors.append(
-                                f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}.entries].{e_key!r} missing source {e_src!r}"
-                            )
-                groups.append((g_root, g_target, g_excl, entries_dict))
+        groups.append((g_root, g_target, g_excl, entries_dict))
 
     if not has_real_dotfiles_tree:
         return errors
@@ -3232,7 +3284,12 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     assets = repo_root / "unix/home/.config/mise/assets/codex"
     try:
         mise_dir = assets.parents[1]
-        dotfiles = _mise_config_files().global_config(mise_dir)["dotfiles"]
+        if not (mise_dir / "config.toml").is_file():
+            return ["egm-deep: missing required unix/home/.config/mise/config.toml"], ""
+        cfg = _mise_config_files().global_config(mise_dir)
+        dotfiles = cfg.get("dotfiles")
+        if not isinstance(dotfiles, dict):
+            return ["egm-deep: invalid mise [dotfiles] table"], ""
         for target, source in (
             ("egm-deep.config.toml", "profiles/egm-deep.config.toml"),
             ("egm-deep", "egm-deep"),
@@ -3282,7 +3339,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
                 tomllib.loads(deep.read_text()), sort_keys=True
             ) != json.dumps(role, sort_keys=True):
                 return [f"{name}: keep the default rubric and inherit deep routing"], ""
-    except (KeyError, OSError, TypeError, ValueError) as exc:
+    except (KeyError, OSError, TypeError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
         return [f"invalid EGM deep profile or role: {exc}"], ""
 
     codex = shutil.which("codex")
@@ -4651,9 +4708,10 @@ def _pinned_hk_version(repo_root: Path) -> str | None:
         if not (mise_dir / "config.toml").is_file():
             return None
         cfg = _mise_config_files().global_config(mise_dir)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):  # fmt: skip
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError):  # fmt: skip
         return None
-    tool = cfg.get("tools", {}).get("hk")
+    tools = cfg.get("tools")
+    tool = tools.get("hk") if isinstance(tools, dict) else None
     version = tool.get("version") if isinstance(tool, dict) else tool
     return version if isinstance(version, str) else None
 
@@ -4911,8 +4969,20 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
         errors.append(
             "ship-protocol: missing required unix/home/.config/mise/config.toml"
         )
-    cfg = _mise_config_files().global_config(mise_dir)
-    if "~/.config/dcg/packs/ship-protocol.yaml" not in cfg.get("dotfiles", {}):
+    try:
+        cfg = _mise_config_files().global_config(mise_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
+        errors.append(f"ship-protocol: cannot read global mise config: {exc}")
+        cfg = {}
+    dotfiles = cfg.get("dotfiles")
+    pack_spec = (
+        dotfiles.get("~/.config/dcg/packs/ship-protocol.yaml")
+        if isinstance(dotfiles, dict)
+        else None
+    )
+    pack_is_linked = isinstance(pack_spec, str) and bool(pack_spec)
+    pack_is_linked |= isinstance(pack_spec, dict) and pack_spec.get("mode") != "absent"
+    if not pack_is_linked:
         errors.append(
             "ship-protocol: [dotfiles] does not link ~/.config/dcg/packs/ship-protocol.yaml"
         )
@@ -6617,27 +6687,33 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     """Service kinds declared in the managed mise configs and pitchfork config, with where."""
     mise_dir = repo_root / "unix/home/.config/mise"
     found: dict[str, list[str]] = {}
-    paths = _mise_config_files().global_config_paths(mise_dir, environments=True)
+    try:
+        paths = _mise_config_files().global_config_paths(mise_dir, environments=True)
+    except (OSError, ValueError) as exc:
+        found.setdefault("unreadable-config", []).append(f"conf.d: {exc}")
+        paths = []
     for path in paths:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            found.setdefault("unreadable-config", []).append(path.name)
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
+            found.setdefault("unreadable-config", []).append(
+                path.relative_to(mise_dir).as_posix()
+            )
             continue
-        where = (
-            path.name if path.parent == mise_dir else f"{path.parent.name}/{path.name}"
-        )
+        where = path.relative_to(mise_dir).as_posix()
         try:
             _collect_mise_kinds(data, where, found)
-        except TypeError:
+        except TypeError, ValueError:
             # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
-            found.setdefault("unreadable-config", []).append(path.name)
+            found.setdefault("unreadable-config", []).append(
+                path.relative_to(mise_dir).as_posix()
+            )
     pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
     try:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
     except FileNotFoundError:
         pf_data = {}  # the optional pitchfork config may be absent
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
         pf_data = {}
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     try:
@@ -6648,7 +6724,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
                 found.setdefault("pitchfork", []).append(
                     f"pitchfork/config.toml:{name}"
                 )
-    except TypeError:
+    except TypeError, ValueError:
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     return found
 

@@ -411,6 +411,8 @@ sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
 from mise_config_files import global_config
 
 mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
 cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
 settings = cfg.get("settings", {})
@@ -441,7 +443,10 @@ sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
 from mise_config_files import global_config
 
 json.loads(Path("unix/home/.zcode/cli/setting.json").read_text(encoding="utf-8"))
-cfg = global_config(Path("unix/home/.config/mise"))
+mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
 dotfiles = cfg.get("dotfiles", {})
 for key in ("~/.zcode/cli/setting.json", "~/.zcode/AGENTS.md"):
     assert key in dotfiles, f"Missing {key} in unix/home/.config/mise global [dotfiles] declarations"
@@ -507,28 +512,25 @@ test ! -e unix/home/.config/mise/assets/gemini/mcp-jdx.json
 node --check unix/home/.config/mise/assets/board/server.mjs
 python3 - <<'PY'
 import sys
-import tomllib
 from pathlib import Path
 sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
-from mise_config_files import global_config, global_config_paths
+from mise_config_files import global_config, global_config_paths, merged_config
 
 mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
 cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
 for tool in ("aube", "communique", "fnox", "hk", "npm:@vercel/board", "packslip:grafana/flint", "pitchfork", "usage"):
     assert tool in tools, f"Missing {tool} in global mise [tools] declarations"
 
-all_dotfiles: dict[str, object] = {}
-all_groups: list[dict[str, object]] = []
+all_dotfiles = dict(cfg.get("dotfiles", {}))
+all_groups = list(cfg.get("dotfile_groups", {}).values())
 for cfg_path in global_config_paths(mise_dir, environments=True):
-    with cfg_path.open("rb") as stream:
-        cdata = tomllib.load(stream)
-    dotfiles = cdata.get("dotfiles")
-    if isinstance(dotfiles, dict):
-        all_dotfiles.update(dotfiles)
-    groups = cdata.get("dotfile_groups")
-    if isinstance(groups, dict):
-        all_groups.extend(grp for grp in groups.values() if isinstance(grp, dict))
+    if cfg_path.parent == mise_dir and cfg_path.name != "config.toml":
+        role = merged_config([cfg_path])
+        all_dotfiles.update(role.get("dotfiles", {}))
+        all_groups.extend(role.get("dotfile_groups", {}).values())
 
 skills_task_txt = (mise_dir / "tasks" / "bootstrap" / "skills").read_text(encoding="utf-8")
 
@@ -539,7 +541,7 @@ def has_target(target_key: str) -> bool:
         name = target_key.rsplit("/", 1)[-1]
         for grp in all_groups:
             entries = grp.get("entries")
-            if grp.get("target") == "~/.agents/skills" and (
+            if grp.get("root") and grp.get("target") == "~/.agents/skills" and (
                 (isinstance(entries, dict) and target_key in entries)
                 or (
                     "*" not in (grp.get("exclude") or [])
@@ -553,7 +555,7 @@ def has_target(target_key: str) -> bool:
         name = target_key.rsplit("/", 1)[-1]
         for grp in all_groups:
             entries = grp.get("entries")
-            if grp.get("target") == "~/.claude/skills" and isinstance(entries, dict) and target_key in entries:
+            if grp.get("root") and grp.get("target") == "~/.claude/skills" and isinstance(entries, dict) and target_key in entries:
                 return True
             if name in (grp.get("items") or []) and "~/.claude/skills" in str(grp.get("dest_dir") or ""):
                 return True

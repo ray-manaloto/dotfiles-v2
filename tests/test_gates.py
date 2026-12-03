@@ -699,6 +699,130 @@ def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None
         assert any("aube-lock.yaml" in e for e in missing_errs)
 
 
+def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    folder = mise_dir / "conf.d/runtime"
+    folder.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "conf.d/tools.toml").write_text(
+        '[tools]\nripgrep = "14.1.0"\n', encoding="utf-8"
+    )
+    (folder / "mise.toml").write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.ripgrep]]\nversion = "14.1.0"\n'
+        '[tools.ripgrep."platforms.macos-arm64"]\nurl = "https://example.invalid/ripgrep"\n'
+        '[[tools.uv]]\nversion = "0.9.22"\n'
+        '[tools.uv."platforms.macos-arm64"]\nurl = "https://example.invalid/uv"\n',
+        encoding="utf-8",
+    )
+
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+
+def test_mise_lock_integrity_reports_helper_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors = doc_mod.check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+
+
+def test_host_mise_parity_reports_shared_reader_value_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors, message = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+    assert message == ""
+
+
+def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[settings]\n", encoding="utf-8")
+    fragment.write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+    monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
+    monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
+    tasks = [
+        {
+            "name": f"roll:{sub}",
+            "source": str(mise_dir / "tasks/roll" / sub),
+        }
+        for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
+    ]
+    tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
+    dotfiles_state = {"files": [], "edits": [], "orphaned": []}
+    monkeypatch.setattr(
+        doc_mod.subprocess,
+        "check_output",
+        lambda cmd, **_kw: json.dumps(
+            tool_state if "ls" in cmd else tasks if "tasks" in cmd else dotfiles_state
+        ),
+    )
+
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert not any("uv@0.9.22" in error for error in errors), errors
+    assert not any("roll-ownership" in error for error in errors), errors
+
+    tool_state.clear()
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert any("missing global tool uv@0.9.22" in error for error in errors), errors
+
+
 def test_live_host_gates_ci_skip_and_mise_audit_fixable(monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")
     repo_root = Path(__file__).resolve().parents[1]
@@ -1491,6 +1615,15 @@ def test_codex_managed_config_not_verified_without_codex(
         [],
         "not verified: Codex not installed",
     )
+
+
+def test_codex_managed_config_requires_base_mise_config(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    (tmp_path / "unix/home/.config/mise/assets/codex").mkdir(parents=True)
+
+    errors, _ = doc_mod.check_codex_managed_config(tmp_path)
+
+    assert errors == ["egm-deep: missing required unix/home/.config/mise/config.toml"]
 
 
 def test_codex_managed_config_repo_scope_skips_host_binary(
@@ -4583,6 +4716,58 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     )
     assert len(warns) == 2 and all("not in SERVICE_KIND_COVERAGE" in w for w in warns)
     assert doc_mod.main(["native-status-coverage"]) == 0  # warn-only exit code
+
+
+def test_declared_service_kinds_report_fragment_relative_paths(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    (mise_dir / "conf.d/runtime").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "conf.d/services.toml").write_text(
+        '[bootstrap.services.flat]\ncommand = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/runtime/mise.toml").write_text(
+        '[bootstrap.macos.launchd.agents.nested]\nprogram = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+
+    kinds = doc_mod._declared_service_kinds(tmp_path)
+
+    assert "conf.d/services.toml:flat" in kinds["user-service"]
+    assert "conf.d/runtime/mise.toml:nested" in kinds["launchd-agent"]
+
+
+def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    home_root = tmp_path / "unix/home"
+    (home_root / ".agents/skills/known").mkdir(parents=True)
+    (home_root / ".agents/skills/known/SKILL.md").write_text("known\n")
+    (home_root / ".agents/skills/unlisted").mkdir()
+    (home_root / ".agents/skills/unlisted/SKILL.md").write_text("unlisted\n")
+    (home_root / ".zshenv").write_text("")
+    mise_dir = home_root / ".config/mise"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        "[dotfile_groups.skills.entries]\n"
+        '"~/.agents/skills/known" = { source = "known" }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/skills.toml").write_text(
+        '[dotfile_groups.skills]\nroot = ".agents/skills"\n'
+        'target = "~/.agents/skills"\nexclude = ["*"]\n',
+        encoding="utf-8",
+    )
+
+    errors = doc_mod._check_dotfiles_parity(tmp_path, mise_dir, set())
+
+    assert any("dotfile_groups.skills] missing required root" in e for e in errors), (
+        errors
+    )
+    assert any(
+        "unregistered skill directory unix/home/.agents/skills/unlisted" in e
+        for e in errors
+    ), errors
 
 
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(

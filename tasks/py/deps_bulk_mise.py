@@ -173,7 +173,7 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
 
     try:
         rows.extend(_bootstrap_observations(config_dir))
-    except ValueError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         rows.append(_error_row("", str(exc)))
     for env_name in _environments(config_dir):
         try:
@@ -243,16 +243,20 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
                             )
                         )
                         continue
-                    effective_config = _effective_config_path(
-                        scratch_config, env_name, str(name)
-                    )
-                    relative = str(
-                        CONFIG_RELATIVE
-                        / effective_config.relative_to(scratch_config).as_posix()
-                    )
-                    owner_environment = _config_environment(
-                        effective_config, scratch_config
-                    )
+                    try:
+                        effective_config = _effective_config_path(
+                            scratch_config, env_name, str(name)
+                        )
+                        relative = str(
+                            CONFIG_RELATIVE
+                            / effective_config.relative_to(scratch_config).as_posix()
+                        )
+                        owner_environment = _config_environment(
+                            effective_config, scratch_config
+                        )
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        rows.append(_error_row(env_name, str(exc)))
+                        continue
                     requested = _string_value(item.get("requested"))
                     current = _string_value(item.get("current"))
                     latest = _string_value(item.get("latest"))
@@ -565,6 +569,18 @@ def _validated_global_config_paths(
                     raise ValueError(
                         f"mise config fragment must be a regular file: {fragment}"
                     )
+                unsupported = sorted(
+                    path.name
+                    for path in child.iterdir()
+                    if path.name.startswith("mise.")
+                    and path.name != "mise.toml"
+                    and path.suffix == ".toml"
+                )
+                if unsupported:
+                    raise ValueError(
+                        "environment-specific mise fragments are unsupported in "
+                        f"conf.d/{child.name}: {', '.join(unsupported)}"
+                    )
             elif child.suffix == ".toml" and not child.is_file():
                 raise ValueError(f"mise flat fragment must be a regular file: {child}")
     for path in config_dir.glob("config*.toml"):
@@ -850,13 +866,22 @@ def _effective_config_path(config_dir: Path, env_name: str, tool: str) -> Path:
         if isinstance(env_tools, dict) and tool in env_tools:
             return env_config
     return _effective_global_config_path(
-        _validated_global_config_paths(config_dir), tool
+        config_dir, _validated_global_config_paths(config_dir), tool
     )
 
 
-def _effective_global_config_path(paths: list[Path], tool: str) -> Path:
+def _effective_global_config_path(
+    config_dir: Path, paths: list[Path], tool: str
+) -> Path:
     """Find the last global config that declares a tool in mise load order."""
-    effective = next((path for path in paths if path.name == "config.toml"), None)
+    effective = next(
+        (
+            path
+            for path in paths
+            if path.name == "config.toml" and path.parent == config_dir
+        ),
+        None,
+    )
     for path in paths:
         try:
             tools = tomllib.loads(path.read_text(encoding="utf-8")).get("tools", {})
@@ -1819,6 +1844,10 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                         raise RuntimeError(
                             f"cannot parse mise environment config {override.name}"
                         ) from exc
+                    if not isinstance(overridden_tools, dict):
+                        raise RuntimeError(
+                            f"cannot inspect malformed tools table in {override.name}"
+                        )
                     if name in overridden_tools:
                         continue
             scopes.setdefault((env_name, name), set()).add(

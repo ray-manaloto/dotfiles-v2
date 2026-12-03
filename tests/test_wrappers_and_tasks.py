@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,61 @@ def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     path.write_text(f"#!/usr/bin/env bash\n{script_body}", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    ["conf.d/40-sync-gemini.toml", "conf.d/sync-gemini/mise.toml"],
+)
+def test_sync_gemini_reads_positive_global_conf_d_declarations(
+    tmp_path: Path, fragment: str
+) -> None:
+    repo = tmp_path / "repo"
+    mise_dir = repo / "unix/home/.config/mise"
+    mise_lib = mise_dir / "lib"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("# fragment declarations live separately\n")
+    fragment_path = mise_dir / fragment
+    fragment_path.parent.mkdir(parents=True, exist_ok=True)
+    fragment_path.write_text(
+        "[dotfiles]\n"
+        '"~/.gemini/config/hooks.json/dotfiles-v2" = { main_checkout = true }\n'
+        '"~/.gemini/antigravity-cli/settings.json/common" = { main_checkout = true }\n'
+        '"~/.local/bin/agy-statusline" = { main_checkout = true }\n'
+        '"~/.gemini/config/AGENTS.md" = { main_checkout = true }\n',
+        encoding="utf-8",
+    )
+    mise_lib.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO_ROOT / "unix/home/.config/mise/lib/mise_config_files.py",
+        mise_lib / "mise_config_files.py",
+    )
+    gemini_config = repo / "unix/home/.gemini/config"
+    gemini_config.mkdir(parents=True)
+    (gemini_config / "hooks.json").write_text("{}\n", encoding="utf-8")
+    (repo / "unix/home/.agents/skills").mkdir(parents=True)
+    task = repo / "tasks/host/sync-gemini"
+    task.parent.mkdir(parents=True)
+    shutil.copy2(TASKS_DIR / "host/sync-gemini", task)
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+
+    home = tmp_path / "home"
+    result = subprocess.run(
+        ["bash", str(task)],
+        cwd=repo,
+        env={
+            "HOME": str(home),
+            "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Synced 0 ~/.gemini/config file(s)" in result.stdout
+    assert (home / ".gemini/config/hooks.json").is_file()
 
 
 def test_secret_set_and_delete_clear_fnox_daemon_and_reject_existing(

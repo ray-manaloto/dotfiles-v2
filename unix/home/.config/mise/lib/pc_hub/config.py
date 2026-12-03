@@ -24,7 +24,7 @@ from dotfiles_py.generated.pc_hub_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
-from mise_config_files import global_config
+from mise_config_files import global_config_paths, merged_config
 
 LOGGER = get_logger("pc_hub")
 
@@ -1314,21 +1314,26 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
 
     # Ensure global [tools] never adds non-registry beszel, macmon, or OTel collectors.
     global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
-    tools_tbl = global_config(global_mise_dir).get("tools")
-    if isinstance(tools_tbl, dict):
-        forbidden_tools = {
-            "beszel",
-            "beszel-agent",
-            "macmon",
-            "alloy",
-            "otelcol",
-            "grafana",
-        }
-        found = sorted(tools_tbl.keys() & forbidden_tools)
-        if found:
-            violations.append(
-                f"unix/home/.config/mise: forbidden tools in [tools]: {', '.join(found)}"
-            )
+    if not (global_mise_dir / "config.toml").is_file():
+        violations.append("missing required unix/home/.config/mise/config.toml")
+    forbidden_tools = {
+        "beszel",
+        "beszel-agent",
+        "macmon",
+        "alloy",
+        "otelcol",
+        "grafana",
+    }
+    try:
+        for config_path in global_config_paths(global_mise_dir, environments=True):
+            tools_tbl = merged_config([config_path]).get("tools", {})
+            found = sorted(forbidden_tools.intersection(tools_tbl))
+            if found:
+                violations.append(
+                    f"{config_path.relative_to(repo_root)}: forbidden tools in [tools]: {', '.join(found)}"
+                )
+    except (OSError, ValueError) as exc:
+        violations.append(f"cannot read managed mise configuration: {exc}")
 
     ts, ns = now_ns_pair()
     ok = not violations
