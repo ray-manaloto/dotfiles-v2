@@ -11,8 +11,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             per-target rc, a leaf with no result counts as failed) rather than going through `report.sh`.
 * `trigger` Called by `pr:land`. Writes the dirty marker and starts a detached runner unless one is already
             running, in which case that runner does exactly one more sync when it finishes (coalescing).
-* `runner`  Internal: the detached loop that holds `runner.lock`, runs `run` per dirty generation under a
-            `gate:slot` lane when one exists, and exits when nothing is dirty. Main CI gate: it syncs a sha only
+* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` per dirty generation, and
+            requests a gate slot for ctr-mac up. Main CI gate: it syncs a sha only
             when `ci.yml`'s push run for exactly that head sha concluded `success` (read-only `gh api`).
             Queued, running, cancelled (superseded) or missing runs are waited on against the newest
             origin/main sha; a red run or a wait timeout writes a `skipped` receipt ("main CI red at <sha>")
@@ -236,6 +236,7 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         "mac": {
             "up": None,
             "sync": [
+                ("host:trust", ["mise", "-C", str(Path.home()), "run", "host:trust"]),
                 (
                     "reviewer-plugins",
                     [sys.executable, "-I", "-B", str(plugins), "sync"],
@@ -400,7 +401,13 @@ def docker_target(name: str) -> list[str]:
 
 
 def image_matches(
-    root: Path, target: str, sha: str, image_id: str | None, record: dict
+    root: Path,
+    target: str,
+    sha: str,
+    image_id: str | None,
+    record: dict,
+    *,
+    require_running: bool = True,
 ) -> bool:
     """Check a lockstep build against the requested inputs and the running container."""
     if not image_id or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
@@ -437,25 +444,27 @@ def image_matches(
         dockerfile = str(Path(directory) / filename)
         if dockerfile != "docker/ubuntu/Dockerfile":
             return False
-        live = probe(
-            [
-                *docker_target(target),
-                "container",
-                "inspect",
-                "--format",
-                '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.cuda"}}',
-                "dotfiles-v2",
-            ]
-        )
-        if not live:
-            return False
-        running, running_image, cuda = live.split("|")
-        expected_target = "pc-cuda" if target == "ctr-pc" and cuda == "true" else None
-        if (
-            running != "true"
-            or running_image != image_id
-            or args.get("target") != expected_target
-        ):
+        expected_target = None
+        if require_running or target == "ctr-pc":
+            live = probe(
+                [
+                    *docker_target(target),
+                    "container",
+                    "inspect",
+                    "--format",
+                    '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.cuda"}}',
+                    "dotfiles-v2",
+                ]
+            )
+            if not live:
+                return False
+            running, running_image, cuda = live.split("|")
+            if running != "true" or running_image != image_id:
+                return False
+            expected_target = (
+                "pc-cuda" if target == "ctr-pc" and cuda == "true" else None
+            )
+        if args.get("target") != expected_target:
             return False
         ssh_config = probe(["ssh", "-G", "pc"])
         hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
@@ -488,6 +497,30 @@ def image_matches(
         )
     except KeyError, TypeError, ValueError, AttributeError:
         return False
+
+
+def cmd_retry_image(args: argparse.Namespace) -> int:
+    """Return a proven image from a failed Mac up. An empty result requests a fresh build."""
+    record = read_json(state_dir() / "build-ctr-mac.json") or {}
+    root = Path(args.root)
+    sha = git(root, "rev-parse", "HEAD")
+    if sha and record.get("up_failed") is True:
+        image_id = probe(
+            [
+                *docker_target("ctr-mac"),
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "dotfiles-v2:dev",
+            ]
+        )
+        if image_id and image_matches(
+            root, "ctr-mac", sha, image_id, record, require_running=False
+        ):
+            write_json(Path(args.metadata), record["metadata"])
+            sys.stdout.write(image_id + "\n")
+    return 0
 
 
 def cmd_target(args: argparse.Namespace) -> int:
@@ -569,12 +602,36 @@ def cmd_target(args: argparse.Namespace) -> int:
             argv = plan["up"]
             if engine:
                 argv = ["env", "BUILDX_GIT_CHECK_DIRTY=1", *argv]
+            if args.name == "ctr-mac" and args.sha:
+                argv.insert(1, f"DOTFILES_LOCKSTEP_EXPECTED_SHA={args.sha}")
+            attempt_meta = run_dir / "mac-build.metadata.json"
+            if clean_main and args.name == "ctr-mac":
+                argv = [
+                    "env",
+                    f"DOTFILES_LOCKSTEP_BUILD_METADATA={attempt_meta}",
+                    *argv,
+                ]
+            if args.name == "ctr-mac" and args.build_slot:
+                argv = [
+                    "mise",
+                    "-C",
+                    str(root),
+                    "run",
+                    "gate:slot",
+                    "--label",
+                    "lockstep-sync",
+                    "--",
+                    *argv,
+                ]
             code = step("up", argv)
-            if not code and clean_main:
+            if clean_main and (not code or args.name == "ctr-mac"):
                 inventory = state_dir().parent / "inventory"
                 metadata = read_json(
                     inventory / f"buildx-{args.name.removeprefix('ctr-')}.metadata.json"
                 )
+                if code:
+                    # Only metadata emitted by this attempt can attest a completed build.
+                    metadata = read_json(attempt_meta)
                 image_id = probe(image_query)
                 record = {
                     "git_check_dirty": True,
@@ -582,19 +639,34 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "target": args.name,
                     "image_id": image_id,
                     "metadata": metadata,
+                    "up_failed": bool(code),
                 }
-                if image_matches(root, args.name, args.sha, image_id, record):
+                if prior.get("up_failed") and prior.get("metadata") == metadata:
+                    record["sha"] = prior.get("sha")
+                if image_matches(
+                    root,
+                    args.name,
+                    args.sha,
+                    image_id,
+                    record,
+                    require_running=not code,
+                ):
                     write_json(record_path, record)
             if not code and args.name == "ctr-mac":
                 cleanup_rc = clean_mac_build()
             return code
 
-        if clean_main and image_matches(
-            root,
-            args.name,
-            args.sha or f"origin/{args.ref}",
-            previous,
-            read_json(record_path) or {},
+        prior = read_json(record_path) or {}
+        if (
+            clean_main
+            and not prior.get("up_failed")
+            and image_matches(
+                root,
+                args.name,
+                args.sha or f"origin/{args.ref}",
+                previous,
+                prior,
+            )
         ):
             steps.append(
                 {
@@ -813,6 +885,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "--sha",
                     (args.sha or sha) if name in {"ctr-mac", "ctr-pc"} else args.sha,
                     *(["--needs-up"] if needs_up else []),
+                    *(
+                        ["--build-slot"]
+                        if name == "ctr-mac" and args.gate == "slot"
+                        else []
+                    ),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -1077,22 +1154,9 @@ def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
         "--sha",
         verified_sha,
     ]
-    argv = inner
-    if use_gate:
-        argv = [
-            "mise",
-            "-C",
-            str(root),
-            "run",
-            "gate:slot",
-            "--label",
-            "lockstep-sync",
-            "--",
-            *inner,
-        ]
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()
-    rc = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False).returncode
+    rc = subprocess.run(inner, stdin=subprocess.DEVNULL, check=False).returncode
     if rc == EX_MOVED:
         return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")
@@ -1312,12 +1376,14 @@ def main(argv: list[str] | None = None) -> int:
         help="refuse to run unless origin/<ref> is exactly this sha",
     )
     p = add("target", cmd_target)
+    p.add_argument("--build-slot", action="store_true")
     p.add_argument("--name", required=True, choices=TARGETS)
     p.add_argument("--ref", default="main")
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")
     p.add_argument("--sha", default="")
     p.add_argument("--needs-up", action="store_true")
+    add("retry-image", cmd_retry_image).add_argument("--metadata", required=True)
     p = add("trigger", cmd_trigger)
     p.add_argument("--ref", default="main")
     p.add_argument("--sha", default="")

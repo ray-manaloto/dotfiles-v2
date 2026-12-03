@@ -206,7 +206,7 @@ Decision D20: every merged change reaches every target (the Mac host, `pc`, the 
 is verified, with no manual step. `pr:land` triggers it as its last step (`tasks/py/lockstep_sync.py trigger`); it never
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 
-- **What it runs:** per target, concurrently with a buffered log each: `mac` is `reviewer_plugins.py sync` then
+- **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
@@ -216,8 +216,10 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
-  syncs (the running one plus one against the latest `main`). It runs under `mise run gate:slot --label lockstep-sync --`
-  when `tasks/gate/slot` exists, and the receipt's `gate` field says `ungated: ...` otherwise.
+  syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only
+  the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
+  if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
+  and retries setup with the same immutable image while its inputs still match.
 - **Main CI gate:** only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.

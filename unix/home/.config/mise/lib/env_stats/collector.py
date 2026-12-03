@@ -9,7 +9,7 @@ from pathlib import Path
 import orjson
 import psutil
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.env_stats_schema import (
     AgySessionStatus,
     EnvHostMetrics,
     EnvStatsErrorCode,
