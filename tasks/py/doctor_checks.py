@@ -3185,12 +3185,21 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             ("egm-deep", "egm-deep"),
         ):
             entry = dotfiles[f"~/.codex/{target}"]
-            if entry["source"] != f"assets/codex/{source}" or entry["mode"] != "copy":
+            expected_entry = {"source": f"assets/codex/{source}", "mode": "copy"}
+            if target.endswith(".toml"):
+                expected_entry["permissions"] = "0600"
+            if entry != expected_entry:
                 return [f"egm-deep: restore the managed copy of {target}"], ""
         profile = tomllib.loads((assets / "profiles/egm-deep.config.toml").read_text())
         agents = profile["agents"]
         if not isinstance(agents, dict):
             return ["egm-deep requires an agents table"], ""
+        expected_v2 = {
+            "enabled": True,
+            "max_concurrent_threads_per_session": 9,
+            "disable_native_tools": False,
+            "wait_agent_enabled": True,
+        }
         if (
             profile.get("sandbox_mode") != "read-only"
             or profile.get("approval_policy") != "never"
@@ -3198,13 +3207,8 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             or profile.get("model_reasoning_effort") != "medium"
             or agents.get("default_subagent_model") != "gpt-6.2-astra"
             or agents.get("default_subagent_reasoning_effort") != "xhigh"
-            or profile["features"]["multi_agent_v2"]
-            != {
-                "enabled": True,
-                "max_concurrent_threads_per_session": 9,
-                "disable_native_tools": False,
-                "wait_agent_enabled": True,
-            }
+            or json.dumps(profile["features"]["multi_agent_v2"], sort_keys=True)
+            != json.dumps(expected_v2, sort_keys=True)
         ):
             return [
                 "egm-deep requires a read-only Sol/medium lead, Astra/xhigh reviewers and nine slots"
@@ -3221,7 +3225,9 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             if agents[name]["config_file"] != relative:
                 return [f"{name}: expected config_file {relative}"], ""
             deep = assets / relative
-            if tomllib.loads(deep.read_text()) != role:
+            if json.dumps(
+                tomllib.loads(deep.read_text()), sort_keys=True
+            ) != json.dumps(role, sort_keys=True):
                 return [f"{name}: keep the default rubric and inherit deep routing"], ""
     except (KeyError, OSError, TypeError, ValueError) as exc:
         return [f"invalid EGM deep profile or role: {exc}"], ""

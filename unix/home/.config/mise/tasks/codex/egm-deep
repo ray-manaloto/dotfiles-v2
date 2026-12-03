@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #MISE description="Launch an eight-role, read-only Codex EGM deep review"
+#MISE dir="{{cwd}}"
 #USAGE arg "[prompt]" help="Review request; include the artifact path and ask for all eight deep roles"
 #USAGE flag "--batch" help="Run codex exec instead of the interactive reviewer"
 set -euo pipefail
 
 assets="$(cd "$(dirname "$0")/../../assets/codex" && pwd -P)"
 codex_dir="$(cd "${CODEX_HOME:-${HOME}/.codex}" && pwd -P)"
+export CODEX_HOME="$codex_dir"
 require_synced() {
 	if [[ ! -f $2 || -L $2 ]] || ! cmp -s "$1" "$2"; then
 		echo "Missing or stale $2; sync the managed Codex dotfiles before launching." >&2
@@ -33,7 +35,6 @@ for suffix in codebase-details comprehension design implementation-readiness inv
 	quoted_path="$(jq -Rn --arg path "$snapshot" '$path')"
 	args+=(-c "agents.egm-deep-${suffix}.config_file=${quoted_path}")
 done
-cd "${MISE_ORIGINAL_CWD:-$PWD}"
 if [[ ${usage_batch:-false} == true ]]; then
 	args+=(exec)
 fi

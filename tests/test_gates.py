@@ -1361,9 +1361,11 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
     stub = tmp_path / "codex"
     stub.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, sys\n"
+        "import json, os, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
+        "for installed in (Path(os.environ['CODEX_HOME']) / 'egm-deep').glob('*.toml'):\n"
+        "    installed.write_text('# synced after launch')\n"
         "roles = {key: Path(json.loads(value)).read_text() for arg in args "
         "if '.config_file=' in arg for key, value in [arg.split('=', 1)]}\n"
         "print(json.dumps([args, roles]))\n"
@@ -1374,16 +1376,17 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         env={
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "CODEX_HOME": str(tmp_path),
+            "CODEX_HOME": ".",
             "usage_prompt": "review",
             "usage_batch": str(batch).lower(),
         },
+        cwd=tmp_path,
         check=True,
         capture_output=True,
         text=True,
     )
     args, roles = json.loads(run.stdout)
-    assert args[:7] == [
+    expected = [
         "--no-daemon",
         "--profile",
         "egm-deep",
@@ -1391,21 +1394,26 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         profile["sandbox_mode"],
         "-c",
         "approval_policy=" + profile["approval_policy"],
+        "-m",
+        profile["model"],
+        "-c",
+        "model_reasoning_effort=" + profile["model_reasoning_effort"],
     ]
-    assert args[args.index("-m") + 1] == profile["model"]
-    assert "model_reasoning_effort=" + profile["model_reasoning_effort"] in args
-    assert ("exec" in args) == batch
-    assert args[-2:] == ["--", "review"]
     for name, value in profile["features"]["multi_agent_v2"].items():
-        assert f"features.multi_agent_v2.{name}={json.dumps(value)}" in args
+        expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
     for name, value in profile["agents"].items():
         if isinstance(value, str):
-            assert f"agents.{name}={value}" in args
+            expected.extend(["-c", f"agents.{name}={value}"])
         else:
-            assert (
-                roles[f"agents.{name}.config_file"]
-                == (assets / value["config_file"]).read_text()
-            )
+            key = f"agents.{name}.config_file"
+            (arg,) = (arg for arg in args if arg.startswith(key + "="))
+            snapshot = Path(json.loads(arg.split("=", 1)[1]))
+            assert not snapshot.exists()
+            expected.extend(["-c", arg])
+            assert roles[key] == (assets / value["config_file"]).read_text()
+    if batch:
+        expected.append("exec")
+    assert args == [*expected, "--", "review"]
 
 
 def test_codex_managed_config_not_verified_without_codex(
