@@ -14,6 +14,9 @@ extensions:
   bearertokenauth/ingest:
     scheme: Bearer
     filename: /run/secrets/otel_ingest_token
+  bearertokenauth/hop:
+    scheme: Bearer
+    filename: /run/secrets/otel_hop_token
 
 receivers:
   otlp:
@@ -237,7 +240,7 @@ exporters:
   otlp_http/lgtm:
     endpoint: http://lgtm:4318
     auth:
-      authenticator: bearertokenauth/ingest
+      authenticator: bearertokenauth/hop
     compression: gzip
     timeout: 10s
     retry_on_failure:
@@ -251,7 +254,7 @@ exporters:
       queue_size: 1000
 
 service:
-  extensions: [bearertokenauth/ingest]
+  extensions: [bearertokenauth/ingest, bearertokenauth/hop]
   telemetry:
     logs:
       level: warn

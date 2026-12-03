@@ -3243,7 +3243,13 @@ case "$*" in
     fi
     printf '%s\\n' '[ [{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"Lint, Gates, and Tests"}},{{"context":"Bootstrap Convergence"}}]}}}}] ]' ;;
   *check-runs*)
+    if [ -n "$FAKE_GH_ACTIONS" ]; then cat "$FAKE_GH_ACTIONS/checks"; exit $?; fi
     python3 -I -c 'import json; rows = [l.split("\\t") for l in open("{tmp_path}/checks.tsv", encoding="utf-8").read().splitlines() if l.strip()]; print(json.dumps([dict(check_runs=[dict(name=r[0], status=r[1], conclusion=(r[2] if len(r) > 2 and r[2] else None)) for r in rows])]))' ;;
+  */actions/jobs/*) cat "$FAKE_GH_ACTIONS/job-${{2##*/}}" ;;
+  */actions/runs/7/attempts/1) cat "$FAKE_GH_ACTIONS/attempt" ;;
+  */actions/runs/7/attempts/1/jobs?per_page=100) cat "$FAKE_GH_ACTIONS/jobs" ;;
+  "run view 7 --repo ray-manaloto/dotfiles-v2 --attempt 1 --job 20 --log")
+    cat "$FAKE_GH_ACTIONS/log" ;;
   *"/comments"*)
     printf '%s\\n' '[]' ;;
   "event listen"*) exit 8 ;;
@@ -3307,6 +3313,59 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     assert needle in proc.stdout + proc.stderr
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("lint", "bootstrap", "changes", "docs_only", "expected"),
+    [
+        ("skipped", "skipped", "success", "true", "READY #7"),
+        ("skipped", "success", "success", "false", "RED"),
+        ("skipped", "skipped", "failure", "true", "RED"),
+        ("success", "success", "success", "false", "READY #7"),
+        ("skipped", "failure", "success", "true", "RED"),
+    ],
+)
+def test_pr_ship_docs_only_skips(
+    tmp_path, lint, bootstrap, changes, docs_only, expected
+):
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
+    ).strip()
+    env["FAKE_GH_ACTIONS"] = str(tmp_path)
+    jobs = []
+    for job_id, name, conclusion in (
+        (11, "Lint, Gates, and Tests", lint),
+        (12, "Bootstrap Convergence", bootstrap),
+        (20, "Changes", changes),
+    ):
+        job = dict(
+            id=job_id,
+            name=name,
+            status="completed",
+            conclusion=conclusion,
+            head_sha=head,
+            run_id=7,
+            run_attempt=1,
+        )
+        jobs.append(job)
+        (tmp_path / f"job-{job_id}").write_text(json.dumps(job))
+    checks = [dict(job, app={"slug": "github-actions"}) for job in jobs]
+    (tmp_path / "checks").write_text(json.dumps([{"check_runs": checks}]))
+    (tmp_path / "jobs").write_text(json.dumps([{"jobs": jobs}]))
+    result = "failure" if "failure" in (lint, bootstrap, changes) else "success"
+    attempt = dict(
+        id=7, run_attempt=1, head_sha=head, status="completed", conclusion=result
+    )
+    (tmp_path / "attempt").write_text(json.dumps(attempt))
+    (tmp_path / "log").write_text(
+        f"Changes\tClassify changed paths\t2026-12-03T00:00:00Z docs_only={docs_only}\n"
+    )
+    proc = subprocess.run(
+        cmd, cwd=env["_WORK"], env=env, capture_output=True, text=True, timeout=120
+    )
+    assert proc.returncode == (1 if expected == "RED" else 0), proc.stdout + proc.stderr
+    assert expected in proc.stdout + proc.stderr
 
 
 def test_pr_ship_refuses_disabled_workflow_for_required_check(tmp_path) -> None:
@@ -4531,11 +4590,11 @@ def test_agents_config_links_quotes_path_and_flags_dangling_root(
     assert len(errs) == 1 and "AGENTS.md" in errs[0]
 
 
-def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
-    """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
+def _fake_shipkit(tmp_path, *, with_docs_only_skips: bool) -> Path:
+    """A shipkit stand-in that advertises (or not) --allow-docs-only-skips and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
     bindir.mkdir()
-    flag_line = "  --head-wait INT  Seconds to wait\\n" if with_head_wait else ""
+    flag_line = "  --allow-docs-only-skips CHECK\\n" if with_docs_only_skips else ""
     fake = bindir / "shipkit"
     fake.write_text(
         f"""#!/bin/sh
@@ -4563,7 +4622,7 @@ esac
 def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=True)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
@@ -4589,9 +4648,9 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -
     assert expected in argv, argv
 
 
-def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
+def test_pr_ship_refuses_shipkit_without_docs_only_skips(tmp_path) -> None:
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=False)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     proc = subprocess.run(
@@ -4604,7 +4663,7 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
         check=False,
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "shipkit >= 0.1.2" in proc.stderr
+    assert "shipkit >= 0.1.3" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
 
 
@@ -4686,7 +4745,7 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
         )
         assert check.returncode == 0, check.stdout + check.stderr
 
-        fake_bin = _fake_shipkit(case, with_head_wait=True)
+        fake_bin = _fake_shipkit(case, with_docs_only_skips=True)
         env["PATH"] = f"{fake_bin}:{env['PATH']}"
         env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
         if explicit_skip:
@@ -4982,7 +5041,7 @@ def test_pr_ship_failed_push_keeps_lane_until_shipkit_exits(tmp_path) -> None:
     fake_shipkit = ship_case / "bin" / "shipkit-push-probe"
     fake_shipkit.write_text(
         "#!/bin/bash\n"
-        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
         'git -C "$FAKE_SHIP_WORK" push origin HEAD:refs/heads/wt/demo\n'
         "git_status=$?\n"
         'python3 -I -B - "$FAKE_GATE_LOCK" "$FAKE_GATE_OBSERVED" <<\'PY\'\n'
@@ -5039,7 +5098,7 @@ def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> No
     nested_seen = tmp_path / "nested-capability"
     fake_shipkit.write_text(
         "#!/bin/bash\n"
-        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
         "if [[ ${FAKE_NESTED:-0} == 1 ]]; then\n"
         f"  printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
         f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{nested_seen}\'\n'
