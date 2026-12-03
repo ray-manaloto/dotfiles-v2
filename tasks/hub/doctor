@@ -47,10 +47,11 @@ fi
 
 offline_json="$("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from pc_hub.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" validate --repo "${repo_root}" --json || true)"
 allowed_json="$("${venv_py}" -I -B -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from pc_hub.config import LIVE_TELEMETRY_CONTAINERS; print(json.dumps(LIVE_TELEMETRY_CONTAINERS))' "${lib_dir}")"
+credential_mounts_json="$("${venv_py}" -I -B -c 'import json, sys; sys.path.insert(0, sys.argv[1]); from pc_hub.config import TELEMETRY_CREDENTIAL_MOUNTS; print(json.dumps(TELEMETRY_CREDENTIAL_MOUNTS))' "${lib_dir}")"
 
 # Verify live pc invariants: OTel containers only as the exact B2 allowlist, zero codebase-memory-mcp
 # HTTP routes/ports, Beszel Caddy auth split. Other services (for example #282 Scrutiny) are not judged here.
-printf -v live_cmd 'env PC_HUB_TELEMETRY_ALLOWED=%q /bin/bash -euo pipefail' "${allowed_json}"
+printf -v live_cmd 'env PC_HUB_TELEMETRY_ALLOWED=%q PC_HUB_TELEMETRY_CREDENTIAL_MOUNTS=%q /bin/bash -euo pipefail' "${allowed_json}" "${credential_mounts_json}"
 live_check="$(
 	ssh -o BatchMode=yes -o ConnectTimeout=5 "${host}" "${live_cmd}" <<'REMOTE_DOC' || printf '{"ok": false, "errors": ["live probe over ssh failed"]}'
 python3 - <<'PY'
@@ -67,6 +68,7 @@ import urllib.request
 
 errs = []
 allowed = json.loads(os.environ.get("PC_HUB_TELEMETRY_ALLOWED") or "{}")
+credential_mounts = json.loads(os.environ.get("PC_HUB_TELEMETRY_CREDENTIAL_MOUNTS") or "{}")
 # --no-trunc keeps the sha256 digest in the Image column; Docker 29 default truncation drops it.
 ps_out = subprocess.check_output(["docker", "ps", "--no-trunc", "--format", "{{.Names}}\t{{.Image}}"], text=True)
 for line in ps_out.splitlines():
@@ -227,6 +229,9 @@ if "pc-hub-lgtm" in running:
         if not stat.S_ISREG(source_mode):
             errs.append(f"{label} credential file is not a regular file")
             return None
+        if stat.S_IMODE(source_mode) != 0o400:
+            errs.append(f"{label} credential file mode must be 0400")
+            return None
         try:
             with open(expected_source, "rb") as fh:
                 value = fh.read().rstrip(b"\r\n")
@@ -296,17 +301,11 @@ if "pc-hub-lgtm" in running:
         ("grafana_viewer_password", "Grafana viewer"),
     )
     expected_credential_mounts = {
-        "pc-hub-telemetry-guard": {
-            (os.path.join(state_dir, "telemetry-secrets", filename), f"/run/pc-hub-secrets/{filename}")
-            for filename, _ in guard_paths
-        },
-        "pc-hub-otelcol": {
-            (os.path.join(state_dir, "telemetry-secrets", "otel_ingest_token"), "/run/secrets/otel_ingest_token"),
-            (os.path.join(state_dir, "telemetry-secrets", "otel_hop_token"), "/run/secrets/otel_hop_token"),
-        },
-        "pc-hub-lgtm": {
-            (os.path.join(state_dir, "telemetry-secrets", "otel_hop_token"), "/run/pc-hub-secrets/otel_hop_token"),
-        },
+        container: {
+            (os.path.join(state_dir, "telemetry-secrets", filename), target)
+            for target, filename in credential_mounts.get(container, {}).items()
+        }
+        for container in ("pc-hub-telemetry-guard", "pc-hub-otelcol", "pc-hub-lgtm")
     }
     credential_names = {filename for filename, _ in guard_paths}
     for container, expected in expected_credential_mounts.items():

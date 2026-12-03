@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 PROJECT = "pc-hub"
 CADDY_CONTAINER = "pc-hub-caddy"
@@ -60,6 +60,21 @@ GRAFANA_DENIED_BODY = "Tailscale-User-Login header required"
 
 class LifecycleError(Exception):
     """A staging or switching step failed; the message is safe to print (never holds a secret)."""
+
+
+class ActivationRefused(LifecycleError):
+    """B2 activation is unsafe to start; do not run the automatic B1 rollback path."""
+
+
+def _refuse_b2_activation(reason: str) -> NoReturn:
+    recovery = (
+        "Quiesce telemetry producers, run `mise run hub:telemetry --mode b1` to drain and stop "
+        "the legacy collector, verify `mise run hub:doctor --expect b1`, then retry "
+        "`mise run hub:telemetry --mode b2`."
+    )
+    raise ActivationRefused(
+        f"{reason}; no activation or rollback was attempted. {recovery}"
+    )
 
 
 class Result:
@@ -539,8 +554,68 @@ def switch_caddy(ctx: Ctx, variant: str, front_port: int) -> None:
 # --- B1 -> B2 and back --------------------------------------------------------------------------------------
 
 
+def require_safe_collector_activation(ctx: Ctx) -> None:
+    """Refuse to disturb an already-running collector unless it has the reviewed hop bind."""
+    res = ctx.runner(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            '{{printf `{"running":%t,"restarting":%t,"mounts":` .State.Running .State.Restarting}}{{json .Mounts}}}',
+            "pc-hub-otelcol",
+        ],
+        env={},
+    )
+    if res.rc != 0:
+        diagnostic = res.out.lower()
+        if "no such object" in diagnostic or "no such container" in diagnostic:
+            return
+        _refuse_b2_activation(
+            "cannot establish the running collector's credential mount state"
+        )
+    try:
+        fact = json.loads(res.out)
+    except TypeError, ValueError:
+        _refuse_b2_activation(
+            "cannot parse the running collector's credential mount state"
+        )
+    running = fact.get("running") if isinstance(fact, dict) else None
+    restarting = fact.get("restarting") if isinstance(fact, dict) else None
+    if not isinstance(running, bool) or not isinstance(restarting, bool):
+        _refuse_b2_activation("cannot establish whether the collector is running")
+    if not running:
+        if restarting:
+            _refuse_b2_activation(
+                "collector is restarting and its queue state is uncertain"
+            )
+        return
+    expected_source = os.path.normpath(
+        str(ctx.state_dir / "telemetry-secrets" / "otel_hop_token")
+    )
+    expected_target = "/run/secrets/otel_hop_token"
+    mounts = fact.get("mounts") if isinstance(fact, dict) else None
+    valid_hop_bind = isinstance(mounts, list) and any(
+        isinstance(mount, dict)
+        and mount.get("Type") == "bind"
+        and os.path.normpath(str(mount.get("Source") or "")) == expected_source
+        and mount.get("Destination") == expected_target
+        and mount.get("RW") is False
+        for mount in mounts
+    )
+    if not valid_hop_bind:
+        _refuse_b2_activation(
+            "running pc-hub-otelcol lacks the expected read-only hop credential bind; "
+            "B2 activation could strand queued telemetry"
+        )
+
+
 def activate_b2(ctx: Ctx, front_port: int = 8880) -> None:
     """lgtm healthy, then otelcol ready, then Caddy to B2; any failure restores B1 (see rollback_b1)."""
+    try:
+        require_safe_collector_activation(ctx)
+    except ActivationRefused as exc:
+        ctx.steps.append(f"REFUSED: {exc}")
+        raise
     try:
         _activate_b2_steps(ctx, front_port)
     except (LifecycleError, OSError) as exc:
@@ -916,6 +991,7 @@ def main(argv: list[str]) -> int:
         "refresh-caddy",
         "activate-b2",
         "activate-b2-locked",
+        "preflight-activate-b2-locked",
         "rollback-b1",
     }
     if len(argv) < 2 or argv[0] not in commands:
@@ -957,6 +1033,14 @@ def main(argv: list[str]) -> int:
             with deploy_lock(state_dir):
                 ensure_active_caddyfile(ctx)
             _emit(json.dumps({"ok": True, "previous": previous}))
+        elif cmd == "preflight-activate-b2-locked":
+            if len(argv) != 3:
+                raise LifecycleError(
+                    "preflight-activate-b2-locked requires STATE_DIR FD"
+                )
+            validate_inherited_deploy_lock(state_dir, argv[2])
+            require_safe_collector_activation(ctx)
+            _emit(json.dumps({"ok": True}))
         elif cmd == "activate-b2-locked":
             if len(argv) != 4:
                 raise LifecycleError("activate-b2-locked requires STATE_DIR FD PORT")

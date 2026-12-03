@@ -21,6 +21,7 @@ import pytest
 from pc_hub.config import (
     LIVE_TELEMETRY_CONTAINERS,
     OCCUPIED_PC_PORTS,
+    TELEMETRY_CREDENTIAL_MOUNTS,
     validate_pc_hub_repo,
 )
 
@@ -522,27 +523,13 @@ def test_live_doctor_rejects_equal_or_missing_hop_credential_without_echoing_val
     }
     paths["grafana_admin_password"].write_text("fixture" + "-admin", encoding="utf-8")
     paths["grafana_viewer_password"].write_text("fixture" + "-viewer", encoding="utf-8")
+    for path in paths.values():
+        path.chmod(0o400)
     mounts = {}
     mounted_values = {}
-    container_secret_files = {
-        "pc-hub-telemetry-guard": (
-            "otel_ingest_token",
-            "otel_hop_token",
-            "grafana_admin_password",
-            "grafana_viewer_password",
-        ),
-        "pc-hub-otelcol": ("otel_ingest_token", "otel_hop_token"),
-        "pc-hub-lgtm": ("otel_hop_token",),
-    }
-    mount_roots = {
-        "pc-hub-telemetry-guard": "/run/pc-hub-secrets",
-        "pc-hub-otelcol": "/run/secrets",
-        "pc-hub-lgtm": "/run/pc-hub-secrets",
-    }
-    for container, filenames in container_secret_files.items():
+    for container, target_map in TELEMETRY_CREDENTIAL_MOUNTS.items():
         mounts[container] = []
-        for filename in filenames:
-            target = f"{mount_roots[container]}/{filename}"
+        for target, filename in target_map.items():
             mounts[container].append(
                 {
                     "Destination": target,
@@ -666,6 +653,9 @@ exec(REMOTE_SOURCE, globals())
                 "DOCKER_MOUNTED_VALUES_FIXTURE": str(mounted_data),
                 "DOCKER_CP_MODE": cp_mode,
                 "PC_HUB_TELEMETRY_ALLOWED": json.dumps(LIVE_TELEMETRY_CONTAINERS),
+                "PC_HUB_TELEMETRY_CREDENTIAL_MOUNTS": json.dumps(
+                    TELEMETRY_CREDENTIAL_MOUNTS
+                ),
                 "EXPECTED_PRODUCER": producer,
                 "EXPECTED_HOP": mounted_values[
                     "pc-hub-lgtm:/run/pc-hub-secrets/otel_hop_token"
@@ -682,8 +672,29 @@ exec(REMOTE_SOURCE, globals())
     assert green["ok"] is True, green
     assert producer not in result.stdout + result.stderr
 
+    # LGTM must carry the real Grafana credential binds as well as the hop token.
+    missing_grafana_bind = {**mounts}
+    missing_grafana_bind["pc-hub-lgtm"] = [
+        mount
+        for mount in missing_grafana_bind["pc-hub-lgtm"]
+        if mount["Destination"] != "/run/pc-hub-secrets/grafana_viewer_password"
+    ]
+    missing_grafana = run_remote(mounts_override=missing_grafana_bind)
+    assert "pc-hub-lgtm credential mount set is unexpected" in missing_grafana.stdout
+    assert producer not in missing_grafana.stdout + missing_grafana.stderr
+    mount_data.write_text(json.dumps(mounts), encoding="utf-8")
+
+    # Every host credential source must remain owner-readable only.
+    paths["grafana_admin_password"].chmod(0o600)
+    widened_mode = run_remote()
+    assert "Grafana admin credential file mode must be 0400" in widened_mode.stdout
+    assert producer not in widened_mode.stdout + widened_mode.stderr
+    paths["grafana_admin_password"].chmod(0o400)
+
     # Equal producer and hop credentials are rejected even when the HTTP fixture accepts that hop value.
+    hop_path.chmod(0o600)
     hop_path.write_text(producer, encoding="utf-8")
+    hop_path.chmod(0o400)
     mounted_values["pc-hub-lgtm:/run/pc-hub-secrets/otel_hop_token"] = producer
     mounted_data.write_text(json.dumps(mounted_values), encoding="utf-8")
     result = run_remote()
@@ -703,7 +714,9 @@ exec(REMOTE_SOURCE, globals())
     )
     assert producer not in stale_result.stdout + stale_result.stderr
 
+    hop_path.chmod(0o600)
     hop_path.write_text(hop, encoding="utf-8")
+    hop_path.chmod(0o400)
     for key in (
         "pc-hub-telemetry-guard:/run/pc-hub-secrets/otel_hop_token",
         "pc-hub-otelcol:/run/secrets/otel_hop_token",

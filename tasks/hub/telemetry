@@ -182,6 +182,7 @@ printf -v fetch_cmd 'env SECRETS_DIR=%q /bin/bash -euo pipefail -c %q' "${secret
 remote_b2_cmd=$(cat <<EOF
 exec 9>'${state_dir}/deploy.lock'
 flock -w 600 -x 9
+python3 -I -B '${state_dir}/lifecycle.py' preflight-activate-b2-locked '${state_dir}' 9
 fnox --non-interactive -c "\$HOME/.config/fnox/config.pc.toml" -P hub-telemetry --no-defaults exec -- ${fetch_cmd}
 rc=0
 env_tmp=\$(mktemp '${state_dir}/.env.new.XXXXXXXX')

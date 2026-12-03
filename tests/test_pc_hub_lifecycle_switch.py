@@ -230,6 +230,8 @@ class FakeHost:
         self.fail = fail or set()
         self.calls: list[str] = []
         self.removed: set[str] = set()
+        self.collector_running = False
+        self.collector_mounts: list[dict[str, Any]] = []
 
     def mode(self) -> str:
         active = self.state / "caddy" / "Caddyfile"
@@ -249,9 +251,24 @@ class FakeHost:
             self.removed.add(argv[3])
         if "up -d" in line:
             self.removed.discard("pc-hub-" + argv[-1])
+            if "up -d otelcol" in line:
+                self.collector_running = True
         if argv[:2] == ["docker", "inspect"]:
             if any("NetworkSettings" in arg for arg in argv):
                 return lc.Result(0, "172.29.77.10")
+            if any('"mounts"' in arg for arg in argv):
+                if not self.collector_running:
+                    return lc.Result(1, "Error: No such object: pc-hub-otelcol")
+                return lc.Result(
+                    0,
+                    json.dumps(
+                        {
+                            "running": True,
+                            "restarting": False,
+                            "mounts": self.collector_mounts,
+                        }
+                    ),
+                )
             if argv[-1] in self.removed:
                 return lc.Result(1, f"Error: No such object: {argv[-1]}")
             return lc.Result(0, "true false")
@@ -325,7 +342,58 @@ def test_activate_b2_orders_lgtm_then_otelcol_then_caddy_and_touches_only_teleme
     assert "--remove-orphans" not in joined and "docker compose down" not in joined
     for shared in ("beszel", "searxng", "valkey", "scrutiny"):
         assert shared not in joined
-    assert [c for c in calls if "restart" in c] == ["docker restart pc-hub-caddy"]
+    assert [c for c in calls if "docker restart" in c] == [
+        "docker restart pc-hub-caddy"
+    ]
+
+
+def test_legacy_running_collector_refusal_has_no_activation_or_rollback(
+    tmp_path: Path,
+) -> None:
+    ctx, host = _ctx(tmp_path)
+    lc.swap_caddyfile(ctx, "b2")
+    previous_caddy = ctx.active_caddyfile.read_bytes()
+    host.collector_running = True  # Old config has no dedicated hop bind.
+    with pytest.raises(
+        lc.ActivationRefused, match="lacks the expected read-only hop credential bind"
+    ) as exc:
+        lc.activate_b2(ctx)
+    assert "Quiesce telemetry producers" in str(exc.value)
+    assert "hub:telemetry --mode b1" in str(exc.value)
+    assert "hub:doctor --expect b1" in str(exc.value)
+    assert len(host.calls) == 1
+    assert host.calls[0].startswith("docker inspect -f ")
+    assert host.calls[0].endswith("pc-hub-otelcol")
+    assert ctx.active_caddyfile.read_bytes() == previous_caddy
+
+
+def test_running_collector_with_expected_hop_bind_allows_b2_rotation(
+    tmp_path: Path,
+) -> None:
+    ctx, host = _ctx(tmp_path)
+    host.collector_running = True
+    host.collector_mounts = [
+        {
+            "Type": "bind",
+            "Source": str(ctx.state_dir / "telemetry-secrets" / "otel_hop_token"),
+            "Destination": "/run/secrets/otel_hop_token",
+            "RW": False,
+        }
+    ]
+    (ctx.state_dir / "telemetry-secrets" / ".rotated").touch()
+    lc.activate_b2(ctx)
+    assert any("restart lgtm otelcol" in call for call in host.calls)
+    assert lc.current_mode(ctx.state_dir) == "b2"
+
+
+def test_unreadable_collector_inspection_refuses_without_rollback(
+    tmp_path: Path,
+) -> None:
+    ctx, host = _ctx(tmp_path, fail={"docker inspect"})
+    with pytest.raises(lc.ActivationRefused, match="cannot establish"):
+        lc.activate_b2(ctx)
+    assert len(host.calls) == 1
+    assert not any("compose" in call or "docker restart" in call for call in host.calls)
 
 
 def test_activate_b2_failure_restores_b1_automatically(tmp_path: Path) -> None:

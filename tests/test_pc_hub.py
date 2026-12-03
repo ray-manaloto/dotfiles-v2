@@ -2329,7 +2329,12 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
         "no compose up --remove-orphans", ""
     )
     assert up_text.index("flock -w 600 -x 9") < up_text.index("fnox --non-interactive")
-    assert up_text.index("fnox --non-interactive") < up_text.index("activate-b2-locked")
+    assert up_text.index("preflight-activate-b2-locked") < up_text.index(
+        "fnox --non-interactive"
+    )
+    assert up_text.index("fnox --non-interactive") < up_text.index(
+        "python3 -I -B '${state_dir}/lifecycle.py' activate-b2-locked"
+    )
     # The values only exist in the fnox child environment; the task writes paths and ids to .env, never values.
     assert "PC_HUB_SECRETS_DIR=%s" in up_text
     # (env key, file name, fill, length): values are built, never literal, so no leak scanner trips.
@@ -2475,6 +2480,9 @@ def test_hub_up_secret_fetch_is_fail_closed_and_leaves_no_env_values(
 
     assert "exec 9>" in up_text and "flock -w 600 -x 9" in up_text
     assert up_text.index("flock -w 600 -x 9") < up_text.index("fnox --non-interactive")
+    assert up_text.index("preflight-activate-b2-locked") < up_text.index(
+        "fnox --non-interactive"
+    )
     assert "activate-b2-locked" in up_text
     lifecycle_text = (
         REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
@@ -2504,6 +2512,7 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     )
     (bindir / "fnox").write_text(
         "#!/bin/bash\n"
+        'printf "fetch\\n" >>"$FNOX_RECEIPT"\n'
         "while [[ $# -gt 0 && $1 != -- ]]; do shift; done\n"
         "[[ $# -gt 0 ]] && shift\n"
         'export PC_HUB_OTEL_INGEST_TOKEN="aa"$(printf 1%.0s {1..30})\n'
@@ -2516,18 +2525,23 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     (bindir / "flock").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (bindir / "python3").write_text(
         "#!/bin/bash\n"
-        'case "$*" in *lifecycle.py*) printf "%s\\n" "$*" >"$LIFECYCLE_RECEIPT" ;; esac\n'
+        'case "$*" in *preflight-activate-b2-locked*) printf "preflight\\n" >>"$LIFECYCLE_RECEIPT"; [[ ${FAIL_PREFLIGHT:-0} != 1 ]] || exit 17 ;; esac\n'
+        'case " $* " in *" activate-b2-locked "*) printf "activate\\n" >>"$LIFECYCLE_RECEIPT"; printf "%s\\n" "$*" >>"$LIFECYCLE_ARGS" ;; esac\n'
         "exit 0\n",
         encoding="utf-8",
     )
     for name in ("ssh", "fnox", "flock", "python3"):
         (bindir / name).chmod(0o755)
     receipt = tmp_path / "lifecycle-args"
+    lifecycle_args_receipt = tmp_path / "lifecycle-call"
+    fnox_receipt = tmp_path / "fnox-calls"
     env = {
         **os.environ,
         "HOME": str(home),
         "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
         "LIFECYCLE_RECEIPT": str(receipt),
+        "LIFECYCLE_ARGS": str(lifecycle_args_receipt),
+        "FNOX_RECEIPT": str(fnox_receipt),
         "usage_host": "pc",
         "usage_mode": "b2",
     }
@@ -2540,7 +2554,10 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     )
     assert result.returncode == 0, result.stderr
     assert "B2 active on pc" in result.stdout
-    lifecycle_args = receipt.read_text(encoding="utf-8")
+    lifecycle_calls = receipt.read_text(encoding="utf-8").splitlines()
+    assert lifecycle_calls == ["preflight", "activate"]
+    assert fnox_receipt.read_text(encoding="utf-8").splitlines() == ["fetch"]
+    lifecycle_args = lifecycle_args_receipt.read_text(encoding="utf-8").strip()
     assert "activate-b2-locked" in lifecycle_args
     assert str(state) in lifecycle_args
     assert " 9 8880" in lifecycle_args
@@ -2554,6 +2571,22 @@ def test_hub_telemetry_runs_fetch_and_activation_under_one_remote_lock(
     assert "PC_HUB_SECRETS_DIR=" in env_text
     assert "PC_HUB_OTEL_INGEST_TOKEN" not in env_text
     assert "aa" + "1" * 30 not in env_text
+
+    # A refusal in the preflight stops the locked shell before fnox can publish credentials.
+    receipt.unlink()
+    fnox_receipt.unlink()
+    shutil.rmtree(state / "telemetry-secrets")
+    refused = subprocess.run(
+        ["bash", str(HUB_TASKS_DIR / "telemetry")],
+        env={**env, "FAIL_PREFLIGHT": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode != 0
+    assert receipt.read_text(encoding="utf-8").splitlines() == ["preflight"]
+    assert not fnox_receipt.exists()
+    assert not (state / "telemetry-secrets").exists()
 
 
 def test_hub_telemetry_fetch_uses_strict_fnox_profile() -> None:
