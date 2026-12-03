@@ -313,8 +313,9 @@ gate still runs after their launcher dies).
   lead can select `DOTFILES_BG_QOS=utility` for a build that needs to make progress during sustained foreground work.
 - **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>" --label "$PLAN_ID" --max-uses 1 --ttl 900` records a single-use, 15-minute grant for the matching label in
   `<slots dir>/bypass-grants.jsonl`. A grant may waive the CPU threshold. Each use still acquires a lane and obeys
-  memory pressure limits and the worker budget. The gate records the lane, label, command, reason and expiry in
-  `<slots dir>/bypass.log` and prints the use on stderr. Agents share a local OS account. Only the lead is authorized
+  memory pressure limits and the worker budget. After admission checks pass, one ledger entry consumes the grant
+  and records the lane, label, command, reason and expiry. A refused admission or failed append leaves the grant
+  available until expiry. The gate prints successful use on stderr. Agents share a local OS account. Only the lead is authorized
   to issue a grant, and the lead reports each grant to the owner. The ledger records the OS account and reason.
   `--status` shows the active grant. `--revoke` appends a revocation and preserves history. The detached lock-step
   sync runner records failed admission in its normal receipt.

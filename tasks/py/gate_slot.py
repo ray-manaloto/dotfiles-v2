@@ -18,7 +18,7 @@ Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprio
   The wait is bounded: `--timeout N`, else `DOTFILES_GATE_MAX_WAIT` (default 1800 s). Timeout exits 75 with remediation and never
   runs the command.
 * Lead grant (`--grant REASON --label PLAN --max-uses 1 --ttl 900`, `--revoke`): a single use for the named plan within 15 minutes. While one is
-  unexpired it may waive CPU pressure only. A use holds a lane and is logged to `<dir>/bypass.log` and stderr.
+  unexpired it may waive CPU pressure only. A use holds a lane and is logged to `<dir>/bypass-grants.jsonl` and stderr.
 * Disk guard (exit 73): a gate never starts while the data volume (`/System/Volumes/Data` on macOS, `/` elsewhere) is
   at or above the fleet registry's `disk_fail_percent` (95%; `unix/home/.config/mise/assets/fleet-registry.json`, the
   same threshold `fleet:status`, the `disk-pressure` doctor check and monit use). Waiting does not free space, so it
@@ -64,7 +64,6 @@ from typing import NoReturn
 
 LANES = ("s1", "s2", "s3")
 GRANT_FILE = "bypass-grants.jsonl"
-BYPASS_LOG = "bypass.log"
 GRANT_TTL = 900
 MIN_REASON = 20
 DEFAULT_MAX_WAIT = 1800.0
@@ -395,11 +394,11 @@ def stamp(epoch: float) -> str:
 
 def append_line(
     path: Path,
-    text: str,
+    record: dict,
     *,
     deadline: float | None = None,
     expected_grant: dict | None = None,
-    consume_grant: dict | None = None,
+    enforce_deadline: bool = True,
 ) -> None:
     try:
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -420,28 +419,30 @@ def append_line(
                                 "Remediation: retry with a longer `--timeout` or inspect the audit writer.",
                             )
                         time.sleep(min(0.05, remaining))
-            if (
-                expected_grant is not None
-                and active_grant(path.parent) != expected_grant
-            ):
-                die(
-                    EX_TIMEOUT,
-                    "the lead CPU grant expired or changed; the command was not run",
-                )
-            if consume_grant is not None:
-                # Serialize contenders on the audit log. Only the process that
-                # consumes the still-active grant may append a use record.
-                append_line(
-                    path.parent / GRANT_FILE,
-                    json.dumps(
-                        {
-                            "consumed_at": stamp(time.time()),
-                            "label": consume_grant["label"],
-                        }
-                    ),
-                    deadline=deadline,
-                    expected_grant=consume_grant,
-                )
+            if expected_grant is not None:
+                # Recheck after taking the ledger lock: another writer may have
+                # held it while pressure rose or the grant expired.
+                full = disk_full_reason()
+                if full is not None:
+                    die(EX_DISK_FULL, full)
+                reason = blocked_reason(signals(), waive_cpu=True)
+                if reason is not None:
+                    die(EX_TIMEOUT, reason)
+                if active_grant(path.parent) != expected_grant:
+                    die(
+                        EX_TIMEOUT,
+                        "the lead CPU grant expired or changed; the command was not run",
+                    )
+                if (
+                    enforce_deadline
+                    and deadline is not None
+                    and time.monotonic() >= deadline
+                ):
+                    die(
+                        EX_TIMEOUT,
+                        "the admission timeout expired; the command was not run",
+                    )
+                record["consumed_at"] = stamp(time.time())
             size = os.fstat(fd).st_size
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 # Keep an unterminated, otherwise-valid grant invalid even if this
@@ -454,12 +455,16 @@ def append_line(
                     raise OSError(
                         "short write while delimiting an unterminated audit record"
                     )
-            payload = memoryview((text + "\n").encode())
-            while payload:
-                written = os.write(fd, payload)
-                if written <= 0:
+            payload = (json.dumps(record) + "\n").encode()
+            offset = os.fstat(fd).st_size
+            try:
+                if os.write(fd, payload) != len(payload):
                     raise OSError("short write while appending audit record")
-                payload = payload[written:]
+            except OSError:
+                # Keep the previous complete record authoritative on a failed
+                # append. All ledger writers hold this lock through rollback.
+                os.ftruncate(fd, offset)
+                raise
         finally:
             os.close(fd)
     except OSError as exc:
@@ -491,7 +496,7 @@ def grant(
         "label": label,
         "max_uses": max_uses,
     }
-    append_line(base / GRANT_FILE, json.dumps(rec))
+    append_line(base / GRANT_FILE, rec)
     out(
         f"gate:slot: bypass granted to {label} until {rec['expires_at']} (15m, one use, logged in {base / GRANT_FILE}); report it to the owner"
     )
@@ -501,12 +506,10 @@ def grant(
 def revoke(base: Path) -> int:
     append_line(
         base / GRANT_FILE,
-        json.dumps(
-            {
-                "revoked_at": stamp(time.time()),
-                "revoked_by": os.environ.get("USER", "unknown"),
-            }
-        ),
+        {
+            "revoked_at": stamp(time.time()),
+            "revoked_by": os.environ.get("USER", "unknown"),
+        },
     )
     out("gate:slot: all bypass grants revoked")
     return 0
@@ -946,38 +949,30 @@ def main(argv: list[str] | None = None) -> int:
     if gnt is not None:
         try:
             append_line(
-                base / BYPASS_LOG,
-                f"{stamp(time.time())} pid={os.getpid()} lane={lane} who={clean(label, 80)} "
-                f"cmd={clean(os.path.basename(args.cmd[0]))} grant_expires={clean(gnt['expires_at'], 40)} reason={clean(gnt['reason'], 120)}",
+                base / GRANT_FILE,
+                {
+                    "pid": os.getpid(),
+                    "lane": lane,
+                    "label": label,
+                    "cmd": clean(os.path.basename(args.cmd[0])),
+                    "grant_expires": gnt["expires_at"],
+                    "reason": gnt["reason"],
+                },
                 deadline=deadline,
-                consume_grant=gnt,
+                expected_grant=gnt,
+                enforce_deadline=max_wait > 0,
             )
         except BaseException:
             os.close(fd)
             raise
-        if blocked_reason(signals(), waive_cpu=True) is not None:
-            os.close(fd)
-            die(
-                EX_TIMEOUT,
-                "memory pressure rose while recording the grant audit entry; "
-                "the command was not run. A grant waives CPU pressure only. "
-                "Remediation: retry once memory pressure clears.",
-            )
-        if max_wait > 0 and time.monotonic() >= deadline:
-            os.close(fd)
-            die(
-                EX_TIMEOUT,
-                "the admission timeout expired while recording the grant audit entry; "
-                "the command was not run. Remediation: retry with a longer `--timeout`.",
-            )
         sys.stderr.write(
             f"gate:slot: holding {lane} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
         )
-    # Re-checked once the lane is held: the disk may have filled while this gate waited.
-    full = disk_full_reason()
-    if full is not None:
-        os.close(fd)
-        die(EX_DISK_FULL, full)
+    else:
+        full = disk_full_reason()
+        if full is not None:
+            os.close(fd)
+            die(EX_DISK_FULL, full)
     write_label(fd, label, args.cmd)
     try:
         high = fcntl.fcntl(
