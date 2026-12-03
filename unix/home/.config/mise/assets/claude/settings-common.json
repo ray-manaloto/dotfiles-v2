@@ -121,6 +121,12 @@
       "Bash(git diff --stat)"
     ],
     "ask": [
+      "Bash(*container:sync*--target all*)",
+      "Bash(*container:sync*--target mac*)",
+      "Bash(*container:sync*--target=*)",
+      "Bash(*container:sync*--host*)",
+      "Bash(*container:sync* ::: *)",
+      "Bash(*container:sync*container:up*)",
       "Bash(claude plugin install *)",
       "Bash(claude plugin i *)",
       "Bash(claude plugin uninstall *)",
@@ -168,12 +174,7 @@
       "Bash(* push +*)",
       "Bash(* push * +*)",
       "Bash(* push *)",
-      "Bash(* push)",
-      "Bash(*container:sync*--target all*)",
-      "Bash(*container:sync*--target mac*)",
-      "Bash(*container:sync*--target=*)",
-      "Bash(*container:sync*--host*)",
-      "Bash(*container:sync*--ref*)"
+      "Bash(* push)"
     ]
   }
 }
