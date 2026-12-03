@@ -22,6 +22,7 @@ from dotfiles_py.generated.disk_watch_schema import (
 )
 from dotfiles_py.generated.fleet_registry_schema import FleetHost
 from fleet import core
+from mise_config_files import global_config
 
 ROOT = Path(__file__).resolve().parents[1]
 MISE = ROOT / "unix/home/.config/mise"
@@ -80,7 +81,7 @@ def test_disk_tasks_are_executable() -> None:
 
 
 def test_global_doctor_runs_disk_check() -> None:
-    cfg = tomllib.loads((MISE / "config.toml").read_text())
+    cfg = global_config(MISE)
     entry = cfg["doctor"]["checks"]["disk-host"]
     assert (
         entry["os"] == "macos"

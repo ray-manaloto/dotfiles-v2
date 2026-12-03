@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,254 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
     assert by_name["pydantic"].current_version == "2.14.4"
     assert by_name["ubuntu:26.10"].current_version == "sha256:cafebabe"
     assert "scratch" not in by_name
+
+
+def test_deps_audit_reports_malformed_environment_fragment_as_mise_tool_error(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\npython = "3.15.2"\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools\npython = "3.15.3"\n', encoding="utf-8"
+    )
+
+    response = audit_dependencies(
+        tmp_path,
+        offline=True,
+        sources={DepsAuditSourceKind.MISE_TOOL},
+    )
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == DepsAuditSourceKind.MISE_TOOL
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    item_note = response.items[0].note or ""
+    error_message = response.summary.errors[0].message or ""
+    assert "config.container.toml" in item_note
+    assert "config.container.toml" in error_message
+
+
+def test_mise_tool_audit_keeps_shared_winner_provenance_and_role_coexistence(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    fragments = mise_dir / "conf.d"
+    fragments.mkdir(parents=True)
+    (fragments / "10-base.toml").write_text(
+        '[tools]\npython = "3.13.0"\n', encoding="utf-8"
+    )
+    (fragments / "container-tools.toml").write_text(
+        '[tools]\nnode = "26.14.0"\n', encoding="utf-8"
+    )
+    (mise_dir / "config.toml").write_text(
+        '[tools]\npython = "3.14.0"\n', encoding="utf-8"
+    )
+    (mise_dir / "config.container.toml").write_text(
+        '[tools]\npython = "3.15.2"\n', encoding="utf-8"
+    )
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.python]]\nversion = "3.14.0"\n[[tools.node]]\nversion = "26.14.0"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "mise.container.lock").write_text(
+        '[[tools.python]]\nversion = "3.15.2"\n', encoding="utf-8"
+    )
+
+    items = auditor._audit_mise_tools(tmp_path, offline=True)
+    python_items = [item for item in items if item.name == "python"]
+    node = next(item for item in items if item.name == "node")
+
+    assert {item.file_path: item.current_version for item in python_items} == {
+        "unix/home/.config/mise/config.toml": "3.14.0",
+        "unix/home/.config/mise/config.container.toml": "3.15.2",
+    }
+    assert all(item.status == DepsAuditStatus.CURRENT for item in python_items)
+    assert node.file_path == "unix/home/.config/mise/conf.d/container-tools.toml"
+    assert node.os_scope == ["macos", "linux", "container", "vm"]
+    assert node.status == DepsAuditStatus.CURRENT
+
+
+def test_mise_tool_audit_uses_winning_shared_alias_for_fragmented_tool(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    fragments = mise_dir / "conf.d"
+    fragments.mkdir(parents=True)
+    (fragments / "10-old-alias.toml").write_text(
+        '[tool_alias]\ntailscale = "http:old"\n', encoding="utf-8"
+    )
+    amd_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
+    arm_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+    (fragments / "20-tool.toml").write_text(
+        '[tools.tailscale]\nversion = "1.106.3"\n'
+        "[tools.tailscale.platforms.linux-x64]\n"
+        f'url = "{amd_url}"\n'
+        "[tools.tailscale.platforms.linux-arm64]\n"
+        f'url = "{arm_url}"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "config.toml").write_text(
+        '[tool_alias]\ntailscale = "http:winner"\n', encoding="utf-8"
+    )
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.tailscale]]\nversion = "1.106.3"\nbackend = "http:winner"\n'
+        '[tools.tailscale."platforms.linux-arm64"]\n'
+        'checksum = "sha256:' + "a" * 64 + f'"\nurl = "{arm_url}"\n'
+        '[tools.tailscale."platforms.linux-x64"]\n'
+        'checksum = "sha256:' + "b" * 64 + f'"\nurl = "{amd_url}"\n',
+        encoding="utf-8",
+    )
+
+    item = next(
+        item
+        for item in auditor._audit_mise_tools(tmp_path, offline=True)
+        if item.name == "tailscale"
+    )
+
+    assert item.file_path == "unix/home/.config/mise/conf.d/20-tool.toml"
+    assert item.status == DepsAuditStatus.CURRENT
+
+
+def test_mise_tool_audit_accepts_multiple_configured_versions(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[tools]\npython = ["3.13.0", { version = "3.14.0" }]\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.python]]\nversion = "3.13.0"\n[[tools.python]]\nversion = "3.14.0"\n',
+        encoding="utf-8",
+    )
+
+    items = auditor._audit_mise_tools(tmp_path, offline=True)
+
+    assert [(item.name, item.current_version) for item in items] == [
+        ("python", "3.13.0"),
+        ("python", "3.14.0"),
+    ]
+    assert all(item.status == DepsAuditStatus.CURRENT for item in items)
+
+
+@pytest.mark.parametrize(
+    "source", [DepsAuditSourceKind.MISE_TOOL, DepsAuditSourceKind.HK_PRESET]
+)
+def test_deps_audit_reports_missing_base_mise_config(
+    tmp_path: Path, source: DepsAuditSourceKind
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (tmp_path / "hk.pkl").write_text(
+        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        encoding="utf-8",
+    )
+
+    response = audit_dependencies(tmp_path, offline=True, sources={source})
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == source
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    assert "missing required unix/home/.config/mise/config.toml" in (
+        response.items[0].note or ""
+    )
+
+
+@pytest.mark.parametrize(
+    "source", [DepsAuditSourceKind.MISE_TOOL, DepsAuditSourceKind.HK_PRESET]
+)
+def test_deps_audit_reports_malformed_tools_section(
+    tmp_path: Path, source: DepsAuditSourceKind
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text('tools = "not-a-table"\n', encoding="utf-8")
+    (tmp_path / "hk.pkl").write_text(
+        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        encoding="utf-8",
+    )
+
+    response = audit_dependencies(tmp_path, offline=True, sources={source})
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == source
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    assert "expected [tools] to be a TOML table" in (response.items[0].note or "")
+
+
+@pytest.mark.parametrize(
+    "source", [DepsAuditSourceKind.MISE_TOOL, DepsAuditSourceKind.HK_PRESET]
+)
+def test_deps_audit_catches_shared_config_validation_value_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: DepsAuditSourceKind,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("", encoding="utf-8")
+    (tmp_path / "hk.pkl").write_text(
+        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        encoding="utf-8",
+    )
+
+    def invalid_shared_config(_mise_dir: Path) -> dict[str, object]:
+        raise ValueError("shared config shape validation failed")
+
+    monkeypatch.setattr(auditor, "global_config", invalid_shared_config)
+    response = audit_dependencies(tmp_path, offline=True, sources={source})
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == source
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    assert "shared config shape validation failed" in (response.items[0].note or "")
+
+
+def test_deps_audit_reports_malformed_shared_fragment_as_hk_preset_error(
+    tmp_path: Path,
+) -> None:
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    fragments = mise_dir / "conf.d"
+    fragments.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text('[tools]\nhk = "2.14.0"\n', encoding="utf-8")
+    (fragments / "broken.toml").write_text('[tools\nhk = "2.15.0"\n', encoding="utf-8")
+    (tmp_path / "hk.pkl").write_text(
+        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(tomllib.TOMLDecodeError, match=r"broken\.toml.*Expected"):
+        auditor.global_config(mise_dir)
+
+    response = audit_dependencies(
+        tmp_path,
+        offline=True,
+        sources={DepsAuditSourceKind.HK_PRESET},
+    )
+
+    assert response.rc == 1
+    assert response.summary.error == 1
+    assert len(response.items) == 1
+    assert response.items[0].source_kind == DepsAuditSourceKind.HK_PRESET
+    assert response.items[0].status == DepsAuditStatus.ERROR
+    item_note = response.items[0].note or ""
+    error_message = response.summary.errors[0].message or ""
+    assert "shared mise configuration" in item_note
+    assert "broken.toml" in item_note
+    assert "Expected ']'" in item_note
+    assert "broken.toml" in error_message
+    assert "Expected ']'" in error_message
 
 
 def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
@@ -279,6 +528,9 @@ def _write_tailscale_config(tmp_path: Path, *, arm_url: str | None = None) -> No
     )
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
     mise_dir.mkdir(parents=True, exist_ok=True)
+    base_config = mise_dir / "config.toml"
+    if not base_config.exists():
+        base_config.write_text("[tools]\n", encoding="utf-8")
     (mise_dir / "config.container.toml").write_text(
         '[tools."http:tailscale"]\nversion = "1.106.3"\n'
         '[tools."http:tailscale".platforms.linux-x64]\n'

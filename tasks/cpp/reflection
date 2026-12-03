@@ -6,16 +6,20 @@ tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
 # Resolve the pinned compiler offline from the global config. A different clang++ on PATH cannot satisfy this check.
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
 mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
-# macOS pins the compiler in config.toml and the Ubuntu containers in config.container.toml
-# (the container image provides libxml2.so.16 for the Linux builds).
+# Check shared declarations and the Ubuntu container pin. The container image
+# provides libxml2.so.16 for the Linux builds.
 # Read each file on its own and evaluate it outside any home project, so local
 # overrides cannot hide even a correctly installed pin.
-version="" prefix=""
-for candidate in "${mise_config_dir}/config.toml" "${mise_config_dir}/config.container.toml"; do
+version="" prefix="" pin_source=""
+shopt -s nullglob
+config_files=("${mise_config_dir}/config.toml" "${mise_config_dir}/config.container.toml")
+config_files+=("${mise_config_dir}"/conf.d/*.toml)
+config_files+=("${mise_config_dir}"/conf.d/*/mise.toml)
+for candidate in "${config_files[@]}"; do
 	[[ -f ${candidate} ]] || continue
 	pin_key='tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996".version'
 	if ! found="$(mise -C / config get --file "${candidate}" "${pin_key}" 2>/dev/null)"; then
-		# A file without the pin is fine (the other file may hold it); an unreadable file is not.
+		# A different declaration file may hold the pin.
 		diag="$(mise -C / config get --file "${candidate}" "${pin_key}" 2>&1 || true)"
 		[[ ${diag} == *'Key not found'* ]] && continue
 		echo "clang-p2996: cannot read the pin from ${candidate}: ${diag}" >&2
@@ -23,10 +27,11 @@ for candidate in "${mise_config_dir}/config.toml" "${mise_config_dir}/config.con
 	fi
 	[[ -n ${found} && ${found} != '[none]' ]] || continue
 	if [[ -n ${version} && ${found} != "${version}" ]]; then
-		echo "clang-p2996: config.toml pins ${version} but ${candidate##*/} pins ${found}" >&2
+		echo "clang-p2996: ${pin_source} pins ${version} but ${candidate#"${mise_config_dir}/"} pins ${found}" >&2
 		exit 1
 	fi
 	version="${found}"
+	pin_source="${candidate#"${mise_config_dir}/"}"
 	[[ -z ${prefix} ]] || continue
 	# Match the exact installed row because `mise where` also accepts prefixes. A pin whose
 	# os list excludes this host yields no row, so keep looking in the next file.
@@ -40,7 +45,7 @@ for candidate in "${mise_config_dir}/config.toml" "${mise_config_dir}/config.con
 	' <<<"${installed}")"
 done
 if [[ -z ${version} ]]; then
-	echo "clang-p2996: no pin in ${mise_config_dir}/config.toml or config.container.toml" >&2
+	echo "clang-p2996: no pin in ${mise_config_dir}/config.toml, config.container.toml, or conf.d fragments" >&2
 	exit 1
 fi
 if [[ -z ${prefix} ]]; then
