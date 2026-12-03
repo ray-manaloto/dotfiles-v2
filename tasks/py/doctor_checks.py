@@ -7614,6 +7614,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-managed-config")
     sub.add_parser("codex-marketplaces")
     sub.add_parser("codex-hook-trust")
+    sub.add_parser("agent-tab-health")
     sub.add_parser("codex-hook-guard")
     sub.add_parser("mise-binary-integrity")
     sub.add_parser("plugin-drift")
@@ -7782,6 +7783,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "codex-marketplaces":
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
+    if args.cmd == "agent-tab-health":
+        if _live_host_skipped():
+            return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))
+        sys.path.insert(0, str(repo_root / "unix/home/.config/mise/lib"))
+        try:
+            errors, warnings, message = importlib.import_module(
+                "fleet.tab_health"
+            ).check()
+        finally:
+            sys.path.pop(0)
+        for warning in warnings:
+            sys.stdout.write(f"WARN {args.cmd}: {warning}\n")
+        return _report(args.cmd, errors, message)
     if args.cmd in {"codex-hook-trust", "codex-hook-guard"}:
         errs, msg = check_codex_hook_trust(repo_root)
         if errs and msg:

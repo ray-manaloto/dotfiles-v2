@@ -639,6 +639,12 @@ description = "Host validation of managed config, profiles, and execpolicy rules
 run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
 timeout = "65s"
 
+[doctor.checks.agent-tab-health]
+description = "Live Herdr agent hook failures, disappeared directories, context pressure and weekly quota"
+run = "python3 -I -B tasks/py/doctor_checks.py agent-tab-health"
+timeout = "180s"
+hint = "Close landed tabs. Review changed hooks and restart the affected tab. Run mise run doctor:explain agent-tab-health for quota and context warnings."
+
 [doctor.checks.codex-hook-trust]
 description = "Audit live Codex hook trust, including project hooks visible from the current directory"
 timeout = "60s"
