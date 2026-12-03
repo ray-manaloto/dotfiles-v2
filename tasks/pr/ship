@@ -11,6 +11,8 @@ set -euo pipefail
 
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+shipkit_config="${here}/../../unix/home/.config/mise"
 shipkit_bin="${DOTFILES_SHIPKIT_BIN:-}"
 if [[ -n ${shipkit_bin} ]]; then
 	[[ ${shipkit_bin} == /* && -f ${shipkit_bin} && -x ${shipkit_bin} ]] || {
@@ -18,20 +20,20 @@ if [[ -n ${shipkit_bin} ]]; then
 		exit 1
 	}
 else
-	shipkit_bin="$(mise which shipkit </dev/null 2>/dev/null || true)"
+	shipkit_bin="$(mise -C "${shipkit_config}" which shipkit </dev/null 2>/dev/null || true)"
 fi
 [[ -x ${shipkit_bin} ]] || {
-	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C ~/.config/mise install --locked.' >&2
+	printf '%s\n' 'pr:ship requires shipkit. Install managed tools with mise -C unix/home/.config/mise install --locked.' >&2
 	exit 1
 }
 
 ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
-[[ ${ship_help} == *--head-wait* ]] || {
-	printf '%s\n' 'pr:ship requires shipkit >= 0.1.2 (--head-wait). Run mise -C ~/.config/mise install --locked.' >&2
+[[ ${ship_help} == *--allow-docs-only-skips* ]] || {
+	printf '%s\n' 'pr:ship requires shipkit >= 0.1.3 (--allow-docs-only-skips). Run mise -C unix/home/.config/mise install --locked.' >&2
 	exit 1
 }
 
-args=()
+args=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
 base_args=()
 if [[ -n ${usage_base:-} ]]; then
 	base_args=(--base "${usage_base}")
@@ -58,10 +60,9 @@ args+=(--head-wait "${usage_head_wait:-300}")
 
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
 
-# Shipkit 0.1.2 has no post-push callback. On a direct gate:slot-owned ship invocation,
+# Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
 # execing real Git (so hooks and nested Git calls remain untouched) and releases this inherited
 # lane only after that exact push succeeds. Other ship invocations retain the ordinary PATH.
