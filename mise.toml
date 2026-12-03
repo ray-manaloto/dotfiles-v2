@@ -160,8 +160,13 @@ jq -e '
   ([.permissions.allow[] | select(test("container:"))] | sort) ==
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
+  and ([.permissions.allow[] | select(test("^Bash\\((MISE_YES=1 )?mise( run)? "))] | length == 2)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
-  and ([.permissions.deny[] | select(test("container:sync"))] | length == 0)' "$settings" >/dev/null
+  and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)"]
+    - .permissions.deny | length == 0)' "$settings" >/dev/null
+# The task itself must reject a repeated flag, so a trailing --target cannot override pc.
+if mise run container:sync --target pc --sha 0000000000000000000000000000000000000000 --target all </dev/null >/dev/null 2>&1; then exit 1; fi
+mise run container:sync --target pc --target all </dev/null 2>&1 | grep -q 'more than once'
 '''
 hint = "Only the container:sync --target pc --sha forms may be allowed; never container:up, --target mac or all, or a broader wildcard."
 

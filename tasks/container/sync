@@ -7,6 +7,18 @@
 set -euo pipefail
 unset DOCKER_CONTEXT BUILDX_BUILDER
 
+# Fail closed on a repeated single-value flag so a trailing flag cannot override --target.
+for flag in --target --host --ref --sha; do
+	count=0
+	for arg in "$@"; do
+		[[ ${arg} == "${flag}" || ${arg} == "${flag}="* ]] && count=$((count + 1))
+	done
+	if ((count > 1)); then
+		echo "container:sync: ${flag} given more than once" >&2
+		exit 64
+	fi
+done
+
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
 if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then

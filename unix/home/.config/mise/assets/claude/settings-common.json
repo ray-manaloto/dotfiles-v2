@@ -168,7 +168,12 @@
       "Bash(* push +*)",
       "Bash(* push * +*)",
       "Bash(* push *)",
-      "Bash(* push)"
+      "Bash(* push)",
+      "Bash(*container:sync*--target all*)",
+      "Bash(*container:sync*--target mac*)",
+      "Bash(*container:sync*--target=*)",
+      "Bash(*container:sync*--host*)",
+      "Bash(*container:sync*--ref*)"
     ]
   }
 }
