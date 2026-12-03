@@ -274,8 +274,16 @@ def rr_zen() -> str:
     )
 
 
+# D46: development guests (container:up, project guests and their candidates,
+# cpp:cert throwaways) run --privileged by design; every other container must not.
+DEV_GUEST_NAME = re.compile(
+    r"/(?:dotfiles-v2|dotfiles-v2-cpp-cert-[A-Za-z0-9_.-]+|proj-[a-z0-9][a-z0-9-]*)"
+)
+
+
 def privileged() -> str:
     ids = run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
+    guests = 0
     if ids:
         values = run(
             "docker",
@@ -283,19 +291,34 @@ def privileged() -> str:
             "--type",
             "container",
             "--format",
-            "{{.HostConfig.Privileged}}",
+            "{{.Name}} {{.HostConfig.Privileged}}",
             *ids,
         )
-        flags = values.stdout.splitlines()
-        if len(flags) != len(ids) or set(flags) - {"true", "false"}:
+        rows = [line.split(" ") for line in values.stdout.splitlines()]
+        if len(rows) != len(ids) or any(
+            len(row) != 2 or row[1] not in {"true", "false"} for row in rows
+        ):
             raise ValueError(
                 "could not determine the --privileged flag for every running container"
             )
-        if "true" in flags:
+        others = [
+            name.lstrip("/")
+            for name, flag in rows
+            if flag == "true" and not DEV_GUEST_NAME.fullmatch(name)
+        ]
+        if others:
             raise ValueError(
-                f"{flags.count('true')} running containers use --privileged"
+                f"{len(others)} running non-guest containers use --privileged: "
+                + ", ".join(sorted(others))
             )
-    return f"{len(ids)} running containers checked for --privileged"
+        guests = sum(
+            flag == "true" and bool(DEV_GUEST_NAME.fullmatch(name))
+            for name, flag in rows
+        )
+    return (
+        f"{len(ids)} running containers checked for --privileged "
+        f"({guests} D46 development guests allowed)"
+    )
 
 
 def gpu_cdi() -> str:

@@ -176,7 +176,17 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert "-e container=docker" in launch
     assert "-e DOTFILES_TS_UDP_PORT=41702" in launch
     assert "-e DOTFILES_TS_PROXY_PORT=10552" in launch
-    assert "--privileged" not in launch
+    # D46: project guests get the same host-equivalent flags as dotfiles-v2 on pc.
+    assert launch.startswith(
+        "create --init -e container=docker --privileged"
+        " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+        " --pid host --ipc host --network host --cgroupns host"
+        " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+        " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+        " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+        " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+        " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly "
+    ), launch
 
     def mount(suffix: str, destination: str) -> str:
         return (
@@ -817,6 +827,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
             ssh() { echo /fixture; }
             snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
+            guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
             require_project_owner() { :; }

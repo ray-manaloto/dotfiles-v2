@@ -7302,52 +7302,67 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
 
-    # Moby seccomp/v0.3.0 plus io_uring and personality(ADDR_NO_RANDOMIZE). Hash
-    # canonical JSON so whitespace changes do not invalidate the audit.
-    profile_path = repo_root / "docker/ubuntu/seccomp.json"
-    try:
-        profile = json.loads(profile_path.read_text(encoding="utf-8"))
-        canonical = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
-        if hashlib.sha256(canonical).hexdigest() != (
-            "d8e5288a1e13f74520782ecb32d9cbb6735e99392f2cf3fa55e045224f5b1db6"
+    # D46: development guests are host-equivalent. One flag library feeds every
+    # guest launcher; the functional cpp:cert probes prove the privileges work.
+    flags_path = repo_root / "tasks/lib/guest-run-flags.sh"
+    if not flags_path.is_file():
+        errors.append("cpp26-core: missing tasks/lib/guest-run-flags.sh")
+    else:
+        # Code lines only: the header comment names flags it explains.
+        flags_txt = "\n".join(
+            line
+            for line in flags_path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for needle in (
+            "--init",
+            "-e container=docker",
+            "--privileged",
+            "--security-opt seccomp=unconfined",
+            "--security-opt apparmor=unconfined",
+            "--pid host",
+            "--ipc host",
+            "--network host",
+            "--cgroupns host",
+            "src=/sys/kernel/tracing,dst=/sys/kernel/tracing",
+            "src=/sys/kernel/debug,dst=/sys/kernel/debug",
+            "src=/sys/fs/bpf,dst=/sys/fs/bpf",
+            "src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly",
         ):
+            if needle not in flags_txt:
+                errors.append(
+                    f"cpp26-core: tasks/lib/guest-run-flags.sh missing {needle!r}"
+                )
+        if "--uts" in flags_txt:
             errors.append(
-                "cpp26-core: review changes to the pinned debugger seccomp profile"
+                "cpp26-core: guests keep their own UTS namespace (no --uts=host)"
             )
-    except (OSError, ValueError) as exc:
-        errors.append(f"cpp26-core: cannot read debugger seccomp profile: {exc}")
 
     if not container_up_path.is_file():
         errors.append("cpp26-core: missing tasks/container/up")
     else:
         up_txt = container_up_path.read_text(encoding="utf-8")
-        if "--privileged" in up_txt:
-            errors.append("cpp26-core: tasks/container/up must never use --privileged")
-        if "seccomp=unconfined" in up_txt:
+        if 'source "${root}/tasks/lib/guest-run-flags.sh"' not in up_txt:
             errors.append(
-                "cpp26-core: container:up must use the pinned seccomp profile"
+                "cpp26-core: tasks/container/up must source tasks/lib/guest-run-flags.sh"
             )
+        for retired in ("--cap-add", "seccomp_profile", "seccomp.json"):
+            if retired in up_txt:
+                errors.append(
+                    f"cpp26-core: tasks/container/up still uses retired {retired!r}"
+                )
         for function in ("preflight_image", "up_pc", "up_mac"):
             body = re.search(
                 rf"^{function}\(\) \{{\n(.*?)^\}}", up_txt, re.MULTILINE | re.DOTALL
             )
-            if (
-                body is None
-                or '--security-opt "seccomp=${seccomp_profile}"' not in body[1]
-            ):
+            if body is None or '"${guest_flags[@]}"' not in body[1]:
                 errors.append(
-                    f"cpp26-core: {function} must use the debugger seccomp profile"
+                    f"cpp26-core: {function} must launch with the guest-run-flags.sh flags"
                 )
-        for needle in (
-            'seccomp_profile="${root}/docker/ubuntu/seccomp.json"',
-            "--cap-add SYS_PTRACE",
-            "--cap-add PERFMON",
-            "-e container=docker",
-            "--init",
-            '-v "${name}-build:/build"',
-        ):
-            if needle not in up_txt:
-                errors.append(f"cpp26-core: tasks/container/up missing {needle!r}")
+        if '-v "${name}-build:/build"' not in up_txt:
+            errors.append(
+                "cpp26-core: tasks/container/up missing '-v \"${name}-build:/build\"'"
+            )
 
     return errors
 

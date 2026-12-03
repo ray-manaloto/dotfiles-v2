@@ -11,7 +11,7 @@ group) are legacy: do not extend them. This repository is the source of
 truth for the runner launcher (guest secrets: `docs/secrets.md`).
 
 Run `mise run pc:doctor` to check bootstrap drift, live kernel settings,
-the Docker `--privileged` flag, CDI, pending updates, and runner firewall. The
+the Docker `--privileged` flag (only the D46 development guests may use it), CDI, pending updates, and runner firewall. The
 apt-cache exception is a UFW forward rule under `ufw-user-forward`.
 The pinned mise firewall backend supports host input and output rules.
 Keep the existing forward exception in UFW and use the doctor to verify it.

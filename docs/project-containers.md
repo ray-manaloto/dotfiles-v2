@@ -46,6 +46,36 @@ stops with "/project is not a checkout of <https://github.com/><repo>" when that
 is not `/project` or its `origin` is another repository, and `container:shell` enters only such a
 checkout, because the guest's token is leased for that one repository.
 
+### Guest privileges (D46)
+
+`tasks/lib/guest-run-flags.sh` is the one source of the launch flags. `container:up` (pc, mac and
+project guests, and its preflight) and the `cpp:cert` throwaway guests all use it:
+
+- `--privileged`, `--security-opt seccomp=unconfined` and `--security-opt apparmor=unconfined`;
+- `--pid host`, `--ipc host`, `--network host` and `--cgroupns host`, but not the host UTS
+  namespace, so each guest keeps its own hostname and Tailscale node;
+- `--ulimit memlock=-1`, `nofile=1048576`, `core=-1` and `rtprio=99`;
+- `--init` and `-e container=docker`. Docker starts its init only in a private PID namespace, so under
+  `--pid host` the guest command runs under `containerd-shim-runc-v2`, a child subreaper that reaps
+  the guest's orphaned processes;
+- on pc only, binds of the host's `/sys/kernel/tracing`, `/sys/kernel/debug`, `/sys/fs/bpf` and
+  (read-only) `/sys/kernel/btf`. A privileged guest gets a fresh sysfs without these nested mounts.
+  On Docker Desktop the bind sources are not the Linux VM's kernel filesystems, so tracing and eBPF
+  report unsupported-on-target there.
+
+The guest bootstrap gives `dev` passwordless sudo (`/etc/sudoers.d/dev`). Tracefs, debugfs and bpffs
+are root-only on the host, so `sudo bpftrace`, `sudo perf record -a` and tracepoint work run as they
+would on a workstation. `docker/ubuntu/host-equivalent.jq` checks the same settings on a live guest
+for `container:up`, `container:sync` and `env:doctor`. The git-only workspace helper containers are
+not development guests and keep Docker's default isolation. The pc doctor allows `--privileged` only
+for the development guest names. Verify a guest with
+`mise run cpp:cert --target pc --container <name> --only R2,R8,R9,R10,V2,V5,V6,V7`.
+
+A live guest launched before these flags fails the runtime check, so `container:sync` exits 5 and
+the lock-step sync runs `container:up`, which recreates it. Merging this change therefore rolls out
+to the live guests: hold the sync (`mise run sync:hold --on`) until the owner approves the rollout
+window.
+
 **Run only trusted code in development and project containers on pc.** D46 treats pc as a single
 trust domain. Under the approved configuration, a privileged guest sharing the host PID namespace
 with `kernel.yama.ptrace_scope=0` can read every process on pc. D39 gives each project a GitHub

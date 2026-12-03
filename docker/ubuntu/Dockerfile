@@ -160,6 +160,7 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && envs="container,linux" \
     && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; fi \
     && mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
+    && visudo -cf /etc/sudoers.d/dev \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise
 

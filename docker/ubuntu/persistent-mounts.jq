@@ -13,5 +13,7 @@ def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
   (if $project then volume("workspace"; "/workspace"), volume("project"; "/project"), volume("agy"; "/home/dev/.gemini/antigravity-cli")
    else bind($workspace; "/workspace"; true) end)
 ] as $expected
+# Host kernel filesystems hold no guest data; host-equivalent.jq checks them.
+| map(select(.Type != "bind" or (.Destination | startswith("/sys/") | not)))
 | map([.Type, (if .Type == "volume" then .Name else .Source end), .Destination, .RW])
 | sort == ($expected | sort)

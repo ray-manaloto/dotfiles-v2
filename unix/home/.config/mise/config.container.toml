@@ -69,6 +69,7 @@ command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
 "apt:curl" = "8.20.0-2ubuntu11.1"
 "apt:git" = "1:2.55.0-1ubuntu1.1"
 "apt:libatomic1" = "16.2.0-3ubuntu1"
+"apt:sudo" = "1.9.17p2-7ubuntu5"
 "apt:zsh" = "5.9-8ubuntu3"
 
 [bootstrap.groups.dev]
@@ -271,6 +272,15 @@ source = "./assets/container/agent-secrets-profile.sh"
 owner = "root"
 group = "root"
 mode = "0644"
+
+# D46: dev has root in the guest as on a workstation (tracefs, bpftrace and perf -a via sudo).
+[bootstrap.files."/etc/sudoers.d/dev"]
+content = """
+dev ALL=(ALL:ALL) NOPASSWD: ALL
+"""
+owner = "root"
+group = "root"
+mode = "0440"
 
 [bootstrap.files."/etc/bash.bashrc"]
 id = "dotfiles-v2"

@@ -16,7 +16,7 @@ fi
 name="dotfiles-v2"
 repo_url="https://github.com/ray-manaloto/dotfiles-v2.git"
 root="$(git rev-parse --show-toplevel)"
-profile_dir="${root}/docker/ubuntu"
+policy_dir="${root}/docker/ubuntu"
 
 resolve_ref() {
 	local r="${usage_ref:-}"
@@ -40,20 +40,20 @@ bootstrap_phase2() {
 	local -a dcmd=("$@")
 	local rollback
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
-	local profile_match cid
-	# Resolve the container once so the profile check and the exec hit the same one.
+	local runtime_match cid
+	# Resolve the container once so the runtime check and the exec hit the same one.
 	cid="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${name}")" || return 1
-	profile_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${cid}" |
-		jq -L "${profile_dir}" -r --arg target "${target}" --slurpfile profile "${profile_copy}" 'include "debugger-profile"; matches_development_container($profile; $target == "pc")')" || return 1
-	case "${profile_match}" in
+	runtime_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${cid}" |
+		jq -L "${policy_copy_dir}" -r --arg target "${target}" 'include "host-equivalent"; matches_development_container($target == "pc")')" || return 1
+	case "${runtime_match}" in
 	false)
 		# Lockstep handles exit 5 with one guarded container:up and a sync retry.
-		echo "container:sync: live debugger, namespace or device settings differ; run mise run container:up --target ${target}" >&2
+		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target}" >&2
 		return 5
 		;;
 	true) ;;
 	*)
-		echo "container:sync: could not inspect the live debugger profile" >&2
+		echo "container:sync: could not inspect the live guest runtime settings" >&2
 		return 1
 		;;
 	esac
@@ -127,8 +127,8 @@ checkout_workspace() {
 		return 3
 	fi
 	revision="$(git -C "${dir}" rev-parse --verify "${requested_sha:-origin/${ref}}^{commit}")" || return 1
-	if ! target_blob="$(git -C "${dir}" rev-parse --verify "${revision}:docker/ubuntu/seccomp.json")" || [[ ${target_blob} != "${policy_blob}" ]]; then
-		echo "container:sync: selected revision ${revision} has a different or missing debugger policy; run sync from that revision" >&2
+	if ! target_blob="$(git -C "${dir}" rev-parse --verify "${revision}:docker/ubuntu/host-equivalent.jq")" || [[ ${target_blob} != "${policy_blob}" ]]; then
+		echo "container:sync: selected revision ${revision} has a different or missing guest runtime policy; run sync from that revision" >&2
 		return 1
 	fi
 	git -C "${dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "${revision}" || return 1
@@ -211,14 +211,12 @@ run_all_sync() {
 }
 
 if [[ ${target} == pc || ${target} == mac ]]; then
-	# Validate, hash and compare against one private copy so an edit to the working tree
-	# after validation cannot change the profile the live-container check applies.
-	profile_tmp_dir="$(mktemp -d)"
-	trap 'rm -rf "${profile_tmp_dir:-}"' EXIT
-	profile_copy="${profile_tmp_dir}/seccomp.json"
-	cp "${profile_dir}/seccomp.json" "${profile_copy}"
-	python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${profile_copy}"
-	policy_blob="$(git hash-object -- "${profile_copy}")"
+	# Hash and apply one private copy of the runtime policy, so an edit to the working tree
+	# cannot change the predicate the live-container check applies after the revision check.
+	policy_copy_dir="$(mktemp -d)"
+	trap 'rm -rf "${policy_copy_dir:-}"' EXIT
+	cp "${policy_dir}/host-equivalent.jq" "${policy_copy_dir}/host-equivalent.jq"
+	policy_blob="$(git hash-object -- "${policy_copy_dir}/host-equivalent.jq")"
 fi
 case "${target}" in
 pc) sync_pc ;;

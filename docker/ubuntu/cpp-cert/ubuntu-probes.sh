@@ -880,22 +880,30 @@ if want R8; then
 		res R8 N/A "unsupported-on-target: rr certification runs on pc"
 	elif o="$(timeout 30 rr record -o "${PROBE}/rr-trace" /bin/true 2>&1)" && [[ -d ${PROBE}/rr-trace ]]; then
 		res R8 PASS "rr recorded /bin/true"
-	elif timeout 30 rr record -n -o "${PROBE}/rr-trace-unbuffered" /bin/true >/dev/null 2>&1; then
-		res R8 FAIL "rr record -n succeeded, default recording failed: ${o}"
 	else
-		res R8 FAIL "rr record: ${o}"
+		# rr's syscall buffer installs its own seccomp filter; a runtime filter breaks it.
+		sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
+		if timeout 30 rr record -n -o "${PROBE}/rr-trace-unbuffered" /bin/true >/dev/null 2>&1; then
+			res R8 FAIL "rr record -n succeeded, default recording failed (Seccomp: ${sc:-unknown}): ${o}"
+		else
+			res R8 FAIL "rr record (Seccomp: ${sc:-unknown}): ${o}"
+		fi
 	fi
 fi
 
+# R9/R10: tracefs and bpffs are root-only on the host (mode 0700), so as on a
+# workstation the developer reaches them through passwordless sudo (D46).
 if want R9; then
 	if [[ ${CERT_TARGET:-} == mac ]]; then
 		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
+	elif ! sudo -n true 2>/dev/null; then
+		res R9 FAIL "passwordless sudo unavailable for $(id -un)"
 	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
 		res R9 FAIL "tracefs is not mounted at /sys/kernel/tracing"
 	elif [[ ! -r /sys/kernel/btf/vmlinux ]]; then
 		res R9 FAIL "kernel BTF unavailable at /sys/kernel/btf/vmlinux"
-	elif o="$(timeout 30 bpftrace -q -e 'BEGIN { printf("cert-bpf-ok\n"); exit(); }' 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
-		res R9 PASS "bpftrace BEGIN probe executed"
+	elif o="$(timeout 30 sudo -n bpftrace -q -e 'tracepoint:sched:sched_process_exec /pid == cpid/ { printf("cert-bpf-ok\n"); exit(); }' -c /usr/bin/true 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
+		res R9 PASS "sudo bpftrace attached a tracepoint program"
 	else
 		res R9 FAIL "bpftrace: ${o}"
 	fi
@@ -904,16 +912,18 @@ fi
 if want R10; then
 	if [[ ${CERT_TARGET:-} == mac ]]; then
 		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
+	elif ! sudo -n true 2>/dev/null; then
+		res R10 FAIL "passwordless sudo unavailable for $(id -un)"
 	elif ! findmnt -n -t tracefs -M /sys/kernel/tracing >/dev/null; then
 		res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
 	else
 		# Exercise all CPUs with an event filter specific to this run's executable.
 		if ln -s /bin/true "${PROBE}/perf-child" &&
-			o="$(timeout 20 perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
+			o="$(timeout 20 sudo -n perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
 				--filter "filename == \"${PROBE}/perf-child\"" -- "${PROBE}/perf-child" 2>&1)" &&
-			o="$(timeout 15 perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
+			o="$(timeout 15 sudo -n perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
 			grep -Fq "filename=${PROBE}/perf-child" <<<"${o}"; then
-			res R10 PASS "perf record -a captured the probe exec"
+			res R10 PASS "sudo perf record -a captured the probe exec tracepoint"
 		else
 			res R10 FAIL "system-wide perf exec probe: ${o:-no sample}"
 		fi
