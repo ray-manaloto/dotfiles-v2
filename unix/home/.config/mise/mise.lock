@@ -1324,15 +1324,6 @@ uv = { path = "locks/pypi-gcovr/8.9~04848359", digest = "sha256:1c810ed3ca10401e
 [tools."pypi:gcovr".options]
 python = "3.14"
 
-[[tools."pypi:repowise"]]
-version = "0.63.0"
-backend = "pypi:repowise"
-specifiers = ["0.63.0"]
-uv = { path = "locks/pypi-repowise/0.63.0~f32a6c7c", digest = "sha256:13a896a98c0d542fb063b8cb4b9d244958e5cc97d03cf0b4f642255637cc042a" }
-
-[tools."pypi:repowise".options]
-python = "3.13"
-
 [[tools."pypi:modal"]]
 version = "1.7.0"
 backend = "pypi:modal"
@@ -1349,6 +1340,15 @@ specifiers = ["3.97.1"]
 uv = { path = "locks/pypi-oci-cli/3.97.1~8060a81c", digest = "sha256:100f5f3ec6ad7d64a3a9f073bb7a4b4f6a2fa42dfe75597a60e9b013ac8dc014" }
 
 [tools."pypi:oci-cli".options]
+python = "3.13"
+
+[[tools."pypi:repowise"]]
+version = "0.63.0"
+backend = "pypi:repowise"
+specifiers = ["0.63.0"]
+uv = { path = "locks/pypi-repowise/0.63.0~f32a6c7c", digest = "sha256:13a896a98c0d542fb063b8cb4b9d244958e5cc97d03cf0b4f642255637cc042a" }
+
+[tools."pypi:repowise".options]
 python = "3.13"
 
 [[tools."pypi:swig"]]
