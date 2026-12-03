@@ -8,7 +8,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
-  Container sync also checks the live debugger seccomp profile and capabilities. Drift triggers one guarded
+  Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
   Exit is fail-closed: a target that left no result counts as failed.

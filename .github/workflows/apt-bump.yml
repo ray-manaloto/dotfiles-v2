@@ -33,7 +33,7 @@ defaults:
 jobs:
   check:
     name: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -83,7 +83,7 @@ jobs:
   bump:
     name: bump (${{ matrix.group }})
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: apt-bump
     permissions:

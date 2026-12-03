@@ -7,7 +7,8 @@ description: Keeps agents off the owner's personal Doppler login, which can writ
 # The owner login lives in its own Doppler scope (~/.local/state/doppler-owner) and is used only by
 # `mise run secret:set --owner` from the owner's own terminal. dcg screens the agent's own command line in
 # every harness (Claude, Codex, agy), so an agent cannot pass --owner or point doppler at that scope.
-# Machines and agents use read-only service tokens. See docs/secrets.md.
+# Keep this boundary when delegating the final write to Doppler's native upsert.
+# See docs/secrets.md and docs/secret-task-review.md.
 # This is defense in depth on the command line, not a sandbox: the login file is readable by the user.
 keywords:
   - doppler-owner

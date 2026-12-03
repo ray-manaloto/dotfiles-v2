@@ -13,10 +13,11 @@ import os
 import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
+
+from mise_config_files import global_config
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "unix/home/.config/mise/lib/project_harness_overrides.py"
@@ -273,7 +274,7 @@ def test_main_exit_codes_and_report_has_no_trace(tmp_path: Path) -> None:
 
 
 def test_global_doctor_check_and_hk_step_are_wired() -> None:
-    config = tomllib.loads((ROOT / "unix/home/.config/mise/config.toml").read_text())
+    config = global_config(ROOT / "unix/home/.config/mise")
     check = config["doctor"]["checks"]["project-harness-overrides"]
     assert 'mise -C "$HOME" which python' in check["run"]
     assert "project_harness_overrides.py" in check["run"]
@@ -296,9 +297,7 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
     """End to end: the global config (not the project's mise.toml) supplies the check."""
     home = tmp_path / "home"
     home.mkdir()
-    managed_version = tomllib.loads(
-        (ROOT / "unix/home/.config/mise/config.toml").read_text()
-    )["tools"]["python"]
+    managed_version = global_config(ROOT / "unix/home/.config/mise")["tools"]["python"]
     managed_bin = tmp_path / "data/installs/python" / managed_version / "bin"
     managed_bin.mkdir(parents=True)
     (managed_bin / "python").symlink_to(sys.executable)
@@ -313,7 +312,6 @@ def test_mise_doctor_project_runs_the_global_check_in_a_foreign_project(
         "MISE_DATA_DIR": str(tmp_path / "data"),
         "MISE_CACHE_DIR": str(tmp_path / "cache"),
         "MISE_STATE_DIR": str(tmp_path / "state"),
-        "MISE_GLOBAL_CONFIG_FILE": str(ROOT / "unix/home/.config/mise/config.toml"),
     }
 
     def verdict(name: str, files: dict, remote: str | None = None) -> str:

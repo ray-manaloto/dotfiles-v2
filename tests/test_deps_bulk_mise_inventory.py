@@ -200,6 +200,53 @@ def test_inventory_resolves_environment_lock_to_inherited_config_owner(
     assert record["lock_version"] == "3.14.2"
 
 
+def test_inventory_reads_ordered_global_fragment_owners(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    first = config / "conf.d" / "10-runtime" / "mise.toml"
+    second = config / "conf.d" / "20-runtime" / "mise.toml"
+    first.parent.mkdir(parents=True)
+    second.parent.mkdir(parents=True)
+    first.write_text('[tools]\npython = "3.13"\n')
+    second.write_text('[tools]\npython = "3.14"\n')
+    (config / "config.toml").write_text("[settings]\nauto_install = false\n")
+
+    record = inventory._inventory(config)["\0python"]
+
+    assert record["request"] == "3.14"
+    assert record["config_file"] == "conf.d/20-runtime/mise.toml"
+    assert record["location"] == str(
+        inventory.CONFIG_RELATIVE / "conf.d/20-runtime/mise.toml"
+    )
+
+
+def test_inventory_reads_flat_global_fragments(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    config = root / inventory.CONFIG_RELATIVE
+    fragment = config / "conf.d" / "python.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text('[tools]\npython = "3.14"\n')
+
+    record = inventory._inventory(config)["\0python"]
+
+    assert record["request"] == "3.14"
+    assert record["config_file"] == "conf.d/python.toml"
+    assert record["location"] == str(inventory.CONFIG_RELATIVE / "conf.d/python.toml")
+
+
+def test_inventory_ignores_unsupported_top_level_config_names(tmp_path: Path) -> None:
+    config = tmp_path / inventory.CONFIG_RELATIVE
+    config.mkdir(parents=True)
+    (config / "config.toml").write_text('[tools]\npython = "3.13"\n')
+    (config / "config.pc.toml").write_text('[tools]\npython = "3.14"\n')
+    (config / "config.pc.other.toml").write_text('[tools]\npython = "9.99"\n')
+
+    records = inventory._inventory(config)
+
+    assert records["\0python"]["request"] == "3.13"
+    assert records["pc\0python"]["request"] == "3.14"
+
+
 def test_immutable_inherited_pin_uses_config_sha_not_environment_lock_tag() -> None:
     inherited = {
         "name": CPP_TOOL,

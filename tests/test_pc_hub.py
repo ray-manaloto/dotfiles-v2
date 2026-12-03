@@ -177,6 +177,49 @@ def test_validate_pc_hub_repo_rejects_security_and_b1_violations(
     assert "beszel, macmon" in joined3
 
 
+@pytest.mark.parametrize(
+    ("relative", "payload", "message"),
+    [
+        ("conf.d/check.toml", b'[tools]\njq = "1.8.1"\n', None),
+        ("conf.d/check/mise.toml", b'[tools]\njq = "1.8.1"\n', None),
+        (
+            "conf.d/check.toml",
+            b'[tools]\nalloy = "1"\n',
+            "forbidden tools in [tools]: alloy",
+        ),
+        (
+            "conf.d/check/mise.toml",
+            b'[tools]\ngrafana = "1"\n',
+            "forbidden tools in [tools]: grafana",
+        ),
+        (
+            "config.pc.toml",
+            b'[tools]\notelcol = "1"\n',
+            "forbidden tools in [tools]: otelcol",
+        ),
+        ("conf.d/check.toml", b"[tools\n", "cannot read managed mise configuration"),
+        ("conf.d/check.toml", b"\xff", "cannot read managed mise configuration"),
+        ("config.toml", None, "missing required unix/home/.config/mise/config.toml"),
+    ],
+)
+def test_validate_pc_hub_reports_managed_config_source(
+    tmp_path: Path, relative: str, payload: bytes | None, message: str | None
+) -> None:
+    _seed_minimal_hub_repo(tmp_path)
+    path = tmp_path / "unix/home/.config/mise" / relative
+    if payload is None:
+        path.unlink()
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    outcome = validate_pc_hub_repo(tmp_path)
+    if message is None:
+        assert outcome.ok, outcome.violations
+        return
+    assert not outcome.ok
+    assert any(message in issue and relative in issue for issue in outcome.violations)
+
+
 def test_render_env_systemd_and_launchd_plists() -> None:
     env_txt = render_pc_hub_env_file(
         ts_host="hub-node.tailnet.ts.net",
@@ -691,12 +734,17 @@ def test_hub_up_script_invariants() -> None:
     )
     assert up_text.index("# mise-floor-guard:end") < up_text.index('cbm_ver="')
     assert 'cbm_ver="' + CODEBASE_MEMORY_MCP_VERSION + '"' in up_text
+    config = REPO_ROOT / "unix/home/.config/mise/config.toml"
+    board_version = tomllib.loads(config.read_text())["tools"]["npm:@vercel/board"][
+        "version"
+    ]
+    assert f"""grep -Fq '"version": "{board_version}"' "${{board_pkg}}" """ in up_text
     assert (
-        'npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.57.0"'
-        in up_text
+        'npm install --no-audit --no-fund --prefix "${board_prefix}" '
+        f'"@vercel/board@{board_version}"' in up_text
     )
     assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' in up_text
-    assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@0.57.0"' not in up_text
+    assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@' not in up_text
     assert (
         'if [[ -x "$HOME/.local/bin/agentsview" ]]; then printf "%s/.local/bin/agentsview" "$HOME";'
         in up_text
@@ -3156,7 +3204,7 @@ def test_qualify_workflow_is_separate_pinned_and_runs_the_boot_fixture() -> None
     assert uses, "the workflow must use actions"
     assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), uses
     assert "tests/fixtures/otel/lgtm_boot.py" in workflow
-    assert "runs-on: ubuntu-24.04" in workflow  # GitHub-hosted, native amd64
+    assert "runs-on: ubuntu-26.04" in workflow  # GitHub-hosted, native amd64
     parsed = yaml.safe_load(workflow)
     assert parsed["permissions"] == {}  # the top level denies everything
     assert [job.get("permissions") for job in parsed["jobs"].values()] == [

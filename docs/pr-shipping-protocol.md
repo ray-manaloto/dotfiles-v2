@@ -33,10 +33,6 @@ See [shared gate slots](shipping/gate-slots.md#shared-gate-slots).
 
 See [measurements](shipping/gate-slots.md#measured-on-the-mac-host-2026-12-01).
 
-### Cutover from the mkdir wrappers
-
-See the [cutover procedure](shipping/gate-slots.md#cutover-from-the-mkdir-wrappers).
-
 ## Enforcement
 
 See [shipping enforcement](shipping/review-and-receipts.md#enforcement).

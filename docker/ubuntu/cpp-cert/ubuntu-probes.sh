@@ -63,6 +63,10 @@ IMAGE_BASE="${IMAGE_BASE:-}"
 HOST_BINFMT_X86="${HOST_BINFMT_X86:-no}"
 HOST_ARCH="${HOST_ARCH:-unknown}"
 ARCH="$(uname -m)"
+probe_target="${CERT_TARGET:-local}"
+if [[ ${probe_target} == local && $(uname -r) == *linuxkit* ]]; then
+	probe_target=mac
+fi
 HOST_THREADS="${HOST_THREADS:-}"
 HK='[host kernel]'
 
@@ -77,7 +81,7 @@ trap cleanup EXIT
 if [[ -n ${json_out} && ${json_out} != /* ]]; then
 	json_out="${PWD}/${json_out}"
 fi
-cp -r "${probes}"/. "${PROBE}"/
+cp -R "${probes}"/. "${PROBE}"/
 cd "${PROBE}" || exit 2
 
 pass_cnt=0
@@ -580,6 +584,34 @@ if want DB3; then
 		res DB3 FAIL "${s} ${HK}"
 fi
 
+attach_probe() (
+	local debugger="$1" child
+	sleep 45 &
+	child=$!
+	trap 'kill "${child}" 2>/dev/null || true; wait "${child}" 2>/dev/null || true' EXIT
+	if [[ ${debugger} == gdb ]]; then
+		timeout 20 gdb -nx -batch -p "${child}" -ex 'info threads' -ex detach
+	else
+		timeout 20 lldb-23 --no-lldbinit --batch -p "${child}" -o 'thread list' -o 'process detach'
+	fi
+)
+
+if want DB4; then
+	if o="$(attach_probe gdb 2>&1)" && grep -Fq 'detached' <<<"${o}"; then
+		res DB4 PASS "gdb attached to and detached from the probe child"
+	else
+		res DB4 FAIL "gdb attach: ${o}"
+	fi
+fi
+
+if want DB5; then
+	if o="$(attach_probe lldb 2>&1)" && grep -Fq 'detached' <<<"${o}"; then
+		res DB5 PASS "lldb attached to and detached from the probe child"
+	else
+		res DB5 FAIL "lldb attach: ${o}"
+	fi
+fi
+
 # --- L / H / K. Library, Hardening & vcpkg -----------------------------------
 cxx_of() {
 	case "$1" in
@@ -789,14 +821,15 @@ if want R1; then
 		res R1 FAIL "${v:-perf not found} ${HK}"
 fi
 
-if want R2 && [[ -z ${PMU// /} && ${ARCH} == "aarch64" ]]; then
-	res R2 N/A "no hardware PMU on Docker Desktop VM (${PMU_ALL% }) ${HK}"
+if want R2 && [[ ${probe_target} == mac ]]; then
+	res R2 N/A "unsupported-on-target: hardware perf on Docker Desktop ${HK}"
 elif want R2 && [[ -z ${PMU// /} ]]; then
 	res R2 FAIL "no hardware PMU cpu-cycles event (${PMU_ALL% }) ${HK}"
 elif want R2; then
-	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null || true)"
+	perf_rc=0
+	o="$(perf stat -x, -e cycles,instructions,cache-misses,branch-misses -- "${PROBE}/rp" 2>&1 >/dev/null)" || perf_rc=$?
 	n="$(grep -cE '^[0-9]+,' <<<"${o}" || true)"
-	[[ ${n} == "4" ]] &&
+	[[ ${perf_rc} == 0 && ${n} == "4" ]] &&
 		res R2 PASS "4 PMU counters counted (CAP_PERFMON) ${HK}" ||
 		res R2 FAIL "${n} of 4 counters: $(head -1 <<<"${o}") ${HK}"
 fi
@@ -821,7 +854,7 @@ if want R4; then
 	printf 'int dot(const int*a,const int*b,int n){int s=0;for(int i=0;i<n;++i)s+=a[i]*b[i];return s;}\n' >"${PROBE}/k.cpp"
 	[[ ${ARCH} == "aarch64" ]] && cpu=apple-m2 cf=-mcpu=apple-m2 || cpu=znver3 cf=-march=znver3
 	o="$("${L}" -O2 "${cf}" -S "${PROBE}/k.cpp" -o "${PROBE}/k.s" 2>&1 &&
-		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | grep -m1 Iterations || true)"
+		llvm-mca-23 -mcpu="${cpu}" "${PROBE}/k.s" 2>/dev/null | awk '/Iterations/ && !seen { print; seen = 1 }' || true)"
 	[[ ${o} == *100* ]] &&
 		res R4 PASS "llvm-mca-23 -mcpu=${cpu}: Iterations 100" ||
 		res R4 FAIL "llvm-mca-23 failed: ${o:-empty}"
@@ -844,6 +877,87 @@ if want R7; then
 	[[ -n ${a} && ${a} == "${b}" ]] &&
 		res R7 PASS "callgrind Ir=${a} deterministic across 2 runs" ||
 		res R7 FAIL "callgrind runs: '${a}' '${b}'"
+fi
+
+if want R8; then
+	if [[ ${probe_target} == mac || ${ARCH} != x86_64 ]]; then
+		res R8 N/A "unsupported-on-target: rr certification runs on pc"
+	elif o="$(timeout 30 rr record -o "${PROBE}/rr-trace" /bin/true 2>&1)" && [[ -d ${PROBE}/rr-trace ]]; then
+		res R8 PASS "rr recorded /bin/true"
+	else
+		# rr's syscall buffer installs its own seccomp filter; a runtime filter breaks it.
+		sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
+		if timeout 30 rr record -n -o "${PROBE}/rr-trace-unbuffered" /bin/true >/dev/null 2>&1; then
+			res R8 FAIL "rr record -n succeeded, default recording failed (Seccomp: ${sc:-unknown}): ${o}"
+		else
+			res R8 FAIL "rr record (Seccomp: ${sc:-unknown}): ${o}"
+		fi
+	fi
+fi
+
+# kfs_mounted TYPE PATH: is a TYPE filesystem mounted at PATH? Sets kfs_rc (findmnt's
+# status: 1 = not mounted) and kfs_why; a missing or failing findmnt is never "absent".
+kfs_mounted() {
+	if ! command -v findmnt >/dev/null; then
+		kfs_rc=127 kfs_why="findmnt is not installed"
+		return 1
+	fi
+	kfs_rc=0
+	kfs_why="$(findmnt -n -t "$1" -M "$2" 2>&1 >/dev/null)" || kfs_rc=$?
+	[[ ${kfs_rc} -eq 0 ]] && return 0
+	[[ ${kfs_rc} -eq 1 ]] && kfs_why="$1 is not mounted" || kfs_why="findmnt exited ${kfs_rc}: ${kfs_why}"
+	return 1
+}
+
+# R9/R10: tracefs and bpffs are root-only on the host (mode 0700), so as on a
+# workstation the developer reaches them through passwordless sudo (D46).
+if want R9; then
+	if [[ ${probe_target} == mac ]]; then
+		res R9 N/A "unsupported-on-target: eBPF on Docker Desktop"
+	elif ! sudo -n true 2>/dev/null; then
+		res R9 FAIL "passwordless sudo unavailable for $(id -un)"
+	elif ! kfs_mounted tracefs /sys/kernel/tracing; then
+		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
+		[[ ${probe_target} == local && -n ${CERT_TARGET:-} && ${kfs_rc} -eq 1 ]] &&
+			res R9 N/A "unsupported-on-target: eBPF needs the pc tracefs bind" ||
+			res R9 FAIL "tracefs at /sys/kernel/tracing: ${kfs_why}"
+	elif ! kfs_mounted debugfs /sys/kernel/debug || [[ -z "$(sudo -n ls -A /sys/kernel/debug 2>/dev/null)" ]]; then
+		res R9 FAIL "debugfs at /sys/kernel/debug: ${kfs_why:-not listable through sudo}"
+	elif ! kfs_mounted bpf /sys/fs/bpf || ! sudo -n test -w /sys/fs/bpf; then
+		res R9 FAIL "bpffs at /sys/fs/bpf: ${kfs_why:-not writable through sudo}"
+	elif [[ ! -r ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux} ]]; then
+		res R9 FAIL "kernel BTF unavailable at ${CERT_BTF_VMLINUX:-/sys/kernel/btf/vmlinux}"
+	elif o="$(sudo -n timeout -k 5 30 bpftrace -q -e 'tracepoint:sched:sched_process_exec /pid == cpid/ { printf("cert-bpf-ok\n"); exit(); }' -c /usr/bin/true 2>&1)" && grep -Fxq cert-bpf-ok <<<"${o}"; then
+		res R9 PASS "debugfs and bpffs usable; sudo bpftrace attached a tracepoint program"
+	else
+		res R9 FAIL "bpftrace: ${o}"
+	fi
+fi
+
+if want R10; then
+	if [[ ${probe_target} == mac ]]; then
+		res R10 N/A "unsupported-on-target: system-wide perf on Docker Desktop"
+	elif ! sudo -n true 2>/dev/null; then
+		res R10 FAIL "passwordless sudo unavailable for $(id -un)"
+	elif ! kfs_mounted tracefs /sys/kernel/tracing; then
+		# Only pc guests bind the host tracefs (tasks/lib/guest-run-flags.sh).
+		[[ ${probe_target} == local && -n ${CERT_TARGET:-} && ${kfs_rc} -eq 1 ]] &&
+			res R10 N/A "unsupported-on-target: system-wide perf needs the pc tracefs bind" ||
+			res R10 FAIL "tracefs at /sys/kernel/tracing: ${kfs_why}"
+	else
+		# Exercise all CPUs with an event filter specific to this run's executable.
+		# A script, not a /bin/true link: Ubuntu's uutils multicall binary rejects a
+		# foreign argv[0].
+		if printf '#!/bin/sh\nexit 0\n' >"${PROBE}/perf-child" && chmod 0755 "${PROBE}/perf-child" &&
+			o="$(sudo -n timeout -k 5 20 perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
+				--filter "filename == \"${PROBE}/perf-child\"" -- "${PROBE}/perf-child" 2>&1)" &&
+			o="$(sudo -n timeout -k 5 15 perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
+			grep -Fq "filename=${PROBE}/perf-child" <<<"${o}"; then
+			res R10 PASS "sudo perf record -a captured the probe exec tracepoint"
+		else
+			res R10 FAIL "system-wide perf exec probe: ${o:-no sample}"
+		fi
+	fi
 fi
 
 # --- U. CPU target & PGO/LTO --------------------------------------------------
@@ -902,28 +1016,21 @@ fi
 
 # --- V. Container runtime -----------------------------------------------------
 if want V1; then
-	cm="$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
-	mm="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+	# Read this guest's own cgroup: under --cgroupns host the root has no limit files.
+	v1cg="$(awk -F: '$1 == 0 {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+	cm="$(cat "/sys/fs/cgroup${v1cg%/}/cpu.max" 2>/dev/null || true)"
+	mm="$(cat "/sys/fs/cgroup${v1cg%/}/memory.max" 2>/dev/null || true)"
 	n="$(nproc)"
 	[[ ${cm} == "max "* && ${mm} == "max" && -n ${HOST_THREADS} && ${n} == "${HOST_THREADS}" ]] &&
 		res V1 PASS "cpu.max '${cm}', memory.max ${mm}, nproc ${n} = host ${HOST_THREADS} ${HK}" ||
-		res V1 FAIL "cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
+		res V1 FAIL "cgroup /sys/fs/cgroup${v1cg%/}: cpu.max '${cm}', memory.max '${mm}', nproc ${n}, host ${HOST_THREADS:-unknown} ${HK}"
 fi
 
 if want V2; then
-	cb="$(awk '/^CapBnd/ {print $2}' /proc/self/status)"
-	sc="$(awk '/^Seccomp:/ {print $2}' /proc/self/status)"
-	env_c="$(printenv container 2>/dev/null || true)"
-	perf_caps="$(getcap /usr/bin/perf 2>/dev/null || true)"
-	perfmon=$(((16#${cb} >> 38) & 1))
-	ptrace=$(((16#${cb} >> 19) & 1))
-	sysadmin=$(((16#${cb} >> 21) & 1))
-	aslr=no
-	[[ "$(setarch "${ARCH}" -R cat /proc/self/personality 2>/dev/null || true)" == "00040000" ]] && aslr=yes
-	if [[ ${DEBUGGER_RUNTIME_MATCH:-false} == true && ${perfmon} == "1" && ${ptrace} == "1" && ${sysadmin} == "0" && ${sc} == "2" && ${aslr} == "yes" && ${env_c} == "docker" && ${perf_caps} == *cap_perfmon* && ${perf_caps} == *cap_sys_ptrace* && ${perf_caps} == *=ep* ]]; then
-		res V2 PASS "HostConfig debugger runtime matches pinned policy/capabilities; CapBnd=${cb} (PERFMON+SYS_PTRACE, SYS_ADMIN=0); ${perf_caps}; seccomp=2; ASLR-off=yes; container=docker ${HK}"
+	if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [[ ${uid} == 0 ]]; then
+		res V2 PASS "unshare -Ur mapped the caller to uid 0 inside a new user namespace ${HK}"
 	else
-		res V2 FAIL "debugger_runtime_match=${DEBUGGER_RUNTIME_MATCH:-false}; CapBnd=${cb} (perfmon=${perfmon}, ptrace=${ptrace}, sys_admin=${sysadmin}); perf_caps=${perf_caps:-none}; seccomp=${sc}; aslr=${aslr}; container=${env_c} ${HK}"
+		res V2 FAIL "unshare -Ur id -u: ${uid:-no uid returned} ${HK}"
 	fi
 fi
 
@@ -971,6 +1078,32 @@ if want V4; then
 			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed (rc=${m_rc})"
 	else
 		res V4 FAIL "BUILD_DIR '${BUILD_DIR}' fs='${fs:-missing}' writable=$([[ -w ${BUILD_DIR} ]] && echo yes || echo no)"
+	fi
+fi
+
+if want V5; then
+	if [[ $(ulimit -l) != unlimited ]]; then
+		res V5 FAIL "expected unlimited locked memory, got $(ulimit -l) KiB"
+	elif o="$("${G}" "${PROBE}/mlock.cpp" -o "${PROBE}/mlock" 2>&1 && "${PROBE}/mlock" 2>&1)"; then
+		res V5 PASS "mlock and munlock succeeded on a 4 KiB buffer"
+	else
+		res V5 FAIL "memory lock probe: ${o}"
+	fi
+fi
+
+if want V6; then
+	if o="$(chrt --fifo 1 /bin/true 2>&1)"; then
+		res V6 PASS "child ran under SCHED_FIFO at priority 1"
+	else
+		res V6 FAIL "SCHED_FIFO probe: ${o}"
+	fi
+fi
+
+if want V7; then
+	if o="$("${G}" "${PROBE}/uring.cpp" -luring -o "${PROBE}/uring" 2>&1 && timeout 10 "${PROBE}/uring" 2>&1)"; then
+		res V7 PASS "io_uring completed one NOP"
+	else
+		res V7 FAIL "io_uring: ${o}"
 	fi
 fi
 
