@@ -2313,6 +2313,10 @@ def test_claude_push_policy_requires_both_denies() -> None:
         "Bash(git push --porcelain *)",
         "Bash(git push origin release-1 *)",
         "Bash(git -C /repo push upstream topic)",
+        "Bash(git -C x push)",
+        "Bash(git * push)",
+        "Bash(git -c color.ui=false --bare p*sh origin topic)",
+        'Bash(git -C "working tree" --git-dir=repo push origin topic)',
     ],
 )
 def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
@@ -2330,6 +2334,9 @@ def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
         "Bash(mise run pr:ship)",
         "Bash(pushd *)",
         "Bash(git stash push)",
+        "Bash(git log --grep push)",
+        "Bash(git -C push log)",
+        "Bash(git --namespace push log)",
         "Bash(git diff --stat)",
         "Read(/tmp/push)",
         "Read(**/*.env:*)",

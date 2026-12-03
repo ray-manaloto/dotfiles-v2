@@ -5351,14 +5351,30 @@ def _bash_rule_names_git_push(rule: str) -> bool:
     """True when a Bash rule's literal text names a `git ... push` call (any flags, remote or branch)."""
     if not (rule.startswith("Bash(") and rule.endswith(")")):
         return False
-    tokens = rule[5:-1].replace(":*", " *").split()
-    if "git" not in tokens:
+    try:
+        tokens = shlex.split(rule[5:-1].removesuffix(":*"))
+        arguments = iter(tokens[tokens.index("git") + 1 :])
+    except ValueError:
         return False
-    after = tokens[tokens.index("git") + 1 :]
-    return any(
-        tok == "push" and (i == 0 or after[i - 1] not in ("stash", "stack"))
-        for i, tok in enumerate(after)
-    )
+    for token in arguments:
+        if token in {
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+            "--super-prefix",
+            "--attr-source",
+            "--shallow-file",
+        }:
+            next(arguments, None)
+        elif token == "--exec-path":
+            # Without an attached value Git prints the executable path and exits.
+            return False
+        elif not token.startswith("-"):
+            return _bash_rule_matches(f"Bash({token})", "push")
+    return False
 
 
 def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
