@@ -4959,14 +4959,16 @@ def _in_own_mount_ns(pid: int) -> bool | None:
     """Whether `pid` shares this process's mount namespace. Development guests run with
     --pid host (D46), so `ps -A` also lists the host's and sibling guests' processes.
 
-    True when there are no namespaces to compare (no readable /proc/self/ns/mnt, e.g. the
-    macOS Tart VM, where every listed process is local). None when this process has a
-    namespace but `pid`'s link is unreadable (another user's process, or one that exited):
-    ownership is unverifiable, so it must never get kill advice."""
+    True when the system has no /proc at all (the macOS Tart VM, where every listed
+    process is local). None whenever a link is unreadable, ours included (another user's
+    process, one that exited, or a restricted procfs): ownership is unverifiable, so it must
+    never get kill advice."""
+    if not (_PROC / "self").exists():
+        return True
     try:
         mine = os.readlink(_PROC / "self" / "ns" / "mnt")
     except OSError:
-        return True
+        return None
     try:
         theirs = os.readlink(_PROC / str(pid) / "ns" / "mnt")
     except OSError:
@@ -5000,8 +5002,9 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
             f"codex-daemon-guest: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
         ], ""
     found = _codex_daemon_pids(ps.stdout)
-    owned = {pid: found[pid] for pid in found if _in_own_mount_ns(pid) is True}
-    unverifiable = sorted(pid for pid in found if _in_own_mount_ns(pid) is None)
+    ownership = {pid: _in_own_mount_ns(pid) for pid in found}
+    owned = {pid: found[pid] for pid, mine in ownership.items() if mine is True}
+    unverifiable = sorted(pid for pid, mine in ownership.items() if mine is None)
     warnings: list[str] = []
     if owned:
         listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(owned.items()))

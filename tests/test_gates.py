@@ -4145,6 +4145,9 @@ def test_codex_daemon_guest_warns_only_in_guests(monkeypatch, tmp_path) -> None:
     )
 
     monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # No /proc (as on the macOS Tart VM): every listed daemon is local. Never read the
+    # test host's real /proc, where PIDs 101 and 102 belong to someone else.
+    monkeypatch.setattr(doc, "_PROC", tmp_path / "no-proc")
     warnings, msg = doc.check_codex_daemon_guest(tmp_path)
     assert msg == "" and len(warnings) == 1
     assert "pid 101" in warnings[0] and "pid 102" in warnings[0]
@@ -5474,3 +5477,24 @@ def test_codex_daemon_guest_never_advises_killing_an_unverifiable_pid(
     warnings, _ = doc.check_codex_daemon_guest(tmp_path)
     assert len(warnings) == 1 and "could not verify" in warnings[0]
     assert "kill 10" not in warnings[0]
+
+
+def test_codex_daemon_guest_fails_closed_when_its_own_namespace_is_unreadable(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # /proc exists but this process's mount namespace link cannot be read (restricted
+    # procfs): no PID may be called ours.
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "101, 102" in warnings[0] and "kill 10" not in warnings[0]
