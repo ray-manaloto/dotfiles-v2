@@ -783,7 +783,8 @@ up_pc() {
 			for v in "${project_volumes[@]}"; do
 				require_project_volume "${name}-${v}" "${pc_docker[@]}" || return 1
 			done
-			if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" "${pc_docker[@]}"; then
+			require_persistent_mounts "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+			if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" "${pc_docker[@]}"; then
 				echo "container:up: candidate configuration mismatch" >&2
 				return 1
 			fi
