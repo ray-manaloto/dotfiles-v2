@@ -1433,44 +1433,33 @@ def test_nested_gate_is_refused_on_a_full_disk(tmp_path: Path) -> None:
     assert "inner=73" in res.stdout and not marker.exists()
 
 
-def test_disk_rechecked_after_the_lane_is_acquired(tmp_path: Path) -> None:
-    slots = tmp_path / "slots"
-    flag = tmp_path / "full"
-    reg = tmp_path / "reg.json"
+def test_disk_rechecked_after_the_lane_is_acquired(tmp_path: Path, monkeypatch) -> None:
+    mod = load_module("gate_slot")
+    reg = tmp_path / "registry.json"
     reg.write_text(json.dumps({"retention": {"disk_fail_percent": 95}}))
-    holder = spawn(
-        slots,
-        5,
-        "--",
-        "sh",
-        "-c",
-        f"while [ ! -e {flag} ]; do sleep 0.1; done",
-        DOTFILES_GATE_LANE_COUNT="1",
+    monkeypatch.setenv("DOTFILES_GATE_TEST_HOOKS", "1")
+    monkeypatch.setenv("DOTFILES_GATE_DISK_USED", "10")
+    monkeypatch.setenv("DOTFILES_GATE_REGISTRY", str(reg))
+    monkeypatch.setattr(mod, "lock_dir", lambda **kwargs: tmp_path)
+    monkeypatch.setattr(mod, "nested_fd", lambda _: None)
+    acquire = mod.acquire
+
+    def acquire_then_fill(*args, **kwargs):
+        held = acquire(*args, **kwargs)
+        updated = tmp_path / "updated.json"
+        updated.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated.replace(reg)
+        return held
+
+    monkeypatch.setattr(mod, "acquire", acquire_then_fill)
+    monkeypatch.setattr(mod, "admission", lambda *_: (None, None))
+    monkeypatch.setattr(mod, "signals", lambda: {})
+    monkeypatch.setattr(
+        mod, "exec_gate", lambda *_a, **_kw: pytest.fail("full disk admitted")
     )
-    try:
-        deadline = time.monotonic() + 15
-        while not any(slots.glob("s1.lock")) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        # The waiter is admitted at 10% and waits for the only lane; a real 96% disk is simulated by the registry
-        # threshold dropping to 5% before the lane frees.
-        waiter = spawn(
-            slots,
-            5,
-            "--",
-            "touch",
-            str(tmp_path / "late"),
-            DOTFILES_GATE_LANE_COUNT="1",
-            DOTFILES_GATE_REGISTRY=str(reg),
-        )
-        time.sleep(1.0)
-        reg.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
-        flag.touch()
-        _, err = waiter.communicate(timeout=30)
-        assert waiter.returncode == 73, err
-        assert not (tmp_path / "late").exists()
-    finally:
-        flag.touch()
-        holder.wait(timeout=30)
+    with pytest.raises(SystemExit) as exc:
+        mod.main(["--", "true"])
+    assert exc.value.code == 73
 
 
 def test_zero_capacity_reading_fails_closed(monkeypatch) -> None:
@@ -1518,7 +1507,9 @@ def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
         assert waiter.stderr is not None
         line = waiter.stderr.readline()
         assert "waiting" in line, line
-        reg.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated = tmp_path / "registry-next.json"
+        updated.write_text(json.dumps({"retention": {"disk_fail_percent": 5}}))
+        updated.replace(reg)
         _, err = waiter.communicate(timeout=30)
         assert waiter.returncode == 73, err
         assert not (tmp_path / "late").exists()
