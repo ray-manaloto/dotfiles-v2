@@ -258,6 +258,8 @@ exclude = ["*"]
 "~/.codex/agents/egm-zoom-out.toml" = { source = "assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
 "~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml", mode = "copy", permissions = "0600" }
 "~/.codex/config.toml/common" = { source = "assets/codex/config-common.toml", merge = true, permissions = "0600" }
+"~/.codex/egm-deep" = { source = "assets/codex/egm-deep", mode = "copy" }
+"~/.codex/egm-deep.config.toml" = { source = "assets/codex/profiles/egm-deep.config.toml", mode = "copy", permissions = "0600" }
 "~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }
