@@ -405,6 +405,8 @@ def image_matches(
     """Check a lockstep build against the requested inputs and the running container."""
     if not image_id or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
         return False
+    if record.get("git_check_dirty") is not True:
+        return False
     meta = record.get("metadata")
     if (
         record.get("target") != target
@@ -520,10 +522,9 @@ def cmd_target(args: argparse.Namespace) -> int:
         ]
         previous = probe(image_query) if engine else None
         record_path = state_dir() / f"build-{args.name}.json"
+        eligible = bool(engine) and args.ref == "main" and bool(args.sha)
         clean_main = (
-            bool(engine)
-            and args.ref == "main"
-            and bool(args.sha)
+            eligible
             and git(root, "rev-parse", "HEAD") == args.sha
             and git(root, "status", "--porcelain", "--untracked-files=all") == ""
         )
@@ -565,7 +566,10 @@ def cmd_target(args: argparse.Namespace) -> int:
         def up() -> int:
             nonlocal up_ran, cleanup_rc
             up_ran = True
-            code = step("up", plan["up"])
+            argv = plan["up"]
+            if engine:
+                argv = ["env", "BUILDX_GIT_CHECK_DIRTY=1", *argv]
+            code = step("up", argv)
             if not code and clean_main:
                 inventory = state_dir().parent / "inventory"
                 metadata = read_json(
@@ -573,6 +577,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 )
                 image_id = probe(image_query)
                 record = {
+                    "git_check_dirty": True,
                     "sha": args.sha,
                     "target": args.name,
                     "image_id": image_id,
@@ -598,7 +603,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "seconds": 0,
                 }
             )
-        elif (engine or args.needs_up) and plan["up"]:
+        elif (eligible or args.needs_up) and plan["up"]:
             rc = up()
         for label, argv in plan["sync"] if rc == 0 else []:
             rc = step(label, argv)

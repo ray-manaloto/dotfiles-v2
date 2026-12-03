@@ -40,6 +40,9 @@ case "$task" in
   env:doctor) exit 0 ;;
   *) exit 0 ;;
 esac
+if [ "$task" = container:up ]; then
+  [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
+fi
 case "$task" in *:up) exit 0 ;; esac
 : > "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
@@ -307,6 +310,35 @@ def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
     assert lk.last()["targets"]["ctr-mac"]["up_ran"]
     assert lk.run("run", "--targets", "ctr-mac").returncode == 0
     assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_non_main_sync_only_does_not_build(lk: Env) -> None:
+    git(lk.root, "update-ref", "refs/remotes/origin/topic", "HEAD")
+    assert (
+        lk.run("run", "--ref", "topic", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    )
+    for result in lk.last()["targets"].values():
+        assert not result["up_ran"]
+        assert [s["name"] for s in result["steps"]] == ["container:sync", "env:doctor"]
+
+
+def test_dirty_build_revision_cannot_authorize_reuse_after_restore(lk: Env) -> None:
+    lk.record_build()
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    original = recipe.read_bytes()
+    recipe.write_bytes(original + b"ENV DRIFT=true\n")
+    path = lk.state / "dotfiles-v2/inventory/buildx-pc.metadata.json"
+    meta = json.loads(path.read_text())
+    args = meta["buildx.build.provenance"]["invocation"]["parameters"]["root"][
+        "request"
+    ]["args"]
+    args["vcs:revision"] += "-dirty"
+    path.write_text(json.dumps(meta))
+    recipe.write_bytes(original)
+    for _ in range(2):
+        assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+        assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+        assert not (lk.state / "dotfiles-v2/lockstep/build-ctr-pc.json").exists()
 
 
 @pytest.mark.parametrize("case", ["manual-drift", "stopped", "dirty-context"])

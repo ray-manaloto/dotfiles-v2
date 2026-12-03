@@ -87,6 +87,20 @@ settings="$(get --get "${api}/collections/user_settings/records")"
 channels="$(jq -r '[.items[] | ((.settings.webhooks // []) | length)] | add // 0' <<<"${settings}")"
 
 if [[ ${usage_notify_from_pc:-false} == true && ${apply} == true ]]; then
+	if jq -e '.totalItems == 0 and .items == []' >/dev/null <<<"${settings}"; then
+		user_id="$(get -X POST "${api}/collections/users/auth-refresh" | jq -er '.record.id | select(test("^[a-z0-9]{15}$"))')" || {
+			echo 'hub:alerts: cannot identify the authenticated Beszel user' >&2
+			exit 1
+		}
+		# Beszel initializes settings (including email) on create. Re-read those defaults before patching.
+		jq -nc --arg user "${user_id}" '{user: $user}' |
+			get -X POST -H 'Content-Type: application/json' --data-binary @- "${api}/collections/user_settings/records" >/dev/null
+		settings="$(get --get "${api}/collections/user_settings/records")"
+		jq -e --arg owner "${user_id}" '.items[0].user == $owner' >/dev/null <<<"${settings}" || {
+			echo 'hub:alerts: cannot verify the new settings owner' >&2
+			exit 1
+		}
+	fi
 	id="$(jq -er 'select(.totalItems == 1 and (.items | length) == 1) | .items[0].id | select(test("^[a-z0-9]{15}$"))' <<<"${settings}")" || {
 		echo 'hub:alerts: expected exactly one accessible user settings record' >&2
 		exit 1
