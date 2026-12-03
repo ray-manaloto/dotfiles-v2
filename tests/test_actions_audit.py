@@ -1,9 +1,10 @@
 """Exercise the audit against GitHub response fixtures, including the delete boundary."""
 
 import base64
+import sys
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
+import orjson
 import pytest
 
 import actions_audit as audit
@@ -68,7 +69,7 @@ def test_repository_snapshot_and_prune(monkeypatch, firing):
                 )
             ],
             "/contents/" + path: dict(
-                content=base64.b64encode(("on:\n  " + trigger).encode())
+                content=base64.b64encode(("on:\n  " + trigger).encode()).decode()
             ),
             "/actions/runs?per_page=100&page=1": dict(
                 workflow_runs=[
@@ -106,7 +107,18 @@ def test_repository_snapshot_and_prune(monkeypatch, firing):
     )
     assert (result.queued, result.in_progress) == (2, 1)
     assert not any(delete for _, delete in calls)
-    snapshot = SimpleNamespace(errors=[], repositories=[result])
+    snapshot = audit.ActionsAuditSnapshot.model_validate(
+        dict(
+            timestamp="20261203T120000.000000000+0000",
+            timestamp_unix_ns=0,
+            organization=audit.OWNER,
+            total_cache_bytes=size,
+            runners=[],
+            repositories=[result],
+            errors=[],
+            returns=[dict(code="ok")],
+        )
+    )
     state = "open"
     audit.prune(snapshot)
     assert not any(delete for _, delete in calls)
@@ -115,6 +127,19 @@ def test_repository_snapshot_and_prune(monkeypatch, firing):
     assert [p for p, d in calls if d] == (
         [base + "/actions/caches/2"] if firing else []
     )
+
+    if firing:
+
+        def fail_delete(path, **kwargs):
+            if kwargs.get("delete"):
+                raise audit.ApiError(path, 503, "unavailable")
+            return response(path, **kwargs)
+
+        monkeypatch.setattr(audit, "api", fail_delete)
+        failed = audit.prune(snapshot)
+        assert failed.errors[0].code == "prune-failed"
+        assert failed.returns[0].code == "partial"
+        assert failed.errors[0].scope == "old/cache/2"
 
 
 def test_active_workflow_without_default_branch_file(monkeypatch):
@@ -125,3 +150,36 @@ def test_active_workflow_without_default_branch_file(monkeypatch):
     assert (
         audit.workflow_schedule("repos/owner/repo", ".github/workflows/old.yml") is None
     )
+
+
+@pytest.mark.parametrize("content", ["", "null", "- item", "scalar"])
+def test_unreadable_workflow_schedule(monkeypatch, content):
+    monkeypatch.setattr(
+        audit,
+        "api",
+        lambda path: {"content": base64.b64encode(content.encode()).decode()},
+    )
+    assert (
+        audit.workflow_schedule("repos/owner/repo", ".github/workflows/file.yml")
+        is None
+    )
+
+
+def test_stale_json_is_parseable(tmp_path, capsys, monkeypatch):
+    doc = dict(
+        timestamp="20000101T000000.000000000+0000",
+        timestamp_unix_ns=946684800000000000,
+        organization=audit.OWNER,
+        total_cache_bytes=0,
+        runners=[],
+        repositories=[],
+        errors=[],
+        returns=[dict(code="ok")],
+    )
+    (tmp_path / "weekly.json").write_bytes(orjson.dumps(doc))
+    monkeypatch.setattr(audit, "STATE", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["actions-audit", "--check", "--json"])
+    assert audit.main() == 0
+    streams = capsys.readouterr()
+    assert orjson.loads(streams.out) == doc
+    assert "stale" in streams.err

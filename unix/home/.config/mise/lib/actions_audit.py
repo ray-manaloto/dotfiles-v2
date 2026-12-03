@@ -18,7 +18,11 @@ import yaml
 
 from dotfiles_py.generated.actions_audit_schema import (
     ActionsAuditSnapshot,
+    AuditError,
     AuditRepository,
+    AuditReturn,
+    Code,
+    Code1,
 )
 from dotfiles_py.logging import configure_logging, get_logger
 from dotfiles_py.time_ns import now_ns_pair
@@ -61,7 +65,10 @@ def rows(path, field=None):
 
 def sunset_names():
     agents = (ROOT / "unix/home/.agents/AGENTS.md").read_text()
-    block = agents.split("**Sunset repositories:**", 1)[1].split("\n- ", 1)[0]
+    _, marker, rest = agents.partition("**Sunset repositories:**")
+    if not marker:
+        raise ValueError("Cannot locate the Sunset repositories policy in AGENTS.md")
+    block = rest.split("\n- ", 1)[0]
     decisions = (ROOT / "docs/decisions/decisions-log.md").read_text()
     active = [
         line
@@ -82,7 +89,12 @@ def workflow_schedule(base, path):
         if exc.status == 404:
             return None
         raise
-    workflow = yaml.load(base64.b64decode(document["content"]), Loader=yaml.BaseLoader)
+    content = document.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    workflow = yaml.load(base64.b64decode(content), Loader=yaml.BaseLoader)
+    if not isinstance(workflow, dict):
+        return None
     triggers = workflow.get("on", {})
     return (
         "schedule" in triggers
@@ -235,18 +247,38 @@ def collect():
 
 def prune(snapshot):
     if snapshot.errors:
-        raise RuntimeError("Cannot prune from an incomplete snapshot")
+        return snapshot
     for repo in snapshot.repositories:
         for cache in repo.closed_pr_caches:
             base = f"repos/{OWNER}/{repo.name}"
             match = PR_REF.fullmatch(cache.ref)
-            if not match or int(match[1]) != cache.pull_request:
-                raise ValueError(f"Unexpected cache ref {cache.ref}")
-            if api(f"{base}/pulls/{cache.pull_request}")["state"] == "closed":
-                sys.stderr.write(
-                    f"Deleting {repo.name} cache {cache.id} ({cache.ref})\n"
+            try:
+                if not match or int(match[1]) != cache.pull_request:
+                    raise ValueError(f"Unexpected cache ref {cache.ref}")
+                if api(f"{base}/pulls/{cache.pull_request}")["state"] == "closed":
+                    sys.stderr.write(
+                        f"Deleting {repo.name} cache {cache.id} ({cache.ref})\n"
+                    )
+                    api(f"{base}/actions/caches/{cache.id}", delete=True)
+            except (
+                RuntimeError,
+                ValueError,
+                KeyError,
+                OSError,
+                subprocess.SubprocessError,
+            ) as exc:
+                error = AuditError(
+                    code=Code.PRUNE_FAILED,
+                    scope=f"{repo.name}/cache/{cache.id}",
+                    message=str(exc),
                 )
-                api(f"{base}/actions/caches/{cache.id}", delete=True)
+                return snapshot.model_copy(
+                    update={
+                        "errors": [error],
+                        "returns": [AuditReturn(code=Code1.PARTIAL)],
+                    }
+                )
+    return snapshot
 
 
 def render(snapshot, check):
@@ -306,7 +338,7 @@ def main():
                 tzinfo=UTC
             )
             if datetime.now(UTC) - stamp > timedelta(days=8):
-                sys.stdout.write(
+                sys.stderr.write(
                     f"WARN weekly Actions audit is stale ({snapshot.timestamp})\n"
                 )
         else:
@@ -322,12 +354,12 @@ def main():
             with tempfile.NamedTemporaryFile(dir=STATE, delete=False) as stream:
                 stream.write(snapshot.model_dump_json().encode())
             os.replace(stream.name, snapshot_path)
+        if args.prune_closed_pr_caches:
+            snapshot = prune(snapshot)
         if args.json:
             sys.stdout.write(snapshot.model_dump_json() + "\n")
         else:
             render(snapshot, args.check)
-        if args.prune_closed_pr_caches:
-            prune(snapshot)
         return int(bool(snapshot.errors) and not args.check)
     except (
         RuntimeError,
