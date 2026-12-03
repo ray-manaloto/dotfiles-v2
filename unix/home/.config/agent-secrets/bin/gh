@@ -3,22 +3,30 @@
 # The host rewrites gh-token (a 1-hour GitHub App installation token) every 30 minutes, so the token is
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
-# `credential.https://github.com.helper = !gh auth git-credential`. With no token file this is plain gh.
+# `credential.https://github.com.helper = !gh auth git-credential`.
 _as_tok=""
-# AGENT_SECRETS_DIR (tests, or a guest with its folder elsewhere) is checked first.
-for _as_dir in ${AGENT_SECRETS_DIR:+"${AGENT_SECRETS_DIR}"} /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
-	_as_file="${_as_dir}/gh-token"
-	if [ -e "${_as_file}" ] || [ -L "${_as_file}" ]; then
-		if [ -f "${_as_file}" ] && [ -r "${_as_file}" ]; then
+if [ "${DOTFILES_GH_TOKEN_OVERRIDE:-}" = 1 ] && [ -n "${GH_TOKEN:-}" ]; then
+	_as_tok="${GH_TOKEN}"
+else
+	for _as_dir in ${AGENT_SECRETS_DIR:+"${AGENT_SECRETS_DIR}"} /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
+		if [ "${_as_dir}" != "${AGENT_SECRETS_DIR:-}" ] && [ ! -e "${_as_dir}" ] && [ ! -L "${_as_dir}" ]; then
+			[ "${container:-}" = docker ] && [ "${_as_dir}" = /run/agent-secrets ] || continue
+		fi
+		_as_file="${_as_dir}/gh-token"
+		if [ -f "${_as_file}" ] && [ ! -L "${_as_file}" ] && [ -r "${_as_file}" ]; then
 			IFS= read -r _as_tok <"${_as_file}" || [ -n "${_as_tok}" ]
 		fi
 		if [ -z "${_as_tok}" ]; then
-			echo "gh: mounted gh-token is unreadable or empty" >&2
+			echo "gh: guest GitHub lease unavailable (missing or unusable mounted gh-token)" >&2
 			exit 1
 		fi
 		break
+	done
+	if [ "${MISE_ENV:-}" = vm ] && [ -z "${_as_tok}" ]; then
+		echo "gh: guest GitHub lease unavailable (missing VM lease mount)" >&2
+		exit 1
 	fi
-done
+fi
 # Only the managed executable receives the rotating token.
 if _as_real="$(mise -C "${HOME}" which --tool github-cli gh 2>/dev/null)" && [ -x "${_as_real}" ]; then
 	if [ -n "${_as_tok}" ]; then

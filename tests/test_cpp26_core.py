@@ -244,9 +244,9 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 def test_container_up_flags_and_recreate_without_privileged() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
     assert "--privileged" not in up_txt
-    # Preflight, pc launch, mac launch, and the project guests' throwaway workspace container.
-    assert up_txt.count("--ipc private") == 4
-    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 4
+    # Preflight, pc and mac launch, workspace initialization, and rollback.
+    assert up_txt.count("--ipc private") == 5
+    assert up_txt.count('--security-opt "seccomp=${seccomp_profile}"') == 5
     assert (
         'run --rm --init -e container=docker --ipc private --security-opt "seccomp=${seccomp_profile}"'
         in up_txt
@@ -255,8 +255,8 @@ def test_container_up_flags_and_recreate_without_privileged() -> None:
         "--cap-add SYS_PTRACE",
         "--cap-add PERFMON",
         '-v "${name}-build:/build"',
-        "have_build_volume",
-        "runtime_matches",
+        "persistent-mounts.jq",
+        "matches-runtime.jq",
     ):
         assert needle in up_txt, f"missing {needle!r} in tasks/container/up"
 

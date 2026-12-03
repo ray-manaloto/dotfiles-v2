@@ -180,7 +180,7 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     calls = tmp_path / "calls.log"
     fake_docker = tools / "fakedocker"
     fake_docker.write_text(
-        '#!/bin/sh\n# exec -w <dir> <name> <cmd...>\nshift 4\nexec "$@"\n',
+        '#!/bin/sh\n[ "$4" = checked-guest-id ] || exit 1\nshift 4\nexec "$@"\n',
         encoding="utf-8",
     )
     fake_docker.chmod(0o755)
@@ -189,7 +189,7 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     mise.chmod(0o755)
     driver = tmp_path / "driver.sh"
     driver.write_text(
-        f"#!/bin/bash\nset -euo pipefail\nname=guest\nrepo_url=https://example.invalid/r.git\n{func}\nrun_phase2_bootstrap {fake_docker}\n",
+        f"#!/bin/bash\nset -euo pipefail\nguest_id=checked-guest-id\nrepo_url=https://example.invalid/r.git\n{func}\nrun_phase2_bootstrap {fake_docker}\n",
         encoding="utf-8",
     )
     proc = subprocess.run(
@@ -198,6 +198,7 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
             **os.environ,
             "PATH": f"{tools}:{os.environ['PATH']}",
             "CALLS": str(calls),
+            "root": str(CONTAINER_UP.parents[2]),
             "HOME": str(tmp_path),
         },
         text=True,

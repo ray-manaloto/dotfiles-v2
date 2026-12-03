@@ -604,7 +604,7 @@ description = "Audit live Codex hook trust, including project hooks visible from
 timeout = "60s"
 depends = "py-deps-fresh"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
-hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`. Review changed user hooks before approving them in Codex /hooks. The `--repair` mode is for plugins."
+hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`; the verdict is that command's exit code. Fix with `mise run codex:hook-trust --repair`, then restart the Codex sessions listed by `mise run codex:hook-trust --stale-sessions`. Review changed user hooks before approving them in Codex /hooks. Docs: docs/codex-hook-trust.md."
 
 [doctor.checks.plugin-drift]
 description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
