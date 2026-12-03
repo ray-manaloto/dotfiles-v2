@@ -24,7 +24,7 @@ Run long compiler builds through `mise run bg:heavy -- <cmd>` so they are deprio
   same threshold `fleet:status`, the `disk-pressure` doctor check and monit use). Waiting does not free space, so it
   refuses at once with the free GiB and the reclaim command; a lead grant does not waive it (2026-12-02 disk-full).
 * Fail closed (exit 70): unreadable pressure, a missing/inaccessible lock dir, or any open/flock error other than "busy".
-  The default dir `~/dev/tmp/gate-slots` is never created here (`DOTFILES_GATE_SLOTS_DIR` set explicitly is).
+  Acquisition creates the host-local slot directory with mode 0700. Status is read-only.
 * Status (`--status`): read-only. Each lane is probed with a non-blocking shared flock, so busy/free comes from the kernel.
   The label stored in the lock file is advisory: an unlabelled busy lane prints "held, owner unknown" and a label on a free
   lane is ignored. Holder pids come from `lsof` when it is installed.
@@ -467,16 +467,15 @@ def revoke(base: Path) -> int:
 def lock_dir(create: bool = True) -> Path:
     explicit = os.environ.get("DOTFILES_GATE_SLOTS_DIR", "")
     path = Path(explicit or DEFAULT_DIR).expanduser()
-    if explicit and create:
+    if create:
         try:
-            path.mkdir(parents=True, exist_ok=True)
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError as exc:
             die(EX_FAIL_CLOSED, f"cannot create lock dir {path}: {exc}")
     if not path.is_dir() or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
         die(
             EX_FAIL_CLOSED,
-            f"lock dir {path} is missing or inaccessible (the default is only created by the cutover; "
-            "set DOTFILES_GATE_SLOTS_DIR to use another one)",
+            f"lock dir {path} is missing or inaccessible",
         )
     return path
 
