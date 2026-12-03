@@ -216,6 +216,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert not (state / f"buildx-{name}.metadata.json").exists()
+    assert not list(state.glob(".buildx-pc.metadata.*"))
     assert not (state / "buildx-pc.metadata.json").exists()
 
 
@@ -570,15 +571,15 @@ def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    ("label", "driver", "options"),
+    ("label", "driver", "options", "expected_error"),
     [
-        ("ray-manaloto/other", "local", "default"),
-        ("ray-manaloto/cpp-core", "local", "configured"),
-        ("ray-manaloto/cpp-core", "external", "default"),
+        ("ray-manaloto/other", "local", "default", "must be labelled"),
+        ("ray-manaloto/cpp-core", "local", "configured", "must use the local driver"),
+        ("ray-manaloto/cpp-core", "external", "default", "must use the local driver"),
     ],
 )
 def test_project_refuses_unexpected_volume(
-    tmp_path: Path, label: str, driver: str, options: str
+    tmp_path: Path, label: str, driver: str, options: str, expected_error: str
 ) -> None:
     env, log = _harness(tmp_path)
     _with_ssh_log(env, tmp_path)
@@ -589,7 +590,7 @@ def test_project_refuses_unexpected_volume(
         project="ray-manaloto/cpp-core",
     )
     assert res.returncode != 0
-    assert "volume proj-cpp-core-workspace must use the local driver" in res.stderr
+    assert f"volume proj-cpp-core-workspace {expected_error}" in res.stderr
     assert not any("buildx build" in args for _, args in _records(log))
 
 

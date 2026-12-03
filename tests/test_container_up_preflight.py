@@ -270,6 +270,8 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     pc_iid = pc_build.split("--iidfile ", 1)[1].split()[0]
     mac_iid = mac_build.split("--iidfile ", 1)[1].split()[0]
     assert pc_iid != mac_iid
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(".buildx-*.metadata.*"))
 
     pc_preflight = next(args for args in pc if "run --rm" in args)
     mac_preflight = next(args for args in mac if "run --rm" in args)
@@ -318,6 +320,8 @@ def test_failed_policy_preflight_keeps_existing_container(
     assert any("run --rm" in command for command in commands)
     assert not any("rm -f" in command or "run -d" in command for command in commands)
     assert sum("run --rm" in command for command in commands) == 1
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(f".buildx-{target}.metadata.*"))
 
 
 def test_successful_preflight_removes_the_simulated_existing_container(

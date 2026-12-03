@@ -76,7 +76,11 @@ fi
 # Validate and use one private copy so an edit to the working tree during the build
 # cannot change the profile that preflight, reuse checks and launches apply.
 profile_tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${profile_tmp_dir:-}"' EXIT
+meta_tmp=""
+cleanup_build_metadata() {
+	[[ -z ${meta_tmp} ]] || rm -f -- "${meta_tmp}"
+}
+trap 'cleanup_build_metadata; rm -rf "${profile_tmp_dir:-}"' EXIT
 cp "${seccomp_profile}" "${profile_tmp_dir}/seccomp.json"
 seccomp_profile="${profile_tmp_dir}/seccomp.json"
 python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${seccomp_profile}" || {
@@ -384,6 +388,7 @@ finish_project() {
 	fi
 	if [[ ${recovered} == true ]]; then restart_stopped_guest || rc=1; else rc=1; fi
 	release_project_lock || rc=1
+	cleanup_build_metadata || rc=1
 	rm -rf "${profile_tmp_dir:?}"
 	exit "${rc}"
 }
@@ -448,8 +453,12 @@ require_project_volume() {
 	local volume="$1" identity
 	shift
 	identity="$("$@" volume inspect --format '{{.Driver}}|{{if .Options}}configured{{else}}default{{end}}|{{index .Labels "io.dotfiles-v2.project"}}' "${volume}")" || return 1
+	if [[ ${identity} != "local|default|"* ]]; then
+		echo "container:up: volume ${volume} must use the local driver with default options" >&2
+		return 1
+	fi
 	if [[ ${identity} != "local|default|${project_repo}" ]]; then
-		echo "container:up: volume ${volume} must use the local driver, default options and project label ${project_repo}" >&2
+		echo "container:up: volume ${volume} must be labelled io.dotfiles-v2.project=${project_repo}" >&2
 		return 1
 	fi
 }
@@ -640,7 +649,7 @@ if [[ -n ${apt_cache_url} ]]; then
 fi
 
 up_pc() {
-	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file meta_tmp iid_tmp build_succeeded existing_snapshot existing_cuda
+	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local old_id=none launch_name="${name}" launch=(run -d)
 	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=()
 	if [[ -n ${project_repo} ]]; then
@@ -690,12 +699,11 @@ up_pc() {
 	build_succeeded=0
 	DOCKER_BUILDKIT=1 "${pc_build[@]}" --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_succeeded=$?
 	if [[ ${build_succeeded} -ne 0 ]]; then
-		rm -f "${meta_tmp}"
 		rm -f "${iid_tmp}"
 		exit 1
 	fi
 	want_image="$(read_build_image_id "${iid_tmp}")" || {
-		rm -f "${meta_tmp}" "${iid_tmp}"
+		rm -f "${iid_tmp}"
 		exit 1
 	}
 	chmod 0644 "${meta_tmp}"
@@ -808,13 +816,14 @@ up_pc() {
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
+	meta_tmp=""
 	if [[ -n ${project_repo} ]]; then
 		printf 'Enter: mise run container:shell --project %s   (or: ssh dev@%s, then cd /project)\n' "${project_repo}" "${ts_hostname}"
 	fi
 }
 
 up_mac() {
-	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file meta_tmp iid_tmp existing_snapshot
+	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
@@ -849,12 +858,11 @@ up_mac() {
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.metadata.XXXXXX")"
 	iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
 	if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
-		rm -f "${meta_tmp}"
 		rm -f "${iid_tmp}"
 		exit 1
 	fi
 	want_image="$(read_build_image_id "${iid_tmp}")" || {
-		rm -f "${meta_tmp}" "${iid_tmp}"
+		rm -f "${iid_tmp}"
 		exit 1
 	}
 	chmod 0644 "${meta_tmp}"
@@ -892,6 +900,7 @@ up_mac() {
 	run_phase2_bootstrap env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
+	meta_tmp=""
 }
 
 _tmp_all_dir=""
@@ -903,9 +912,16 @@ run_all_containers() {
 	log_pc="${_tmp_all_dir}/pc.log"
 	log_mac="${_tmp_all_dir}/mac.log"
 
-	up_pc >"${log_pc}" 2>&1 &
+	# Each parallel worker owns its metadata temp; the parent owns the shared profile and logs.
+	(
+		trap cleanup_build_metadata EXIT
+		up_pc
+	) >"${log_pc}" 2>&1 &
 	pid_pc=$!
-	up_mac >"${log_mac}" 2>&1 &
+	(
+		trap cleanup_build_metadata EXIT
+		up_mac
+	) >"${log_mac}" 2>&1 &
 	pid_mac=$!
 
 	wait "${pid_pc}" || rc_pc=$?
