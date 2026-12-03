@@ -100,7 +100,7 @@ if not args.check:
             os.lseek(msr, MSR, os.SEEK_SET)
             os.write(msr, struct.pack('<q', val))
         except PermissionError as e:
-            check = is_secure_boot_enabled()
+            check = is_secure_boot_enabled() 
             sys.stderr.write(str(e) + '\n')
             print("Permission denied writing to MSR.")
             if check == SecureBoot.enabled:

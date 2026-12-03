@@ -98,7 +98,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
   }
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
-    exclude = lockfileExcludes
+    exclude = lockfileExcludes + rrUpstream
   }
   ["lychee"] = (Builtins.lychee) {
     glob = List("**/*.md", "**/*.markdown")
