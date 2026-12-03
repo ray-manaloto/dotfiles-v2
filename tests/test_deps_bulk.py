@@ -1743,7 +1743,10 @@ def test_gates_sync_the_trial_environment_first(tmp_path, monkeypatch):
     assert calls[1][1]["environment"]["UV_PROJECT_ENVIRONMENT"] == str(
         tmp_path / ".venv"
     )
-    assert calls[1][0][-3:] == ("hk", "check", "--all")
+    assert [args for args, _ in calls[1:]] == [
+        ("mise", "run", "gate:slot", "--", "hk", "check", "--all"),
+        ("mise", "run", "gate:slot", "--", "mise", "doctor", "project"),
+    ]
 
 
 def test_command_removes_inherited_uv_redirects_for_scoped_environment(
@@ -2157,10 +2160,11 @@ def test_gates_check_post_pin_floor_before_gate_command(tmp_path, monkeypatch, s
         bulk, "command", lambda root, *args, **kwargs: events.append((args, kwargs))
     )
     bulk.gates(tmp_path)
-    floor_checks = [event for event in events if event[0] == "floor"]
-    calls = [event for event in events if event[0] != "floor"]
-    assert floor_checks == [("floor", tmp_path.resolve())] * (5 if sync_uv else 4)
-    assert len(calls) == (4 if sync_uv else 3)
+    floor = ("floor", tmp_path.resolve())
+    assert events[0] == floor
+    calls = events[2::2]
+    assert len(calls) == (3 if sync_uv else 2)
+    assert events[1::2] == [floor] * len(calls)
     for args, kwargs in calls:
         assert args[:3] == ("mise", "run", "gate:slot")
         assert kwargs["environment"] == bulk._gate_environment(tmp_path)

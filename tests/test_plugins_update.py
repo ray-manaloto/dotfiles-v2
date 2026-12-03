@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 
-from dotfiles_py.generated import (
-    PluginsTracked,
+from dotfiles_py.generated.plugins_tracked_schema import PluginsTracked
+from dotfiles_py.generated.plugins_update_schema import (
     PluginsUpdateResponse,
     PluginsUpdateStatus,
 )

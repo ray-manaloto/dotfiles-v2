@@ -18,8 +18,11 @@ from pathlib import Path
 
 import orjson
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.plugins_tracked_schema import (
     PluginsTracked,
+    TrackedPlugin,
+)
+from dotfiles_py.generated.plugins_update_schema import (
     PluginsUpdateErrorCode,
     PluginsUpdateErrorEntry,
     PluginsUpdateResponse,
@@ -27,7 +30,6 @@ from dotfiles_py.generated import (
     PluginsUpdateReturnEntry,
     PluginsUpdateStatus,
     PluginUpdateResult,
-    TrackedPlugin,
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair

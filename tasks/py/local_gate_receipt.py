@@ -106,6 +106,8 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         "pyproject.toml",
         "-n",
         "auto",
+        "--dist",
+        "worksteal",
     ]
     command.extend(pytest_args)
     # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.

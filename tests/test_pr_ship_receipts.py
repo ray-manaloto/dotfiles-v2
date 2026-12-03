@@ -478,6 +478,8 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
         "pyproject.toml",
         "-n",
         "auto",
+        "--dist",
+        "worksteal",
         "tests/test_gate_slot.py",
         "-k",
         "grant",
@@ -514,6 +516,8 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
         "pyproject.toml",
         "-n",
         "auto",
+        "--dist",
+        "worksteal",
     ]
     assert not receipt.exists()
 

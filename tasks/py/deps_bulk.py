@@ -587,7 +587,6 @@ def gates(root):
     for args in (
         ("hk", "check", "--all"),
         ("mise", "doctor", "project"),
-        ("mise", "run", "py:test"),
     ):
         fixups.host_mise_floor_preflight(Path(root).resolve())
         command(

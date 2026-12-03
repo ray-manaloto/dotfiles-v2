@@ -154,7 +154,7 @@ jobs:
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
-        run: hk check --all --skip-step private-paths
+        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks
         env:
@@ -169,9 +169,6 @@ jobs:
           fi
           cat "${DOTFILES_LOCK_DIAGNOSTIC}"
           exit 1
-
-      - name: Run pytest suite
-        run: mise run py:test
 
   bootstrap-convergence:
     name: Bootstrap Convergence

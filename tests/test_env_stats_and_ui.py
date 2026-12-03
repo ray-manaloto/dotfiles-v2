@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from tasks_py_loader import load_module
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.env_stats_schema import (
     AgySessionStatus,
     EnvStatsReturnCode,
     EnvStatsSnapshotResponse,
