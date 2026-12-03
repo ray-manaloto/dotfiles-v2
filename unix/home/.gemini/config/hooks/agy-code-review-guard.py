@@ -821,9 +821,10 @@ def _research_problems(research: list[dict[str, Any]]) -> list[str]:
             for e in research
             if re.fullmatch(r"browser-[a-z0-9][a-z0-9_-]*", e["route"])
         ]
-        if not any(e["route"] == "browser-browse" for e in browser_entries):
+        if not browser_entries or browser_entries[0]["route"] != "browser-browse":
             problems.append(
-                "$.research: record browser-browse first or explain why the harness cannot load it"
+                "$.research: record browser-browse first, including its load blocker "
+                "when unavailable, before listing any fallback browser route"
             )
         attempted = [
             e for e in browser_entries if e["result"] in {"used", "no-hit", "failed"}

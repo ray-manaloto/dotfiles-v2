@@ -1386,6 +1386,44 @@ def test_last30days_browser_fallback(
         _research_fails(repo, entries, "browser-")
 
 
+@pytest.mark.parametrize(
+    ("browse_result", "cli_first", "valid"),
+    [
+        ("used", False, True),
+        ("used", True, False),
+        ("not-applicable", False, True),
+        ("not-applicable", True, False),
+    ],
+)
+def test_degraded_research_browser_order(
+    repo: Path, browse_result: str, cli_first: bool, valid: bool
+) -> None:
+    entries = _research(
+        last30days={"result": "failed", "query": "browser tools", "note": "HTTP 402"}
+    )
+    browse = {
+        "route": "browser-browse",
+        "result": browse_result,
+        "query": "browser tools",
+        "note": "No MCP support"
+        if browse_result == "not-applicable"
+        else "Read issues",
+    }
+    cli = {
+        "route": "browser-agent-browser",
+        "result": "used",
+        "query": "browser tools",
+        "note": "Read PRs",
+    }
+    entries.extend([cli, browse] if cli_first else [browse, cli])
+    if valid:
+        data = _block(_head(repo), [])
+        data["research"] = entries
+        assert _record(_load_guard(), repo, _report(data))["open"] == 0
+    else:
+        _research_fails(repo, entries, "browser-browse first")
+
+
 def test_stage1_research_gate_rules(repo: Path) -> None:
     guard = _load_guard()
     head = _head(repo)
