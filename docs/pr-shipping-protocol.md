@@ -102,6 +102,17 @@ ambiguous and has produced live settings without owner approval.
         (issues/PRs/discussions/code). Extra routes you ran may be added (`^[a-z0-9][a-z0-9_-]{0,39}$`).
       - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
         `not-applicable` (cannot bear on this change).
+      - If any last30days source degrades, keep its actual result and start its note with
+        `Degraded:` and the source error. A failed run or a note marked degraded requires a
+        `browser-browse` entry before every other browser route. If the harness cannot load Browse, record why with
+        `not-applicable` and a `Load blocker: <reason>` note on that entry, then add the browser route actually attempted. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
+        then `agent-browser --cdp`. Visit X/Twitter, Hacker News,
+        Reddit, Discord and GitHub issues, PRs and discussions. Record the query, sites or
+        public permalinks visited and outcomes. Keep private channel names and links out of
+        public reports. Use `failed` with the actual blocker for an unsuccessful browser
+        attempt. Only hand login, consent or CAPTCHA steps to the owner. For example:
+        `Research checked: … last30days used (Degraded: Reddit HTTP 402), browser-browse used
+        (visited Reddit search and GitHub issues; …), …`. See the `last30days-browser-fallback` skill.
       - Rules: at least one of the eight canonical routes is `used` (reading the files you changed counts: `local`); `used`/`no-hit`/`failed`
         need a `query`; `failed` and `not-applicable` need a `note` (the error and what you did instead, or why the
         route cannot bear on this change). So a docs-only or tiny change is `local` used plus seven one-line

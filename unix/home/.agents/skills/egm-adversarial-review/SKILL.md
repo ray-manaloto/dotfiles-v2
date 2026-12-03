@@ -55,5 +55,7 @@ Before ranking findings:
 1. Cross-check primary files/source with exact `path:line` and tag every claim `[V]` (verified directly), `[S]` (single-reviewer claim), or `[U]` (runtime check still needed).
 2. Run the repo's research routes as needed: `ctx7` CLI, `openwiki_search` (always pass `root` + explicit `workspace`), `exa-search` / `firecrawl` / `webclaw`, `agentsview session search --server ... --server-token-file ...`, `gh api`/`gh search`, and `last30days` (the `last30days:last30days` skill, not a PATH binary; agy uses the last30days-skill plugin).
 3. Report every route checked and any failed/blocked route in `Research checked:`.
+   For degraded last30days sources, follow `last30days-browser-fallback` and include the
+   owner-profile browser tool, sites visited and outcomes.
 4. Plugin load health: `mise run doctor:explain plugin-load-health` must show no unallowlisted plugin note. Claude's `egm@egm` `folder-shadowed-by-manifest` warning is the intentional, allowlisted upstream layout (google/elephant-goldfish-model#126); never edit the cached manifest to silence it.
 5. Verify git working tree cleanliness (`git status --short`) before completing read-only audits.

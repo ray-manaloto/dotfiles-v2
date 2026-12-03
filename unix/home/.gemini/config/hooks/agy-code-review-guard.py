@@ -807,6 +807,46 @@ def _research_problems(research: list[dict[str, Any]]) -> list[str]:
             problems.append(
                 f"{where}.note: required when result is {result}: say {why} (route {route})"
             )
+    degraded = any(
+        e["route"] == "last30days"
+        and (
+            e["result"] == "failed"
+            or re.search(r"\bdegraded\b", e.get("note", ""), re.I)
+        )
+        for e in research
+    )
+    if degraded:
+        browser_entries = [
+            e
+            for e in research
+            if re.fullmatch(r"browser-[a-z0-9][a-z0-9_-]*", e["route"])
+        ]
+        if not browser_entries or browser_entries[0]["route"] != "browser-browse":
+            problems.append(
+                "$.research: record browser-browse first, including its load blocker "
+                "when unavailable, before listing any fallback browser route"
+            )
+        else:
+            browse = browser_entries[0]
+            note = browse.get("note", "").strip()
+            if browse["result"] == "not-applicable":
+                if not re.match(r"^Load blocker:\s*\S", note, re.I):
+                    problems.append(
+                        "$.research: unattempted browser-browse requires its own "
+                        "'Load blocker: <reason>' note before using a fallback"
+                    )
+            elif not note:
+                problems.append(
+                    "$.research: browser-browse requires its own attempt note"
+                )
+        attempted = [
+            e for e in browser_entries if e["result"] in {"used", "no-hit", "failed"}
+        ]
+        if not attempted or any(not e.get("note", "").strip() for e in attempted):
+            problems.append(
+                "$.research: degraded last30days requires a browser-<tool> attempt, "
+                "with a note recording owner-profile visits and outcomes or the connection blocker"
+            )
     missing = [r for r in STAGE1_RESEARCH_ROUTES if r not in seen]
     if missing:
         problems.append(
