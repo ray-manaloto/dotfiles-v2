@@ -410,7 +410,7 @@ def test_apply_group_sigterm_rolls_back_candidate_without_bisect(
         text=True,
     ).stdout.strip()
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
         bulk, "gates", lambda _root: os.kill(os.getpid(), signal.SIGTERM)
     )
@@ -477,7 +477,7 @@ def test_sigterm_in_post_gate_progress_rolls_back_and_records_restored_tree(
         text=True,
     ).stdout.strip()
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(bulk, "gates", lambda _root: None)
     row = {
         "name": "demo",

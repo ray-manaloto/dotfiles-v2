@@ -49,6 +49,81 @@ def _git_repo(root, files):
 
 
 @pytest.mark.parametrize(
+    ("lock_outcome", "concurrent_edit"),
+    [("error", True), ("cancel", True), ("cancel", False), ("success", True)],
+)
+def test_uv_partial_transaction_failure_preserves_concurrent_project_edit(
+    tmp_path, monkeypatch, lock_outcome, concurrent_edit
+):
+    files = {
+        ".gitignore": ".planning/\n",
+        "pyproject.toml": (
+            '[project]\nname = "fixture"\nversion = "0.1.0"\n'
+            'dependencies = ["demo==1.0"]\n'
+        ),
+        "uv.lock": (
+            'version = 1\nrevision = 1\n[[package]]\nname = "demo"\nversion = "1.0"\n'
+        ),
+    }
+    _git_repo(tmp_path, files)
+    baseline_lock = files["uv.lock"]
+    row = {
+        "source": "uv-package",
+        "name": "demo",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "selected",
+        "source_status": "outdated",
+        "location": "pyproject.toml",
+    }
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
+    calls = []
+
+    def run_update(root, command):
+        calls.append(command[1])
+        if command[1] == "add":
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "fixture"\nversion = "0.1.0"\n'
+                'dependencies = ["demo==1.1"]\n',
+                encoding="utf-8",
+            )
+            (root / "uv.lock").write_text(
+                "version = 1\nrevision = 2\n"
+                '[[package]]\nname = "demo"\nversion = "1.1"\n',
+                encoding="utf-8",
+            )
+            return
+        if concurrent_edit:
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "fixture"\nversion = "0.1.0"\n'
+                'dependencies = ["operator-edit==8.0"]\n',
+                encoding="utf-8",
+            )
+        if lock_outcome == "cancel":
+            raise bulk.cancellation.CancellationRequested("fixture SIGTERM")
+        if lock_outcome == "error":
+            raise RuntimeError("transitive resolver failed")
+
+    monkeypatch.setattr(bulk.other_sources, "_run_update", run_update)
+
+    if lock_outcome == "cancel":
+        with pytest.raises(bulk.cancellation.CancellationRequested):
+            bulk.apply_group(tmp_path, [row], {}, lambda: None)
+    else:
+        with pytest.raises(RuntimeError, match=r"pyproject\.toml"):
+            bulk.apply_group(tmp_path, [row], {}, lambda: None)
+
+    assert calls == ["add", "lock"]
+    if concurrent_edit:
+        assert "operator-edit==8.0" in (tmp_path / "pyproject.toml").read_text()
+    else:
+        assert (tmp_path / "pyproject.toml").read_text() == files["pyproject.toml"]
+    assert (tmp_path / "uv.lock").read_text() == baseline_lock
+    assert row["status"] == "selected"
+
+
+@pytest.mark.parametrize(
     ("argv", "task_env", "expected"),
     [
         (
@@ -282,7 +357,7 @@ def test_failed_bump_restores_only_its_files(tmp_path, monkeypatch):
             )
 
     monkeypatch.setattr(bulk, "gates", gate)
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
     rows = [
         dict(
@@ -384,7 +459,7 @@ def test_controlled_abort_restores_earlier_units_but_keeps_prior_accepted_index(
         bulk.command(tmp_path, "git", "write-tree", capture=True).decode().strip()
     )
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
 
     def apply(root, row):
         path = root / row["location"]
@@ -432,7 +507,7 @@ def test_mise_lock_drift_escapes_coordinator_rollback(
     selected = b'[tools]\npython = "3.14.2"\n'
     concurrent_edit = b'[tools]\npython = "3.14.2"\nruff = "0.15.0"\n'
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
 
     if drift_phase == "apply":
 
@@ -522,7 +597,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
     sidecars = load_module("deps_bulk_sidecars")
     monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
     if ordering == "drift-before-sigterm":
 
         def publish_with_drift(*_args, **_kwargs):
@@ -691,7 +766,7 @@ def test_sidecar_install_race_keeps_concurrent_owner_through_coordinator_rollbac
     sidecars = load_module("deps_bulk_sidecars")
     monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     original_rename = sidecars._rename_noreplace
     owner_marker = "created by concurrent writer\n"
     raced = False
@@ -729,6 +804,124 @@ def test_sidecar_install_race_keeps_concurrent_owner_through_coordinator_rollbac
     assert (config_dir / old_path / "aube-lock.yaml").exists()
 
 
+def test_coordinator_rollback_preserves_edit_inside_published_sidecar(
+    tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    config_relative = "unix/home/.config/mise"
+    config_dir = repo / config_relative
+    scratch = tmp_path / "scratch"
+    old_path = "locks/npm-tool/1.0.0"
+    new_path = "locks/npm-tool/1.1.0"
+
+    def write_graph(root, relative, version, graph_name):
+        directory = root / relative
+        directory.mkdir(parents=True)
+        (directory / "package.json").write_text(
+            json.dumps({"name": "mise-npm-install", "dependencies": {"tool": version}})
+            + "\n"
+        )
+        lock = (
+            "importers:\n"
+            "  .:\n"
+            "    dependencies:\n"
+            "      tool:\n"
+            f"        specifier: {version}\n"
+            f"        version: {version}\n\n"
+            "packages:\n"
+            f"  tool@{version}: {{resolution: {{integrity: sha512-{graph_name}}}}}\n\n"
+            "snapshots:\n"
+            f"  tool@{version}: {{}}\n"
+        )
+        (directory / "aube-lock.yaml").write_text(lock)
+        return "sha256:" + hashlib.sha256(lock.encode()).hexdigest()
+
+    old_digest = write_graph(config_dir, old_path, "1.0.0", "old")
+    new_digest = write_graph(scratch, new_path, "1.1.0", "new")
+    old_lock = (
+        '[[tools."npm:tool"]]\n'
+        'version = "1.0.0"\n'
+        f'aube = {{ path = "{old_path}", digest = "{old_digest}" }}\n'
+    )
+    new_lock = (
+        '[[tools."npm:tool"]]\n'
+        'version = "1.1.0"\n'
+        f'aube = {{ path = "{new_path}", digest = "{new_digest}" }}\n'
+    )
+    (config_dir / "mise.lock").write_text(old_lock)
+    (scratch / "mise.lock").write_text(new_lock)
+    _git_repo(
+        repo,
+        {
+            f"{config_relative}/mise.lock": old_lock,
+            f"{config_relative}/{old_path}/package.json": (
+                config_dir / old_path / "package.json"
+            ).read_text(),
+            f"{config_relative}/{old_path}/aube-lock.yaml": (
+                config_dir / old_path / "aube-lock.yaml"
+            ).read_text(),
+        },
+    )
+    (repo / ".gitignore").write_text("unix/home/.config/mise/locks/**\n")
+    subprocess.run(["git", "add", "--", ".gitignore"], cwd=repo, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "ignore generated sidecars",
+        ],
+        cwd=repo,
+        check=True,
+    )
+
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
+    owner_marker = "edited during verification\n"
+
+    def gate(_root):
+        (config_dir / new_path / "operator-note.txt").write_text(owner_marker)
+        raise RuntimeError("injected verification failure")
+
+    monkeypatch.setattr(bulk, "gates", gate)
+    lock_relative = f"{config_relative}/mise.lock"
+    row = {
+        "name": "tool",
+        "source": "fixture",
+        "location": lock_relative,
+        "owned_paths": [lock_relative],
+        "status": "selected",
+    }
+
+    def apply(_root, current_row, *, on_write=None):
+        owned = []
+        sidecars.publish_sidecars(
+            config_dir,
+            scratch,
+            {"npm:tool"},
+            owned_directories=owned,
+        )
+        current_row["_bulk_mutation_ledger"].record_sidecars(owned)
+        (config_dir / "mise.lock").write_text(new_lock)
+
+    with pytest.raises(ValueError, match="changed since publication"):
+        bulk.apply_group(
+            repo,
+            [row],
+            {"fixture": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+
+    assert (config_dir / "mise.lock").read_text() == old_lock
+    assert (config_dir / new_path / "operator-note.txt").read_text() == owner_marker
+
+
 def test_concurrent_mise_lock_edit_during_gates_survives_post_gate_rollback(
     tmp_path, monkeypatch
 ):
@@ -753,7 +946,7 @@ def test_concurrent_mise_lock_edit_during_gates_survives_post_gate_rollback(
         b"# written while gate was running\n"
     )
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(bulk.mise_tools, "relock", lambda *_args: None)
     gate_calls = []
 
@@ -809,7 +1002,7 @@ def test_failed_mise_scratch_call_does_not_claim_a_live_concurrent_edit(
     lock = tmp_path / lock_relative
     concurrent = b'lockfile_version = 5\n[tools.python]\nversion = "3.14.9"\n'
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     row = {
         "name": "python",
         "source": "mise-tool",
@@ -875,7 +1068,14 @@ def test_sigterm_during_mise_sidecar_retirement_restores_only_absent_old_graph(
     sidecars = load_module("deps_bulk_sidecars")
     monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
+
+    obsolete_receipt = (
+        "locks/python/3.14.0",
+        identity.st_dev,
+        identity.st_ino,
+        sidecars._graph_manifest(old_graph),
+    )
 
     def publish_without_new_graph(
         _target,
@@ -885,9 +1085,7 @@ def test_sigterm_during_mise_sidecar_retirement_restores_only_absent_old_graph(
         obsolete_directories,
         **_kwargs,
     ):
-        obsolete_directories.append(
-            ("locks/python/3.14.0", identity.st_dev, identity.st_ino)
-        )
+        obsolete_directories.append(obsolete_receipt)
         return [], []
 
     monkeypatch.setattr(sidecars, "publish_sidecars", publish_without_new_graph)
@@ -946,15 +1144,67 @@ def test_sigterm_during_mise_sidecar_retirement_restores_only_absent_old_graph(
 
     assert (config_dir / "config.toml").read_text() == config_before
     assert (config_dir / "mise.lock").read_text() == lock_before
-    assert retired_receipts == [
-        [("locks/python/3.14.0", identity.st_dev, identity.st_ino)]
-    ]
+    assert retired_receipts == [[obsolete_receipt]]
     if replacement:
         assert (old_graph / "owner.txt").read_text() == "concurrent replacement\n"
     else:
         assert (old_graph / "owner.txt").read_text() == "accepted old graph\n", getattr(
             cancellation_error.value, "__notes__", ()
         )
+
+
+def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypatch):
+    registry = Path(__file__).resolve().parents[1] / bulk.fixups.REGISTRY_PATH
+    schema = (
+        Path(__file__).resolve().parents[1] / "schemas/deps_bulk_fixups.schema.json"
+    )
+    originals = {
+        "unix/home/.config/mise/config.pc.toml": 'ollama = "0.40.18"\n',
+        "tasks/hub/up": 'ollama_ver="0.40.18"\n',
+        "unix/home/.config/mise/lib/pc_hub/config.py": 'OLLAMA_VERSION = "0.40.18"\n',
+    }
+    files = {
+        **originals,
+        bulk.fixups.REGISTRY_PATH.as_posix(): registry.read_text(encoding="utf-8"),
+        "schemas/deps_bulk_fixups.schema.json": schema.read_text(encoding="utf-8"),
+    }
+    _git_repo(tmp_path, files)
+    raced_path = tmp_path / "tasks/hub/up"
+    original_write_text = Path.write_text
+    signalled = False
+
+    def write_text_then_signal(path, *args, **kwargs):
+        nonlocal signalled
+        result = original_write_text(path, *args, **kwargs)
+        if path == raced_path and not signalled:
+            signalled = True
+            os.kill(os.getpid(), signal.SIGTERM)
+        return result
+
+    monkeypatch.setattr(Path, "write_text", write_text_then_signal)
+    row = {
+        "name": "ollama",
+        "source": "mise-tool",
+        "location": "unix/home/.config/mise/config.pc.toml",
+        "environment": "pc",
+        "old": "0.40.18",
+        "new": "0.40.19",
+        "status": "selected",
+    }
+
+    with pytest.raises(
+        bulk.cancellation.CancellationRequested, match="cancelled during rollback"
+    ):
+        bulk.apply_group(
+            tmp_path,
+            [row],
+            {"mise-tool": SimpleNamespace(apply=lambda *_args: None)},
+            lambda: None,
+        )
+
+    assert signalled
+    for relative_path, original in originals.items():
+        assert (tmp_path / relative_path).read_text(encoding="utf-8") == original
 
 
 def test_snapshot_binds_head_index_worktree_and_rejects_hidden_index_flags(tmp_path):
@@ -1125,9 +1375,9 @@ def test_uv_split_verifies_each_trial_before_using_it_as_the_next_baseline(
     rows = [first, first_child, second, second_child, third, third_child]
     gate_trees: list[str] = []
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
 
-    def apply_uv(root, selected):
+    def apply_uv(root, selected, *, mutation_ledger=None):
         groups = {row["required_group"] for row in selected}
         if len(groups) > 1:
             raise RuntimeError("conflicting resolver closures")
@@ -1138,6 +1388,8 @@ def test_uv_split_verifies_each_trial_before_using_it_as_the_next_baseline(
         }[next(iter(groups))]
         (root / "uv.lock").write_text(value, encoding="utf-8")
         bulk.command(root, "git", "add", "--", "uv.lock")
+        if mutation_ledger is not None:
+            mutation_ledger.record(root, {"pyproject.toml", "uv.lock"})
 
     def gate(root):
         value = lock.read_text(encoding="utf-8")
@@ -1218,7 +1470,7 @@ def test_gate_cannot_change_the_staged_tree_after_it_was_tested(tmp_path, monkey
     pin = tmp_path / "pin.txt"
     _git_repo(tmp_path, {pin.name: "base\n"})
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
     gate_calls = 0
 
     def gate(root):
@@ -1289,7 +1541,7 @@ def test_commit_hook_failure_leaves_a_durable_exact_retry_point(
     monkeypatch.setattr(bulk, "new_worktree", allocate)
     monkeypatch.setattr(bulk.fixups, "preflight", lambda *args: None)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
     monkeypatch.setattr(bulk, "gates", lambda *args: None)
     monkeypatch.setattr(bulk, "pr_body", lambda *args: "review\n")
     original_command = bulk.command
@@ -1653,7 +1905,7 @@ def test_candidate_uv_sync_failure_or_gate_slot_refusal(
     monkeypatch.setattr(bulk, "command", command)
     monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
 
     def apply(_repo, _row):
         (root / "version.txt").write_text("2.0\n")
@@ -1720,7 +1972,7 @@ def test_real_sync_wrapper_distinguishes_candidate_conflict_from_outage(
     monkeypatch.setenv("SYNC_DIAGNOSTIC", diagnostic)
     monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     rows = [
         {
             "name": name,
@@ -1774,25 +2026,32 @@ def test_verification_gate_captures_and_sanitizes_filesystem_failure(
     (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    diagnostic = f"Permission denied reading {tmp_path / 'private-cache'} (os error 13)"
-    fake_mise = bin_dir / "mise"
-    fake_mise.write_text(
-        "#!" + sys.executable + "\n"
-        "import sys\n"
-        "args = sys.argv[1:]\n"
-        "if args[-3:] == ['hk', 'check', '--all']:\n"
-        f" print({diagnostic!r}, file=sys.stderr)\n"
-        " raise SystemExit(1)\n"
-        "raise SystemExit(0)\n",
-        encoding="utf-8",
+    diagnostic = (
+        f"OSError: [Errno 28] No space left on device: '{tmp_path / 'private-cache'}'"
     )
+    fake_mise = bin_dir / "mise"
+    fake_script = (
+        "#!"
+        + sys.executable
+        + "\n"
+        + "import sys\n"
+        + "args = sys.argv[1:]\n"
+        + "if args[-3:] == ['hk', 'check', '--all']:\n"
+        + f" print({diagnostic!r})\n"
+        + " print('short summary info: test completed with warning')\n" * 10000
+        + " raise SystemExit(1)\n"
+        + "raise SystemExit(0)\n"
+    )
+    fake_mise.write_text(fake_script, encoding="utf-8")
     fake_mise.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
 
     with pytest.raises(subprocess.CalledProcessError) as error:
         bulk.gates(root)
 
-    assert error.value.stderr and diagnostic.encode() in error.value.stderr
+    assert error.value.stdout
+    assert len(error.value.stdout) <= bulk._GATE_DIAGNOSTIC_LIMIT
+    assert diagnostic.encode() not in error.value.stdout
     assert bulk._infrastructure_error(error.value)
     assert bulk._error_code(error.value) == "ERR_IO_FAILURE"
     assert diagnostic not in bulk._failure_reason(root, error.value)
@@ -2170,7 +2429,7 @@ def test_singleton_gate_rejects_a_modified_baseline(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bulk, "gates", gate)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *args, **_kwargs: [])
     row = dict(name="tool", source="fixture", location="pin.txt", status="selected")
     with pytest.raises(RuntimeError, match="staged dependency tree"):
         bulk.apply_group(
@@ -2423,7 +2682,7 @@ def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
     )
     monkeypatch.setattr(bulk.fixups, "preflight", lambda *_args: None)
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
-    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
 
     def allocate(root, base, _record):
         target = root / "trial-worktree"
@@ -2447,13 +2706,15 @@ def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
     trials = []
     published = []
 
-    def apply_uv(root, rows):
+    def apply_uv(root, rows, *, mutation_ledger=None):
         names = tuple(row["name"] for row in rows)
         trials.append(names)
         if len(names) > 1:
             raise RuntimeError("competing resolver closures")
         (root / "uv.lock").write_text(f"candidate-{names[0]}\n", encoding="utf-8")
         bulk.command(root, "git", "add", "--", "uv.lock")
+        if mutation_ledger is not None:
+            mutation_ledger.record(root, {"pyproject.toml", "uv.lock"})
 
     def gate(root):
         if (root / "uv.lock").read_text(encoding="utf-8") == "candidate-first\n":

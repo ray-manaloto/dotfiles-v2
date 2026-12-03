@@ -108,7 +108,7 @@ def test_publish_copies_selected_aube_and_uv_dirs_and_removes_only_old_selected(
         _entry("npm:kept", "3.0.0", "aube", keep_dir, keep_digest),
     )
 
-    obsolete_identities: list[tuple[str, int, int]] = []
+    obsolete_identities: list[tuple] = []
     obsolete, _created = sidecars.publish_sidecars(
         target,
         scratch,
@@ -131,6 +131,37 @@ def test_publish_copies_selected_aube_and_uv_dirs_and_removes_only_old_selected(
         .startswith('version = 1\nname = "new py"\n')
     )
     assert (target / keep_dir / "aube-lock.yaml").read_text().endswith("name: kept\n")
+
+
+def test_obsolete_cleanup_preserves_new_descendant_added_after_publication(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    npm_old, _, keep_dir = _seed_old(target, scratch)
+    npm_new = "locks/npm-tool/1.1.0"
+    npm_digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
+    keep_digest = _sidecar(scratch, "aube", keep_dir, "name: kept\n")
+    _locks(
+        scratch,
+        _entry("npm:tool", "1.1.0", "aube", npm_new, npm_digest),
+        _entry("npm:kept", "3.0.0", "aube", keep_dir, keep_digest),
+    )
+    obsolete: list[tuple] = []
+    sidecars.publish_sidecars(
+        target,
+        scratch,
+        {"npm:tool"},
+        obsolete_directories=obsolete,
+    )
+    shutil.copyfile(scratch / "mise.lock", target / "mise.lock")
+    owner_path = target / npm_old / "owner-note.txt"
+    owner_path.write_text("created after publication\n")
+
+    with pytest.warns(RuntimeWarning, match="changed during trial and was preserved"):
+        sidecars.prune_obsolete_sidecars(target, obsolete)
+
+    assert owner_path.read_text() == "created after publication\n"
 
 
 def test_publish_rejects_unselected_sidecar_changes_without_mutating_target(
@@ -305,7 +336,7 @@ def test_git_backed_pypi_entry_survives_unrelated_uv_publication(
         git_pin,
     )
 
-    obsolete_identities: list[tuple[str, int, int]] = []
+    obsolete_identities: list[tuple] = []
     _obsolete, _created = sidecars.publish_sidecars(
         target,
         scratch,
@@ -532,7 +563,7 @@ def test_publish_rollback_keeps_replaced_sidecar_directory(
     original = sidecars._copy_directory_into_fd
 
     monkeypatch.setattr(sidecars, "_copy_directory_into_fd", replace_owned_destination)
-    owned_directories: list[tuple[str, int, int]] = []
+    owned_directories: list[tuple] = []
     with pytest.raises((FileNotFoundError, ValueError, FileExistsError)):
         sidecars.publish_sidecars(
             target,
@@ -557,7 +588,7 @@ def test_caller_registered_identity_preserves_replacement_after_publish_returns(
     npm_new = "locks/npm-tool/1.1.0"
     digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
     _locks(scratch, _entry("npm:tool", "1.1.0", "aube", npm_new, digest))
-    owned_directories: list[tuple[str, int, int]] = []
+    owned_directories: list[tuple] = []
 
     _, created_names = sidecars.publish_sidecars(
         target,
@@ -572,7 +603,8 @@ def test_caller_registered_identity_preserves_replacement_after_publish_returns(
     shutil.rmtree(path)
     path.mkdir()
     (path / "owner.txt").write_text("replacement after return\n")
-    sidecars.discard_staged_sidecars(target, owned_directories)
+    with pytest.raises(ValueError, match="changed since publication"):
+        sidecars.discard_staged_sidecars(target, owned_directories)
 
     assert (path / "owner.txt").read_text() == "replacement after return\n"
 

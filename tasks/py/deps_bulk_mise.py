@@ -1394,8 +1394,8 @@ def _publish_lock_changes(
                         raise RuntimeError(
                             f"mise lock changed options metadata for {tool} in {relative.name}"
                         )
-    obsolete_sidecars: list[tuple[str, int, int]] = []
-    owned_sidecars: list[tuple[str, int, int]] = []
+    obsolete_sidecars: list[tuple] = []
+    owned_sidecars: list[tuple] = []
     sidecar_publisher: Any | None = None
     # Check managed bytes before staging any sidecar. A later check catches
     # edits made while sidecars were copied.

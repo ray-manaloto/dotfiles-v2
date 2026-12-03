@@ -96,7 +96,12 @@ def load_registry(repo_root: Path) -> dict[str, Any]:
     return fixups
 
 
-def apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
+def apply(
+    repo_root: Path,
+    row: dict[str, Any],
+    *,
+    on_write=None,
+) -> list[str]:
     """Apply the registered special case for a dependency candidate, if present."""
     name = str(row.get("name") or "")
     fixups = load_registry(repo_root)
@@ -116,7 +121,7 @@ def apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
         return []
 
     kind = fixup.get("kind")
-    handlers = {
+    handlers: dict[str, Any] = {
         "version_sync": _apply_version_sync,
         "mise_pypi_relock": _apply_mise_pypi_relock,
         "host_mise_floor_preflight": _apply_host_mise_preflight_note,
@@ -127,7 +132,18 @@ def apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
     handler = handlers.get(kind)
     if handler is None:
         raise RuntimeError(f"Unknown fixup kind for {name}: {kind!r}")
+    if kind in {"version_sync", "llvm_release_hashes", "lockstep_note"}:
+        return handler(repo_root, row, fixup, on_write=on_write)
     return handler(repo_root, row, fixup)
+
+
+def _write_text(repo_root: Path, relative_path: str, content: str, on_write) -> None:
+    """Write one fixup file and record ownership before deferred cancellation."""
+    path = _repo_file(repo_root, relative_path)
+    with cancellation.rollback_boundary():
+        path.write_text(content, encoding="utf-8")
+        if on_write is not None:
+            on_write(relative_path)
 
 
 class PrerequisiteUnavailable(RuntimeError):
@@ -287,7 +303,11 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 
 def _apply_version_sync(
-    repo_root: Path, row: dict[str, Any], fixup: dict[str, Any]
+    repo_root: Path,
+    row: dict[str, Any],
+    fixup: dict[str, Any],
+    *,
+    on_write=None,
 ) -> list[str]:
     files = _required_files(fixup, "version_sync")
     old = str(row.get("old") or "")
@@ -309,7 +329,7 @@ def _apply_version_sync(
                 f"Unexpected version pin in {target['path']}: expected {old} or {new}"
             )
         updated = pattern.sub(lambda match: f'{match.group(1)}"{new}"', content)
-        path.write_text(updated, encoding="utf-8")
+        _write_text(repo_root, str(target["path"]), updated, on_write)
     return [
         f"Synchronized {row.get('name', 'dependency')} version pins across {len(files)} configured files."
     ]
@@ -324,7 +344,11 @@ def _apply_mise_pypi_relock(
 
 
 def _apply_llvm_release_hashes(
-    repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
+    repo_root: Path,
+    row: dict[str, Any],
+    _fixup: dict[str, Any],
+    *,
+    on_write=None,
 ) -> list[str]:
     old = str(row.get("old") or "")
     new = str(row.get("new") or "")
@@ -359,7 +383,7 @@ def _apply_llvm_release_hashes(
         hashes[arg] = digest.removeprefix("sha256:")
     for name, digest in hashes.items():
         content = _replace_arg(content, name, None, digest)
-    path.write_text(content, encoding="utf-8")
+    _write_text(repo_root, "docker/ubuntu/Dockerfile", content, on_write)
     return ["Computed LLVM amd64, arm64, and source release SHA-256 values."]
 
 
@@ -400,7 +424,11 @@ def _github_json(path: str) -> Any:
 
 
 def _apply_lockstep_note(
-    repo_root: Path, row: dict[str, Any], fixup: dict[str, Any]
+    repo_root: Path,
+    row: dict[str, Any],
+    fixup: dict[str, Any],
+    *,
+    on_write=None,
 ) -> list[str]:
     files = _required_files(fixup, "lockstep_note")
     old = str(row.get("old") or "")
@@ -427,7 +455,7 @@ def _apply_lockstep_note(
             lambda found: f"{found.group(1)}{new}{found.group(3)}{new}{found.group(5)}",
             content,
         )
-        path.write_text(updated, encoding="utf-8")
+        _write_text(repo_root, relative_path, updated, on_write)
     return [
         f"Updated the Builtins import and coordinate hk {new} with knowledge-base-v2 hk-pin-match and its baseline."
     ]

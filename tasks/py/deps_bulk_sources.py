@@ -1441,7 +1441,12 @@ def _virtual_record_from_records(
 _NO_PROJECT_REQUIREMENT = object()
 
 
-def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
+def apply_group(
+    repo_root: Path,
+    rows: list[dict[str, Any]],
+    *,
+    mutation_ledger: Any | None = None,
+) -> None:
     """Apply selected uv updates as one lock transaction, then verify the final set."""
     root = repo_root.resolve()
     if not rows:
@@ -1504,6 +1509,8 @@ def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
             command.extend(["--group", group])
         command.append(requirement)
         _run_update(root, command)
+        if mutation_ledger is not None:
+            mutation_ledger.record(root, {"pyproject.toml", "uv.lock"})
 
     _run_update(
         root,
@@ -1517,6 +1524,8 @@ def apply_group(repo_root: Path, rows: list[dict[str, Any]]) -> None:
             ],
         ],
     )
+    if mutation_ledger is not None:
+        mutation_ledger.record(root, {"uv.lock"})
     _validate_uv_transaction(
         root, before_records, before_metadata, before_pyproject, selected, rows
     )
@@ -2218,6 +2227,7 @@ def _apt_structured_error_code(value: Any) -> str:
         "ERR_DOCKER_FAILED": "ERR_SUBPROCESS_FAILED",
         "ERR_RESOLVE_FAILED": "ERR_SUBPROCESS_FAILED",
         "ERR_INDEX_FAILED": "ERR_SUBPROCESS_FAILED",
+        "ERR_PACKAGE_UNAVAILABLE": "ERR_PRECONDITION_FAILED",
         "ERR_IO_FAILURE": "ERR_IO_FAILURE",
         "ERR_CONFIG_PARSE": "ERR_PRECONDITION_FAILED",
         "ERR_INVALID_INPUT": "ERR_PRECONDITION_FAILED",
@@ -2440,6 +2450,10 @@ def _verify_apt_row(repo: Path, row: dict[str, Any]) -> None:
             + (f": {note}" if note else f" (exit {process.returncode})")
         )
     errors = payload.get("errors", [])
+    if _apt_payload_io_failure(payload):
+        raise ResolverFilesystemError(
+            "signed apt verification reported a structured I/O failure"
+        )
     if _apt_payload_infrastructure_failure(payload):
         raise ResolverInfrastructureError(
             "signed apt verification reported an infrastructure failure"

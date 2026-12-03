@@ -820,7 +820,10 @@ def test_apt_apply_updates_request_json_and_abort_on_index_failure(
     assert commands[0][commands[0].index("--group") + 1] == group
 
 
-@pytest.mark.parametrize("code", ["ERR_SNAPSHOT_STALE", "ERR_DOWNGRADE_REFUSED"])
+@pytest.mark.parametrize(
+    "code",
+    ["ERR_SNAPSHOT_STALE", "ERR_DOWNGRADE_REFUSED", "ERR_PACKAGE_UNAVAILABLE"],
+)
 def test_apt_apply_keeps_expected_structured_refusals_candidate_specific(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
 ) -> None:
@@ -930,6 +933,27 @@ def test_apt_apply_preserves_structured_io_error_category(
                 "source_status": "drifted",
             },
         )
+
+    assert deps_bulk_sources._exception_error_code(error.value) == "ERR_IO_FAILURE"
+
+
+def test_apt_verification_preserves_structured_io_error_category(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = _apt_update_json(
+        rc=2,
+        errors=[{"code": "ERR_IO_FAILURE", "message": "index cache read failed"}],
+    )
+    payload = json.loads(output)
+    process = subprocess.CompletedProcess(["mise"], 2, output, "")
+    monkeypatch.setattr(
+        deps_bulk_sources,
+        "_run_apt_check",
+        lambda *_args, **_kwargs: (process, payload, "direct", None),
+    )
+
+    with pytest.raises(deps_bulk_sources.ResolverFilesystemError) as error:
+        deps_bulk_sources._verify_apt_row(tmp_path, {"group": "llvm"})
 
     assert deps_bulk_sources._exception_error_code(error.value) == "ERR_IO_FAILURE"
 

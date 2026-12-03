@@ -177,6 +177,34 @@ def _snapshot(config_dir: Path) -> dict[str, tuple[bytes, int]]:
     return files
 
 
+def _graph_manifest(
+    directory: Path,
+) -> tuple[dict[str, int], dict[str, tuple[bytes, int]]]:
+    """Capture every directory and file below a sidecar graph without links."""
+    directories: dict[str, int] = {".": directory.stat().st_mode & 0o777}
+    files: dict[str, tuple[bytes, int]] = {}
+    for current_name, dirnames, filenames in os.walk(directory, followlinks=False):
+        current = Path(current_name)
+        for name in sorted(dirnames):
+            path = current / name
+            info = path.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError(
+                    f"refusing linked or non-directory sidecar entry: {path}"
+                )
+            directories[path.relative_to(directory).as_posix()] = info.st_mode & 0o777
+        for name in sorted(filenames):
+            path = current / name
+            info = path.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"refusing linked or non-file sidecar entry: {path}")
+            files[path.relative_to(directory).as_posix()] = (
+                path.read_bytes(),
+                info.st_mode & 0o777,
+            )
+    return directories, files
+
+
 def _verify_sidecar(config_dir: Path, ref: dict[str, str]) -> None:
     path = _directory(config_dir, ref["path"])
     if not path.is_dir():
@@ -587,8 +615,8 @@ def publish_sidecars(
     selected_tools: set[str],
     *,
     repo_root: Path | None = None,
-    owned_directories: list[tuple[str, int, int]] | None = None,
-    obsolete_directories: list[tuple[str, int, int]] | None = None,
+    owned_directories: list[tuple] | None = None,
+    obsolete_directories: list[tuple] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Copy selected lock sidecars from the resolved scratch config to the target.
 
@@ -677,7 +705,14 @@ def publish_sidecars(
                 continue
             if path.is_symlink() or not path.is_dir():
                 raise ValueError(f"obsolete sidecar is not a directory: {directory}")
-            obsolete_directories.append((directory, identity.st_dev, identity.st_ino))
+            obsolete_directories.append(
+                (
+                    directory,
+                    identity.st_dev,
+                    identity.st_ino,
+                    _graph_manifest(path),
+                )
+            )
 
     # Never modify a directory still named by the old lock. Sidecars are
     # content-addressed and a changed digest at the same path would make an
@@ -763,7 +798,9 @@ def publish_sidecars(
                 os.mkdir(graph_name, mode=0o700, dir_fd=stage_fd)
                 graph_fd = os.open(graph_name, directory_flags, dir_fd=stage_fd)
                 _copy_directory_into_fd(source, graph_fd)
+                os.fchmod(graph_fd, source.stat().st_mode & 0o777)
                 os.fsync(graph_fd)
+                copied_manifest = _graph_manifest(stage_root / graph_name)
                 identity = os.fstat(graph_fd)
                 graph_identity = (identity.st_dev, identity.st_ino)
                 current_stage_graph = os.stat(
@@ -788,7 +825,14 @@ def publish_sidecars(
                     raise ValueError(
                         f"sidecar destination changed during install: {directory}"
                     )
-                owned_directories.append((directory, identity.st_dev, identity.st_ino))
+                owned_directories.append(
+                    (
+                        directory,
+                        identity.st_dev,
+                        identity.st_ino,
+                        copied_manifest,
+                    )
+                )
                 # Recheck the bytes actually installed, not just the scratch
                 # source read during preflight. The ownership record must exist
                 # first so a failed verification rolls this directory back.
@@ -969,18 +1013,21 @@ def _remove_owned_sidecar(
     inode: int,
     *,
     prefix: str,
-    retired_directories: list[tuple[str, int, int]] | None = None,
-) -> None:
+    retired_directories: list[tuple] | None = None,
+    expected_manifest=None,
+) -> bool:
     """Quarantine by atomic rename, verify identity, then remove the graph."""
     path = _directory(target_config, directory)
     try:
         current = path.stat(follow_symlinks=False)
     except FileNotFoundError:
-        return
+        return True
     if path.is_symlink() or not path.is_dir():
         raise ValueError(f"sidecar is no longer a directory: {directory}")
     if (current.st_dev, current.st_ino) != (device, inode):
-        return
+        return False
+    if expected_manifest is not None and _graph_manifest(path) != expected_manifest:
+        return False
 
     quarantine = Path(
         tempfile.mkdtemp(prefix=prefix, dir=_retired_staging_parent(target_config))
@@ -996,7 +1043,7 @@ def _remove_owned_sidecar(
             os.fstat(quarantine_fd),
             (quarantine_identity.st_dev, quarantine_identity.st_ino),
         ):
-            return
+            return False
         previous_mask = signal.pthread_sigmask(
             signal.SIG_BLOCK,
             {signal.SIGTERM, signal.SIGINT, signal.SIGHUP},
@@ -1006,18 +1053,28 @@ def _remove_owned_sidecar(
             moved = os.stat("graph", dir_fd=quarantine_fd, follow_symlinks=False)
             if (moved.st_dev, moved.st_ino) != (device, inode):
                 _rename_noreplace(quarantine_fd, "graph", parent_fd, path.name)
-                return
+                return False
             if retired_directories is not None:
-                identity = (directory, device, inode)
+                identity = (directory, device, inode, expected_manifest)
                 if identity not in retired_directories:
                     retired_directories.append(identity)
         except FileNotFoundError:
-            return
+            return False
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         # The verified graph has left its tracked path. Cleanup failure leaves
         # only that graph in the private ignored quarantine for later recovery.
-        _remove_tree_at(quarantine_fd, "graph", (device, inode))
+        if expected_manifest is not None:
+            quarantined = Path(quarantine) / "graph"
+            if _graph_manifest(quarantined) != expected_manifest:
+                _rename_noreplace(quarantine_fd, "graph", parent_fd, path.name)
+                if retired_directories is not None:
+                    with suppress(ValueError):
+                        retired_directories.remove(
+                            (directory, device, inode, expected_manifest)
+                        )
+                return False
+        return _remove_tree_at(quarantine_fd, "graph", (device, inode))
     finally:
         if quarantine_fd >= 0:
             os.close(quarantine_fd)
@@ -1035,13 +1092,15 @@ def _remove_owned_sidecar(
 
 def prune_obsolete_sidecars(
     target_config: Path,
-    directories: list[tuple[str, int, int]],
+    directories: list[tuple],
     *,
-    retired_directories: list[tuple[str, int, int]] | None = None,
+    retired_directories: list[tuple] | None = None,
 ) -> None:
     """Best-effort prune old graphs after lock publication has committed."""
     referenced = {ref["path"] for ref in _lock_refs(target_config)}
-    for directory, device, inode in directories:
+    for item in directories:
+        directory, device, inode = item[:3]
+        expected_manifest = item[3] if len(item) > 3 else None
         if directory in referenced:
             warnings.warn(
                 f"mise obsolete sidecar remains referenced and was retained: {directory}",
@@ -1050,14 +1109,21 @@ def prune_obsolete_sidecars(
             )
             continue
         try:
-            _remove_owned_sidecar(
+            removed = _remove_owned_sidecar(
                 target_config,
                 directory,
                 device,
                 inode,
                 prefix="deps-bulk-retired-",
                 retired_directories=retired_directories,
+                expected_manifest=expected_manifest,
             )
+            if not removed:
+                warnings.warn(
+                    f"mise obsolete sidecar changed during trial and was preserved: {directory}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         except InterruptedError, KeyboardInterrupt:
             raise
         except OSError as exc:
@@ -1071,23 +1137,30 @@ def prune_obsolete_sidecars(
 
 def discard_staged_sidecars(
     target_config: Path,
-    owned_directories: list[tuple[str, int, int]],
+    owned_directories: list[tuple],
 ) -> None:
     """Remove only caller-owned new graphs after restoring the old lock bytes."""
     referenced = {ref["path"] for ref in _lock_refs(target_config)}
-    for directory, device, inode in reversed(owned_directories):
+    for item in reversed(owned_directories):
+        directory, device, inode = item[:3]
+        expected_manifest = item[3] if len(item) > 3 else None
         if directory in referenced:
             raise ValueError(
                 f"cannot discard sidecar still referenced by a published lock: {directory}"
             )
         _directory(target_config, directory)
         try:
-            _remove_owned_sidecar(
+            removed = _remove_owned_sidecar(
                 target_config,
                 directory,
                 device,
                 inode,
                 prefix="deps-bulk-rollback-",
+                expected_manifest=expected_manifest,
             )
+            if not removed:
+                raise ValueError(
+                    f"sidecar changed since publication and was preserved: {directory}"
+                )
         except FileNotFoundError:
             continue

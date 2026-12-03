@@ -12,11 +12,11 @@ import stat
 import subprocess
 import sys
 import tomllib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import TemporaryDirectory, TemporaryFile, mkdtemp
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
@@ -29,9 +29,42 @@ import deps_bulk_policy as policy
 import deps_bulk_sources as other_sources
 import local_gate_receipt
 
+_GATE_DIAGNOSTIC_LIMIT = 64 * 1024
+
+
+class FilesystemProcessError(subprocess.CalledProcessError):
+    """A child process reported a filesystem failure in its diagnostic output."""
+
+
+def _diagnostic_tail(stream, limit=_GATE_DIAGNOSTIC_LIMIT):
+    stream.flush()
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    stream.seek(max(0, size - limit))
+    return stream.read(limit)
+
+
+def _has_filesystem_diagnostic(stream):
+    """Scan a spilled diagnostic stream without retaining its full contents."""
+    stream.flush()
+    stream.seek(0)
+    overlap = b""
+    while chunk := stream.read(_GATE_DIAGNOSTIC_LIMIT):
+        sample = overlap + chunk
+        if other_sources._resolver_filesystem_failure(os.fsdecode(sample)):
+            return True
+        overlap = sample[-1024:]
+    return False
+
 
 def command(
-    root, *args, capture=False, data=None, environment=None, classify_stderr=False
+    root,
+    *args,
+    capture=False,
+    data=None,
+    environment=None,
+    classify_stderr=False,
+    classify_stdout=False,
 ):
     # The invoking mise task exports its project and venv. Resolve the new
     # worktree's settings afresh, including its planning-with-files PLAN_ID.
@@ -60,17 +93,42 @@ def command(
                 env.pop(key, None)
             else:
                 env[key] = value
-    # Keep requested machine output private. Child diagnostics can contain credentials.
-    result = cancellation.run(
-        args,
-        cwd=root,
-        env=env,
-        input=data,
-        stdin=subprocess.DEVNULL if data is None else None,
-        stdout=subprocess.PIPE if capture or data is not None else subprocess.DEVNULL,
-        stderr=subprocess.PIPE if classify_stderr else subprocess.DEVNULL,
-        check=True,
-    )
+    # Keep requested machine output private. Gate diagnostics spill to temporary
+    # files so large pytest output does not accumulate in memory.
+    with ExitStack() as stack:
+        stdout_file = stack.enter_context(TemporaryFile()) if classify_stdout else None
+        stderr_file = stack.enter_context(TemporaryFile()) if classify_stderr else None
+        try:
+            result = cancellation.run(
+                args,
+                cwd=root,
+                env=env,
+                input=data,
+                stdin=subprocess.DEVNULL if data is None else None,
+                stdout=(
+                    stdout_file
+                    if stdout_file is not None
+                    else subprocess.PIPE
+                    if capture or data is not None
+                    else subprocess.DEVNULL
+                ),
+                stderr=(stderr_file if stderr_file is not None else subprocess.DEVNULL),
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            filesystem_failure = any(
+                stream is not None and _has_filesystem_diagnostic(stream)
+                for stream in (stdout_file, stderr_file)
+            )
+            if stdout_file is not None:
+                exc.stdout = _diagnostic_tail(stdout_file)
+            if stderr_file is not None:
+                exc.stderr = _diagnostic_tail(stderr_file)
+            if filesystem_failure:
+                raise FilesystemProcessError(
+                    exc.returncode, exc.cmd, exc.stdout, exc.stderr
+                ) from exc
+            raise
     return result.stdout
 
 
@@ -487,21 +545,20 @@ def gates(root):
                 "mise",
                 "deps",
                 "uv",
-                capture=True,
                 classify_stderr=True,
+                classify_stdout=True,
                 environment=gate_environment,
             )
         except subprocess.CalledProcessError as exc:
-            if other_sources._resolver_filesystem_failure(
-                os.fsdecode(exc.stderr or b"")
-            ):
+            diagnostics = _process_diagnostics(exc)
+            if _process_filesystem_failure(exc):
                 raise other_sources.ResolverFilesystemError(
                     "Cannot synchronize the verification environment because of a local filesystem failure"
                 ) from exc
             if _infrastructure_error(
                 exc
             ) or other_sources._resolver_infrastructure_failure(
-                exc.returncode, os.fsdecode(exc.stderr or b"")
+                exc.returncode, diagnostics
             ):
                 raise other_sources.ResolverInfrastructureError(
                     f"Cannot synchronize the verification environment (exit {exc.returncode})"
@@ -521,6 +578,7 @@ def gates(root):
             "--",
             *args,
             classify_stderr=True,
+            classify_stdout=True,
             environment=gate_environment,
         )
 
@@ -631,15 +689,16 @@ class TrialMutationLedger:
         self.record(root, paths)
 
     def record_sidecars(self, directories):
-        known = set(self.sidecars)
+        known = {tuple(item[:3]) for item in self.sidecars}
         for directory in directories:
             item = tuple(directory)
-            if item not in known:
+            if item[:3] not in known:
                 self.sidecars.append(item)
-                known.add(item)
+                known.add(item[:3])
 
     def record_retired_paths(self, root, tree):
-        for directory, _, _ in self.retired_sidecars:
+        for item in self.retired_sidecars:
+            directory = item[0]
             repository_path = (mise_tools.CONFIG_RELATIVE / directory).as_posix()
             self.record(root, _tree_paths_under(root, tree, repository_path))
 
@@ -783,6 +842,23 @@ def _mutation_ledger(rows):
     )
 
 
+def _record_fixup_write(root, rows, relative_path):
+    ledger = _mutation_ledger(rows)
+    if ledger is not None:
+        ledger.record(root, [relative_path])
+
+
+def _fixup_writer(root, row):
+    if row.get("source") != "mise-tool":
+        return partial(fixups.apply, root, row)
+    return partial(
+        fixups.apply,
+        root,
+        row,
+        on_write=partial(_record_fixup_write, root, [row]),
+    )
+
+
 def checkpoint(root, baseline_tree=None, owned_paths=None, expected_identity=None):
     if baseline_tree is None:
         baseline_tree = (
@@ -829,7 +905,8 @@ def _rollback_inner(
     retired_conflicts = []
     if mutation_ledger is not None:
         config_dir = Path(root) / mise_tools.CONFIG_RELATIVE
-        for directory, device, inode in mutation_ledger.retired_sidecars:
+        for item in mutation_ledger.retired_sidecars:
+            directory, device, inode = item[:3]
             directory_path = config_dir / directory
             repository_path = (mise_tools.CONFIG_RELATIVE / directory).as_posix()
             baseline_paths = _tree_paths_under(root, baseline_tree, repository_path)
@@ -1168,6 +1245,17 @@ def _check_branch(root, expected):
         )
 
 
+def _process_diagnostics(exc):
+    return "\n".join(os.fsdecode(value) for value in (exc.stdout, exc.stderr) if value)
+
+
+def _process_filesystem_failure(exc):
+    return bool(
+        isinstance(exc, FilesystemProcessError)
+        or other_sources._resolver_filesystem_failure(_process_diagnostics(exc))
+    )
+
+
 def _infrastructure_error(exc):
     typed = tuple(
         candidate
@@ -1181,7 +1269,7 @@ def _infrastructure_error(exc):
     if isinstance(exc, (OSError, subprocess.TimeoutExpired, *typed)):
         return True
     if isinstance(exc, subprocess.CalledProcessError):
-        if other_sources._resolver_filesystem_failure(os.fsdecode(exc.stderr or b"")):
+        if _process_filesystem_failure(exc):
             return True
         if (
             exc.returncode == 73
@@ -1287,15 +1375,14 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
         ) and callable(getattr(other_sources, "apply_group", None))
         if is_uv_batch:
             _check_branch(target, identity)
-            _run_trial_writer(
-                target, rows, partial(other_sources.apply_group, target, rows)
+            other_sources.apply_group(
+                target, rows, mutation_ledger=_mutation_ledger(rows)
             )
             _check_branch(target, identity)
             for row in rows:
                 _check_branch(target, identity)
                 notes_by_row[id(row)].extend(
-                    _run_trial_writer(target, [row], partial(fixups.apply, target, row))
-                    or []
+                    _run_trial_writer(target, [row], _fixup_writer(target, row)) or []
                 )
                 _check_branch(target, identity)
         else:
@@ -1308,8 +1395,7 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
                 )
                 _check_branch(target, identity)
                 notes_by_row[id(row)].extend(
-                    _run_trial_writer(target, [row], partial(fixups.apply, target, row))
-                    or []
+                    _run_trial_writer(target, [row], _fixup_writer(target, row)) or []
                 )
                 _check_branch(target, identity)
 
@@ -1700,9 +1786,9 @@ def _apply_group_transaction(target, group, adapters, save, progress=None):
 
 
 def _error_code(exc):
-    if isinstance(
-        exc, subprocess.CalledProcessError
-    ) and other_sources._resolver_filesystem_failure(os.fsdecode(exc.stderr or b"")):
+    if isinstance(exc, subprocess.CalledProcessError) and _process_filesystem_failure(
+        exc
+    ):
         return "ERR_IO_FAILURE"
     if isinstance(exc, subprocess.SubprocessError):
         return "ERR_SUBPROCESS_FAILED"
