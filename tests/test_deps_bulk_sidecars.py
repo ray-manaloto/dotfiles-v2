@@ -32,7 +32,12 @@ def _sidecar(config: Path, kind: str, relative: str, payload: str) -> str:
             "    dependencies:\n"
             f"      {package}:\n"
             f"        specifier: {version}\n"
-            f"        version: {version}\n\n" + payload
+            f"        version: {version}\n\n"
+            "packages:\n"
+            f"  {package}@{version}:\n"
+            "    resolution: {integrity: sha512-fixture}\n\n"
+            "snapshots:\n"
+            f"  {package}@{version}: {{}}\n\n" + payload
         )
     else:
         (directory / "pyproject.toml").write_text(
@@ -47,6 +52,7 @@ def _sidecar(config: Path, kind: str, relative: str, payload: str) -> str:
             "\n[package.metadata]\n"
             f'requires-dist = [{{ name = "{package}", specifier = "=={version}" }}]\n'
             f'\n[[package]]\nname = "{package}"\nversion = "{version}"\n'
+            'source = { registry = "https://pypi.org/simple/" }\n'
         )
     (directory / filename).write_text(payload)
     digest = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
@@ -101,15 +107,20 @@ def test_publish_copies_selected_aube_and_uv_dirs_and_removes_only_old_selected(
         _entry("npm:kept", "3.0.0", "aube", keep_dir, keep_digest),
     )
 
+    obsolete_identities: list[tuple[str, int, int]] = []
     obsolete, _created = sidecars.publish_sidecars(
-        target, scratch, {"npm:tool", "pypi:tool"}
+        target,
+        scratch,
+        {"npm:tool", "pypi:tool"},
+        obsolete_directories=obsolete_identities,
     )
 
     assert (target / npm_old).exists()
     assert (target / py_old).exists()
     assert (target / npm_new / "aube-lock.yaml").read_text().endswith("name: new npm\n")
     shutil.copyfile(scratch / "mise.lock", target / "mise.lock")
-    recovery = sidecars.cleanup_old_sidecars(target, obsolete)
+    assert {item[0] for item in obsolete_identities} == set(obsolete)
+    sidecars.prune_obsolete_sidecars(target, obsolete_identities)
     assert not (target / npm_old).exists()
     assert not (target / py_old).exists()
     assert (target / npm_new / "aube-lock.yaml").read_text().endswith("name: new npm\n")
@@ -118,9 +129,7 @@ def test_publish_copies_selected_aube_and_uv_dirs_and_removes_only_old_selected(
         .read_text()
         .startswith('version = 1\nname = "new py"\n')
     )
-    sidecars.finalize_retired_sidecars(recovery)
     assert (target / keep_dir / "aube-lock.yaml").read_text().endswith("name: kept\n")
-    assert not list(target.glob("deps-bulk-staged-*"))
 
 
 def test_publish_rejects_unselected_sidecar_changes_without_mutating_target(
@@ -251,17 +260,22 @@ def test_git_backed_pypi_entry_survives_unrelated_uv_publication(
         git_pin,
     )
 
-    obsolete, _created = sidecars.publish_sidecars(target, scratch, {"pypi:ruff"})
+    obsolete_identities: list[tuple[str, int, int]] = []
+    _obsolete, _created = sidecars.publish_sidecars(
+        target,
+        scratch,
+        {"pypi:ruff"},
+        obsolete_directories=obsolete_identities,
+    )
 
     assert (target / py_old).exists()
     assert (target / py_new / "uv.lock").exists()
     shutil.copyfile(scratch / "mise.lock", target / "mise.lock")
-    recovery = sidecars.cleanup_old_sidecars(target, obsolete)
+    sidecars.prune_obsolete_sidecars(target, obsolete_identities)
     assert not (target / py_old).exists()
     lock_text = (target / "mise.lock").read_text()
     assert f'version = "{commit}"' in lock_text
     assert f'specifiers = ["{commit}"]' in lock_text
-    sidecars.finalize_retired_sidecars(recovery)
 
 
 def test_publish_rejects_mismatched_preexisting_unreferenced_sidecar_before_copy(
@@ -288,7 +302,7 @@ def test_publish_rejects_mismatched_preexisting_unreferenced_sidecar_before_copy
     def record_copy(_source: Path, destination: Path) -> None:
         calls.append(str(destination))
 
-    monkeypatch.setattr(sidecars, "_copy_directory", record_copy)
+    monkeypatch.setattr(sidecars, "_copy_directory_into_fd", record_copy)
     with pytest.raises(ValueError, match="pre-existing unreferenced sidecar"):
         sidecars.publish_sidecars(target, scratch, {"npm:tool", "pypi:tool"})
 
@@ -324,7 +338,7 @@ def test_publish_reuses_identical_preexisting_unreferenced_sidecar_without_rewri
     def fail_copy(*_args: Path) -> None:
         raise AssertionError("identical graph was rewritten")
 
-    monkeypatch.setattr(sidecars, "_copy_directory", fail_copy)
+    monkeypatch.setattr(sidecars, "_copy_directory_into_fd", fail_copy)
 
     obsolete, created = sidecars.publish_sidecars(target, scratch, {"npm:tool"})
 
@@ -351,17 +365,17 @@ def test_publish_rolls_back_partially_copied_new_sidecars(
         _entry("pypi:tool", "2.1.0", "uv", py_new, py_digest),
         _entry("npm:kept", "3.0.0", "aube", "locks/npm-kept/3.0.0", keep_digest),
     )
-    original = sidecars._copy_directory
+    original = sidecars._copy_directory_into_fd
     calls = 0
 
-    def fail_after_copy(source: Path, destination: Path) -> None:
+    def fail_after_copy(source: Path, destination_fd: int) -> None:
         nonlocal calls
         calls += 1
-        original(source, destination)
+        original(source, destination_fd)
         if calls == 2:
             raise OSError("copy failed")
 
-    monkeypatch.setattr(sidecars, "_copy_directory", fail_after_copy)
+    monkeypatch.setattr(sidecars, "_copy_directory_into_fd", fail_after_copy)
     with pytest.raises(OSError, match="copy failed"):
         sidecars.publish_sidecars(target, scratch, {"npm:tool", "pypi:tool"})
 
@@ -380,25 +394,31 @@ def test_publish_does_not_delete_racing_unowned_sidecar_directory(
     npm_new = "locks/npm-tool/1.1.0"
     digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
     _locks(scratch, _entry("npm:tool", "1.1.0", "aube", npm_new, digest))
-    original = sidecars._copy_directory
+    original_rename = sidecars._rename_noreplace
     raced = False
+    racing_identity: tuple[int, int] | None = None
 
-    def create_racing_destination(source: Path, destination: Path) -> None:
-        nonlocal raced
-        original(source, destination)
-        if not raced:
-            external = target / npm_new
-            external.mkdir(parents=True)
-            (external / "owner.txt").write_text("other writer\n")
+    def create_racing_destination(source_fd, source, destination_fd, destination):
+        nonlocal raced, racing_identity
+        if destination == "1.1.0" and not raced:
+            path = target / npm_new
+            path.mkdir()
+            raced_identity = path.stat(follow_symlinks=False)
+            racing_identity = (raced_identity.st_dev, raced_identity.st_ino)
             raced = True
+        return original_rename(source_fd, source, destination_fd, destination)
 
-    monkeypatch.setattr(sidecars, "_copy_directory", create_racing_destination)
+    monkeypatch.setattr(sidecars, "_rename_noreplace", create_racing_destination)
     with pytest.raises(FileExistsError):
         sidecars.publish_sidecars(target, scratch, {"npm:tool"})
 
     assert raced
     assert (target / npm_old / "aube-lock.yaml").read_text().endswith("name: old npm\n")
-    assert (target / npm_new / "owner.txt").read_text() == "other writer\n"
+    destination_identity = (target / npm_new).stat(follow_symlinks=False)
+    assert (destination_identity.st_dev, destination_identity.st_ino) == (
+        racing_identity
+    )
+    assert list((target / npm_new).iterdir()) == []
 
 
 def test_publish_rollback_keeps_replaced_sidecar_directory(
@@ -410,22 +430,24 @@ def test_publish_rollback_keeps_replaced_sidecar_directory(
     npm_new = "locks/npm-tool/1.1.0"
     digest = _sidecar(scratch, "aube", npm_new, "name: new npm\n")
     _locks(scratch, _entry("npm:tool", "1.1.0", "aube", npm_new, digest))
-    original = sidecars._copy_directory
-    calls = 0
+    replaced = False
 
-    def replace_owned_destination(source: Path, destination: Path) -> None:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            shutil.rmtree(destination)
-            destination.mkdir()
-            (destination / "owner.txt").write_text("replacement writer\n")
-            raise OSError("injected publication failure")
-        original(source, destination)
+    def replace_owned_destination(source: Path, destination_fd: int) -> None:
+        nonlocal replaced
+        if not replaced:
+            path = target / npm_new
+            path.mkdir()
+            (path / "owner.txt").write_text("replacement writer\n")
+            replaced = True
+        # The graph is copied into an isolated staging directory; the competing
+        # final path is never opened or modified by the publisher.
+        original(source, destination_fd)
 
-    monkeypatch.setattr(sidecars, "_copy_directory", replace_owned_destination)
+    original = sidecars._copy_directory_into_fd
+
+    monkeypatch.setattr(sidecars, "_copy_directory_into_fd", replace_owned_destination)
     owned_directories: list[tuple[str, int, int]] = []
-    with pytest.raises(OSError, match="injected publication failure"):
+    with pytest.raises((FileNotFoundError, ValueError, FileExistsError)):
         sidecars.publish_sidecars(
             target,
             scratch,
@@ -433,8 +455,9 @@ def test_publish_rollback_keeps_replaced_sidecar_directory(
             owned_directories=owned_directories,
         )
 
-    assert owned_directories and owned_directories[0][0] == npm_new
+    assert owned_directories == []
     sidecars.discard_staged_sidecars(target, owned_directories)
+    assert replaced
     assert (target / npm_old / "aube-lock.yaml").read_text().endswith("name: old npm\n")
     assert (target / npm_new / "owner.txt").read_text() == "replacement writer\n"
 
@@ -519,22 +542,51 @@ def test_retired_graph_cleanup_failure_stays_in_ignored_planning_area(
     old_directory = target / "locks/npm-tool/1.0.0"
     old_directory.mkdir(parents=True)
     (old_directory / "aube-lock.yaml").write_text("old graph\n")
+    (old_directory / "tracked-debris.txt").write_text("keep on cleanup failure\n")
+    kept_directory = target / "locks/npm-kept/3.0.0"
+    kept_directory.mkdir(parents=True)
+    (kept_directory / "aube-lock.yaml").write_text("unrelated tracked graph\n")
+    subprocess.run(
+        ["git", "add", ".gitignore", "unix/home/.config/mise"], cwd=repo, check=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "seed",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    identity = old_directory.stat(follow_symlinks=False)
     original_rmtree = shutil.rmtree
 
     def fail_retired_cleanup(path: str | Path) -> None:
-        if Path(path).parent == planning:
+        if Path(path).name == "graph" and Path(path).parent.parent == planning:
             raise OSError("injected retired graph cleanup failure")
         original_rmtree(path)
 
     monkeypatch.setattr(shutil, "rmtree", fail_retired_cleanup)
     with pytest.warns(RuntimeWarning, match="replacement locks were published"):
-        recovery = sidecars.cleanup_old_sidecars(target, ["locks/npm-tool/1.0.0"])
+        sidecars.prune_obsolete_sidecars(
+            target,
+            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+        )
 
     retired = list(planning.glob("deps-bulk-retired-*"))
     assert len(retired) == 1
-    assert len(list(retired[0].iterdir())) == 1
-    assert next(retired[0].iterdir()).joinpath("aube-lock.yaml").read_text() == (
-        "old graph\n"
+    retired_graph = retired[0] / "graph"
+    assert retired_graph.joinpath("aube-lock.yaml").read_text() == "old graph\n"
+    assert retired_graph.joinpath("tracked-debris.txt").read_text() == (
+        "keep on cleanup failure\n"
+    )
+    assert (kept_directory / "aube-lock.yaml").read_text() == (
+        "unrelated tracked graph\n"
     )
     relative = retired[0].relative_to(repo).as_posix()
     subprocess.run(["git", "check-ignore", "-q", relative], cwd=repo, check=True)
@@ -546,11 +598,20 @@ def test_retired_graph_cleanup_failure_stays_in_ignored_planning_area(
         text=True,
     ).stdout
     assert relative not in untracked.splitlines()
-    monkeypatch.setattr(shutil, "rmtree", original_rmtree)
-    sidecars.finalize_retired_sidecars(recovery)
+    changed = subprocess.run(
+        ["git", "status", "--short"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert changed == [
+        " D unix/home/.config/mise/locks/npm-tool/1.0.0/aube-lock.yaml",
+        " D unix/home/.config/mise/locks/npm-tool/1.0.0/tracked-debris.txt",
+    ]
 
 
-def test_retired_graph_recovery_copy_lives_until_explicit_finalization(
+def test_prune_does_not_remove_replacement_directory_after_identity_change(
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "target"
@@ -561,16 +622,89 @@ def test_retired_graph_recovery_copy_lives_until_explicit_finalization(
     old.mkdir(parents=True)
     (old / "aube-lock.yaml").write_text("old graph\n")
 
-    recovery = sidecars.cleanup_old_sidecars(target, ["locks/npm-tool/1.0.0"])
+    identity = old.stat(follow_symlinks=False)
+    shutil.rmtree(old)
+    old.mkdir()
+    (old / "owner.txt").write_text("replacement graph\n")
 
-    assert recovery is not None and recovery.is_dir()
-    assert not old.exists()
-    backups = list(recovery.iterdir())
-    assert len(backups) == 1
-    assert (backups[0] / "aube-lock.yaml").read_text() == "old graph\n"
+    sidecars.prune_obsolete_sidecars(
+        target,
+        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+    )
 
-    sidecars.finalize_retired_sidecars(recovery)
-    assert not recovery.exists()
+    assert (old / "owner.txt").read_text() == "replacement graph\n"
+
+
+def test_prune_restores_directory_replaced_between_check_and_quarantine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "mise.lock").write_text("lockfile_version = 5\n")
+    old = target / "locks/npm-tool/1.0.0"
+    old.mkdir(parents=True)
+    (old / "aube-lock.yaml").write_text("original graph\n")
+    identity = old.stat(follow_symlinks=False)
+    original_rename = sidecars._rename_noreplace
+    raced = False
+
+    def replace_before_quarantine(source_fd, source, destination_fd, destination):
+        nonlocal raced
+        if source == "1.0.0" and not raced:
+            shutil.rmtree(old)
+            old.mkdir()
+            (old / "owner.txt").write_text("replacement graph\n")
+            raced = True
+        return original_rename(source_fd, source, destination_fd, destination)
+
+    monkeypatch.setattr(sidecars, "_rename_noreplace", replace_before_quarantine)
+    sidecars.prune_obsolete_sidecars(
+        target,
+        [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+    )
+
+    assert raced
+    assert (old / "owner.txt").read_text() == "replacement graph\n"
+    assert not list(target.glob("deps-bulk-retired-*/graph"))
+
+
+def test_prune_retains_mismatched_quarantine_if_restore_destination_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "mise.lock").write_text("lockfile_version = 5\n")
+    old = target / "locks/npm-tool/1.0.0"
+    old.mkdir(parents=True)
+    (old / "aube-lock.yaml").write_text("original graph\n")
+    identity = old.stat(follow_symlinks=False)
+    original_rename = sidecars._rename_noreplace
+    raced = False
+
+    def replace_and_occupy_restore(source_fd, source, destination_fd, destination):
+        nonlocal raced
+        if source == "1.0.0" and not raced:
+            shutil.rmtree(old)
+            old.mkdir()
+            (old / "owner.txt").write_text("moved competing graph\n")
+            raced = True
+        elif source == "graph" and destination == "1.0.0" and raced:
+            old.mkdir()
+            (old / "owner.txt").write_text("new path owner\n")
+        return original_rename(source_fd, source, destination_fd, destination)
+
+    monkeypatch.setattr(sidecars, "_rename_noreplace", replace_and_occupy_restore)
+    with pytest.warns(RuntimeWarning, match="cleanup failed"):
+        sidecars.prune_obsolete_sidecars(
+            target,
+            [("locks/npm-tool/1.0.0", identity.st_dev, identity.st_ino)],
+        )
+
+    retired = list(target.glob("deps-bulk-retired-*"))
+    assert raced
+    assert len(retired) == 1
+    assert (retired[0] / "graph/owner.txt").read_text() == "moved competing graph\n"
+    assert (old / "owner.txt").read_text() == "new path owner\n"
 
 
 def test_publish_accepts_aube_version_directory_with_hash_suffix(
@@ -795,4 +929,75 @@ def test_aube_dependency_in_later_top_level_section_is_not_root_dependency(
     _locks(config, _entry("npm:alpha", "1.0.0", "aube", relative, digest))
 
     with pytest.raises(ValueError, match="root dependency does not match"):
+        sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
+
+
+def test_aube_root_edge_must_resolve_to_package_and_snapshot_records(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    relative = "locks/npm-tool/1.2.0"
+    _sidecar(config, "aube", relative, "")
+    graph = config / relative / "aube-lock.yaml"
+    graph.write_text(
+        "importers:\n"
+        "  .:\n"
+        "    dependencies:\n"
+        "      tool:\n"
+        "        specifier: 1.2.0\n"
+        "        version: 1.2.0\n"
+        "packages:\n"
+        "  unrelated@1.2.0:\n"
+        "    resolution: {integrity: sha512-fixture}\n"
+        "snapshots:\n"
+        "  unrelated@1.2.0: {}\n",
+        encoding="utf-8",
+    )
+    digest = "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+    _locks(config, _entry("npm:tool", "1.2.0", "aube", relative, digest))
+
+    with pytest.raises(ValueError, match="package and snapshot records"):
+        sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])
+
+
+@pytest.mark.parametrize(
+    ("edge_version", "edge_source", "message"),
+    [
+        ("0.9.0", '{ registry = "https://pypi.org/simple/" }', "resolves to"),
+        (
+            "1.2.0",
+            '{ registry = "https://invalid.example/simple/" }',
+            "source does not match",
+        ),
+    ],
+)
+def test_uv_root_edge_must_match_resolved_version_and_source(
+    tmp_path: Path,
+    edge_version: str,
+    edge_source: str,
+    message: str,
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    relative = "locks/pypi-tool/1.2.0"
+    _sidecar(config, "uv", relative, "")
+    directory = config / relative
+    (directory / "uv.lock").write_text(
+        "version = 1\nrevision = 5\n"
+        '\n[[package]]\nname = "mise-pypi-tool-environment"\n'
+        'version = "0.0.0"\nsource = { virtual = "." }\n'
+        f'dependencies = [{{ name = "tool", version = "{edge_version}", '
+        f"source = {edge_source} }}]\n"
+        "\n[package.metadata]\n"
+        'requires-dist = [{ name = "tool", specifier = "==1.2.0" }]\n'
+        '\n[[package]]\nname = "tool"\nversion = "1.2.0"\n'
+        'source = { registry = "https://pypi.org/simple/" }\n',
+        encoding="utf-8",
+    )
+    graph = directory / "uv.lock"
+    digest = "sha256:" + hashlib.sha256(graph.read_bytes()).hexdigest()
+    _locks(config, _entry("pypi:tool", "1.2.0", "uv", relative, digest))
+
+    with pytest.raises(ValueError, match=message):
         sidecars._verify_sidecar(config, sidecars._lock_refs(config)[0])

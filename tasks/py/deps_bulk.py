@@ -27,7 +27,9 @@ import deps_bulk_sources as other_sources
 import local_gate_receipt
 
 
-def command(root, *args, capture=False, data=None, environment=None):
+def command(
+    root, *args, capture=False, data=None, environment=None, classify_stderr=False
+):
     # The invoking mise task exports its project and venv. Resolve the new
     # worktree's settings afresh, including its planning-with-files PLAN_ID.
     env = {k: v for k, v in os.environ.items() if not k.startswith("usage_")}
@@ -63,7 +65,7 @@ def command(root, *args, capture=False, data=None, environment=None):
         input=data,
         stdin=subprocess.DEVNULL if data is None else None,
         stdout=subprocess.PIPE if capture or data is not None else subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE if classify_stderr else subprocess.DEVNULL,
         check=True,
     )
     return result.stdout
@@ -483,6 +485,7 @@ def gates(root):
                 "deps",
                 "uv",
                 capture=True,
+                classify_stderr=True,
                 environment=gate_environment,
             )
         except subprocess.CalledProcessError as exc:
@@ -888,6 +891,10 @@ class WorktreeIdentityChanged(RuntimeError):
     """A worktree changed identity; do not mutate its new branch contents."""
 
 
+class _UvSplitRequired(RuntimeError):
+    """A multi-closure uv apply needs verified coordinator bisection."""
+
+
 def _check_branch(root, expected):
     actual = branch_identity(root)
     if actual != expected:
@@ -1038,15 +1045,7 @@ def _apply_unit(target, rows, adapters, baseline, identity, save):
                     row.update(status="dropped", reason=reason)
                 save()
                 return []
-            accepted = []
-            for half in split:
-                half_baseline = (
-                    command(target, "git", "write-tree", capture=True).decode().strip()
-                )
-                accepted.extend(
-                    _apply_unit(target, half, adapters, half_baseline, identity, save)
-                )
-            return accepted
+            raise _UvSplitRequired(_failure_reason(target, exc)) from exc
         reason = _failure_reason(target, exc)
         for row in rows:
             row.update(status="dropped", reason=reason)
@@ -1222,6 +1221,31 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
         save()
 
 
+def _restore_cancelled_trial(
+    target, identity, baseline, group, owned_before, row_snapshots, save, progress, exc
+):
+    try:
+        _check_branch(target, identity)
+        owned_after = set().union(*(_row_owned_paths(target, row) for row in group))
+        with cancellation.rollback_boundary():
+            rollback(target, baseline, owned_before | owned_after)
+            for row, snapshot in zip(group, row_snapshots, strict=True):
+                row.clear()
+                row.update(snapshot)
+            restored_tree = (
+                command(target, "git", "write-tree", capture=True).decode().strip()
+            )
+            if progress is not None:
+                progress(phase="applying", index_tree=restored_tree)
+            else:
+                save()
+    except BaseException as rollback_error:
+        exc.add_note(
+            "coordinator rollback or restored-tree recording failed: "
+            + str(rollback_error)
+        )
+
+
 def apply_group(target, group, adapters, save, progress=None):
     """Run a complete row trial behind the coordinator cancellation boundary."""
     with cancellation.cancellation_boundary():
@@ -1230,36 +1254,45 @@ def apply_group(target, group, adapters, save, progress=None):
         owned_before = set().union(*(_row_owned_paths(target, row) for row in group))
         row_snapshots = [row.copy() for row in group]
         try:
-            return _apply_group_inner(target, group, adapters, save, progress=progress)
+            try:
+                return _apply_group_inner(
+                    target, group, adapters, save, progress=progress
+                )
+            except _UvSplitRequired as split_required:
+                _check_branch(target, identity)
+                owned_after = set().union(
+                    *(_row_owned_paths(target, row) for row in group)
+                )
+                rollback(target, baseline, owned_before | owned_after)
+                for row, snapshot in zip(group, row_snapshots, strict=True):
+                    row.clear()
+                    row.update(snapshot)
+                save()
+                _verify_gates(target, identity, baseline)
+                halves = _bisect_units(group)
+                if halves is None:
+                    raise RuntimeError(
+                        "uv resolver requested an unavailable split"
+                    ) from split_required
+                for half in halves:
+                    apply_group(target, half, adapters, save, progress=progress)
+                return None
         except (
             cancellation.CancellationRequested,
             KeyboardInterrupt,
             InterruptedError,
         ) as exc:
-            try:
-                _check_branch(target, identity)
-                owned_after = set().union(
-                    *(_row_owned_paths(target, row) for row in group)
-                )
-                with cancellation.rollback_boundary():
-                    rollback(target, baseline, owned_before | owned_after)
-                    for row, snapshot in zip(group, row_snapshots, strict=True):
-                        row.clear()
-                        row.update(snapshot)
-                    restored_tree = (
-                        command(target, "git", "write-tree", capture=True)
-                        .decode()
-                        .strip()
-                    )
-                    if progress is not None:
-                        progress(phase="applying", index_tree=restored_tree)
-                    else:
-                        save()
-            except BaseException as rollback_error:
-                exc.add_note(
-                    "coordinator rollback or restored-tree recording failed: "
-                    + str(rollback_error)
-                )
+            _restore_cancelled_trial(
+                target,
+                identity,
+                baseline,
+                group,
+                owned_before,
+                row_snapshots,
+                save,
+                progress,
+                exc,
+            )
             raise
 
 

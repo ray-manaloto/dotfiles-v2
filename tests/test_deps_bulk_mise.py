@@ -44,6 +44,7 @@ def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
         + "\n[package.metadata]\n"
         + f'requires-dist = [{{ name = "{package}", specifier = "=={version}" }}]\n'
         + f'\n[[package]]\nname = "{package}"\nversion = "{version}"\n'
+        + 'source = { registry = "https://pypi.org/simple/" }\n'
     )
     digest = hashlib.sha256(lock_path.read_bytes()).hexdigest()
     return f"sha256:{digest}"
@@ -902,7 +903,7 @@ def test_sidecar_publication_keeps_old_graph_if_lock_replace_fails(
     assert before[old_config] == (target / old_config).read_bytes()
 
 
-def test_old_graph_cleanup_failure_restores_locks_and_staged_graphs(
+def test_old_graph_cleanup_failure_keeps_committed_lock_and_private_residue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = tmp_path / "target"
@@ -939,17 +940,15 @@ def test_old_graph_cleanup_failure_restores_locks_and_staged_graphs(
     for path, content in after.items():
         (scratch / path).write_bytes(content)
 
-    original_replace = os.replace
+    original_rmtree = shutil.rmtree
 
-    def fail_old_graph_stage(
-        source: str | os.PathLike[str], destination: str | os.PathLike[str]
-    ) -> None:
-        if Path(source).as_posix().endswith(old_dir):
-            raise OSError("injected old graph staging failure")
-        original_replace(source, destination)
+    def fail_retired_graph_cleanup(path: str | os.PathLike[str]) -> None:
+        if Path(path).name == "graph":
+            raise OSError("injected old graph cleanup failure")
+        original_rmtree(path)
 
-    monkeypatch.setattr(os, "replace", fail_old_graph_stage)
-    with pytest.raises(OSError, match="old graph staging failure"):
+    monkeypatch.setattr(shutil, "rmtree", fail_retired_graph_cleanup)
+    with pytest.warns(RuntimeWarning, match="cleanup failed"):
         deps_bulk_mise._publish_lock_changes(
             target,
             scratch,
@@ -960,13 +959,16 @@ def test_old_graph_cleanup_failure_restores_locks_and_staged_graphs(
             planned_scopes={""},
         )
 
-    assert (target / old_dir / "uv.lock").read_text().startswith("version = 1\n")
-    assert not (target / new_dir).exists()
-    assert old_lock_text.encode() == (target / lock).read_bytes()
-    assert before[old_config] == (target / old_config).read_bytes()
+    assert (target / new_dir / "uv.lock").read_text().startswith("version = 2\n")
+    assert not (target / old_dir).exists()
+    assert new_lock_text.encode() == (target / lock).read_bytes()
+    assert after[old_config] == (target / old_config).read_bytes()
+    retired = list(target.glob("deps-bulk-retired-*/graph"))
+    assert len(retired) == 1
+    assert (retired[0] / "uv.lock").read_text().startswith("version = 1\n")
 
 
-def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
+def test_publisher_keeps_committed_graphs_if_retirement_cleanup_is_interrupted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = tmp_path / "target"
@@ -1005,13 +1007,13 @@ def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
 
     def interrupt_after_retirement(path: str | os.PathLike[str]) -> None:
         nonlocal interrupted
-        original_rmtree(path)
-        if not interrupted and Path(path).name.startswith("deps-bulk-retired-"):
+        if not interrupted and Path(path).name == "graph":
             interrupted = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            raise InterruptedError("retirement cleanup interrupted")
+        original_rmtree(path)
 
     monkeypatch.setattr(shutil, "rmtree", interrupt_after_retirement)
-    with pytest.raises(InterruptedError, match="SIGTERM"):
+    with pytest.raises(InterruptedError, match="retirement cleanup interrupted"):
         deps_bulk_mise._publish_lock_changes(
             target,
             scratch,
@@ -1023,13 +1025,16 @@ def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
         )
 
     assert interrupted
-    assert (target / old_dir / "uv.lock").read_text().startswith("version = 1\n")
-    assert not (target / new_dir).exists()
-    assert old_lock == (target / lock).read_bytes()
-    assert before[config] == (target / config).read_bytes()
+    assert not (target / old_dir).exists()
+    assert (target / new_dir / "uv.lock").read_text().startswith("version = 2\n")
+    assert new_lock == (target / lock).read_bytes()
+    assert after[config] == (target / config).read_bytes()
+    retired = list(target.glob("deps-bulk-retired-*/graph"))
+    assert len(retired) == 1
+    assert (retired[0] / "uv.lock").read_text().startswith("version = 1\n")
 
 
-def test_publisher_keeps_new_graph_if_recovery_copy_cleanup_is_interrupted(
+def test_publisher_keeps_new_graph_if_retirement_is_interrupted_before_delete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = tmp_path / "target"
@@ -1062,12 +1067,12 @@ def test_publisher_keeps_new_graph_if_recovery_copy_cleanup_is_interrupted(
     original_rmtree = shutil.rmtree
 
     def interrupt_recovery_cleanup(path: str | os.PathLike[str]) -> None:
-        if Path(path).name.startswith("deps-bulk-recovery-"):
-            raise InterruptedError("recovery copy cleanup interrupted")
+        if Path(path).name == "graph":
+            raise InterruptedError("retirement interrupted")
         original_rmtree(path)
 
     monkeypatch.setattr(shutil, "rmtree", interrupt_recovery_cleanup)
-    with pytest.raises(InterruptedError, match="recovery copy cleanup interrupted"):
+    with pytest.raises(InterruptedError, match="retirement interrupted"):
         deps_bulk_mise._publish_lock_changes(
             target,
             scratch,
@@ -1081,6 +1086,9 @@ def test_publisher_keeps_new_graph_if_recovery_copy_cleanup_is_interrupted(
     assert new_lock == (target / lock).read_bytes()
     assert (target / new_dir / "uv.lock").read_text().startswith("version = 2\n")
     assert not (target / old_dir).exists()
+    retired = list(target.glob("deps-bulk-retired-*/graph"))
+    assert len(retired) == 1
+    assert (retired[0] / "uv.lock").read_text().startswith("version = 1\n")
 
 
 def test_publish_lock_changes_rejects_deleted_managed_lock(tmp_path: Path) -> None:

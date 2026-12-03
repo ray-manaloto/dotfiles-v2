@@ -186,11 +186,11 @@ def _plan_uv_closure(
     """Apply normal policy while allowing an explicitly selected held member."""
     from deps_bulk_policy import plan
 
-    normalized_exclude = [_uv_selection_name(name) for name in exclude]
+    normalized_exclude = [_normalize_name(_uv_selection_name(name)) for name in exclude]
     ordinary = plan(repo, rows, [], normalized_exclude, include_majors, include_held)
     if not only:
         return ordinary
-    normalized_only = [_uv_selection_name(name) for name in only]
+    normalized_only = [_normalize_name(_uv_selection_name(name)) for name in only]
     explicit = plan(
         repo,
         rows,

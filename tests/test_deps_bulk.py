@@ -628,6 +628,98 @@ def test_uv_bisection_keeps_competing_resolver_closures_as_separate_trials():
     assert {id(row) for row in right} == {id(second), id(second_child)}
 
 
+def test_uv_split_verifies_each_trial_before_using_it_as_the_next_baseline(
+    tmp_path, monkeypatch
+):
+    lock = tmp_path / "uv.lock"
+    _git_repo(tmp_path, {"pyproject.toml": "[project]\n", "uv.lock": "base\n"})
+    first = dict(
+        name="first",
+        source="uv-package",
+        required_group="closure-a",
+        status="selected",
+    )
+    first_child = dict(
+        name="shared",
+        source="uv-lock",
+        required_group="closure-a",
+        status="selected",
+    )
+    second = dict(
+        name="second",
+        source="uv-package",
+        required_group="closure-b",
+        status="selected",
+    )
+    second_child = dict(
+        name="shared",
+        source="uv-lock",
+        required_group="closure-b",
+        status="selected",
+    )
+    third = dict(
+        name="third",
+        source="uv-package",
+        required_group="closure-c",
+        status="selected",
+    )
+    third_child = dict(
+        name="shared",
+        source="uv-lock",
+        required_group="closure-c",
+        status="selected",
+    )
+    rows = [first, first_child, second, second_child, third, third_child]
+    gate_trees: list[str] = []
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+
+    def apply_uv(root, selected):
+        groups = {row["required_group"] for row in selected}
+        if len(groups) > 1:
+            raise RuntimeError("conflicting resolver closures")
+        value = {
+            "closure-a": "first\n",
+            "closure-b": "second\n",
+            "closure-c": "third\n",
+        }[next(iter(groups))]
+        (root / "uv.lock").write_text(value, encoding="utf-8")
+        bulk.command(root, "git", "add", "--", "uv.lock")
+
+    def gate(root):
+        value = lock.read_text(encoding="utf-8")
+        gate_trees.append(value)
+        if value in {"first\n", "second\n"}:
+            raise subprocess.CalledProcessError(
+                1,
+                ["mise", "run", "gate:slot", "--", "hk", "check", "--all"],
+            )
+
+    monkeypatch.setattr(bulk.other_sources, "apply_group", apply_uv)
+    monkeypatch.setattr(bulk, "gates", gate)
+
+    bulk.apply_group(tmp_path, rows, {}, lambda: None)
+
+    assert [row["status"] for row in rows] == [
+        "dropped",
+        "dropped",
+        "dropped",
+        "dropped",
+        "applied",
+        "applied",
+    ]
+    assert lock.read_text(encoding="utf-8") == "third\n"
+    assert gate_trees == [
+        "base\n",
+        "first\n",
+        "base\n",
+        "base\n",
+        "second\n",
+        "base\n",
+        "third\n",
+    ]
+
+
 def test_apply_discovery_uses_a_private_checkout_of_the_planned_commit(
     tmp_path, monkeypatch
 ):
@@ -1035,6 +1127,36 @@ def test_gates_classifies_uv_sync_failure_for_baseline_verification(
     monkeypatch.setattr(bulk, "command", fail_sync)
     with pytest.raises(expected):
         bulk.gates(tmp_path)
+
+
+def test_gates_classifies_private_sync_stderr_from_real_command_wrapper(
+    tmp_path, monkeypatch, capsys
+):
+    (tmp_path / "uv.lock").write_text("version = 1")
+    marker = "not" + "-a-real-sync-secret"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_mise = bin_dir / "mise"
+    fake_mise.write_text(
+        "#!" + sys.executable + "\n"
+        "import sys\n"
+        "print('temporary failure resolving package index "
+        + marker
+        + "', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
+
+    with pytest.raises(bulk.other_sources.ResolverInfrastructureError) as error:
+        bulk.gates(tmp_path)
+
+    out, err = capsys.readouterr()
+    assert marker not in str(error.value) + out + err
+    assert "Cannot synchronize the verification environment" in str(error.value)
+    assert out + err == ""
 
 
 @pytest.mark.parametrize("exit_code", [1, 73])

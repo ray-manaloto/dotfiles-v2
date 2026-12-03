@@ -143,6 +143,128 @@ def test_sigterm_terminates_term_ignoring_grandchild_after_leader_exits() -> Non
         os.kill(grandchild_pid, 0)
 
 
+def test_sigterm_between_spawn_and_registration_reaps_child() -> None:
+    script = (
+        "import os,signal,subprocess,sys\n"
+        f"sys.path.insert(0, {str(TASKS_PY)!r})\n"
+        "import deps_bulk_cancel as cancellation\n"
+        "real_popen = subprocess.Popen\n"
+        "spawned = {}\n"
+        "def spawn_then_signal(*args, **kwargs):\n"
+        "  child = real_popen(*args, **kwargs)\n"
+        "  spawned['pid'] = child.pid\n"
+        "  os.kill(os.getpid(), signal.SIGTERM)\n"
+        "  return child\n"
+        "cancellation.subprocess.Popen = spawn_then_signal\n"
+        "try:\n"
+        "  with cancellation.cancellation_boundary():\n"
+        "    with cancellation.managed_popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)']):\n"
+        "      raise AssertionError('child unexpectedly yielded')\n"
+        "except cancellation.CancellationRequested:\n"
+        "  try: os.kill(spawned['pid'], 0)\n"
+        "  except ProcessLookupError: raise SystemExit(7)\n"
+        "  raise SystemExit(8)\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=5
+    )
+
+    assert process.returncode == 7, process.stderr
+
+
+def test_repeated_sigterm_during_cleanup_still_escalates_and_unregisters() -> None:
+    script = (
+        "import os,signal,subprocess,sys,threading\n"
+        f"sys.path.insert(0, {str(TASKS_PY)!r})\n"
+        "import deps_bulk_cancel as cancellation\n"
+        "cancellation._GROUP_TERM_GRACE_SECONDS = 0.15\n"
+        "child_pid = None\n"
+        "child = None\n"
+        "try:\n"
+        "  with cancellation.cancellation_boundary():\n"
+        "    with cancellation.managed_popen([sys.executable, '-c', "
+        "'import signal,time,os; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print(os.getpid(), flush=True); time.sleep(30)'], stdout=-1, text=True) as child:\n"
+        "      child_pid = int(child.stdout.readline())\n"
+        "      threading.Timer(0.05, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()\n"
+        "      threading.Timer(0.08, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()\n"
+        "      child.wait()\n"
+        "except cancellation.CancellationRequested:\n"
+        "  try: os.kill(child_pid, 0)\n"
+        "  except ProcessLookupError: pass\n"
+        "  else: raise SystemExit(9)\n"
+        "  if child in cancellation._ACTIVE_CHILDREN: raise SystemExit(10)\n"
+        "  raise SystemExit(7)\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=5
+    )
+
+    assert process.returncode == 7, process.stderr
+
+
+def test_inventory_invocations_use_managed_runner(tmp_path, monkeypatch) -> None:
+    import contextlib
+    import json
+
+    inventory = load_module("deps_bulk_mise_inventory")
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        output = (
+            json.dumps(
+                {
+                    "toy": {
+                        "requested": "1.0.0",
+                        "current": "1.0.0",
+                        "latest": "1.1.0",
+                        "bump": None,
+                    }
+                }
+            )
+            if command[1] == "outdated"
+            else ""
+        )
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(inventory.cancellation, "run", run)
+    monkeypatch.setattr(inventory, "_host_os", lambda: "linux")
+    monkeypatch.setattr(inventory, "_host_arch", lambda: "x64")
+
+    @contextlib.contextmanager
+    def isolated(_config_dir, _env_name, _prefix):
+        scratch = tmp_path / "scratch"
+        scratch.mkdir(exist_ok=True)
+        (scratch / "config.toml").write_text('[tools]\ntoy = "1.0.0"\n')
+        yield scratch, {}
+
+    rows, error = inventory._query_environment(
+        tmp_path,
+        "fixture",
+        [
+            {
+                "name": "toy",
+                "config_file": "config.toml",
+                "arch": ["arm64"],
+                "os": ["windows"],
+            }
+        ],
+        "/mise",
+        isolated,
+    )
+
+    assert error is None
+    assert rows
+    assert [command[1] for command in calls] == [
+        "config",
+        "config",
+        "outdated",
+        "outdated",
+    ]
+
+
 def test_git_rollback_restores_tracked_old_sidecar_graph(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     old_relative = "locks/pypi-ruff/1.0.0"

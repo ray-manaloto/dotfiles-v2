@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 import re
 import shutil
 import signal
+import sys
 import tempfile
 import tomllib
-import uuid
 import warnings
-from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -264,6 +264,22 @@ def _verify_npm_identity(
         raise ValueError(
             f"aube sidecar root dependency does not match {package}@{version}: {relative}"
         )
+    packages = lock_data.get("packages") if isinstance(lock_data, dict) else None
+    snapshots = lock_data.get("snapshots") if isinstance(lock_data, dict) else None
+    package_version = root_pin[1].split("(", 1)[0]
+    package_key = f"{package}@{package_version}"
+    snapshot_key = f"{package}@{root_pin[1]}"
+    if (
+        not isinstance(packages, dict)
+        or not isinstance(snapshots, dict)
+        or not isinstance(packages.get(package_key), dict)
+        or not isinstance(packages[package_key].get("resolution"), dict)
+        or not isinstance(snapshots.get(snapshot_key), dict)
+    ):
+        raise ValueError(
+            f"aube sidecar root dependency does not resolve to package and snapshot "
+            f"records for {package}@{version}: {relative}"
+        )
 
 
 def _aube_root_dependencies(data: Any, relative: str) -> dict[str, tuple[str, str]]:
@@ -348,37 +364,63 @@ def _verify_pypi_identity(
     root_dependencies = root.get("dependencies", [])
     metadata = root.get("metadata", {})
     required = metadata.get("requires-dist", []) if isinstance(metadata, dict) else None
-    lock_dependency = (
-        any(
-            isinstance(item, dict)
-            and _normalized_distribution(str(item.get("name", ""))) == normalized
+    root_edges = (
+        [
+            item
             for item in root_dependencies
-        )
-        if isinstance(root_dependencies, list)
-        else False
-    )
-    metadata_dependency = (
-        any(
-            isinstance(item, dict)
+            if isinstance(item, dict)
             and _normalized_distribution(str(item.get("name", ""))) == normalized
-            and item.get("specifier") == f"=={version}"
-            for item in required
-        )
-        if isinstance(required, list)
-        else False
+        ]
+        if isinstance(root_dependencies, list)
+        else []
     )
-    if not lock_dependency or not metadata_dependency:
+    metadata_edges = (
+        [
+            item
+            for item in required
+            if isinstance(item, dict)
+            and _normalized_distribution(str(item.get("name", ""))) == normalized
+        ]
+        if isinstance(required, list)
+        else []
+    )
+    if (
+        len(root_edges) != 1
+        or len(metadata_edges) != 1
+        or metadata_edges[0].get("specifier") != f"=={version}"
+    ):
         raise ValueError(
             f"uv sidecar root dependency does not match {package}=={version}: {relative}"
         )
-    if not any(
-        isinstance(item, dict)
+    edge = root_edges[0]
+    edge_version = edge.get("version")
+    if edge_version is not None and edge_version != version:
+        raise ValueError(
+            f"uv sidecar root edge resolves to {package}=={edge_version}, "
+            f"expected {version}: {relative}"
+        )
+    matching_records = [
+        item
+        for item in packages
+        if isinstance(item, dict)
         and _normalized_distribution(str(item.get("name", ""))) == normalized
         and item.get("version") == version
-        for item in packages
-    ):
+    ]
+    if len(matching_records) != 1:
         raise ValueError(
-            f"uv sidecar lock does not contain {package}=={version}: {relative}"
+            f"uv sidecar lock does not uniquely resolve {package}=={version}: {relative}"
+        )
+    source = matching_records[0].get("source")
+    if not isinstance(source, dict) or source.get("virtual") == ".":
+        raise ValueError(
+            f"uv sidecar resolved package has invalid source for {package}=={version}: "
+            f"{relative}"
+        )
+    edge_source = edge.get("source")
+    if edge_source is not None and edge_source != source:
+        raise ValueError(
+            f"uv sidecar root edge source does not match resolved package for "
+            f"{package}=={version}: {relative}"
         )
 
 
@@ -419,6 +461,50 @@ def _copy_directory(source: Path, destination: Path) -> None:
                 temp.unlink(missing_ok=True)
 
 
+def _copy_directory_into_fd(source: Path, destination_fd: int) -> None:
+    """Copy a validated graph through a pinned destination directory handle."""
+    directory_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
+    for entry in sorted(source.iterdir(), key=lambda path: path.name):
+        if entry.is_symlink():
+            raise ValueError(f"refusing symlink in sidecar source: {entry.name}")
+        mode = entry.stat(follow_symlinks=False).st_mode
+        if entry.is_dir():
+            os.mkdir(entry.name, mode=mode & 0o777, dir_fd=destination_fd)
+            child_fd = os.open(entry.name, directory_flags, dir_fd=destination_fd)
+            try:
+                _copy_directory_into_fd(entry, child_fd)
+                os.fchmod(child_fd, mode & 0o777)
+            finally:
+                os.close(child_fd)
+            continue
+        if not entry.is_file():
+            raise ValueError(f"refusing non-file in sidecar source: {entry.name}")
+        source_fd = os.open(entry, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        destination_child_fd = -1
+        try:
+            source_stat = os.fstat(source_fd)
+            destination_child_fd = os.open(
+                entry.name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                source_stat.st_mode & 0o777,
+                dir_fd=destination_fd,
+            )
+            with os.fdopen(source_fd, "rb") as input_stream:
+                source_fd = -1
+                with os.fdopen(destination_child_fd, "wb") as output_stream:
+                    destination_child_fd = -1
+                    shutil.copyfileobj(input_stream, output_stream)
+                    output_stream.flush()
+                    os.fchmod(output_stream.fileno(), source_stat.st_mode & 0o777)
+        finally:
+            if source_fd >= 0:
+                os.close(source_fd)
+            if destination_child_fd >= 0:
+                os.close(destination_child_fd)
+
+
 def _retired_staging_parent(config_dir: Path) -> Path:
     """Find an ignored same-filesystem staging parent for retired lock graphs."""
     config_root = config_dir.resolve(strict=True)
@@ -443,6 +529,51 @@ def _retired_staging_parent(config_dir: Path) -> Path:
     return config_dir
 
 
+def _rename_noreplace(
+    source_parent_fd: int,
+    source_name: str,
+    destination_parent_fd: int,
+    destination_name: str,
+) -> None:
+    """Atomically rename without replacing an existing destination."""
+    source = os.fsencode(source_name)
+    destination = os.fsencode(destination_name)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
+        renameatx = libc.renameatx_np
+        renameatx.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        renameatx.restype = ctypes.c_int
+        # Darwin's RENAME_EXCL.
+        result = renameatx(
+            source_parent_fd, source, destination_parent_fd, destination, 0x00000004
+        )
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        renameat2 = libc.renameat2
+        renameat2.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        renameat2.restype = ctypes.c_int
+        # Linux's RENAME_NOREPLACE.
+        result = renameat2(
+            source_parent_fd, source, destination_parent_fd, destination, 0x00000001
+        )
+    else:
+        raise OSError("filesystem does not provide atomic no-replace rename")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination_name)
+
+
 def publish_sidecars(
     target_config: Path,
     scratch_config: Path,
@@ -450,14 +581,15 @@ def publish_sidecars(
     *,
     repo_root: Path | None = None,
     owned_directories: list[tuple[str, int, int]] | None = None,
+    obsolete_directories: list[tuple[str, int, int]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Copy selected lock sidecars from the resolved scratch config to the target.
 
     Lock entries are the authority for old/new version directories. Only sidecar
     files under those selected directories may differ between the scratch tree
     and the target. Digests in each selected lock entry are verified before any
-    target mutation. New directories are staged before their lock is published;
-    callers remove the returned obsolete directories only after replacing locks.
+    target mutation. New directories are atomically installed without replacement;
+    callers prune captured obsolete identities only after replacing locks.
     """
     target_config = Path(target_config)
     scratch_config = Path(scratch_config)
@@ -529,6 +661,17 @@ def publish_sidecars(
                 + ", ".join(sorted(owners))
             )
 
+    if obsolete_directories is not None:
+        for directory in sorted(delete_dirs):
+            path = _directory(target_config, directory)
+            try:
+                identity = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if path.is_symlink() or not path.is_dir():
+                raise ValueError(f"obsolete sidecar is not a directory: {directory}")
+            obsolete_directories.append((directory, identity.st_dev, identity.st_ino))
+
     # Never modify a directory still named by the old lock. Sidecars are
     # content-addressed and a changed digest at the same path would make an
     # interrupted publication break the currently published lock.
@@ -564,13 +707,15 @@ def publish_sidecars(
                 f"refusing to overwrite pre-existing unreferenced sidecar: {directory}"
             )
 
-    # Build every new graph away from its published path. Claim each final
-    # directory with atomic mkdir so a racing writer is never overwritten.
+    # Copy into a unique private sibling directory, then install with an atomic
+    # no-replace rename. The live destination is never opened for writing.
     created_dirs: list[str] = []
     if owned_directories is None:
         owned_directories = []
     owned_start = len(owned_directories)
-    staging_root: Path | None = None
+    directory_flags = (
+        os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    )
     try:
         for directory in sorted(new_dirs):
             source = _directory(scratch_config, directory)
@@ -582,48 +727,77 @@ def publish_sidecars(
                     if ref["path"] == directory:
                         _verify_sidecar(target_config, ref)
                 continue
-            if staging_root is None:
-                staging_root = Path(
-                    tempfile.mkdtemp(
-                        prefix="deps-bulk-staged-",
-                        dir=_retired_staging_parent(target_config),
-                    )
-                )
-            staged = staging_root / str(len(created_dirs))
-            _copy_directory(source, staged)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            # mkdir is an atomic no-replace claim. Block signals until its
-            # filesystem identity is recorded so rollback can never delete a
-            # competing writer's directory.
+            parent_fd = -1
+            stage_fd = -1
+            graph_fd = -1
+            stage_root = Path(
+                tempfile.mkdtemp(prefix=".deps-bulk-stage-", dir=destination.parent)
+            )
+            stage_identity = stage_root.stat(follow_symlinks=False)
+            graph_name = "graph"
             previous_mask = signal.pthread_sigmask(
                 signal.SIG_BLOCK,
                 {signal.SIGTERM, signal.SIGINT, signal.SIGHUP},
             )
             try:
-                destination.mkdir()
-                identity = destination.stat(follow_symlinks=False)
+                stage_fd = os.open(stage_root, directory_flags)
+                opened_stage = os.fstat(stage_fd)
+                if (opened_stage.st_dev, opened_stage.st_ino) != (
+                    stage_identity.st_dev,
+                    stage_identity.st_ino,
+                ):
+                    raise ValueError("sidecar staging directory changed before copy")
+                os.mkdir(graph_name, mode=0o700, dir_fd=stage_fd)
+                graph_fd = os.open(graph_name, directory_flags, dir_fd=stage_fd)
+                _copy_directory_into_fd(source, graph_fd)
+                os.fsync(graph_fd)
+                identity = os.fstat(graph_fd)
+                current_stage_graph = os.stat(
+                    graph_name, dir_fd=stage_fd, follow_symlinks=False
+                )
+                if (current_stage_graph.st_dev, current_stage_graph.st_ino) != (
+                    identity.st_dev,
+                    identity.st_ino,
+                ):
+                    raise ValueError(
+                        f"sidecar staging graph changed during copy: {directory}"
+                    )
+                parent_fd = os.open(destination.parent, directory_flags)
+                _rename_noreplace(stage_fd, graph_name, parent_fd, destination.name)
+                current = os.stat(
+                    destination.name, dir_fd=parent_fd, follow_symlinks=False
+                )
+                if (current.st_dev, current.st_ino) != (
+                    identity.st_dev,
+                    identity.st_ino,
+                ):
+                    raise ValueError(
+                        f"sidecar destination changed during install: {directory}"
+                    )
                 owned_directories.append((directory, identity.st_dev, identity.st_ino))
                 created_dirs.append(directory)
             finally:
+                if graph_fd >= 0:
+                    os.close(graph_fd)
+                if parent_fd >= 0:
+                    os.close(parent_fd)
+                if stage_fd >= 0:
+                    os.close(stage_fd)
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-            _copy_directory(staged, destination)
-            shutil.rmtree(staged)
+                if stage_root.exists():
+                    current_root = stage_root.stat(follow_symlinks=False)
+                    if (current_root.st_dev, current_root.st_ino) == (
+                        stage_identity.st_dev,
+                        stage_identity.st_ino,
+                    ):
+                        shutil.rmtree(stage_root)
     except BaseException:
-        for directory, device, inode in reversed(owned_directories[owned_start:]):
-            path = _directory(target_config, directory)
-            try:
-                identity = path.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if (identity.st_dev, identity.st_ino) == (device, inode):
-                shutil.rmtree(path)
-        if staging_root is not None:
-            with suppress(OSError):
-                shutil.rmtree(staging_root)
+        discard_staged_sidecars(
+            target_config,
+            owned_directories[owned_start:],
+        )
         raise
-    if staging_root is not None:
-        with suppress(OSError):
-            staging_root.rmdir()
 
     return sorted(delete_dirs), created_dirs
 
@@ -646,125 +820,98 @@ def _assert_repository_target(repo_root: Path, target: Path) -> None:
             raise ValueError("mise sidecar target resolves outside the worktree")
 
 
-def cleanup_old_sidecars(
+def _remove_owned_sidecar(
     target_config: Path,
-    directories: list[str],
-) -> Path | None:
-    """Retire obsolete graphs after replacement locks have been published.
-
-    First move every obsolete graph out of its lock path. If any move fails,
-    restore the moves already made and let the caller roll the lock publication
-    back. Once all moves succeed the replacement lock graph is live; failure to
-    remove a retired graph is only a cleanup warning and must not make the
-    caller restore the old locks after their graphs have been retired.
-    """
-    referenced = {ref["path"] for ref in _lock_refs(target_config)}
-    retired: list[tuple[Path, Path, Path]] = []
-    staging_root: Path | None = None
-    recovery_root: Path | None = None
+    directory: str,
+    device: int,
+    inode: int,
+    *,
+    prefix: str,
+) -> None:
+    """Quarantine by atomic rename, verify identity, then remove the graph."""
+    path = _directory(target_config, directory)
     try:
-        for directory in sorted(set(directories)):
-            if directory in referenced:
-                raise ValueError(
-                    f"cannot remove sidecar still referenced by a published lock: {directory}"
-                )
-            path = _directory(target_config, directory)
-            if not path.exists():
-                continue
-            # Keep the move on the same filesystem so this step is atomic.
-            if staging_root is None:
-                staging_parent = _retired_staging_parent(target_config)
-                staging_root = Path(
-                    tempfile.mkdtemp(
-                        prefix="deps-bulk-retired-",
-                        dir=staging_parent,
-                    )
-                )
-                recovery_root = Path(
-                    tempfile.mkdtemp(
-                        prefix="deps-bulk-recovery-",
-                        dir=staging_parent,
-                    )
-                )
-            staged = staging_root / uuid.uuid4().hex
-            assert recovery_root is not None
-            backup = recovery_root / uuid.uuid4().hex
-            shutil.copytree(path, backup, symlinks=False)
-            retired.append((path, staged, backup))
-            os.replace(path, staged)
-    except BaseException as exc:
-        restore_errors: list[OSError] = []
-        for original, staged, _backup in reversed(retired):
-            try:
-                if staged.exists():
-                    original.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(staged, original)
-            except OSError as restore_exc:
-                restore_errors.append(restore_exc)
-        if staging_root is not None:
-            with suppress(OSError):
-                staging_root.rmdir()
-        if recovery_root is not None and not restore_errors:
-            with suppress(OSError):
-                shutil.rmtree(recovery_root)
-        if restore_errors:
-            exc.add_note(
-                "could not restore every retired sidecar: "
-                + "; ".join(str(error) for error in restore_errors)
-            )
-        raise
+        current = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError(f"sidecar is no longer a directory: {directory}")
+    if (current.st_dev, current.st_ino) != (device, inode):
+        return
 
-    # All active old paths are now safely retired. Removing these private
-    # staging directories cannot affect the newly published lock graph.
-    if staging_root is not None:
+    quarantine = Path(
+        tempfile.mkdtemp(prefix=prefix, dir=_retired_staging_parent(target_config))
+    )
+    quarantine_identity = quarantine.stat(follow_symlinks=False)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    parent_fd = quarantine_fd = -1
+    try:
+        parent_fd = os.open(path.parent, flags)
+        quarantine_fd = os.open(quarantine, flags)
+        previous_mask = signal.pthread_sigmask(
+            signal.SIG_BLOCK,
+            {signal.SIGTERM, signal.SIGINT, signal.SIGHUP},
+        )
         try:
-            shutil.rmtree(staging_root)
-        except (InterruptedError, KeyboardInterrupt) as exc:
-            restore_errors: list[OSError] = []
-            for original, _staged, backup in retired:
-                try:
-                    original.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(
-                        backup,
-                        original,
-                        dirs_exist_ok=True,
-                        symlinks=False,
-                    )
-                except OSError as restore_exc:
-                    restore_errors.append(restore_exc)
-            if restore_errors:
-                exc.add_note(
-                    "could not restore every retired sidecar: "
-                    + "; ".join(str(error) for error in restore_errors)
-                )
-            elif recovery_root is not None:
-                with suppress(OSError):
-                    shutil.rmtree(recovery_root)
-            raise
+            _rename_noreplace(parent_fd, path.name, quarantine_fd, "graph")
+            moved = os.stat("graph", dir_fd=quarantine_fd, follow_symlinks=False)
+            if (moved.st_dev, moved.st_ino) != (device, inode):
+                _rename_noreplace(quarantine_fd, "graph", parent_fd, path.name)
+                return
+        except FileNotFoundError:
+            return
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        # The verified graph has left its tracked path. Cleanup failure leaves
+        # only that graph in the private ignored quarantine for later recovery.
+        shutil.rmtree(quarantine / "graph")
+    finally:
+        if quarantine_fd >= 0:
+            os.close(quarantine_fd)
+        if parent_fd >= 0:
+            os.close(parent_fd)
+        try:
+            current_quarantine = quarantine.stat(follow_symlinks=False)
+            if (current_quarantine.st_dev, current_quarantine.st_ino) == (
+                quarantine_identity.st_dev,
+                quarantine_identity.st_ino,
+            ):
+                quarantine.rmdir()
         except OSError:
+            pass
+
+
+def prune_obsolete_sidecars(
+    target_config: Path,
+    directories: list[tuple[str, int, int]],
+) -> None:
+    """Best-effort prune old graphs after lock publication has committed."""
+    referenced = {ref["path"] for ref in _lock_refs(target_config)}
+    for directory, device, inode in directories:
+        if directory in referenced:
             warnings.warn(
-                "mise replacement locks were published, but an obsolete sidecar "
-                "could not be fully removed",
+                f"mise obsolete sidecar remains referenced and was retained: {directory}",
                 RuntimeWarning,
                 stacklevel=2,
             )
-    return recovery_root
-
-
-def finalize_retired_sidecars(recovery_root: Path | None) -> None:
-    """Discard old graph recovery copies after lock publication is committed."""
-    if recovery_root is None:
-        return
-    try:
-        shutil.rmtree(recovery_root)
-    except InterruptedError, KeyboardInterrupt:
-        raise
-    except OSError:
-        warnings.warn(
-            "mise sidecar recovery copies could not be fully removed",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+            continue
+        try:
+            _remove_owned_sidecar(
+                target_config,
+                directory,
+                device,
+                inode,
+                prefix="deps-bulk-retired-",
+            )
+        except InterruptedError, KeyboardInterrupt:
+            raise
+        except OSError as exc:
+            warnings.warn(
+                f"mise replacement locks were published, but obsolete sidecar "
+                f"cleanup failed for {directory}: {exc}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
 
 def discard_staged_sidecars(
@@ -778,10 +925,14 @@ def discard_staged_sidecars(
             raise ValueError(
                 f"cannot discard sidecar still referenced by a published lock: {directory}"
             )
-        path = _directory(target_config, directory)
+        _directory(target_config, directory)
         try:
-            identity = path.stat(follow_symlinks=False)
+            _remove_owned_sidecar(
+                target_config,
+                directory,
+                device,
+                inode,
+                prefix="deps-bulk-rollback-",
+            )
         except FileNotFoundError:
             continue
-        if (identity.st_dev, identity.st_ino) == (device, inode):
-            shutil.rmtree(path)

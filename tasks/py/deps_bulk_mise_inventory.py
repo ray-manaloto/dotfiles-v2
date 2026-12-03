@@ -21,6 +21,11 @@ _VERSION_PARTS = re.compile(r"^[v=\s]*(\d+(?:\.\d+)*)(.*)$")
 _DATE_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _IMMUTABLE_CPP_STANDARD = "pypi:ray-manaloto/cpp-standard#subdirectory=python/repo"
 _IMPLEMENTATION_ROOT = Path(__file__).resolve().parents[2]
+_TASKS_PY = Path(__file__).resolve().parent
+if str(_TASKS_PY) not in sys.path:
+    sys.path.insert(0, str(_TASKS_PY))
+import deps_bulk_cancel as cancellation  # noqa: E402
+
 _GENERATED_LIB = _IMPLEMENTATION_ROOT / "unix/home/.config/mise/lib"
 if str(_GENERATED_LIB) not in sys.path:
     sys.path.insert(0, str(_GENERATED_LIB))
@@ -472,7 +477,7 @@ def _query_environment(
                         _host_arch(),
                     ]
                     try:
-                        arch_process = subprocess.run(
+                        arch_process = cancellation.run(
                             arch_command,
                             cwd=scratch,
                             env=env,
@@ -508,7 +513,7 @@ def _query_environment(
                     os_value,
                 ]
                 try:
-                    process = subprocess.run(
+                    process = cancellation.run(
                         command,
                         cwd=scratch,
                         env=env,
@@ -537,7 +542,7 @@ def _query_environment(
                 command.extend(names)
                 command.append("--json")
                 try:
-                    process = subprocess.run(
+                    process = cancellation.run(
                         command,
                         cwd=scratch,
                         env=env,

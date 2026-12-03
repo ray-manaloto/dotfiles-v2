@@ -294,7 +294,7 @@ def _docker_resolve(site):
 
 
 def image_digest(ref):
-    run = subprocess.run(
+    run = cancellation.run(
         ["docker", "buildx", "imagetools", "inspect", ref],
         capture_output=True,
         check=True,

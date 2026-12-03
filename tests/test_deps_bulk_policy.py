@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import load_module
@@ -38,6 +39,26 @@ def test_read_config_parses_comments_unquoted_keys_and_trailing_commas(
 
     assert config["packageRules"][0]["matchDepNames"] == ["tool"]
     assert config["packageRules"][0]["dependencyDashboardApproval"] is True
+
+
+def test_read_config_uses_managed_child_runner(tmp_path, monkeypatch) -> None:
+    root = _project(tmp_path, "{packageRules: []}")
+    calls = []
+    monkeypatch.setattr(
+        deps_bulk_policy.shutil,
+        "which",
+        lambda name: f"/tools/{name}" if name in {"node", "renovate"} else None,
+    )
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(stdout='{"packageRules": []}')
+
+    monkeypatch.setattr(deps_bulk_policy.cancellation, "run", run)
+
+    assert deps_bulk_policy.read_config(root) == {"packageRules": []}
+    assert calls[0][0][:2] == ["/tools/node", "-e"]
+    assert calls[0][1]["input"] == "{packageRules: []}"
 
 
 def test_policy_skips_major_and_held_items_but_explicit_only_can_select_hold(

@@ -1633,6 +1633,83 @@ def test_uv_direct_candidate_is_blocked_by_held_unselected_closure_member(
     assert "held by Renovate approval" in direct["reason"]
 
 
+def test_uv_exclusion_normalizes_pep503_name_in_transitive_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "renovate.json5").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\ndependencies = ["consumer-pkg==1.0"]\n', encoding="utf-8"
+    )
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\n[[package]]\nname = "pydantic-core"\nversion = "1.0"\n',
+        encoding="utf-8",
+    )
+
+    def resolve(
+        _repo: Path,
+        _project: dict[str, Any],
+        *,
+        upgrade_packages: list[str] | None = None,
+        direct_updates: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        if not direct_updates:
+            return []
+        return [
+            {
+                "name": "pydantic_core",
+                "source": "uv-lock",
+                "old": "1.0",
+                "new": "1.1",
+                "version_records_old": [
+                    {
+                        "version": "1.0",
+                        "marker": None,
+                        "source_id": "registry-id",
+                        "requires_python": None,
+                    }
+                ],
+                "version_records_new": [
+                    {
+                        "version": "1.1",
+                        "marker": None,
+                        "source_id": "registry-id",
+                        "requires_python": None,
+                    }
+                ],
+                "status": "outdated",
+                "source_status": "outdated",
+            }
+        ]
+
+    monkeypatch.setattr(deps_bulk_sources, "_uv_lock_items", resolve)
+    consumer = {
+        "name": "consumer-pkg",
+        "source": "uv-package",
+        "old": "1.0",
+        "new": "1.1",
+        "status": "selected",
+        "source_status": "outdated",
+    }
+    rows: list[dict[str, Any]] = [consumer]
+
+    deps_bulk_sources.resolve_uv_closures(
+        tmp_path,
+        rows,
+        only=[],
+        exclude=["pydantic_core"],
+        include_majors=False,
+        include_held=False,
+    )
+
+    assert consumer["status"] == "dropped"
+    assert "excluded by --exclude" in consumer["reason"]
+    assert not any(
+        row.get("name") == "pydantic_core" and row.get("status") == "selected"
+        for row in rows
+    )
+
+
 def test_uv_lock_discovery_classifies_missing_executable_as_subprocess_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

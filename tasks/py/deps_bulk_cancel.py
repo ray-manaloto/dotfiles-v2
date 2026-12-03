@@ -136,13 +136,25 @@ def rollback_boundary() -> Generator[None]:
 def managed_popen(*args: Any, **kwargs: Any) -> Generator[subprocess.Popen[Any]]:
     """Track a child process group so the active cancellation boundary can stop it."""
     kwargs.setdefault("start_new_session", True)
-    child = subprocess.Popen(*args, **kwargs)
-    _ACTIVE_CHILDREN.add(child)
+    child: subprocess.Popen[Any] | None = None
     try:
+        # A termination arriving after Popen has created the session but before
+        # registration would leave an unowned process group. Defer it through
+        # both operations; the outer finally can then reap the registered child.
+        with rollback_boundary():
+            child = subprocess.Popen(*args, **kwargs)
+            _ACTIVE_CHILDREN.add(child)
+        assert child is not None
         yield child
     finally:
-        _finish_child(child)
-        _ACTIVE_CHILDREN.discard(child)
+        if child is not None:
+            # Repeated TERM/HUP/INT must not interrupt escalation, wait, or
+            # registry removal while a caller is already unwinding cancellation.
+            with rollback_boundary():
+                try:
+                    _finish_child(child)
+                finally:
+                    _ACTIVE_CHILDREN.discard(child)
 
 
 def _signal_child(child: subprocess.Popen[Any]) -> None:

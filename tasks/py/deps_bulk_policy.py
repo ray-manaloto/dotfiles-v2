@@ -8,7 +8,6 @@ import fnmatch
 import json
 import re
 import shutil
-import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -17,6 +16,11 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 _APT_ARCH_VERSION = re.compile(r"(?:^|[,;]\s*)(amd64|arm64)=([^,;\s]+)", re.IGNORECASE)
+_TASKS_PY = Path(__file__).resolve().parent
+if str(_TASKS_PY) not in sys.path:
+    sys.path.insert(0, str(_TASKS_PY))
+import deps_bulk_cancel as cancellation  # noqa: E402
+
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'\x00-\x1f]+", re.IGNORECASE)
 _ABSOLUTE_PATH = re.compile(
@@ -70,7 +74,7 @@ def read_config(root: Path) -> dict[str, Any]:
         raise RuntimeError(
             "reading renovate.json5 requires the locked Node Renovate tool and Node.js"
         )
-    result = subprocess.run(
+    result = cancellation.run(
         [node, "-e", _NODE_JSON5, str(Path(renovate).resolve())],
         input=path.read_text(encoding="utf-8"),
         text=True,
@@ -168,6 +172,22 @@ def _row_aliases(row: dict[str, Any]) -> set[str]:
     return aliases
 
 
+def _uv_policy_name(value: str) -> str:
+    target = value.strip()
+    if ":" in target:
+        prefix, suffix = target.split(":", 1)
+        if prefix.casefold() in {"uv-lock", "uv-package"}:
+            target = suffix
+    return re.sub(r"[-_.]+", "-", target).casefold()
+
+
+def _policy_aliases(row: dict[str, Any]) -> set[str]:
+    aliases = _row_aliases(row)
+    if row.get("source") in {"uv-package", "uv-lock"}:
+        return {_uv_policy_name(alias) for alias in aliases}
+    return aliases
+
+
 def _pattern_matches(name: str, pattern: str) -> bool:
     """Match Renovate exact, glob, and slash-delimited regex pattern forms."""
     if pattern.startswith("/") and pattern.endswith("/") and len(pattern) > 2:
@@ -243,7 +263,7 @@ def _unique_only_aliases(rows: list[dict[str, Any]]) -> dict[str, set[tuple[str,
     identities: dict[str, set[tuple[str, ...]]] = {}
     for row in rows:
         identity = _row_identity(row)
-        for alias in _row_aliases(row):
+        for alias in _policy_aliases(row):
             identities.setdefault(alias, set()).add(identity)
     return identities
 
@@ -471,22 +491,29 @@ def plan(
     approval_rules = _approval_rules(config)
     only_names = {name.casefold() for name in only}
     exclude_names = {name.casefold() for name in exclude}
+    uv_only_names = {_uv_policy_name(name) for name in only}
+    uv_exclude_names = {_uv_policy_name(name) for name in exclude}
     aliases = _unique_only_aliases(rows)
     planned = []
     for original in rows:
         row = dict(original)
         name = str(row.get("name", ""))
-        normalized = name.casefold()
-        row_aliases = _row_aliases(row)
+        is_uv = row.get("source") in {"uv-package", "uv-lock"}
+        normalized = _uv_policy_name(name) if is_uv else name.casefold()
+        selection_only_names = uv_only_names if is_uv else only_names
+        selection_exclude_names = uv_exclude_names if is_uv else exclude_names
+        row_aliases = _policy_aliases(row)
         explicit_aliases = {
             alias for alias in row_aliases if len(aliases.get(alias, set())) == 1
         }
-        explicit = normalized in only_names or bool(
-            explicit_aliases.intersection(only_names)
+        explicit = normalized in selection_only_names or bool(
+            explicit_aliases.intersection(selection_only_names)
         )
         members = _member_names(row)
-        matched_exclusions = members.intersection(exclude_names)
-        matched_only_members = members.intersection(only_names)
+        if is_uv:
+            members = {_uv_policy_name(member) for member in members}
+        matched_exclusions = members.intersection(selection_exclude_names)
+        matched_only_members = members.intersection(selection_only_names)
         # Keep the adapter's source status authoritative. Adapters may expose a
         # normalized `status` for table display while retaining an upstream
         # error/unknown result in `source_status`; policy filters must never
@@ -507,7 +534,9 @@ def plan(
         elif source_status in {"observed", "approved", "held"}:
             row["status"] = source_status
             row.setdefault("reason", "read-only Renovate dashboard observation")
-        elif normalized in exclude_names or row_aliases.intersection(exclude_names):
+        elif normalized in selection_exclude_names or row_aliases.intersection(
+            selection_exclude_names
+        ):
             row.update(status="skipped", reason="excluded by --exclude")
         elif matched_exclusions:
             names = ", ".join(sorted(matched_exclusions))
@@ -515,7 +544,7 @@ def plan(
                 status="skipped",
                 reason=f"indivisible aggregate excluded by member: {names}",
             )
-        elif only_names and not explicit:
+        elif selection_only_names and not explicit:
             if matched_only_members:
                 row.update(
                     status="skipped",

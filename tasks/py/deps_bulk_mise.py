@@ -1395,9 +1395,8 @@ def _publish_lock_changes(
                         raise RuntimeError(
                             f"mise lock changed options metadata for {tool} in {relative.name}"
                         )
-    obsolete_sidecars: list[str] = []
+    obsolete_sidecars: list[tuple[str, int, int]] = []
     owned_sidecars: list[tuple[str, int, int]] = []
-    recovery_root: Path | None = None
     sidecar_publisher: Any | None = None
     # Check managed bytes before staging any sidecar. A later check catches
     # edits made while sidecars were copied.
@@ -1422,13 +1421,14 @@ def _publish_lock_changes(
             # Keep one SIGTERM handler and rollback owner across the entire
             # sidecar-plus-lock publication window.
             if sidecar_publisher is not None:
-                obsolete_sidecars, _created_sidecar_names = (
+                _obsolete_sidecar_names, _created_sidecar_names = (
                     sidecar_publisher.publish_sidecars(
                         config_dir,
                         scratch_config,
                         selected_tools,
                         repo_root=repo_root,
                         owned_directories=owned_sidecars,
+                        obsolete_directories=obsolete_sidecars,
                     )
                 )
             # The resolver ran against a disposable copy. Refuse to publish
@@ -1447,14 +1447,6 @@ def _publish_lock_changes(
                         f"managed mise file changed before publication: {relative}"
                     )
                 _atomic_write(destination, content)
-            # Keep SIGTERM transactional through old graph retirement too.
-            # The isolated config retains a complete backup of every old
-            # sidecar so a cancellation during cleanup can restore it.
-            if sidecar_publisher is not None:
-                recovery_root = sidecar_publisher.cleanup_old_sidecars(
-                    config_dir,
-                    obsolete_sidecars,
-                )
     except BaseException as publish_error:
         restore_errors: list[OSError] = []
         with cancellation.rollback_boundary():
@@ -1492,11 +1484,10 @@ def _publish_lock_changes(
                 + "; ".join(str(error) for error in restore_errors)
             )
         raise
-    # Old graph copies are only cleanup after the lock and sidecar rollback
-    # boundary has closed. If this step is interrupted, the published lock
-    # still points at its complete replacement graph.
+    # Retire old graphs only after the lock transaction has committed. An
+    # interrupted or failed cleanup leaves an unreferenced graph behind.
     if sidecar_publisher is not None:
-        sidecar_publisher.finalize_retired_sidecars(recovery_root)
+        sidecar_publisher.prune_obsolete_sidecars(config_dir, obsolete_sidecars)
 
 
 def _assert_repository_config_path(root: Path, relative: Path) -> None:

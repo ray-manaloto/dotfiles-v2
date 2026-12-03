@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import TASKS_PY_DIR, load_module
@@ -18,6 +19,27 @@ NEXT_SHA = "b" * 40
 DIGEST = "sha256:" + "1" * 64
 NEXT_DIGEST = "sha256:" + "2" * 64
 REPO = Path(__file__).resolve().parents[1]
+
+
+def test_image_digest_uses_managed_child_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(stdout=f"Digest: {DIGEST}\n")
+
+    monkeypatch.setattr(pins.cancellation, "run", run)
+
+    assert pins.image_digest("ghcr.io/example/tool:1.0") == DIGEST
+    assert calls[0][0] == [
+        "docker",
+        "buildx",
+        "imagetools",
+        "inspect",
+        "ghcr.io/example/tool:1.0",
+    ]
 
 
 def test_retag_preserves_release_and_reports_both_commits(tmp_path, monkeypatch):
