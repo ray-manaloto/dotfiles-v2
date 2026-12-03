@@ -319,6 +319,29 @@ checksum_source = "mise-versions"
 url = "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-darwin-aarch64"
 url_api = "https://api.github.com/repos/docker/compose/releases/assets/800558432"
 
+[[tools.doctl]]
+version = "2.14.0"
+backend = "aqua:digitalocean/doctl"
+specifiers = ["2.14.0"]
+
+[tools.doctl."platforms.linux-arm64"]
+checksum = "sha256:60672f3945a77f2ccffe8f5492a3f7b3d06755a6bfb6bf647951e6fad106bc2e"
+checksum_source = "mise-versions"
+url = "https://github.com/digitalocean/doctl/releases/download/v2.14.0/doctl-2.14.0-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/828111021"
+
+[tools.doctl."platforms.linux-x64"]
+checksum = "sha256:d45b5c3fad8b373c4467963a7cb332676d065d0b0228428eccabfc9d84b02e87"
+checksum_source = "mise-versions"
+url = "https://github.com/digitalocean/doctl/releases/download/v2.14.0/doctl-2.14.0-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/828111016"
+
+[tools.doctl."platforms.macos-arm64"]
+checksum = "sha256:99923a04ad5d0725f5c676ef823427a781f219400c93cf6e1933a71801e1234c"
+checksum_source = "mise-versions"
+url = "https://github.com/digitalocean/doctl/releases/download/v2.14.0/doctl-2.14.0-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/digitalocean/doctl/releases/assets/828111010"
+
 [[tools.doppler]]
 version = "3.77.1"
 backend = "github:DopplerHQ/cli"
@@ -1308,6 +1331,24 @@ specifiers = ["0.63.0"]
 uv = { path = "locks/pypi-repowise/0.63.0~f32a6c7c", digest = "sha256:13a896a98c0d542fb063b8cb4b9d244958e5cc97d03cf0b4f642255637cc042a" }
 
 [tools."pypi:repowise".options]
+python = "3.13"
+
+[[tools."pypi:modal"]]
+version = "1.7.0"
+backend = "pypi:modal"
+specifiers = ["1.7.0"]
+uv = { path = "locks/pypi-modal/1.7.0~d0a881d0", digest = "sha256:61f2725d9e6150d7e6d93db8f7a9c72e9de0174bacf28a9c083810a4cb0f6173" }
+
+[tools."pypi:modal".options]
+python = "3.13"
+
+[[tools."pypi:oci-cli"]]
+version = "3.97.1"
+backend = "pypi:oci-cli"
+specifiers = ["3.97.1"]
+uv = { path = "locks/pypi-oci-cli/3.97.1~8060a81c", digest = "sha256:100f5f3ec6ad7d64a3a9f073bb7a4b4f6a2fa42dfe75597a60e9b013ac8dc014" }
+
+[tools."pypi:oci-cli".options]
 python = "3.13"
 
 [[tools."pypi:swig"]]
