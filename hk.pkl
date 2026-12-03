@@ -450,6 +450,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["py39-compat"] = new Step {
     glob =
       List(
+        "tasks/offload/oracle/keys",
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
