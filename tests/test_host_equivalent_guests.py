@@ -313,7 +313,10 @@ def test_r9_r10_pass_through_sudo_with_tracepoint_output(tmp_path: Path) -> None
         # perf record: run the child; perf script: print the exec tracepoint for it.
         "perf": """#!/bin/bash
 case "$1" in
-  record) for a; do [[ $a == */perf-child ]] && child=$a; done; echo "$child" >"${TMPDIR:-/tmp}/r10-child" ;;
+  record) for a; do [[ $a == */perf-child ]] && child=$a; done
+    # The child must be an executable script, not a link to a multicall binary.
+    [[ -x $child && ! -L $child && $(head -n1 "$child") == "#!/bin/sh" ]] || exit 3
+    echo "$child" >"${TMPDIR:-/tmp}/r10-child" ;;
   script) echo "sched:sched_process_exec: filename=$(cat "${TMPDIR:-/tmp}/r10-child") pid=1" ;;
 esac
 """,

@@ -55,7 +55,9 @@ project guests, and its preflight) and the `cpp:cert` throwaway guests all use i
 - `--pid host`, `--ipc host`, `--network host` and `--cgroupns host`, but not the host UTS
   namespace, so each guest keeps its own hostname and Tailscale node. The launcher adds
   `--add-host <hostname>:127.0.1.1`, because under `--network host` Docker copies the host's
-  `/etc/hosts`, and without that entry every `sudo` stalls resolving the guest name;
+  `/etc/hosts`, and without that entry every `sudo` stalls resolving the guest name. `container:up`
+  reuses a guest only when it carries that entry, so a guest launched without it is recreated once.
+  The image preflight sets no hostname;
 - `--ulimit memlock=-1`, `nofile=1048576`, `core=-1` and `rtprio=99`;
 - `--init` and `-e container=docker`. Docker starts its init only in a private PID namespace, so under
   `--pid host` the guest command runs under `containerd-shim-runc-v2`, a child subreaper that reaps
