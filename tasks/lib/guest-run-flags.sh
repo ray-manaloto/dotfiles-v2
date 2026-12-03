@@ -4,7 +4,7 @@
 # preflight) and the cpp:cert probe runner. docker/ubuntu/host-equivalent.jq
 # checks the same settings on a live container.
 #
-# guest_run_flags <pc|mac|local> sets the global array guest_flags.
+# guest_run_flags <pc|mac|local> [hostname] sets the global array guest_flags.
 #  - --privileged with seccomp and AppArmor explicitly unconfined: the guest is
 #    for reproducibility, not isolation (pc is one trust domain).
 #  - Host pid, ipc, network and cgroup namespaces; not the host UTS namespace, so each guest
@@ -18,8 +18,11 @@
 #    Desktop the sources are not the Linux VM's kernel filesystems, so mac reports
 #    tracing and eBPF as unsupported-on-target instead. cpp:cert --target local
 #    may be either engine, so it gets the mac set.
+#  - With a hostname: --hostname plus an /etc/hosts entry for it. Under
+#    --network host Docker copies the host's /etc/hosts, so without the entry
+#    every sudo stalls on a DNS lookup of the guest name.
 guest_run_flags() {
-	local target="$1"
+	local target="$1" hostname="${2:-}"
 	guest_flags=(
 		--init
 		-e container=docker
@@ -50,4 +53,7 @@ guest_run_flags() {
 		return 1
 		;;
 	esac
+	if [[ -n ${hostname} ]]; then
+		guest_flags+=(--hostname "${hostname}" --add-host "${hostname}:127.0.1.1")
+	fi
 }

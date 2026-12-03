@@ -918,7 +918,9 @@ if want R10; then
 		res R10 FAIL "tracefs is not mounted at /sys/kernel/tracing"
 	else
 		# Exercise all CPUs with an event filter specific to this run's executable.
-		if ln -s /bin/true "${PROBE}/perf-child" &&
+		# A script, not a /bin/true link: Ubuntu's uutils multicall binary rejects a
+		# foreign argv[0].
+		if printf '#!/bin/sh\nexit 0\n' >"${PROBE}/perf-child" && chmod 0755 "${PROBE}/perf-child" &&
 			o="$(timeout 20 sudo -n perf record -a -o "${PROBE}/all.data" -e sched:sched_process_exec \
 				--filter "filename == \"${PROBE}/perf-child\"" -- "${PROBE}/perf-child" 2>&1)" &&
 			o="$(timeout 15 sudo -n perf script -i "${PROBE}/all.data" -F event,trace 2>&1)" &&
@@ -986,8 +988,10 @@ fi
 
 # --- V. Container runtime -----------------------------------------------------
 if want V1; then
-	cm="$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || true)"
-	mm="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"
+	# Read this guest's own cgroup: under --cgroupns host the root has no limit files.
+	v1cg="$(awk -F: '$1 == 0 {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+	cm="$(cat "/sys/fs/cgroup${v1cg%/}/cpu.max" 2>/dev/null || true)"
+	mm="$(cat "/sys/fs/cgroup${v1cg%/}/memory.max" 2>/dev/null || true)"
 	n="$(nproc)"
 	[[ ${cm} == "max "* && ${mm} == "max" && -n ${HOST_THREADS} && ${n} == "${HOST_THREADS}" ]] &&
 		res V1 PASS "cpu.max '${cm}', memory.max ${mm}, nproc ${n} = host ${HOST_THREADS} ${HK}" ||

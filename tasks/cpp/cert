@@ -271,11 +271,10 @@ run_one_target() (
 		"${dcmd[@]}" volume create "${build_vol}" >/dev/null
 		cname="dotfiles-v2-cpp-cert-${run_id}"
 		local -a guest_flags=()
-		guest_run_flags "${label}" || exit 1
+		guest_run_flags "${label}" "cpp-cert-${label}" || exit 1
 		"${dcmd[@]}" run -d --rm \
 			"${guest_flags[@]}" \
 			--name "${cname}" \
-			--hostname "cpp-cert-${label}" \
 			-e MISE_AUTO_INSTALL=0 \
 			-e MISE_NOT_FOUND_AUTO_INSTALL=0 \
 			-v "${build_vol}:/build" \

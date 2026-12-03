@@ -81,6 +81,29 @@ def test_guest_run_flags_are_exact_per_target(target: str, expected: list[str]) 
     assert result.stdout.splitlines() == expected
 
 
+def test_guest_run_flags_maps_the_hostname_in_etc_hosts() -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail; source "$1"; guest_run_flags mac g1; printf "%s\\n" "${guest_flags[@]}"',
+            "bash",
+            str(FLAGS_LIB),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        *MAC_FLAGS,
+        "--hostname",
+        "g1",
+        "--add-host",
+        "g1:127.0.1.1",
+    ]
+
+
 def test_guest_run_flags_rejects_an_unknown_target() -> None:
     result = _flags("vm")
     assert result.returncode == 1
@@ -139,6 +162,9 @@ exit 0
     argv = runs[0]
     assert argv[:3] == ["run", "-d", "--rm"]
     assert argv[3 : 3 + len(expected)] == expected
+    host = f"cpp-cert-{target}"
+    rest = argv[3 + len(expected) :]
+    assert rest[:4] == ["--hostname", host, "--add-host", f"{host}:127.0.1.1"]
     assert "--cap-add" not in argv
     assert argv[-3:] == ["fixture:image", "sleep", "infinity"]
 

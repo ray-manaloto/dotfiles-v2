@@ -504,7 +504,9 @@ needs_recreate() {
 	[[ ${image} == "${want_image}" ]] || return 0
 	runtime="$("$@" container inspect --format '{{json .HostConfig}}' "${guest_id}" |
 		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --argjson is_pc "${is_pc}" \
-			'include "host-equivalent"; matches_development_hostconfig($cuda; $is_pc)')" || exit 1
+			--arg host_entry "${hostname}:127.0.1.1" \
+			'include "host-equivalent"; matches_development_hostconfig($cuda; $is_pc)
+				and ((.ExtraHosts // []) | index($host_entry) != null)')" || exit 1
 	config="$("$@" container inspect --format '{{json .Config}}' "${guest_id}")" || exit 1
 	matches="$(jq -r --arg hostname "${hostname}" --arg udp "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
 		--arg proxy "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" '
@@ -669,7 +671,7 @@ up_pc() {
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local old_id=none launch_name="${name}" launch=(run -d)
 	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
-	guest_run_flags pc || return 1
+	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
 		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
 		local spec suffix destination
@@ -768,7 +770,6 @@ up_pc() {
 			"${guest_flags[@]}" \
 			${gpu_flags[@]+"${gpu_flags[@]}"} \
 			--name "${launch_name}" \
-			--hostname "${ts_hostname}" \
 			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
 			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \
@@ -839,7 +840,7 @@ up_pc() {
 up_mac() {
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	local -a guest_flags=()
-	guest_run_flags mac || return 1
+	guest_run_flags mac "${ts_hostname}" || return 1
 	if [[ "$(uname -s)" != "Darwin" ]]; then
 		echo "mac Docker Desktop target must run on macOS" >&2
 		exit 1
@@ -890,7 +891,6 @@ up_mac() {
 		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \
 			"${guest_flags[@]}" \
 			--name "${name}" \
-			--hostname "${ts_hostname}" \
 			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
 			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \

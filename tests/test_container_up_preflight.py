@@ -304,6 +304,14 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
         assert "--cap-add" not in command
         assert "seccomp=/" not in command
     assert "/sys/kernel" not in mac_preflight + mac_launch
+    # Launched guests resolve their own name; the preflight sets no hostname.
+    for command, host in (
+        (pc_launch, "dotfiles-v2-pc"),
+        (mac_launch, "dotfiles-v2-mac"),
+    ):
+        assert f" --hostname {host} --add-host {host}:127.0.1.1 " in command, command
+    for command in (pc_preflight, mac_preflight):
+        assert "--hostname" not in command and "--add-host" not in command
     assert '--gpus device=0,"capabilities=compute,utility"' in pc_preflight
     assert "nvidia-smi -L" in pc_preflight
     assert "--gpus" not in mac_preflight
