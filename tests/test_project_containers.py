@@ -68,7 +68,7 @@ case "$*" in
     if [ -n "${VOL_LABEL:-}" ]; then label="$VOL_LABEL"
     elif label="$(sed -n "s|^$vol ||p" "$VOL_CREATED" 2>/dev/null)" && [ -n "$label" ]; then :
     else exit 1; fi
-    case "$*" in *--format*) printf '%s\\n' "$label" ;; esac
+    case "$*" in *'.Driver'*'.Options'*) printf '%s|%s|%s\\n' "${VOL_DRIVER:-local}" "${VOL_OPTIONS:-default}" "$label" ;; esac
     exit 0 ;;
   *'volume create'*)
     printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
@@ -459,14 +459,28 @@ def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) 
     )
     assert "agents:register" not in ssh_log.read_text(encoding="utf-8")
 
-    # A same-named volume labelled for another project: refused before the build.
-    (tmp_path / "v").mkdir()
-    env, log = _harness(tmp_path / "v")
-    _with_ssh_log(env, tmp_path / "v")
-    _with_volume_stub(env, volume_label="ray-manaloto/other")
-    res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
+
+@pytest.mark.parametrize(
+    ("label", "driver", "options"),
+    [
+        ("ray-manaloto/other", "local", "default"),
+        ("ray-manaloto/cpp-core", "local", "configured"),
+        ("ray-manaloto/cpp-core", "external", "default"),
+    ],
+)
+def test_project_refuses_unexpected_volume(
+    tmp_path: Path, label: str, driver: str, options: str
+) -> None:
+    env, log = _harness(tmp_path)
+    _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env, volume_label=label)
+    res = _run_up(
+        {**env, "VOL_DRIVER": driver, "VOL_OPTIONS": options},
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
     assert res.returncode != 0
-    assert "volume proj-cpp-core-workspace is not labelled" in res.stderr
+    assert "volume proj-cpp-core-workspace must use the local driver" in res.stderr
     assert not any("buildx build" in args for _, args in _records(log))
 
 

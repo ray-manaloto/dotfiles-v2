@@ -422,21 +422,24 @@ sync_project_workspace() {
 	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" "${mode}" </dev/null
 }
 
+require_project_volume() {
+	local volume="$1" identity
+	shift
+	identity="$("$@" volume inspect --format '{{.Driver}}|{{if .Options}}configured{{else}}default{{end}}|{{index .Labels "io.dotfiles-v2.project"}}' "${volume}")" || return 1
+	if [[ ${identity} != "local|default|${project_repo}" ]]; then
+		echo "container:up: volume ${volume} must use the local driver, default options and project label ${project_repo}" >&2
+		return 1
+	fi
+}
+
 ensure_project_volumes() {
-	local v label
+	local v
 	[[ -n ${project_repo} ]] || return 0
 	for v in "${project_volumes[@]}"; do
 		# `volume create` on an existing name returns that volume unchanged, so the label is read back
 		# afterwards whichever way the volume came to exist.
 		"$@" volume create --label "io.dotfiles-v2.project=${project_repo}" "${name}-${v}" >/dev/null || return 1
-		if ! label="$("$@" volume inspect --format '{{index .Labels "io.dotfiles-v2.project"}}' "${name}-${v}")"; then
-			echo "container:up: could not create or inspect volume ${name}-${v}" >&2
-			return 1
-		fi
-		if [[ ${label} != "${project_repo}" ]]; then
-			echo "container:up: volume ${name}-${v} is not labelled io.dotfiles-v2.project=${project_repo} (has '${label}'); refusing to attach it" >&2
-			return 1
-		fi
+		require_project_volume "${name}-${v}" "$@" || return 1
 	done
 }
 
@@ -734,7 +737,7 @@ up_pc() {
 			# The created container pins its volumes. Check their labels again
 			# before either the workspace helper or the guest consumes them.
 			for v in "${project_volumes[@]}"; do
-				[[ "$(DOCKER_HOST="ssh://${host}" docker volume inspect --format '{{index .Labels "io.dotfiles-v2.project"}}' "${name}-${v}")" == "${project_repo}" ]] || return 1
+				require_project_volume "${name}-${v}" env "DOCKER_HOST=ssh://${host}" docker || return 1
 			done
 			if needs_recreate "${want_image}" "${keys}" "${ts_hostname}" "${cuda}" env "DOCKER_HOST=ssh://${host}" docker; then
 				echo "container:up: candidate configuration mismatch" >&2
