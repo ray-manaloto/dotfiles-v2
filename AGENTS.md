@@ -13,6 +13,9 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Tool scope:** User/global tools and skills live in
   `unix/home/.config/mise/config.toml`; root `mise.toml` stays tool-free. A tool
   absent from `mise registry` uses an explicit backend and never blocks adoption.
+- **Development guest privileges (D46):** Build the Linux containers and Tart VM
+  for native-equivalent low-level C++ work. Verify the tools as the developer
+  would use them on the corresponding host.
 - **Day-1 3 environments:** `pc` (`ssh://pc`, `ubuntu:26.10` `amd64`), `mac`
   (`docker --context desktop-linux`, `ubuntu:26.10` `arm64`), and `vm` (Tart
   `dotfiles-v2-macos` `arm64`). Multi-target builds and
