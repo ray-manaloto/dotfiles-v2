@@ -35,7 +35,7 @@ Done when each phase's status matches the work done and the Errors table lists e
 
 Review is independent and read-only. On Claude, spawn one reviewer with the Agent tool
 (`subagent_type: general-purpose`); a branch-target `code-review` Skill detaches the shared
-checkout, so never use it. A harness without an Agent tool (codex, agy) runs
+checkout, so never use it. Codex uses the pool below. Other harnesses without an Agent tool run
 `mise run review:stage1` when `mise tasks info review:stage1` exists, and otherwise asks the lead for a
 reviewer; either way the reviewer is read-only and not the implementer. The brief to the reviewer carries:
 
