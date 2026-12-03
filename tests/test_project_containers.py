@@ -95,14 +95,21 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert result.returncode != 0
     pc = [args for host, args in _records(log) if host == "ssh://pc"]
     build = next(args for args in pc if "buildx build" in args)
-    launch = next(args for args in pc if "run -d" in args)
+    launch = next(args for args in pc if args.startswith("create --init"))
     name = "proj-cpp-core"
     assert "-t dotfiles-v2:proj-cpp-core " in build
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
     assert "--privileged" not in launch
-    assert f"-v {name}-project:/project" in launch
+
+    def mount(suffix: str, destination: str) -> str:
+        return (
+            f"--mount type=volume,src={name}-{suffix},dst={destination},"
+            "volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
+        )
+
+    assert mount("project", "/project") in launch
     # One spelling everywhere: the lease is gh-cpp-core, so the slug is lowercased.
     assert "--label io.dotfiles-v2.project=ray-manaloto/cpp-core" in launch
     created = [args for args in pc if "volume create" in args]
@@ -116,6 +123,7 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
         "zcode",
         "tailscale",
         "project",
+        "agy",
     ):
         assert (
             f"volume create --label io.dotfiles-v2.project=ray-manaloto/cpp-core {name}-{vol}"
@@ -129,26 +137,30 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
         ("tailscale", "/home/dev/.local/state/tailscale"),
         ("build", "/build"),
     ):
-        assert f"-v {name}-{vol}:{dst}" in launch
+        assert mount(vol, dst) in launch
+    assert (
+        mount("agy", "/home/dev/.gemini/antigravity-cli") + ",volume-nocopy" in launch
+    )
+    assert "-e DOTFILES_AGY_GUEST_LOGIN=1" in launch
     # The guest's dotfiles-v2 checkout is its own volume, filled by a throwaway container, never a
     # host checkout the guest could write.
-    assert f"-v {name}-workspace:/workspace" in launch
+    assert mount("workspace", "/workspace") in launch
     assert "/tmp/pc-home/dev/containers" not in launch
-    helpers = [
-        args
-        for args in pc
-        if f"-v {name}-workspace:/workspace" in args and "run --rm" in args
-    ]
-    assert any(a.rstrip().endswith("/bin/bash -euo pipefail -c") for a in helpers)
-    assert any("-u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin" in a for a in helpers)
+    # The candidate stub returns no ID. Fail before touching its workspace.
+    assert not any(
+        "run --rm" in a and mount("workspace", "/workspace") in a for a in pc
+    )
     assert "dotfiles-v2-" not in launch.replace("dotfiles-v2:", "")
     ssh_calls = ssh_log.read_text(encoding="utf-8")
     assert f"agents:register '{name}' 'ray-manaloto/cpp-core'" in ssh_calls
     assert "dotfiles-v2.project" not in ssh_calls
-    assert "mkdir '.local/state/dotfiles-v2/project-locks/proj-cpp-core'" in ssh_calls
+    assert (
+        "mkdir '.local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core'"
+        in ssh_calls
+    )
     assert "dotfiles-v2/.git" not in ssh_calls
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
-    assert (state / f"buildx-{name}.metadata.json").is_file()
+    assert not (state / f"buildx-{name}.metadata.json").exists()
     assert not (state / "buildx-pc.metadata.json").exists()
 
 
@@ -172,7 +184,7 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
     # No project lock (or its EXIT trap, which would clobber --target all's shared cleanup).
     assert "project-locks" not in ssh_log.read_text(encoding="utf-8")
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
-    assert (state / "buildx-pc.metadata.json").is_file()
+    assert not (state / "buildx-pc.metadata.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -259,6 +271,7 @@ def test_container_down_refuses_an_unlabelled_or_foreign_container(
             tmp_path / "docker",
             f"""#!/bin/sh
 case "$*" in
+  info*) echo fixture-daemon ;;
   *'container ls'*) printf 'abc123\\n' ;;
   *'container inspect --format'*) printf '%s\\n' '{label or "<no value>"}' ;;
   *) echo docker-mutated >&2; exit 9 ;;
@@ -341,7 +354,7 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     reason="inside a guest the real token folder is found",
 )
 def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
-    env, out = _wrapper_env(tmp_path, tmp_path / "missing")
+    env, out = _wrapper_env(tmp_path, None)
     subprocess.run(["gh", "--version"], env=env, check=True)
     seen = _seen(out)
     assert seen["token"] == "<unset>"
@@ -383,7 +396,6 @@ def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None
             "PATH": f"{tmp_path}:{os.defpath}",
             "usage_project": "ray-manaloto/r",
             "usage_yes": "true",
-            "usage_volumes": "true",
         },
         text=True,
         capture_output=True,
@@ -458,26 +470,12 @@ def test_project_up_never_touches_a_foreign_container_or_volume(tmp_path: Path) 
     assert not any("buildx build" in args for _, args in _records(log))
 
 
-def test_container_down_volumes_removes_only_labelled_ones_and_reports_the_rest(
+def test_container_down_volume_purge_refuses_before_contacting_host(
     tmp_path: Path,
 ) -> None:
-    rm_log = tmp_path / "rm.log"
-    _write_executable(
-        tmp_path / "docker",
-        f"""#!/bin/sh
-case "$*" in
-  *'container ls'*) exit 0 ;;
-  *'volume ls --quiet --filter label='*) printf 'proj-r-claude\\nproj-r-project\\nproj-r-x-build\\n' ;;
-  *'volume ls --quiet --filter name='*) printf 'proj-r-claude\\nproj-r-project\\nproj-r-build\\nproj-r-x-build\\n' ;;
-  *'volume rm'*) printf '%s\\n' "$*" >>"{rm_log}" ;;
-  *) echo "unexpected docker $*" >&2; exit 9 ;;
-esac
-""",
-    )
-    _write_executable(
-        tmp_path / "ssh",
-        "#!/bin/sh\ncase \"$*\" in *agents:register*) exit 0 ;; *) printf '<absent>\\n' ;; esac\n",
-    )
+    calls = tmp_path / "calls"
+    for tool in ("ssh", "docker"):
+        _write_executable(tmp_path / tool, f'#!/bin/sh\ntouch "{calls}"\nexit 9\n')
     res = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
         env={
@@ -491,15 +489,9 @@ esac
         capture_output=True,
         check=False,
     )
-    removed = rm_log.read_text(encoding="utf-8").split()
-    assert "proj-r-claude" in removed
-    assert "proj-r-project" in removed
-    # Unlabelled proj-r-build stays and makes the run fail; proj-r-x-build is another guest's.
-    assert "proj-r-build" not in removed
-    assert "proj-r-x-build" not in removed
+    assert not calls.exists()
     assert res.returncode == 1
-    assert "volume proj-r-build is not labelled" in res.stderr
-    assert "teardown of proj-r is incomplete" in res.stderr
+    assert "guest and volumes retained" in res.stderr
 
 
 def test_project_up_waits_for_no_one_when_the_project_lock_is_held(
@@ -518,7 +510,10 @@ def test_project_up_waits_for_no_one_when_the_project_lock_is_held(
     )
     res = _run_up(env, target="pc", project="ray-manaloto/cpp-core")
     assert res.returncode != 0
-    assert "holds ~/.local/state/dotfiles-v2/project-locks/proj-cpp-core" in res.stderr
+    assert (
+        "could not acquire .local/state/dotfiles-v2/project-locks/fixture-daemon/proj-cpp-core"
+        in res.stderr
+    )
     assert "agents:register" not in ssh_log.read_text(encoding="utf-8")
     records = [args for _, args in _records(log)] if log.exists() else []
     assert not any("buildx build" in a or "volume create" in a for a in records)
@@ -528,7 +523,10 @@ def test_container_down_keeps_a_registration_for_another_repository(
     tmp_path: Path,
 ) -> None:
     ssh_log = tmp_path / "ssh.log"
-    _write_executable(tmp_path / "docker", "#!/bin/sh\nexit 0\n")
+    _write_executable(
+        tmp_path / "docker",
+        '#!/bin/sh\ncase "$1" in info) echo fixture-daemon ;; esac\n',
+    )
     _write_executable(
         tmp_path / "ssh",
         f"""#!/bin/sh
@@ -617,9 +615,9 @@ printf '%s\\n' "$*" >>"$CALLS"
     # The wiring: the project trap restarts it, the ID is recorded before `docker stop`, and it is
     # cleared only once the old guest has been removed.
     up = CONTAINER_UP.read_text(encoding="utf-8")
-    assert "trap 'restart_stopped_guest; release_project_lock;" in up
+    assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
         'docker stop "${old_id}"'
     )
-    removal = up.index('remove_container_for_recreate "${existing_snapshot}"')
-    assert up.index('stopped_guest_id=""', removal) == up.index("\n", removal) + 3
+    removal = up.index('docker rm "${old_id}"')
+    assert up.index("ensure_project_checkout env") < removal

@@ -17,8 +17,8 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | Image tag | `dotfiles-v2:proj-<repo>` (a `--tag` must be that or `dotfiles-v2:proj-<repo>_<suffix>`) | `dotfiles-v2:dev` |
 | `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
-| Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale}` | `dotfiles-v2-*` |
-| Lock | `~/.local/state/dotfiles-v2/project-locks/proj-<repo>` on pc while `up` or `down` runs | - |
+| Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale,agy}` | `dotfiles-v2-*` |
+| Lock | `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>` on pc while `up` or `down` runs | - |
 | Secrets | `agents:register proj-<repo> ray-manaloto/<repo>` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
@@ -54,6 +54,9 @@ registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them
   `gh auth setup-git` in a guest.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
+- **agy:** Log in inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
+  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume. The guest skips the host login seed.
+  Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md).
 
 ## Entering a project guest
@@ -96,7 +99,8 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
    agent says:
 
    ```sh
-   mise run container:shell --project ray-manaloto/agent-pipelines 'wt="$(mktemp -u /build/wt-ready.XXXXXX)" && git worktree add -q "$wt" HEAD && rc=0 && (cd "$wt" && claude -p --model haiku --effort low --no-session-persistence --output-format text "Configure and build this C++26 project with its CMake presets, then run its tests with: ctest --output-junit $wt/readiness-ctest.xml (plus the preset or --test-dir you used). Report PASS or FAIL with the failing step." </dev/null && grep -Eq "tests=\"[1-9][0-9]*\"" "$wt/readiness-ctest.xml" && ! grep -Eq "(failures|errors)=\"[1-9]" "$wt/readiness-ctest.xml") || rc=$?; git worktree remove --force "$wt"; exit "$rc"'
+   # Replace project-preset with a configure preset from /project/CMakePresets.json.
+   mise run container:shell --project ray-manaloto/agent-pipelines 'mise -C /workspace run cpp:ready --preset project-preset'
    ```
 
 A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
@@ -123,8 +127,10 @@ Agent steps:
 
 ```sh
 mise run container:down --project ray-manaloto/agent-pipelines --yes            # container and token folder
-mise run container:down --project ray-manaloto/agent-pipelines --volumes --yes  # also /workspace, /project, agent state and Tailscale identity
 ```
+
+Named volumes survive teardown. Passing `--volumes` stops before changing the guest or its registration.
+Docker deletes local volumes by name and provides no way to require a matching ownership label at deletion time.
 
 `container:up` labels the container and each volume it creates `io.dotfiles-v2.project=<owner/repo>`
 (lowercased). It refuses to start, replace or attach a same-named container or volume that carries another

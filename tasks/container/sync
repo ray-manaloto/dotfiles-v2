@@ -5,6 +5,7 @@
 #USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
 #USAGE flag "--sha <sha>" help="Pin the checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 set -euo pipefail
+unset DOCKER_CONTEXT BUILDX_BUILDER
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
@@ -89,7 +90,9 @@ bootstrap_phase2() {
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up
 		# mise-floor-guard:end
 		if [ -e /home/dev/.config/mise ] && [ ! -L /home/dev/.config/mise ]; then
-			rm -rf /home/dev/.config/mise
+			backup="$(mktemp -d /build/mise-before-bootstrap.XXXXXXXX)"
+			mv /home/dev/.config/mise "$backup/mise"
+			printf "Previous mise configuration saved in %s/mise\n" "$backup" >&2
 		fi
 		bootstrap_rc=0
 		MISE_LOCKED=1 mise -E container,linux bootstrap \

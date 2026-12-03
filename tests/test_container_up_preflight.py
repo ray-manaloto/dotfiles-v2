@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -43,6 +44,8 @@ def _harness(
         """#!/bin/sh
 printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
+[ -z "${DOCKER_CONTEXT:-}" ] || exit 98
+if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
 case " $* " in
   *' buildx build '*)
   metadata= iidfile= image_id=
@@ -88,6 +91,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     if [ "$singleton_id" != none ]; then
       case "${4:-}" in
+        '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
@@ -180,15 +184,55 @@ exec {real_git} "$@"
         "OLD_CONTAINER_ID": "existing-container-id",
         "usage_allow_drift": "true",
         "BUILDX_BUILDER": "caller-selected",
+        "FIXTURE_MOUNTS": json.dumps(
+            [
+                {
+                    "Type": "volume",
+                    "Name": f"dotfiles-v2-{suffix}",
+                    "RW": True,
+                    "Destination": dst,
+                }
+                for suffix, dst in (
+                    ("board", "/home/dev/.config/board"),
+                    ("build", "/build"),
+                    ("claude", "/home/dev/.claude"),
+                    ("codex", "/home/dev/.codex"),
+                    ("opencode", "/home/dev/.local/share/opencode"),
+                    ("zcode", "/home/dev/.zcode"),
+                    ("tailscale", "/home/dev/.local/state/tailscale"),
+                )
+            ]
+            + [
+                {
+                    "Type": "bind",
+                    "Source": str(keys),
+                    "Destination": "/run/agent-secrets",
+                    "RW": False,
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/tmp/pc-home/dev/containers/dotfiles-v2",
+                    "Destination": "/workspace",
+                    "RW": True,
+                },
+            ]
+        ),
     }
     env.pop("DOCKER_HOST", None)
-    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_CONTEXT"] = "caller-selected"
     if preflight_fails:
         env["PREFLIGHT_FAIL"] = "true"
     return env, log
 
 
 def _run(target: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    if target == "mac":
+        env = {
+            **env,
+            "FIXTURE_MOUNTS": env["FIXTURE_MOUNTS"].replace(
+                "/tmp/pc-home", env["HOME"]
+            ),
+        }
     return subprocess.run(
         ["/bin/bash", str(CONTAINER_UP)],
         cwd=REPO_ROOT,
@@ -258,7 +302,8 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     assert "/usr/bin/true" in mac_preflight
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
     assert "ssh://pc\tunset" in builder_records
-    assert "desktop\tcaller-selected" in builder_records
+    assert "desktop\tunset" in builder_records
+    assert "--builder desktop-linux" in mac_build
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
@@ -355,14 +400,17 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
         == PC_STANDARD_IMAGE_ID
     )
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
-    assert "ssh://pc\tcaller-selected" in builder_records
-    assert "ssh://pc\tunset" in builder_records
+    assert builder_records.count("ssh://pc\tunset") == 2
 
     standard_runs = [args for args in records if "run --rm" in args or "run -d" in args]
-    assert any(
-        "run --rm" in args and PC_STANDARD_IMAGE_ID in args for args in standard_runs
-    )
-    assert any("run --rm" in args and PC_IMAGE_ID in args for args in standard_runs)
+    # A stale caller can now fail at ID-bound inspection before preflight.
+    preflight_images = {
+        args.split()[-2]
+        for args in standard_runs
+        if "run --rm" in args and "--gpus" not in args
+    }
+    assert preflight_images <= {PC_STANDARD_IMAGE_ID}
+    assert any("run --rm" in args for args in standard_runs)
     # The singleton snapshot lets exactly one overlapping invocation replace the
     # container; the other refuses. The winner launches its own build's image.
     launches = [args for args in standard_runs if "run -d" in args]

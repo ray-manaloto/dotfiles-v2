@@ -23,7 +23,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
   `pc:sync` and `host:services`.
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
-  which prints the folder to mount. `--unregister` moves a folder aside.
+  which prints the folder to mount. `--unregister` requires the expected repository and removes its registration and issued credential files.
 
 ## Guest side
 

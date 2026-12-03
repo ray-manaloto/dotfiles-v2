@@ -8,7 +8,7 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 	# wrapper in ~/.config/agent-secrets/bin, which reads gh-token at each call. Put it ahead of the mise
 	# shims, moving it to the front when it is already listed: a nested VM shell inherits it, then
 	# vm-env.sh puts the shims first again. Containers also set it in the image PATH and profile.d.
-	if [ -s "${_as_dir}/gh-token" ] && [ -x "${HOME:-/nonexistent}/.config/agent-secrets/bin/gh" ]; then
+	if [ -x "${HOME:-/nonexistent}/.config/agent-secrets/bin/gh" ]; then
 		_as_bin="${HOME}/.config/agent-secrets/bin"
 		_as_rest=":${PATH}:"
 		while :; do
@@ -22,13 +22,18 @@ for _as_dir in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do
 		PATH="${_as_bin}${_as_rest:+:${_as_rest}}"
 		export PATH
 	fi
-	if [ -s "${_as_dir}/claude-oauth-token" ]; then
-		CLAUDE_CODE_OAUTH_TOKEN="$(cat "${_as_dir}/claude-oauth-token")"
-		export CLAUDE_CODE_OAUTH_TOKEN
+	if [ ! -f "${_as_dir}/claude-oauth-token" ] || [ -L "${_as_dir}/claude-oauth-token" ] ||
+		! _as_claude="$(cat "${_as_dir}/claude-oauth-token")" || [ -z "${_as_claude}" ]; then
+		unset CLAUDE_CODE_OAUTH_TOKEN _as_claude
+		echo "agent-secrets: missing, empty or unreadable Claude login" >&2
+		return 1
 	fi
+	CLAUDE_CODE_OAUTH_TOKEN="${_as_claude}"
+	unset _as_claude
+	export CLAUDE_CODE_OAUTH_TOKEN
 	# agy keeps a writable copy of its login and refreshes it there, so the delivered file is only a seed:
 	# copy it when the guest has none, or when the seed changed (re-login), never on every shell.
-	if [ -s "${_as_dir}/agy-oauth-token" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
+	if [ "${DOTFILES_AGY_GUEST_LOGIN:-}" != 1 ] && [ -s "${_as_dir}/agy-oauth-token" ] && [ -n "${HOME:-}" ] && [ -w "${HOME}" ]; then
 		_as_agy="${HOME}/.gemini/antigravity-cli"
 		_as_sum="$( (sha256sum "${_as_dir}/agy-oauth-token" 2>/dev/null || shasum -a 256 "${_as_dir}/agy-oauth-token") | cut -c1-64)"
 		if [ ! -s "${_as_agy}/antigravity-oauth-token" ] ||

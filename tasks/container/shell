@@ -5,6 +5,7 @@
 #USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace in the dotfiles-v2 container (dotfiles-v2, kb-v2, cpp-core), or owner/repo for its project guest proj-<repo> (pc)"
 #USAGE arg "[cmd]" help="Optional command to execute inside the container"
 set -euo pipefail
+unset DOCKER_CONTEXT BUILDX_BUILDER
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"

@@ -5,6 +5,7 @@
 #USAGE flag "-c --cmd <cmd>" help="Optional command to execute instead of an interactive shell"
 #USAGE flag "--exec" help="Force direct docker exec / tart exec instead of Tailscale SSH"
 set -euo pipefail
+unset DOCKER_CONTEXT BUILDX_BUILDER
 
 target="${usage_target:-}"
 project="${usage_project:-dotfiles-v2}"
@@ -39,12 +40,15 @@ esac
 resolve_ts_dest() {
 	local want="$1" status_json dest=""
 	if command -v tailscale >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-		if status_json="$(tailscale status --json 2>/dev/null)"; then
+		if status_json="$(tailscale status --json)"; then
 			dest="$(printf '%s' "${status_json}" | jq -r --arg h "${want}" '
 				[.Peer[]? | select(.HostName == $h and .Online == true)
 				| ((.DNSName // "" | sub("\\.$"; "")) | if length > 0 then . else empty end) // (.TailscaleIPs[0] // "")]
 				| map(select(length > 0)) | first // empty
-			')"
+			')" || return 1
+		else
+			echo "env:enter: could not inspect Tailscale peers" >&2
+			return 1
 		fi
 	fi
 	printf '%s' "${dest:-${want}}"
@@ -93,15 +97,15 @@ if [[ ${is_container} == "true" ]]; then
 else
 	if [[ -n ${cmd} ]]; then
 		# The agent-secrets gh wrapper stays first when the VM has a guest token (docs/secrets.md).
-		inner_script="$(printf 'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"; [ -s "/Volumes/My Shared Files/agent-secrets/gh-token" ] && [ -x "${HOME}/.config/agent-secrets/bin/gh" ] && PATH="${HOME}/.config/agent-secrets/bin:${PATH}"; %s && %s' "${proj_cd}" "${cmd}")"
+		inner_script="$(printf 'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"; [ -x "${HOME}/.config/agent-secrets/bin/gh" ] && PATH="${HOME}/.config/agent-secrets/bin:${PATH}"; %s && %s' "${proj_cd}" "${cmd}")"
 	else
 		inner_script="$(printf 'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"; %s && exec zsh -il' "${proj_cd}")"
 	fi
 fi
 
 if [[ ${force_exec} != "true" ]]; then
-	ssh_dest="$(resolve_ts_dest "${ts_name}")"
-	if ssh -n -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=accept-new "${ssh_user}@${ssh_dest}" true </dev/null >/dev/null 2>&1; then
+	if ssh_dest="$(resolve_ts_dest "${ts_name}")" &&
+		ssh -n -o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=accept-new "${ssh_user}@${ssh_dest}" true </dev/null >/dev/null 2>&1; then
 		if [[ -n ${cmd} ]]; then
 			exec ssh -o StrictHostKeyChecking=accept-new "${ssh_user}@${ssh_dest}" "${inner_script}"
 		fi

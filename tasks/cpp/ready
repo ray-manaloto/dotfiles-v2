@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+#MISE description="Build and test the guest project with Claude and verify CTest's executed test results"
+#USAGE flag "--preset <preset>" required=#true help="Project configure preset"
+set -euo pipefail
+[[ $(id -un) == dev && ${container:-} == docker && $(git -C /project rev-parse --show-toplevel) == /project ]] || exit 1
+scratch="$(mktemp -d /build/cpp-ready.XXXXXXXX)"
+wt="${scratch}/source"
+build="${scratch}/build"
+cleanup() {
+	local rc=$?
+	if [[ -e ${wt}/.git ]]; then
+		git -C /project worktree remove --force "${wt}" || {
+			echo "worktree cleanup failed: ${wt}" >&2; exit 1
+		}
+	fi
+	rm -rf -- "${scratch:?}" || exit 1
+	exit "${rc}"
+}
+trap cleanup EXIT
+git -C /project worktree add --detach "${wt}" HEAD
+cd "${wt}"
+export READY_PRESET="${usage_preset:?}" READY_BUILD="${build}" READY_REPORT="${scratch}/agent.xml"
+# Claude runs the commands in a shell that inherits the exported paths.
+# shellcheck disable=SC2016
+claude -p --model haiku --effort low --no-session-persistence --output-format text \
+	'Configure this checkout with cmake --preset "$READY_PRESET" -B "$READY_BUILD". Build it with cmake --build "$READY_BUILD" and run ctest --test-dir "$READY_BUILD" --no-tests=error --output-on-failure --output-junit "$READY_REPORT". Report any failure.' </dev/null
+[[ -f ${build}/CMakeCache.txt ]] || {
+	echo "agent did not configure the requested build" >&2; exit 1
+}
+cmake --preset "${READY_PRESET}" -B "${build}"
+cmake --build "${build}"
+ctest --test-dir "${build}" --no-tests=error --output-on-failure --output-junit "${scratch}/verified.xml"
+python3 -I -B - "${READY_REPORT}" "${scratch}/verified.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+for report in sys.argv[1:]:
+    root = ET.parse(report).getroot()
+    cases = root.findall(".//testcase")
+    if root.tag not in {"testsuite", "testsuites"} or not cases:
+        sys.exit(f"{report}: CTest did not report test cases")
+    if any(case.find(tag) is not None for case in cases for tag in ("failure", "error")):
+        sys.exit(f"{report}: CTest reported a failed test")
+    if not any(case.get("status") == "run" and case.find("skipped") is None for case in cases):
+        sys.exit(f"{report}: CTest reported no executed passing test")
+PY
