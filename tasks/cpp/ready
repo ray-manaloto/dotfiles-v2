@@ -6,18 +6,23 @@ set -euo pipefail
 scratch="$(mktemp -d /build/cpp-ready.XXXXXXXX)"
 wt="${scratch}/source"
 build="${scratch}/build"
+verify_wt="${scratch}/verified-source"
+verify_build="${scratch}/verified-build"
 cleanup() {
-	local rc=$?
-	if [[ -e ${wt}/.git ]]; then
-		git -C /project worktree remove --force "${wt}" || {
-			echo "worktree cleanup failed: ${wt}" >&2; exit 1
-		}
-	fi
+	local rc=$? tree
+	for tree in "${verify_wt}" "${wt}"; do
+		if [[ -e ${tree}/.git ]]; then
+			git -C /project worktree remove --force "${tree}" || {
+				echo "worktree cleanup failed: ${tree}" >&2; exit 1
+			}
+		fi
+	done
 	rm -rf -- "${scratch:?}" || exit 1
 	exit "${rc}"
 }
 trap cleanup EXIT
-git -C /project worktree add --detach "${wt}" HEAD
+revision="$(git -C /project rev-parse --verify 'HEAD^{commit}')"
+git -C /project worktree add --detach "${wt}" "${revision}"
 cd "${wt}"
 export READY_PRESET="${usage_preset:?}" READY_BUILD="${build}" READY_REPORT="${scratch}/agent.xml"
 # Claude runs the commands in a shell that inherits the exported paths.
@@ -27,9 +32,11 @@ claude -p --model haiku --effort low --no-session-persistence --output-format te
 [[ -f ${build}/CMakeCache.txt ]] || {
 	echo "agent did not configure the requested build" >&2; exit 1
 }
-cmake --preset "${READY_PRESET}" -B "${build}"
-cmake --build "${build}"
-ctest --test-dir "${build}" --no-tests=error --output-on-failure --output-junit "${scratch}/verified.xml"
+git -C /project worktree add --detach "${verify_wt}" "${revision}"
+cd "${verify_wt}"
+cmake --preset "${READY_PRESET}" -B "${verify_build}"
+cmake --build "${verify_build}"
+ctest --test-dir "${verify_build}" --no-tests=error --output-on-failure --output-junit "${scratch}/verified.xml"
 python3 -I -B - "${READY_REPORT}" "${scratch}/verified.xml" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
