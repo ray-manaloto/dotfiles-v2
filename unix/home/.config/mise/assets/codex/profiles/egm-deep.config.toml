@@ -6,9 +6,14 @@ model_reasoning_effort = "medium"
 sandbox_mode = "read-only"
 approval_policy = "never"
 
-[agents]
+[features.multi_agent_v2]
 # Multi-agent V2 counts the lead as one of the nine threads.
+enabled = true
 max_concurrent_threads_per_session = 9
+disable_native_tools = false
+wait_agent_enabled = true
+
+[agents]
 default_subagent_model = "gpt-6.2-astra"
 default_subagent_reasoning_effort = "xhigh"
 

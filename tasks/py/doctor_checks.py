@@ -3198,7 +3198,13 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             or profile.get("model_reasoning_effort") != "medium"
             or agents.get("default_subagent_model") != "gpt-6.2-astra"
             or agents.get("default_subagent_reasoning_effort") != "xhigh"
-            or agents.get("max_concurrent_threads_per_session") != 9
+            or profile["features"]["multi_agent_v2"]
+            != {
+                "enabled": True,
+                "max_concurrent_threads_per_session": 9,
+                "disable_native_tools": False,
+                "wait_agent_enabled": True,
+            }
         ):
             return [
                 "egm-deep requires a read-only Sol/medium lead, Astra/xhigh reviewers and nine slots"

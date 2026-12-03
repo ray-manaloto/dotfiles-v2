@@ -1348,6 +1348,66 @@ def _load_doctor_checks():
     return repo_root, mod
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
+    import tomllib
+
+    mise_dir = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
+    assets = mise_dir / "assets/codex"
+    profile_file = assets / "profiles/egm-deep.config.toml"
+    profile = tomllib.loads(profile_file.read_text())
+    shutil.copy(profile_file, tmp_path)
+    shutil.copytree(assets / "egm-deep", tmp_path / "egm-deep")
+    stub = tmp_path / "codex"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "roles = {key: Path(json.loads(value)).read_text() for arg in args "
+        "if '.config_file=' in arg for key, value in [arg.split('=', 1)]}\n"
+        "print(json.dumps([args, roles]))\n"
+    )
+    stub.chmod(0o755)
+    run = subprocess.run(
+        [mise_dir / "tasks/codex/egm-deep"],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "CODEX_HOME": str(tmp_path),
+            "usage_prompt": "review",
+            "usage_batch": str(batch).lower(),
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args, roles = json.loads(run.stdout)
+    assert args[:7] == [
+        "--no-daemon",
+        "--profile",
+        "egm-deep",
+        "-s",
+        profile["sandbox_mode"],
+        "-c",
+        "approval_policy=" + profile["approval_policy"],
+    ]
+    assert args[args.index("-m") + 1] == profile["model"]
+    assert "model_reasoning_effort=" + profile["model_reasoning_effort"] in args
+    assert ("exec" in args) == batch
+    assert args[-2:] == ["--", "review"]
+    for name, value in profile["features"]["multi_agent_v2"].items():
+        assert f"features.multi_agent_v2.{name}={json.dumps(value)}" in args
+    for name, value in profile["agents"].items():
+        if isinstance(value, str):
+            assert f"agents.{name}={value}" in args
+        else:
+            assert (
+                roles[f"agents.{name}.config_file"]
+                == (assets / value["config_file"]).read_text()
+            )
+
+
 def test_codex_managed_config_not_verified_without_codex(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
