@@ -75,19 +75,35 @@ def _env() -> dict[str, str]:
     return env
 
 
-def _uv_items(repo: Path) -> list[dict[str, Any]]:
+def _uv_items(
+    repo: Path,
+    *,
+    only: list[str] | None = None,
+    exclude: list[str] | None = None,
+) -> list[dict[str, Any]]:
     if str(_LIB.resolve()) not in sys.path:
         sys.path.insert(0, str(_LIB.resolve()))
 
     from deps_audit.auditor import audit_dependencies
     from dotfiles_py.generated.deps_audit_schema import DepsAuditSourceKind
 
+    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    dependencies = _direct_uv_names(pyproject)
+    selected_names: set[str] | None = None
+    if only or exclude:
+        selected_names = dependencies
+        if only:
+            requested = {_normalize_name(_uv_selection_name(name)) for name in only}
+            selected_names = selected_names & requested
+        selected_names -= {
+            _normalize_name(_uv_selection_name(name)) for name in exclude or []
+        }
     response = audit_dependencies(
         repo,
         offline=False,
         sources={DepsAuditSourceKind.UV_PACKAGE},
+        uv_package_names=selected_names,
     )
-    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
     requirements: dict[str, tuple[str | None, str]] = {}
     for dependency in pyproject.get("project", {}).get("dependencies", []):
         match = _REQUIREMENT.match(dependency)
@@ -149,6 +165,162 @@ def _uv_items(repo: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _uv_selection_name(value: str) -> str:
+    target = value.strip()
+    if ":" in target:
+        prefix, suffix = target.split(":", 1)
+        if prefix.casefold() in {"uv-lock", "uv-package"}:
+            target = suffix
+    return target
+
+
+def _plan_uv_closure(
+    repo: Path,
+    rows: list[dict[str, Any]],
+    *,
+    only: list[str],
+    exclude: list[str],
+    include_majors: bool,
+    include_held: bool,
+) -> list[dict[str, Any]]:
+    """Apply normal policy while allowing an explicitly selected held member."""
+    from deps_bulk_policy import plan
+
+    normalized_exclude = [_uv_selection_name(name) for name in exclude]
+    ordinary = plan(repo, rows, [], normalized_exclude, include_majors, include_held)
+    if not only:
+        return ordinary
+    normalized_only = [_uv_selection_name(name) for name in only]
+    explicit = plan(
+        repo,
+        rows,
+        normalized_only,
+        normalized_exclude,
+        include_majors,
+        include_held,
+    )
+    return [
+        fallback
+        if selected.get("status") == "skipped"
+        and selected.get("reason") == "not named by --only"
+        else selected
+        for selected, fallback in zip(explicit, ordinary, strict=True)
+    ]
+
+
+def _uv_row_targets(
+    row: dict[str, Any],
+) -> dict[str, dict[tuple[Any, ...], tuple[Any, Any]]]:
+    package = _normalize_name(str(row.get("name") or ""))
+    if not package:
+        return {}
+    old_records = row.get("version_records_old")
+    new_records = row.get("version_records_new")
+    if isinstance(old_records, list) and isinstance(new_records, list):
+        old_by_identity = {
+            _uv_record_identity(record): record.get("version")
+            for record in old_records
+            if isinstance(record, dict)
+        }
+        new_by_identity = {
+            _uv_record_identity(record): record.get("version")
+            for record in new_records
+            if isinstance(record, dict)
+        }
+        return {
+            package: {
+                identity: (old_by_identity.get(identity), version)
+                for identity, version in new_by_identity.items()
+            }
+        }
+    return {
+        package: {
+            (None, None, None): (row.get("old"), row.get("new")),
+        }
+    }
+
+
+def _uv_closures_overlap(
+    left: tuple[dict[str, Any], list[dict[str, Any]]],
+    right: tuple[dict[str, Any], list[dict[str, Any]]],
+) -> bool:
+    left_names = set().union(
+        *(_uv_row_targets(row).keys() for row in [left[0], *left[1]])
+    )
+    right_names = set().union(
+        *(_uv_row_targets(row).keys() for row in [right[0], *right[1]])
+    )
+    return bool(left_names & right_names)
+
+
+def _uv_closures_conflict(
+    left: tuple[dict[str, Any], list[dict[str, Any]]],
+    right: tuple[dict[str, Any], list[dict[str, Any]]],
+) -> bool:
+    left_rows = [left[0], *left[1]]
+    right_rows = [right[0], *right[1]]
+    left_targets: dict[tuple[str, tuple[Any, ...]], tuple[Any, Any]] = {}
+    for row in left_rows:
+        for package, records in _uv_row_targets(row).items():
+            left_targets.update(
+                ((package, identity), versions)
+                for identity, versions in records.items()
+            )
+    for row in right_rows:
+        for package, records in _uv_row_targets(row).items():
+            for identity, versions in records.items():
+                if (package, identity) in left_targets and left_targets[
+                    (package, identity)
+                ] != versions:
+                    return True
+    return False
+
+
+def _merge_uv_lock_rows(
+    rows: list[dict[str, Any]], *, group: str, required_by: set[str]
+) -> dict[str, Any]:
+    merged = dict(rows[0])
+    old_records: dict[tuple[Any, ...], dict[str, Any]] = {}
+    new_records: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in rows:
+        old = row.get("version_records_old")
+        new = row.get("version_records_new")
+        if isinstance(old, list) and isinstance(new, list):
+            for before, after in zip(old, new, strict=True):
+                if not isinstance(before, dict) or not isinstance(after, dict):
+                    continue
+                identity = _uv_record_identity(before)
+                old_records[identity] = dict(before)
+                new_records[identity] = dict(after)
+        else:
+            identity = (None, None, None)
+            old_records.setdefault(identity, {"version": row.get("old")})
+            new_records.setdefault(identity, {"version": row.get("new")})
+    if old_records and new_records:
+        merged["version_records_old"] = sorted(
+            old_records.values(), key=lambda record: json.dumps(record, sort_keys=True)
+        )
+        merged["version_records_new"] = sorted(
+            new_records.values(), key=lambda record: json.dumps(record, sort_keys=True)
+        )
+        merged["old"] = ", ".join(
+            sorted({str(record["version"]) for record in old_records.values()})
+        )
+        merged["new"] = ", ".join(
+            sorted({str(record["version"]) for record in new_records.values()})
+        )
+    else:
+        merged["old"] = rows[0].get("old")
+        merged["new"] = rows[0].get("new")
+    merged.update(
+        status="selected",
+        source_status="outdated",
+        required_group=group,
+        required_by=sorted(required_by),
+    )
+    return merged
+
+
 def resolve_uv_closures(
     repo: Path,
     rows: list[dict[str, Any]],
@@ -163,7 +335,7 @@ def resolve_uv_closures(
         return
     try:
         pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
-        if only:
+        if only or exclude:
             independent = []
             direct_names = _direct_uv_names(pyproject)
             lock_data = tomllib.loads((repo / "uv.lock").read_text(encoding="utf-8"))
@@ -172,21 +344,19 @@ def resolve_uv_closures(
                 for package in lock_data.get("package", [])
                 if isinstance(package, dict) and isinstance(package.get("name"), str)
             }
-            excluded_names = {_normalize_name(name) for name in exclude}
-            scoped_names = set()
-            for requested in only:
-                target = requested.strip()
-                if ":" in target:
-                    prefix, suffix = target.split(":", 1)
-                    if prefix.casefold() in {"uv-lock", "uv-package"}:
-                        target = suffix
-                normalized = _normalize_name(target)
-                if (
-                    normalized in lock_names
-                    and normalized not in direct_names
-                    and normalized not in excluded_names
-                ):
-                    scoped_names.add(normalized)
+            excluded_names = {
+                _normalize_name(_uv_selection_name(name)) for name in exclude
+            }
+            requested_names = {
+                _normalize_name(_uv_selection_name(name)) for name in only
+            }
+            scoped_names = {
+                name
+                for name in lock_names
+                if name not in direct_names
+                and name not in excluded_names
+                and (not only or name in requested_names)
+            }
             independent_groups: list[list[dict[str, Any]]] = []
             for target in sorted(scoped_names):
                 scoped_rows = _uv_lock_items(repo, pyproject, upgrade_packages=[target])
@@ -222,15 +392,13 @@ def resolve_uv_closures(
                 for item in scoped_rows:
                     item["required_group"] = group
                     item["required_by"] = [target]
-                from deps_bulk_policy import plan
-
-                planned = plan(
+                planned = _plan_uv_closure(
                     repo,
                     scoped_rows,
-                    [],
-                    exclude,
-                    include_majors,
-                    include_held,
+                    only=only,
+                    exclude=exclude,
+                    include_majors=include_majors,
+                    include_held=include_held,
                 )
                 blocked = next(
                     (item for item in planned if item.get("status") != "selected"),
@@ -269,7 +437,7 @@ def resolve_uv_closures(
             )
         )
         return
-    if independent and only:
+    if independent and (only or exclude):
         rows.extend(independent)
     elif independent:
         from deps_bulk_policy import plan
@@ -292,7 +460,9 @@ def resolve_uv_closures(
     scoped_selected = [
         row
         for row in rows
-        if only and row.get("source") == "uv-lock" and row.get("status") == "selected"
+        if row.get("source") == "uv-lock"
+        and row.get("status") == "selected"
+        and isinstance(row.get("required_group"), str)
     ]
     if not candidates and not scoped_selected:
         return
@@ -364,15 +534,13 @@ def resolve_uv_closures(
             )
             continue
         if closure:
-            from deps_bulk_policy import plan
-
-            closure = plan(
+            closure = _plan_uv_closure(
                 repo,
                 closure,
-                [],
-                exclude,
-                include_majors,
-                include_held,
+                only=only,
+                exclude=exclude,
+                include_majors=include_majors,
+                include_held=include_held,
             )
             blocked = next(
                 (item for item in closure if item.get("status") != "selected"),
@@ -389,104 +557,75 @@ def resolve_uv_closures(
                 continue
         closures.append((candidate, closure))
 
-    # Keep the earliest compatible candidate set and drop only the later
-    # candidate whose resolver closure asks for a different version.
-    compatible: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
-    accepted_versions: dict[str, tuple[Any, dict[str, Any]]] = {}
-    for candidate, closure in closures:
-        requirements: dict[str, Any] = {}
-        if candidate.get("source") == "uv-lock":
-            requirements[_normalize_name(str(candidate.get("name") or ""))] = (
-                candidate.get("new")
-            )
-        for item in closure:
-            requirements[_normalize_name(str(item.get("name") or ""))] = item.get("new")
-        conflict = next(
-            (
-                (name, version, accepted_versions[name][0], accepted_versions[name][1])
-                for name, version in requirements.items()
-                if name in accepted_versions and accepted_versions[name][0] != version
-            ),
-            None,
-        )
-        if conflict is not None:
-            name, requested, retained, owner = conflict
-            candidate.update(
-                status="dropped",
-                reason=(
-                    f"uv candidate closure conflicts on {name}: requested {requested}, "
-                    f"retained {retained} for {owner['name']}"
-                ),
-            )
-            if candidate.get("source") == "uv-lock":
-                for item in closure:
-                    item.update(status="dropped", reason=candidate["reason"])
+    # Merge overlapping compatible closures, but keep conflicting targets in
+    # separate required groups so the coordinator can trial each alternative.
+    clusters: list[list[tuple[dict[str, Any], list[dict[str, Any]]]]] = []
+    for closure_set in sorted(closures, key=lambda pair: str(pair[0].get("name", ""))):
+        merge_indexes: list[int] = []
+        for index, cluster in enumerate(clusters):
+            if not any(_uv_closures_overlap(closure_set, member) for member in cluster):
+                continue
+            if any(_uv_closures_conflict(closure_set, member) for member in cluster):
+                continue
+            if any(
+                _uv_closures_conflict(member, existing)
+                for selected_index in merge_indexes
+                for member in cluster
+                for existing in clusters[selected_index]
+            ):
+                continue
+            merge_indexes.append(index)
+        if not merge_indexes:
+            clusters.append([closure_set])
             continue
-        compatible.append((candidate, closure))
-        for name, version in requirements.items():
-            accepted_versions.setdefault(name, (version, candidate))
-    closures = compatible
+        merged = [closure_set]
+        for index in reversed(merge_indexes):
+            merged.extend(clusters.pop(index))
+        clusters.append(merged)
 
-    by_name: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
-    for candidate, closure in closures:
-        for item in closure:
-            by_name.setdefault(_normalize_name(item["name"]), []).append(
-                (candidate, item)
-            )
-
-    parents = {
-        _normalize_name(row["name"]): _normalize_name(row["name"])
-        for row, _ in closures
-    }
-
-    def find(name: str) -> str:
-        while parents[name] != name:
-            parents[name] = parents[parents[name]]
-            name = parents[name]
-        return name
-
-    for related in by_name.values():
-        owners = [find(_normalize_name(row["name"])) for row, _ in related]
-        for owner in owners[1:]:
-            parents[owner] = owners[0]
-
-    groups: dict[str, str] = {}
-    for candidate, _ in closures:
-        root_name = find(_normalize_name(candidate["name"]))
-        groups[root_name] = (
-            "uv-closure-" + hashlib.sha256(root_name.encode()).hexdigest()[:16]
-        )
-    for candidate, _ in closures:
-        candidate["required_group"] = groups[find(_normalize_name(candidate["name"]))]
-
-    excluded = {name.casefold() for name in exclude}
     resolved: list[dict[str, Any]] = []
-    for normalized, related in by_name.items():
-        versions = {item.get("new") for _, item in related}
-        if len(versions) != 1:
-            continue
-        candidate, item = related[0]
-        item["required_by"] = sorted({str(owner["name"]) for owner, _ in related})
-        root_name = find(_normalize_name(candidate["name"]))
-        item["required_group"] = groups[root_name]
-        if normalized in excluded:
-            item.update(
-                status="error",
-                reason=f"required by selected uv update {candidate['name']} but excluded by --exclude",
-                error_code="ERR_PRECONDITION_FAILED",
+    for cluster in clusters:
+        roots = sorted(
+            {
+                f"{_normalize_name(str(candidate.get('name') or ''))}={candidate.get('new')}"
+                for candidate, _closure in cluster
+            }
+        )
+        group = (
+            "uv-closure-" + hashlib.sha256("\0".join(roots).encode()).hexdigest()[:16]
+        )
+        lock_rows: dict[str, list[dict[str, Any]]] = {}
+        lock_owners: dict[str, set[str]] = {}
+        for candidate, closure in cluster:
+            candidate["required_group"] = group
+            members = (
+                [candidate] if candidate.get("source") == "uv-lock" else []
+            ) + closure
+            owner_name = str(candidate.get("name") or "")
+            for item in members:
+                if item.get("source") != "uv-lock":
+                    continue
+                normalized = _normalize_name(str(item.get("name") or ""))
+                if not normalized:
+                    continue
+                lock_rows.setdefault(normalized, []).append(item)
+                lock_owners.setdefault(normalized, set()).add(owner_name)
+        for normalized, related in sorted(lock_rows.items()):
+            merged = _merge_uv_lock_rows(
+                related,
+                group=group,
+                required_by=lock_owners[normalized],
             )
-        else:
-            item["status"] = "selected"
-            item["source_status"] = "outdated"
-        resolved.append(item)
-    closure_names = {_normalize_name(row["name"]) for row in resolved}
+            resolved.append(merged)
+
+    closure_names = {_normalize_name(str(row.get("name") or "")) for row in resolved}
     rows[:] = [
         row
         for row in rows
         if not (
             row.get("source") == "uv-lock"
+            and row.get("status") == "selected"
             and _normalize_name(str(row.get("name") or "")) in closure_names
-            and not (row.get("status") == "dropped" and row.get("_uv_candidate_root"))
         )
     ]
     rows.extend(resolved)
@@ -587,7 +726,7 @@ def _uv_lock_items(
                 if isinstance(package, str) and package:
                     command.extend(["--upgrade-package", package])
         try:
-            process = subprocess.run(
+            process = cancellation.run(
                 command,
                 cwd=scratch,
                 env=env,
@@ -1528,7 +1667,7 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
             }
         )
     for error in errors:
-        if isinstance(error, dict):
+        if isinstance(error, dict) and isinstance(error.get("code"), str):
             error_code = _apt_structured_error_code(error.get("code"))
             rows.append(
                 _error_row(
@@ -1549,6 +1688,7 @@ def _apt_items(repo: Path) -> list[dict[str, Any]]:
                     "apt-pin discovery",
                     "apt-pin",
                     "apt-pin check returned a malformed error entry",
+                    error_code="ERR_INVALID_INPUT",
                 )
             )
     if strategy == "container":
@@ -1666,7 +1806,7 @@ def _run_apt_check_command(
     if keyring is not None:
         env["DEPS_APT_PIN_KEYRING_UBUNTU"] = str(keyring)
     try:
-        process = subprocess.run(
+        process = cancellation.run(
             command,
             cwd=repo,
             env=env,
@@ -1716,7 +1856,7 @@ def _extract_ubuntu_keyring(repo: Path, destination: Path) -> str | None:
     env = _env()
     env.pop("DOCKER_HOST", None)
     try:
-        process = subprocess.run(
+        process = cancellation.run(
             [
                 "docker",
                 "--context",
@@ -1766,7 +1906,7 @@ def _apt_url(group: str, package: Any) -> str:
 
 def _gh_json(repo: Path, args: list[str]) -> tuple[Any | None, str | None]:
     try:
-        process = subprocess.run(
+        process = cancellation.run(
             ["gh", *args],
             cwd=repo,
             env=_env(),
@@ -2057,12 +2197,17 @@ def _error_row(
     }
 
 
-def discover(repo_root: Path) -> list[dict[str, Any]]:
+def discover(
+    repo_root: Path,
+    *,
+    only: list[str] | None = None,
+    exclude: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Discover uv updates, apt pin changes, and existing Renovate work."""
     root = repo_root.resolve()
     rows: list[dict[str, Any]] = []
     try:
-        rows.extend(_uv_items(root))
+        rows.extend(_uv_items(root, only=only, exclude=exclude))
     except Exception as exc:
         rows.append(
             _error_row(
@@ -2293,7 +2438,7 @@ def _run_update(
                 ) from exc
     else:
         try:
-            process = subprocess.run(
+            process = cancellation.run(
                 command,
                 cwd=repo,
                 env=env,

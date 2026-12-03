@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import tomllib
@@ -36,7 +37,13 @@ def _write_pypi_sidecar(config: Path, relative: str, payload: str) -> str:
     )
     lock_path = directory / "uv.lock"
     lock_path.write_text(
-        payload + f'\n[[package]]\nname = "{package}"\nversion = "{version}"\n'
+        payload
+        + '\n[[package]]\nname = "mise-pypi-tool-environment"\n'
+        + 'version = "0.0.0"\nsource = { virtual = "." }\n'
+        + f'dependencies = [{{ name = "{package}" }}]\n'
+        + "\n[package.metadata]\n"
+        + f'requires-dist = [{{ name = "{package}", specifier = "=={version}" }}]\n'
+        + f'\n[[package]]\nname = "{package}"\nversion = "{version}"\n'
     )
     digest = hashlib.sha256(lock_path.read_bytes()).hexdigest()
     return f"sha256:{digest}"
@@ -155,7 +162,7 @@ def test_discovery_keeps_inherited_candidates_seen_only_in_environment_scan(
             return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
         return subprocess.CompletedProcess(command, 0, "{}", "")
 
-    monkeypatch.setattr(deps_bulk_mise.subprocess, "run", outdated)
+    monkeypatch.setattr(deps_bulk_mise.cancellation, "run", outdated)
     rows = deps_bulk_mise.discover(root, "mise")
     candidates = [row for row in rows if row["name"] == "python"]
 
@@ -1020,6 +1027,60 @@ def test_publisher_rolls_back_sigterm_during_old_sidecar_retirement(
     assert not (target / new_dir).exists()
     assert old_lock == (target / lock).read_bytes()
     assert before[config] == (target / config).read_bytes()
+
+
+def test_publisher_keeps_new_graph_if_recovery_copy_cleanup_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    scratch = tmp_path / "scratch"
+    target.mkdir()
+    scratch.mkdir()
+    old_dir = "locks/pypi-ruff/1.0.0"
+    new_dir = "locks/pypi-ruff/1.1.0"
+    old_digest = _write_pypi_sidecar(target, old_dir, "version = 1\n")
+    new_digest = _write_pypi_sidecar(scratch, new_dir, "version = 2\n")
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    old_lock = (
+        'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.0.0"\n'
+        'backend = "pypi:ruff"\nspecifiers = ["1.0.0"]\n'
+        f'uv = {{ path = "{old_dir}", digest = "{old_digest}" }}\n'
+    ).encode()
+    new_lock = (
+        'lockfile_version = 5\n[[tools."pypi:ruff"]]\nversion = "1.1.0"\n'
+        'backend = "pypi:ruff"\nspecifiers = ["1.1.0"]\n'
+        f'uv = {{ path = "{new_dir}", digest = "{new_digest}" }}\n'
+    ).encode()
+    before = {config: b'[tools]\n"pypi:ruff" = "1.0.0"\n', lock: old_lock}
+    after = {config: b'[tools]\n"pypi:ruff" = "1.1.0"\n', lock: new_lock}
+    (target / config).write_bytes(before[config])
+    (target / lock).write_bytes(old_lock)
+    (scratch / config).write_bytes(after[config])
+    (scratch / lock).write_bytes(new_lock)
+
+    original_rmtree = shutil.rmtree
+
+    def interrupt_recovery_cleanup(path: str | os.PathLike[str]) -> None:
+        if Path(path).name.startswith("deps-bulk-recovery-"):
+            raise InterruptedError("recovery copy cleanup interrupted")
+        original_rmtree(path)
+
+    monkeypatch.setattr(shutil, "rmtree", interrupt_recovery_cleanup)
+    with pytest.raises(InterruptedError, match="recovery copy cleanup interrupted"):
+        deps_bulk_mise._publish_lock_changes(
+            target,
+            scratch,
+            before,
+            after,
+            {"pypi:ruff": "1.1.0"},
+            selected_requests={"pypi:ruff": "1.1.0"},
+            planned_scopes={""},
+        )
+
+    assert new_lock == (target / lock).read_bytes()
+    assert (target / new_dir / "uv.lock").read_text().startswith("version = 2\n")
+    assert not (target / old_dir).exists()
 
 
 def test_publish_lock_changes_rejects_deleted_managed_lock(tmp_path: Path) -> None:

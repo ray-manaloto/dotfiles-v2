@@ -496,7 +496,7 @@ def test_mise_preflight_refuses_below_floor_with_actionable_command(
         stdout = "mise 2026.11.30 macos-arm64"
 
     monkeypatch.setattr(
-        deps_bulk_fixups.subprocess, "run", lambda *_args, **_kwargs: Result()
+        deps_bulk_fixups.cancellation, "run", lambda *_args, **_kwargs: Result()
     )
     with pytest.raises(RuntimeError, match=r"mise self-update 2026\.12\.0"):
         deps_bulk_fixups.preflight(
@@ -520,7 +520,7 @@ def test_mise_preflight_uses_maximum_current_and_incoming_mise_floor(
         stdout = "mise 2026.12.0 macos-arm64"
 
     monkeypatch.setattr(
-        deps_bulk_fixups.subprocess, "run", lambda *_args, **_kwargs: Result()
+        deps_bulk_fixups.cancellation, "run", lambda *_args, **_kwargs: Result()
     )
     with pytest.raises(RuntimeError, match=r"mise self-update 2026\.12\.3"):
         deps_bulk_fixups.preflight(
@@ -600,7 +600,7 @@ def test_mise_preflight_accepts_floor_and_newer_versions(
         stdout = "mise 2027.1.2 macos-arm64"
 
     monkeypatch.setattr(
-        deps_bulk_fixups.subprocess, "run", lambda *_args, **_kwargs: Result()
+        deps_bulk_fixups.cancellation, "run", lambda *_args, **_kwargs: Result()
     )
     assert deps_bulk_fixups.preflight(tmp_path, []) == [
         "Host mise 2027.1.2 satisfies the required floor 2026.12.0."
@@ -626,7 +626,7 @@ def test_root_floor_preflight_uses_standalone_mise_from_neutral_cwd(
         "_standalone_mise_path",
         lambda: Path("/usr/local/bin/mise"),
     )
-    monkeypatch.setattr(deps_bulk_fixups.subprocess, "run", run)
+    monkeypatch.setattr(deps_bulk_fixups.cancellation, "run", run)
     assert deps_bulk_fixups.host_mise_floor_preflight(tmp_path) == (
         "Host mise 2026.12.1 satisfies the root floor 2026.12.1."
     )
@@ -649,7 +649,7 @@ def test_root_floor_preflight_names_self_update_before_bulk(
         lambda: Path("/usr/local/bin/mise"),
     )
     monkeypatch.setattr(
-        deps_bulk_fixups.subprocess, "run", lambda *_args, **_kwargs: Result()
+        deps_bulk_fixups.cancellation, "run", lambda *_args, **_kwargs: Result()
     )
     with pytest.raises(RuntimeError, match=r"mise self-update 2026\.12\.1"):
         deps_bulk_fixups.host_mise_floor_preflight(tmp_path)
@@ -673,7 +673,7 @@ def test_root_floor_preflight_sanitizes_host_mise_failure_output(
             1, ["mise", "--version"], output=secret, stderr=secret
         )
 
-    monkeypatch.setattr(deps_bulk_fixups.subprocess, "run", fail)
+    monkeypatch.setattr(deps_bulk_fixups.cancellation, "run", fail)
     with pytest.raises(
         RuntimeError, match="Could not read the standalone host mise version"
     ) as error:

@@ -729,9 +729,8 @@ def test_public_sanitizer_redacts_complete_authorization_header(
     header: str, credential: str
 ) -> None:
     sanitized = deps_bulk_policy.safe_reason(f"request failed; {header} {credential}")
+    assert sanitized == "[diagnostic omitted]"
     assert credential not in sanitized
-    assert "[authorization diagnostic omitted]" in sanitized
-    assert sanitized.endswith("[authorization diagnostic omitted]")
 
 
 def test_authorization_redaction_discards_ambiguous_diagnostic_tail() -> None:
@@ -745,7 +744,21 @@ def test_authorization_redaction_discards_ambiguous_diagnostic_tail() -> None:
         + "-a-real-bearer"
     )
     sanitized = deps_bulk_policy.safe_reason(diagnostic)
-    assert sanitized == "request failed: [authorization diagnostic omitted]"
+    assert sanitized == "[diagnostic omitted]"
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "b'Authorization: Digest username=fixture\\r\\n nonce=synthetic'",
+        "headers=(('Authorization', 'Digest response=synthetic'),)",
+        "Authoriza\x1b[31mtion: Bearer synthetic-secret",
+    ],
+)
+def test_public_sanitizer_discards_encoded_or_structured_authorization_diagnostics(
+    diagnostic: str,
+) -> None:
+    assert deps_bulk_policy.safe_reason(diagnostic) == "[diagnostic omitted]"
 
 
 def test_summary_projects_and_sanitizes_coordinated_pin_sites(tmp_path: Path) -> None:

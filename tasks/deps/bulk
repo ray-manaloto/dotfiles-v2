@@ -9,6 +9,17 @@
 #USAGE flag "--exclude <names>" help="Comma-separated package names to omit"
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+floor_python=/usr/bin/python3 # local-python-ok: the host mise floor must be checked before mise can be trusted
+if [[ ! -x ${floor_python} ]]; then
+	floor_python="$(command -v python3 || true)"
+fi
+if [[ -z ${floor_python} ]]; then
+	echo "deps:bulk: Python 3 is required for the host mise floor check" >&2
+	exit 2
+fi
+mise_path="$("${floor_python}" -I -B "${root}/tasks/py/deps_bulk_floor.py" "${root}")" || exit $?
+mise_dir="$(cd "${mise_path%/*}" && pwd -P)"
+export PATH="${mise_dir}:${PATH}"
 venv_py="${root}/.venv/bin/python"
 if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
 	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"

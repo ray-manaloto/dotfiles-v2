@@ -557,6 +557,10 @@ def test_pin_discovery_preserves_source_error_category_in_public_summary(
     [
         ("docker://alpine:3.19", "3.19"),
         ("docker://alpine@sha256:" + "a" * 64, "sha256:" + "a" * 64),
+        ('"docker://alpine:3.19"', "3.19"),
+        ("'docker://alpine:3.19'", "3.19"),
+        ('"docker://alpine@sha256:' + "a" * 64 + '"', "sha256:" + "a" * 64),
+        ("'docker://alpine@sha256:" + "a" * 64 + "'", "sha256:" + "a" * 64),
     ],
 )
 def test_docker_based_github_actions_are_reported_as_unsupported(

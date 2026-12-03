@@ -26,6 +26,9 @@ _IMPLEMENTATION_ROOT = Path(__file__).resolve().parents[2]
 _TASKS_PY = Path(__file__).resolve().parent
 if str(_TASKS_PY) not in sys.path:
     sys.path.insert(0, str(_TASKS_PY))
+import deps_bulk_cancel as cancellation  # noqa: E402
+import deps_bulk_floor  # noqa: E402
+
 _GENERATED_LIB = _IMPLEMENTATION_ROOT / "unix/home/.config/mise/lib"
 if str(_GENERATED_LIB) not in sys.path:
     sys.path.insert(0, str(_GENERATED_LIB))
@@ -194,26 +197,13 @@ def _apply_host_mise_preflight_note(
 
 def _standalone_mise_path() -> Path:
     """Find the supported standalone binary selected by the current PATH."""
-    candidates = (Path.home() / ".local/bin/mise", Path("/usr/local/bin/mise"))
-    path_mise = shutil.which("mise")
-    if path_mise is None:
-        raise RuntimeError("mise is required on PATH for dependency bulk updates")
-    for candidate in candidates:
-        try:
-            if candidate.is_file() and Path(path_mise).samefile(candidate):
-                return candidate
-        except OSError:
-            continue
-    raise RuntimeError(
-        "PATH mise must resolve to the standalone install at ~/.local/bin/mise "
-        "or /usr/local/bin/mise"
-    )
+    return deps_bulk_floor.standalone_mise_path()
 
 
 def _running_mise_version() -> str:
     """Read the standalone host version outside the candidate checkout."""
     try:
-        result = subprocess.run(
+        result = cancellation.run(
             [str(_standalone_mise_path()), "--version"],
             cwd=Path("/"),
             check=True,
@@ -391,7 +381,7 @@ def _replace_arg(
 
 def _github_json(path: str) -> Any:
     try:
-        result = subprocess.run(
+        result = cancellation.run(
             ["gh", "api", path],
             check=True,
             capture_output=True,

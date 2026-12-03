@@ -24,6 +24,7 @@ import deps_bulk_mise as mise_tools
 import deps_bulk_pins as pins
 import deps_bulk_policy as policy
 import deps_bulk_sources as other_sources
+import local_gate_receipt
 
 
 def command(root, *args, capture=False, data=None, environment=None):
@@ -54,43 +55,18 @@ def command(root, *args, capture=False, data=None, environment=None):
                 env.pop(key, None)
             else:
                 env[key] = value
-    if capture or data is not None:
-        result = cancellation.run(
-            args,
-            cwd=root,
-            env=env,
-            input=data,
-            stdin=subprocess.DEVNULL if data is None else None,
-            capture_output=True,
-        )
-        redacting = False
-        for line in result.stderr.splitlines():
-            text = os.fsdecode(line)
-            if redacting:
-                continue
-            print(policy.safe_reason(text) or "", file=sys.stderr)
-            redacting = bool(policy._AUTHORIZATION_HEADER.search(text))
-        result.check_returncode()
-        return result.stdout
-    with cancellation.managed_popen(
+    # Keep requested machine output private. Child diagnostics can contain credentials.
+    result = cancellation.run(
         args,
         cwd=root,
         env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    ) as child:
-        assert child.stdout is not None
-        redacting = False
-        for line in child.stdout:
-            text = line.decode(errors="replace")
-            if redacting:
-                continue
-            print(policy.safe_reason(text) or "", flush=True)
-            redacting = bool(policy._AUTHORIZATION_HEADER.search(text))
-        if code := child.wait():
-            raise subprocess.CalledProcessError(code, args)
-    return None
+        input=data,
+        stdin=subprocess.DEVNULL if data is None else None,
+        stdout=subprocess.PIPE if capture or data is not None else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+    )
+    return result.stdout
 
 
 def git_paths(root, *args):
@@ -99,6 +75,17 @@ def git_paths(root, *args):
         for p in command(root, "git", *args, "-z", capture=True).split(b"\0")
         if p
     ]
+
+
+def _registered_worktree(root, branch_ref):
+    listing = command(
+        root, "git", "worktree", "list", "--porcelain", "-z", capture=True
+    )
+    for entry in listing.split(b"\0\0"):
+        fields = entry.split(b"\0")
+        if f"branch {branch_ref}".encode() in fields:
+            return Path(os.fsdecode(fields[0].removeprefix(b"worktree ")))
+    return None
 
 
 def new_worktree(root, base, record=None):
@@ -128,40 +115,37 @@ def new_worktree(root, base, record=None):
                     "DOTFILES_SKIP_HOST_TRUST": "1",
                 },
             )
-        except subprocess.CalledProcessError:
+        except (OSError, KeyboardInterrupt, subprocess.CalledProcessError) as exc:
             # A ref appearing after our preflight check does not prove that
             # this was a collision: worktree:new may have created it and then
             # failed while setting up the checkout. Preserve that failure and
             # its partial state for inspection instead of trying another name.
             if record is not None:
                 try:
-                    observed = command(
-                        root, "git", "rev-parse", "--verify", branch_ref, capture=True
+                    target = _registered_worktree(root, branch_ref)
+                    if target is not None:
+                        identity = branch_identity(target)
+                        if identity["branch"] == f"wt/{slug}":
+                            record(phase="created", head=identity["head"])
+                except (OSError, subprocess.SubprocessError) as inspection_error:
+                    exc.add_note(
+                        f"Could not inspect partial worktree: {inspection_error}"
                     )
-                except subprocess.CalledProcessError:
-                    pass  # The allocation may have failed before creating a ref.
-                else:
-                    record(head=observed.decode().strip())
             raise
-        listing = command(
-            root, "git", "worktree", "list", "--porcelain", "-z", capture=True
-        )
-        for entry in listing.split(b"\0\0"):
-            fields = entry.split(b"\0")
-            if f"branch refs/heads/wt/{slug}".encode() in fields:
-                target = Path(os.fsdecode(fields[0].removeprefix(b"worktree ")))
-                identity = branch_identity(target)
-                snapshot = snapshot_source(target)
-                if (
-                    target.resolve() != Path(root).resolve()
-                    and identity["branch"] == f"wt/{slug}"
-                    and identity["head"] == base
-                    and snapshot["status"] == b""
-                ):
-                    return target
-                raise RuntimeError(
-                    "worktree:new did not produce the expected clean branch at the planned commit"
-                )
+        target = _registered_worktree(root, branch_ref)
+        if target is not None:
+            identity = branch_identity(target)
+            snapshot = snapshot_source(target)
+            if (
+                target.resolve() != Path(root).resolve()
+                and identity["branch"] == f"wt/{slug}"
+                and identity["head"] == base
+                and snapshot["status"] == b""
+            ):
+                return target
+            raise RuntimeError(
+                "worktree:new did not produce the expected clean branch at the planned commit"
+            )
         raise RuntimeError(
             f"worktree:new did not register wt/{slug} in this repository"
         )
@@ -305,8 +289,48 @@ def _uv_scoped_environment(root):
 
 
 def _gate_environment(root):
-    """Pin uv to the current worktree's environment for every gate invocation."""
-    return _uv_scoped_environment(root)
+    """Validate exact-head gate inputs and pin uv to this worktree's environment."""
+    root = Path(root).resolve()
+    try:
+        local_gate_receipt.gate_input_environment(root)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+        SystemExit,
+    ) as exc:
+        raise other_sources.ResolverInfrastructureError(str(exc)) from exc
+    environment = _uv_scoped_environment(root)
+    for key in (
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+    ):
+        environment[key] = None
+    for key in os.environ:
+        if (
+            key == "CI"
+            or "_CI_" in key
+            or key.endswith("_CI")
+            or key
+            in {
+                "APPVEYOR",
+                "BUILD_ID",
+                "BUILD_NUMBER",
+                "BUILDKITE",
+                "CIRCLECI",
+                "DRONE",
+                "GITLAB_CI",
+                "JENKINS_URL",
+                "TEAMCITY_VERSION",
+                "TF_BUILD",
+                "TRAVIS",
+            }
+            or key.startswith(("CI_", "GITHUB_", "HK_"))
+        ):
+            environment[key] = None
+    return environment
 
 
 def _artifact_parent(root):
@@ -436,11 +460,12 @@ def _immutable_source_checkout(root, base, output):
 
 
 def gates(root):
+    root = Path(root).resolve()
+    fixups.host_mise_floor_preflight(root)
     gate_environment = _gate_environment(root)
     if (root / "uv.lock").is_file():
         # The earlier hk and doctor gates inspect the venv. Sync the current
         # trial (or the restored baseline) before asking either gate to run.
-        root = Path(root).resolve()
         fixups.host_mise_floor_preflight(root)
         venv = root / ".venv"
         if venv.is_symlink():
@@ -631,7 +656,7 @@ def checkpoint(root, baseline_tree=None, owned_paths=None, expected_identity=Non
     )
 
 
-def rollback(root, baseline_tree=None, owned_paths=None):
+def _rollback_inner(root, baseline_tree=None, owned_paths=None):
     """Restore selected trial files to their last accepted index snapshot."""
     if baseline_tree is None:
         baseline_tree = (
@@ -674,6 +699,12 @@ def rollback(root, baseline_tree=None, owned_paths=None):
         )
 
 
+def rollback(root, baseline_tree=None, owned_paths=None):
+    """Restore owned trial paths while deferring repeated termination signals."""
+    with cancellation.rollback_boundary():
+        return _rollback_inner(root, baseline_tree, owned_paths)
+
+
 def release_reference(item, delta_url=None):
     url = policy.safe_url(delta_url) or policy.safe_url(item.get("url"))
     if not url:
@@ -691,6 +722,8 @@ def release_reference(item, delta_url=None):
         for tag in dict.fromkeys([version, "v" + version.removeprefix("v")]):
             try:
                 release = pins.gh(f"repos/{repo}/releases/tags/{quote(tag, safe='')}")
+            except KeyboardInterrupt, InterruptedError:
+                raise
             except OSError, subprocess.SubprocessError, ValueError:
                 continue
             if isinstance(release, dict) and release.get("tag_name") == tag:
@@ -795,10 +828,11 @@ def pr_body(root, rows):
                 )
         for item in _release_items(row):
             label = " ".join(
-                html.escape(str(item[k])).replace("\n", " ") for k in ("name", "old")
+                html.escape(str(item.get(k) or "(not reported)")).replace("\n", " ")
+                for k in ("name", "old")
             )
             lines.append(
-                f"- {label} → {html.escape(item['new'])} "
+                f"- {label} → {html.escape(str(item.get('new') or '(not reported)'))} "
                 + release_reference(item, delta_url if item is row else None)
             )
         if row.get("reason"):
@@ -808,21 +842,26 @@ def pr_body(root, rows):
     for row in dropped:
         for item in _release_items(row):
             lines.append(
-                f"- {html.escape(item['name'])} {html.escape(item['old'])} → "
-                f"{html.escape(item['new'])}: {html.escape(row['reason'])}"
+                f"- {html.escape(str(item.get('name') or '(unnamed)'))} "
+                f"{html.escape(str(item.get('old') or '(not reported)'))} → "
+                f"{html.escape(str(item.get('new') or '(not reported)'))}: "
+                f"{html.escape(str(row.get('reason') or 'No reason provided'))}"
             )
     if not dropped:
         lines.append("None.")
     return "\n".join(lines) + "\n"
 
 
-def _discover_candidates(root):
+def _discover_candidates(root, *, only=None, exclude=None):
     """Discover all adapters against one caller-selected source checkout."""
     candidates = []
     adapters = {}
     for module in (mise_tools, other_sources, pins):
         try:
-            discovered = module.discover(root)
+            if module is other_sources and (only or exclude):
+                discovered = module.discover(root, only=only, exclude=exclude)
+            else:
+                discovered = module.discover(root)
         except (
             OSError,
             RuntimeError,
@@ -1186,7 +1225,42 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
 def apply_group(target, group, adapters, save, progress=None):
     """Run a complete row trial behind the coordinator cancellation boundary."""
     with cancellation.cancellation_boundary():
-        return _apply_group_inner(target, group, adapters, save, progress=progress)
+        baseline = command(target, "git", "write-tree", capture=True).decode().strip()
+        identity = branch_identity(target)
+        owned_before = set().union(*(_row_owned_paths(target, row) for row in group))
+        row_snapshots = [row.copy() for row in group]
+        try:
+            return _apply_group_inner(target, group, adapters, save, progress=progress)
+        except (
+            cancellation.CancellationRequested,
+            KeyboardInterrupt,
+            InterruptedError,
+        ) as exc:
+            try:
+                _check_branch(target, identity)
+                owned_after = set().union(
+                    *(_row_owned_paths(target, row) for row in group)
+                )
+                with cancellation.rollback_boundary():
+                    rollback(target, baseline, owned_before | owned_after)
+                    for row, snapshot in zip(group, row_snapshots, strict=True):
+                        row.clear()
+                        row.update(snapshot)
+                    restored_tree = (
+                        command(target, "git", "write-tree", capture=True)
+                        .decode()
+                        .strip()
+                    )
+                    if progress is not None:
+                        progress(phase="applying", index_tree=restored_tree)
+                    else:
+                        save()
+            except BaseException as rollback_error:
+                exc.add_note(
+                    "coordinator rollback or restored-tree recording failed: "
+                    + str(rollback_error)
+                )
+            raise
 
 
 def _error_code(exc):
@@ -1201,16 +1275,15 @@ def _error_code(exc):
     return "ERR_PRECONDITION_FAILED"
 
 
+def _exception_detail(exc):
+    """Keep rollback diagnostics alongside the triggering exception."""
+    details = [str(exc) or type(exc).__name__]
+    details.extend(str(note) for note in getattr(exc, "__notes__", ()))
+    return "; ".join(details)
+
+
 def execute(root, args):
-    try:
-        fixups.host_mise_floor_preflight(Path(root))
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        reason = policy.safe_reason(str(exc)) or type(exc).__name__
-        print(f"deps:bulk stopped: {reason}", file=sys.stderr)
-        return 2
     started = policy.timestamp()
-    base = command(root, "git", "rev-parse", "HEAD", capture=True).decode().strip()
-    state = {"phase": "discovery", "base": base, "gate": "not-run", "ship": "not-run"}
     root = Path(root).resolve(strict=True)
     try:
         parent = _artifact_parent(root)
@@ -1220,6 +1293,39 @@ def execute(root, args):
         return 2
     output = Path(mkdtemp(prefix=started + "-", dir=parent))
     summary = output / "summary.json"
+    state = {"phase": "discovery", "base": "", "gate": "not-run", "ship": "not-run"}
+    try:
+        with cancellation.cancellation_boundary():
+            fixups.host_mise_floor_preflight(Path(root))
+    except (
+        cancellation.CancellationRequested,
+        KeyboardInterrupt,
+        InterruptedError,
+    ) as exc:
+        policy.write_summary(
+            summary,
+            [],
+            started,
+            run_error=_exception_detail(exc),
+            run_error_code=_error_code(exc),
+            execution=state,
+        )
+        print(f"deps:bulk stopped: See {summary}", file=sys.stderr)
+        return 130
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        reason = policy.safe_reason(str(exc)) or type(exc).__name__
+        policy.write_summary(
+            summary,
+            [],
+            started,
+            run_error=reason,
+            run_error_code=_error_code(exc),
+            execution=state,
+        )
+        print(f"deps:bulk stopped: {reason}. See {summary}", file=sys.stderr)
+        return 2
+    base = command(root, "git", "rev-parse", "HEAD", capture=True).decode().strip()
+    state["base"] = base
     source_snapshot = None
     if args.apply:
         try:
@@ -1242,55 +1348,68 @@ def execute(root, args):
             )
             return 2
     try:
-        if args.apply:
-            with _immutable_source_checkout(root, base, output) as discovery_root:
-                candidates, adapters = _discover_candidates(discovery_root)
-                rows = policy.plan(
-                    discovery_root,
-                    candidates,
-                    args.only,
-                    args.exclude,
-                    args.include_majors,
-                    args.include_held,
-                )
-                other_sources.resolve_uv_closures(
-                    discovery_root,
-                    rows,
-                    only=args.only,
-                    exclude=args.exclude,
-                    include_majors=args.include_majors,
-                    include_held=args.include_held,
-                )
-        else:
-            with _normalized_discovery_environment(root):
-                candidates, adapters = _discover_candidates(root)
-                rows = policy.plan(
-                    root,
-                    candidates,
-                    args.only,
-                    args.exclude,
-                    args.include_majors,
-                    args.include_held,
-                )
-                other_sources.resolve_uv_closures(
-                    root,
-                    rows,
-                    only=args.only,
-                    exclude=args.exclude,
-                    include_majors=args.include_majors,
-                    include_held=args.include_held,
-                )
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        with cancellation.cancellation_boundary():
+            if args.apply:
+                with _immutable_source_checkout(root, base, output) as discovery_root:
+                    candidates, adapters = _discover_candidates(
+                        discovery_root, only=args.only, exclude=args.exclude
+                    )
+                    rows = policy.plan(
+                        discovery_root,
+                        candidates,
+                        args.only,
+                        args.exclude,
+                        args.include_majors,
+                        args.include_held,
+                    )
+                    other_sources.resolve_uv_closures(
+                        discovery_root,
+                        rows,
+                        only=args.only,
+                        exclude=args.exclude,
+                        include_majors=args.include_majors,
+                        include_held=args.include_held,
+                    )
+            else:
+                with _normalized_discovery_environment(root):
+                    candidates, adapters = _discover_candidates(
+                        root, only=args.only, exclude=args.exclude
+                    )
+                    rows = policy.plan(
+                        root,
+                        candidates,
+                        args.only,
+                        args.exclude,
+                        args.include_majors,
+                        args.include_held,
+                    )
+                    other_sources.resolve_uv_closures(
+                        root,
+                        rows,
+                        only=args.only,
+                        exclude=args.exclude,
+                        include_majors=args.include_majors,
+                        include_held=args.include_held,
+                    )
+    except (
+        cancellation.CancellationRequested,
+        KeyboardInterrupt,
+        InterruptedError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as exc:
         policy.write_summary(
             summary,
             [],
             started,
-            run_error=str(exc),
+            run_error=_exception_detail(exc),
             run_error_code=_error_code(exc),
             execution=state,
         )
-        print(f"Dependency policy could not be read. See {summary}", file=sys.stderr)
-        return 2
+        print(f"Dependency discovery stopped. See {summary}", file=sys.stderr)
+        return 130 if isinstance(exc, (KeyboardInterrupt, InterruptedError)) else 2
     policy.print_plan(rows)
     sys.stdout.flush()
     inventory = policy.write_summary(summary, rows, started, execution=state)
@@ -1329,7 +1448,7 @@ def execute(root, args):
         for step in ("gate", "ship"):
             if state[step] == "running":
                 state[step] = "failed"
-        error = str(exc) or type(exc).__name__
+        error = _exception_detail(exc)
         report = policy.write_summary(
             summary,
             rows,

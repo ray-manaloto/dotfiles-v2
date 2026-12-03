@@ -27,10 +27,6 @@ _SECRET_VALUE = re.compile(
     r"(?i)\b(?:authorization|token|password|passwd|secret|api[_-]?key)\b\s*[:=]\s*[^\s,;]+|"
     r"\bBearer\s+[A-Za-z0-9._~+/=-]+|\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{12,})"
 )
-_AUTHORIZATION_HEADER = re.compile(
-    r"(?i)\bauthorization\b[\"']?[ \t]*[:=].*\Z",
-    re.DOTALL,
-)
 _SAFE_RELEASE_HOSTS = frozenset(
     {
         "github.com",
@@ -637,6 +633,11 @@ def _clean_public_text(value: Any, *, limit: int = 500) -> str:
     """Remove control sequences, credentials, URLs and host-local paths."""
     if not isinstance(value, str):
         return ""
+    # Authorization material can appear as HTTP text, escaped byte-string
+    # output, or structured header tuples. Do not try to parse credentials:
+    # discard the entire value whenever the header name survives ANSI removal.
+    if "authorization" in _ANSI_ESCAPE.sub("", value).casefold():
+        return "[diagnostic omitted]"
     # Redact URLs before removing terminal escapes so an escape sequence
     # cannot concatenate a URL with a following credential-like diagnostic.
     text = _URL_IN_TEXT.sub("[link omitted]", value)
@@ -644,7 +645,6 @@ def _clean_public_text(value: Any, *, limit: int = 500) -> str:
     text = "".join(
         char if char in "\t " or char.isprintable() else " " for char in text
     )
-    text = _AUTHORIZATION_HEADER.sub("[authorization diagnostic omitted]", text)
     text = _SECRET_VALUE.sub("[secret omitted]", text)
     text = _ABSOLUTE_PATH.sub("[path omitted]", text)
     text = " ".join(text.split())

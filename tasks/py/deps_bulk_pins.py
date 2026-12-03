@@ -7,6 +7,7 @@ import subprocess
 import urllib.parse
 import urllib.request
 
+import deps_bulk_cancel as cancellation
 import deps_bulk_policy as policy
 
 SHA = r"[0-9a-f]{40}"
@@ -131,7 +132,7 @@ def sites(root):
 
 
 def gh(path):
-    result = subprocess.run(
+    result = cancellation.run(
         ["gh", "api", path],
         capture_output=True,
         stdin=subprocess.DEVNULL,
@@ -629,7 +630,8 @@ def _unsupported_action_rows(root):
             match.start() for match in pattern(ACTION).finditer(content)
         }
         for match in ACTION_USE.finditer(content):
-            ref = match.group("ref")
+            raw_ref = match.group("ref")
+            ref = _yaml_action_scalar(raw_ref)
             if ref.startswith("./"):
                 continue
             if ref.startswith("docker://"):
@@ -688,6 +690,19 @@ def _unsupported_action_rows(root):
                 )
             )
     return rows
+
+
+def _yaml_action_scalar(value):
+    """Remove YAML scalar quoting from a one-line workflow `uses` value."""
+    if value.startswith("'") and value.endswith("'") and len(value) >= 2:
+        return value[1:-1].replace("''", "'")
+    if value.startswith('"') and value.endswith('"'):
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+        return decoded if isinstance(decoded, str) else value
+    return value
 
 
 def apply(root, row):

@@ -202,7 +202,7 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
                     command.append("--bump")
                 command.append("--json")
                 try:
-                    result = subprocess.run(
+                    result = cancellation.run(
                         command,
                         cwd=scratch_config,
                         env=child_env,
@@ -629,7 +629,7 @@ def _set_tool_request(
     else:
         key = f"tools.{json.dumps(tool)}"
     try:
-        result = subprocess.run(
+        result = cancellation.run(
             [
                 mise_bin,
                 "config",
@@ -726,7 +726,7 @@ def _set_tailscale_urls(
         for field, value in fields.items():
             key = f"tools.{json.dumps(tool)}.platforms.{json.dumps(platform)}.{field}"
             try:
-                result = subprocess.run(
+                result = cancellation.run(
                     [
                         mise_bin,
                         "config",
@@ -1396,7 +1396,8 @@ def _publish_lock_changes(
                             f"mise lock changed options metadata for {tool} in {relative.name}"
                         )
     obsolete_sidecars: list[str] = []
-    created_sidecars: list[str] = []
+    owned_sidecars: list[tuple[str, int, int]] = []
+    recovery_root: Path | None = None
     sidecar_publisher: Any | None = None
     # Check managed bytes before staging any sidecar. A later check catches
     # edits made while sidecars were copied.
@@ -1421,12 +1422,13 @@ def _publish_lock_changes(
             # Keep one SIGTERM handler and rollback owner across the entire
             # sidecar-plus-lock publication window.
             if sidecar_publisher is not None:
-                obsolete_sidecars, created_sidecars = (
+                obsolete_sidecars, _created_sidecar_names = (
                     sidecar_publisher.publish_sidecars(
                         config_dir,
                         scratch_config,
                         selected_tools,
                         repo_root=repo_root,
+                        owned_directories=owned_sidecars,
                     )
                 )
             # The resolver ran against a disposable copy. Refuse to publish
@@ -1449,51 +1451,52 @@ def _publish_lock_changes(
             # The isolated config retains a complete backup of every old
             # sidecar so a cancellation during cleanup can restore it.
             if sidecar_publisher is not None:
-                sidecar_publisher.cleanup_old_sidecars(
+                recovery_root = sidecar_publisher.cleanup_old_sidecars(
                     config_dir,
                     obsolete_sidecars,
                 )
     except BaseException as publish_error:
-        # Avoid a second SIGTERM interrupting rollback. The prior disposition
-        # is restored when the publication context exits.
-        previous_sigterm = signal.getsignal(signal.SIGTERM)
-        if threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
         restore_errors: list[OSError] = []
-        for relative in reversed(list(changed)):
-            destination = config_dir / relative
-            try:
+        with cancellation.rollback_boundary():
+            for relative in reversed(list(changed)):
+                destination = config_dir / relative
                 try:
-                    current = destination.read_bytes()
-                except FileNotFoundError:
-                    current = None
-                original = before.get(relative)
-                if current == original:
-                    continue
-                if current != changed[relative]:
-                    restore_errors.append(
-                        OSError(f"{relative} changed since lock publication")
+                    try:
+                        current = destination.read_bytes()
+                    except FileNotFoundError:
+                        current = None
+                    original = before.get(relative)
+                    if current == original:
+                        continue
+                    if current != changed[relative]:
+                        restore_errors.append(
+                            OSError(f"{relative} changed since lock publication")
+                        )
+                        continue
+                    if relative in before:
+                        _atomic_write(destination, before[relative])
+                    else:
+                        destination.unlink(missing_ok=True)
+                except OSError as restore_error:
+                    restore_errors.append(restore_error)
+            if sidecar_publisher is not None:
+                try:
+                    sidecar_publisher.discard_staged_sidecars(
+                        config_dir, owned_sidecars
                     )
-                    continue
-                if relative in before:
-                    _atomic_write(destination, before[relative])
-                else:
-                    destination.unlink(missing_ok=True)
-            except OSError as restore_error:
-                restore_errors.append(restore_error)
-        if sidecar_publisher is not None:
-            try:
-                sidecar_publisher.discard_staged_sidecars(config_dir, created_sidecars)
-            except OSError as cleanup_error:
-                restore_errors.append(cleanup_error)
-        if threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGTERM, previous_sigterm)
+                except OSError as cleanup_error:
+                    restore_errors.append(cleanup_error)
         if restore_errors:
             publish_error.add_note(
                 "publication rollback was incomplete: "
                 + "; ".join(str(error) for error in restore_errors)
             )
         raise
+    # Old graph copies are only cleanup after the lock and sidecar rollback
+    # boundary has closed. If this step is interrupted, the published lock
+    # still points at its complete replacement graph.
+    if sidecar_publisher is not None:
+        sidecar_publisher.finalize_retired_sidecars(recovery_root)
 
 
 def _assert_repository_config_path(root: Path, relative: Path) -> None:

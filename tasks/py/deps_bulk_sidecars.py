@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import tempfile
 import tomllib
 import uuid
@@ -14,6 +15,8 @@ import warnings
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
+
+import yaml
 
 _LOCK_FILE = re.compile(r"mise(?:\.[A-Za-z0-9_-]+)?\.lock\Z")
 _SHA256 = re.compile(r"sha256:([0-9a-f]{64})\Z")
@@ -194,7 +197,11 @@ def _verify_sidecar(config_dir: Path, ref: dict[str, str]) -> None:
         )
     if ref["kind"] == "aube":
         _verify_npm_identity(
-            path / "package.json", package, ref["version"], ref["path"]
+            path / "package.json",
+            path / "aube-lock.yaml",
+            package,
+            ref["version"],
+            ref["path"],
         )
     else:
         _verify_pypi_identity(
@@ -215,7 +222,11 @@ def _verify_sidecar(config_dir: Path, ref: dict[str, str]) -> None:
 
 
 def _verify_npm_identity(
-    manifest_path: Path, package: str, version: str, relative: str
+    manifest_path: Path,
+    lock_path: Path,
+    package: str,
+    version: str,
+    relative: str,
 ) -> None:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -236,6 +247,47 @@ def _verify_npm_identity(
         raise ValueError(
             f"npm sidecar manifest identity does not match {package}@{version}: {relative}"
         )
+    try:
+        lock_data = yaml.load(
+            lock_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader
+        )
+    except (OSError, yaml.YAMLError) as exc:
+        raise ValueError(
+            f"cannot read npm sidecar lock: {relative}/aube-lock.yaml"
+        ) from exc
+    dependencies = _aube_root_dependencies(lock_data, relative)
+    root_pin = dependencies.get(package)
+    resolved_version_matches = root_pin is not None and (
+        root_pin[1] == version or root_pin[1].startswith(f"{version}(")
+    )
+    if root_pin is None or root_pin[0] != version or not resolved_version_matches:
+        raise ValueError(
+            f"aube sidecar root dependency does not match {package}@{version}: {relative}"
+        )
+
+
+def _aube_root_dependencies(data: Any, relative: str) -> dict[str, tuple[str, str]]:
+    """Read direct dependencies from the parsed aube lock root importer."""
+    importers = data.get("importers") if isinstance(data, dict) else None
+    root = importers.get(".") if isinstance(importers, dict) else None
+    if not isinstance(root, dict):
+        raise ValueError(f"aube sidecar lock has no root importer: {relative}")
+    dependencies: dict[str, tuple[str, str]] = {}
+    for section in ("dependencies", "devDependencies", "optionalDependencies"):
+        entries = root.get(section, {})
+        if not isinstance(entries, dict):
+            raise ValueError(f"invalid aube root {section}: {relative}")
+        for name, metadata in entries.items():
+            if not isinstance(name, str) or not isinstance(metadata, dict):
+                raise ValueError(f"invalid aube root dependency: {relative}")
+            specifier = metadata.get("specifier")
+            version = metadata.get("version")
+            if not isinstance(specifier, str) or not isinstance(version, str):
+                raise ValueError(f"invalid aube root dependency {name}: {relative}")
+            if name in dependencies:
+                raise ValueError(f"duplicate aube root dependency {name}: {relative}")
+            dependencies[name] = (specifier, version)
+    return dependencies
 
 
 def _normalized_distribution(value: str) -> str:
@@ -279,7 +331,47 @@ def _verify_pypi_identity(
             f"PyPI sidecar manifest identity does not match {package}=={version}: {relative}"
         )
     packages = lock.get("package", [])
-    if not isinstance(packages, list) or not any(
+    root_packages = (
+        [
+            isinstance(item, dict)
+            and item.get("source") == {"virtual": "."}
+            and _normalized_distribution(str(item.get("name", "")))
+            == "mise-pypi-tool-environment"
+            for item in packages
+        ]
+        if isinstance(packages, list)
+        else []
+    )
+    if not isinstance(packages, list) or root_packages.count(True) != 1:
+        raise ValueError(f"uv sidecar lock has no unique root package: {relative}")
+    root = packages[root_packages.index(True)]
+    root_dependencies = root.get("dependencies", [])
+    metadata = root.get("metadata", {})
+    required = metadata.get("requires-dist", []) if isinstance(metadata, dict) else None
+    lock_dependency = (
+        any(
+            isinstance(item, dict)
+            and _normalized_distribution(str(item.get("name", ""))) == normalized
+            for item in root_dependencies
+        )
+        if isinstance(root_dependencies, list)
+        else False
+    )
+    metadata_dependency = (
+        any(
+            isinstance(item, dict)
+            and _normalized_distribution(str(item.get("name", ""))) == normalized
+            and item.get("specifier") == f"=={version}"
+            for item in required
+        )
+        if isinstance(required, list)
+        else False
+    )
+    if not lock_dependency or not metadata_dependency:
+        raise ValueError(
+            f"uv sidecar root dependency does not match {package}=={version}: {relative}"
+        )
+    if not any(
         isinstance(item, dict)
         and _normalized_distribution(str(item.get("name", ""))) == normalized
         and item.get("version") == version
@@ -357,6 +449,7 @@ def publish_sidecars(
     selected_tools: set[str],
     *,
     repo_root: Path | None = None,
+    owned_directories: list[tuple[str, int, int]] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Copy selected lock sidecars from the resolved scratch config to the target.
 
@@ -471,16 +564,23 @@ def publish_sidecars(
                 f"refusing to overwrite pre-existing unreferenced sidecar: {directory}"
             )
 
-    # Build every new graph away from its published path. A process exit can
-    # leave disposable staging files, while each final directory rename stays
-    # atomic and a completed graph is safe to reuse on retry.
+    # Build every new graph away from its published path. Claim each final
+    # directory with atomic mkdir so a racing writer is never overwritten.
     created_dirs: list[str] = []
+    if owned_directories is None:
+        owned_directories = []
+    owned_start = len(owned_directories)
     staging_root: Path | None = None
     try:
         for directory in sorted(new_dirs):
             source = _directory(scratch_config, directory)
             destination = _directory(target_config, directory)
-            if directory in old_dirs or destination.exists():
+            if directory in old_dirs:
+                continue
+            if destination.exists():
+                for ref in new_selected:
+                    if ref["path"] == directory:
+                        _verify_sidecar(target_config, ref)
                 continue
             if staging_root is None:
                 staging_root = Path(
@@ -491,17 +591,31 @@ def publish_sidecars(
                 )
             staged = staging_root / str(len(created_dirs))
             _copy_directory(source, staged)
-            if destination.exists():
-                raise ValueError(f"sidecar appeared during publication: {directory}")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            # Claim rollback ownership before rename: Python may deliver
-            # SIGTERM immediately after the filesystem operation returns.
-            created_dirs.append(directory)
-            os.rename(staged, destination)
+            # mkdir is an atomic no-replace claim. Block signals until its
+            # filesystem identity is recorded so rollback can never delete a
+            # competing writer's directory.
+            previous_mask = signal.pthread_sigmask(
+                signal.SIG_BLOCK,
+                {signal.SIGTERM, signal.SIGINT, signal.SIGHUP},
+            )
+            try:
+                destination.mkdir()
+                identity = destination.stat(follow_symlinks=False)
+                owned_directories.append((directory, identity.st_dev, identity.st_ino))
+                created_dirs.append(directory)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            _copy_directory(staged, destination)
+            shutil.rmtree(staged)
     except BaseException:
-        for directory in reversed(created_dirs):
+        for directory, device, inode in reversed(owned_directories[owned_start:]):
             path = _directory(target_config, directory)
-            if path.exists():
+            try:
+                identity = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if (identity.st_dev, identity.st_ino) == (device, inode):
                 shutil.rmtree(path)
         if staging_root is not None:
             with suppress(OSError):
@@ -535,7 +649,7 @@ def _assert_repository_target(repo_root: Path, target: Path) -> None:
 def cleanup_old_sidecars(
     target_config: Path,
     directories: list[str],
-) -> None:
+) -> Path | None:
     """Retire obsolete graphs after replacement locks have been published.
 
     First move every obsolete graph out of its lock path. If any move fails,
@@ -634,27 +748,40 @@ def cleanup_old_sidecars(
                 RuntimeWarning,
                 stacklevel=2,
             )
-    if recovery_root is not None:
-        try:
-            shutil.rmtree(recovery_root)
-        except OSError as exc:
-            if isinstance(exc, InterruptedError):
-                raise
-            warnings.warn(
-                "mise sidecar recovery copies could not be fully removed",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+    return recovery_root
 
 
-def discard_staged_sidecars(target_config: Path, directories: list[str]) -> None:
-    """Remove new graphs after restoring every lock to its prepublish bytes."""
+def finalize_retired_sidecars(recovery_root: Path | None) -> None:
+    """Discard old graph recovery copies after lock publication is committed."""
+    if recovery_root is None:
+        return
+    try:
+        shutil.rmtree(recovery_root)
+    except InterruptedError, KeyboardInterrupt:
+        raise
+    except OSError:
+        warnings.warn(
+            "mise sidecar recovery copies could not be fully removed",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+
+def discard_staged_sidecars(
+    target_config: Path,
+    owned_directories: list[tuple[str, int, int]],
+) -> None:
+    """Remove only caller-owned new graphs after restoring the old lock bytes."""
     referenced = {ref["path"] for ref in _lock_refs(target_config)}
-    for directory in sorted(set(directories)):
+    for directory, device, inode in reversed(owned_directories):
         if directory in referenced:
             raise ValueError(
                 f"cannot discard sidecar still referenced by a published lock: {directory}"
             )
         path = _directory(target_config, directory)
-        if path.exists():
+        try:
+            identity = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if (identity.st_dev, identity.st_ino) == (device, inode):
             shutil.rmtree(path)

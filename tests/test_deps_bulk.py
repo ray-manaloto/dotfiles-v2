@@ -12,11 +12,15 @@ import pytest
 from tasks_py_loader import load_module
 
 bulk = load_module("deps_bulk")
+REAL_GATE_INPUT_ENVIRONMENT = bulk.local_gate_receipt.gate_input_environment
 
 
 @pytest.fixture(autouse=True)
 def _skip_host_mise_probe_for_temporary_repositories(monkeypatch):
     monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: None)
+    monkeypatch.setattr(
+        bulk.local_gate_receipt, "gate_input_environment", lambda _root: {}
+    )
 
 
 def _git_repo(root, files):
@@ -79,18 +83,39 @@ def test_deps_bulk_shell_entry_accepts_direct_and_mise_arguments(
         (Path(__file__).resolve().parents[1] / "tasks/deps/bulk").read_text(),
         encoding="utf-8",
     )
+    floor = root / "tasks/py/deps_bulk_floor.py"
+    floor.parent.mkdir(parents=True)
+    floor.write_text(
+        (
+            Path(__file__).resolve().parents[1] / "tasks/py/deps_bulk_floor.py"
+        ).read_text(),
+        encoding="utf-8",
+    )
+    (root / "mise.toml").write_text('min_version = "2026.12.1"\n')
+    host_mise = tmp_path / "home/.local/bin/mise"
+    host_mise.parent.mkdir(parents=True)
+    host_mise_target = host_mise.parent / "mise-standalone-binary"
+    host_mise_target.write_text(
+        "#!/bin/sh\nprintf 'mise 2026.12.1\\n'\n", encoding="utf-8"
+    )
+    host_mise_target.chmod(0o755)
+    host_mise.symlink_to(host_mise_target)
     python = root / ".venv/bin/python"
     python.parent.mkdir(parents=True)
     python.write_text(
-        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE_ARGS"\n', encoding="utf-8"
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$CAPTURE_ARGS"\nprintf \'%s\' "$PATH" > "$CAPTURE_PATH"\n',
+        encoding="utf-8",
     )
     python.chmod(0o755)
     capture = tmp_path / "args.txt"
+    capture_path = tmp_path / "path.txt"
     result = subprocess.run(
         ["bash", str(task), *argv],
         env={
             "CAPTURE_ARGS": str(capture),
-            "PATH": "/usr/bin:/bin",
+            "CAPTURE_PATH": str(capture_path),
+            "HOME": str(tmp_path / "home"),
+            "PATH": f"{host_mise.parent}:/usr/bin:/bin",
             **task_env,
         },
         capture_output=True,
@@ -102,6 +127,47 @@ def test_deps_bulk_shell_entry_accepts_direct_and_mise_arguments(
     forwarded = capture.read_text(encoding="utf-8").splitlines()
     assert forwarded[:3] == ["-I", "-B", str(root / "tasks/py/deps_bulk.py")]
     assert forwarded[3:] == expected
+    assert capture_path.read_text(encoding="utf-8").split(":", 1)[0] == str(
+        host_mise.parent.resolve()
+    )
+
+
+def test_deps_bulk_floor_refusal_precedes_venv_requirement(tmp_path):
+    root = tmp_path / "repo"
+    task = root / "tasks/deps/bulk"
+    floor = root / "tasks/py/deps_bulk_floor.py"
+    task.parent.mkdir(parents=True)
+    floor.parent.mkdir(parents=True)
+    task.write_text(
+        (Path(__file__).resolve().parents[1] / "tasks/deps/bulk").read_text(),
+        encoding="utf-8",
+    )
+    floor.write_text(
+        (
+            Path(__file__).resolve().parents[1] / "tasks/py/deps_bulk_floor.py"
+        ).read_text(),
+        encoding="utf-8",
+    )
+    (root / "mise.toml").write_text('min_version = "2026.12.1"\n')
+    host_mise = tmp_path / "home/.local/bin/mise"
+    host_mise.parent.mkdir(parents=True)
+    host_mise.write_text("#!/bin/sh\nprintf 'mise 2026.12.0\\n'\n", encoding="utf-8")
+    host_mise.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(task), "--dry-run"],
+        env={
+            "HOME": str(tmp_path / "home"),
+            "PATH": f"{host_mise.parent}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "mise self-update 2026.12.1" in result.stderr
+    assert "missing .venv/bin/python" not in result.stderr
 
 
 def test_private_discovery_clone_runs_apt_pin_entrypoint_with_locked_venv(
@@ -499,8 +565,10 @@ def test_new_worktree_allocates_distinct_date_prefixed_branches(tmp_path, monkey
     )
 
 
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
 def test_new_worktree_does_not_retry_a_failed_setup_that_created_its_ref(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, registered, cancelled
 ):
     _git_repo(tmp_path, {"README": "base\n"})
     original_command = bulk.command
@@ -510,26 +578,29 @@ def test_new_worktree_does_not_retry_a_failed_setup_that_created_its_ref(
         if args[:3] == ("mise", "run", "worktree:new"):
             slug = args[-1]
             calls.append(slug)
-            subprocess.run(
-                [
-                    "git",
-                    "branch",
-                    f"wt/{slug}",
-                    args[-2],
-                ],
-                cwd=tmp_path,
-                check=True,
+            allocation = (
+                ["worktree", "add", "-qb", f"wt/{slug}", str(tmp_path.parent / slug)]
+                if registered
+                else ["branch", f"wt/{slug}"]
             )
+            subprocess.run(["git", *allocation, args[-2]], cwd=tmp_path, check=True)
+            if cancelled:
+                raise InterruptedError("cancelled")
             raise subprocess.CalledProcessError(1, args)
         return original_command(root, *args, **kwargs)
 
     monkeypatch.setattr(bulk, "command", run)
     recorded = []
     base = bulk.branch_identity(tmp_path)["head"]
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(
+        InterruptedError if cancelled else subprocess.CalledProcessError
+    ):
         bulk.new_worktree(tmp_path, base, lambda **updates: recorded.append(updates))
     assert len(calls) == 1
-    assert recorded == [{"branch": f"wt/{calls[0]}"}, {"head": base}]
+    expected = [{"branch": f"wt/{calls[0]}"}]
+    if registered:
+        expected.append({"phase": "created", "head": base})
+    assert recorded == expected
 
 
 def test_uv_bisection_keeps_required_resolver_closure_together():
@@ -543,6 +614,18 @@ def test_uv_bisection_keeps_required_resolver_closure_together():
     assert {id(row) for row in left} == {id(direct), id(transitive)}
     assert {id(row) for row in right} == {id(independent), id(plain)}
     assert bulk._bisect_units([direct, transitive]) is None
+
+
+def test_uv_bisection_keeps_competing_resolver_closures_as_separate_trials():
+    first = dict(source="uv-package", name="first", required_group="closure-a")
+    first_child = dict(source="uv-lock", name="shared", required_group="closure-a")
+    second = dict(source="uv-package", name="second", required_group="closure-b")
+    second_child = dict(source="uv-lock", name="shared", required_group="closure-b")
+
+    left, right = bulk._bisect_units([first, first_child, second, second_child])
+
+    assert {id(row) for row in left} == {id(first), id(first_child)}
+    assert {id(row) for row in right} == {id(second), id(second_child)}
 
 
 def test_apply_discovery_uses_a_private_checkout_of_the_planned_commit(
@@ -1044,8 +1127,11 @@ def test_gates_check_post_pin_floor_before_gate_command(tmp_path, monkeypatch, s
         bulk, "command", lambda root, *args, **kwargs: events.append((args, kwargs))
     )
     bulk.gates(tmp_path)
-    assert events[::2] == [("floor", tmp_path.resolve())] * (4 if sync_uv else 3)
-    for args, kwargs in events[1::2]:
+    floor_checks = [event for event in events if event[0] == "floor"]
+    calls = [event for event in events if event[0] != "floor"]
+    assert floor_checks == [("floor", tmp_path.resolve())] * (5 if sync_uv else 4)
+    assert len(calls) == (4 if sync_uv else 3)
+    for args, kwargs in calls:
         assert args[:3] == ("mise", "run", "gate:slot")
         assert kwargs["environment"] == bulk._gate_environment(tmp_path)
 
@@ -1073,6 +1159,113 @@ def test_final_shipping_gate_checks_floor_and_scopes_uv(tmp_path, monkeypatch, t
             {"environment": bulk._gate_environment(tmp_path)},
         )
     ]
+
+
+def test_gate_environment_reuses_exact_head_input_checks(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        bulk.local_gate_receipt,
+        "validate_mutable_hk_inputs",
+        lambda env, root: seen.append(("hk", dict(env), root)),
+    )
+    monkeypatch.setattr(
+        bulk.local_gate_receipt,
+        "validate_hk_plan",
+        lambda env, root: seen.append(("plan", dict(env), root)),
+    )
+    monkeypatch.setattr(
+        bulk.os,
+        "environ",
+        {
+            "KEEP": "yes",
+            "DOTFILES_DOCTOR_SCOPE": "repo",
+            "PYTEST_ADDOPTS": "-k filtered",
+            "PYTEST_PLUGINS": "override",
+        },
+    )
+    monkeypatch.setattr(
+        bulk.local_gate_receipt,
+        "gate_input_environment",
+        REAL_GATE_INPUT_ENVIRONMENT,
+    )
+
+    environment = bulk._gate_environment(tmp_path)
+
+    assert "KEEP" not in environment
+    assert environment["PYTEST_ADDOPTS"] is None
+    assert environment["PYTEST_PLUGINS"] is None
+    assert environment["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] is None
+    assert environment["UV_PROJECT_ENVIRONMENT"] == str(tmp_path.resolve() / ".venv")
+    assert [item[0] for item in seen] == ["hk", "plan"]
+    assert all(item[1] == {"KEEP": "yes"} for item in seen)
+    assert all(item[2] == tmp_path.resolve() for item in seen)
+
+
+def test_gate_overrides_remove_raw_pytest_ci_hk_and_mise_git_inputs(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k filtered")
+    monkeypatch.setenv("PYTEST_PLUGINS", "site_plugin")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "0")
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("CI_SITE_RUNNER", "enabled")
+    monkeypatch.setenv("DOTFILES_CI_OVERRIDE", "enabled")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("HK_SITE_OVERRIDE", "skip")
+    monkeypatch.setenv("MISE_PROJECT_ROOT", "/tmp/untrusted")
+    monkeypatch.setenv("GIT_DIR", "/tmp/untrusted/.git")
+    child_environments = []
+    monkeypatch.setattr(
+        bulk.cancellation,
+        "run",
+        lambda _args, **kwargs: (
+            child_environments.append(kwargs["env"])
+            or subprocess.CompletedProcess(_args, 0, stdout=b"")
+        ),
+    )
+
+    bulk.command(tmp_path, "true", environment=bulk._gate_environment(tmp_path))
+
+    child = child_environments[0]
+    for name in (
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        "CI",
+        "CI_SITE_RUNNER",
+        "DOTFILES_CI_OVERRIDE",
+        "GITHUB_ACTIONS",
+        "HK_SITE_OVERRIDE",
+        "MISE_PROJECT_ROOT",
+        "GIT_DIR",
+    ):
+        assert name not in child
+    assert child["DOTFILES_DOCTOR_SCOPE"] == "repo"
+    assert child["UV_PROJECT_ENVIRONMENT"] == str(tmp_path.resolve() / ".venv")
+
+
+def test_trial_gate_input_refusal_precedes_uv_sync(tmp_path, monkeypatch):
+    (tmp_path / "uv.lock").touch()
+    events = []
+
+    def reject_inputs(root):
+        events.append(("input", root))
+        raise SystemExit("filtered pytest inputs")
+
+    monkeypatch.setattr(
+        bulk.local_gate_receipt, "gate_input_environment", reject_inputs
+    )
+    monkeypatch.setattr(
+        bulk, "command", lambda *_args, **_kwargs: events.append(("command", None))
+    )
+
+    with pytest.raises(
+        bulk.other_sources.ResolverInfrastructureError,
+        match="filtered pytest inputs",
+    ):
+        bulk.gates(tmp_path)
+
+    assert events == [("input", tmp_path.resolve())]
 
 
 def test_execute_stops_before_discovery_when_host_is_below_floor(
@@ -1109,11 +1302,15 @@ def test_child_diagnostic_is_sanitized_before_display(tmp_path, capsys, capture)
     code = "import sys; print('token=' + sys.argv[1], file=sys.stderr)"
     bulk.command(tmp_path, sys.executable, "-c", code, secret, capture=capture)
     out, err = capsys.readouterr()
-    assert secret not in out + err and "omitted" in out + err
+    assert secret not in out + err
+    assert out + err == ""
 
 
-@pytest.mark.parametrize("capture", [False, True])
-def test_child_authorization_header_tail_is_redacted(tmp_path, capsys, capture):
+@pytest.mark.parametrize(
+    ("capture", "stream"),
+    [(False, "stdout"), (False, "stderr"), (True, "stderr")],
+)
+def test_child_diagnostics_are_suppressed(tmp_path, capsys, capture, stream):
     import sys
 
     nonce = "not" + "-a-real-nonce"
@@ -1130,13 +1327,18 @@ def test_child_authorization_header_tail_is_redacted(tmp_path, capsys, capture):
         + second_response
         + '"'
     )
-    code = "import sys; print(sys.argv[1], file=sys.stderr)"
-    bulk.command(tmp_path, sys.executable, "-c", code, diagnostic, capture=capture)
+    code = (
+        "import sys; print(sys.argv[1], "
+        "file=sys.stderr if sys.argv[2] == 'stderr' else sys.stdout)"
+    )
+    bulk.command(
+        tmp_path, sys.executable, "-c", code, diagnostic, stream, capture=capture
+    )
     out, err = capsys.readouterr()
     assert nonce not in out + err
     assert response not in out + err
     assert second_response not in out + err
-    assert "[authorization diagnostic omitted]" in out + err
+    assert out + err == ""
 
 
 def test_authorization_header_tail_is_redacted_in_summary_and_pr_body(tmp_path):
@@ -1152,11 +1354,8 @@ def test_authorization_header_tail_is_redacted_in_summary_and_pr_body(tmp_path):
         "new": "2",
         "status": "failed",
         "reason": (
-            'Authorization: Digest username="fixture", nonce="'
-            + nonce
-            + '", response="'
-            + response
-            + '"'
+            "HTTPError diagnostic: b\"headers=(('Authorization', "
+            "'Digest nonce=" + nonce + ", response=" + response + "'),)\\r\\n\""
         ),
     }
     summary = bulk.policy.write_summary(
@@ -1165,7 +1364,35 @@ def test_authorization_header_tail_is_redacted_in_summary_and_pr_body(tmp_path):
     body = bulk.pr_body(tmp_path, [row])
     assert nonce not in (json.dumps(summary) + body)
     assert response not in (json.dumps(summary) + body)
-    assert "[authorization diagnostic omitted]" in json.dumps(summary) + body
+    assert "[diagnostic omitted]" in json.dumps(summary) + body
+
+
+def test_pr_body_renders_null_versions_on_dropped_scoped_row(tmp_path):
+    tools = tmp_path / "unix/home/.config/mise/assets/release-review-tools.json"
+    tools.parent.mkdir(parents=True)
+    tools.write_text('{"tools":[]}')
+    body = bulk.pr_body(
+        tmp_path,
+        [
+            {
+                "name": "applied-tool",
+                "source": "uv-lock",
+                "old": "1.0",
+                "new": "1.1",
+                "status": "applied",
+            },
+            {
+                "name": "uv-package:blocked",
+                "source": "uv-lock",
+                "old": None,
+                "new": None,
+                "status": "dropped",
+                "reason": "Incompatible scoped resolver target.",
+            },
+        ],
+    )
+    assert "applied-tool 1.0 → 1.1" in body
+    assert "uv-package:blocked (not reported) → (not reported)" in body
 
 
 def test_generic_release_index_uses_verified_tag(monkeypatch):

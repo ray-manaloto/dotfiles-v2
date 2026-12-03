@@ -1,6 +1,7 @@
 """Cancellation-aware subprocess behavior for the dependency coordinator."""
 
 import hashlib
+import json
 import os
 import shutil
 import signal
@@ -59,7 +60,7 @@ def test_sigterm_cancels_live_child_process_group() -> None:
         "stdout=-1, text=True) as child:\n"
         "      print('child:' + child.stdout.readline().strip(), flush=True)\n"
         "      child.wait()\n"
-        "except InterruptedError as exc:\n"
+        "except cancellation.CancellationRequested as exc:\n"
         "  print(str(exc), flush=True)\n"
         "  raise SystemExit(7)\n"
     )
@@ -80,6 +81,66 @@ def test_sigterm_cancels_live_child_process_group() -> None:
     assert process.returncode == 7, stderr
     with pytest.raises(ProcessLookupError):
         os.kill(child_pid, 0)
+
+
+def test_sigterm_during_discovery_is_written_to_summary(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(bulk.fixups, "host_mise_floor_preflight", lambda _root: "ok")
+    monkeypatch.setattr(bulk, "command", lambda *_args, **_kwargs: b"abc123")
+    monkeypatch.setattr(bulk, "_artifact_parent", lambda _root: tmp_path)
+
+    def discover(_root):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(bulk.mise_tools, "discover", discover)
+    args = SimpleNamespace(
+        apply=False,
+        only=[],
+        exclude=[],
+        include_majors=False,
+        include_held=False,
+    )
+
+    assert bulk.execute(tmp_path, args) == 130
+    summary = next(tmp_path.glob("*-*/summary.json"))
+    report = json.loads(summary.read_text())
+    assert report["run_error"] == "dependency update cancelled by SIGTERM"
+
+
+def test_sigterm_terminates_term_ignoring_grandchild_after_leader_exits() -> None:
+    script = (
+        "import signal,subprocess,sys,time\n"
+        f"sys.path.insert(0, {str(TASKS_PY)!r})\n"
+        "import deps_bulk_cancel as cancellation\n"
+        "try:\n"
+        "  with cancellation.cancellation_boundary():\n"
+        "    with cancellation.managed_popen([sys.executable, '-c', "
+        "'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        'print(__import__("os").getpid(), flush=True); time.sleep(30)\'], '
+        "stdout=-1, text=True) as leader:\n"
+        "      grandchild = leader.stdout.readline().strip()\n"
+        "      leader.wait()\n"
+        "      print('grandchild:' + grandchild, flush=True)\n"
+        "      time.sleep(30)\n"
+        "except cancellation.CancellationRequested:\n"
+        "  raise SystemExit(7)\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    grandchild_line = process.stdout.readline().strip()
+    assert grandchild_line.startswith("grandchild:")
+    grandchild_pid = int(grandchild_line.removeprefix("grandchild:"))
+
+    process.send_signal(signal.SIGTERM)
+    _stdout, stderr = process.communicate(timeout=6)
+
+    assert process.returncode == 7, stderr
+    with pytest.raises(ProcessLookupError):
+        os.kill(grandchild_pid, 0)
 
 
 def test_git_rollback_restores_tracked_old_sidecar_graph(tmp_path: Path) -> None:
@@ -238,7 +299,9 @@ def test_apply_group_sigterm_rolls_back_candidate_without_bisect(
         "status": "selected",
     }
 
-    with pytest.raises(InterruptedError, match="cancelled by SIGTERM"):
+    with pytest.raises(
+        cancellation.CancellationRequested, match="cancelled by SIGTERM"
+    ):
         bulk.apply_group(
             root,
             [row],
@@ -259,3 +322,69 @@ def test_apply_group_sigterm_rolls_back_candidate_without_bisect(
         text=True,
     ).stdout.strip()
     assert current == baseline
+
+
+def test_sigterm_in_post_gate_progress_rolls_back_and_records_restored_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    pin = root / "pin.txt"
+    pin.write_text("base\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "--", "pin.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    baseline = subprocess.run(
+        ["git", "-C", str(root), "write-tree"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args: [])
+    monkeypatch.setattr(bulk, "gates", lambda _root: None)
+    row = {
+        "name": "demo",
+        "source": "fixture",
+        "location": "pin.txt",
+        "status": "selected",
+    }
+    recorded_trees: list[str] = []
+
+    def progress(**updates: str) -> None:
+        recorded_trees.append(updates["index_tree"])
+        if len(recorded_trees) == 1:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    with pytest.raises(
+        cancellation.CancellationRequested, match="cancelled by SIGTERM"
+    ):
+        bulk.apply_group(
+            root,
+            [row],
+            {
+                "fixture": SimpleNamespace(
+                    apply=lambda _root, _row: pin.write_text("candidate\n")
+                )
+            },
+            lambda: None,
+            progress=progress,
+        )
+
+    assert row["status"] == "selected"
+    assert pin.read_text() == "base\n"
+    assert recorded_trees[-1] == baseline
