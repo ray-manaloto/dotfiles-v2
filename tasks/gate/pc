@@ -89,8 +89,19 @@ cd repo
 [[ $(git rev-parse HEAD) == "$2" ]]
 export MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" MISE_TRUSTED_CONFIG_PATHS="$PWD" MISE_YES=1
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
-unset PYTEST_ADDOPTS PYTEST_PLUGINS
-mise run gate:slot -- uv run --locked pytest -c pyproject.toml -n auto --junitxml=../junit.xml
+unset MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE PYTEST_ADDOPTS PYTEST_PLUGINS
+printf 'gate:pc config=%s\n' "$MISE_CONFIG_DIR"
+mise run gate:slot -- bash -se <<'CHECK'
+set -euo pipefail
+# Install hooks can write home files. Give them a scratch home while reusing
+# the guest's versioned installs and downloads.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
+export MISE_CACHE_DIR="${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}"
+mkdir -p ../install-home
+env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+	HOME="$PWD/../install-home" mise install --locked
+exec mise exec -- uv run --locked pytest -c pyproject.toml -n auto --junitxml=../junit.xml
+CHECK
 GUEST
 
 if scp "${ssh_opts[@]}" "$guest:$remote/junit.xml" "$run/junit.xml" && [[ -s $run/junit.xml ]]; then
