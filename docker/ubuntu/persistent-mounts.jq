@@ -13,5 +13,8 @@ def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
   (if $project then volume("workspace"; "/workspace"), volume("project"; "/project"), volume("agy"; "/home/dev/.gemini/antigravity-cli")
    else bind($workspace; "/workspace"; true) end)
 ] as $expected
-| map([.Type, (if .Type == "volume" then .Name else .Source end), .Destination, .RW])
+| map([.Type, (if .Type == "volume" then .Name
+               elif .Type == "bind" and $ARGS.named.desktop == true and (.Source | startswith("/host_mnt/"))
+               then (.Source | ltrimstr("/host_mnt"))
+               else .Source end), .Destination, .RW])
 | sort == ($expected | sort)

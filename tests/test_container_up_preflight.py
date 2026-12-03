@@ -251,6 +251,47 @@ def _records(log: Path) -> list[tuple[str, str]]:
     return records
 
 
+@pytest.mark.parametrize(
+    ("target", "drift", "build"),
+    [
+        ("mac", "", True),
+        ("pc", "", False),
+        ("mac", "source", False),
+        ("mac", "mode", False),
+        ("mac", "volume", False),
+        ("mac", "extra", False),
+    ],
+)
+def test_desktop_inspect_mounts_before_build(tmp_path, target, drift, build):
+    env, log = _harness(tmp_path)
+    # Captured from desktop-linux inspect; only the private host home was replaced.
+    mounts = json.loads((REPO_ROOT / "tests/fixtures/desktop-mounts.json").read_text())
+    for mount in mounts:
+        if mount["Destination"] == "/workspace":
+            workspace = (
+                tmp_path / "dev/containers/dotfiles-v2"
+                if target == "mac"
+                else Path("/tmp/pc-home/dev/containers/dotfiles-v2")
+            )
+            mount["Source"] = "/host_mnt" + str(workspace)
+            if drift == "source":
+                mount["Source"] += "-other"
+        if mount["Destination"] == "/run/agent-secrets":
+            mount["Source"] = "/host_mnt" + env["KEYS"]
+            mount["RW"] = drift == "mode"
+        if drift == "volume" and mount["Type"] == "volume":
+            mount["Name"] += "-other"
+    if drift == "extra":
+        mounts.append(mounts[0])
+    env.update(SIMULATE_EXISTING="true", FIXTURE_MOUNTS=json.dumps(mounts))
+    proc = _run(target, env)
+    commands = [command for _, command in _records(log)]
+    assert any("buildx build" in c for c in commands) is build
+    if not build:
+        assert proc.returncode and "unexpected persistent mounts" in proc.stderr
+        assert not any("rm -f" in c for c in commands)
+
+
 def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     tmp_path: Path,
 ) -> None:
