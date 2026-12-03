@@ -547,6 +547,16 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Check your SSH key in the agent and on GitHub."
 timeout = "15s"
 
+# Host disk (2026-12-02 disk-full incident; docs/disk-watch.md): the fleet disk-pressure rule (fail at the registry's
+# 95%), a warning when Content Caching has no CacheLimit or the monit disk watch is not running, and the Docker.raw
+# allocated size. The repo-scoped `disk-pressure` check in the root mise.toml stays for `mise doctor project`.
+[doctor.checks.disk-host]
+description = "This Mac's data volume is under the fleet fail threshold; Content Caching is capped and monit is watching"
+os = "macos"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || mise -C ~ run --skip-tools disk:check'
+hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
+timeout = "60s"
+
 [doctor.checks.mise-fallback-dir]
 description = "In containers, mise's fallback data dir is empty and read-only"
 os = "linux"
