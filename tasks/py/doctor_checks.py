@@ -7594,29 +7594,47 @@ def _run_advisory(repo_root: Path, name: str) -> int:
     except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
         sys.stderr.write(f"run-advisory: {exc}\n")
         return 2
-    with subprocess.Popen(
+    proc = subprocess.Popen(
         [sys.executable, "-I", "-B", str(Path(__file__).resolve()), name],
         cwd=repo_root,
         stdin=subprocess.DEVNULL,
         start_new_session=True,
-    ) as proc:
-        try:
-            return proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            # SIGTERM first: agent-tab-health then kills its own probe sessions
-            # (each probe runs in a new session, outside this group). SIGKILL
-            # the group if the check does not exit within the grace period.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=ADVISORY_KILL_GRACE_SECONDS)
-            # Kill what is left of the group even when the check itself has exited:
-            # a TERM-resistant descendant could otherwise keep matrix's output pipe open.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+    )
+
+    def cancel(signum: int, _frame: object) -> None:
+        # Ctrl-C or a CI SIGTERM on this wrapper never reaches the child's own
+        # session, so route it through the same group teardown as a timeout.
+        _reap_advisory_group(proc)
+        raise SystemExit(128 + signum)
+
+    previous = {
+        sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _reap_advisory_group(proc)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     sys.stderr.write(f"run-advisory: {name} exceeded its {timeout:g}s doctor timeout\n")
     return ADVISORY_TIMEOUT_EXIT
+
+
+def _reap_advisory_group(proc: subprocess.Popen[bytes]) -> None:
+    """Tear down an advisory check's process group: SIGTERM, grace, then SIGKILL."""
+    # SIGTERM first: agent-tab-health then kills its own probe sessions (each
+    # probe runs in a new session, outside this group).
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=ADVISORY_KILL_GRACE_SECONDS)
+    # Kill what is left of the group even when the check itself has exited:
+    # a TERM-resistant descendant could otherwise keep matrix's output pipe open.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
+        proc.wait()
 
 
 def main(argv: list[str] | None = None) -> int:

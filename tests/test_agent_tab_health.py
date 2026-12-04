@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -399,6 +400,72 @@ def test_run_advisory_kills_term_resistant_descendant(
     assert doctor_checks._run_advisory(repo, "agent-tab-health") == 124
     assert time.monotonic() - started < 30
     assert _gone(int(marker.read_text()))
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_run_advisory_cancellation_reaps_the_check(tmp_path: Path, signum) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "unix").symlink_to(ROOT / "unix")
+    (repo / "mise.toml").write_text(
+        '[doctor.checks.agent-tab-health]\nrun = "x"\ntimeout = "120s"\n',
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "probe.pid"
+    (bin_dir / "hc").write_text(
+        f'#!/bin/sh\necho $$ > "{marker}"\nexec /bin/sleep 60\n'
+    )
+    (bin_dir / "hc").chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH=str(bin_dir),
+        HOME=str(tmp_path),
+        CI="",
+        DOTFILES_DOCTOR_SCOPE="",
+    )
+    wrapper = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(ROOT / "tasks/py/doctor_checks.py"),
+            "run-advisory",
+            "agent-tab-health",
+        ],
+        cwd=repo,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert marker.exists(), "the check never started its hc probe"
+        started = time.monotonic()
+        wrapper.send_signal(signum)
+        assert wrapper.wait(timeout=30) == 128 + signum
+        assert time.monotonic() - started < 15
+    finally:
+        if wrapper.poll() is None:
+            wrapper.kill()
+            wrapper.wait()
+    assert _gone(int(marker.read_text()))
+
+
+def test_doctor_tab_survives_invalid_utf8_screen(tmp_path: Path) -> None:
+    _claude_usage(tmp_path)
+    result = _run_doctor(
+        tmp_path,
+        terminals=[_row(tmp_path)],
+        hc_script='#!/bin/sh\nif [ "$1" = read ]; then printf "\\377\\376 garbage\\nContext 9%% left\\n"; '
+        'else cd "$FIXTURE" && /bin/cat "$1"; fi\n',
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "reviewer (t1): Codex context 9% left" in output
 
 
 def test_run_advisory_rejects_unknown_check(tmp_path: Path) -> None:

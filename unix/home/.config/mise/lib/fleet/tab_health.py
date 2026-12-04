@@ -126,6 +126,8 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        # A tab screen can hold arbitrary bytes; never let one abort the check.
+        errors="replace",
         start_new_session=True,
     ) as proc:
         _ACTIVE_PROBES.add(proc.pid)
