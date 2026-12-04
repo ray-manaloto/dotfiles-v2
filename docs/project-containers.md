@@ -43,7 +43,8 @@ Project and dotfiles-v2 guests share the same runtime requirements. D46 calls fo
 developer has on the corresponding native host, including those needed for low-level C++ work.
 The normal login is `dev`. Docker launches use `-e container=docker` for guest detection and
 `--restart unless-stopped` for restart behavior. `/project` is cloned only when the
-volume is empty; an existing checkout is never reset, because agents' work lives there. `container:up`
+volume is empty; an existing checkout is never reset, stashed or checked out, because agents' work
+lives there. `container:sync --project` only fast-forwards it (see below). `container:up`
 stops with "/project is not a checkout of <https://github.com/><repo>" when that checkout's top level
 is not `/project` or its `origin` is another repository, and `container:shell` enters only such a
 checkout, because the guest's token is leased for that one repository.
@@ -112,6 +113,13 @@ To update a running project guest in place, run
 pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
 and leased checkout at `/project`, pauses the guest while updating its workspace volume,
 then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
+After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin`, then
+`git merge --ff-only origin/main` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
+revert or bisect in progress, has no modified or untracked files, and is 0 ahead and at least 1 behind.
+Otherwise it leaves `/project` untouched and prints one `project checkout:` line with the reason
+(`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,
+`skipped: rebase-merge in progress`, `skipped: fetch origin failed`) or `already current at <sha>`; a
+fast-forward prints the before and after sha. A skip never fails the sync.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
 If sync retains the project lock, check the reported checkout helper and guest on pc.
