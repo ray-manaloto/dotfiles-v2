@@ -186,9 +186,10 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
     )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
-    (origin / "tasks/py/lockstep_sync.py").write_bytes(
-        (LAND.parents[1] / "py/lockstep_sync.py").read_bytes()
-    )
+    for module in ("lockstep_sync.py", "image_inputs.py"):
+        (origin / "tasks/py" / module).write_bytes(
+            (LAND.parents[1] / "py" / module).read_bytes()
+        )
     sync_failure = tmp_path / "fail-trigger"
     if case == "self-sync-retry":
         sync_failure.touch()
