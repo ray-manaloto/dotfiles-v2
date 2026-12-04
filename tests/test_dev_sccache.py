@@ -248,6 +248,18 @@ def test_cache_task_decodes_escaped_nested_mounts(tmp_path: Path) -> None:
     assert "must resolve inside the mounted /build volume" in result.stderr
 
 
+@pytest.mark.skipif(
+    subprocess.run(["realpath", "-m", "/"], capture_output=True).returncode != 0,
+    reason="needs GNU realpath -m (the guest's coreutils)",
+)
+def test_cache_task_keeps_backslashes_in_the_configured_path(tmp_path: Path) -> None:
+    """mountinfo writes a backslash as \\134; the configured path is compared byte for byte."""
+    mountinfo = _mountinfo(tmp_path, "/", "/build", r"/build/a\134tb")
+    result = _cache_task(r"/build/a\tb/sccache", in_container=True, mountinfo=mountinfo)
+    assert result.returncode != 0
+    assert "must resolve inside the mounted /build volume" in result.stderr
+
+
 def test_cache_task_in_a_container_needs_the_build_mount(tmp_path: Path) -> None:
     mountinfo = _mountinfo(tmp_path, "/", r"/build\040old")
     result = _cache_task("/build/sccache", in_container=True, mountinfo=mountinfo)

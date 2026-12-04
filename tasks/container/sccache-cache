@@ -26,7 +26,8 @@ fi
 # In the managed container the cache must live on the mounted /build volume. Require
 # readable mount information and reject a nested mount that would bypass that volume.
 # mountinfo octal-escapes space, tab, newline and backslash in mount points (\040 ...), so
-# decode them before comparing. SCCACHE_CACHE_MOUNTINFO exists only for tests.
+# decode them before comparing. The path goes in through ENVIRON because awk -v would
+# interpret its backslashes. SCCACHE_CACHE_MOUNTINFO exists only for tests.
 mountinfo="${SCCACHE_CACHE_MOUNTINFO:-/proc/self/mountinfo}"
 mount_awk='
 function oct(t) { return substr(t, 1, 1) * 64 + substr(t, 2, 1) * 8 + substr(t, 3, 1) }
@@ -49,7 +50,7 @@ if [[ ${container:-} == docker ]]; then
 		exit 1
 	fi
 	cache_realpath="$(realpath -m -- "${cache_path}")" || exit 1
-	cache_mount="$(awk -v path="${cache_realpath}" "${mount_awk}"' { m = decode($5) } m == "/" || path == m || index(path, m "/") == 1 { if (length(m) > best) { best = length(m); target = m } } END { print target }' "${mountinfo}")" || exit 1
+	cache_mount="$(SCCACHE_CACHE_PATH="${cache_realpath}" awk "${mount_awk}"' { path = ENVIRON["SCCACHE_CACHE_PATH"]; m = decode($5) } m == "/" || path == m || index(path, m "/") == 1 { if (length(m) > best) { best = length(m); target = m } } END { print target }' "${mountinfo}")" || exit 1
 	if [[ ${cache_mount} != /build ]]; then
 		echo "container:sccache-cache: configured SCCACHE_DIR must resolve inside the mounted /build volume: ${SCCACHE_DIR}" >&2
 		exit 1
