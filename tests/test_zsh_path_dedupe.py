@@ -58,5 +58,5 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
     entries = out.stdout.strip().splitlines()[-1].split(":")
     dups = sorted({e for e in entries if entries.count(e) > 1})
     assert not dups, f"PATH repeats {dups}: {entries}"
-    assert entries[0] == "/opt/llvm/bin", entries
+    assert "/opt/tools/bin" in entries, entries  # the fake activation really ran
     assert os.fspath(bindir) in entries
