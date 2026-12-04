@@ -92,6 +92,15 @@ def _validate_nat(info: dict[str, Any], *, nat: str, subnet: str) -> None:
         )
     if info.get("natIps"):
         problems.append("reserved natIps are attached")
+    # An omitted endpointTypes defaults to VM endpoints; an explicit list must include it.
+    if "endpointTypes" in info and "ENDPOINT_TYPE_VM" not in (
+        info.get("endpointTypes") or []
+    ):
+        problems.append(
+            f"endpointTypes {info.get('endpointTypes')} excludes ENDPOINT_TYPE_VM"
+        )
+    if info.get("type", "PUBLIC") != "PUBLIC":
+        problems.append(f"type is {info.get('type')} (need PUBLIC)")
     mode = info.get("sourceSubnetworkIpRangesToNat")
     if mode == "LIST_OF_SUBNETWORKS":
         covered = any(

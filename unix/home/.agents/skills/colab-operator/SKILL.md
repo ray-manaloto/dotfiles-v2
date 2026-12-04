@@ -36,8 +36,9 @@ gcloud auth application-default set-quota-project "$OFFLOAD_GCE_PROJECT"
 dir="$(mktemp -d)"
 cfg="$dir/sessions.json"
 name="run-$(date +%s)"
-colab --auth adc --config "$cfg" run -s "$name" --keep script.py
-rc=$?
+# Capture the status in a conditional so `set -e` callers still reach the stop below.
+rc=0
+colab --auth adc --config "$cfg" run -s "$name" --keep script.py || rc=$?
 # `stop` also exits 0 on "not found", so require its confirmation line.
 if colab --auth adc --config "$cfg" stop -s "$name" | grep -qF '[colab] Session terminated.'; then
   rm -rf -- "$dir"

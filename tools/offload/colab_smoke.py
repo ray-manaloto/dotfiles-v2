@@ -61,6 +61,14 @@ def main() -> int:
                     )
                 keep_config = False
     except BaseException:
+        if not session_config.is_file():
+            # The CLI assigns the runtime before it writes sessions.json, so an
+            # interruption in that window can leave an allocation with no local record.
+            sys.stderr.write(
+                f"colab_smoke: teardown of {session} is unconfirmed (no local session record); "
+                "check for an orphaned server-side assignment (shown as '?') with: "
+                "colab --auth adc sessions\n"
+            )
         if keep_config:
             quoted = shlex.quote(str(session_config))
             sys.stderr.write(

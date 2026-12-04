@@ -1,6 +1,6 @@
 # Kaggle private batch kernels
 
-Use private CPU scripts for small Python shards and notebooks for experiments with public or otherwise approved data. The task submits a uniquely named private CPU kernel with outbound internet disabled, waits up to 15 minutes for completion, downloads the result, checks `job == 55`, and runs best-effort remote cleanup (`kaggle kernels delete -y`) on completion, error, or timeout.
+Use private CPU scripts for small Python shards and notebooks for experiments with public or otherwise approved data. The task submits a uniquely named private CPU kernel with outbound internet disabled, waits up to 15 minutes for completion, downloads the result, checks `job == 55`, and runs best-effort remote cleanup (`kaggle kernels delete -y`) of the exact kernel ID on completion, error, timeout, Ctrl-C, SIGTERM, or a failed push. A nonzero push exit does not prove the server never saved the kernel.
 
 ```sh
 KAGGLE_USERNAME=your-account mise run offload:kaggle:smoke

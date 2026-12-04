@@ -80,12 +80,14 @@ assert_not_directory
 platform="$(detect_platform)"
 expected_sha="$(pinned_sha256 "${platform}")"
 current_sha=""
-if [[ -f ${gwscli} && -x ${gwscli} ]]; then
+if [[ -f ${gwscli} ]]; then
 	current_sha="$(file_sha256 "${gwscli}")"
 fi
 
+# Only a truly absent destination is a fresh install. Any existing file, even a
+# non-executable one or a dangling symlink, needs a matching checksum or --upgrade.
 action="keep"
-if [[ ! -f ${gwscli} || ! -x ${gwscli} ]]; then
+if [[ ! -e ${gwscli} && ! -L ${gwscli} ]]; then
 	action="install"
 elif [[ ${current_sha} != "${expected_sha}" ]]; then
 	if [[ ${usage_upgrade:-false} == "true" ]]; then

@@ -103,21 +103,16 @@ def main() -> int:
             ),
             encoding="utf-8",
         )
-        pushed = False
         try:
-            try:
-                subprocess.run(
-                    ["kaggle", "kernels", "push", "-p", directory],
-                    check=True,
-                    timeout=CLI_TIMEOUT_SECONDS,
-                )
-                pushed = True
-            except subprocess.CalledProcessError:
-                raise
-            except BaseException:
-                # Timeout, Ctrl-C or SIGTERM mid-push: the kernel may exist remotely.
-                pushed = True
-                raise
+            # A timeout, interrupt or nonzero push exit (for example a transport error
+            # after the server saved the kernel) does not prove the kernel is absent,
+            # so the finally below always attempts the exact-ID delete; if that fails
+            # it prints the manual recovery commands.
+            subprocess.run(
+                ["kaggle", "kernels", "push", "-p", directory],
+                check=True,
+                timeout=CLI_TIMEOUT_SECONDS,
+            )
             deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
             while True:
                 remaining = deadline - time.monotonic()
@@ -149,8 +144,7 @@ def main() -> int:
             )
             result = json.loads((root / "result.json").read_text(encoding="utf-8"))
         finally:
-            if pushed:
-                _cleanup_remote_kernel(kernel)
+            _cleanup_remote_kernel(kernel)
     if result["job"] != 55:
         raise ValueError("unexpected remote result")
     sys.stdout.write(json.dumps(result) + "\n")

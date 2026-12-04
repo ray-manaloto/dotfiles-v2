@@ -166,18 +166,25 @@ def test_kaggle_smoke_cleanup_failure_warns_without_masking_primary_error(
     timeout_err = capsys.readouterr().err
     assert "kaggle kernels delete -y test-user/offload-smoke-" in timeout_err
 
-    # Case 3: push CalledProcessError does not invoke kernels delete.
+    # Case 3: a nonzero push exit (e.g. transport error after the server saved the
+    # kernel) still attempts the exact-ID delete, and the push error propagates.
     called_commands: list[list[str]] = []
 
     def fail_push(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
         called_commands.append(argv)
-        raise subprocess.CalledProcessError(1, argv)
+        if argv[1:3] == ["kernels", "push"]:
+            raise subprocess.CalledProcessError(1, argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(module["subprocess"], "run", fail_push)
     with pytest.raises(subprocess.CalledProcessError):
         module["main"]()
-    assert len(called_commands) == 1
-    assert called_commands[0][1:3] == ["kernels", "push"]
+    assert [c[1:3] for c in called_commands] == [
+        ["kernels", "push"],
+        ["kernels", "delete"],
+    ]
+    assert called_commands[1][4] == called_commands[1][4].strip()
+    assert called_commands[1][4].startswith("test-user/offload-smoke-")
 
 
 def test_kaggle_smoke_generated_job_executes_probe_with_future_import(
@@ -337,11 +344,17 @@ def test_colab_smoke_stops_named_session_and_fails_closed_on_stop_error(
     def fail_before_create(argv: list[str], **_kw: object) -> str:
         raise subprocess.CalledProcessError(1, argv)
 
+    capsys.readouterr()
     monkeypatch.setattr(module["subprocess"], "check_output", fail_before_create)
     with pytest.raises(subprocess.CalledProcessError):
         module["main"]()
     assert stops == []
     assert not created["colab-smoke-missing"].exists()
+    # The runtime may be assigned before sessions.json is written: warn, never claim success.
+    missing_err = capsys.readouterr().err
+    assert "teardown of smoke-" in missing_err
+    assert "unconfirmed" in missing_err
+    assert "colab --auth adc sessions" in missing_err
 
 
 def _status_line(argv: list[str], state: str) -> str:
@@ -513,3 +526,51 @@ def test_kaggle_smoke_cleans_up_when_sigterm_interrupts_push(
     )
     assert len(deletes) == 1
     assert deletes[0][:4] == ["kaggle", "kernels", "delete", "-y"]
+
+
+def test_bootstrap_gwscli_refuses_to_replace_non_executable_file(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    dest = home / ".local/bin/gwscli"
+    dest.parent.mkdir(parents=True)
+    dest.write_text("#!/bin/sh\necho local wrapper\n", encoding="utf-8")
+    dest.chmod(0o644)
+    for extra in ({"usage_dry_run": "true"}, {}):
+        proc = _run_gwscli(home, **extra)
+        assert proc.returncode != 0
+        assert "checksum mismatch" in proc.stderr
+        assert "--upgrade" in proc.stderr
+        assert dest.read_text(encoding="utf-8") == "#!/bin/sh\necho local wrapper\n"
+
+
+def test_colab_skill_example_stops_session_under_errexit(tmp_path: Path) -> None:
+    skill = ROOT / "unix/home/.agents/skills/colab-operator/SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    start = text.index("```sh\ndir=")
+    body = text[start + len("```sh\n") : text.index("```", start + 6)]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    fake = bin_dir / "colab"
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{log}"\n'
+        'case "$*" in *" run "*) exit 3 ;; *" stop "*) echo "[colab] Session terminated." ;; esac\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    script = tmp_path / "example.sh"
+    script.write_text("set -e\n" + body, encoding="utf-8")
+    proc = subprocess.run(
+        ["bash", str(script)],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any(" run " in f" {c} " for c in calls)
+    assert any(" stop " in f" {c} " for c in calls)
+    assert proc.returncode == 3

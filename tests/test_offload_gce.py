@@ -260,11 +260,19 @@ def test_existing_firewall_rule_is_validated(
             "do not cover",
         ),
         ({"sourceSubnetworkIpRangesToNat": "BOGUS"}, "BOGUS"),
+        ({"endpointTypes": ["ENDPOINT_TYPE_SWG"]}, "excludes ENDPOINT_TYPE_VM"),
+        ({"endpointTypes": []}, "excludes ENDPOINT_TYPE_VM"),
+        ({"type": "PRIVATE"}, "need PUBLIC"),
     ],
 )
 def test_existing_nat_is_validated(change: dict[str, Any], reason: str) -> None:
     module = runpy.run_path(str(GCE_MODULE))
     module["_validate_nat"](GOOD_NAT, nat="offload-nat", subnet="offload-us-central1")
+    module["_validate_nat"](
+        {**GOOD_NAT, "endpointTypes": ["ENDPOINT_TYPE_VM"], "type": "PUBLIC"},
+        nat="offload-nat",
+        subnet="offload-us-central1",
+    )
     module["_validate_nat"](
         {
             "natIpAllocateOption": "AUTO_ONLY",
