@@ -16,7 +16,7 @@ Prepend this metadata header to every EGM review report so Ring 0–3 re-reviews
 
 ## 2. Tiered Model / Effort Routing (Spare Flagship Quotas)
 
-Never fan out all Goldfish reviewers on `fable` or unrestricted `gpt-6.2-astra`. Always pin explicit model + effort per reviewer role and keep synthesis in the lead session:
+Use the cost-tiered reviewers by default and keep synthesis in the lead session. Reserve the Codex deep profile for an explicitly requested deep review.
 
 ### Claude Code (`2.1.332+`, lead on `opus` / `medium`, `--advisor opus`)
 
@@ -40,6 +40,10 @@ Codex installs EGM natively (`codex plugin marketplace add google/elephant-goldf
 | `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out` | `gpt-6.2-sol` / `medium` |
 | `egm-comprehension`, `egm-structural`, `egm-style` | `gpt-6-luna` / `high` |
 
+#### Deep Codex review (0.173.0+)
+
+After syncing the managed dotfiles, launch `mise run codex:egm-deep` when the owner requests an all-Astra review, for example before accepting a high-impact design. Ask the lead to spawn each of the eight roles in the table above with the prefix `egm-deep-` in place of `egm-`, using `fork_turns: "none"` and omitting model and effort overrides. Give each child the artifact path and its own review question. The task checks the installed profile and rubrics before starting Codex and sets the Codex shell sandbox to read-only, approvals to never, and review routing at session precedence. Use this in a trusted checkout with the usual managed hooks, exec rules, and MCP services. Those integrations retain their host permissions. It supplies Astra/xhigh for the eight fresh children and nine thread slots including the Sol/medium lead. Eight independent flagship reviews at xhigh consume more quota and can take longer. Use `--profile review` for routine reviews.
+
 ### Antigravity CLI (`1.5.17+`)
 
 Invoke read-only subagents (`egm-design`, `egm-inventive-catalyst`, `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out`, `egm-comprehension`, `egm-structural`, `egm-style`) with `Model: "pro"` for architecture/TRIZ/readiness, `"flash"` for structural/comprehension, and `"flash_lite"` for style passes. Keep `~/.gemini/config/plugins/egm/skills/egm-review/SKILL.md` under AGY's 24 KB skill cutoff (`agy-skill-cutoff.py`).
@@ -51,5 +55,7 @@ Before ranking findings:
 1. Cross-check primary files/source with exact `path:line` and tag every claim `[V]` (verified directly), `[S]` (single-reviewer claim), or `[U]` (runtime check still needed).
 2. Run the repo's research routes as needed: `ctx7` CLI, `openwiki_search` (always pass `root` + explicit `workspace`), `exa-search` / `firecrawl` / `webclaw`, `agentsview session search --server ... --server-token-file ...`, `gh api`/`gh search`, and `last30days` (the `last30days:last30days` skill, not a PATH binary; agy uses the last30days-skill plugin).
 3. Report every route checked and any failed/blocked route in `Research checked:`.
+   For degraded last30days sources, follow `last30days-browser-fallback` and include the
+   owner-profile browser tool, sites visited and outcomes.
 4. Plugin load health: `mise run doctor:explain plugin-load-health` must show no unallowlisted plugin note. Claude's `egm@egm` `folder-shadowed-by-manifest` warning is the intentional, allowlisted upstream layout (google/elephant-goldfish-model#126); never edit the cached manifest to silence it.
 5. Verify git working tree cleanliness (`git status --short`) before completing read-only audits.

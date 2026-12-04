@@ -4,16 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import fnmatch
 import hashlib
 import http.client
+import importlib
 import json
 import os
 import platform
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -25,9 +28,21 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from pprint import pformat
+from types import ModuleType
 from typing import Any
+
+
+def _mise_config_files() -> ModuleType:
+    """Load managed config readers only for checks that inspect mise config files."""
+    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib_dir))
+    try:
+        return importlib.import_module("mise_config_files")
+    finally:
+        sys.path.remove(str(lib_dir))
+
 
 FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
     {
@@ -129,6 +144,7 @@ def check_no_project_tools(repo_root: Path) -> list[str]:
         ".mise.toml",
         ".mise.*.toml",
         "mise/**/mise*.toml",
+        "mise/conf.d/*.toml",
     )
     for path in mise_tomls:
         if not path.is_file():
@@ -220,7 +236,12 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
     lock_path = repo_root / "unix" / "home" / ".config" / "mise" / "mise.lock"
     locks_dir = repo_root / "unix" / "home" / ".config" / "mise" / "locks"
 
-    cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    if not cfg_path.is_file():
+        return ["mise.lock missing required unix/home/.config/mise/config.toml"]
+    try:
+        cfg = _mise_config_files().global_config(cfg_path.parent)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
+        return [f"mise.lock cannot read global mise config: {exc}"]
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     platforms = [str(p) for p in cfg.get("settings", {}).get("lockfile_platforms", [])]
     tools_cfg = cfg.get("tools", {})
@@ -681,6 +702,11 @@ def check_host_option_a(
         )
 
     errors: list[str] = []
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    if not (mise_dir / "config.toml").is_file():
+        return [
+            "host-mise-parity: missing required unix/home/.config/mise/config.toml"
+        ], ""
     expected_mise = (
         _main_checkout_root(repo_root) / "unix" / "home" / ".config" / "mise"
     ).resolve(strict=False)
@@ -689,11 +715,10 @@ def check_host_option_a(
             f"host-mise-parity: ~/.config/mise must be an existing symlink to {expected_mise} (got {resolved_mise})"
         )
 
-    cfg = tomllib.loads(
-        (repo_root / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
-            encoding="utf-8"
-        )
-    )
+    try:
+        cfg = _mise_config_files().global_config(mise_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
+        return [f"host-mise-parity: cannot read global mise config: {exc}"], ""
     cur_os = _current_mise_os()
     try:
         ls_raw = subprocess.check_output(
@@ -1104,6 +1129,7 @@ def _collect_host_tools_and_wrappers(
         if isinstance(data.get("tools"), dict):
             used_tools.update(str(k) for k in data["tools"])
 
+    # Pruning conservatively protects declarations even in inactive fragments.
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         _collect(cfg_path, collect_wrappers=True)
     conf_d = mise_dir / "conf.d"
@@ -2481,7 +2507,11 @@ def _shell_startup_flag_names(line: str) -> set[str]:
     return names
 
 
-def _check_flag_fetch_env(repo_root: Path, mise_dir: Path) -> list[str]:
+def _check_flag_fetch_env(
+    repo_root: Path,
+    mise_dir: Path,
+    malformed_configs: set[Path] | None = None,
+) -> list[str]:
     """Reject global [env] / Dockerfile ENV entries that turn off Claude Code feature-flag fetching."""
     errors: list[str] = []
     msg = (
@@ -2489,24 +2519,41 @@ def _check_flag_fetch_env(repo_root: Path, mise_dir: Path) -> list[str]:
         "(scope it per command)"
     )
     # Global env files: user config*.toml, conf.d/<topic>/mise.toml fragments, and repo-root/doctor mise configs.
+    try:
+        global_paths = _mise_config_files().global_config_paths(
+            mise_dir, environments=True
+        )
+    except (OSError, ValueError) as exc:
+        errors.append(f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}")
+        global_paths = []
+    try:
+        project_paths = _mise_config_files().project_config_paths(repo_root)
+    except (OSError, ValueError) as exc:
+        errors.append(
+            f"config-hygiene: {repo_root / 'mise'}: cannot list project mise configs: {exc}"
+        )
+        project_paths = []
     env_files = {
-        *mise_dir.glob("config*.toml"),
+        *global_paths,
         *mise_dir.glob("conf.d/**/mise.toml"),
         *mise_dir.glob("conf.d/*.toml"),
         *repo_root.glob("mise.toml"),
         *repo_root.glob("mise.*.toml"),
         *repo_root.glob(".mise.toml"),
         *repo_root.glob(".mise.*.toml"),
+        *project_paths,
         *repo_root.glob("mise/doctor/mise.toml"),
     }
     for env_file in sorted(f for f in env_files if f.is_file()):
         rel = env_file.relative_to(repo_root).as_posix()
         try:
             cfg = tomllib.loads(env_file.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             errors.append(
                 f"config-hygiene: {rel}: cannot parse for [env] flag-fetch check: {exc}"
             )
+            if malformed_configs is not None:
+                malformed_configs.add(env_file)
             continue
         env_tbl = cfg.get("env")
         settings = cfg.get("settings")
@@ -2596,6 +2643,95 @@ def _check_flag_fetch_env(repo_root: Path, mise_dir: Path) -> list[str]:
     return errors
 
 
+# Directories every target already has (or an installed package owns), so a [bootstrap.files] entry
+# inside one needs no declaration.
+_BOOTSTRAP_STANDARD_PARENTS = frozenset(
+    {
+        "/etc",
+        "/etc/apt/apt.conf.d",
+        "/etc/modules-load.d",
+        "/etc/profile.d",
+        "/etc/sysctl.d",
+        "/etc/systemd/system",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "~",
+        "~/.config",
+        "~/.local/bin",
+        # Created by the sudo, zsh and ufw packages, which apply before files.
+        "/etc/sudoers.d",
+        "/etc/zsh",
+        "/etc/ufw",
+    }
+)
+
+
+def _bootstrap_scope(entry: object) -> tuple[frozenset[str] | None, str]:
+    """`(os selector or None for every OS, phase)` of a [bootstrap.files|directories] entry."""
+    if not isinstance(entry, dict):
+        return None, ""
+    raw_os = entry.get("os")
+    selector = (
+        frozenset([raw_os])
+        if isinstance(raw_os, str)
+        else frozenset(str(o) for o in raw_os)
+        if isinstance(raw_os, list)
+        else None
+    )
+    return selector, str(entry.get("phase", ""))
+
+
+def _check_bootstrap_file_parents(
+    repo_root: Path, config_paths: list[Path]
+) -> list[str]:
+    """mise creates no missing parent for a [bootstrap.files] target (apply fails with ENOENT).
+
+    Every file's parent must be a standard directory or be declared in [bootstrap.directories] (or be an
+    ancestor of a declared directory, which mise creates like `mkdir -p`). A declaration only counts for a
+    file on the same OS and in the same phase. Declarations are pooled across configs because the container
+    phases and the pc config layer on one another.
+    """
+    files: list[tuple[str, str, frozenset[str] | None, str]] = []
+    declared: list[tuple[str, frozenset[str] | None, str]] = []
+    for cfg_file in config_paths:
+        try:
+            data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            continue  # reported by the caller
+        boot = data.get("bootstrap")
+        if not isinstance(boot, dict):
+            continue
+        rel = cfg_file.relative_to(repo_root).as_posix()
+        dirs = boot.get("directories")
+        if isinstance(dirs, dict):
+            for path, entry in dirs.items():
+                scope_os, phase = _bootstrap_scope(entry)
+                declared.append((str(path).rstrip("/") or "/", scope_os, phase))
+        entries = boot.get("files")
+        if isinstance(entries, dict):
+            for target, entry in entries.items():
+                scope_os, phase = _bootstrap_scope(entry)
+                files.append((rel, str(target), scope_os, phase))
+    errors: list[str] = []
+    for rel, target, file_os, file_phase in sorted(files):
+        parent = str(PurePosixPath(target).parent)
+        if parent in _BOOTSTRAP_STANDARD_PARENTS:
+            continue
+        covered = any(
+            (parent == path or parent in {str(p) for p in PurePosixPath(path).parents})
+            and phase == file_phase
+            and (dir_os is None or (file_os is not None and file_os <= dir_os))
+            for path, dir_os, phase in declared
+        )
+        if not covered:
+            errors.append(
+                f"config-hygiene: {rel}: [bootstrap.files.{target!r}] parent {parent} is neither a "
+                "standard directory nor declared in [bootstrap.directories] for the same os and phase; "
+                "mise does not create it"
+            )
+    return errors
+
+
 def check_config_hygiene(repo_root: Path) -> list[str]:
     """Validate registry short names, hyphenated npm prerelease, wrapper flags, programs.json, and [dotfiles] paths."""
     errors: list[str] = []
@@ -2604,7 +2740,8 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     if not main_cfg_path.is_file():
         return ["config-hygiene: missing unix/home/.config/mise/config.toml"]
 
-    errors.extend(_check_flag_fetch_env(repo_root, mise_dir))
+    malformed_configs: set[Path] = set()
+    errors.extend(_check_flag_fetch_env(repo_root, mise_dir, malformed_configs))
 
     try:
         raw_reg_map = _load_mise_registry_map()
@@ -2612,13 +2749,28 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
         return [*errors, f"config-hygiene: failed to load `mise registry`: {exc}"]
 
     reg_map, short_to_backends = _normalize_registry_entries(raw_reg_map)
-
     # 1, 2, 3, 4 & 6. Registry canonical short names, hyphenated npm prerelease, wrapper checks, and dotfiles paths across config*.toml.
     # Short-name rule: a backend-qualified key is an error only when `mise registry` already maps it to a
     # short name (so upstream can switch backends). Tools absent from the registry keep an explicit backend.
-    for cfg_file in sorted(mise_dir.glob("config*.toml")):
-        cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    try:
+        config_paths = _mise_config_files().global_config_paths(
+            mise_dir, environments=True
+        )
+    except (OSError, ValueError) as exc:
+        return [
+            *errors,
+            f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}",
+        ]
+    for cfg_file in config_paths:
+        if cfg_file in malformed_configs:
+            continue
         rel = cfg_file.relative_to(repo_root).as_posix()
+        try:
+            cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"config-hygiene: {rel}: cannot parse mise config: {exc}")
+            malformed_configs.add(cfg_file)
+            continue
         # Trust is set once per root and inherited by every worktree (docs/harness-trust.md).
         # Paranoid mode approves files one by one, and since mise 2026.11.15 it refuses any
         # config reached through the ~/.config/mise link, so it must stay off.
@@ -2681,7 +2833,8 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
                         f"config-hygiene: {rel} [dotfiles].{target_key!r} has raw parent traversal `..` in source={src!r}"
                     )
 
-    errors.extend(_check_dotfiles_parity(repo_root, mise_dir))
+    errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
+    errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
@@ -2771,9 +2924,14 @@ _P2996_SWIG_RELEASE = re.compile(
 def check_p2996_host_tools(repo_root: Path) -> list[str]:
     """Require a macOS-scoped SWIG release compatible with the p2996 LLDB build."""
     rel = "unix/home/.config/mise/config.toml"
+    mise_dir = repo_root / "unix/home/.config/mise"
     try:
-        data = tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        if not (mise_dir / "config.toml").is_file():
+            return [
+                f"p2996-host-tools: {rel}: unreadable (missing required config.toml)"
+            ]
+        data = _mise_config_files().global_config(mise_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:
         return [f"p2996-host-tools: {rel}: unreadable ({exc})"]
     tools = data.get("tools")
     spec = tools.get("pypi:swig") if isinstance(tools, dict) else None
@@ -2931,7 +3089,9 @@ def _is_group_excluded(rel_in_group: str, excludes: list[str]) -> bool:
     return False
 
 
-def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
+def _check_dotfiles_parity(
+    repo_root: Path, mise_dir: Path, malformed_configs: set[Path]
+) -> list[str]:
     """Verify [dotfiles] and [dotfile_groups] stay bidirectionally aligned with unix/home/."""
     home_root = repo_root / "unix" / "home"
     if not home_root.is_dir():
@@ -2940,10 +3100,25 @@ def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
     declared_targets: set[str] = set()
     referenced_tilde_sources: list[tuple[str, str]] = []
     groups: list[tuple[str, str, list[str], dict[str, Any]]] = []
+    shared_group_defs: dict[str, tuple[dict[str, Any], str]] = {}
+    role_group_defs: list[tuple[str, tuple[dict[str, Any], str]]] = []
     has_real_dotfiles_tree = (home_root / ".zshenv").is_file()
 
-    for cfg_file in sorted(mise_dir.glob("config*.toml")):
-        cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    try:
+        config_paths = _mise_config_files().global_config_paths(
+            mise_dir, environments=True
+        )
+    except (OSError, ValueError) as exc:
+        return [f"config-hygiene: {mise_dir}: cannot list mise configs: {exc}"]
+    for cfg_file in config_paths:
+        if cfg_file in malformed_configs:
+            continue
+        try:
+            cfg_data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            rel_cfg = cfg_file.relative_to(repo_root).as_posix()
+            errors.append(f"config-hygiene: {rel_cfg}: cannot parse mise config: {exc}")
+            continue
         rel_cfg = cfg_file.relative_to(repo_root).as_posix()
         dotfiles = cfg_data.get("dotfiles")
         if isinstance(dotfiles, dict):
@@ -2969,7 +3144,7 @@ def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
                     elif (
                         has_real_dotfiles_tree
                         and ".." not in Path(src).parts
-                        and not (mise_dir / src).exists()
+                        and not (cfg_file.parent / src).exists()
                     ):
                         errors.append(
                             f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing source {src!r}"
@@ -2992,31 +3167,53 @@ def _check_dotfiles_parity(repo_root: Path, mise_dir: Path) -> list[str]:
 
         dot_groups = cfg_data.get("dotfile_groups")
         if isinstance(dot_groups, dict):
-            for gname, gdata in dot_groups.items():
-                if not isinstance(gdata, dict):
-                    continue
-                g_root = str(gdata.get("root") or ".")
-                g_target = str(gdata.get("target") or "~")
-                g_excl = [str(x) for x in gdata.get("exclude") or []]
-                g_entries = gdata.get("entries")
-                entries_dict = g_entries if isinstance(g_entries, dict) else {}
-                base_dir = home_root if g_root == "." else home_root / g_root
-                if has_real_dotfiles_tree and not base_dir.exists():
+            valid_groups = {
+                gname: (gdata, rel_cfg)
+                for gname, gdata in dot_groups.items()
+                if isinstance(gdata, dict)
+            }
+            if (
+                cfg_file.parent == mise_dir
+                and cfg_file.name.startswith("config.")
+                and cfg_file.name != "config.toml"
+            ):
+                role_group_defs.extend(valid_groups.items())
+            else:
+                # Each later shared file replaces same-name custom groups as mise does.
+                shared_group_defs.update(valid_groups)
+
+    for gname, (gdata, rel_cfg) in [
+        *shared_group_defs.items(),
+        *role_group_defs,
+    ]:
+        g_root_value = gdata.get("root")
+        if not isinstance(g_root_value, str) or not g_root_value:
+            errors.append(
+                f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing required root"
+            )
+            continue
+        g_root = g_root_value
+        g_target = str(gdata.get("target") or "~")
+        g_excl = [str(x) for x in gdata.get("exclude") or []]
+        g_entries = gdata.get("entries")
+        entries_dict = g_entries if isinstance(g_entries, dict) else {}
+        base_dir = home_root if g_root == "." else home_root / g_root
+        if has_real_dotfiles_tree and not base_dir.exists():
+            errors.append(
+                f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing root {g_root!r}"
+            )
+        for e_key, e_spec in entries_dict.items():
+            declared_targets.add(str(e_key))
+            if isinstance(e_spec, dict) and isinstance(
+                e_src := e_spec.get("source"), str
+            ):
+                if e_src.startswith("~/"):
+                    referenced_tilde_sources.append((rel_cfg, e_src))
+                elif has_real_dotfiles_tree and not (base_dir / e_src).exists():
                     errors.append(
-                        f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing root {g_root!r}"
+                        f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}.entries].{e_key!r} missing source {e_src!r}"
                     )
-                for e_key, e_spec in entries_dict.items():
-                    declared_targets.add(str(e_key))
-                    if isinstance(e_spec, dict) and isinstance(
-                        e_src := e_spec.get("source"), str
-                    ):
-                        if e_src.startswith("~/"):
-                            referenced_tilde_sources.append((rel_cfg, e_src))
-                        elif has_real_dotfiles_tree and not (base_dir / e_src).exists():
-                            errors.append(
-                                f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}.entries].{e_key!r} missing source {e_src!r}"
-                            )
-                groups.append((g_root, g_target, g_excl, entries_dict))
+        groups.append((g_root, g_target, g_excl, entries_dict))
 
     if not has_real_dotfiles_tree:
         return errors
@@ -3176,6 +3373,67 @@ def check_herdr_app_bundle() -> tuple[list[str], str]:
 
 def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     """Validate the managed config and rule files using the installed CLI."""
+    assets = repo_root / "unix/home/.config/mise/assets/codex"
+    try:
+        mise_dir = assets.parents[1]
+        if not (mise_dir / "config.toml").is_file():
+            return ["egm-deep: missing required unix/home/.config/mise/config.toml"], ""
+        cfg = _mise_config_files().global_config(mise_dir)
+        dotfiles = cfg.get("dotfiles")
+        if not isinstance(dotfiles, dict):
+            return ["egm-deep: invalid mise [dotfiles] table"], ""
+        for target, source in (
+            ("egm-deep.config.toml", "profiles/egm-deep.config.toml"),
+            ("egm-deep", "egm-deep"),
+        ):
+            entry = dotfiles[f"~/.codex/{target}"]
+            expected_entry = {"source": f"assets/codex/{source}", "mode": "copy"}
+            if target.endswith(".toml"):
+                expected_entry["permissions"] = "0600"
+            if entry != expected_entry:
+                return [f"egm-deep: restore the managed copy of {target}"], ""
+        profile = tomllib.loads((assets / "profiles/egm-deep.config.toml").read_text())
+        agents = profile["agents"]
+        if not isinstance(agents, dict):
+            return ["egm-deep requires an agents table"], ""
+        expected_v2 = {
+            "enabled": True,
+            "max_concurrent_threads_per_session": 9,
+            "disable_native_tools": False,
+            "wait_agent_enabled": True,
+        }
+        if (
+            profile.get("sandbox_mode") != "read-only"
+            or profile.get("approval_policy") != "never"
+            or profile.get("model") != "gpt-6.2-sol"
+            or profile.get("model_reasoning_effort") != "medium"
+            or agents.get("default_subagent_model") != "gpt-6.2-astra"
+            or agents.get("default_subagent_reasoning_effort") != "xhigh"
+            or json.dumps(profile["features"]["multi_agent_v2"], sort_keys=True)
+            != json.dumps(expected_v2, sort_keys=True)
+        ):
+            return [
+                "egm-deep requires a read-only Sol/medium lead, Astra/xhigh reviewers and nine slots"
+            ], ""
+        defaults = sorted((assets / "agents").glob("egm-*.toml"))
+        if len(defaults) != 8:
+            return ["expected eight default EGM roles"], ""
+        for path in defaults:
+            role = tomllib.loads(path.read_text())
+            name = path.stem.replace("egm-", "egm-deep-", 1)
+            role["name"] = name
+            del role["model"], role["model_reasoning_effort"]
+            relative = f"egm-deep/{path.name}"
+            if agents[name]["config_file"] != relative:
+                return [f"{name}: expected config_file {relative}"], ""
+            deep = assets / relative
+            if json.dumps(
+                tomllib.loads(deep.read_text()), sort_keys=True
+            ) != json.dumps(role, sort_keys=True):
+                return [f"{name}: keep the default rubric and inherit deep routing"], ""
+    except (KeyError, OSError, TypeError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
+        return [f"invalid EGM deep profile or role: {exc}"], ""
+
     codex = shutil.which("codex")
     if not codex:
         return [], "not verified: Codex not installed"
@@ -3197,7 +3455,6 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
     if tuple(map(int, match.groups())) < minimum:
         return [], f"not verified: {version} is below the supported minimum 0.172.0"
 
-    assets = repo_root / "unix/home/.config/mise/assets/codex"
     rules = repo_root / "unix/home/.codex/rules"
     errors: list[str] = []
     with tempfile.TemporaryDirectory(prefix="codex-managed-config-") as directory:
@@ -3228,7 +3485,8 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             startup = ["app-server", "--strict-config", "--print-startup-config"]
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
-            for name in ("astra", "luna", "review", "sol"):
+            shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
+            for name in ("astra", "egm-deep", "luna", "review", "sol"):
                 profile = assets / "profiles" / f"{name}.config.toml"
                 shutil.copyfile(profile, config)
                 run_check(profile.name, startup)
@@ -3250,35 +3508,85 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, four profiles and execpolicy rules",
+        "native CLI accepted the merged config, five profiles and execpolicy rules",
     )
 
 
-def check_codex_hook_trust(
-    repo_root: Path, *, strict_host: bool = False
-) -> tuple[list[str], str]:
+def _codex_trust_python(repo_root: Path) -> Path | None:
+    """Return the locked venv python used to run the codex_trust CLI, or None."""
+    venv_py = repo_root / ".venv" / "bin" / "python"
+    if not venv_py.is_file():
+        venv_py = _main_checkout_root(repo_root) / ".venv" / "bin" / "python"
+    return venv_py if venv_py.is_file() else None
+
+
+def _run_codex_trust_cli(
+    repo_root: Path, venv_py: Path, cli_args: list[str], timeout: int
+) -> subprocess.CompletedProcess[str]:
+    lib_dir = repo_root / "unix" / "home" / ".config" / "mise" / "lib"
+    return subprocess.run(
+        [
+            str(venv_py),
+            "-I",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); from codex_trust.cli import main; raise SystemExit(main(sys.argv[2:]))",
+            str(lib_dir),
+            *cli_args,
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def codex_hook_trust_verdict(
+    rc: int, data: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Derive the doctor verdict from `codex:hook-trust --check --json`.
+
+    The CLI exit code is authoritative: a non-zero rc is always a failure, so the
+    doctor can never report "passed" while `mise run codex:hook-trust --check` fails.
+    Returns `(errors, warnings)`.
+    """
+    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
+    warnings = [
+        f"WARNING codex-hook-trust {f.get('status')}: {f.get('key')} ({f.get('issue')})"
+        for f in findings
+        if f.get("advisory")
+    ]
+    stale = [x for x in data.get("stale_sessions") or [] if isinstance(x, dict)]
+    if stale:
+        pids = " ".join(str(x.get("pid")) for x in stale)
+        warnings.append(
+            f"WARNING codex-hook-trust stale-sessions: restart these Codex sessions: {pids} "
+            "(started before the last trust change; they still hold the old trust)"
+        )
+    errors: list[str] = []
+    for err in data.get("errors") or []:
+        if isinstance(err, dict):
+            errors.append(
+                f"codex-hook-trust error: {err.get('code')}: {err.get('message')}"
+            )
+    for f in findings:
+        if not f.get("advisory"):
+            errors.append(
+                f"codex-hook-trust {f.get('status')}: {f.get('key')} ({f.get('issue')})"
+            )
+    if rc != 0 and not errors:
+        errors.append(
+            f"codex-hook-trust: `codex:hook-trust --check` exited {rc} without a listed error "
+            "(run `mise run codex:hook-trust --check --json`)"
+        )
+    return errors, warnings
+
+
+def check_codex_hook_trust(repo_root: Path) -> tuple[list[str], str]:
     """Verify Codex hook-trust task availability and live trust state."""
-    trust_task = (
-        repo_root
-        / "unix"
-        / "home"
-        / ".config"
-        / "mise"
-        / "tasks"
-        / "codex"
-        / "hook-trust"
-    )
-    update_task = (
-        repo_root
-        / "unix"
-        / "home"
-        / ".config"
-        / "mise"
-        / "tasks"
-        / "codex"
-        / "plugin-update"
-    )
-    for p in (trust_task, update_task):
+    base = repo_root / "unix" / "home" / ".config" / "mise" / "tasks" / "codex"
+    for p in (base / "hook-trust", base / "plugin-update", base / "hook-probe"):
         if not p.is_file() or not os.access(p, os.X_OK):
             return [
                 f"codex-hook-trust: missing executable task {p.relative_to(repo_root)}"
@@ -3286,35 +3594,25 @@ def check_codex_hook_trust(
     home = Path.home()
     if _live_host_skipped():
         return [], _skip_reason("live Codex hook trust not verified")
-    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    explicit_home = (os.environ.get("CODEX_HOME") or "").strip()
+    codex_home = Path(explicit_home or home / ".codex").expanduser()
+    if explicit_home and not (codex_home / "config.toml").is_file():
+        return [
+            "codex-hook-trust: CODEX_HOME is set but is not a Codex home (no config.toml). "
+            "Fix: unset CODEX_HOME or point it at the Codex home directory"
+        ], ""
     if not (codex_home / "config.toml").is_file():
         return [], "live Codex hook trust not verified: no config.toml"
     if not shutil.which("codex"):
         return [], "live Codex hook trust not verified: Codex not installed"
-    venv_py = repo_root / ".venv" / "bin" / "python"
-    if not venv_py.is_file():
-        venv_py = _main_checkout_root(repo_root) / ".venv" / "bin" / "python"
-    if not venv_py.is_file():
-        return [], "live Codex hook trust not verified: missing .venv/bin/python"
-    lib_dir = repo_root / "unix" / "home" / ".config" / "mise" / "lib"
+    venv_py = _codex_trust_python(repo_root)
+    if venv_py is None:
+        return [
+            "codex-hook-trust: cannot verify hook trust, missing .venv/bin/python. Fix: run `uv sync` (or `mise run py-deps-fresh`) in the main checkout"
+        ], ""
     try:
-        proc = subprocess.run(
-            [
-                str(venv_py),
-                "-I",
-                "-B",
-                "-c",
-                "import sys; sys.path.insert(0, sys.argv[1]); from codex_trust.cli import main; raise SystemExit(main(sys.argv[2:]))",
-                str(lib_dir),
-                "hook-trust",
-                "--check",
-                "--json",
-            ],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=25,
-            check=False,
+        proc = _run_codex_trust_cli(
+            repo_root, venv_py, ["hook-trust", "--check", "--json"], 25
         )
     except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
         return [f"codex-hook-trust: failed executing hook-trust --check: {exc}"], ""
@@ -3326,44 +3624,72 @@ def check_codex_hook_trust(
         data = json.loads(proc.stdout.strip().splitlines()[-1])
     except json.JSONDecodeError as exc:
         return [f"codex-hook-trust: invalid JSON ({exc})"], ""
-    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-    blocking = [
-        f for f in findings if f.get("status") != "orphaned" and not f.get("advisory")
-    ]
-    orphaned = [f for f in findings if f.get("status") == "orphaned"]
-    warnings = [
-        f"WARNING codex-hook-trust {f.get('status')}: {f.get('key')} ({f.get('issue')})"
-        for f in findings
-        if f.get("advisory")
-    ]
-    errors: list[str] = []
-    for err in data.get("errors") or []:
-        if isinstance(err, dict):
-            code = str(err.get("code") or "")
-            if (
-                code in {"ERR_ORPHANED_STATE", "ERR_LEGACY_BASELINE_DRIFT"}
-                and not strict_host
-            ):
-                continue
-            errors.append(f"codex-hook-trust error: {code}: {err.get('message')}")
-    for b in blocking:
+    if not isinstance(data, dict):
+        return ["codex-hook-trust: expected a JSON object from hook-trust --check"], ""
+    # The doctor uses system Python. Validate the wire response with the same
+    # generated model and project interpreter as the CLI, without importing its deps here.
+    lib = repo_root / "unix/home/.config/mise/lib"
+    try:
+        validation = subprocess.run(
+            [
+                str(venv_py),
+                "-I",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); "
+                "from dotfiles_py.generated.codex_trust_schema import CodexTrustResponse; "
+                "CodexTrustResponse.model_validate_json(sys.stdin.buffer.read())",
+                str(lib),
+            ],
+            input=proc.stdout.strip().splitlines()[-1],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return [f"codex-hook-trust: could not validate response: {exc}"], ""
+    if validation.returncode:
+        return [
+            "codex-hook-trust: response does not match the CodexTrustResponse schema"
+        ], ""
+    errors, warnings = codex_hook_trust_verdict(proc.returncode, data)
+    rpc_failed = any(
+        isinstance(e, dict) and e.get("code") == "ERR_RPC_FAILED"
+        for e in data.get("errors") or []
+    )
+    if errors and rpc_failed:
+        # Incomplete hooks/list discovery: --repair refuses the same way, so never suggest it.
         errors.append(
-            f"codex-hook-trust {b.get('status')}: {b.get('key')} ({b.get('issue')})"
+            "fix: Codex hooks/list discovery failed or was incomplete; run `codex --version` and "
+            "`mise run codex:hook-trust --check --json` to see the failing scope, fix it, then re-run "
+            "(docs/codex-hook-trust.md)"
         )
-    if strict_host:
-        for o in orphaned:
-            errors.append(
-                f"codex-hook-trust orphaned: {o.get('key')} (run `mise run codex:hook-trust --repair`)"
-            )
-    if errors:
         return errors, "\n".join(warnings)
-    summary = "enabled repo-managed and plugin hook trust passed"
-    if orphaned:
-        summary = (
-            f"0 modified/unmigrated ({len(orphaned)} orphaned entries; "
-            "run `mise run codex:hook-trust --repair` to prune)"
+    if errors:
+        repairable = (
+            "PLUGIN",
+            "UNMIGRATED",
+            "ORPHAN",
+            "LEGACY",
+            "MODIFIED",
+            "UNTRUSTED",
         )
-    return [], "\n".join([summary, *warnings])
+        if any(k in e.upper() for e in errors for k in repairable):
+            errors.append(
+                "fix: first confirm the changed plugin bundle matches the pinned, reviewed version "
+                "(`mise run codex:plugin-update <plugin>` shows the hook-surface diff; --repair accepts the installed hash as-is), "
+                "then run `mise run codex:hook-trust --repair` (plugin hooks only; review changed user hooks in Codex /hooks) "
+                "and restart the Codex sessions it lists (docs/codex-hook-trust.md)"
+            )
+        else:
+            errors.append(
+                "fix: inspect `mise run codex:hook-trust --check --json` (docs/codex-hook-trust.md)"
+            )
+        return errors, "\n".join(warnings)
+    return [], "\n".join(
+        ["enabled repo-managed and plugin hook trust passed", *warnings]
+    )
 
 
 def _codex_marketplace_policy_errors(
@@ -4337,7 +4663,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.14.0"
+GATE_INERT_BASELINE_HK = "2.15.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -4368,7 +4694,20 @@ GATE_BASELINE_STEP_PKL: dict[str, str] = {
 """,
     "private-paths-outgoing": """
         exclusive = true
-        check = "mise run privacy:scan --outgoing"
+        stdin = "{{hook_stdin}}"
+        check = new CommandSpec {
+          command = new Command {
+            argv = List(
+              "mise",
+              "run",
+              "privacy:scan",
+              "--outgoing",
+              "--hook-args",
+              "{{hook_args}}",
+            )
+          }
+          effect = "read"
+        }
 """,
 }
 
@@ -4407,8 +4746,21 @@ GATE_INERT_BASELINE: dict[str, dict[str, Any]] = {
     "private-paths-outgoing": {
         **_GATE_COMMON,
         "exclusive": True,
+        "stdin": "{{hook_stdin}}",
         "requires_ref_range": False,
-        "check": "mise run privacy:scan --outgoing",
+        "check": {
+            "command": {
+                "argv": [
+                    "mise",
+                    "run",
+                    "privacy:scan",
+                    "--outgoing",
+                    "--hook-args",
+                    "{{hook_args}}",
+                ]
+            },
+            "effect": "read",
+        },
     },
 }
 
@@ -4444,14 +4796,14 @@ GATE_BASELINE_REGEN_CMD = "python3 -I -B tasks/py/doctor_checks.py gate-baseline
 def _pinned_hk_version(repo_root: Path) -> str | None:
     """`[tools].hk` version pinned in the managed global mise config, or None when unreadable."""
     try:
-        cfg = tomllib.loads(
-            (
-                repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-            ).read_text(encoding="utf-8")
-        )
-    except (OSError, tomllib.TOMLDecodeError):  # fmt: skip
+        mise_dir = repo_root / "unix/home/.config/mise"
+        if not (mise_dir / "config.toml").is_file():
+            return None
+        cfg = _mise_config_files().global_config(mise_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError):  # fmt: skip
         return None
-    tool = cfg.get("tools", {}).get("hk")
+    tools = cfg.get("tools")
+    tool = tools.get("hk") if isinstance(tools, dict) else None
     version = tool.get("version") if isinstance(tool, dict) else tool
     return version if isinstance(version, str) else None
 
@@ -4703,10 +5055,26 @@ def check_ship_protocol(repo_root: Path) -> tuple[list[str], str]:
         for rule in SHIP_PACK_RULES
         if pack_text and f"name: {rule}" not in pack_text
     )
-    cfg = (repo_root / "unix" / "home" / ".config" / "mise" / "config.toml").read_text(
-        encoding="utf-8"
+    mise_dir = repo_root / "unix/home/.config/mise"
+    base_config = mise_dir / "config.toml"
+    if not base_config.is_file():
+        errors.append(
+            "ship-protocol: missing required unix/home/.config/mise/config.toml"
+        )
+    try:
+        cfg = _mise_config_files().global_config(mise_dir)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError) as exc:  # fmt: skip
+        errors.append(f"ship-protocol: cannot read global mise config: {exc}")
+        cfg = {}
+    dotfiles = cfg.get("dotfiles")
+    pack_spec = (
+        dotfiles.get("~/.config/dcg/packs/ship-protocol.yaml")
+        if isinstance(dotfiles, dict)
+        else None
     )
-    if '"~/.config/dcg/packs/ship-protocol.yaml"' not in cfg:
+    pack_is_linked = isinstance(pack_spec, str) and bool(pack_spec)
+    pack_is_linked |= isinstance(pack_spec, dict) and pack_spec.get("mode") != "absent"
+    if not pack_is_linked:
         errors.append(
             "ship-protocol: [dotfiles] does not link ~/.config/dcg/packs/ship-protocol.yaml"
         )
@@ -4802,6 +5170,30 @@ def _codex_daemon_pids(ps_rows: str) -> dict[int, str]:
     return found
 
 
+_PROC = Path("/proc")
+
+
+def _in_own_mount_ns(pid: int) -> bool | None:
+    """Whether `pid` shares this process's mount namespace. Development guests run with
+    --pid host (D46), so `ps -A` also lists the host's and sibling guests' processes.
+
+    True when the system has no /proc at all (the macOS Tart VM, where every listed
+    process is local). None whenever a link is unreadable, ours included (another user's
+    process, one that exited, or a restricted procfs): ownership is unverifiable, so it must
+    never get kill advice."""
+    if not (_PROC / "self").exists():
+        return True
+    try:
+        mine = os.readlink(_PROC / "self" / "ns" / "mnt")
+    except OSError:
+        return None
+    try:
+        theirs = os.readlink(_PROC / str(pid) / "ns" / "mnt")
+    except OSError:
+        return None
+    return mine == theirs
+
+
 def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
     """Warn-only: a `codex app-server` daemon in a guest re-syncs plugins and can silently
     invalidate the owner's Codex /hooks trust (seen 2026-11-28: plain `codex` started one in the
@@ -4827,16 +5219,30 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
         return [
             f"codex-daemon-guest: `ps` exited {ps.returncode}: {ps.stderr.strip()[:200]}"
         ], ""
-    pids = _codex_daemon_pids(ps.stdout)
-    if not pids:
+    found = _codex_daemon_pids(ps.stdout)
+    ownership = {pid: _in_own_mount_ns(pid) for pid in found}
+    owned = {pid: found[pid] for pid, mine in ownership.items() if mine is True}
+    unverifiable = sorted(pid for pid, mine in ownership.items() if mine is None)
+    warnings: list[str] = []
+    if owned:
+        listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(owned.items()))
+        kill = " ".join(str(p) for p in sorted(owned))
+        warnings.append(
+            f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
+            "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
+            f"`kill {kill}` (this guest's processes only; guests share the host PID namespace), "
+            "then start guest Codex with `codex --no-daemon`."
+        )
+    if unverifiable:
+        # Never advise killing a process that may belong to the host or a sibling guest.
+        warnings.append(
+            "codex-daemon-guest: could not verify which guest owns codex app-server pid(s) "
+            f"{', '.join(map(str, unverifiable))} (mount namespace unreadable); not listed for "
+            "`kill`. Check them with `codex app-server daemon stop` inside the guest that started them."
+        )
+    if not warnings:
         return [], "no codex app-server daemon in this guest"
-    listed = ", ".join(f"pid {p} since {t}" for p, t in sorted(pids.items()))
-    return [
-        f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
-        "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
-        "`pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with "
-        "`codex --no-daemon`."
-    ], ""
+    return warnings, ""
 
 
 def check_agentsview_pc_only() -> tuple[list[str], str]:
@@ -5117,7 +5523,7 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
 
 
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
-_MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "opencode", "zcode"}
+_MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "hermes", "opencode", "zcode"}
 
 
 def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
@@ -5321,6 +5727,144 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
+_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
+# Command lines a direct push can take; an allow rule matching any of them re-opens pushing.
+_CLAUDE_PUSH_SAMPLES = (
+    "git push",
+    "git push origin main",
+    "git push -u origin main",
+    "git push --dry-run",
+    "git -C x push origin y",
+    "command git push",
+)
+
+
+def _bash_rule_matches(rule: str, command: str) -> bool:
+    """True when a Claude `Bash` permission rule (bare, `*` or `:*` form) matches a command line."""
+    if rule == "Bash":
+        return True
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    body = rule[5:-1]
+    tail = ""
+    if body.endswith(":*") or (body.endswith(" *") and "*" not in body[:-2]):
+        body, tail = body[:-2], "( .*)?"
+    pattern = re.escape(body).replace(r"\*", ".*") + tail
+    return re.fullmatch(pattern, command) is not None
+
+
+def _bash_rule_names_git_push(rule: str) -> bool:
+    """True when a Bash rule's literal text names a `git ... push` call (any flags, remote or branch)."""
+    if not (rule.startswith("Bash(") and rule.endswith(")")):
+        return False
+    try:
+        arguments = iter(shlex.split(rule[5:-1].removesuffix(":*")))
+    except ValueError:
+        return False
+    command = next(arguments, "")
+    while command in {"command", "env", "exec", "nice"}:
+        wrapper = command
+        command = next(arguments, "")
+        if wrapper == "nice" and command == "-n":
+            next(arguments, None)
+            command = next(arguments, "")
+        if wrapper == "env":
+            while command in {"-u", "--unset", "-i", "--ignore-environment"} or (
+                command.startswith("-u") or command.startswith("--unset=")
+            ):
+                if command in {"-u", "--unset"}:
+                    next(arguments, None)
+                command = next(arguments, "")
+        if command == "--":
+            command = next(arguments, "")
+        if wrapper == "env":
+            while re.match(r"^[A-Za-z_]\w*=", command):
+                command = next(arguments, "")
+    if not _bash_rule_matches(f"Bash({command})", "git"):
+        return False
+    for token in arguments:
+        if command == "*" and token == "git":
+            # The leading wildcard can supply a command wrapper.
+            command = token
+            continue
+        if token in {
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+            "--super-prefix",
+            "--attr-source",
+            "--shallow-file",
+        }:
+            next(arguments, None)
+        elif token == "--exec-path":
+            # Without an attached value Git prints the executable path and exits.
+            return False
+        elif not token.startswith("-"):
+            return _bash_rule_matches(f"Bash({token})", "push")
+    return False
+
+
+def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
+    """Validate Claude permission rules in one managed fragment without echoing rule text.
+
+    Flags a malformed declaration, a Bash rule that mixes a mid-pattern `*` with the trailing `:*`
+    prefix form (matched literally, so a deny like `Bash(* push * :*)` blocked nothing, #442), and a
+    Bash allow rule that matches a direct `git push` (pushes go only through pr:ship).
+    """
+    permissions = data.get("permissions")
+    if permissions is None:
+        return []
+    fix = f"fix with `${{EDITOR:-vi}} {label}`"
+    if not isinstance(permissions, dict):
+        return [f"mcp-policy: {label}: permissions is not an object; {fix}"]
+    errors: list[str] = []
+    for kind in ("allow", "deny", "ask"):
+        rules = permissions.get(kind)
+        if rules is None:
+            continue
+        if not isinstance(rules, list):
+            errors.append(
+                f"mcp-policy: {label}: permissions.{kind} is not a list; {fix}"
+            )
+            continue
+        for index, rule in enumerate(rules):
+            where = f"permissions.{kind}[{index}]"
+            if not isinstance(rule, str):
+                errors.append(f"mcp-policy: {label}: {where} is not a string; {fix}")
+                continue
+            if rule.startswith("Bash(") and rule.endswith(":*)") and "*" in rule[:-3]:
+                errors.append(
+                    f"mcp-policy: {label}: {where} mixes `*` with the trailing `:*` prefix "
+                    "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
+                    f"{fix}"
+                )
+            if kind == "allow" and (
+                _bash_rule_names_git_push(rule)
+                or any(_bash_rule_matches(rule, c) for c in _CLAUDE_PUSH_SAMPLES)
+            ):
+                errors.append(
+                    f"mcp-policy: {label}: {where} allows a direct git push; pushes go only "
+                    f"through pr:ship; {fix}"
+                )
+    return errors
+
+
+def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
+    """The canonical settings fragment denies direct pushes with and without arguments."""
+    permissions = data.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    deny = deny if isinstance(deny, list) else []
+    return [
+        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; "
+        f"fix with `${{EDITOR:-vi}} {label}`"
+        for rule in _CLAUDE_PUSH_DENIES
+        if rule not in deny
+    ]
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -5378,6 +5922,8 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"mcp-policy: cannot read declarations in {label}; fix with `${{EDITOR:-vi}} {label}`"
             )
             return
+        if harness == "claude" and not live and not manifest:
+            errors.extend(_claude_permission_rule_errors(label, data))
         if (
             harness == "opencode"
             and not manifest
@@ -5392,6 +5938,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
+            errors.extend(_claude_push_policy_errors(label, data))
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
@@ -6270,29 +6817,33 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     """Service kinds declared in the managed mise configs and pitchfork config, with where."""
     mise_dir = repo_root / "unix/home/.config/mise"
     found: dict[str, list[str]] = {}
-    paths = sorted(mise_dir.glob("config*.toml")) + sorted(
-        mise_dir.glob("conf.d/*/mise.toml")
-    )
+    try:
+        paths = _mise_config_files().global_config_paths(mise_dir, environments=True)
+    except (OSError, ValueError) as exc:
+        found.setdefault("unreadable-config", []).append(f"conf.d: {exc}")
+        paths = []
     for path in paths:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            found.setdefault("unreadable-config", []).append(path.name)
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
+            found.setdefault("unreadable-config", []).append(
+                path.relative_to(mise_dir).as_posix()
+            )
             continue
-        where = (
-            path.name if path.parent == mise_dir else f"{path.parent.name}/{path.name}"
-        )
+        where = path.relative_to(mise_dir).as_posix()
         try:
             _collect_mise_kinds(data, where, found)
-        except TypeError:
+        except TypeError, ValueError:
             # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
-            found.setdefault("unreadable-config", []).append(path.name)
+            found.setdefault("unreadable-config", []).append(
+                path.relative_to(mise_dir).as_posix()
+            )
     pitchfork = repo_root / "unix/home/.config/pitchfork/config.toml"
     try:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
     except FileNotFoundError:
         pf_data = {}  # the optional pitchfork config may be absent
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
         pf_data = {}
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     try:
@@ -6303,7 +6854,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
                 found.setdefault("pitchfork", []).append(
                     f"pitchfork/config.toml:{name}"
                 )
-    except TypeError:
+    except TypeError, ValueError:
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     return found
 
@@ -7003,7 +7554,7 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "unresolved shared libraries in the LLVM tarball:",
             "/etc/apt/sources.list.d/mise-*.sources",
             "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
-            "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
+            "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
             "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
@@ -7011,52 +7562,73 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
 
-    # Moby seccomp/v0.3.0 plus only personality(ADDR_NO_RANDOMIZE). Hash
-    # canonical JSON so whitespace changes do not invalidate the audit.
-    profile_path = repo_root / "docker/ubuntu/seccomp.json"
-    try:
-        profile = json.loads(profile_path.read_text(encoding="utf-8"))
-        canonical = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
-        if hashlib.sha256(canonical).hexdigest() != (
-            "e02f94bb4ad9b16ec9ae1420778ffa22f69627fdb13a16b7da40780a1e490c73"
+    # D46: development guests are host-equivalent. One flag library feeds every
+    # guest launcher; the functional cpp:cert probes prove the privileges work.
+    flags_path = repo_root / "tasks/lib/guest-run-flags.sh"
+    if not flags_path.is_file():
+        errors.append("cpp26-core: missing tasks/lib/guest-run-flags.sh")
+    else:
+        # Code lines only: the header comment names flags it explains.
+        flags_txt = "\n".join(
+            line
+            for line in flags_path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        for needle in (
+            "--init",
+            "-e container=docker",
+            "--privileged",
+            "--security-opt seccomp=unconfined",
+            "--security-opt apparmor=unconfined",
+            "--pid host",
+            "--ipc host",
+            "--network host",
+            "--cgroupns host",
+            "--ulimit memlock=-1",
+            "--ulimit nofile=1048576",
+            "--ulimit core=-1",
+            "--ulimit rtprio=99",
+            '--hostname "${hostname}"',
+            '--add-host "${hostname}:127.0.1.1"',
+            "src=/sys/kernel/tracing,dst=/sys/kernel/tracing",
+            "src=/sys/kernel/debug,dst=/sys/kernel/debug",
+            "src=/sys/fs/bpf,dst=/sys/fs/bpf",
+            "src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly",
         ):
+            if needle not in flags_txt:
+                errors.append(
+                    f"cpp26-core: tasks/lib/guest-run-flags.sh missing {needle!r}"
+                )
+        if "--uts" in flags_txt:
             errors.append(
-                "cpp26-core: review changes to the pinned debugger seccomp profile"
+                "cpp26-core: guests keep their own UTS namespace (no --uts=host)"
             )
-    except (OSError, ValueError) as exc:
-        errors.append(f"cpp26-core: cannot read debugger seccomp profile: {exc}")
 
     if not container_up_path.is_file():
         errors.append("cpp26-core: missing tasks/container/up")
     else:
         up_txt = container_up_path.read_text(encoding="utf-8")
-        if "--privileged" in up_txt:
-            errors.append("cpp26-core: tasks/container/up must never use --privileged")
-        if "seccomp=unconfined" in up_txt:
+        if 'source "${root}/tasks/lib/guest-run-flags.sh"' not in up_txt:
             errors.append(
-                "cpp26-core: container:up must use the pinned seccomp profile"
+                "cpp26-core: tasks/container/up must source tasks/lib/guest-run-flags.sh"
             )
+        for retired in ("--cap-add", "seccomp_profile", "seccomp.json"):
+            if retired in up_txt:
+                errors.append(
+                    f"cpp26-core: tasks/container/up still uses retired {retired!r}"
+                )
         for function in ("preflight_image", "up_pc", "up_mac"):
             body = re.search(
                 rf"^{function}\(\) \{{\n(.*?)^\}}", up_txt, re.MULTILINE | re.DOTALL
             )
-            if (
-                body is None
-                or '--security-opt "seccomp=${seccomp_profile}"' not in body[1]
-            ):
+            if body is None or '"${guest_flags[@]}"' not in body[1]:
                 errors.append(
-                    f"cpp26-core: {function} must use the debugger seccomp profile"
+                    f"cpp26-core: {function} must launch with the guest-run-flags.sh flags"
                 )
-        for needle in (
-            'seccomp_profile="${root}/docker/ubuntu/seccomp.json"',
-            "--cap-add SYS_PTRACE",
-            "--cap-add PERFMON",
-            "-e container=docker",
-            "--init",
-            '-v "${name}-build:/build"',
-        ):
-            if needle not in up_txt:
-                errors.append(f"cpp26-core: tasks/container/up missing {needle!r}")
+        if '-v "${name}-build:/build"' not in up_txt:
+            errors.append(
+                "cpp26-core: tasks/container/up missing '-v \"${name}-build:/build\"'"
+            )
 
     return errors
 
@@ -7067,6 +7639,92 @@ def _report(label: str, errors: list[str], ok_msg: str) -> int:
         return 1
     sys.stdout.write(f"{label}: {ok_msg}\n")
     return 0
+
+
+ADVISORY_CHECKS = {
+    "reviewer-plugins-auth": check_reviewer_plugins_auth,
+    "main-checkout-plan-pin": check_main_checkout_plan_pin,
+    "apt-snapshot-age": check_apt_snapshot_age,
+    "native-status-coverage": check_native_status_coverage,
+    "landed-plan-open-phases": check_landed_plan_open_phases,
+    "host-dns": check_host_dns,
+    "stale-workaround": check_stale_workaround,
+}
+
+# Mixed-severity checks: fail non-zero on hard errors and exit 0 with WARN
+# stdout on advisories (which `mise doctor project` hides on pass).
+# `list-advisories` includes them so `doctor:matrix` replays their WARN lines
+# once while preserving non-zero failure propagation.
+MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
+ADVISORY_TIMEOUT_EXIT = 124
+ADVISORY_KILL_GRACE_SECONDS = 5
+
+
+def _doctor_timeout_seconds(repo_root: Path, name: str) -> float:
+    """Return the `[doctor.checks.<name>].timeout` from the repo mise.toml."""
+    data = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    spec = data.get("doctor", {}).get("checks", {}).get(name)
+    raw = spec.get("timeout") if isinstance(spec, dict) else None
+    match = (
+        re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|m)", raw) if isinstance(raw, str) else None
+    )
+    if not match:
+        raise ValueError(f"[doctor.checks.{name}] needs a timeout such as '60s'")
+    value, unit = float(match[1]), match[2]
+    return value / 1000 if unit == "ms" else value * 60 if unit == "m" else value
+
+
+def _run_advisory(repo_root: Path, name: str) -> int:
+    """Replay one advisory check for doctor:matrix under its mise doctor timeout."""
+    if name not in (*ADVISORY_CHECKS, *MIXED_ADVISORY_CHECKS):
+        sys.stderr.write(f"run-advisory: {name!r} is not an advisory check\n")
+        return 2
+    try:
+        timeout = _doctor_timeout_seconds(repo_root, name)
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        sys.stderr.write(f"run-advisory: {exc}\n")
+        return 2
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), name],
+        cwd=repo_root,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    def cancel(signum: int, _frame: object) -> None:
+        # Ctrl-C or a CI SIGTERM on this wrapper never reaches the child's own
+        # session, so route it through the same group teardown as a timeout.
+        _reap_advisory_group(proc)
+        raise SystemExit(128 + signum)
+
+    previous = {
+        sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _reap_advisory_group(proc)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    sys.stderr.write(f"run-advisory: {name} exceeded its {timeout:g}s doctor timeout\n")
+    return ADVISORY_TIMEOUT_EXIT
+
+
+def _reap_advisory_group(proc: subprocess.Popen[bytes]) -> None:
+    """Tear down an advisory check's process group: SIGTERM, grace, then SIGKILL."""
+    # SIGTERM first: agent-tab-health then kills its own probe sessions (each
+    # probe runs in a new session, outside this group).
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=ADVISORY_KILL_GRACE_SECONDS)
+    # Kill what is left of the group even when the check itself has exited:
+    # a TERM-resistant descendant could otherwise keep matrix's output pipe open.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
+        proc.wait()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -7082,13 +7740,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mise-doctor-clean")
     sub.add_parser("host-hygiene")
     sub.add_parser("reviewer-plugins")
-    sub.add_parser("reviewer-plugins-auth")
-    sub.add_parser("main-checkout-plan-pin")
-    sub.add_parser("apt-snapshot-age")
-    sub.add_parser("native-status-coverage")
-    sub.add_parser("landed-plan-open-phases")
-    sub.add_parser("host-dns")
-    sub.add_parser("stale-workaround")
+    for name in ADVISORY_CHECKS:
+        sub.add_parser(name)
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
@@ -7127,8 +7780,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("herdr-app-bundle")
     sub.add_parser("codex-managed-config")
     sub.add_parser("codex-marketplaces")
-    p_trust = sub.add_parser("codex-hook-trust")
-    p_trust.add_argument("--strict-host", action="store_true")
+    sub.add_parser("codex-hook-trust")
+    sub.add_parser("agent-tab-health")
+    run_advisory = sub.add_parser("run-advisory")
+    run_advisory.add_argument("name")
+    sub.add_parser("codex-hook-guard")
     sub.add_parser("mise-binary-integrity")
     sub.add_parser("plugin-drift")
     sub.add_parser("foreign-agent-hooks")
@@ -7138,9 +7794,16 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
     sub.add_parser("plugin-load-health")
+    sub.add_parser("list-advisories")
 
     args = parser.parse_args(argv)
     repo_root = Path.cwd().resolve()
+
+    if args.cmd == "list-advisories":
+        sys.stdout.write(
+            "".join(f"{name}\n" for name in (*ADVISORY_CHECKS, *MIXED_ADVISORY_CHECKS))
+        )
+        return 0
 
     if args.cmd == "no-project-tools":
         return _report(
@@ -7291,11 +7954,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "codex-marketplaces":
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
-    if args.cmd == "codex-hook-trust":
-        errs, msg = check_codex_hook_trust(repo_root, strict_host=args.strict_host)
+    if args.cmd == "agent-tab-health":
+        if _live_host_skipped():
+            return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))
+        sys.path.insert(0, str(repo_root / "unix/home/.config/mise/lib"))
+        try:
+            errors, warnings, quota_rows, message = importlib.import_module(
+                "fleet.tab_health"
+            ).check()
+        finally:
+            sys.path.pop(0)
+        if quota_rows:
+            sys.stdout.write(f"QUOTA {args.cmd}: harness window left reset\n")
+            sys.stdout.writelines(f"QUOTA {args.cmd}: {row}\n" for row in quota_rows)
+        for warning in warnings:
+            sys.stdout.write(f"WARN {args.cmd}: {warning}\n")
+        return _report(args.cmd, errors, message)
+    if args.cmd == "run-advisory":
+        return _run_advisory(repo_root, args.name)
+    if args.cmd in {"codex-hook-trust", "codex-hook-guard"}:
+        errs, msg = check_codex_hook_trust(repo_root)
         if errs and msg:
             sys.stderr.write(msg + "\n")
-        return _report("codex-hook-trust", errs, msg)
+        return _report(args.cmd, errs, msg)
     if args.cmd == "plugin-drift":
         _errs, msg = check_plugin_drift(repo_root)
         return _report("plugin-drift", [], msg)
@@ -7316,25 +7997,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
-    if args.cmd in (
-        "reviewer-plugins-auth",
-        "main-checkout-plan-pin",
-        "apt-snapshot-age",
-        "native-status-coverage",
-        "landed-plan-open-phases",
-        "host-dns",
-        "stale-workaround",
-    ):
+    if args.cmd in ADVISORY_CHECKS:
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
-        warn_check = {
-            "reviewer-plugins-auth": check_reviewer_plugins_auth,
-            "main-checkout-plan-pin": check_main_checkout_plan_pin,
-            "apt-snapshot-age": check_apt_snapshot_age,
-            "native-status-coverage": check_native_status_coverage,
-            "landed-plan-open-phases": check_landed_plan_open_phases,
-            "host-dns": check_host_dns,
-            "stale-workaround": check_stale_workaround,
-        }[args.cmd]
+        warn_check = ADVISORY_CHECKS[args.cmd]
         warnings, msg = warn_check(repo_root)
         for warning in warnings:
             sys.stdout.write(f"WARN  {warning}\n")

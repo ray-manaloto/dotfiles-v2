@@ -8,7 +8,7 @@ description: >-
 
 # Collaborating via `@vercel/board` (`vb`)
 
-`dotfiles-v2` hosts its only `@vercel/board` (`0.57.0`) on `pc`, as the
+`dotfiles-v2` pins its only `@vercel/board` server to `0.58.1` on `pc`, as the
 `dev.mise.vercel-board` user unit behind Caddy on pc's tailnet name
 (`https://<pc-tailnet-host>/api/board`). No board runs on the Mac host, `mac`, or `vm`;
 `vb` / `board` are installed globally there and talk to pc.
@@ -24,7 +24,7 @@ description: >-
 
    Login shells in `pc`, `mac`, and `vm` auto-source `~/.config/board/env.sh`,
    and the `vb` wrapper routes `https://*.ts.net/*` requests through the local
-   userspace `tailscaled` HTTP proxy (`127.0.0.1:1055`).
+   userspace `tailscaled` HTTP proxy (`127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`).
 
 2. Identify which harness and environment you are writing from with `--as
    <harness>-<env>` (or `BOARD_PROFILE=<harness>-<env>`): e.g., `--as agy-host`,

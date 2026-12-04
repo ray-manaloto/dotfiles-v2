@@ -89,6 +89,7 @@ class DirectResult:
     ubuntu_date: datetime | None
     problems: list[tuple[str | None, str]]
     refused_groups: set[str]
+    availability_problems: list[tuple[str | None, str]] = field(default_factory=list)
 
 
 class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
@@ -515,8 +516,9 @@ def resolve_direct(
 ) -> DirectResult:
     """Newest version per `{arch: {package}}` from the verified indexes of the asked groups.
 
-    A source that cannot be read refuses only its own group. A package in no index, in both, or
-    missing for one architecture refuses its group. Every refusal lands in `problems`.
+    A source that cannot be read refuses only its own group. A package unavailable from the
+    selected indexes also refuses its group; index failures and valid-index availability
+    refusals are kept separate in `problems` and `availability_problems`.
     """
     wanted = set(packages)
     sources = build_sources(
@@ -526,6 +528,7 @@ def resolve_direct(
         snapshot_view=snapshot_view,
     )
     problems: list[tuple[str | None, str]] = []
+    availability_problems: list[tuple[str | None, str]] = []
     refused: set[str] = set()
     skipped: set[str] = set()
     indexes: dict[str, Index] = {}
@@ -563,7 +566,7 @@ def resolve_direct(
             ):
                 # A package of a source that was not asked for or could not be read.
                 continue
-            problems.append(
+            availability_problems.append(
                 (
                     None,
                     f"{pkg}: in {'no index' if not where else 'both ' + ' and '.join(where)}; refused",
@@ -577,7 +580,7 @@ def resolve_direct(
         ]
         if twin:
             # Published by an unasked source too: which one a pin means is not decidable by the filter.
-            problems.append(
+            availability_problems.append(
                 (
                     None,
                     f"{pkg}: in both {group} and {' and '.join(twin)}; refused",
@@ -589,7 +592,7 @@ def resolve_direct(
         for arch in ARCHES:
             versions = indexes[group].packages[arch].get(pkg)
             if not versions:
-                problems.append(
+                availability_problems.append(
                     (group, f"{pkg}: not in the {group} index for {arch}; refused")
                 )
                 refused.add(group)
@@ -604,4 +607,5 @@ def resolve_direct(
         ubuntu_date=ubuntu.date if ubuntu else None,
         problems=problems,
         refused_groups=refused,
+        availability_problems=availability_problems,
     )

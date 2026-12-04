@@ -1,3 +1,4 @@
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -46,6 +47,150 @@ def test_usage_and_dry_run(task: str, offline_env: dict[str, str]) -> None:
     result = subprocess.run([path, "--unknown-option"], env=offline_env, check=False)
     assert result.returncode != 0
     assert not Path(offline_env["PC_CALLS"]).exists()
+
+
+def test_qualify_once_is_limited_to_toolchains(offline_env: dict[str, str]) -> None:
+    path = TASKS / "qualify-once"
+    subprocess.run(["usage", "lint", "-W", "-q", path], env=offline_env, check=True)
+    calls = Path(offline_env["PC_CALLS"])
+    refused = subprocess.run([path, "other"], env=offline_env, check=False)
+    assert refused.returncode == 64
+    assert not calls.exists()
+    subprocess.run(
+        [path, "--host", "fixture", "toolchains"], env=offline_env, check=True
+    )
+    assert calls.read_text().splitlines() == [
+        "-o BatchMode=yes -o ConnectTimeout=10 -- fixture /bin/bash -euo pipefail -s -- toolchains"
+    ]
+
+
+def _qualify_once_env(
+    tmp_path: Path,
+    *,
+    lock_state: str = "present",
+    flock_result: int = 0,
+    sudo_result: int = 0,
+) -> tuple[dict[str, str], Path, Path]:
+    """Run the real remote payload locally while stubbing SSH, sudo, and flock."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "qualify-calls"
+    lock_dir = tmp_path / "state/dotfiles-v2"
+    lock_dir.mkdir(parents=True)
+    lock = lock_dir / "pc-sync.lock"
+    if lock_state == "present":
+        lock.touch()
+    elif lock_state == "symlink":
+        target = tmp_path / "other-lock"
+        target.touch()
+        lock.symlink_to(target)
+
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        "#!/bin/bash\n"
+        'printf "ssh:%s\\n" "$*" >>"$QUALIFY_CALLS"\n'
+        'while [[ "$1" != -- ]]; do shift; done\n'
+        "shift\n"
+        "shift\n"  # host; execute the supplied remote command with stdin intact
+        'exec "$@"\n'
+    )
+    ssh.chmod(0o755)
+    sudo = bin_dir / "sudo"
+    sudo.write_text(
+        "#!/bin/bash\n"
+        'printf "sudo:%s\\n" "$*" >>"$QUALIFY_CALLS"\n'
+        f"exit {sudo_result}\n"
+    )
+    sudo.chmod(0o755)
+    flock = bin_dir / "flock"
+    flock.write_text(
+        "#!/bin/bash\n"
+        'printf "flock:%s\\n" "$*" >>"$QUALIFY_CALLS"\n'
+        f"exit {flock_result}\n"
+    )
+    flock.chmod(0o755)
+    stat = bin_dir / "stat"
+    stat.write_text('#!/bin/bash\n[[ "$1" == -c && "$2" == %u ]] || exit 2\nid -u\n')
+    stat.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+        "QUALIFY_CALLS": str(calls),
+    }
+    return env, calls, lock
+
+
+def test_qualify_once_executes_guarded_remote_payload_and_sudo(
+    tmp_path: Path,
+) -> None:
+    env, calls, lock = _qualify_once_env(tmp_path)
+    result = subprocess.run(
+        [TASKS / "qualify-once", "--host", "fixture", "toolchains"],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    recorded = calls.read_text().splitlines()
+    assert recorded[0] == (
+        "ssh:-o BatchMode=yes -o ConnectTimeout=10 -- fixture "
+        "/bin/bash -euo pipefail -s -- toolchains"
+    )
+    assert recorded[1] == "flock:--shared --nonblock 9"
+    assert recorded[2] == (
+        f"sudo:-n env XDG_STATE_HOME={tmp_path / 'state'} "
+        f"PC_SYNC_LOCK={lock} /usr/local/sbin/gha-slot once toolchains"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lock_state", "flock_result", "expected", "sudo_called"),
+    [
+        ("missing", 0, 75, False),
+        ("symlink", 0, 75, False),
+        ("present", 1, 75, False),
+    ],
+    ids=["missing-lock", "symlink-lock", "maintenance-lock-held"],
+)
+def test_qualify_once_fails_closed_before_sudo(
+    tmp_path: Path,
+    lock_state: str,
+    flock_result: int,
+    expected: int,
+    sudo_called: bool,
+) -> None:
+    env, calls, _ = _qualify_once_env(
+        tmp_path, lock_state=lock_state, flock_result=flock_result
+    )
+    result = subprocess.run(
+        [TASKS / "qualify-once", "--host", "fixture", "toolchains"],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == expected
+    recorded = calls.read_text().splitlines()
+    assert any(line.startswith("flock:") for line in recorded) is (
+        lock_state == "present"
+    )
+    assert any(line.startswith("sudo:") for line in recorded) is sudo_called
+
+
+def test_qualify_once_propagates_sudo_failure(tmp_path: Path) -> None:
+    env, calls, _ = _qualify_once_env(tmp_path, sudo_result=42)
+    result = subprocess.run(
+        [TASKS / "qualify-once", "--host", "fixture", "toolchains"],
+        env=env,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 42
+    assert any(line.startswith("sudo:") for line in calls.read_text().splitlines())
 
 
 @pytest.mark.parametrize("opt_in", [False, True])
@@ -180,13 +325,12 @@ if [ "$1" = bootstrap ]; then
 elif [ "$*" = "-C $HOME run -q host:trust" ]; then
     touch "$HOME/host-trust-ran"
 else
-    test "$#" -eq 4
+    test "$#" -eq 3
     test "$1" = "-C"
     test "$2" = "$HOME/dev/dotfiles-v2"
     test "$3" = "deps"
-    test "$4" = "uv"
     test -L "$HOME/.config/mise"
-    touch "$2/deps-uv-ran"
+    touch "$2/deps-ran"
 fi
 """,
     }.items():
@@ -194,12 +338,9 @@ fi
         stub.write_text(f"#!/bin/sh\n{body}\n")
         stub.chmod(0o755)
     # Exercise the SSH payload locally with a disposable standalone mise.
-    script = (
-        (TASKS / "sync")
-        .read_text()
-        .split("<<'REMOTE'\n", 1)[1]
-        .removesuffix("REMOTE\n")
-    )
+    script = (TASKS / "sync").read_text().split("<<'REMOTE'\n", 1)[1].split(
+        "\nREMOTE\n", 1
+    )[0] + "\n"
     script = script.replace("/usr/local/bin", '"$HOME"')
     result = subprocess.run(
         ["bash", "-euo", "pipefail"],
@@ -221,7 +362,7 @@ fi
     assert stat.S_IMODE((tmp_path / ".config/fnox").stat().st_mode) == 0o700
     assert not (tmp_path / ".config/fnox/age.txt").exists()
     assert (tmp_path / ".config/mise").resolve() == target
-    assert (checkout / "deps-uv-ran").is_file()
+    assert (checkout / "deps-ran").is_file()
 
 
 @pytest.fixture
@@ -331,6 +472,29 @@ def test_omarchy_channel_pin_matches_up_and_doctor() -> None:
     doctor = (TASKS / "doctor").read_text()
     assert "omarchy_channel=rc" in up
     assert "[[ $channel == rc ]]" in doctor
+
+
+def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
+    fragment = MISE / "assets/pc/90-dotfiles-dev.conf"
+    settings = dict(
+        line.split(" = ", 1)
+        for line in fragment.read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+    keys = (
+        "kernel.perf_event_paranoid",
+        "kernel.yama.ptrace_scope",
+        "kernel.kptr_restrict",
+        "kernel.io_uring_disabled",
+    )
+    assert settings == {key: pc_stack_doctor.KERNEL[key] for key in keys}
+
+
+def test_rr_zen_helper_matches_upstream_release() -> None:
+    helper = MISE / "assets/pc/rr-5.9.0/zen_workaround.upstream"
+    assert hashlib.sha256(helper.read_bytes()).hexdigest() == (
+        "99e062372a7aa00237495a6c8b53c1c5ac2badd5bb31ad9aca1a12e13b0c2727"
+    )
 
 
 def test_pc_reviewer_plugins_match_manifest(pc_stack_doctor: ModuleType) -> None:
@@ -742,3 +906,103 @@ def test_disk_health_conf_ignores_junk_lines_and_last_key_wins(
         "NVME_MEDIA_ERRORS_BASELINE": 7,
         "SCRUTINY_PORT": 9090,
     }
+
+
+def test_doctor_runner_memory_budget_uses_installed_checker(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(
+            args, 0, stdout="32 GiB runner budget fits\n"
+        )
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    assert pc_stack_doctor.runner_memory_budget() == "32 GiB runner budget fits"
+    assert calls == [("sudo", "-n", "/usr/local/sbin/gha-slot", "budget-check")]
+
+
+def test_doctor_runner_memory_budget_rejects_empty_checker_report(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout="  \n"),
+    )
+    with pytest.raises(ValueError, match="budget check returned no report"):
+        pc_stack_doctor.runner_memory_budget()
+
+
+def _orphan_rows(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, rows: str
+):
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout=rows),
+    )
+    monkeypatch.setattr(
+        pc_stack_doctor, "_slot_process_alive", lambda pid, slot="": pid == "4242"
+    )
+
+
+def test_doctor_runner_orphans_accepts_containers_owned_by_a_live_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _orphan_rows(
+        pc_stack_doctor,
+        monkeypatch,
+        "pc-x86-glaze-20261203201433|running|1796-4242-77\n"
+        "pc-x86-glaze-warm-4242|running|\n",
+    )
+    assert pc_stack_doctor.runner_orphans().startswith("2 pc-x86 container(s)")
+
+
+def test_doctor_runner_orphans_flags_dead_owner_and_exited_containers(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _orphan_rows(
+        pc_stack_doctor,
+        monkeypatch,
+        "pc-x86-glaze-20261203154949|running|1796-9999-77\n"
+        "pc-x86-hft-20261203154950|exited|1796-4242-78\n"
+        "pc-x86-glaze-20261203201433|running|1796-4242-79\n",
+    )
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    message = str(error.value)
+    assert "pc-x86-glaze-20261203154949 (running)" in message
+    assert "pc-x86-hft-20261203154950 (exited)" in message
+    assert "20261203201433" not in message
+
+
+def test_doctor_registers_the_runner_orphans_check() -> None:
+    source = (
+        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
+    ).read_text()
+    assert '("runner-orphans", runner_orphans)' in source
+
+
+def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "10").mkdir()
+    (tmp_path / "10" / "cmdline").write_bytes(
+        b"/bin/bash\0/usr/local/sbin/gha-slot\0once\0glaze\0service\0"
+    )
+    (tmp_path / "11").mkdir()
+    (tmp_path / "11" / "cmdline").write_bytes(b"/usr/bin/vim\0notes.txt\0")
+    real_path = pc_stack_doctor.Path
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "Path",
+        lambda value: real_path(str(value).replace("/proc", str(tmp_path), 1)),
+    )
+
+    assert pc_stack_doctor._slot_process_alive("10", "glaze")
+    assert not pc_stack_doctor._slot_process_alive("10", "hft")
+    assert not pc_stack_doctor._slot_process_alive("11", "glaze")
+    assert not pc_stack_doctor._slot_process_alive("12", "glaze")

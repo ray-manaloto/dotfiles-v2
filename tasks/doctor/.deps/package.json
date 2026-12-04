@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "research-workflow-doctor",
+  "private": true,
+  "dependencies": {
+    "acorn": "8.19.0",
+    "run": "2.1.3"
+  }
+}

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from dotfiles_py.generated import LockstepReceipt
+from dotfiles_py.generated.lockstep_receipt_schema import LockstepReceipt
 
 REPO = Path(__file__).resolve().parents[1]
 LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
@@ -24,7 +24,14 @@ LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
 echo "$*" >> "$FAKE_DIR/calls"
-[ "$3" = dot ] && exit 0
+if [ "$3" = dot ]; then
+  if [ "$4" = apply ]; then
+    [ -e "$FAKE_DIR/dot-apply-noop" ] || rm -f "$FAKE_DIR/dot-status.json"
+    exit 0
+  fi
+  cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[],"edits":[]}'
+  exit 0
+fi
 task="$4"; shift 4
 if [ "$task" = gate:slot ]; then
   printf '%s\\n' "$@" > "$FAKE_DIR/gate_argv"
@@ -40,6 +47,13 @@ case "$task" in
   env:doctor) exit 0 ;;
   *) exit 0 ;;
 esac
+if [ "$task" = container:up ]; then
+  [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
+  if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/failed-mac-up" ]; then
+    cp "$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json" "$DOTFILES_LOCKSTEP_BUILD_METADATA"
+    exit 17
+  fi
+fi
 case "$task" in *:up) exit 0 ;; esac
 : > "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
@@ -52,8 +66,9 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
 fi
 while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
 if [ -e "$FAKE_DIR/advance" ] && mkdir "$FAKE_DIR/advanced" 2>/dev/null; then
-  git -C "$FAKE_ROOT" -c user.name=T -c user.email=t@example.com commit -q --allow-empty -m landed-mid-run
-  git -C "$FAKE_ROOT" update-ref refs/remotes/origin/main HEAD
+  tip=$(cat "$FAKE_DIR/advance")
+  printf 'update HEAD %s\\nupdate refs/remotes/origin/main %s\\n' "$tip" "$tip" |
+    git -C "$FAKE_ROOT" update-ref --stdin || exit 1
 fi
 if [ -e "$FAKE_DIR/floor-$key" ]; then rm "$FAKE_DIR/floor-$key"; exit 5; fi
 [ -e "$FAKE_DIR/rc-$key" ] && exit "$(cat "$FAKE_DIR/rc-$key")"
@@ -101,6 +116,18 @@ class Env:
         mise = bindir / "mise"
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
+        for name, body in {
+            "docker": 'case "$*" in *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
+            + "1" * 64
+            + '}|false" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
+            + "1" * 64
+            + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
+            "ssh": 'echo "hostname pc"',
+            "curl": "exit 1",
+        }.items():
+            executable = bindir / name
+            executable.write_text("#!/bin/sh\n" + body + "\n")
+            executable.chmod(0o755)
         gh = bindir / "gh"
         gh.write_text(FAKE_GH, encoding="utf-8")
         gh.chmod(0o755)
@@ -111,6 +138,12 @@ class Env:
             encoding="utf-8",
         )
         (self.root / "docker/ubuntu").mkdir(parents=True)
+        # The mac leaf runs the real land-dotfiles helper against a scratch HOME linked into this fake main.
+        helper = self.root / "tasks/pr/land-dotfiles"
+        helper.parent.mkdir(parents=True)
+        helper.write_bytes((REPO / "tasks/pr/land-dotfiles").read_bytes())
+        (self.home / ".config").mkdir()
+        (self.home / ".config/mise").symlink_to(self.root / "unix/home/.config/mise")
         self.set_pin("2026.12.0")
         self.env = {
             **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -135,6 +168,28 @@ class Env:
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", f"pin {version}")
         git(self.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def record_build(self) -> None:
+        inventory = self.state / "dotfiles-v2/inventory"
+        inventory.mkdir(parents=True, exist_ok=True)
+        args = {
+            "vcs:revision": git(self.root, "rev-parse", "HEAD"),
+            "vcs:localdir:context": ".",
+            "vcs:localdir:dockerfile": "docker/ubuntu",
+        }
+        invocation = {
+            "configSource": {"entryPoint": "Dockerfile"},
+            "parameters": {"root": {"request": {"args": args}}},
+        }
+        for target in ("mac", "pc"):
+            (inventory / f"buildx-{target}.metadata.json").write_text(
+                json.dumps(
+                    {
+                        "containerimage.digest": "sha256:" + "1" * 64,
+                        "buildx.build.provenance": {"invocation": invocation},
+                    }
+                )
+            )
 
     def run(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {**self.env, **extra}
@@ -209,11 +264,181 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
         "env:doctor --target pc-host",
         "env:doctor --target vm",
         "dot status",
+        "run host:trust",
     ):
         assert any(token in c for c in calls), token
     assert (lk.fake / "plugins").exists()
     assert "=== sync:all [pc] ok" in proc.stdout  # per-target buffered output
     assert not any(" pc:up" in c for c in calls)  # pin unchanged: no up
+
+
+@pytest.mark.parametrize(
+    "change,rebuild",
+    [
+        ("README.md", False),
+        ("payload", True),
+        ("docker/ubuntu/Dockerfile", True),
+        (".dockerignore", True),
+        ("assets/local.json.lock", True),
+    ],
+)
+def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -> None:
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text() + "COPY payload /workspace/\nCOPY assets/ /assets/\n"
+    )
+    (lk.root / "payload").write_text("before")
+    (lk.root / "assets").mkdir()
+    (lk.root / "assets/tracked").touch()
+    (lk.root / ".gitignore").write_text("*.json.lock\n")
+    git(
+        lk.root,
+        "add",
+        "docker/ubuntu/Dockerfile",
+        "payload",
+        "assets/tracked",
+        ".gitignore",
+    )
+    git(lk.root, "commit", "-qm", "build inputs")
+    lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    assert all(result["up_ran"] for result in lk.last()["targets"].values())
+    with (lk.root / change).open("a") as out:
+        out.write("# change\n")
+    if not change.endswith(".json.lock"):
+        git(lk.root, "add", change)
+        git(lk.root, "commit", "-qm", "new revision")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    for result in lk.last()["targets"].values():
+        assert result["up_ran"] is rebuild
+        labels = [step["name"] for step in result["steps"]]
+        assert "container:sync" in labels
+        assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+@pytest.mark.parametrize("target,key", [("ctr-pc", "pc"), ("ctr-mac", "mac")])
+@pytest.mark.parametrize("pending", [False, True])
+def test_a_pending_recreate_forces_up_despite_unchanged_image_inputs(
+    lk: Env, target: str, key: str, pending: bool
+) -> None:
+    lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", target).returncode == 0
+    assert lk.last()["targets"][target]["up_ran"]
+    # Only README changes: the image inputs are identical, so a plain run skips the build...
+    with (lk.root / "README.md").open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", "README.md")
+    git(lk.root, "commit", "-qm", "docs only")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if pending:
+        # ...unless container:up deferred a recreate for live sessions: it must retry up.
+        record = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"key": key, "since_unix": 1}), encoding="utf-8")
+    assert lk.run("run", "--targets", target).returncode == 0
+    result = lk.last()["targets"][target]
+    labels = [step["name"] for step in result["steps"]]
+    assert result["up_ran"] is pending
+    assert any("build skipped" in label for label in labels) is (not pending)
+
+
+def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
+    lk.record_build()
+    path = lk.state / "dotfiles-v2/inventory/buildx-mac.metadata.json"
+    meta = json.loads(path.read_text())
+    meta["containerimage.config.digest"] = meta["containerimage.digest"]
+    meta["containerimage.digest"] = "sha256:" + "2" * 64
+    path.write_text(json.dumps(meta))
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"]
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_failed_mac_up_can_retry_deployment_with_the_built_image(lk: Env) -> None:
+    lk.record_build()
+    (lk.fake / "failed-mac-up").touch()
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_RUNNING="false").returncode == 1
+    record = lk.last("build-ctr-mac")
+    assert record["up_failed"] and lk.last()["targets"]["ctr-mac"]["rc"] == 17
+    metadata = lk.tmp / "retry.json"
+    retry = lk.run("retry-image", "--metadata", str(metadata), FAKE_RUNNING="false")
+    assert retry.stdout.strip() == record["image_id"]
+    assert json.loads(metadata.read_text()) == record["metadata"]
+    assert (
+        lk.run(
+            "retry-image", "--metadata", str(metadata), FAKE_IMAGE="sha256:" + "2" * 64
+        ).stdout
+        == ""
+    )
+
+
+def test_non_main_sync_only_does_not_build(lk: Env) -> None:
+    git(lk.root, "update-ref", "refs/remotes/origin/topic", "HEAD")
+    assert (
+        lk.run("run", "--ref", "topic", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    )
+    for result in lk.last()["targets"].values():
+        assert not result["up_ran"]
+        assert [s["name"] for s in result["steps"]] == ["container:sync", "env:doctor"]
+
+
+def test_dirty_build_revision_cannot_authorize_reuse_after_restore(lk: Env) -> None:
+    lk.record_build()
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    original = recipe.read_bytes()
+    recipe.write_bytes(original + b"ENV DRIFT=true\n")
+    path = lk.state / "dotfiles-v2/inventory/buildx-pc.metadata.json"
+    meta = json.loads(path.read_text())
+    args = meta["buildx.build.provenance"]["invocation"]["parameters"]["root"][
+        "request"
+    ]["args"]
+    args["vcs:revision"] += "-dirty"
+    path.write_text(json.dumps(meta))
+    recipe.write_bytes(original)
+    for _ in range(2):
+        assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+        assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+        assert not (lk.state / "dotfiles-v2/lockstep/build-ctr-pc.json").exists()
+
+
+@pytest.mark.parametrize("case", ["manual-drift", "stopped", "dirty-context"])
+def test_lockstep_build_record_requires_own_image_and_running_container(
+    lk: Env, case: str
+) -> None:
+    lk.record_build()
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+    if case == "manual-drift":
+        replacement = "sha256:" + "2" * 64
+        path = lk.state / "dotfiles-v2/inventory/buildx-pc.metadata.json"
+        meta = json.loads(path.read_text())
+        meta["containerimage.digest"] = replacement
+        path.write_text(json.dumps(meta))
+        env = {"FAKE_IMAGE": replacement}
+    elif case == "stopped":
+        env = {"FAKE_RUNNING": "false"}
+    else:
+        with (lk.root / "docker/ubuntu/Dockerfile").open("a") as file:
+            file.write("ENV CHANGED=true\n")
+        env = {}
+    assert lk.run("run", "--targets", "ctr-pc", **env).returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+
+
+def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_PRUNE_RC="9").returncode == 1
+    result = lk.last()["targets"]["ctr-mac"]
+    assert result["rc"] == 9
+    assert [(step["name"], step["rc"]) for step in result["steps"]] == [
+        ("up", 0),
+        ("prune build cache", 9),
+        ("container:sync", 0),
+        ("env:doctor", 0),
+    ]
 
 
 def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
@@ -235,6 +460,34 @@ def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
     assert f"for sha {receipt['sha'][:12]} failed on vm" in doctor.stdout
 
 
+def _declare_missing_dotfile(lk: Env) -> None:
+    status = {
+        "files": [
+            {"target": "~/.local/bin/shipkit-land-gh", "state": "missing"},
+            {"target": "~/.config/fnox/land/guest-vm.toml", "state": "differs"},
+        ],
+        "edits": [],
+    }
+    (lk.fake / "dot-status.json").write_text(json.dumps(status), encoding="utf-8")
+
+
+def test_mac_sync_applies_newly_declared_dotfiles(lk: Env) -> None:
+    _declare_missing_dotfile(lk)
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert any(" dot apply" in c for c in lk.calls())
+    assert not (lk.fake / "dot-status.json").exists()
+    assert lk.last()["targets"]["mac"]["status"] == "ok"
+
+
+def test_mac_sync_fails_while_a_declared_dotfile_is_still_missing(lk: Env) -> None:
+    _declare_missing_dotfile(lk)
+    (lk.fake / "dot-apply-noop").touch()
+    proc = lk.run("run", "--targets", "mac")
+    assert proc.returncode == 1
+    result = lk.last()["targets"]["mac"]
+    assert result["status"] != "ok" and result["rc"] != 0
+
+
 def test_lost_leaf_is_a_failure(lk: Env) -> None:
     (lk.root / "unix/home/.config/mise/lib/reviewer_plugins.py").write_text(
         "raise SystemExit(7)\n"
@@ -254,6 +507,8 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     assert any("container:up --target mac" in c for c in lk.calls())
     assert lk.last()["targets"]["pc"]["up_ran"] is True
     # Same pin again: no up. A guest below the floor exits 5: up once, then the sync is retried.
+    lk.record_build()
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
     (lk.fake / "calls").unlink()
     (lk.fake / "floor-vm").write_text("")
     (lk.fake / "floor-ctr-pc").write_text(
@@ -495,7 +750,12 @@ def test_the_sync_runs_under_gate_slot_with_argv_elements(lk: Env) -> None:
         "lockstep-sync",
         "--",
     ]  # task args reach gate:slot as separate elements
-    assert argv[3] == sys.executable and "run" in argv and "--sha" in argv
+    assert argv[-6:-1] == ["container:up", "--target", "mac", "--ref", "main"]
+    assert (
+        f"DOTFILES_LOCKSTEP_EXPECTED_SHA={git(lk.root, 'rev-parse', 'origin/main')}"
+        in argv
+    )
+    assert sum("run gate:slot" in call for call in lk.calls()) == 1
 
 
 def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
@@ -505,7 +765,12 @@ def test_a_refused_gate_is_a_loud_failed_receipt(lk: Env) -> None:
     lk.run("trigger", "--sha", "a")
     lk.idle()
     receipt = lk.last()
-    assert receipt["status"] == "failed" and "did not run (rc=75)" in receipt["error"]
+    assert receipt["status"] == "failed" and receipt["targets"]["ctr-mac"]["rc"] == 75
+    assert all(
+        target["status"] == "ok"
+        for name, target in receipt["targets"].items()
+        if name != "ctr-mac"
+    )
 
 
 def test_a_packslip_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
@@ -553,11 +818,15 @@ def test_a_checkout_head_that_differs_from_origin_is_noted_but_never_regated(
 
 def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) -> None:
     verified = git(lk.root, "rev-parse", "origin/main")
-    (lk.fake / "advance").write_text("")  # a leaf lands a newer commit while it syncs
+    # Prepare the commit before fan-out so advancing the refs never needs the worktree index.
+    landed = git(
+        lk.root, "commit-tree", "HEAD^{tree}", "-p", verified, "-m", "landed-mid-run"
+    )
+    (lk.fake / "advance").write_text(landed)
     assert lk.run("run", "--sha", verified).returncode == 0
     receipt = lk.last()
     tip = git(lk.root, "rev-parse", "origin/main")
-    assert tip != verified
+    assert tip == landed
     assert receipt["status"] == "synced-unverified"
     assert receipt["sha"] == verified and receipt["synced_sha"] == tip
     LockstepReceipt.model_validate(receipt)
@@ -631,8 +900,12 @@ def test_leaves_receive_the_verified_sha(lk: Env) -> None:
     ):
         assert any(task in c and f"--sha {verified}" in c for c in calls), (task, calls)
     before = len(calls)
-    assert lk.run("run").returncode == 0  # a manual run pins nothing
-    assert not any("--sha" in c for c in lk.calls()[before:] if "sync" in c)
+    assert lk.run("run").returncode == 0
+    for call in lk.calls()[before:]:
+        if "container:sync" in call:
+            assert f"--sha {verified}" in call
+        elif "sync" in call:
+            assert "--sha" not in call
 
 
 PIN_SNIPPET = r"""
@@ -852,3 +1125,107 @@ def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> N
             task,
             res.stderr,
         )
+
+
+def test_mac_sync_fails_when_home_mise_config_is_not_the_main_checkout(
+    lk: Env, tmp_path: Path
+) -> None:
+    """A strict leaf never reads a skipped dotfile check as in sync."""
+    other = tmp_path / "other-config"
+    other.mkdir()
+    link = lk.home / ".config/mise"
+    link.unlink()
+    link.symlink_to(other)
+    assert lk.run("run", "--targets", "mac").returncode == 1
+    assert not any(" dot apply" in c for c in lk.calls())
+
+
+def test_mac_sync_from_a_worktree_verifies_the_main_checkout(
+    lk: Env, tmp_path: Path
+) -> None:
+    wt = tmp_path / "wt"
+    git(lk.root, "worktree", "add", "-q", "-b", "wt/x", str(wt))
+    _declare_missing_dotfile(lk)
+    env = {**lk.env}
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            "--targets",
+            "mac",
+            "--root",
+            str(wt),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert any(" dot apply" in c for c in lk.calls())
+
+
+def test_mac_sync_fails_on_a_declared_dotfile_whose_source_is_missing(lk: Env) -> None:
+    status = {
+        "files": [{"target": "~/.zshenv", "state": "source_missing"}],
+        "edits": [],
+    }
+    (lk.fake / "dot-status.json").write_text(json.dumps(status), encoding="utf-8")
+    (lk.fake / "dot-apply-noop").touch()
+    assert lk.run("run", "--targets", "mac").returncode == 1
+
+
+def test_status_reports_a_deferred_recreate_with_its_age(lk: Env) -> None:
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-pc.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(
+        json.dumps(
+            {
+                "key": "pc",
+                "since_unix": int(time.time()) - 7500,
+                "exec_sessions": 2,
+                "ssh_logins": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = lk.run("doctor").stdout + lk.run("status").stdout
+    assert "recreate deferred: pc pending 2h05m (3 live sessions" in out
+
+
+def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(lk: Env) -> None:
+    # Lock-step does not retry project guests (accepted), so status must say who does.
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-proj-cpp-core.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(
+        json.dumps(
+            {
+                "key": "proj-cpp-core",
+                "since_unix": int(time.time()) - 300,
+                "exec_sessions": 1,
+                "ssh_logins": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = lk.run("status").stdout
+    line = next(x for x in out.splitlines() if "proj-cpp-core pending" in x)
+    assert "recreate deferred: proj-cpp-core pending 5m" in line
+    assert "lock-step does not retry project guests" in line
+    assert "container:up --project <owner>/<repo>" in line
+    assert "lock-step run retries it" not in line
+
+
+def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(
+        '{"since_unix": "soon", "exec_sessions": null}', encoding="utf-8"
+    )
+    result = lk.run("doctor")
+    assert result.returncode == 0
+    assert "recreate deferred: mac pending" in result.stdout + lk.run("status").stdout

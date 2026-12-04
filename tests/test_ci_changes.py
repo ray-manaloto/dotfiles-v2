@@ -9,6 +9,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +17,30 @@ ci = load_module("ci_changes")
 pr_finish = load_module("pr_finish")
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 CI_SCRIPT = (ROOT / "tasks/py/ci_changes.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "openai-pr-autofix.yml"])
+def test_hk_runs_the_only_full_suite_in_ci(workflow):
+    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
+    steps = [
+        step.get("run", "") for job in config["jobs"].values() for step in job["steps"]
+    ]
+    commands = [line.strip() for step in steps for line in step.splitlines()]
+    checks = [line for line in commands if line.startswith("hk check --all")]
+    assert len(checks) == 1 and "--junit-xml" in checks[0]
+    assert not any("mise run py:test" in line for line in commands)
+
+
+def test_openai_review_runs_on_transition_from_draft():
+    config = yaml.safe_load(
+        (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
+    )
+    assert set(config[True]) == {"pull_request_target", "workflow_dispatch"}
+    assert set(config[True]["pull_request_target"]["types"]) == {
+        "opened",
+        "ready_for_review",
+    }
+    assert "!github.event.pull_request.draft" in config["jobs"]["review"]["if"]
 
 
 def test_docs_only_skips_everything_heavy():
@@ -50,7 +75,7 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
         line.strip() for line in WORKFLOW.splitlines() if "skip-extraction:" in line
     )
     assert skip_line == (
-        "skip-extraction: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || "
+        "skip-extraction: ${{ env.MOUNT_CACHE_SAVE != 'true' || "
         "((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && "
         "(steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && "
         "(steps.cache-mise.outputs.cache-hit == 'true' || steps.cache-mise-readonly.outputs.cache-hit == 'true') && "
@@ -66,7 +91,7 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
     next_line = lines[budget_index + 1].strip()
     assert (
         next_line
-        == "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}"
+        == "if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}"
     )
 
 
@@ -82,12 +107,12 @@ def test_cache_writes_are_limited_to_main_pushes():
     )
     assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
+    assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}") == 4
+    assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}") == 4
     assert (
-        WORKFLOW.count(
-            "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
-        )
-        == 4
-    )
+        "MOUNT_CACHE_SAVE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || "
+        "(github.event_name == 'workflow_dispatch' && inputs.mount_cache_save) }}"
+    ) in WORKFLOW
     assert "cache-from: type=gha,scope=${{ matrix.scope }}" in WORKFLOW
     cache_to = next(
         line.strip() for line in WORKFLOW.splitlines() if "cache-to:" in line
@@ -96,7 +121,7 @@ def test_cache_writes_are_limited_to_main_pushes():
         "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
         "format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
     )
-    assert "merge_group:\n    types:\n      - checks_requested" in WORKFLOW
+    assert "merge_group:\n    types: [checks_requested]" in WORKFLOW
 
 
 def test_empty_mount_misses_do_not_force_a_cold_image_build():
@@ -167,6 +192,14 @@ def test_every_dockerfile_copy_source_is_an_image_trigger():
             f"COPY source {s} is not covered by IMAGE_TRIGGERS"
         )
     assert ci.is_image_trigger("docker/ubuntu/Dockerfile")
+
+
+def test_lockstep_covers_each_source_in_the_build_recipe():
+    recipe = "docker/ubuntu/Dockerfile"
+    lockstep = load_module("lockstep_sync")
+    inputs = lockstep.image_inputs((ROOT / recipe).read_text(), recipe)
+    assert inputs and set(_dockerfile_sources()) <= set(inputs)
+    assert recipe in inputs and ".dockerignore" in inputs
 
 
 def test_every_dockerignore_allowlist_entry_is_an_image_trigger():
@@ -606,6 +639,38 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     many = [f"NOTE_{i:03d}.md" for i in range(250)] + ["ROADMAP.md"]
     assert ci.classify(many, base="HEAD~1")["docs_only"] is False
+
+
+def test_image_cache_only_exports_on_push_to_main():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert (
+        "\n  merge_group:\n    types: [checks_requested]"
+        in workflow.split("\njobs:")[0]
+    )
+    job = workflow.split("\n  image-build:\n", 1)[1].split("\n  compose-config:", 1)[0]
+    matrix, steps = job.split("\n    steps:", 1)
+    rows = matrix.split("          - platform: ")
+    assert {
+        (row.splitlines()[0], row.split("scope: ", 1)[1].splitlines()[0])
+        for row in rows[1:]
+    } == {("linux/amd64", "image-amd64"), ("linux/arm64", "image-arm64")}
+    build = steps.split("uses: docker/build-push-action@", 1)[1].split("\n      - ", 1)[
+        0
+    ]
+    inputs = [line.strip() for line in build.splitlines()]
+    assert "cache-from: type=gha,scope=${{ matrix.scope }}" in inputs
+    assert (
+        sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
+        == 1
+    )
+    export_condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert [line for line in inputs if line.startswith("cache-to:")] == [
+        "cache-to: ${{ " + export_condition + " "
+        "&& format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
+    ]
+    history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
+    assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history
+    assert '--cache-export-configured "${CACHE_EXPORT_CONFIGURED}"' in history
 
 
 def test_push_runs_never_cancel_each_other():

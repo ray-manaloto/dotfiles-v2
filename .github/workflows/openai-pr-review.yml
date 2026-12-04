@@ -1,8 +1,9 @@
 name: OpenAI PR review
+run-name: ${{ inputs.expected_head && format('OpenAI review PR {0} head {1}', inputs.pr_number, inputs.expected_head) || github.event.pull_request.title || 'Manual OpenAI review' }}
 
 on:
   pull_request_target:  # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
-    types: [opened, synchronize, reopened]
+    types: [opened, ready_for_review]
     branches: [main]
     # paths-ignore cannot negate; a later positive pattern re-includes agent-instruction markdown.
     # pr:finish mirrors this filter (REVIEWED_MARKDOWN in tasks/py/pr_finish.py): keep them in step.
@@ -24,6 +25,10 @@ on:
         required: false
         type: boolean
         default: false
+      expected_head:
+        description: Review only this PR head when dispatched by pr:finish
+        required: false
+        type: string
 
 permissions: {}
 
@@ -40,6 +45,7 @@ jobs:
     name: Advisory OpenAI review of one PR's patches
     if: >-
       ${{ (github.event_name == 'pull_request_target' &&
+      !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.repository.private) ||
       (github.event_name == 'workflow_dispatch' &&
@@ -47,7 +53,7 @@ jobs:
     permissions:
       contents: read  # check out the trusted default-branch reviewer code
       pull-requests: read  # read PR metadata and file patches via the REST API
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Up to four sequential review and triage requests (60 s HTTP timeout each).
     timeout-minutes: 10
     environment: openai-pr-review
@@ -69,7 +75,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || inputs.expected_head }}
           REPO_PRIVATE: ${{ github.event.repository.private }}
           ALLOW_PRIVATE_DIFF: ${{ inputs.allow_private_diff }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -106,7 +112,7 @@ jobs:
     if: ${{ needs.review.outputs.artifact != '' || needs.review.outputs.decline_note != '' }}
     permissions:
       pull-requests: write  # post the advisory comment
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 3
     steps:
       - name: Download the review

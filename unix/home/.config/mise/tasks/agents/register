@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Register a guest for host-written secret files and print the folder to mount read-only"
 #USAGE arg "<name>" help="Container or VM name"
-#USAGE arg "[repo]" help="owner/repo the guest's GitHub token is limited to (required unless --unregister)"
+#USAGE arg "<repo>" help="Expected repository for registration or removal"
 #USAGE flag "--unregister" help="Delete the guest's folder and its tokens (after its container or VM is gone)"
 set -euo pipefail
 # Replaces `agent-secrets register|unregister`. The folder lives under ~/.local/state/agent-secrets/<name>;
@@ -15,27 +15,12 @@ state="${HOME}/.local/state/agent-secrets"
 	exit 1
 }
 dir="${state}/${name}"
-if [[ ${usage_unregister:-false} == "true" ]]; then
-	# The folder holds only host-written copies (tokens are re-minted on the next register).
-	[[ -d ${dir} ]] && rm -rf -- "${dir}"
-	exit 0
-fi
-[[ ${repo} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || {
-	echo "agents:register: bad or missing repository: ${repo:-<none>}" >&2
-	exit 1
-}
-# A binding never changes while it exists: the guest's checkout would get a token for another repository.
-if [[ -s ${dir}/repo && "$(<"${dir}/repo")" != "${repo}" ]]; then
-	echo "agents:register: ${name} is registered for $(<"${dir}/repo"); remove the guest and unregister first" >&2
+if [[ ! ${repo} =~ ^ray-manaloto/[A-Za-z0-9._-]+$ ]]; then
+	echo "agents:register: expected repository required" >&2
 	exit 1
 fi
-mkdir -p "${dir}"
-chmod 700 "${state}" "${dir}"
-printf '%s\n' "${repo}" >"${dir}/repo"
-chmod 600 "${dir}/repo"
-mise run agents:secrets-write --only "${name}" --force >&2
-[[ -s ${dir}/gh-token && -s ${dir}/claude-oauth-token ]] || {
-	echo "agents:register: no token was written for ${name}" >&2
-	exit 1
-}
+if [[ ${usage_unregister:-false} == true ]]; then
+	exec mise run agents:secrets-write --only "${name}" --unregister "${repo}"
+fi
+mise run agents:secrets-write --only "${name}" --register "${repo}" --force >&2
 printf '%s\n' "${dir}"

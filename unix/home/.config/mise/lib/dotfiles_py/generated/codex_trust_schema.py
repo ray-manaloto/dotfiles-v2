@@ -11,6 +11,26 @@ Schema-first models, enums, hook findings, surface diffs, and typed responses fo
 """
 
 
+class RestartStatus(StrEnum):
+    RESTARTED = "restarted"
+    PENDING = "pending"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class RestartTab(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    address: StrictStr
+    name: StrictStr
+    status: RestartStatus
+    reason: StrictStr
+    replacement: StrictStr | None = None
+
+
 class CodexTrustCommand(StrEnum):
     """
     Supported codex_trust CLI commands.
@@ -61,6 +81,7 @@ class CodexTrustErrorCode(StrEnum):
     ERR_ORPHANED_STATE = "ERR_ORPHANED_STATE"
     ERR_LEGACY_BASELINE_DRIFT = "ERR_LEGACY_BASELINE_DRIFT"
     ERR_IO_FAILURE = "ERR_IO_FAILURE"
+    ERR_RESTART_FAILED = "ERR_RESTART_FAILED"
 
 
 class CodexTrustReturnCode(StrEnum):
@@ -75,6 +96,7 @@ class CodexTrustReturnCode(StrEnum):
     RET_CONFIRMATION_REQUIRED = "RET_CONFIRMATION_REQUIRED"
     RET_NO_CHANGES = "RET_NO_CHANGES"
     RET_FAILED = "RET_FAILED"
+    RET_RESTART_SESSIONS = "RET_RESTART_SESSIONS"
 
 
 class CodexTrustErrorEntry(BaseModel):
@@ -130,6 +152,35 @@ class CodexHookFinding(BaseModel):
     trusted_content_hash: StrictStr | None = None
 
 
+class CodexSessionKind(StrEnum):
+    """
+    Kind of a running Codex process that holds hook trust in memory.
+    """
+
+    TUI = "tui"
+    EXEC = "exec"
+    APP_SERVER = "app-server"
+
+
+class CodexStaleSession(BaseModel):
+    """
+    A running Codex process that started before the latest recorded hook-trust change and still holds the old trust state.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    pid: Annotated[StrictInt, Field(ge=1)]
+    kind: CodexSessionKind
+    started_at: Annotated[StrictStr, Field(min_length=1)]
+    """
+    Process start time as an ISO-8601 local timestamp.
+    """
+    command: Annotated[StrictStr, Field(min_length=1)]
+
+
 class CodexHookSurfaceFile(BaseModel):
     """
     One changed file within a staged plugin's hook surface.
@@ -177,6 +228,20 @@ class CodexTrustResponse(BaseModel):
     pruned_orphans: list[StrictStr] = []
     legacy_baselines_pruned: list[StrictStr] = []
     preserved_cache_versions: list[StrictStr] = []
+    stale_sessions: Annotated[
+        list[CodexStaleSession], Field(validate_default=True)
+    ] = []
+    """
+    Running Codex processes that started before trust_changed_at and must be restarted.
+    """
+    restart_tabs: list[RestartTab] | None = None
+    """
+    Tab outcomes from automatic restart, null when unavailable or not requested.
+    """
+    trust_changed_at: StrictStr | None = None
+    """
+    ISO-8601 local timestamp of the last recorded hook-trust change, or null when none is recorded.
+    """
     pwf_synced: StrictBool = False
     applied: StrictBool
     timestamp: Annotated[

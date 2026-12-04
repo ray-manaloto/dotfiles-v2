@@ -4,8 +4,9 @@ Portable user-level agent conventions managed by `dotfiles-v2` across macOS
 hosts, Linux containers, and macOS VMs.
 
 - **Agent communication:** Claude to Claude uses `SendMessage` (target names
-  come from `ListAgents`; verify the peer is live first); the `hc send`
-  doorbell below is for `agy` tabs only. For `agy <-> agy`, send full structured payloads via
+  come from `ListAgents`; verify the peer is live first). For lead and shepherd
+  coordination, use `agent-send <tab-id> --file <path>` from dotfiles-v2.
+  For `agy <-> agy`, send full structured payloads via
   native `send_message` (include the sender `conversationId` and request explicit
   receipt confirmation), discover live peer tabs dynamically by matching
   `--conversation <uuid>` in `hc ls --json` / `hc get <id> --json` (never
@@ -16,7 +17,13 @@ hosts, Linux containers, and macOS VMs.
   reporting peer messages to the owner, name the target as `tab-name (id)`, state
   the channel (`native send_message`, plus `hc send` idle doorbell if sent), and
   distinguish **dispatched (receipt pending)** from **receipt confirmed**.
-- **Containers:** Always pass `-e container=docker`; never pass `--privileged`.
+- **Development guests (D46):** Provide reproducible containers and VMs with the
+  privileges available to the developer on the corresponding native host. Keep
+  `-e container=docker` so guest diagnostics identify Docker consistently.
+  Every project other than dotfiles-v2 runs its agents in its own dotfiles-v2 container on `pc`
+  (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
+  Every new project is C++26; its guest is ready only after the C++26 readiness
+  checks in `docs/project-containers.md` pass inside it (D45).
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
   pull request, or claiming completion on a non-documentation change, load the
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
@@ -46,7 +53,7 @@ hosts, Linux containers, and macOS VMs.
   AgentsView misses something known to be agy-only, such as `brain/` artifacts).
   Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
   for Node 26 CLI TLS, and on Env 2-4 guests use
-  `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1`.
+  `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
@@ -71,6 +78,7 @@ hosts, Linux containers, and macOS VMs.
   offline repos/docs, session/git history, OpenWiki, Context7, Exa, Firecrawl,
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
+  Use the `research-sweep` skill's route table before proposing builds or asking the owner; run its `.claude/workflows/` Workflows only when authorized (owner request, ultracode, or user-invoked skill).
   Root-cause and fix (or report exact remediation for) every tool, MCP, proxy,
   or permission failure first rather than ignoring or bypassing it. Run every
   research route first, then ask the owner decisions interactively (the harness
@@ -83,7 +91,14 @@ hosts, Linux containers, and macOS VMs.
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),
   `ctx7` (`find-docs` skill), `exa` (`exa-search` skill), `firecrawl`
   (`firecrawl` skill), `last30days` (the `last30days:last30days` skill; `exa` and
-  `last30days` are skills, not PATH binaries), `github` (`gh`).
+  `last30days` are skills, not PATH binaries), `github` (`gh`). If any last30days
+  source degrades (including credit exhaustion, 403 or rate limits), continue research in
+  the owner's signed-in Chrome profile. Use the paired Browse MCP first in every harness,
+  Claude in Chrome second where available, then mise-managed `agent-browser --cdp`. Visit X/Twitter, Hacker News, Reddit, Discord
+  and GitHub issues, PRs and discussions for the topic. Record the tool, visits and
+  outcomes, including inaccessible sites. Hand off only the step that needs the owner
+  (login, browser consent or CAPTCHA) and continue the other sources. The
+  `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
   backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
@@ -114,20 +129,23 @@ Always pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
 `fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run` (or
 `opencode-paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
 Claude tab (`--task` or final `--argv` element), verify delivery with
-`hc read <t>`, close temporary tabs when finished, and always refer to terminals
+`hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
+`ListAgents` shows its delivery name. Use the tab name as the session title
+when the harness supports it. Close temporary tabs when finished and refer to terminals
 as `tab-name (id)`.
 
 ## Environment credentials and Doppler
 
 Use `fnox --non-interactive proxy run -- <cmd>` when a command requires managed
-provider authentication (and avoid `fnox set` on a Doppler provider). Manage Doppler entries
+provider authentication. The fnox Doppler provider reads secrets. Manage Doppler entries
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
 new name, which refuses an existing one; `set --replace` to change an existing
 name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
 closed: any run aborts on an unreadable Doppler names listing, and `--replace`
 also refuses a missing name, an unreadable current value, or a `${...}`
-reference (change that at the referenced config).
+reference (change that at the referenced config). Only the owner's terminal may
+select the personal login with `--owner --project dotfiles --config pc`.
 
 ## Scratch, Spotlight & remote Linux host (`pc`) upgrades
 
@@ -137,8 +155,8 @@ reference (change that at the referenced config).
 - **Remote Linux host (`pc`) upgrades:** Upgrade `pc` only with owner approval
   via `OMARCHY_PATH=/usr/share/omarchy omarchy update -y` instead of
   `pacman -Syu`.
-- **Sunset repositories:** `ray-manaloto/cpp-standard` and the legacy
-  `ray-manaloto/dotfiles` are read-only. File and fix in `dotfiles-v2`.
+- **Sunset repositories:** `ray-manaloto/cpp-standard` and
+  `ray-manaloto/dotfiles-legacy` are archived. File and fix in `dotfiles-v2`.
 - **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see
   `docs/pc-machine-bootstrap.md`).
 

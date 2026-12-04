@@ -1,6 +1,7 @@
 .DS_Store
 /.agents/
-/.claude/
+/.claude/*
+!/.claude/workflows/
 .planning/
 __pycache__/
 *.local.*
@@ -8,3 +9,5 @@ __pycache__/
 
 # deps:release-delta --mark-reviewed lock
 unix/home/.config/mise/assets/*.json.lock
+
+/tasks/doctor/.deps/node_modules/

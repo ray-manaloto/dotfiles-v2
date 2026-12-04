@@ -9,7 +9,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -25,12 +24,13 @@ from dotfiles_py.generated.pc_hub_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from mise_config_files import global_config_paths, merged_config
 
 LOGGER = get_logger("pc_hub")
 
 BESZEL_VERSION = "0.21.2"
 QMD_VERSION = "2.9.0"
-OLLAMA_VERSION = "0.40.18"
+OLLAMA_VERSION = "0.40.19"
 CODEBASE_MEMORY_MCP_VERSION = "0.12.1"
 
 # 8087: Scrutiny's tailnet-bound web UI (SCRUTINY_PORT in assets/pc/disk-health.conf); outside compose.
@@ -84,7 +84,7 @@ LGTM_FILE_REQUIRED_TOKENS = {
     "lgtm/otelcol-config.yaml": (
         "authenticator: bearertokenauth/hop",
         "extensions: [bearertokenauth/hop, health_check]",
-        "filename: /run/pc-hub-secrets/otel_ingest_token",
+        "filename: /run/pc-hub-secrets/otel_hop_token",
         "endpoint: ${env:PC_HUB_LGTM_HOP_ADDR}:4318",
         "endpoint: 127.0.0.1:13133",
     ),
@@ -94,7 +94,12 @@ LGTM_FILE_REQUIRED_TOKENS = {
         "read_secret grafana_viewer_password",
         "/otel-lgtm/entrypoint.sh &",
     ),
-    "lgtm/guard.sh": ("exit $((fail * 64))",),
+    "lgtm/guard.sh": (
+        '"$#" -ne 4',
+        "for name in otel_ingest_token otel_hop_token grafana_admin_password grafana_viewer_password; do",
+        "reuses another secret's value",
+        "exit $((fail * 64))",
+    ),
     "telemetry-gate.Caddyfile": (
         "reverse_proxy otelcol:4318",
         "reverse_proxy lgtm:3000",
@@ -121,11 +126,12 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
         "volumes": (
             "./lgtm/guard.sh:/usr/local/bin/guard.sh:ro",
             f"bind:{_SECRETS}/otel_ingest_token->/run/pc-hub-secrets/otel_ingest_token",
+            f"bind:{_SECRETS}/otel_hop_token->/run/pc-hub-secrets/otel_hop_token",
             f"bind:{_SECRETS}/grafana_admin_password->/run/pc-hub-secrets/grafana_admin_password",
             f"bind:{_SECRETS}/grafana_viewer_password->/run/pc-hub-secrets/grafana_viewer_password",
         ),
         "entrypoint": ("/bin/sh", "/usr/local/bin/guard.sh"),
-        "command": "[/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]",
+        "command": "[/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/otel_hop_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]",
     },
     "otelcol": {
         "image": OTELCOL_IMAGE,
@@ -134,6 +140,7 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
         "volumes": (
             "./otelcol/config.yaml:/etc/otelcol/config.yaml:ro",
             f"bind:{_SECRETS}/otel_ingest_token->/run/secrets/otel_ingest_token",
+            f"bind:{_SECRETS}/otel_hop_token->/run/secrets/otel_hop_token",
         ),
         "entrypoint": None,
         "command": "[--config=/etc/otelcol/config.yaml]",
@@ -151,7 +158,7 @@ TELEMETRY_ALLOWLIST: dict[str, dict[str, Any]] = {
             "./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro",
             "./lgtm/loki-config.yaml:/otel-lgtm/loki-config.yaml:ro",
             "./lgtm/tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro",
-            f"bind:{_SECRETS}/otel_ingest_token->/run/pc-hub-secrets/otel_ingest_token",
+            f"bind:{_SECRETS}/otel_hop_token->/run/pc-hub-secrets/otel_hop_token",
             f"bind:{_SECRETS}/grafana_admin_password->/run/pc-hub-secrets/grafana_admin_password",
             f"bind:{_SECRETS}/grafana_viewer_password->/run/pc-hub-secrets/grafana_viewer_password",
         ),
@@ -192,21 +199,25 @@ COMPOSE_FORBIDDEN_SECRET_TOKENS = (
     "PC_HUB_GRAFANA_ADMIN_PASSWORD",
     "PC_HUB_GRAFANA_VIEWER_PASSWORD",
     "PC_HUB_OTEL_INGEST_TOKEN",
+    "PC_HUB_OTEL_HOP_TOKEN",
 )
 # sha256 of the reviewed docker/pc-hub/otelcol/config.yaml (allowlist tuple: config fingerprint).
 OTELCOL_CONFIG_SHA256 = (
-    "3e9abdd09a00ac41eaba05186cb75e8376978c6a8a1ec87cb500b67bebad0117"
+    "10cc76faf4a18c61b37db38e98d7d058cf3464857a2eb9cd9636c4bf4f2e6ac6"
 )
 OTELCOL_ALLOWED_EXPORTERS = frozenset({"otlp_http/lgtm"})
 OTELCOL_REQUIRED_TOKENS = (
     "authenticator: bearertokenauth/ingest",
     "filename: /run/secrets/otel_ingest_token",
+    "filename: /run/secrets/otel_hop_token",
+    "authenticator: bearertokenauth/hop",
+    "extensions: [bearertokenauth/ingest, bearertokenauth/hop]",
     "summary: silent",
     "error_mode: propagate",
     "- 'Len(span.links) > 0'",
     "context: exemplar",
     "allow_all_keys: true",
-    "endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/ingest",
+    "endpoint: http://lgtm:4318\n    auth:\n      authenticator: bearertokenauth/hop",
     "max_request_body_size: 5242880",
 )
 OTELCOL_FORBIDDEN_TOKENS = ("grpc:", "debug", "fileexporter", "file/", "hmac_key")
@@ -219,9 +230,9 @@ PC_HUB_SERVICES = frozenset(
 # `_normalized_block` (comments and blank lines dropped, trailing space stripped). Any change to
 # keys, values, duplicates or hardening fails until reviewed and the constant is updated.
 TELEMETRY_SERVICE_SHA256 = {
-    "telemetry-guard": "1aca89f1614378608635701a4efe20a938ee35cae41a59e77cc7f05b88f2f04d",
-    "otelcol": "182bd5be91644ffc4926af52001e817cccde4fb00e3bdbdea1a6284f13ca3ca4",
-    "lgtm": "4f78c40b06229ac01970a74c6cc0fbaf4178e83dd39de7111cd2b1fe1a5f354a",
+    "telemetry-guard": "8b8438060cb32b2166d4a976aa5081efe340f51372a3bd26d55aa378d986d4e7",
+    "otelcol": "3a11b7743ccf8611a4619ba207027d893ee9e0424c68bebf47dc6294fd3fe1bf",
+    "lgtm": "4e8d1bc67b4b00a24e1c94254667dbc9a2e09416f9f1ed9582eebbd4f0fb7b0e",
     "telemetry-gate": "3cd640a06f00f972acb39275fbf6a43f46f68f26eee6653dd19cfa5fba8b6861",
 }
 TELEMETRY_NETWORK_SHA256 = {
@@ -243,10 +254,10 @@ CADDY_EXACT_LINES = (
 # sha256 (`_normalized_block`) of every reviewed boundary file under docker/pc-hub; any added listener,
 # early exit or exec fails until reviewed. The token checks above stay as readable first-line messages.
 LGTM_FILE_SHA256 = {
-    "lgtm/guard.sh": "75a8d9d0c2939bc3c8485d0e8f6c01b528f429491dc5fbed21ec8eca59d95ed3",
+    "lgtm/guard.sh": "7e55b07c8e6b1851a4529e1dd08645fb239c626f6b5ac083686668844e9b5a20",
     "lgtm/entrypoint.sh": "b7066e1ea6093fa78c05f517b449ad72531a2022ba71f62bc65990db738fa446",
     "lgtm/grafana-dashboards.yaml": "8c784adfd8daff340f45488fc04ef204d95151d6ee515606588b507a9fd250d6",
-    "lgtm/otelcol-config.yaml": "7233edba74e3ccbe3d635c0bf2dc9de3dd1131d682c04aa01af5970ee1b9619d",
+    "lgtm/otelcol-config.yaml": "88cec1300813393bd45349a47b48470f9aa725976e0c17c5f601872d96b04650",
     "lgtm/loki-config.yaml": "30b2fd8804e1ba8cc89efed1265dddc13feac2eacea315ff65f2e5b4bb83a40a",
     "lgtm/tempo-config.yaml": "d08c6994d4048653db49ac15e5700feaf272d88583c6ef538688d7b7ebe87f68",
     "lgtm/pyroscope-config.yaml": "f5ac9befe233bdc828d1394e7fcedb03dede8afaeb49174064da77408012a9d9",
@@ -886,6 +897,9 @@ extensions:
   bearertokenauth/ingest:
     scheme: Bearer
     filename: /run/secrets/otel_ingest_token
+  bearertokenauth/hop:
+    scheme: Bearer
+    filename: /run/secrets/otel_hop_token
 
 receivers:
   otlp:
@@ -919,7 +933,7 @@ exporters:
   otlp_http/lgtm:
     endpoint: http://lgtm:4318
     auth:
-      authenticator: bearertokenauth/ingest
+      authenticator: bearertokenauth/hop
     compression: gzip
     timeout: 10s
     retry_on_failure:
@@ -933,7 +947,7 @@ exporters:
       queue_size: 1000
 
 service:
-  extensions: [bearertokenauth/ingest]
+  extensions: [bearertokenauth/ingest, bearertokenauth/hop]
   telemetry:
     logs:
       level: warn
@@ -1299,24 +1313,27 @@ def validate_pc_hub_repo(repo_root: Path) -> PcHubValidationOutcome:
     )
 
     # Ensure global [tools] never adds non-registry beszel, macmon, or OTel collectors.
-    global_cfg = repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-    if global_cfg.is_file():
-        cfg_data = tomllib.loads(global_cfg.read_text(encoding="utf-8"))
-        tools_tbl = cfg_data.get("tools") if isinstance(cfg_data, dict) else None
-        if isinstance(tools_tbl, dict):
-            forbidden_tools = {
-                "beszel",
-                "beszel-agent",
-                "macmon",
-                "alloy",
-                "otelcol",
-                "grafana",
-            }
-            found = sorted(set(str(k) for k in tools_tbl) & forbidden_tools)
+    global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    if not (global_mise_dir / "config.toml").is_file():
+        violations.append("missing required unix/home/.config/mise/config.toml")
+    forbidden_tools = {
+        "beszel",
+        "beszel-agent",
+        "macmon",
+        "alloy",
+        "otelcol",
+        "grafana",
+    }
+    try:
+        for config_path in global_config_paths(global_mise_dir, environments=True):
+            tools_tbl = merged_config([config_path]).get("tools", {})
+            found = sorted(forbidden_tools.intersection(tools_tbl))
             if found:
                 violations.append(
-                    f"unix/home/.config/mise/config.toml: forbidden tools in [tools]: {', '.join(found)}"
+                    f"{config_path.relative_to(repo_root)}: forbidden tools in [tools]: {', '.join(found)}"
                 )
+    except (OSError, ValueError) as exc:
+        violations.append(f"cannot read managed mise configuration: {exc}")
 
     ts, ns = now_ns_pair()
     ok = not violations
@@ -1543,6 +1560,26 @@ TELEMETRY_ATTACHMENTS: dict[str, dict[str, str | None]] = {
     "pc-hub-telemetry-gate": {TELEMETRY_NETWORK: None, TELEMETRY_EDGE_NETWORK: None},
     "pc-hub-telemetry-guard": {},
 }
+# Exact file-to-target bindings for credential-bearing telemetry services. In particular, LGTM may
+# receive the hop credential only; a stale producer-token bind would preserve the bypass under old config.
+_GRAFANA_CREDENTIAL_FILES = ("grafana_admin_password", "grafana_viewer_password")
+_OTEL_CREDENTIAL_FILES = ("otel_ingest_token", "otel_hop_token")
+
+
+def _credential_mounts(directory: str, filenames: Sequence[str]) -> dict[str, str]:
+    return {f"{directory}/{name}": name for name in filenames}
+
+
+TELEMETRY_CREDENTIAL_MOUNTS = {
+    "pc-hub-telemetry-guard": _credential_mounts(
+        "/run/pc-hub-secrets", (*_OTEL_CREDENTIAL_FILES, *_GRAFANA_CREDENTIAL_FILES)
+    ),
+    "pc-hub-otelcol": _credential_mounts("/run/secrets", _OTEL_CREDENTIAL_FILES),
+    "pc-hub-lgtm": _credential_mounts(
+        "/run/pc-hub-secrets", ("otel_hop_token", *_GRAFANA_CREDENTIAL_FILES)
+    ),
+    "pc-hub-telemetry-gate": {},
+}
 # Exact loopback publishing of the gate; a binding on any other address (either family) fails.
 TELEMETRY_GATE_BINDINGS = frozenset({("127.0.0.1", "14318"), ("127.0.0.1", "13000")})
 TELEMETRY_LOOPBACK_PORTS = ("14318", "13000")
@@ -1563,6 +1600,7 @@ def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]
             "ports": [],
             "networks": [],
             "network_mode": "none",
+            "credential_mounts": TELEMETRY_CREDENTIAL_MOUNTS["pc-hub-telemetry-guard"],
         },
         "otelcol": {
             "image": OTELCOL_IMAGE,
@@ -1570,6 +1608,7 @@ def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]
             "ports": [],
             "networks": ["telemetry"],
             "read_only_mounts": ["/etc/otelcol/config.yaml"],
+            "credential_mounts": TELEMETRY_CREDENTIAL_MOUNTS["pc-hub-otelcol"],
         },
         "lgtm": {
             "image": LGTM_IMAGE,
@@ -1582,6 +1621,7 @@ def stage_payload(repo_root: Path, stack_files: Sequence[str]) -> dict[str, Any]
                 "/otel-lgtm/tempo-config.yaml",
                 "/otel-lgtm/pyroscope-config.yaml",
             ],
+            "credential_mounts": TELEMETRY_CREDENTIAL_MOUNTS["pc-hub-lgtm"],
         },
         "telemetry-gate": {
             "image": CADDY_IMAGE,
@@ -1623,6 +1663,52 @@ def _is_tailnet_addr(host: str) -> bool:
 def _split_listener(entry: str) -> tuple[str, str]:
     host, _, port = entry.rpartition(":")
     return host, port
+
+
+def _credential_mount_errors(name: str, mounts: Any, state_dir: str) -> list[str]:
+    """Require exact read-only bind identities for the known telemetry credentials."""
+    wanted = TELEMETRY_CREDENTIAL_MOUNTS.get(name)
+    if wanted is None:
+        return []
+    all_targets = {
+        target
+        for service_mounts in TELEMETRY_CREDENTIAL_MOUNTS.values()
+        for target in service_mounts
+    }
+    known_files = {
+        filename
+        for service_mounts in TELEMETRY_CREDENTIAL_MOUNTS.values()
+        for filename in service_mounts.values()
+    }
+    expected = {
+        (
+            os.path.normpath(os.path.join(state_dir, "telemetry-secrets", filename)),
+            target,
+        )
+        for target, filename in wanted.items()
+    }
+    actual: list[tuple[str, str]] = []
+    errors: list[str] = []
+    if not isinstance(mounts, list):
+        errors.append(f"{name}: credential mounts are missing or malformed")
+        mounts = []
+    for mount in mounts:
+        if not isinstance(mount, Mapping):
+            continue
+        source = str(mount.get("source") or "")
+        target = str(mount.get("target") or "")
+        if target not in all_targets and Path(source).name not in known_files:
+            continue
+        actual.append((os.path.normpath(source), target))
+        if mount.get("type") != "bind" or mount.get("rw") is not False:
+            errors.append(
+                f"{name}: credential mount {target or '<unknown>'} is not a read-only bind"
+            )
+    if sorted(actual) != sorted(expected):
+        errors.append(
+            f"{name}: credential mount identities differ from the reviewed bindings"
+        )
+    return errors
 
 
 def check_telemetry_mode(
@@ -1773,6 +1859,7 @@ def _judge_b2_container(
                 errs.append(
                     f"{name}: mount {tgt} is writable (only lgtm's /data may be)"
                 )
+    errs.extend(_credential_mount_errors(name, c.get("mounts"), state_dir))
     want_nets = TELEMETRY_ATTACHMENTS[name]
     nets = c.get("networks") or {}
     if one_shot:

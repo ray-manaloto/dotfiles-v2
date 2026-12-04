@@ -631,6 +631,17 @@ def _write_receipts(
     return path
 
 
+def bind_quota_reroute(common_dir: Path, head: str, report: dict, digest: str) -> None:
+    """Bind the accepted queue record without overwriting a concurrent Stage 1 or Stage 2."""
+    with _receipt_lock(common_dir):
+        receipts = _load_receipts(common_dir, locked=False)
+        current = receipts.get(head, {}).get("review_report")
+        if current != report:
+            raise ValueError("Stage 1 receipt changed while binding quota provenance")
+        current["quota_reroute_sha256"] = digest
+        _write_receipts(common_dir, head, receipts)
+
+
 def _has_valid_review_receipt(common_dir: Path, commit_sha: str, tree_sha: str) -> bool:
     entry = _load_receipts(common_dir).get(commit_sha)
     if not entry:
@@ -806,6 +817,46 @@ def _research_problems(research: list[dict[str, Any]]) -> list[str]:
             )
             problems.append(
                 f"{where}.note: required when result is {result}: say {why} (route {route})"
+            )
+    degraded = any(
+        e["route"] == "last30days"
+        and (
+            e["result"] == "failed"
+            or re.search(r"\bdegraded\b", e.get("note", ""), re.I)
+        )
+        for e in research
+    )
+    if degraded:
+        browser_entries = [
+            e
+            for e in research
+            if re.fullmatch(r"browser-[a-z0-9][a-z0-9_-]*", e["route"])
+        ]
+        if not browser_entries or browser_entries[0]["route"] != "browser-browse":
+            problems.append(
+                "$.research: record browser-browse first, including its load blocker "
+                "when unavailable, before listing any fallback browser route"
+            )
+        else:
+            browse = browser_entries[0]
+            note = browse.get("note", "").strip()
+            if browse["result"] == "not-applicable":
+                if not re.match(r"^Load blocker:\s*\S", note, re.I):
+                    problems.append(
+                        "$.research: unattempted browser-browse requires its own "
+                        "'Load blocker: <reason>' note before using a fallback"
+                    )
+            elif not note:
+                problems.append(
+                    "$.research: browser-browse requires its own attempt note"
+                )
+        attempted = [
+            e for e in browser_entries if e["result"] in {"used", "no-hit", "failed"}
+        ]
+        if not attempted or any(not e.get("note", "").strip() for e in attempted):
+            problems.append(
+                "$.research: degraded last30days requires a browser-<tool> attempt, "
+                "with a note recording owner-profile visits and outcomes or the connection blocker"
             )
     missing = [r for r in STAGE1_RESEARCH_ROUTES if r not in seen]
     if missing:
@@ -1239,7 +1290,7 @@ def _fixed_finding_problems(
 
 def _check_findings_block(
     rel: str, block: str, commit_sha: str, repo_root: Path | None = None
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Validate the JSON block, compute the open count from it, and raise unless nothing important is open.
 
     Returns {rounds, findings, open}. Closed means `fixed` (sha must be a commit that is an ancestor of the
@@ -1341,7 +1392,10 @@ def _check_findings_block(
             "reason; deferred does not close a critical/high/medium finding"
         )
         raise RuntimeError(msg)
-    return {"rounds": len(data["rounds"]), "findings": total, "open": 0}
+    metadata = {"rounds": len(data["rounds"]), "findings": total, "open": 0}
+    if data["reviewer"] in ("agy", "codex", "claude"):
+        metadata["engine"] = data["reviewer"]
+    return metadata
 
 
 def _resolve_report_path(repo_root: Path, report: str) -> tuple[Path, Path, str]:
@@ -1432,12 +1486,12 @@ def _validate_review_report(
     text = path.read_text(encoding="utf-8", errors="replace")
     sibling = rel.with_name(f"{rel.stem}.json{rel.suffix or '.md'}")
     block = _extract_findings_block(str(rel), text, commit_sha, str(sibling))
-    counts = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
+    metadata = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
     return {
         "path": str(rel),
         "sha256": _sha256_file(path),
         "plan_id": plan_id,
-        **counts,
+        **metadata,
     }
 
 
@@ -1463,6 +1517,16 @@ def _record_receipt(
     rec_ts, rec_ns = _now_ns_pair()
     with _receipt_lock(common_dir):
         receipts = _load_receipts(common_dir, locked=False)
+        previous_report = receipts.get(commit_sha, {}).get("review_report", {})
+        if (
+            report_info is not None
+            and "quota_reroute_sha256" in previous_report
+            and previous_report.get("sha256") == report_info["sha256"]
+            and previous_report.get("path") == report_info["path"]
+        ):
+            report_info["quota_reroute_sha256"] = previous_report[
+                "quota_reroute_sha256"
+            ]
         # Stage 1 always clears any stale Stage 2 verification so verification must run AFTER review.
         receipts[commit_sha] = {
             "commit_sha": commit_sha,
@@ -1472,6 +1536,13 @@ def _record_receipt(
             "summary": summary.strip(),
         }
         if report_info is not None:
+            # The reviewer can record the receipt outside the requesting Codex session.
+            queue = Path.home() / "dev/tmp/agy-review-queue"
+            report_info["pool_requested"] = bool(
+                os.environ.get("CODEX_THREAD_ID")
+                or os.environ.get("CODEX_SESSION_ID")
+                or any(queue.glob(f"*-{commit_sha[:8]}.result.json"))
+            )
             receipts[commit_sha]["review_report"] = report_info
         path = _write_receipts(common_dir, commit_sha, receipts)
     return {

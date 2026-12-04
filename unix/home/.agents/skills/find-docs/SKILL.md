@@ -41,6 +41,6 @@ fnox --non-interactive -c ~/.config/fnox/research.toml -P research --no-defaults
 3. For guests (`2–4`) using the keyless `pc` Context7 proxy + Tailscale SOCKS/HTTP listener:
 
 ```sh
-env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1 \
+env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1 \
   CONTEXT7_BASE_URL="$CONTEXT7_BASE_URL" ctx7 docs /jdx/mise "secrets.fnox"
 ```

@@ -1,14 +1,40 @@
 #:schema https://mise.jdx.dev/schema/mise.json
-# Ubuntu 26.10 non-privileged container environment (`MISE_ENV=container`).
+# Ubuntu 26.10 development container environment (`MISE_ENV=container`).
+
+[tool_alias]
+tailscale = "http:tailscale"
 
 [tools]
-tailscale = { version = "1.104.7", os = ["linux"] }
 # Its unversioned shims (clang, clang++, clangd, ...) are suppressed by `[settings] shims.exclude` below so LLVM 23 owns them.
 # Keep this version equal to the macOS pin in config.toml; the reflection probe reads either file.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "linux/x64",
   "linux/arm64",
 ] }
+
+# Keep the explicit backend in the tool key; lock checks match that identity.
+[tools."http:tailscale"]
+version = "1.106.3"
+os = ["linux"]
+
+[tools."http:tailscale".platforms.linux-arm64]
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz.sha256"
+format = "tar.gz"
+strip_components = 1
+
+[tools."http:tailscale".platforms.linux-x64]
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz.sha256"
+format = "tar.gz"
+strip_components = 1
+
+[env]
+SCCACHE_DIR = { default = "/build/sccache" }
+# Guests run with --network host, so sccache's default 127.0.0.1:4226 daemon (and any abstract
+# socket) would be shared with the Docker host and other guests, whose filesystems differ. A
+# filesystem socket in the guest's own /tmp keeps one server per guest.
+SCCACHE_SERVER_UDS = { default = "/tmp/sccache-dev.sock" }
 
 # `mise activate`, `mise x` and `mise run` put every tool's bin dir at the front of PATH, and the clang-p2996
 # install lists unversioned clang, clang++, clangd and lldb. `env._.path` entries go ahead of tool paths (the
@@ -22,7 +48,9 @@ path = ["/usr/lib/llvm-23/bin"]
 # (include-what-you-use, flang, mlir-opt) keep their shims. This list replaces the one in config.toml (settings
 # arrays replace across layers), so it repeats agentsview, board and vb. The macOS host keeps its shims: a
 # shim-only shell there has no Homebrew LLVM on PATH, so excluding them would drop clang-format and friends.
+# `http:tailscale` is container-only; keep the backend allowlist scoped here.
 [settings]
+enable_backends = ["core", "aqua", "github", "http", "npm", "packslip", "pypi"]
 shims.exclude = [
   "agentsview",
   "board",
@@ -31,6 +59,7 @@ shims.exclude = [
   "clang-format",
   "clang-tidy",
   "clangd",
+  "gh",
   "lldb",
   "lldb-dap",
   "llvm-bolt",
@@ -38,11 +67,19 @@ shims.exclude = [
   "vb",
 ]
 
+# Guest gh reads the rotating installation token on each call, including under mise exec.
+[wrappers.gh]
+command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
+
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"
 "apt:curl" = "8.20.0-2ubuntu11.1"
 "apt:git" = "1:2.55.0-1ubuntu1.1"
+"apt:jq" = "1.8.2-1ubuntu1"
 "apt:libatomic1" = "16.2.0-3ubuntu1"
+"apt:openssh-client" = "1:10.5p1-1ubuntu3.1"
+"apt:sudo" = "1.9.17p2-7ubuntu5"
+"apt:uuid-runtime" = "2.42.2-1ubuntu2"
 "apt:zsh" = "5.9-8ubuntu3"
 
 [bootstrap.groups.dev]
@@ -71,6 +108,11 @@ group = "dev"
 mode = "0755"
 
 [bootstrap.directories."/build"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/build/sccache"]
 owner = "dev"
 group = "dev"
 mode = "0755"
@@ -245,6 +287,15 @@ source = "./assets/container/agent-secrets-profile.sh"
 owner = "root"
 group = "root"
 mode = "0644"
+
+# D46: dev has root in the guest as on a workstation (tracefs, bpftrace and perf -a via sudo).
+[bootstrap.files."/etc/sudoers.d/dev"]
+content = """
+dev ALL=(ALL:ALL) NOPASSWD: ALL
+"""
+owner = "root"
+group = "root"
+mode = "0440"
 
 [bootstrap.files."/etc/bash.bashrc"]
 id = "dotfiles-v2"

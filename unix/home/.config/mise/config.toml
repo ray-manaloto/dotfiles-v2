@@ -1,13 +1,18 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.0"
+min_version = "2026.12.2"
 
 [tool_config]
 locked = true
 
+[tool_alias]
+# Upstream aqua:firebase/firebase-tools ships an x86_64-only macOS binary and lacks linux-arm64;
+# alias the canonical short name to npm:firebase-tools so all three platforms run natively on Node.
+firebase = "npm:firebase-tools"
+
 [tools]
-"aqua:anthropics/anthropic-cli" = "2.15.0"
+"aqua:anthropics/anthropic-cli" = "2.16.0"
 "aqua:docker/buildx" = { version = "0.39.1", os = [
   "macos",
 ], postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' } }
@@ -22,15 +27,18 @@ bat = "0.27.0"
 betterleaks = "1.10.1"
 bottom = "0.15.0"
 bun = "1.4.5"
+cloud-sql-proxy = "2.28.2"
 cmake = "4.5.1"
 communique = { version = "1.10.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 delta = "0.23.0"
 docker-cli = { version = "29.10.1", os = ["macos"] }
 docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
+doctl = "2.14.0"
 editorconfig-checker = "4.0.2"
 fd = "10.5.2"
-fnox = { version = "1.50.0", workflow = "release.yml", minimum_release_age = "0s" }
+firebase = "15.38.1"
+fnox = { version = "1.51.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
 "github:0xMassi/webclaw" = { version = "0.7.6", minimum_release_age = "0s" }
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
@@ -46,16 +54,16 @@ fzf = "0.75.0"
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
-"github:kenn-io/agentsview" = { version = "0.48.0", minimum_release_age = "0s" }
-"github:microsoft/vcpkg-tool" = { version = "2026-10-29", additional_asset_patterns = [
+"github:kenn-io/agentsview" = { version = "0.49.1", minimum_release_age = "0s" }
+"github:microsoft/vcpkg-tool" = { version = "2026-11-30", additional_asset_patterns = [
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
-"github:openai/openai-cli" = { version = "1.58.5", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
-"github:ray-manaloto/shipkit" = { version = "0.1.2", minimum_release_age = "0s" }
+"github:openai/openai-cli" = { version = "1.60.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
+"github:ray-manaloto/shipkit" = { version = "0.1.4", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.0"
 hadolint = "2.15.1"
-hk = { version = "2.14.0", workflow = "release.yml", minimum_release_age = "0s" }
+hk = { version = "2.15.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
 jactionlint = { version = "2.7.0", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
@@ -65,62 +73,84 @@ lychee = "0.24.2"
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.14.0"
-"npm:@vercel/board" = { version = "0.57.0", minimum_release_age = "0s" }
+"npm:@opencode/browse" = { version = "0.1.5", minimum_release_age = "0s" }
+"npm:@vercel/board" = { version = "0.58.1", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.14.0"
 "npm:ctx7" = { version = "0.13.1", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.30.0", minimum_release_age = "0s" }
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.12.0", trust_policy_excludes = [
+"npm:renovate" = { version = "45.14.1", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.10.0", minimum_release_age = "0s" }
-"npm:zcode-app-cli" = { version = "4.0.0-50", prerelease = true, minimum_release_age = "0s" }
+"npm:zcode-app-cli" = { version = "4.0.0-51", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
-oxfmt = "0.80.0"
-# The linux builds need libxml2.so.16 (Ubuntu 26.10); they are pinned in config.container.toml because
-# the ubuntu-24.04 CI runners cannot install them (packslip refuses a missing host library).
+oxfmt = "0.81.0"
+# Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "macos/arm64",
 ] }
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
+"pypi:google-colab-cli" = { version = "0.8.0", python = "3.13" }
+"pypi:kaggle" = { version = "2.2.5", python = "3.13", with = ["six==1.17.0"] }
+"pypi:modal" = { version = "1.7.0", python = "3.13" }
+"pypi:oci-cli" = { version = "3.97.1", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
-"pypi:ray-manaloto/cpp-standard#subdirectory=python/repo" = "6eec09e90f98d53190662fef4519432c840fde71"
 # linux/arm64 (the mac container) is skipped: dependency tree-sitter-gdscript ships no aarch64 Linux
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.
 # The repowise guard task falls back to stdlib checks without the CLI.
-"pypi:repowise" = { version = "0.62.0", python = "3.13", minimum_release_age = "0s", os = [
+"pypi:repowise" = { version = "0.63.0", python = "3.13", minimum_release_age = "0s", os = [
   "macos",
   "linux/x64",
 ] }
 pitchfork = { version = "2.37.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.1"
-pnpm = { version = "12.25.1", os = ["macos"] }
-prettier = "3.10.1"
+pnpm = { version = "12.26.0", os = ["macos"] }
+prettier = "3.10.2"
 python = "3.15.2"
 rclone = "1.76.0"
 ripgrep = "16.0.0"
 ruff = "0.17.6"
 rumdl = "v0.3.10"
 sccache = "0.20.1"
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 shfmt = "3.15.0"
 starship = "1.27.0"
 syft = "1.57.2"
 tart = { version = "2.42.0", os = ["macos"] }
-tombi = "1.11.3"
-ty = "0.0.115"
+tombi = "1.11.4"
+ty = "1.1.0"
 typos = "1.53.0"
 usage = { version = "7.5.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
 uv = "0.13.12"
 yt-dlp = "2026.11.23"
 zizmor = "1.33.1"
-zoxide = "0.10.0"
+zoxide = "0.11.0"
+
+[tools."http:gcloud"]
+version = "594.0.1"
+os = ["linux", "macos/arm64"]
+
+[tools."http:gcloud".platforms.linux-x64]
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-x86_64.tar.gz"
+format = "tar.gz"
+strip_components = 1
+
+[tools."http:gcloud".platforms.linux-arm64]
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-arm.tar.gz"
+format = "tar.gz"
+strip_components = 1
+
+[tools."http:gcloud".platforms.macos-arm64]
+url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-darwin-arm.tar.gz"
+format = "tar.gz"
+strip_components = 1
 
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
@@ -130,6 +160,7 @@ last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days'
 # Never set DO_NOT_TRACK / DISABLE_TELEMETRY here: Claude Code skips feature-flag fetching and
 # drops /ship and /steward (config-hygiene enforces this). Repowise uses its own opt-out below.
 GIT_TERMINAL_PROMPT = "0"
+OPENCODE_BROWSER_AUTO_UPDATE = "off"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
 # YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)
@@ -141,6 +172,11 @@ REPOWISE_TELEMETRY_DISABLED = "1"
 UV_SYSTEM_CERTS = "1"
 VCPKG_DISABLE_METRICS = "1"
 VCPKG_ROOT = { value = "{% if tools['github:microsoft/vcpkg-tool'] is defined %}{{ tools['github:microsoft/vcpkg-tool'].path }}{% endif %}", tools = true }
+# CMake builds use sccache unless the caller set a launcher. POSIX `-` (not `:-`) keeps an explicit
+# empty value, which turns the launcher off; `{ default = ... }` would replace it. SCCACHE_DIR is per
+# environment: config.macos.toml (host and Tart VM) and config.container.toml (the /build volume).
+CMAKE_C_COMPILER_LAUNCHER = "${CMAKE_C_COMPILER_LAUNCHER-sccache}"
+CMAKE_CXX_COMPILER_LAUNCHER = "${CMAKE_CXX_COMPILER_LAUNCHER-sccache}"
 XDG_CACHE_HOME = "{{ xdg_cache_home }}"
 XDG_CONFIG_HOME = "{{ xdg_config_home }}"
 XDG_DATA_HOME = "{{ xdg_data_home }}"
@@ -197,29 +233,44 @@ exclude = ["*"]
 "~/.agents/skills/agy-history-fallback" = { source = "agy-history-fallback", mode = "symlink", main_checkout = true }
 "~/.agents/skills/agy-session-ops" = { source = "agy-session-ops", mode = "symlink", main_checkout = true }
 "~/.agents/skills/apify-ultimate-scraper" = { source = "apify-ultimate-scraper", mode = "symlink", main_checkout = true }
+"~/.agents/skills/colab-operator" = { source = "colab-operator", mode = "symlink", main_checkout = true }
 "~/.agents/skills/egm-adversarial-review" = { source = "egm-adversarial-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/exa-search" = { source = "exa-search", mode = "symlink", main_checkout = true }
 "~/.agents/skills/find-docs" = { source = "find-docs", mode = "symlink", main_checkout = true }
 "~/.agents/skills/firecrawl" = { source = "firecrawl", mode = "symlink", main_checkout = true }
+"~/.agents/skills/gcloud-cli" = { source = "gcloud-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
+"~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/herdr-roll" = { source = "herdr-roll", mode = "symlink", main_checkout = true }
+"~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
+"~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
 "~/.agents/skills/post-task-learn" = { source = "post-task-learn", mode = "symlink", main_checkout = true }
 "~/.agents/skills/pwf-status" = { source = "pwf-status", mode = "symlink", main_checkout = true }
+"~/.agents/skills/research-sweep" = { source = "research-sweep", mode = "symlink", main_checkout = true }
 "~/.agents/skills/stacked-prs" = { source = "stacked-prs", mode = "symlink", main_checkout = true }
 "~/.agents/skills/task-agent-brief" = { source = "task-agent-brief", mode = "symlink", main_checkout = true }
 "~/.agents/skills/toolchain-update-review" = { source = "toolchain-update-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/vercel-board" = { source = "vercel-board", mode = "symlink", main_checkout = true }
 
 [dotfiles]
+"~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
+"~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
+"~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }
 "~/.agents/AGENTS.md" = { main_checkout = true }
 "~/.agents/review-standards.md" = { main_checkout = true }
+"~/.config/agent-secrets/bin/claude" = { main_checkout = true }
+"~/.config/agent-secrets/bin/gh" = { main_checkout = true }
 "~/.config/agent-secrets/env.sh" = { main_checkout = true }
 "~/.config/dcg/config.toml" = { main_checkout = true }
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/mise-protect.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/ship-protocol.yaml" = { main_checkout = true }
 "~/.config/fnox/agents.toml" = { main_checkout = true }
+"~/.config/fnox/land/host-shipkit.toml" = { main_checkout = true }
+"~/.config/fnox/land/host-dotfiles-v2.toml" = { main_checkout = true }
+"~/.config/fnox/land/guest-linux.toml" = { main_checkout = true }
+"~/.config/fnox/land/guest-vm.toml" = { main_checkout = true }
 "~/.config/fnox/api-coding.toml" = { main_checkout = true }
 "~/.config/fnox/api-credit.toml" = { main_checkout = true }
 "~/.config/fnox/api-review.toml" = { main_checkout = true }
@@ -258,6 +309,8 @@ exclude = ["*"]
 "~/.codex/agents/egm-zoom-out.toml" = { source = "assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
 "~/.codex/astra.config.toml" = { source = "assets/codex/profiles/astra.config.toml", mode = "copy", permissions = "0600" }
 "~/.codex/config.toml/common" = { source = "assets/codex/config-common.toml", merge = true, permissions = "0600" }
+"~/.codex/egm-deep" = { source = "assets/codex/egm-deep", mode = "copy" }
+"~/.codex/egm-deep.config.toml" = { source = "assets/codex/profiles/egm-deep.config.toml", mode = "copy", permissions = "0600" }
 "~/.codex/hooks.json/dcg-hooks" = { source = "assets/codex/dcg-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/hooks.json/learn-hooks" = { source = "assets/codex/learn-hooks.json", merge = true, permissions = "0600" }
 "~/.codex/luna.config.toml" = { source = "assets/codex/profiles/luna.config.toml", mode = "copy", permissions = "0600" }
@@ -308,7 +361,7 @@ exclude = ["*"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-commit --from-hook
 	event = post-commit
 [hook "hk-post-merge"]
-	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-merge --from-hook
+	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-merge --from-hook --from-ref ORIG_HEAD --to-ref HEAD
 	event = post-merge
 [hook "hk-post-rewrite"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run post-rewrite --from-hook
@@ -326,8 +379,10 @@ exclude = ["*"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run prepare-commit-msg --from-hook
 	event = prepare-commit-msg
 ''' }
+"~/.local/bin/agent-send" = { main_checkout = true }
 "~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
 "~/.local/bin/agy-statusline" = { main_checkout = true }
+"~/.local/bin/shipkit-land-gh" = { main_checkout = true }
 "~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
 "~/.local/bin/vb" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
 "~/.zcode/AGENTS.md" = { source = "assets/agents/zcode-AGENTS.md.tera", mode = "template", depends = [
@@ -540,12 +595,28 @@ run = '''B="$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp"; [ -
 hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall relinks ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp. A dangling link makes every Codex SubagentStart hook exit 127."
 timeout = "15s"
 
+[doctor.checks.project-harness-overrides]
+description = "This project's harness config (.claude/settings*.json, .mcp.json, .codex/config.toml, agy and OpenCode project files) agrees with the dotfiles-v2 global baseline"
+run = '"$(mise -C "$HOME" which python)" -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/project_harness_overrides.py"'
+hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. In checkouts owned by another GitHub owner, unlisted or denied MCP servers only warn; owners are PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto) and a repo with no remote counts as yours. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
+timeout = "30s"
+
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"
 os = "macos"
 run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com 2>&1 | grep -q "successfully authenticated"'
 hint = "Check your SSH key in the agent and on GitHub."
 timeout = "15s"
+
+# Host disk (2026-12-02 disk-full incident; docs/disk-watch.md): the fleet disk-pressure rule (fail at the registry's
+# 95%), a warning when Content Caching has no CacheLimit or the monit disk watch is not running, and the Docker.raw
+# allocated size. The repo-scoped `disk-pressure` check in the root mise.toml stays for `mise doctor project`.
+[doctor.checks.disk-host]
+description = "This Mac's data volume is under the fleet fail threshold; Content Caching is capped and monit is watching"
+os = "macos"
+run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "docker" ] || mise -C ~ run --skip-tools disk:check'
+hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
+timeout = "60s"
 
 [doctor.checks.mise-fallback-dir]
 description = "In containers, mise's fallback data dir is empty and read-only"
@@ -612,7 +683,7 @@ disable_tools = [
 ]
 dotfiles.root = "{{ config_source | canonicalize | dirname }}/../.."
 download_cache_max_size = "10GiB"
-enable_backends = ["core", "aqua", "github", "npm", "packslip", "pypi"]
+enable_backends = ["core", "aqua", "github", "http", "npm", "packslip", "pypi"]
 exec_auto_install = false
 experimental = true
 github.credential_command = "gh auth token"

@@ -145,12 +145,18 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     entrypoint: [/bin/sh, /usr/local/bin/guard.sh]
-    command: [/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]
+    command: [/run/pc-hub-secrets/otel_ingest_token, /run/pc-hub-secrets/otel_hop_token, /run/pc-hub-secrets/grafana_admin_password, /run/pc-hub-secrets/grafana_viewer_password]
     volumes:
       - ./lgtm/guard.sh:/usr/local/bin/guard.sh:ro
       - type: bind
         source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
         target: /run/pc-hub-secrets/otel_ingest_token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token
+        target: /run/pc-hub-secrets/otel_hop_token
         read_only: true
         bind:
           create_host_path: false
@@ -200,6 +206,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token
+        target: /run/secrets/otel_hop_token
+        read_only: true
+        bind:
+          create_host_path: false
 
   lgtm:
     image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
@@ -246,8 +258,8 @@ services:
       - ./lgtm/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
       - ./lgtm/dashboards:/otel-lgtm/dashboards-ai-harness:ro
       - type: bind
-        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_ingest_token
-        target: /run/pc-hub-secrets/otel_ingest_token
+        source: ${PC_HUB_SECRETS_DIR:-./secrets}/otel_hop_token
+        target: /run/pc-hub-secrets/otel_hop_token
         read_only: true
         bind:
           create_host_path: false

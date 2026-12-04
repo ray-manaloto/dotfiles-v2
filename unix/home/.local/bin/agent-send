@@ -1,0 +1,752 @@
+#!/usr/bin/python3 -I
+"""Send a fixed file reference to a local Herdr agent.
+
+Exit codes: 0 delivered; 75 target busy or changed state before the send (the
+file stays pending with the caller); 9 target blocked on a person (nothing
+typed, file copied to agent-inbox); 69 target reports error (nothing typed);
+65 --when-idle file changed or vanished while queued; 124 --when-idle TTL
+expired; 125 --when-idle cancelled. Every outcome except a dry run appends a
+receipt to the agent-send receipts ledger; --report lists what never arrived.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from time import gmtime, monotonic, sleep, strftime, time, time_ns
+
+HC = Path.home() / ".local/bin/hc"
+AGENTS = {"codex", "claude-code", "antigravity"}
+STATE = Path(
+    os.environ.get("AGENT_SEND_STATE_DIR") or Path.home() / ".local/state/dotfiles-v2"
+)
+if not STATE.is_absolute():
+    sys.exit("AGENT_SEND_STATE_DIR must be an absolute path")
+LEDGER = STATE / "agent-send"
+RECEIPTS = LEDGER / "receipts.jsonl"
+PENDING = LEDGER / "pending"
+POLL = max(0.05, float(os.environ.get("AGENT_SEND_POLL_SECONDS") or 5))
+MAX_TTL = 24 * 3600
+HC_CALL_TIMEOUT = float(
+    os.environ.get("AGENT_SEND_HC_TIMEOUT") or 15
+)  # seconds an hc get or send may take; a hung hc never wedges us
+WAIT_SLICE = 10  # seconds per hc wait, which bounds how late a cancel is seen
+TAB = re.compile(r"t[1-9][0-9a-z]*")
+SEND_ID = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{9}-t[1-9][0-9a-z]*")
+UNDELIVERED = {"busy", "mismatch", "blocked", "error", "expired", "changed", "gone"}
+
+BUSY, BLOCKED, ERROR_STATE, CHANGED, EXPIRED, CANCELLED = 75, 9, 69, 65, 124, 125
+
+
+def stamp(ns: int) -> str:
+    seconds, nanos = divmod(ns, 10**9)
+    return strftime("%Y%m%dT%H%M%S", gmtime(seconds)) + f".{nanos:09d}"
+
+
+def private_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return path
+
+
+def append_line(path: Path, record: dict) -> None:
+    private_dir(path.parent)
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "ab") as stream:
+        stream.write(json.dumps(record, sort_keys=True).encode() + b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def receipt(send_id: str, outcome: str, **fields: object) -> None:
+    """Record one outcome; a ledger failure is reported but never hides it."""
+    record = dict(
+        id=send_id,
+        outcome=outcome,
+        time=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()),
+        time_ns=time_ns(),
+        **fields,
+    )
+    try:
+        append_line(RECEIPTS, record)
+    except OSError as exc:
+        sys.stderr.write(f"warning: receipt not recorded ({outcome}): {exc}\n")
+
+
+def defer(tab: str, payload: bytes) -> None:
+    inbox = private_dir(STATE / "agent-inbox" / tab)
+    name = stamp(time_ns()) + "+0000"
+    with tempfile.NamedTemporaryFile(dir=inbox, delete=False) as tmp:
+        try:
+            tmp.write(payload)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            dest = inbox / (name + ".md")
+            os.link(tmp.name, dest)
+        finally:
+            os.unlink(tmp.name)
+    sys.stdout.write(
+        json.dumps(
+            dict(
+                timestamp=name,
+                kind="DELIVERY-DEFERRED",
+                subject=tab,
+                message=dest.name,
+            )
+        )
+        + "\n"
+    )
+
+
+def parse_ttl(text: str) -> int:
+    match = re.fullmatch(r"([1-9][0-9]*)([smhd]?)", text)
+    if not match:
+        raise argparse.ArgumentTypeError("expected a duration such as 90s, 30m or 2h")
+    seconds = (
+        int(match.group(1))
+        * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+    )
+    if seconds > MAX_TTL:
+        raise argparse.ArgumentTypeError("TTL exceeds 24h")
+    return seconds
+
+
+def hc_error_kind(stderr: bytes) -> str:
+    for line in stderr.decode(errors="replace").splitlines():
+        try:
+            error = json.loads(line).get("error") or {}
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(error, dict) and isinstance(error.get("kind"), str):
+            return error["kind"]
+    return ""
+
+
+def lock_is_free(path: Path) -> bool:
+    """True when no waiter holds the lock (it exited or was killed)."""
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def read_receipts() -> list:
+    try:
+        lines = RECEIPTS.read_bytes().splitlines()
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def reap_cancel_tmp() -> None:
+    """Drop temp files left by a cancel that died before renaming its marker.
+
+    Mutating paths only (--cancel and the waiter): --report must stay read-only.
+    """
+    for tmp in PENDING.glob(".cancel-tmp-*") if PENDING.is_dir() else ():
+        try:
+            if time() - tmp.stat().st_mtime > 300:
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def report(as_json: bool) -> int:
+    """List pending, stranded and undelivered sends with their age."""
+    now_ns = time_ns()
+    rows = read_receipts()
+    closed = {r.get("id") for r in rows}
+    # Newest delivery per (target, file digest): only a LATER delivery resolves a failure.
+    delivered = {}
+    for r in rows:
+        if r.get("outcome") == "delivered":
+            key = (r.get("target"), r.get("sha256"))
+            delivered[key] = max(delivered.get(key, 0), int(r.get("time_ns") or 0))
+    cancelled = {r.get("id") for r in rows if r.get("outcome") == "cancelled"}
+    live = []
+    for path in sorted(PENDING.glob("*.json")) if PENDING.is_dir() else ():
+        try:
+            record = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        if record.get("id") in closed:
+            continue
+        status = "stranded" if lock_is_free(path.with_suffix(".lock")) else "pending"
+        live.append(
+            dict(record, status=status, queued_ns=record.get("queued_ns", now_ns))
+        )
+    # Closed failures: keep the newest per (target, digest) with no later delivery.
+    latest = {}
+    for row in rows:
+        if row.get("outcome") not in UNDELIVERED or row.get("id") in cancelled:
+            continue
+        key = (row.get("target"), row.get("sha256"))
+        when = int(row.get("time_ns") or 0)
+        if delivered.get(key, -1) > when:
+            continue
+        if key not in latest or when >= latest[key]["queued_ns"]:
+            latest[key] = dict(row, status=row["outcome"], queued_ns=when)
+    out = []
+    for entry in sorted(live + list(latest.values()), key=lambda e: e["queued_ns"]):
+        out.append(
+            dict(
+                id=entry.get("id"),
+                status=entry["status"],
+                target=entry.get("target"),
+                file=entry.get("file"),
+                sha256=entry.get("sha256"),
+                age_seconds=max(0, (now_ns - int(entry["queued_ns"])) // 10**9),
+                resend=f"agent-send {entry.get('target')} --file {entry.get('file')} --when-idle",
+            )
+        )
+    inbox = STATE / "agent-inbox"
+    deferred = sorted(str(p) for p in inbox.glob("*/*.md")) if inbox.is_dir() else []
+    if as_json:
+        sys.stdout.write(json.dumps(dict(entries=out, deferred_inbox=deferred)) + "\n")
+        return 0
+    if not out and not deferred:
+        sys.stdout.write("agent-send: nothing pending or undelivered\n")
+    for entry in out:
+        sys.stdout.write(
+            "{:<9} {:>7}s {:<6} {}  {}\n".format(
+                entry["status"],
+                entry["age_seconds"],
+                str(entry["target"]),
+                entry["id"],
+                entry["file"],
+            )
+        )
+    for path in deferred:
+        sys.stdout.write(f"deferred  inbox  {path}\n")
+    return 0
+
+
+def cancel(send_id: str, reason: str) -> int:
+    if not SEND_ID.fullmatch(send_id):
+        raise ValueError("expected a send ID from --report")
+    reap_cancel_tmp()
+    rows = [r for r in read_receipts() if r.get("id") == send_id]
+    if any(r.get("outcome") in ("delivered", "cancelled") for r in rows):
+        raise ValueError(f"{send_id} is already closed")
+    pending = PENDING / (send_id + ".json")
+    lock = pending.with_suffix(".lock")
+    marker = pending.with_suffix(".cancel")
+    if pending.exists() and not lock_is_free(lock):
+        with tempfile.NamedTemporaryFile(
+            "w", dir=PENDING, prefix=".cancel-tmp-", delete=False
+        ) as tmp:
+            tmp.write(reason + "\n")
+        os.replace(tmp.name, marker)
+        # The waiter sees the marker within one hc wait slice, then releases its lock.
+        deadline = monotonic() + WAIT_SLICE + HC_CALL_TIMEOUT + POLL + 5
+        while not lock_is_free(lock) and monotonic() < deadline:
+            sleep(0.1)
+    # A waiter closes its own receipt before releasing the lock; report what it recorded.
+    rows = [r for r in read_receipts() if r.get("id") == send_id]
+    outcomes = {r.get("outcome") for r in rows}
+    if "cancelled" in outcomes:
+        marker.unlink(missing_ok=True)
+        sys.stdout.write(f"cancelled: {send_id} ({reason})\n")
+        return 0
+    if "delivered" in outcomes:
+        marker.unlink(missing_ok=True)
+        raise ValueError(f"{send_id} was already delivered; nothing cancelled")
+    if not lock_is_free(lock):
+        raise ValueError(
+            f"{send_id}: waiter did not confirm; cancel marker left in place"
+        )
+    source = {}
+    if pending.exists():
+        try:
+            source = json.loads(pending.read_bytes())
+        except ValueError:
+            source = {}
+    elif rows:
+        source = rows[-1]
+    else:
+        raise ValueError(f"unknown send ID {send_id}")
+    receipt(
+        send_id,
+        "cancelled",
+        reason=reason,
+        target=source.get("target"),
+        file=source.get("file"),
+        sha256=source.get("sha256"),
+    )
+    for suffix in (".json", ".lock", ".cancel"):
+        pending.with_suffix(suffix).unlink(missing_ok=True)
+    sys.stdout.write(f"cancelled: {send_id} ({reason})\n")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("tab", nargs="?", help="local Herdr terminal ID")
+    parser.add_argument("--file", type=Path, help="existing message file")
+    parser.add_argument("--dry-run", action="store_true", help="check without sending")
+    parser.add_argument(
+        "--interrupt", action="store_true", help="interrupt before sending"
+    )
+    parser.add_argument(
+        "--when-idle",
+        action="store_true",
+        help="wait in the foreground until the target is idle or done, then send",
+    )
+    parser.add_argument(
+        "--ttl", type=parse_ttl, help="--when-idle deadline (default 2h, at most 24h)"
+    )
+    parser.add_argument(
+        "--cancel", metavar="ID", help="cancel a pending or undelivered send"
+    )
+    parser.add_argument(
+        "--reason", help="reason recorded by --cancel (default superseded)"
+    )
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="list pending, stranded and undelivered sends",
+    )
+    parser.add_argument("--json", action="store_true", help="JSON output for --report")
+    args = parser.parse_args()
+    if args.report and args.cancel:
+        parser.error("use --report or --cancel, not both")
+    if args.report or args.cancel:
+        send_opts = (args.tab, args.file, args.when_idle, args.interrupt, args.dry_run)
+        if any(send_opts) or args.ttl is not None:
+            parser.error("--report and --cancel take no target or send options")
+        if args.json and not args.report:
+            parser.error("--json applies only to --report")
+        if args.reason is not None and not args.cancel:
+            parser.error("--reason applies only to --cancel")
+        reason = args.reason or "superseded"
+        if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,80}", reason):
+            parser.error("--reason must be a short plain phrase")
+        return report(args.json) if args.report else cancel(args.cancel, reason)
+    if args.json or args.reason is not None:
+        parser.error("--json and --reason apply only to --report and --cancel")
+    if not args.tab or not args.file:
+        parser.error("a target tab and --file are required")
+    if args.ttl is not None and not args.when_idle:
+        parser.error("--ttl requires --when-idle")
+    if args.when_idle and args.interrupt:
+        parser.error("--when-idle never interrupts; drop --interrupt")
+    tab = args.tab
+    if not TAB.fullmatch(tab):
+        raise ValueError("expected a local terminal ID")
+    path = args.file.resolve(strict=True)
+    if not path.is_file() or not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(path)):
+        raise ValueError("expected a regular file with a shell-safe absolute path")
+    dry_run = args.dry_run
+    fixture = os.environ.get("AGENT_SEND_DRY_RUN_FIXTURE")
+    if fixture and not dry_run:
+        raise ValueError("fixtures require --dry-run")
+    payload = path.read_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    queued_ns = time_ns()
+    send_id = f"{stamp(queued_ns)}-{tab}"
+    base = dict(
+        target=tab,
+        file=str(path),
+        sha256=digest,
+        sender=os.environ.get("HC_TERMINAL_ID") or "local",
+    )
+
+    def recipient(limit: float = HC_CALL_TIMEOUT) -> tuple:
+        """Look the target up; a hung hc raises TimeoutExpired after `limit` seconds."""
+        raw = (
+            Path(fixture).read_bytes()
+            if fixture
+            else subprocess.check_output(
+                [HC, "get", tab, "--json"], timeout=max(0.1, limit)
+            )
+        )
+        info = json.loads(raw)
+        if not isinstance(info, dict):
+            raise ValueError("refused: invalid terminal metadata")
+        status = info.get("status") or {}
+        agent = status.get("app") if isinstance(status, dict) else None
+        if (
+            info.get("address") != tab
+            or info.get("state") != "live"
+            or not isinstance(agent, str)
+            or agent not in AGENTS
+        ):
+            raise ValueError("refused: target is not a live local agent tab")
+        return agent, status.get("state", "")
+
+    def condition(agent: str, state: str, when_idle: bool):
+        """The `hc send --if` value to use, "" for an unconditional send, None to hold.
+
+        A finished turn (done) is deliverable to every agent, Antigravity
+        included (its Wake doorbell goes at idle or done). Herdr has no
+        `--if done` condition (herdr-core #154), so that send is unconditional;
+        hc still refuses a blocked target itself.
+        """
+        if state == "idle":
+            return "idle"
+        if state == "done":
+            return ""
+        if agent == "antigravity" or when_idle:
+            return None
+        if state == "working" and not args.interrupt:
+            return "working"
+        return None
+
+    def send(state: str, cond: str) -> int:
+        prefix = "Wake doorbell: read" if agent == "antigravity" else "Read and follow"
+        message = f"{prefix} {path}"
+        if agent == "antigravity" and len(message) > 220:
+            raise ValueError("doorbell exceeds 220 characters")
+        log = STATE / "agent-send.jsonl"
+        private_dir(log.parent)
+        with os.fdopen(
+            os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
+        ) as stream:
+            argv = [HC, "send"] + (["--if", cond] if cond else []) + [tab, message]
+            sent = subprocess.run(
+                argv, check=False, stderr=subprocess.PIPE, timeout=HC_CALL_TIMEOUT
+            )
+            kind = hc_error_kind(sent.stderr or b"")
+            if sent.returncode == 10 or kind == "status_mismatch":
+                return BUSY
+            if sent.returncode == 9 or kind == "blocked":
+                return BLOCKED
+            if sent.returncode != 0:
+                sys.stderr.write((sent.stderr or b"").decode(errors="replace"))
+                sent.check_returncode()
+            receipt(send_id, "delivered", agent=agent, state=state, **base)
+            record = dict(
+                time=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()),
+                sender=base["sender"],
+                target=tab,
+                agent=agent,
+                bytes=len(message.encode()),
+                file=str(path),
+            )
+            try:
+                stream.write(json.dumps(record).encode() + b"\n")
+                stream.flush()
+            except OSError as exc:
+                sys.exit(f"file reference sent; audit write failed: {exc}")
+        return 0
+
+    first_deadline = monotonic() + (args.ttl or 7200)
+    while True:
+        try:
+            agent, state = recipient(
+                min(HC_CALL_TIMEOUT, first_deadline - monotonic())
+                if args.when_idle
+                else HC_CALL_TIMEOUT
+            )
+            break
+        except subprocess.TimeoutExpired as exc:
+            if not args.when_idle or dry_run:
+                raise ValueError("refused: hc get timed out; nothing typed") from exc
+            if monotonic() >= first_deadline:
+                receipt(send_id, "expired", **base)
+                sys.stderr.write(f"expired: {send_id} hc get hung until the TTL\n")
+                return EXPIRED
+    if args.when_idle:
+        if dry_run:
+            plan = (
+                "would send now"
+                if condition(agent, state, True) is not None
+                else "would wait until idle or done"
+            )
+            sys.stdout.write(f"dry-run: {agent} {tab} is {state}; {plan}\n")
+            return 0
+        return wait_and_send(
+            tab,
+            agent,
+            path,
+            digest,
+            send_id,
+            queued_ns,
+            # One TTL budget: the first lookup already spent part of it.
+            max(1, int(first_deadline - monotonic())),
+            base,
+            recipient,
+            lambda current: condition(agent, current, True),
+            send,
+        )
+
+    def refuse(state: str) -> int:
+        if state == "blocked":
+            if not dry_run:
+                defer(tab, payload)
+                receipt(send_id, "blocked", agent=agent, **base)
+            sys.stderr.write(
+                f"refused: {tab} is blocked on a person (permission or question); "
+                "nothing typed, file deferred to agent-inbox\n"
+            )
+            return BLOCKED
+        if state == "error":
+            if not dry_run:
+                receipt(send_id, "error", agent=agent, **base)
+            sys.stderr.write(
+                f"refused: {tab} reports error; nothing typed. Read it (hc read {tab}), "
+                "then resend or use --when-idle\n"
+            )
+            return ERROR_STATE
+        return 0
+
+    if state in ("blocked", "error"):
+        return refuse(state)
+    interrupted = args.interrupt and state == "working"
+    if interrupted and dry_run:
+        sys.stdout.write(f"dry-run: interrupt {agent} {tab}, then send if idle\n")
+        return 0
+    if interrupted:
+        subprocess.run([HC, "interrupt", tab], check=True, timeout=HC_CALL_TIMEOUT)
+    deadline = monotonic() + 10
+    while True:
+        current_agent, state = recipient()
+        if current_agent != agent:
+            raise ValueError("refused: foreground agent changed")
+        if state in ("blocked", "error"):
+            return refuse(state)
+        cond = condition(agent, state, False)
+        if cond is not None:
+            break
+        if (
+            not interrupted
+            or state not in ("working", "done")
+            or monotonic() >= deadline
+        ):
+            detail = " (interrupt sent; file not sent)" if interrupted else ""
+            if not dry_run:
+                receipt(send_id, "busy", agent=agent, state=state, **base)
+            sys.stderr.write(f"queued: target busy{detail}; retry or use --when-idle\n")
+            return BUSY
+        sleep(0.25)
+    if dry_run:
+        how = f"--if {cond}" if cond else f"unconditional ({state}; no --if done in hc)"
+        sys.stdout.write(f"dry-run: {agent} {tab} {how}\n")
+        return 0
+    try:
+        rc = send(state, cond)
+    except subprocess.TimeoutExpired:
+        receipt(send_id, "error", agent=agent, **base)
+        sys.stderr.write("refused: hc send hung; delivery unknown, check the tab\n")
+        return ERROR_STATE
+    if rc == BUSY:
+        receipt(send_id, "mismatch", agent=agent, **base)
+        sys.stderr.write(
+            "queued: target changed state before the send (status_mismatch); "
+            "nothing typed, the file is still pending\n"
+        )
+    elif rc == BLOCKED:
+        defer(tab, payload)
+        receipt(send_id, "blocked", agent=agent, **base)
+    return rc
+
+
+def wait_and_send(
+    tab, agent, path, digest, send_id, queued_ns, ttl, base, recipient, condition, send
+) -> int:
+    """Bounded foreground wait: deliver once the target is idle (or done)."""
+    expires = monotonic() + ttl
+    private_dir(PENDING)
+    reap_cancel_tmp()
+    record_path = PENDING / (send_id + ".json")
+    lock_path = record_path.with_suffix(".lock")
+    marker = record_path.with_suffix(".cancel")
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    record = dict(
+        base,
+        id=send_id,
+        agent=agent,
+        pid=os.getpid(),
+        queued_ns=queued_ns,
+        ttl_seconds=ttl,
+        expires=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time() + ttl)),
+    )
+    record_path.write_text(json.dumps(record, sort_keys=True) + "\n")
+    sys.stderr.write(
+        f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
+    )
+
+    armed = [True]  # signals raise only while nothing is being typed or closed
+    closed = []
+
+    def close(outcome: str, rc: int, message: str, **extra: object) -> int:
+        armed[0] = False
+        if closed:
+            return closed[0]
+        closed.append(rc)
+        if outcome != "delivered":
+            receipt(send_id, outcome, agent=agent, **dict(base, **extra))
+        for item in (record_path, marker, lock_path):
+            item.unlink(missing_ok=True)
+        os.close(lock_fd)
+        sys.stderr.write(message + "\n")
+        return rc
+
+    def stop():
+        """Close on cancel, expiry or a changed file; None while the send stays valid."""
+        if marker.exists():
+            reason = marker.read_text().strip() or "superseded"
+            return close(
+                "cancelled",
+                CANCELLED,
+                f"cancelled: {send_id} ({reason})",
+                reason=reason,
+            )
+        if expires - monotonic() <= 0:
+            return close(
+                "expired", EXPIRED, f"expired: {send_id} not delivered within {ttl}s"
+            )
+        try:
+            current = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            current = None
+        if current != digest:
+            return close(
+                "changed",
+                CHANGED,
+                f"refused: {path} changed or vanished since it was queued",
+            )
+        return None
+
+    def wait_slice(state: str) -> None:
+        remaining = expires - monotonic()
+        if state == "working":
+            # A hung hc is killed at the timeout; stop() then sees cancel, expiry or change.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(
+                    [
+                        HC,
+                        "wait",
+                        tab,
+                        "--json",
+                        "--timeout",
+                        str(max(1, min(WAIT_SLICE, int(remaining)))),
+                    ],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    # hc honours --timeout itself; this bounds a hung hc by the TTL.
+                    timeout=max(0.1, min(WAIT_SLICE + 2, remaining)),
+                )
+            # A short pause keeps a failing or instantly returning hc wait from spinning.
+            sleep(min(POLL, max(0.0, expires - monotonic()), 1.0))
+        else:
+            sleep(min(POLL, max(0.0, expires - monotonic())))
+
+    class Terminated(Exception):
+        pass
+
+    caught = []
+
+    def terminate(signum, _frame):
+        caught.append(signal.Signals(signum).name)
+        if armed[0]:
+            raise Terminated(caught[0])
+
+    failures = 0
+    # Keep an inherited SIG_IGN (nohup, background jobs): only a signal the
+    # launcher left live cancels the wait. SIGTERM always cancels.
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signum == signal.SIGTERM or signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, terminate)
+    try:
+        while True:
+            rc = stop()
+            if rc is not None:
+                return rc
+            try:
+                current_agent, state = recipient(
+                    min(HC_CALL_TIMEOUT, expires - monotonic())
+                )
+                failures = 0
+            except subprocess.TimeoutExpired:
+                # A hung hc is the TTL's to end, not the failure count's.
+                sleep(min(POLL, max(0.0, expires - monotonic())))
+                continue
+            except ValueError as exc:
+                if not isinstance(exc, json.JSONDecodeError):
+                    return close("gone", 1, f"{exc}; nothing typed")
+                failures += 1
+                error = exc
+            except (OSError, subprocess.CalledProcessError) as exc:
+                failures += 1
+                error = exc
+            if failures:
+                # Ride out an hc restart or hiccup; give up after repeated failures.
+                if failures >= 5:
+                    return close(
+                        "gone", 1, f"refused: hc get failed: {error}; nothing typed"
+                    )
+                sleep(min(POLL, max(0.0, expires - monotonic())))
+                continue
+            if current_agent != agent:
+                return close(
+                    "changed", CHANGED, "refused: foreground agent changed while queued"
+                )
+            cond = condition(state)
+            if cond is not None:
+                # Re-check right before typing: hc get can take a moment.
+                rc = stop()
+                if rc is not None:
+                    return rc
+                armed[0] = False  # a signal now waits until the send is settled
+                try:
+                    sent = send(state, cond)
+                except subprocess.TimeoutExpired:
+                    return close(
+                        "error",
+                        ERROR_STATE,
+                        "refused: hc send hung; delivery unknown, check the tab",
+                    )
+                except subprocess.CalledProcessError as exc:
+                    return close("gone", 1, f"refused: hc send failed: {exc}")
+                if sent == 0:
+                    return close("delivered", 0, f"delivered: {send_id}")
+                if caught:
+                    raise Terminated(caught[0])
+                armed[0] = True
+                # status_mismatch or a late blocked dialog: nothing typed; pause, then recheck.
+                sleep(min(POLL, max(0.0, expires - monotonic())))
+                continue
+            wait_slice(state)
+    except Terminated as exc:
+        name = str(exc)
+        return close(
+            "cancelled", CANCELLED, f"cancelled: {send_id} ({name})", reason=name
+        )
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.TimeoutExpired:
+        sys.exit("refused: hc did not answer in time; see agent-send --report")
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

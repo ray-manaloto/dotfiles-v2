@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Run the arm64 CPU probe on offload-c4a over tailnet SSH"
+set -euo pipefail
+probe="${MISE_PROJECT_ROOT:?}/tools/offload/probe.py"
+if [[ ! -f ${probe} ]]; then
+	printf '%s\n' "offload:gcp:smoke: missing ${probe}; merge upstream offload PR first" >&2
+	exit 1
+fi
+exec ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 dev@offload-c4a python3 - <"${probe}"
