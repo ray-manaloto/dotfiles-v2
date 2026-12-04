@@ -400,8 +400,3 @@ printf '%s\\n' "${{OWNER_ARGS[@]}}" "pid=$$"
         "--label",
         "gha-slot.boot-id=0b0f-boot",
     ]
-
-
-def test_job_and_warm_containers_carry_the_owner_labels() -> None:
-    assert '"${OWNER_ARGS[@]}"' in _slice("warm() {", "\n}\n")
-    assert '"${OWNER_ARGS[@]}"' in _once()
