@@ -155,7 +155,11 @@ const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 // A pattern cannot recognize a private project name: pass args.publicQuery for that.
 const PRIVATE_DETAIL = [
   // Well-known public homes (GitHub Actions runner, Homebrew on Linux, macOS Shared) are not private.
-  ["home path", /\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/],
+  // Left boundary: a URL path segment (docs.example.com/home/x) is public; file:///Users/x is not.
+  [
+    "home path",
+    /(?:^|[^A-Za-z0-9._~%/-]|file:\/\/)\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/,
+  ],
   ["tailnet host", /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b/i],
   ["tailnet address", /\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b/],
   [
@@ -600,7 +604,8 @@ const routesP = runRoutes(
   undefined,
   PUBLIC_QUERY,
 );
-if (WEB_PRIVATE.length) {
+// No web angle may run: return the route evidence (unverified; no web voters run in this mode).
+const webNotRun = async (error, searchGaps) => {
   const ledger = routeLedger(await routesP);
   const footer = researchChecked(ledger);
   return {
@@ -608,11 +613,16 @@ if (WEB_PRIVATE.length) {
     ledger: ledger.map(ledgerProof),
     caveats: footer,
     status: "web-not-run",
-    // The internal routes ran: keep their evidence (unverified; no web voters run in this mode).
     routeHits: routeHitsByRank(ledger, ROUTE_CLAIM_CAP),
-    error: `Web angles not run: question contains private detail (${WEB_PRIVATE.join(", ")}). Pass args.publicQuery with no private paths, hosts or tokens.`,
+    searchGaps,
+    error,
   };
-}
+};
+if (WEB_PRIVATE.length)
+  return await webNotRun(
+    `Web angles not run: question contains private detail (${WEB_PRIVATE.join(", ")}). Pass args.publicQuery with no private paths, hosts or tokens.`,
+    [],
+  );
 phase("Scope");
 const scope = await agent(
   "Decompose this research question into complementary web search angles.\n\n## Question\n" +
@@ -632,6 +642,16 @@ if (scope && Array.isArray(scope.angles)) {
   if (blockedAngles) log(`dropped ${blockedAngles} angle(s) holding private detail`);
   scope.angles = kept;
 }
+// A blocked angle is a coverage gap; its text is never copied (it held private detail).
+const blockedGaps = Array.from({ length: blockedAngles }, (_, i) => ({
+  angle: `blocked angle ${i + 1}`,
+  stage: "private-detail",
+}));
+if (blockedAngles && !scope.angles.length)
+  return await webNotRun(
+    `Web angles not run: every scope angle held private detail (${blockedAngles} blocked).`,
+    blockedGaps,
+  );
 if (!scope || !Array.isArray(scope.angles) || !scope.angles.length) {
   const ledger = routeLedger(await routesP);
   const footer = researchChecked(ledger);
@@ -654,10 +674,7 @@ log(
 const seen = new Map();
 const dupes = [];
 const budgetDropped = [];
-const searchGaps = [];
-// A blocked angle is a coverage gap; its text is never copied (it held private detail).
-for (let i = 0; i < blockedAngles; i++)
-  searchGaps.push({ angle: `blocked angle ${i + 1}`, stage: "private-detail" });
+const searchGaps = [...blockedGaps];
 const relRank = { high: 0, medium: 1, low: 2 };
 
 phase("Search");

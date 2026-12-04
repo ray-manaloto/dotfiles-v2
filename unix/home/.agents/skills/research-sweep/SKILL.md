@@ -39,7 +39,7 @@ an external script requires readable-directory access. Record the resolved check
 
 External routes (github, ctx7, exa, firecrawl, last30days, and deep-research-plus web angles) get
 `publicQuery` when given, otherwise the question. If that text holds a private detail (a home path,
-a tailnet host or address, or a token shape), they are not run and are recorded as failed, while the
+a tailnet host or address, a token shape, or a credential URL parameter), they are not run and are recorded as failed, while the
 internal routes still run. A pattern cannot recognize a private project name, so pass a `publicQuery`
 whenever the question names one.
 

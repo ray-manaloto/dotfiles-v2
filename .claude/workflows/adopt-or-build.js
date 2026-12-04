@@ -151,7 +151,11 @@ const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 // A pattern cannot recognize a private project name: pass args.publicQuery for that.
 const PRIVATE_DETAIL = [
   // Well-known public homes (GitHub Actions runner, Homebrew on Linux, macOS Shared) are not private.
-  ["home path", /\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/],
+  // Left boundary: a URL path segment (docs.example.com/home/x) is public; file:///Users/x is not.
+  [
+    "home path",
+    /(?:^|[^A-Za-z0-9._~%/-]|file:\/\/)\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/,
+  ],
   ["tailnet host", /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b/i],
   ["tailnet address", /\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b/],
   [

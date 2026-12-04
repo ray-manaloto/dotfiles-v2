@@ -133,8 +133,18 @@ function mockRuntime(args, mode) {
     }
     if (label === "scope" || label.startsWith("search:") || label.startsWith("fetch:"))
       trace.webPrompts.push(prompt);
-    if (label === "scope")
-      return { angles: ["first", "middle", "last"].map((label) => ({ label, query: label })) };
+    if (label === "scope") {
+      // The scope model may echo a private detail into an angle: those angles must never be searched.
+      const leak = "/Us" + "ers/" + "fakeuser" + "/x";
+      if (mode === "all-private-angles")
+        return { angles: ["a", "b", "c"].map((label) => ({ label, query: "grep " + leak })) };
+      return {
+        angles: ["first", "middle", "last"].map((label) => ({
+          label,
+          query: mode === "private-angle" && label === "middle" ? "grep " + leak : label,
+        })),
+      };
+    }
     if (label.startsWith("search:"))
       return mode === "empty-angle" && label === "search:middle"
         ? { results: [] }
@@ -336,7 +346,15 @@ const modes = {
     "synth-throw",
   ],
   "prior-art-harvest": ["missing-verdict", "synth-throw"],
-  "deep-research-plus": ["coverage", "undecided", "empty-angle", "url-dedup", "synth-throw"],
+  "deep-research-plus": [
+    "coverage",
+    "undecided",
+    "empty-angle",
+    "url-dedup",
+    "synth-throw",
+    "private-angle",
+    "all-private-angles",
+  ],
 };
 const isolation = await run({
   source: "return [typeof process,typeof require,typeof fetch,typeof Bun]",
@@ -529,6 +547,26 @@ for (const name of RESEARCH_WORKFLOWS) {
         }[mode],
       );
     if (name === "deep-research-plus") {
+      if (mode === "private-angle" || mode === "all-private-angles") {
+        const searched = trace.webPrompts.filter((p) => p.startsWith("## Web Searcher"));
+        assert.ok(
+          searched.every((p) => !p.includes("fakeuser")),
+          tag + " blocked angle not searched",
+        );
+        assert.equal(searched.length, mode === "private-angle" ? 2 : 0, tag + " searched angles");
+        assert.ok(
+          out.searchGaps.some((g) => g.stage === "private-detail") &&
+            !JSON.stringify(out.searchGaps).includes("fakeuser"),
+          tag + " redacted blocked-angle gap",
+        );
+        if (mode === "all-private-angles") {
+          assert.equal(out.status, "web-not-run", tag);
+          assert.ok(
+            out.routeHits.some((h) => h.route === "local"),
+            tag + " route evidence kept",
+          );
+        }
+      }
       if (mode === "coverage")
         assert.deepEqual(
           out.searchGaps.map((g) => g.stage),
@@ -687,9 +725,15 @@ for (const name of RESEARCH_WORKFLOWS) {
       }
       assert.ok(!out.researchChecked.includes("fakeuser"), tag + " footer never echoes the path");
       assert.ok(!out.researchChecked.includes("tail0000"), tag + " footer never echoes the host");
+      assert.ok(
+        !out.researchChecked.includes("abcd1234efgh"),
+        tag + " footer never echoes the key",
+      );
       for (const prompt of trace.webPrompts)
         assert.ok(
-          !prompt.includes("fakeuser") && !prompt.includes("tail0000"),
+          !prompt.includes("fakeuser") &&
+            !prompt.includes("tail0000") &&
+            !prompt.includes("abcd1234efgh"),
           tag + " web angle prompt carries no private detail",
         );
       if (name === "deep-research-plus") {
@@ -760,6 +804,14 @@ for (const name of RESEARCH_WORKFLOWS) {
   // a: each private-detail kind is recognized; plain research wording is not.
   assert.deepEqual(lib.privateDetail("/ho" + "me/someone/x"), ["home path"]);
   assert.deepEqual(lib.privateDetail("/home/runner/work/x and /home/linuxbrew/.linuxbrew"), []);
+  assert.deepEqual(
+    lib.privateDetail(
+      "https://docs.example.com/home/getting-started and https://example.org/Users/guide",
+    ),
+    [],
+  );
+  assert.deepEqual(lib.privateDetail("open file:///Us" + "ers/someone/x"), ["home path"]);
+  assert.deepEqual(lib.privateDetail("(/ho" + "me/someone)"), ["home path"]);
   assert.deepEqual(lib.privateDetail("ssh " + "100.101.2.3"), ["tailnet address"]);
   assert.deepEqual(lib.privateDetail("token " + "gh" + "p_" + "abcdEFGH1234abcdEFGH12"), ["token"]);
   assert.deepEqual(lib.privateDetail("Bear" + "er " + "a1B2c3D4e5F6g7H8i9J0k"), ["token"]);
