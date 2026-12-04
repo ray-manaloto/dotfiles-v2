@@ -1259,6 +1259,15 @@ def test_doctor_registers_the_runner_orphans_check() -> None:
     assert '("runner-orphans", runner_orphans)' in source
 
 
+def test_doctor_lists_containers_with_a_format_docker_ps_supports() -> None:
+    # `docker ps --format` exposes .Labels as one "k=v,k=v" string, so indexing it fails at
+    # runtime ("cannot index slice/array with type string"); the doctor must not do that.
+    source = (
+        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
+    ).read_text()
+    assert "index .Labels" not in source
+
+
 def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
