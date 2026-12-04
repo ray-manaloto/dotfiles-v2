@@ -251,7 +251,7 @@
       "status": "pending",
       "location": null,
       "slug": "claude-mods-own",
-      "notes": "Wave 1. env-mac.json.tera references mods that exist only in the sunset checkout. Retire doc group 5b.",
+      "notes": "Wave 1. The claude-mods home (unix/home/.local/share/claude-mods, dotfile group claude-mods) and the single common CLAUDE_CODE_PLUGIN_DIRS owner (assets/claude/env-common.json.tera) now exist, with the where-line mod; the three legacy mods (side-notes, you-should-know-forward, run-skill-auto) are still loaded on the Mac host only from the sunset checkouts and remain to be ported. Retire doc group 5b.",
       "verified": "2026-11-30"
     },
     {

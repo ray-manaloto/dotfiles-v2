@@ -3,9 +3,5 @@
   "agentPushNotifEnabled": true,
   "inputNeededNotifEnabled": true,
   "preferredNotifChannel": "ghostty",
-  "remoteControlAtStartup": true,
-  "statusLine": {
-    "command": "$HOME/.claude/statusline.sh",
-    "type": "command"
-  }
+  "remoteControlAtStartup": true
 }
