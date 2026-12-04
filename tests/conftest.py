@@ -29,7 +29,14 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
 
 
 def _real_tool_dirs(
-    tools: tuple[str, ...] = ("shipkit", "node", "jq", "usage", "docker"),
+    tools: tuple[str, ...] = (
+        "shipkit",
+        "node",
+        "jq",
+        "usage",
+        "docker",
+        "betterleaks",
+    ),
 ) -> list[str]:
     """Real install bin dirs for mise-managed tools the tests run by name.
 
@@ -55,7 +62,7 @@ def _real_tool_dirs(
                 check=True,
                 stdin=subprocess.DEVNULL,
                 cwd=REPO_ROOT / "unix/home/.config/mise"
-                if tool == "shipkit"
+                if tool in ("shipkit", "betterleaks")
                 else REPO_ROOT,
             ).stdout.strip()
         except OSError, subprocess.SubprocessError:

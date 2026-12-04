@@ -186,6 +186,13 @@ def test_mise_artifact_arguments(repo, tmp_path):
     refused(result, "artifact file contains a private marker")
 
 
+def test_missing_betterleaks_refuses(repo, tmp_path, monkeypatch):
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    refused(gate(repo), "betterleaks unavailable")
+
+
 def test_tree_and_tag_markers(repo):
     git(repo, "tag", "-a", "release", "-m", MARKER)
     refused(gate(repo, ref="refs/tags/release"), "tag ")
