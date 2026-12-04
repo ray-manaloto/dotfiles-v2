@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+#MISE description="Capture, verify and pin the hermetic apt mirror (G26, D87): the pinned snapshot's signed indexes plus every .deb the image build installs"
+#USAGE arg "<action>" help="capture: build docker/apt-mirror for --arch into --out and verify it; verify: check a captured tree and write SHA256SUMS; pin: set APT_MIRROR_IMAGE to --digest; check: fail unless APT_MIRROR_IMAGE matches APT::Snapshot" {
+#USAGE   choices "capture" "verify" "pin" "check"
+#USAGE }
+#USAGE flag "--arch <arch>" help="capture: amd64 or arm64" {
+#USAGE   choices "amd64" "arm64"
+#USAGE }
+#USAGE flag "--out <dir>" help="capture/verify: the mirror tree (capture writes <dir>; it must not exist yet)"
+#USAGE flag "--digest <digest>" help="pin: the published multi-arch index digest, sha256:<64 hex>"
+#USAGE flag "--builder <name>" help="capture: docker buildx builder (default: the current one)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
+		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "deps:apt-mirror: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+py() {
+	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.mirror import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "$@"
+}
+
+abs() {
+	case "$1" in
+	/*) printf '%s\n' "$1" ;;
+	*) printf '%s\n' "${caller_cwd}/$1" ;;
+	esac
+}
+
+action="${usage_action:?}"
+case "${action}" in
+check) exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.mirror import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" check --repo "${repo_root}" ;;
+pin)
+	[[ -n ${usage_digest:-} ]] || {
+		echo "deps:apt-mirror pin: --digest is required" >&2
+		exit 2
+	}
+	py pin --repo "${repo_root}" --digest "${usage_digest}"
+	;;
+verify)
+	[[ -n ${usage_out:-} ]] || {
+		echo "deps:apt-mirror verify: --out is required" >&2
+		exit 2
+	}
+	py verify "$(abs "${usage_out}")"
+	;;
+capture)
+	[[ -n ${usage_arch:-} && -n ${usage_out:-} ]] || {
+		echo "deps:apt-mirror capture: --arch and --out are required" >&2
+		exit 2
+	}
+	out="$(abs "${usage_out}")"
+	if [[ -e ${out} ]]; then
+		echo "deps:apt-mirror capture: ${out} already exists; capture into a new directory" >&2
+		exit 2
+	fi
+	packages="$(py llvm-packages --repo "${repo_root}")"
+	builder=()
+	[[ -z ${usage_builder:-} ]] || builder=(--builder "${usage_builder}")
+	# The keyring comes from the same digest-pinned base the build trusts (verify needs it on
+	# hosts without ubuntu-keyring, such as macOS).
+	keyring_dir="$(mktemp -d)"
+	trap 'rm -rf "${keyring_dir}"' EXIT
+	docker buildx build "${builder[@]}" -f "${repo_root}/docker/apt-mirror/Dockerfile" \
+		--platform "linux/${usage_arch}" --build-arg "LLVM_STAGE_PACKAGES=${packages}" \
+		--target keyring --output "type=local,dest=${keyring_dir}" "${repo_root}"
+	docker buildx build "${builder[@]}" -f "${repo_root}/docker/apt-mirror/Dockerfile" \
+		--platform "linux/${usage_arch}" --build-arg "LLVM_STAGE_PACKAGES=${packages}" \
+		--target export --output "type=local,dest=${out}" "${repo_root}"
+	DEPS_APT_PIN_KEYRING_UBUNTU="${keyring_dir}/ubuntu-archive-keyring.gpg" py verify "${out}"
+	;;
+esac

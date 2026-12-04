@@ -1,627 +1,235 @@
+# THROWAWAY g26-proof branch (G26): dispatch-only. Never merged.
+# mode=bootstrap: push a content-free FROM scratch placeholder to dotfiles-v2-apt-mirror:bootstrap so the
+#   package exists (linked to this repository); then the lead sets it PRIVATE. Prints what GITHUB_TOKEN
+#   reads from the package API (the visibility preflight's input), without enforcing it.
+# mode=publish: the apt-mirror.yml capture + publish jobs (visibility must be private before and after).
 name: CI
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
-      - wt/**
-  merge_group:
-    types: [checks_requested]
   workflow_dispatch:
     inputs:
-      expected_sha:
-        description: Expected commit when dispatched by the autofix workflow
-        required: false
-        type: string
-      cache_export:
-        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only; autofix never sets it)
-        required: false
-        default: false
-        type: boolean
+      mode:
+        description: bootstrap or publish
+        required: true
+        type: choice
+        options: [bootstrap, publish]
 
 permissions: {}
 
 concurrency:
-  # A push to main never cancels or replaces another push: the path gate classifies each push
-  # alone, so a skipped docs-only run must not supersede an unverified code push.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: g26-proof
+  cancel-in-progress: false
 
-defaults:
-  run:
-    shell: bash
+env:
+  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror
 
 jobs:
-  # Path gate: docs-only changes skip the heavy jobs and non-image changes skip the image build.
-  # Skipped jobs report as skipped, which satisfies the required checks. Anything uncertain
-  # (merge_group, workflow_dispatch, no base, git failure) runs everything.
-  changes:
-    name: Changes
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
+  capture:
+    name: Capture (${{ matrix.arch }})
+    if: ${{ inputs.mode == 'publish' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     permissions:
       contents: read
-    outputs:
-      docs_only: ${{ steps.classify.outputs.docs_only }}
-      image: ${{ steps.classify.outputs.image }}
-      deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Classify changed paths
-        id: classify
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-        run: |
-          set -euo pipefail
-
-          write_fail_open() {
-            local msg="$1"
-            printf 'docs_only=false\nimage=true\nreason=%s\n' "${msg}"
-            if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-              printf 'docs_only=false\nimage=true\nreason=%s\n' "${msg}" >> "${GITHUB_OUTPUT}"
-            fi
-            exit 0
-          }
-
-          if [[ "${EVENT_NAME}" != "pull_request" && "${EVENT_NAME}" != "push" ]] || [[ -z "${BASE_SHA//0/}" ]]; then
-            write_fail_open "event or missing base: running everything"
-          fi
-
-          # Stacked PRs (base wt/*) always run everything: pr:finish accepts only passing checks there.
-          if [[ "${EVENT_NAME}" == "pull_request" && "${BASE_REF:-}" != "main" ]]; then
-            write_fail_open "non-main base: running everything"
-          fi
-
-          if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py)"; then
-            write_fail_open "git diff failed: running everything"
-          fi
-          if [[ -n "${meta_diff}" ]]; then
-            write_fail_open "classifier or workflow changed: running everything"
-          fi
-
-          tmp_script="$(mktemp)"
-          trap 'rm -f "${tmp_script:-}"' EXIT
-          if ! git show "${BASE_SHA}:tasks/py/ci_changes.py" > "${tmp_script}"; then
-            write_fail_open "classifier missing on base: running everything"
-          fi
-
-          python3 -I -B "${tmp_script}" --event "${EVENT_NAME}" --base "${BASE_SHA}"
-
-      - name: Record downstream deadline lower bound
-        id: deadline-clock
-        if: ${{ always() }}
-        continue-on-error: true
-        timeout-minutes: 1
-        run: echo "deadline_lower_bound=$(date +%s)" >> "${GITHUB_OUTPUT}"
-
-  lint-and-test:
-    name: Lint, Gates, and Tests
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 25
-    permissions:
-      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     env:
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
     steps:
-      - name: Verify the dispatched commit
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha != '' }}
-        env:
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-        run: |
-          if [[ "${GITHUB_SHA}" != "${EXPECTED_SHA}" ]]; then
-            printf '%s\n' 'The dispatched commit differs from the autofix commit.' >&2
-            exit 1
-          fi
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ github.ref }}
           persist-credentials: false
 
-      - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
-        with:
-          version: 2026.12.2
-          cache: false
-          install: false
-
-      - name: Install locked global tools and locked project dependencies
-        env:
-          # Authenticated GitHub API calls avoid the anonymous 403 rate limit.
-          MISE_GITHUB_TOKEN: ${{ github.token }}
+      - name: Install the apt signature tools
         run: |
-          mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
-          MISE_YES=1 mise deps
-
-      - name: Verify mise lockfile and backend parity
-        run: |
-          MISE_OFFLINE=1 mise -C unix/home/.config/mise lock --check --global
-          switch_out="$(mise -C unix/home/.config/mise backends switch --dry-run --global)"
-          printf '%s\n' "${switch_out}"
-          if grep -Eq 'would switch|would replace stale' <<< "${switch_out}"; then
-            echo "mise backends switch --dry-run detected backend drift" >&2
-            exit 1
-          fi
-
-      - name: Run hk check suite
-        # private-paths scans for the machine's own $HOME and $USER paths.
-        # On the runner those patterns describe the runner account.
-        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
-
-      - name: Run mise doctor project checks
-        env:
-          CI: 'true'
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          # Doctor hides check stderr. Keep the first failure from this run, including any lock diff.
-          DOTFILES_LOCK_DIAGNOSTIC="$(mktemp)"
-          export DOTFILES_LOCK_DIAGNOSTIC
-          if mise doctor project; then
-            exit 0
-          fi
-          cat "${DOTFILES_LOCK_DIAGNOSTIC}"
-          exit 1
-
-  bootstrap-convergence:
-    name: Bootstrap Convergence
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    env:
-      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
-        with:
-          version: 2026.12.2
-          cache: false
-          install: false
-
-      - name: Install locked tools
-        env:
-          # Token only for the tool downloads; the bootstrap tasks below run without it.
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
-
-      - name: Run idempotent 2x mise bootstrap and verify zero missing dotfiles
-        run: |
-          mise trust --all
-          # mise bootstrap --from must match the checkout's origin exactly (actions/checkout omits ".git").
-          repo_url="$(git config --get remote.origin.url)"
-          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
-            --from "${repo_url}" \
-            --from-dir "${PWD}" \
-            --config-dir unix/home/.config/mise \
-            --only dotfiles,tools,task \
-            --force-dotfiles --yes
-          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E linux bootstrap \
-            --from "${repo_url}" \
-            --from-dir "${PWD}" \
-            --config-dir unix/home/.config/mise \
-            --only dotfiles,tools,task \
-            --force-dotfiles --yes
-          mise dot status --missing
-
-  # The BuildKit layer cache lives in GHCR (ghcr.io/ray-manaloto/dotfiles-v2-buildcache:image-<arch>),
-  # outside the 10 GB Actions cache, whose LRU eviction deleted blobs main's gha index still named.
-  # Readers (PRs, merge groups, plain dispatches) get packages: read and never export. Only
-  # image-build-export (a push to main, or a cache_export dispatch of main) holds packages: write;
-  # it runs the same anchored steps. Pinned by doctor image-build-cache.
-  image-build:
-    name: Image Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: read  # pull the GHCR layer cache while the package is private
-    strategy: &image-build-strategy
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-            scope: image-amd64
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-            scope: image-arm64
-    env:
-      DOCKER_BUILD_SUMMARY: 'false'
-      DOCKER_BUILD_RECORD_UPLOAD: 'false'
-      IMAGE_PLATFORM: ${{ matrix.platform }}
-      IMAGE_RUNNER: ${{ matrix.runner }}
-      IMAGE_CACHE_EXPORT: 'false'
-    steps: &image-build-steps
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
+          sudo apt-get update -o Acquire::Retries=5
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv
+          gpgv --version | head -1
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      # Readers need no login once the package is public; a failed reader login only costs the cache.
-      - name: Log in to GHCR for the layer cache
-        continue-on-error: ${{ env.IMAGE_CACHE_EXPORT != 'true' }}
+      - name: Set up mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        with:
+          version: 2026.12.2
+          cache: false
+          install: false
+
+      - name: Install locked global tools and project Python environment
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 mise deps uv
+
+      - name: Capture and verify the mirror
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: MISE_YES=1 mise run deps:apt-mirror capture --arch "${ARCH}" --out "${RUNNER_TEMP}/mirror/${ARCH}" </dev/null
+
+      # Completeness proof: a cold image build from the captured tree with every Ubuntu host blocked.
+      - name: Build the image from the mirror with the Ubuntu archives blocked
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker buildx build --progress plain --no-cache --platform "linux/${ARCH}" \
+            -f docker/ubuntu/Dockerfile \
+            --build-arg APT_MIRROR_IMAGE=apt-mirror-local \
+            --build-context "apt-mirror-local=${RUNNER_TEMP}/mirror/${ARCH}" \
+            --add-host snapshot.ubuntu.com:0.0.0.0 \
+            --add-host archive.ubuntu.com:0.0.0.0 \
+            --add-host security.ubuntu.com:0.0.0.0 \
+            --add-host ports.ubuntu.com:0.0.0.0 \
+            --output type=cacheonly . 2>&1 | tee "${RUNNER_TEMP}/build.log"
+          grep -F 'apt-sources: mirror file:/mirror/' "${RUNNER_TEMP}/build.log"
+          if grep -E 'apt-sources: (snapshot|cache) ' "${RUNNER_TEMP}/build.log"; then
+            echo "::error::an apt phase did not use the mirror"
+            exit 1
+          fi
+
+      - name: Upload the verified mirror
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: apt-mirror-${{ matrix.arch }}
+          path: ${{ runner.temp }}/mirror/${{ matrix.arch }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: Publish
+    needs: [capture]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write  # push the mirror into the existing PRIVATE package
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Check apt mirror package visibility (before push)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private
+
+      - name: Download the verified mirrors
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: apt-mirror-*
+          path: ${{ runner.temp }}/publish
+
+      - name: Check the downloaded trees against their SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/publish"
+          for arch in amd64 arm64; do
+            mv "apt-mirror-${arch}" "${arch}"
+            (cd "${arch}" && sha256sum --strict -c --quiet SHA256SUMS)
+            listed="$(wc -l < "${arch}/SHA256SUMS")"
+            present="$(find "${arch}" -type f ! -name SHA256SUMS | wc -l)"
+            [ "${listed}" -eq "${present}" ] || { echo "::error::${arch}: ${present} files but ${listed} sums"; exit 1; }
+          done
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Record pre-build resource checkpoint
-        id: checkpoint-report
-        continue-on-error: true
-        timeout-minutes: 1
-        run: |
-          set -uo pipefail
-          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
-          mkdir -p "${telemetry_dir}"
-          valid=false
-          if python3 -I -B tasks/py/ci_image_resource_trace.py \
-            --checkpoint \
-            --output "${telemetry_dir}/pre-build.json" \
-            --platform "${IMAGE_PLATFORM}" \
-            --runner "${IMAGE_RUNNER}" \
-            --run-id "${GITHUB_RUN_ID}" \
-            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-            --summary "${GITHUB_STEP_SUMMARY}" \
-            --summary-output "${telemetry_dir}/checkpoint-summary.md"; then
-            hard_timeout_note='- Hard timeout evidence: only a completed pre-build checkpoint upload is a durable artifact while Buildx runs. Flushed numeric frames and live BuildKit progress remain in the job log. The runner-local raw trace and final metadata/summary require post-build finalization and may be absent if the hard timeout terminates the job.'
-            printf '\n%s\n' "${hard_timeout_note}" >> "${telemetry_dir}/checkpoint-summary.md"
-            printf '\n%s\n' "${hard_timeout_note}" >> "${GITHUB_STEP_SUMMARY}"
-            if [[ -s "${telemetry_dir}/pre-build.json" && -s "${telemetry_dir}/checkpoint-summary.md" ]]; then valid=true; fi
-          fi
-          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
-          if [[ "${valid}" != true ]]; then
-            echo "Pre-build checkpoint artifact skipped: required JSON and summary pair is incomplete."
-          fi
-
-      - name: Upload pre-build checkpoint
-        id: checkpoint-upload
-        if: ${{ steps.checkpoint-report.outputs.valid == 'true' }}
-        background: true
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: image-build-checkpoint-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/ci-image-telemetry/pre-build.json
-            ${{ runner.temp }}/ci-image-telemetry/checkpoint-summary.md
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Start runner resource sampling
-        id: sampler
-        background: true
-        continue-on-error: true
-        run: |
-          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
-          mkdir -p "${telemetry_dir}"
-          exec python3 -I -B tasks/py/ci_image_resource_trace.py \
-            --output "${telemetry_dir}/runner-resource.jsonl" \
-            --sampler-status "${telemetry_dir}/sampler-status.json" \
-            --interval 10 \
-            --console-interval 60 \
-            --max-console-frames 62 \
-            </dev/null 2>/dev/null
-
-      # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
-      - name: Build docker/ubuntu/Dockerfile
-        id: image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        env:
-          BUILDKIT_PROGRESS: plain
-        with:
-          context: .
-          file: docker/ubuntu/Dockerfile
-          platforms: ${{ matrix.platform }}
-          push: false
-          tags: dotfiles-v2:ci
-          cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
-          # ignore-error: a failed export must not fail a built image (BuildKit honours it on cache-to only).
-          cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}
-
-      - name: Stop sampling
-        cancel: sampler
-
-      - name: Wait for checkpoint artifact upload
-        wait: checkpoint-upload
-
-      - name: Check post-build telemetry budget
-        id: telemetry-budget
-        if: ${{ always() }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          DEADLINE_START_LOWER_BOUND: ${{ needs.changes.outputs.deadline_lower_bound }}
+      - name: Push the mirror
+        id: push
         run: |
           set -euo pipefail
-          now="$(date +%s)"
-          runner_boot_raw="$(awk '$1 == "btime" && $2 ~ /^[0-9]+$/ { print $2; exit }' /proc/stat || true)"
-          lower_bound=0
+          pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' unix/home/.config/mise/assets/container/apt-snapshot.conf)"
+          [[ "${pin}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+          epoch="$(date -u -d "${pin:0:4}-${pin:4:2}-${pin:6:2}T${pin:9:2}:${pin:11:2}:${pin:13:2}Z" +%s)"
+          SOURCE_DATE_EPOCH="${epoch}" docker buildx build --platform linux/amd64,linux/arm64 \
+            -f docker/apt-mirror/Dockerfile.publish --provenance=false --sbom=false \
+            --output "type=image,name=${MIRROR_PACKAGE}:${pin},push=true,rewrite-timestamp=true,oci-mediatypes=true" \
+            --metadata-file "${RUNNER_TEMP}/meta.json" "${RUNNER_TEMP}/publish"
+          digest="$(python3 -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "${RUNNER_TEMP}/meta.json")"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "${MIRROR_PACKAGE}:${pin}@${digest}"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "### apt mirror published"
+            echo
+            echo "\`${MIRROR_PACKAGE}:${pin}@${digest}\`"
+            echo
+            echo "Pin it: \`mise run deps:apt-mirror pin --digest ${digest}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
-          # The upstream time precedes downstream queueing and runner setup.
-          # The kernel boot time is also a lower bound: this host cannot execute
-          # the job before it boots. Queue delay and warm-host age may cause a
-          # conservative skip; a fresh hosted VM supplies a current bound on reruns.
-          for raw_epoch in "${DEADLINE_START_LOWER_BOUND}" "${runner_boot_raw}"; do
-            if [[ "${raw_epoch}" =~ ^[0-9]{1,12}$ ]]; then
-              epoch=$((10#${raw_epoch}))
-              if (( epoch > 0 && epoch <= now )); then
-                if (( epoch > lower_bound )); then lower_bound="${epoch}"; fi
-              fi
-            fi
-          done
-
-          if (( lower_bound > 0 )); then
-            remaining=$((3600 - (now - lower_bound)))
-          else
-            remaining=0
-          fi
-          fallback=false
-          history=false
-          # Reserve 120s beyond bounded step limits for cleanup and scheduling
-          # (observed post-build cleanup has taken up to 84s).
-          if (( remaining >= 300 )); then fallback=true; fi
-          if (( remaining >= 420 )); then history=true; fi
-          echo "fallback=${fallback}" >> "${GITHUB_OUTPUT}"
-          echo "history=${history}" >> "${GITHUB_OUTPUT}"
-          if [[ "${fallback}" != true ]]; then
-            echo "Fallback telemetry artifact skipped: no valid deadline lower bound or fewer than 300 conservative seconds remain. Check the pre-build checkpoint upload step for artifact availability; job logs retain flushed samples and live BuildKit progress."
-          fi
-          if [[ "${history}" != true ]]; then
-            echo "Optional BuildKit history skipped: no valid deadline lower bound or fewer than 420 conservative seconds remain."
-          fi
-
-      - name: Assemble fallback image telemetry
-        id: fallback-report
-        if: ${{ always() && steps.telemetry-budget.outputs.fallback == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 1
+      - name: Check apt mirror package visibility (after push)
+        if: ${{ always() && steps.push.conclusion != 'skipped' }}
         env:
-          BUILD_OUTCOME: ${{ steps.image.outcome }}
-          BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
-          IMAGE_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.digest'] }}
-          IMAGE_CONFIG_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.config.digest'] }}
-          HISTORY_STATUS: ${{ steps.telemetry-budget.outputs.history == 'true' && 'history-not-collected' || 'history-skipped-deadline' }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
-          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
-          checkout_sha="$(git rev-parse HEAD)"
-          valid=false
-          python3 -I -B tasks/py/ci_image_resource_trace.py \
-            --report \
-            --resource-trace "${telemetry_dir}/runner-resource.jsonl" \
-            --sampler-status "${telemetry_dir}/sampler-status.json" \
-            --metadata-output "${telemetry_dir}/build-metadata.json" \
-            --outcome "${BUILD_OUTCOME}" \
-            --platform "${IMAGE_PLATFORM}" \
-            --runner "${IMAGE_RUNNER}" \
-            --run-id "${GITHUB_RUN_ID}" \
-            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-            --summary "${GITHUB_STEP_SUMMARY}" \
-            --summary-output "${telemetry_dir}/telemetry-summary.md" \
-            --checkout-sha "${checkout_sha}" \
-            --history-status "${HISTORY_STATUS}" \
-            --build-ref "${BUILD_REF}" \
-            --image-digest "${IMAGE_DIGEST}" \
-            --image-config-digest "${IMAGE_CONFIG_DIGEST}" && \
-            [[ -s "${telemetry_dir}/build-metadata.json" && -s "${telemetry_dir}/telemetry-summary.md" ]] && valid=true
-          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
-          if [[ "${valid}" != true ]]; then
-            echo "Fallback telemetry artifact skipped: required JSON and summary pair is incomplete."
+          if ! python3 -I -B tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private; then
+            echo "::error::the apt mirror package is not private after the push; set it private now"
+            exit 1
           fi
 
-      - name: Upload fallback image telemetry artifact
-        if: ${{ always() && steps.fallback-report.outputs.valid == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: image-build-telemetry-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/ci-image-telemetry/build-metadata.json
-            ${{ runner.temp }}/ci-image-telemetry/runner-resource.jsonl
-            ${{ runner.temp }}/ci-image-telemetry/telemetry-summary.md
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Collect optional bounded BuildKit history
-        id: history-report
-        if: ${{ always() && steps.telemetry-budget.outputs.history == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
-          CACHE_EXPORT_CONFIGURED: ${{ env.IMAGE_CACHE_EXPORT == 'true' }}
-        run: |
-          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
-          python3 -I -B tasks/py/ci_image_resource_trace.py \
-            --history-report \
-            --history-output "${telemetry_dir}/buildkit-history.json" \
-            --history-timeout-seconds 35 \
-            --summary "${GITHUB_STEP_SUMMARY}" \
-            --summary-output "${telemetry_dir}/buildkit-history-summary.md" \
-            --build-ref "${BUILD_REF}" \
-            --run-id "${GITHUB_RUN_ID}" \
-            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-            --platform "${IMAGE_PLATFORM}" \
-            --runner "${IMAGE_RUNNER}" \
-            --image-export-configured false \
-            --cache-export-configured "${CACHE_EXPORT_CONFIGURED}" \
-            --cache-import-configured true
-
-          valid=false
-          if [[ -s "${telemetry_dir}/buildkit-history.json" && -s "${telemetry_dir}/buildkit-history-summary.md" ]]; then valid=true; fi
-          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
-          if [[ "${valid}" != true ]]; then
-            echo "Optional history artifact skipped: required JSON and summary pair is incomplete."
-          fi
-
-      - name: Upload optional BuildKit history artifact
-        if: ${{ always() && steps.history-report.outputs.valid == 'true' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: image-build-history-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/ci-image-telemetry/buildkit-history.json
-            ${{ runner.temp }}/ci-image-telemetry/buildkit-history-summary.md
-          if-no-files-found: warn
-          retention-days: 14
-
-  compose-config:
-    name: Compose Config
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}
-    runs-on: ubuntu-26.04
+  bootstrap:
+    name: Bootstrap placeholder
+    if: ${{ inputs.mode == 'bootstrap' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: write  # creates the package once; the lead sets it private right after
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Validate every compose file
-        run: |
-          shopt -s nullglob
-          files=(docker/*/compose.yaml)
-          [[ ${#files[@]} -gt 0 ]] || { echo "no compose files found" >&2; exit 1; }
-          for f in "${files[@]}"; do
-            echo "docker compose config: ${f}"
-            docker compose -f "${f}" config --quiet
-          done
+      - name: Package API before the push (expect 404)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private || true
 
-  # The only job with packages: write. Same steps as image-build through the YAML anchors.
-  image-build-export:
-    # Same display name as image-build (only one of them runs per event) so ci_metrics keeps main's builds.
-    name: Image Build (${{ matrix.platform }})
-    needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: write  # export the GHCR layer cache (the only writer)
-    strategy: *image-build-strategy
-    env:
-      DOCKER_BUILD_SUMMARY: 'false'
-      DOCKER_BUILD_RECORD_UPLOAD: 'false'
-      IMAGE_PLATFORM: ${{ matrix.platform }}
-      IMAGE_RUNNER: ${{ matrix.runner }}
-      IMAGE_CACHE_EXPORT: 'true'
-    steps: *image-build-steps
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-  # Fail closed on secrets or private paths in an exported cache before the package is made public.
-  image-cache-leak-scan:
-    name: Image Cache Leak Scan (${{ matrix.scope }})
-    needs: [image-build-export]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export && needs.image-build-export.result == 'success' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    # The private patterns are an environment secret: only this job can read them.
-    environment: image-cache-leak-scan
-    permissions:
-      contents: read
-      packages: read  # pull the exported cache layers to scan them
-    strategy:
-      fail-fast: false
-      matrix:
-        scope: [image-amd64, image-arm64]
-    env:
-      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
-      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
-          persist-credentials: false
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
-      - name: Set up mise
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
-        with:
-          version: 2026.12.2
-          cache: false
-          install: false
-
-      - name: Install locked betterleaks
-        env:
-          MISE_GITHUB_TOKEN: ${{ github.token }}
+      - name: Push the content-free placeholder
         run: |
-          mise trust --all
-          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
-          mise -C unix/home/.config/mise exec -- betterleaks version
+          set -euo pipefail
+          ctx="${RUNNER_TEMP}/placeholder"
+          mkdir -p "${ctx}"
+          printf 'FROM scratch\nLABEL org.opencontainers.image.description="G26 bootstrap placeholder, no content"\n' > "${ctx}/Dockerfile"
+          docker buildx build --provenance=false --sbom=false --output "type=image,name=${MIRROR_PACKAGE}:bootstrap,push=true" "${ctx}"
+          docker buildx imagetools inspect "${MIRROR_PACKAGE}:bootstrap"
 
-      - name: Scan every exported cache layer
+      - name: Package API after the push (GITHUB_TOKEN read proof)
         env:
-          GHCR_TOKEN: ${{ github.token }}
-          GHCR_USER: ${{ github.actor }}
-          IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}
-          CACHE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
-        run: |
-          python3 -I -B tasks/py/ci_cache_leak_scan.py \
-            --ref "${CACHE_REF}" \
-            --workdir "${RUNNER_TEMP}/cache-leak-scan" \
-            --betterleaks "$(mise -C unix/home/.config/mise which betterleaks)" \
-            --config .betterleaks.toml \
-            --summary "${GITHUB_STEP_SUMMARY}"
-
-  # One stable required-check name over the matrix legs and the compose validation.
-  image-build-gate:
-    name: Image Build
-    if: ${{ always() }}
-    needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require every image build and compose check to pass
-        env:
-          CHANGES: ${{ needs.changes.result }}
-          IMAGE: ${{ needs.changes.outputs.image }}
-          READ_BUILD: ${{ needs.image-build.result }}
-          EXPORT_BUILD: ${{ needs.image-build-export.result }}
-          LEAK_SCAN: ${{ needs.image-cache-leak-scan.result }}
-          COMPOSE: ${{ needs.compose-config.result }}
-        run: |
-          echo "changes=${CHANGES} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} compose=${COMPOSE}"
-          [[ "${CHANGES}" == "success" ]] || exit 1
-          # Exactly one of the reader and exporter builds runs; the other is skipped by its event condition.
-          if [[ "${READ_BUILD}" == "skipped" ]]; then BUILD="${EXPORT_BUILD}";
-          elif [[ "${EXPORT_BUILD}" == "skipped" ]]; then BUILD="${READ_BUILD}";
-          else BUILD=failure; fi
-          [[ "${LEAK_SCAN}" == "success" || "${LEAK_SCAN}" == "skipped" ]] || exit 1
-          for r in "${BUILD}" "${COMPOSE}"; do
-            # A skip passes only when the classifier explicitly said image=false.
-            if [[ "${r}" == "skipped" && "${IMAGE}" == "false" ]]; then continue; fi
-            [[ "${r}" == "success" ]] || exit 1
-          done
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private || true
