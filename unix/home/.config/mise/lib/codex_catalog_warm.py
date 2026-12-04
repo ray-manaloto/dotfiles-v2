@@ -14,7 +14,6 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
-import mmap
 import os
 import re
 import signal
@@ -35,8 +34,16 @@ LOG_KEEP_BYTES = 64 * 1024
 BACKOFF_BASE = timedelta(minutes=10)
 BACKOFF_CAP = timedelta(hours=3)
 BACKOFF_FILE = "backoff.json"
-# One JSON token: a string (with escapes) or a structural character. Numbers and literals are skipped.
-_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\]:,]')
+_STR = rb'"[^"\\]*(?:\\.[^"\\]*)*'
+# One JSON token: a complete string, a structural character, or (group "open") a string left unterminated
+# at the end of the buffer, which the next chunk completes. Numbers and literals are skipped.
+_TOKEN = re.compile(
+    rb"(?P<str>" + _STR + rb'")|(?P<punct>[{}\[\]:,])|(?P<open>' + _STR + rb"\\?\Z)"
+)
+CHUNK_BYTES = 1024 * 1024
+MAX_TOKEN_BYTES = (
+    8 * 1024 * 1024
+)  # one string longer than this is not a catalog; give up (None)
 _KEY = b'"fetched_at"'
 
 
@@ -57,51 +64,61 @@ def parse_stamp(text: str) -> datetime:
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
-def _scan_fetched_at(data: mmap.mmap) -> str | None:
-    """Walk JSON tokens tracking depth; return the string value of the top-level `fetched_at` key."""
+def read_fetched_at(path: Path) -> str | None:
+    """Top-level `fetched_at` string of a catalog cache file, or None.
+
+    The files are ~120 MB, so they are read in 1 MiB chunks (never loaded whole) and walked token by token,
+    tracking object depth, so only the top-level key counts wherever it sits; the tokenizer state and an
+    unterminated string carry across chunks. The walk stops at the first hit: in the real cache it is the
+    second key, so the cost is one chunk; only a file with the key after the payload pays for a full scan.
+    Plain buffered reads: a file truncated or rewritten mid-scan just reads as EOF (a memory map would SIGBUS).
+    """
     depth = 0
     expect_key = False
     key = None
     want_value = False
-    for match in _TOKEN.finditer(data):
-        tok = match.group()
-        if tok == b"{" or tok == b"[":
-            depth += 1
-            expect_key = tok == b"{" and depth == 1
-            want_value = False
-        elif tok == b"}" or tok == b"]":
-            depth -= 1
-            want_value = False
-        elif tok == b",":
-            expect_key = depth == 1
-            want_value = False
-        elif tok == b":":
-            want_value = depth == 1 and key == _KEY
-        elif depth == 1:  # a string at the top level: a key or a value
-            if expect_key:
-                key, expect_key = tok, False
-            elif want_value:
-                return json.loads(tok.decode("utf-8"))
-        else:
-            want_value = False
-    return None
-
-
-def read_fetched_at(path: Path) -> str | None:
-    """Top-level `fetched_at` string of a catalog cache file, or None.
-
-    The files are ~120 MB, so the file is memory-mapped (never loaded) and walked token by token,
-    tracking object depth, so only the top-level key counts wherever it sits. The walk stops at the
-    first hit: in the real cache it is the second key, so the cost is a few bytes; only a file with
-    the key after the payload pays for a full scan.
-    """
+    carry = b""
     try:
-        with (
-            open(path, "rb") as handle,
-            mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data,
-        ):
-            return _scan_fetched_at(data)
-    except (OSError, ValueError):  # unreadable, empty (mmap) or undecodable
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(CHUNK_BYTES)
+                if not chunk:
+                    return None  # EOF (or truncated mid-scan): no fetched_at found
+                buf = carry + chunk
+                last = None
+                for match in _TOKEN.finditer(buf):
+                    last = match
+                    kind = match.lastgroup
+                    if kind == "open":
+                        break
+                    tok = match.group()
+                    if kind == "punct":
+                        if tok == b"{" or tok == b"[":
+                            depth += 1
+                            expect_key = tok == b"{" and depth == 1
+                            want_value = False
+                        elif tok == b"}" or tok == b"]":
+                            depth -= 1
+                            want_value = False
+                        elif tok == b",":
+                            expect_key = depth == 1
+                            want_value = False
+                        else:  # ":"
+                            want_value = depth == 1 and key == _KEY
+                    elif depth == 1:  # a string at the top level: a key or a value
+                        if expect_key:
+                            key, expect_key = tok, False
+                        elif want_value:
+                            return json.loads(tok.decode("utf-8"))
+                    else:
+                        want_value = False
+                if last is not None and last.lastgroup == "open":
+                    carry = buf[last.start() :]
+                    if len(carry) > MAX_TOKEN_BYTES:
+                        return None
+                else:
+                    carry = b""
+    except (OSError, ValueError):  # unreadable or undecodable
         return None
 
 

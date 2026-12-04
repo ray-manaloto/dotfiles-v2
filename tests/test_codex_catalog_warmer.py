@@ -463,3 +463,61 @@ def test_backoff_clamp_follows_the_injected_clock(tmp_path) -> None:
     )
     _, nxt = lib.read_backoff(tmp_path, now=NOW)
     assert nxt == NOW + timedelta(hours=3)
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3, 5, 7, 16, 64])
+def test_fetched_at_found_whatever_the_chunk_boundaries(tmp_path, chunk) -> None:
+    """Strings, escapes and keys split across chunk edges still tokenize identically."""
+    path = tmp_path / "c.json"
+    stamp = "2026-12-04T10:35:22.072072Z"
+    plugins = [{"fetched_at": "x", "n": 'q\\"\\\\"{[,:' + "é" * 3}] * 20
+    path.write_text(
+        json.dumps({"schema_version": 1, "plugins": plugins, "fetched_at": stamp}),
+        encoding="utf-8",
+    )
+    lib = _warm_lib()
+    lib.CHUNK_BYTES = chunk
+    assert lib.read_fetched_at(path) == stamp
+
+
+def test_oversized_unterminated_string_gives_up(tmp_path) -> None:
+    path = tmp_path / "c.json"
+    path.write_bytes(b'{"a": "' + b"x" * 4096)
+    lib = _warm_lib()
+    lib.CHUNK_BYTES = 256
+    lib.MAX_TOKEN_BYTES = 1024
+    assert lib.read_fetched_at(path) is None
+
+
+_TRUNCATE_SCRIPT = """
+import importlib.util, sys, threading, time
+spec = importlib.util.spec_from_file_location("w", sys.argv[1])
+lib = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lib)
+path = sys.argv[2]
+def truncate():
+    time.sleep(0.3)
+    open(path, "r+b").truncate(0)
+threading.Thread(target=truncate, daemon=True).start()
+print(lib.read_fetched_at(__import__("pathlib").Path(path)))
+"""
+
+
+def test_file_truncated_mid_scan_reads_as_no_cache_not_a_crash(tmp_path) -> None:
+    """A rewrite or truncation while the scan runs must end as 'no cache' (a memory map would SIGBUS)."""
+    path = tmp_path / "c.json"
+    plugins = (
+        b'{"id": 1, "name": "plugin"},' * 2_000_000
+    )  # ~56 MB, no top-level fetched_at after it
+    path.write_bytes(b'{"schema_version": 1, "plugins": [' + plugins + b"{}]}")
+    script = tmp_path / "trunc.py"
+    script.write_text(_TRUNCATE_SCRIPT, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(script), str(WARM_LIB), str(path)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stderr)
+    assert proc.stdout.strip() == "None"
