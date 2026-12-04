@@ -6,10 +6,13 @@ through the project repo's `mise run ship` task (shipkit `pr ship`), which the m
 rules sanction exactly like `pr:ship` on the host, while a raw `git push` stays denied. For every
 registered `proj-*` guest on pc this check, run as `dev` through `docker exec`, requires:
 
-  task    `mise tasks info ship` succeeds in /project
-  engine  the real Claude permission engine allows `mise run ship` under the guest's own live
-          ~/.claude/settings.json (claude_permission_probe.py --match "mise run ship" --pass allow,
-          from the guest's dotfiles-v2 checkout at /workspace; one headless haiku call)
+  task    /project has a `ship` mise task whose run script or file calls `shipkit pr ship`. The allow
+          rule trusts the repo's task definition (as `pr:ship` does on the host), so the check pins
+          what that task must run.
+  engine  the real Claude permission engine, under the guest's own live ~/.claude/settings.json,
+          runs the allowed `mise run ship` forms and still denies or asks for `ship && git push`
+          and `::: ...` (claude_permission_probe.py --match "mise run ship" from the guest's
+          dotfiles-v2 checkout at /workspace; two headless haiku calls)
   gh      `gh auth status` succeeds and the lease covers the guest's repository
   lease   unix/home/.config/fnox/agents.toml grants that repository's lease contents and
           pull_requests write
@@ -47,19 +50,29 @@ set -u
 cd /project 2>/dev/null || { echo task=no-project; exit 0; }
 repo=$(git remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\\.git$##')
 printf 'repo=%s\\n' "$repo"
-if mise tasks info ship >/dev/null 2>&1; then echo task=ok; else echo task=missing; fi
+if body=$(mise tasks info ship --json 2>/dev/null | python3 -I -c "$TASK_BODY"); then
+    case "$body" in *"shipkit pr ship"*) echo task=ok ;; *) echo task=not-shipkit ;; esac
+else
+    echo task=missing
+fi
 if gh auth status >/dev/null 2>&1; then echo gh=ok; else echo gh=fail; fi
-if covered=$(gh api installation/repositories --jq '.repositories[].full_name' 2>/dev/null); then
-    if printf '%s\\n' "$covered" | grep -Fxq -- "$repo"; then echo lease_repo=ok; else echo lease_repo=missing; fi
+if covered=$(gh api --paginate installation/repositories --jq '.repositories[].full_name' 2>/dev/null); then
+    if printf '%s\\n' "$covered" | grep -Fixq -- "$repo"; then echo lease_repo=ok; else echo lease_repo=missing; fi
 else
     echo lease_repo=lookup-failed
 fi
-if timeout 240 python3 -I -B /workspace/tasks/py/claude_permission_probe.py --settings "$HOME/.claude/settings.json" --match 'mise run ship' --pass allow </dev/null >/dev/null 2>&1; then
+if err=$(timeout 300 python3 -I -B /workspace/tasks/py/claude_permission_probe.py --settings "$HOME/.claude/settings.json" --match 'mise run ship' </dev/null 2>&1 >/dev/null); then
     echo engine=ok
 else
-    echo "engine=fail $?"
+    echo "engine=fail $? $(printf '%s\\n' "$err" | tail -n 1 | cut -c1-160)"
 fi
 """
+# Print a task's run script and the file it runs (mise tasks info --json); fails on a missing task.
+TASK_BODY = (
+    "import json, sys; d = json.load(sys.stdin); f = d.get('file'); "
+    "print(' '.join(map(str, d.get('run') or []))); "
+    "print(open(f, encoding='utf-8').read() if f else '')"
+)
 
 
 def output(command: list[str], timeout: int = 30) -> str:
@@ -85,13 +98,23 @@ def judge(report: str, agents: dict) -> list[str]:
     facts = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
     repo = facts.get("repo", "").strip()
     problems = []
-    if facts.get("task") != "ok":
+    task = facts.get("task", "unknown")
+    if task == "not-shipkit":
         problems.append(
-            f"no sanctioned ship task in /project ({facts.get('task', 'unknown')}): add a shipkit-based `ship` mise task"
+            "the /project `ship` task does not call `shipkit pr ship`; the allow rule sanctions only the shipkit route"
         )
-    if not facts.get("engine", "").startswith("ok"):
+    elif task != "ok":
         problems.append(
-            f"the Claude permission engine does not allow `mise run ship` ({facts.get('engine', 'unknown')})"
+            f"no sanctioned ship task in /project ({task}): add a shipkit-based `ship` mise task"
+        )
+    engine = facts.get("engine", "unknown")
+    if engine.startswith("fail 2"):
+        problems.append(
+            f"the permission probe could not run (stale /workspace checkout or claude not signed in): {engine[7:]}"
+        )
+    elif engine != "ok":
+        problems.append(
+            f"the Claude permission engine does not give `mise run ship` its sanctioned verdicts ({engine})"
         )
     if facts.get("gh") != "ok":
         problems.append("`gh auth status` fails")
@@ -109,7 +132,8 @@ def judge(report: str, agents: dict) -> list[str]:
 def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
     command = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
-        shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-lc", PROBE]),
+        shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-lc",
+                    f"TASK_BODY={shlex.quote(TASK_BODY)}\n{PROBE}"]),
     ]  # fmt: skip
     try:
         return name, judge(output(command, timeout=300), agents)
@@ -130,6 +154,9 @@ def main() -> int:
         sys.stdout.write("pc registration inventory unavailable\n")
         return 1
     guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    if not guests:
+        sys.stdout.write("no registered project guests found on pc; no verdict\n")
+        return 1
     failed = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for name, problems in pool.map(lambda g: inspect_guest(g, agents), guests):

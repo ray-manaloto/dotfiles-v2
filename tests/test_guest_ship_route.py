@@ -46,3 +46,22 @@ def test_lease_must_cover_repo_with_write() -> None:
     assert problems == [
         "agents.toml grants no contents and pull_requests write lease for o/ro"
     ]
+
+
+def test_ship_task_that_bypasses_shipkit_is_named() -> None:
+    problems = judge(GREEN.replace("task=ok", "task=not-shipkit"), AGENTS)
+    assert problems == [
+        "the /project `ship` task does not call `shipkit pr ship`; the allow rule sanctions only the shipkit route"
+    ]
+
+
+def test_probe_that_cannot_run_is_not_reported_as_a_refusal() -> None:
+    problems = judge(GREEN.replace("engine=ok", "engine=fail 2 no such file"), AGENTS)
+    assert problems == [
+        "the permission probe could not run (stale /workspace checkout or claude not signed in): no such file"
+    ]
+
+
+def test_probe_match_without_rows_exits_2_before_any_claude_call() -> None:
+    probe = runpy.run_path(str(REPO_ROOT / "tasks/py/claude_permission_probe.py"))
+    assert probe["main"](["--match", "no-corpus-row-has-this"]) == 2
