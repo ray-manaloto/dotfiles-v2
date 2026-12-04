@@ -1770,7 +1770,12 @@ _IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
 _IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
 _IMAGE_EXPORT_IF = (
     "((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
-    "(github.event_name == 'workflow_dispatch' && inputs.cache_export))"
+    "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+    "&& inputs.cache_export))"
+)
+_IMAGE_SCAN_IF = (
+    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+    "&& inputs.cache_export && needs.image-build-export.result == 'success'"
 )
 
 
@@ -1883,7 +1888,7 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
     if reader and (
         "!(github.event_name == 'push' && github.ref == 'refs/heads/main')"
         not in reader
-        or "!(github.event_name == 'workflow_dispatch' && inputs.cache_export)"
+        or "!(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)"
         not in reader
     ):
         errors.append(
@@ -1893,6 +1898,22 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: job `image-build-export` must run only on `{_IMAGE_EXPORT_IF}`"
         )
+    if exporter and "name: Image Build (${{ matrix.platform }})" not in exporter:
+        errors.append(
+            f"{label}: job `image-build-export` must keep the `Image Build (<platform>)` name ci_metrics reads"
+        )
+    scanner = _workflow_job(text, "image-cache-leak-scan") or ""
+    for needle in (
+        _IMAGE_SCAN_IF,
+        "environment: image-cache-leak-scan",
+        "packages: read",
+        "tasks/py/ci_cache_leak_scan.py",
+    ):
+        if needle not in scanner:
+            errors.append(f"{label}: job `image-cache-leak-scan` must carry `{needle}`")
+    _, _, anchored_steps = reader.partition("steps: &image-build-steps")
+    if "docker/login-action@" not in anchored_steps:
+        errors.append(f"{label}: the anchored image build steps must log in to GHCR")
     return errors
 
 

@@ -5818,7 +5818,10 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     )
     assert any(
         "must run only on" in e
-        for e in errors_for(" && inputs.cache_export)) }}", " || true)) }}")
+        for e in errors_for(
+            " && github.ref == 'refs/heads/main' && inputs.cache_export)) }}",
+            " && inputs.cache_export)) }}",
+        )
     )
     assert any(
         "mode=max" in e

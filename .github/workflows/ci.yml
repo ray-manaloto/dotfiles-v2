@@ -17,7 +17,7 @@ on:
         required: false
         type: string
       cache_export:
-        description: Export the image layer cache to GHCR and leak-scan it (owner dispatch only; autofix never sets it)
+        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only; autofix never sets it)
         required: false
         default: false
         type: boolean
@@ -228,12 +228,12 @@ jobs:
   # The BuildKit layer cache lives in GHCR (ghcr.io/ray-manaloto/dotfiles-v2-buildcache:image-<arch>),
   # outside the 10 GB Actions cache, whose LRU eviction deleted blobs main's gha index still named.
   # Readers (PRs, merge groups, plain dispatches) get packages: read and never export. Only
-  # image-build-export (a push to main, or a dispatch with cache_export) holds packages: write;
+  # image-build-export (a push to main, or a cache_export dispatch of main) holds packages: write;
   # it runs the same anchored steps. Pinned by doctor image-build-cache.
   image-build:
     name: Image Build (${{ matrix.platform }})
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && inputs.cache_export) }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -523,9 +523,10 @@ jobs:
 
   # The only job with packages: write. Same steps as image-build through the YAML anchors.
   image-build-export:
-    name: Image Build Export (${{ matrix.platform }})
+    # Same display name as image-build (only one of them runs per event) so ci_metrics keeps main's builds.
+    name: Image Build (${{ matrix.platform }})
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.cache_export)) }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -544,7 +545,7 @@ jobs:
   image-cache-leak-scan:
     name: Image Cache Leak Scan (${{ matrix.scope }})
     needs: [image-build-export]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.cache_export && needs.image-build-export.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export && needs.image-build-export.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     # The private patterns are an environment secret: only this job can read them.

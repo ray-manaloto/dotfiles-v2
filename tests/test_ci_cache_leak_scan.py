@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import io
 import json
 import shutil
 import tarfile
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -81,27 +83,51 @@ def test_extract_layer_flags_private_paths_and_skips_unsafe_members(
         gzip.GzipFile(fileobj=io.BytesIO(data)), tmp_path, [PRIVATE.encode()]
     )
     assert files == 3
-    assert hits == {"private": ["opt/tool/config"], "mac-home": ["usr/lib/vendor.so"]}
+    assert hits == {
+        "private": ["opt/tool/config"],
+        "mac-home": ["usr/lib/vendor.so"],
+        "large": [],
+    }
     assert not (tmp_path.parent / "escape").exists()
     assert not (tmp_path / "etc" / "link").exists()
 
 
-def _fake_registry(monkeypatch: pytest.MonkeyPatch, blobs: dict[str, bytes]) -> None:
+def _digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _fake_registry(
+    monkeypatch: pytest.MonkeyPatch,
+    blobs: list[bytes],
+    *,
+    config: bytes = b'{"layers": []}',
+    served: dict[str, bytes] | None = None,
+) -> None:
     layers = [
         {
             "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-            "digest": digest,
+            "digest": _digest(data),
             "size": len(data),
         }
-        for digest, data in blobs.items()
+        for data in blobs
     ]
+    manifest = {
+        "config": {
+            "mediaType": "application/vnd.buildkit.cacheconfig.v0",
+            "digest": _digest(config),
+            "size": len(config),
+        },
+        "layers": layers,
+    }
+    store = {_digest(data): data for data in [*blobs, config]}
+    store.update(served or {})
 
     def fake_open(url: str, _headers: dict[str, str]) -> Any:
         if "/token?" in url:
             return io.BytesIO(json.dumps({"token": "t"}).encode())
         if "/manifests/" in url:
-            return io.BytesIO(json.dumps({"layers": layers}).encode())
-        return io.BytesIO(blobs[url.rsplit("/", 1)[1]])
+            return io.BytesIO(json.dumps(manifest).encode())
+        return io.BytesIO(store[url.rsplit("/", 1)[1]])
 
     monkeypatch.setattr(scan_mod, "_open", fake_open)
 
@@ -125,12 +151,12 @@ def test_scan_fails_closed_on_a_secret_and_never_prints_it(
     monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", PRIVATE)
     _fake_registry(
         monkeypatch,
-        {
-            "sha256:" + "1" * 64: layer({"etc/clean.txt": b"hello\n"}),
-            "sha256:" + "2" * 64: layer(
+        [
+            layer({"etc/clean.txt": b"hello\n"}),
+            layer(
                 {"home/dev/.config/token.env": f"GITHUB_TOKEN={FAKE_KEY}\n".encode()}
             ),
-        },
+        ],
     )
     assert scan_mod.scan(_args(tmp_path)) == 1
     out = capsys.readouterr().out
@@ -144,12 +170,55 @@ def test_scan_fails_closed_on_a_secret_and_never_prints_it(
 def test_scan_passes_clean_layers_and_refuses_without_private_patterns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _fake_registry(
-        monkeypatch, {"sha256:" + "3" * 64: layer({"etc/clean.txt": b"hello\n"})}
-    )
+    _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
     monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", PRIVATE)
     assert scan_mod.scan(_args(tmp_path)) == 0
     assert "PASS" in capsys.readouterr().out
     monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", "")
     assert scan_mod.scan(_args(tmp_path)) == 1
     assert "IMAGE_CACHE_PRIVATE_PATTERNS is unset" in capsys.readouterr().err
+
+
+def test_scan_fails_on_a_tampered_blob_or_private_cache_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", PRIVATE)
+    clean = layer({"etc/clean.txt": b"hello\n"})
+    _fake_registry(
+        monkeypatch, [clean], served={_digest(clean): layer({"etc/x": b"other\n"})}
+    )
+    assert scan_mod.main(vars_to_argv(_args(tmp_path))) == 1
+    assert "failed its digest or size check" in capsys.readouterr().err
+
+    _fake_registry(
+        monkeypatch, [clean], config=b'{"source": "' + PRIVATE.encode() + b'"}'
+    )
+    assert scan_mod.scan(_args(tmp_path)) == 1
+    assert "private pattern in cache config" in capsys.readouterr().out
+
+
+def vars_to_argv(args: argparse.Namespace) -> list[str]:
+    return [
+        f"--{key}={value}" for key, value in vars(args).items() if value is not None
+    ]
+
+
+def test_redirect_to_another_host_drops_the_registry_token() -> None:
+    handler = scan_mod._SameHostAuthRedirect()
+    request = urllib.request.Request(
+        "https://ghcr.io/v2/o/r/blobs/sha256:aa",
+        headers={"Authorization": "Bearer t"},
+    )
+    cdn = handler.redirect_request(
+        request,
+        None,
+        307,
+        "Temporary Redirect",
+        {},
+        "https://pkg-cdn.example/blob?sig=1",
+    )
+    assert cdn is not None and not cdn.has_header("Authorization")
+    same = handler.redirect_request(
+        request, None, 307, "Temporary Redirect", {}, "https://ghcr.io/v2/o/r/blobs/x"
+    )
+    assert same is not None and same.get_header("Authorization") == "Bearer t"
