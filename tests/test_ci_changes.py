@@ -295,6 +295,13 @@ def test_image_inputs_still_run_image_build(monkeypatch, path):
     assert ci.classify([path])["image"] is True
 
 
+@pytest.mark.parametrize("source", [".", "./", "./a", "/abs", "../a", "a/*", ""])
+def test_copy_sources_refuses_sources_it_cannot_turn_into_a_prefix(source):
+    """A whole-context or relative-dot COPY source is unprovable: callers must fail open to a build."""
+    images = load_module("image_inputs")
+    assert images.copy_sources(f"FROM a\nCOPY {source} /x\n") is None
+
+
 def test_an_unreadable_dockerfile_fails_open(tmp_path):
     result = ci.classify([f"{MISE}/tasks/codex/hook-probe"], root=tmp_path)
     assert result["image"] is True

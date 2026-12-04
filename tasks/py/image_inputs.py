@@ -63,6 +63,8 @@ def copy_sources(recipe: str) -> list[str] | None:
                 not re.fullmatch(r"[\w./ -]+", source)
                 or ".." in Path(source).parts
                 or source.startswith("/")
+                or source.rstrip("/") in {"", "."}
+                or source.startswith("./")
             ):
                 return None
             sources.append(source)
