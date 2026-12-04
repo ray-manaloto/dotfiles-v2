@@ -6484,7 +6484,7 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
         return [], _skip_reason("Claude permission drift is a live-host check")
     live_settings = Path.home() / ".claude/settings.json"
     if not live_settings.exists():
-        if shutil.which("claude"):
+        if shutil.which("claude") or (Path.home() / ".local/bin/claude").exists():
             return [
                 "claude-permission-drift: ~/.claude/settings.json is missing while `claude` is installed; "
                 "apply the managed settings (`mise dotfiles apply`) so the sanctioned publish allows exist"
@@ -6499,12 +6499,23 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
             "permissions", {}
         )
         live = json.loads(live_settings.read_text(encoding="utf-8"))
+        if not isinstance(live, dict):
+            raise ValueError("live settings are not a JSON object")
+        corpus = lib.load_corpus(repo_root)
     except (OSError, ImportError, ValueError, AttributeError) as exc:
         return [
             f"claude-permission-drift: cannot compare live Claude permissions: {exc}"
         ], ""
-    errors = lib.live_drift_errors("~/.claude/settings.json", live, managed)
-    return errors, "live Claude permissions carry every managed rule"
+    label = "~/.claude/settings.json"
+    live_perm = live.get("permissions")
+    errors = lib.live_drift_errors(label, live, managed)
+    # Presence is not enough: a stray live ask or deny beats an allow, so evaluate the corpus on the live rules too.
+    errors += lib.corpus_errors(
+        label, live_perm if isinstance(live_perm, dict) else {}, corpus
+    )
+    return list(dict.fromkeys(errors)), (
+        "live Claude permissions carry every managed rule and the sanctioned publish allows"
+    )
 
 
 def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:

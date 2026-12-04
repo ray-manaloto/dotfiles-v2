@@ -6000,3 +6000,19 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert doc_mod.check_image_build_cache(tmp_path) == [
         "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
     ]
+
+
+def test_claude_permission_drift_missing_settings_fails_when_claude_installed(
+    tmp_path, monkeypatch
+) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+    assert mod.check_claude_permission_drift(repo_root)[0] == []
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    (tmp_path / ".local/bin/claude").write_text("", encoding="utf-8")
+    errors, _ = mod.check_claude_permission_drift(repo_root)
+    assert errors and "sanctioned publish allows" in errors[0]
