@@ -4,10 +4,38 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
-   find or open the PR → wait → bot sweep → verdict. Managed Claude settings deny every direct push (`Bash(* push *)`
+   find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
+   Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
+   exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
+   Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
+   non-draft open and ready-for-review events. Batch review fixes into one push per reviewed head.
+   Managed Claude settings deny every direct push (`Bash(* push *)`
    and `Bash(* push)`), matched on the Bash command text: keep the standalone word `push` out of the `pr:ship --title`
    argument (put detail in the body file), or the deny blocks the `pr:ship` call itself.
    **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
+   - For the standing agy reviewer, write `<slug>-<sha8>.json` in `$HOME/dev/tmp/agy-review-queue/`.
+     Include `worktree`, full `sha`, `base`, `plan_id`, `requester_tab` and `brief`. All Codex pre-push
+     reviews go to the two standing agy tabs. Each handles up to three requests concurrently. Discover
+     the live tabs and ring an available reviewer's one-line doorbell. Before starting, the reviewer
+     atomically renames the request to `<slug>-<sha8>.claimed-<tab>.json`, checks HEAD, writes
+     `.planning/<plan_id>/reviews/agy-stage1-<full-sha>.md` and returns a sibling `<slug>-<sha8>.result.json`
+     with the verdict, full 40-character `sha`, report path and severity counts. Promotion and merge both
+     check the full SHA, the recorded report digest and its full-SHA path. A legacy PASS requires a fresh review.
+     Record the passing pool report with its original filename. Promotion requires a review of the current head,
+     including after a clean merge. If the request remains unclaimed for **over 30 minutes**, the shepherd may
+     route it to `mise run review:stage1`. Record that report with
+     `--summary 'review:stage1 fallback: agy request unclaimed for N seconds'`, replacing N with the
+     observed elapsed seconds. A claimed review continues in the pool unless its engine is depleted.
+     Under the D24 amendment, quota or subscription depletion has its own route. The lead or shepherd records
+     `verdict: REROUTED`, `reason: quota-depleted`, the full `sha` and a `depleted` object in the sibling result
+     file. Each depleted engine maps to its known reset time (ISO 8601 with a time zone), or JSON `null` if unknown.
+     For example, `{"agy":null}` selects Codex, `{"codex":null}` selects agy, and both keys select Claude.
+     The independent fallback reviewer sets the findings block's `reviewer` to exactly `codex`, `agy`, or
+     `claude`. Recording the passing report stores that engine in the receipt. Promotion checks the selected
+     engine and full SHA against the reroute. At merge, the gate rechecks the receipt commit, tree and
+     report digest, then verifies the recorded timeout or the depleted engines and selected reviewer.
+     Promotion binds the accepted quota result's SHA-256 digest to the Stage 1 receipt. The same result
+     must still be present at merge, including when a different harness finishes the PR.
    - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
    - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.
@@ -30,7 +58,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
    `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each id is in `--ack-comments`);
    the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
-   The OpenAI gate refuses while the `openai-pr-review.yml` run for the sha is queued or in progress (no override), refuses open critical/high/medium
+   The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
+   on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
+   If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
+   A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
    `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
@@ -47,7 +78,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
    `.venv` stale after a `uv.lock` or `pyproject.toml` change (bounded, warn-only, so `py-deps-fresh` passes on the next
-   hk run), removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
+   hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
    `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
    already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
    on `main`); fix those on `main`. After the roadmap check, it re-applies rendered dotfiles through `tasks/pr/land-dotfiles --apply`: when

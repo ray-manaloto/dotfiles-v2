@@ -4,6 +4,8 @@
 # by config.vm.toml + 90-mise.zsh.
 
 [env]
+# Also loaded on the Tart VM (auto_env adds macos there).
+SCCACHE_DIR = { default = "{{ xdg_cache_home }}/sccache" }
 HERMES_TUI_DIR = "{{ env.HOME }}/.local/share/hermes-cli.noindex/tui"
 HOMEBREW_PREFIX = "{{ system_brew_prefix }}"
 # python.org framework builds (/usr/local/bin/python3) ship an empty openssl dir, so TLS fails with

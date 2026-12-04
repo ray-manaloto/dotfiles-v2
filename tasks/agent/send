@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-#MISE description="Send a file reference to a local Herdr agent"
-#USAGE arg "<tab>" help="Local Herdr terminal ID"
-#USAGE flag "--file <path>" required=#true help="Existing message file"
+#MISE description="Send a file reference to a local Herdr agent, or report and cancel queued sends"
+#USAGE arg "[tab]" help="Local Herdr terminal ID (omit with --report or --cancel)"
+#USAGE flag "--file <path>" help="Existing message file (required with a tab)"
 #USAGE flag "--interrupt" help="Interrupt the checked agent before delivery"
 #USAGE flag "--dry-run" help="Validate without interrupting or sending"
+#USAGE flag "--when-idle" help="Wait in the foreground until the target is idle (or done), then send once"
+#USAGE flag "--ttl <duration>" help="--when-idle deadline such as 30m or 2h (default 2h, at most 24h)"
+#USAGE flag "--cancel <id>" help="Cancel a pending or undelivered send by its ID from --report"
+#USAGE flag "--reason <text>" help="Reason recorded with --cancel (default superseded)"
+#USAGE flag "--report" help="List pending, stranded and undelivered sends with their age"
+#USAGE flag "--json" help="JSON output for --report"
 set -euo pipefail
 exec "${HOME}/.local/bin/agent-send" "$@"

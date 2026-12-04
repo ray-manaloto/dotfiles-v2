@@ -32,4 +32,22 @@ another reviewer when depth exceeds three times the live reviewer count.
 When `agent:send` encounters an owner dialog (exit 9), it copies the requested
 message file into `~/.local/state/dotfiles-v2/agent-inbox/<target>/<timestamp>.md`
 and reports `DELIVERY-DEFERRED`. The shepherd can deliver that file once the
-dialog closes and remove it from the inbox after confirming receipt.
+dialog closes and remove it from the inbox after confirming receipt. It does so
+whether the dialog was seen before the send or Herdr refused the paste.
+
+Every non-dry-run outcome also appends a receipt to
+`~/.local/state/dotfiles-v2/agent-send/receipts.jsonl`. Each receipt holds the
+send ID, outcome, timestamp, target, file and SHA-256. The SHA-256 covers the
+file as it was when sent. The agent receives only the path and reads the file
+later, so write a new file for changed instructions rather than editing one that
+has already been sent. `agent-send --report`
+lists the following, with each entry's age:
+
+- sends still waiting under `--when-idle`;
+- stranded sends, whose waiter exited without a receipt;
+- refused or expired sends with no later delivery of the same file to the same
+  target;
+- the inbox entries.
+
+Run the report when a lead tab ends, because a waiter started from it ends with
+it.

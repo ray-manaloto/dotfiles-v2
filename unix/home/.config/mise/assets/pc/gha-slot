@@ -45,6 +45,11 @@ TOOLCHAINS_WORKFLOW='ray-manaloto/toolchains/.github/workflows/build.yml@refs/he
 TOOLCHAINS_HOOK=/etc/gha-runner/toolchains-admit.sh
 # The host resolves through the router and Tailscale (both blocked for jobs), so jobs use public resolvers.
 DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
+# A stop waits this long for a running job before the container is removed (the unit's TimeoutStopSec must exceed it).
+DRAIN_SECONDS=${GHA_SLOT_DRAIN_SECONDS:-300}
+# The unit's TimeoutStopSec (480) leaves 150 s after the drain for the delete retries and docker rm: cap the override.
+[[ "$DRAIN_SECONDS" =~ ^[0-9]+$ ]] && (( DRAIN_SECONDS <= 330 )) || DRAIN_SECONDS=330
+STOPPING=0
 
 die() { echo "gha-slot: $*" >&2; exit 1; }
 cfg() { jq -er "$1" "$CONF"; }
@@ -305,7 +310,14 @@ warm() {
   fi
   mapfile -t lim < <(limits)
   # --init: PID 1 in the container passes SIGTERM on, so a slot stop during warm ends it instead of waiting.
-  docker run --rm --init -e container=docker --name "pc-x86-$SLOT-warm-$$" --network "$NET" $DNS_ARGS "${lim[@]}" --log-driver journald --log-opt "tag=gha-slot-$SLOT" \
+  # Backgrounded and waited on so a trapped SIGTERM ends the step now instead of after the install.
+  WARM_NAME="pc-x86-$SLOT-warm-$$"
+  # A warm step that opens a managed service round runs before, never beside, that round's job container, so it
+  # takes the round's own memory allocation. The budget check counts only service-slot-labelled containers that
+  # way; an unlabelled warm (manual `gha-slot warm`) adds on top and can overlap a live round.
+  local warm_labels=()
+  [[ "${WARM_SERVICE_ROUND:-0}" == 1 ]] && warm_labels=(--label "gha-slot.service-slot=$SLOT")
+  docker run --rm --init -e container=docker --name "$WARM_NAME" "${warm_labels[@]}" --network "$NET" $DNS_ARGS "${lim[@]}" --log-driver journald --log-opt "tag=gha-slot-$SLOT" \
     -v "$TOOLS:/cache/mise" "${mounts[@]}" "${envs[@]}" --entrypoint bash "$IMAGE" -c '
       set -euo pipefail
       export MISE_DATA_DIR=/cache/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_STATE_DIR=/tmp/mise-state
@@ -316,12 +328,38 @@ warm() {
       if ! cfgs=$(mise config ls 2>&1); then printf "warm: mise cannot read the repo config:\n%s\n" "$cfgs" >&2; exit 1; fi
       if grep -q /tmp/repo <<<"$cfgs"; then
         mise trust -q -a && mise install && mise reshim && echo "warm: tools ready: $(mise ls --current 2>/dev/null | awk "{print \$1\"@\"\$2}" | tr "\n" " ")"
-      else echo "warm: the repo has no mise config; nothing to install"; fi'
+      else echo "warm: the repo has no mise config; nothing to install"; fi' &
+  BG_PID=$!
+  local rc=0
+  wait "$BG_PID" || rc=$?
+  BG_PID=
+  WARM_NAME=
+  return "$rc"
+}
+
+# A foreground command (or $(...)) defers a trapped SIGTERM until it ends, so a slot stop would sit behind a
+# 180-minute `docker wait`. Run long waits in the background and `wait` for them: the builtin returns at once
+# when a trapped signal arrives. BG_PID is what the exit path stops; BG_OUT is its scratch output file.
+BG_PID=
+BG_OUT=
+WARM_NAME=
+wait_container() { # $1 = container id; sets WAIT_RESULT to the exit status docker wait printed
+  local rc=0
+  BG_OUT=$(mktemp "$STATE/wait.XXXXXX") || die "cannot create a scratch file for docker wait"
+  timeout --kill-after=5s "$((MAXMIN * 60))" docker wait "$1" >"$BG_OUT" &
+  BG_PID=$!
+  wait "$BG_PID" || rc=$?
+  BG_PID=
+  WAIT_RESULT=$(<"$BG_OUT")
+  rm -f "$BG_OUT"
+  BG_OUT=
+  return "$rc"
 }
 
 wait_for_runner() {
   local cid=$1 rc=0 result
-  result=$(timeout --kill-after=5s "$((MAXMIN * 60))" docker wait "$cid") || rc=$?
+  wait_container "$cid" || rc=$?
+  result=$WAIT_RESULT
   case "$rc" in
     0)
       [[ "$result" =~ ^[0-9]+$ ]] || die "docker wait returned an invalid container exit status for $SLOT"
@@ -352,7 +390,8 @@ wait_for_runner() {
   # The idle deadline starts when the JIT runner starts listening. An admitted
   # toolchains build gets a separate bounded MAXMIN window to finish.
   rc=0
-  result=$(timeout --kill-after=5s "$((MAXMIN * 60))" docker wait "$cid") || rc=$?
+  wait_container "$cid" || rc=$?
+  result=$WAIT_RESULT
   case "$rc" in
     0)
       [[ "$result" =~ ^[0-9]+$ ]] || die "docker wait returned an invalid container exit status for admitted toolchains job"
@@ -530,7 +569,8 @@ check_toolchains_memory_budget() {
       # Only service rounds carry the provenance label. The exclusive
       # toolchains qualification round is also covered by its candidate
       # reservation; legacy foreground JIT rounds stay additional allocations.
-      # Exec/warm containers with familiar names always add on top.
+      # Exec and manual warm containers with familiar names always add on top;
+      # a service round's warm step carries the label and shares the round's allocation.
       if [[ "$managed_slot" == "$matched_slot" || ( "$matched_slot" == toolchains && -n "$round_id" ) ]]; then
         (( allocation <= 9223372036854775807 - live_round_allocations["$matched_slot"] )) ||
           die "live runner round allocations overflow the budget calculation"
@@ -571,6 +611,7 @@ once() {
   load_slot "$1"
   slot_runtime_lock
   local managed_service_round=0
+  [[ "$DRAIN_SECONDS" =~ ^[0-9]{1,5}$ ]] || die "GHA_SLOT_DRAIN_SECONDS must be whole seconds"
   if [[ "$2" == service ]]; then
     # Only proven systemd rounds get the service provenance label. Preserve
     # legacy foreground use as an additional manual allocation; toolchains
@@ -603,8 +644,49 @@ once() {
   ROUND_CLEANUP_CID=
   ROUND_CLEANUP_RID=
   ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+  delete_runner() { # $1 = runner id; prints the HTTP status. A fresh token: an installation token lasts one hour.
+    local token
+    token=$(app_token) || return 1
+    curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X DELETE \
+      -H @- -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+      "$(cfg .github.api)$RUNNERS/$1" <<<"Authorization: Bearer $token"
+  }
   cleanup() { # safe to run twice, and scoped to this round's container and JIT runner
-    local failed=0 label code
+    local failed=0 label code busy=0 target
+    # Deregister first. GitHub answers 204 for an idle runner and 404 for one that is already gone, so no job can
+    # be assigned to it afterwards; 422 means it is running a job: then wait (bounded) for that job instead of
+    # killing it. A JIT runner deletes itself when its job ends, so the second DELETE is normally a 404.
+    # 204 or 404 means it is gone, so only other failures are logged.
+    if [ -n "$ROUND_CLEANUP_RID" ]; then
+      if ! code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ); then
+        echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID; remove it by hand" >&2
+        failed=1
+      else
+        case "$code" in
+          204|404) ROUND_CLEANUP_RID= ;;
+          422)
+            busy=1
+            (( STOPPING )) || { echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is busy but the round is ending without a stop request; its job will be killed" >&2; failed=1; } ;;
+          *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
+        esac
+      fi
+    fi
+    target=${ROUND_CLEANUP_CID:-$ROUND_CLEANUP_NAME}
+    if (( busy )) && (( STOPPING )) && [[ -n "$target" ]]; then
+      echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is running a job; waiting up to ${DRAIN_SECONDS}s for it to finish" >&2
+      timeout --kill-after=5s "$DRAIN_SECONDS" docker wait "$target" >/dev/null 2>&1 || true
+      # GitHub can report the runner busy for a moment after its job ends, so retry the delete a few times.
+      local _
+      for _ in 1 2 3; do
+        code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
+        [[ "$code" == 204 || "$code" == 404 ]] && break
+        sleep 2
+      done
+      case "$code" in
+        204|404) ROUND_CLEANUP_RID= ;;
+        *) echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID still registered after the drain wait (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
+      esac
+    fi
     if [[ -n "$ROUND_CLEANUP_CID" ]]; then
       if docker rm -f "$ROUND_CLEANUP_CID" >/dev/null 2>&1; then
         ROUND_CLEANUP_CID=
@@ -631,43 +713,37 @@ once() {
         failed=1
       fi
     fi
-    # A JIT runner deletes itself after its job; this only removes one that never got a job. A fresh token,
-    # because an installation token lasts one hour and a runner can wait for a job much longer than that.
-    # 204 or 404 means it is gone (GitHub answers 204 even for an id that no longer exists), so only other
-    # failures are logged.
-    if [ -n "$ROUND_CLEANUP_RID" ]; then
-      local code
-      if ! code=$( { TOKEN=$(app_token) && curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X DELETE \
-        -H @- -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
-        "$(cfg .github.api)$RUNNERS/$ROUND_CLEANUP_RID" <<<"Authorization: Bearer $TOKEN"; } 2>/dev/null ); then
-        echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID; remove it by hand" >&2
-        failed=1
-      else
-        case "$code" in
-          204|404) ROUND_CLEANUP_RID= ;;
-          *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
-        esac
-      fi
-    fi
     return "$failed"
   }
   finish() {
     local status=$?
+    # The cleanup must not be aborted by a repeat signal (systemd sends SIGTERM again when the main process
+    # exits): ignore them for the rest of the round, and stop the background wait that was interrupted.
+    trap '' INT TERM HUP
     trap - EXIT
+    # An interrupted warm step leaves its (--rm) container to the docker daemon: remove it first, so the docker
+    # CLI waiting on it (BG_PID) exits at once instead of holding up the deregistration below.
+    [[ -z "$WARM_NAME" ]] || docker rm -f "$WARM_NAME" >/dev/null 2>&1 || true
+    if [[ -n "$BG_PID" ]]; then
+      kill "$BG_PID" 2>/dev/null || true
+      wait "$BG_PID" 2>/dev/null || true
+      BG_PID=
+    fi
+    [[ -z "$BG_OUT" ]] || rm -f "$BG_OUT"
     cleanup || status=1
     exit "$status"
   }
-  # On SIGTERM/SIGINT (systemctl stop or restart) clean up and leave. A trap that only cleaned up let the run
-  # loop register one more runner before systemd's SIGKILL, which left an orphan container and runner. Set
+  # On SIGTERM/SIGINT (systemctl stop or restart) clean up and leave. `gha-slot run` forwards one SIGTERM to this
+  # process only (the unit uses KillMode=mixed); the long waits are backgrounded so the trap runs at once. Set
   # before the runner is registered, so a signal at any point of the round removes what it made.
-  trap finish EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  trap finish EXIT; trap 'STOPPING=1; exit 130' INT; trap 'STOPPING=1; exit 143' TERM
   TOKEN=$(app_token) || die "cannot get the runner registration token"
   if [[ "$REPO" == toolchains ]]; then
     [[ -f "$TOOLCHAINS_HOOK" && ! -L "$TOOLCHAINS_HOOK" && $(stat -c '%u:%a' "$TOOLCHAINS_HOOK") == 0:555 ]] ||
       die "missing root-owned toolchains admission hook"
     check_toolchains_group
   else
-    warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
+    WARM_SERVICE_ROUND=$managed_service_round warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
   fi
   check_service_fence
   body=$(jq -nc --arg n "$name" --arg l "$LABELS" --argjson g "$GROUP_ID" '{name:$n, runner_group_id:$g, labels:($l|split(",")), work_folder:"_work"}') || die "bad JIT registration parameters"
@@ -921,16 +997,42 @@ case "${1:-}" in
   once) once "${2:-}" "${3:-manual}" ;;
   run)
     slot=${2:-}
-    while true; do
+    # The unit uses KillMode=mixed: systemd signals only this loop, which forwards one SIGTERM to the round so the
+    # round (not systemd) removes its container and deregisters its runner, then leaves. (With the default
+    # control-group mode every process got SIGTERM at once, twice, and cleanup was cut short.)
+    stopping=0 child=0 sleeper=0
+    on_stop() {
+      (( stopping )) && return 0
+      stopping=1
+      # A child that already exited makes kill fail; that must never trip errexit inside the trap.
+      if (( child )); then kill -TERM "$child" 2>/dev/null || true; fi
+      if (( sleeper )); then kill -TERM "$sleeper" 2>/dev/null || true; fi
+      return 0
+    }
+    trap on_stop TERM INT
+    while (( ! stopping )); do
       # Each round runs in a fresh Bash process, so `once` sees errexit enabled
       # even though the loop must catch its status to retry after a transient failure.
-      if "$SELF" once "$slot" service; then
-        :
-      else
-        rc=$?
+      rc=0
+      "$SELF" once "$slot" service & child=$!
+      # A stop that arrived before `child` was set had nothing to forward to.
+      (( ! stopping )) || kill -TERM "$child" 2>/dev/null || true
+      # `wait` returns early when a trapped signal arrives; keep waiting until the round has really exited.
+      while :; do
+        rc=0
+        wait "$child" || rc=$?
+        kill -0 "$child" 2>/dev/null || break
+      done
+      child=0
+      (( stopping )) && break
+      if (( rc )); then
         echo "gha-slot $slot: round failed with status $rc; retry in 30 s" >&2
-        sleep 30 || die "service retry delay was interrupted"
+        sleep 30 & sleeper=$!
+        (( ! stopping )) || kill -TERM "$sleeper" 2>/dev/null || true
+        wait "$sleeper" || true
+        sleeper=0
       fi
-    done ;;
+    done
+    exit 143 ;;
   *) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'; exit 2 ;;
 esac

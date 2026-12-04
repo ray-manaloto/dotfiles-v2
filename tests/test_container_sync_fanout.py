@@ -37,6 +37,7 @@ case " $* " in
   *" container inspect "*)
     case " $* " in
       *" {{.Id}} "*) printf "%s\n" "fake-container-id-1"; exit 0 ;;
+      *'(eq .Destination "/build")'*) cat "$FAKE_DIR/build-volume" 2>/dev/null || echo dotfiles-v2-build; exit 0 ;;
     esac
     [ -z "$FAKE_REQUIRE_ID" ] || case " $* " in *" fake-container-id-1"*) ;; *) exit 1 ;; esac
     if [ -n "${DOCKER_HOST:-}" ]; then cat "$FAKE_DIR/hostconfig-pc.json"; else cat "$FAKE_DIR/hostconfig-mac.json"; fi
@@ -302,6 +303,17 @@ def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
     r = rig.run(target="pc")
     assert r.returncode == expected_rc, _combined(r)
     assert ("container:up --target pc" in r.stderr) == inspect_ok
+    assert not (rig.dir / "exec-pc").exists()
+
+
+@pytest.mark.parametrize("volume", ["", "other-build"])
+def test_build_volume_drift_requests_recreation(rig: Rig, volume: str) -> None:
+    """The sccache store must be the guest's own writable build volume."""
+    (rig.dir / "build-volume").write_text(volume + "\n")
+    r = rig.run(target="pc")
+    assert r.returncode == 5, _combined(r)
+    assert "not the writable dotfiles-v2-build volume" in r.stderr
+    assert "container:up --target pc" in r.stderr
     assert not (rig.dir / "exec-pc").exists()
 
 

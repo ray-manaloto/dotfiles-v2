@@ -51,7 +51,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
       CI runs its own gates. A new commit or merge requires new evidence.
-   2. An independent read-only subagent review of `git diff origin/main...HEAD` (no Agent tool, as in a fork, codex or
+   2. An independent read-only subagent review of `git diff origin/main...HEAD` (Codex uses the [agy reviewer pool](pr-finish.md#pr-finish); no Agent tool, as in a fork or
       agy: `mise run review:stage1 --head <sha> [--round N]` runs the headless `claude -p` reviewer and fails unless its
       report holds the block below); fix every CRITICAL, HIGH and MEDIUM finding,
       then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final report as

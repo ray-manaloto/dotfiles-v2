@@ -17,13 +17,16 @@ ancestor there is nothing to judge here: the hk pre-push `review-receipts` step 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
 import tomllib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -420,9 +423,107 @@ def check_errors_table(
     ]
 
 
+def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
+    if (
+        record.get("verdict") != "REROUTED"
+        or record.get("reason") != "quota-depleted"
+        or record.get("sha") != head
+    ):
+        return None
+    depleted = record.get("depleted")
+    if not isinstance(depleted, dict):
+        return None
+    for reset in depleted.values():
+        if reset is not None and (
+            not isinstance(reset, str) or datetime.fromisoformat(reset).tzinfo is None
+        ):
+            return None
+    return {
+        frozenset({"agy"}): "codex",
+        frozenset({"codex"}): "agy",
+        frozenset({"agy", "codex"}): "claude",
+    }.get(frozenset(depleted))
+
+
+def draft_receipt_error(
+    root: Path, common: Path, head: str, *, merge: bool = False
+) -> str:
+    """Verify the Stage 1 report and its review route at promotion and merge."""
+    entry = load_receipts(common).get(head, {})
+    report = entry.get("review_report") or {}
+    path = root / (report.get("path") or "")
+    queue = Path.home() / "dev/tmp/agy-review-queue"
+    records = {}
+    for result in queue.glob(f"*-{head[:8]}.result.json"):
+        raw = result.read_bytes()
+        records[hashlib.sha256(raw).hexdigest()] = json.loads(raw)
+    results = records.values()
+    pool = path.name.startswith("agy-stage1-")
+    passes = [result for result in results if result.get("verdict") == "PASS"]
+    if (
+        entry.get("commit_sha") != head
+        or entry.get("tree_sha") != _git(root, "rev-parse", "HEAD^{tree}")[1]
+        or not path.is_file()
+        or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
+    ):
+        return f"record Stage 1 for {head} before promotion or merge"
+    if "quota_reroute_sha256" in report:
+        bound = records.get(report["quota_reroute_sha256"], {})
+        reviewer = depletion_reviewer(bound, head)
+        if reviewer and reviewer == report.get("engine"):
+            return ""
+        return "the quota reroute bound to Stage 1 is missing, changed or invalid"
+    if pool or passes:
+        expected = f"agy-stage1-{head}.md"
+        if (
+            path.name == expected
+            and path.resolve().name == expected
+            and any(
+                result.get("sha") == head
+                and Path(result.get("report") or "").name == expected
+                and (root / (result.get("report") or "")).resolve() == path.resolve()
+                for result in passes
+            )
+        ):
+            return ""
+        return "agy PASS requires the full commit SHA and its matching full-SHA report path"
+    if any(result.get("verdict") == "REROUTED" for result in results):
+        for digest, record in records.items():
+            reviewer = depletion_reviewer(record, head)
+            if reviewer and reviewer == report.get("engine"):
+                if not merge:
+                    guard = runpy.run_path(
+                        str(Path(__file__).resolve().parents[2] / GUARD_REL)
+                    )
+                    guard["bind_quota_reroute"](common, head, report, digest)
+                return ""
+        return "quota fallback requires exact-head depletion provenance matching the review engine"
+    summary = entry.get("summary", "")
+    timeout = re.fullmatch(
+        r"review:stage1 fallback: agy request unclaimed for ([0-9]{1,12}) seconds",
+        summary,
+    )
+    if timeout and int(timeout[1]) > 1800:
+        return ""
+    codex_session = any(
+        os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
+    )
+    required = report.get("pool_requested", False)
+    if (
+        required
+        or (not merge and codex_session)
+        or summary.startswith("review:stage1 fallback:")
+    ):
+        return "review requires an exact-head agy PASS, an unclaimed timeout, or the recorded quota fallback engine"
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--draft-receipt", action="store_true")
+    modes.add_argument("--merge-receipt", metavar="SHA")
     parser.add_argument(
         "--base",
         help="Target branch on origin (default: main, or master for legacy repos)",
@@ -430,12 +531,16 @@ def main() -> int:
     args = parser.parse_args()
     rc, top = _git(Path(args.repo), "rev-parse", "--show-toplevel")
     if rc != 0:
+        if args.draft_receipt or args.merge_receipt:
+            return 4
         return 0
     root = Path(top)
     _, head = _git(root, "rev-parse", "HEAD")
     _, branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     _, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not head or not branch.startswith("wt/") or not common:
+        if args.draft_receipt or args.merge_receipt:
+            return 4
         return 0
     bases = [args.base] if args.base is not None else ["main", "master"]
     for name in bases:
@@ -452,6 +557,29 @@ def main() -> int:
                 "expected an existing remote-tracking base distinct from the current branch"
             )
         base = None
+    if args.draft_receipt or args.merge_receipt:
+        if args.merge_receipt and args.merge_receipt != head:
+            sys.stderr.write(
+                "pr:finish: local HEAD differs from the requested merge SHA\n"
+            )
+            return 4
+        try:
+            error = draft_receipt_error(
+                root, Path(common), head, merge=bool(args.merge_receipt)
+            )
+        except (
+            OSError,
+            AttributeError,
+            KeyError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            error = f"unreadable draft promotion receipt: {exc}"
+        if error:
+            sys.stderr.write(f"pr:ship: {error}\n")
+            return 4
+        return 0
     problems = check_stale(root, Path(common), head, branch, base)
     if not problems:
         problems = check_errors_table(root, Path(common), head, base)

@@ -236,7 +236,13 @@ run_phase2_bootstrap() {
 		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
 		# container never prompts (container:sync does the same).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
-		MISE_YES=1 mise -C /workspace deps uv
+		# Create and check SCCACHE_DIR on the mounted /build volume; refs older than the task skip it.
+		if [ -f /workspace/tasks/container/sccache-cache ] &&
+			! mise -E container,linux -C /workspace run -q container:sccache-cache </dev/null; then
+			echo "container:up: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
+			exit 1
+		fi
+		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${rollback}"
 }
 

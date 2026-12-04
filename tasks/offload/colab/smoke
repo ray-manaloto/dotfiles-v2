@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run a secret-free probe on an ephemeral Colab CPU runtime"
+set -euo pipefail
+exec python3 -I -B "${MISE_PROJECT_ROOT:?}/tools/offload/colab_smoke.py"

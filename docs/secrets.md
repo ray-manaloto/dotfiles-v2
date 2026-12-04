@@ -16,9 +16,22 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   tokens limited to one repository each. Add a `[leases.gh-<repo>]` table when a new repository
   gets guests. A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
 - **Writer:** `mise run agents:secrets-write` fills every registered folder under
-  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `claude-oauth-token`, `agy-oauth-token`
-  and `git-identity` (0600, atomic). It skips a guest whose GitHub token is under 30 minutes old.
+  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `gh-token.env`, `claude-oauth-token`, `agy-oauth-token`
+  and `git-identity` (0600, atomic). It skips a guest when both GitHub files match and are under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
+- **GitHub lease migration:** The writer publishes the same repository lease in the legacy raw
+  `gh-token` and the keyed `gh-token.env`. Each file is replaced by rename with mode 0600.
+  If a refresh stops between renames, the next run detects the mismatch even when both files
+  are fresh. To refresh just GitHub credentials for one guest, run
+  `mise run agents:secrets-write --only <guest> --github-only`. New guest readers use
+  `gh-token.env`. During migration the guest gh wrapper falls back to a valid raw
+  lease if the keyed file is absent or malformed and warns once per guest user.
+  Remove this fallback together with the raw writer. During owner-coordinated activation, deploy the writer on the owning host first.
+  Run the GitHub-only refresh for each registration and verify that `gh-token.env` is readable
+  and nonempty through the existing guest mount before syncing that guest to the keyed reader.
+  If publication or verification fails, keep that guest on its current revision.
+  The raw writer can retire in a later change once `mise run doctor:guest-gh-lease-readers` reports
+  zero raw-only consumers and accounts for every registered guest.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
   the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
   `pc:sync` and `host:services`.
@@ -31,7 +44,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
 `/run/agent-secrets` or, in the VM, `/Volumes/My Shared Files/agent-secrets`:
 
 - `CLAUDE_CODE_OAUTH_TOKEN` is exported from `claude-oauth-token`.
-- `gh-token` is never exported: it expires within the hour, and an exported copy would go stale in a
+- `gh-token.env` is never exported: it expires within the hour, and an exported copy would go stale in a
   long-running agent. The guest `gh` is a wrapper, `~/.config/agent-secrets/bin/gh`, put first on `PATH`
   (the image `PATH`, `/etc/profile.d/dotfiles-v2-env.sh`, and `env.sh` in the VM). It reads the file at
   each call and hands the token to the real gh in its environment only, never in argv. git reaches it

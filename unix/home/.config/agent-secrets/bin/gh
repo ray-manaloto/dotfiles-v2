@@ -1,10 +1,27 @@
 #!/bin/sh
 # Guest gh (docs/secrets.md "Guest side"). Guests put this folder ahead of the mise shims; hosts never do.
-# The host rewrites gh-token (a 1-hour GitHub App installation token) every 30 minutes, so the token is
+# The host rewrites gh-token.env (a 1-hour GitHub App installation token) every 30 minutes, so the token is
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
 # `credential.https://github.com.helper = !gh auth git-credential`.
 _as_tok=""
+read_lease() {
+	[ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || return 1
+	{
+		IFS= read -r _as_value || [ -n "${_as_value}" ] || return 1
+		if IFS= read -r _as_extra || [ -n "${_as_extra}" ]; then return 1; fi
+	} <"$1" || return 1
+	if [ "$2" = keyed ]; then
+		case "${_as_value}" in
+		GH_TOKEN=*) _as_value=${_as_value#GH_TOKEN=} ;;
+		*) return 1 ;;
+		esac
+	fi
+	case "${_as_value}" in
+	'' | *[[:space:]=]*) return 1 ;;
+	esac
+	_as_tok=${_as_value}
+}
 if [ "${DOTFILES_GH_TOKEN_OVERRIDE:-}" = 1 ] && [ -n "${GH_TOKEN:-}" ]; then
 	_as_tok="${GH_TOKEN}"
 else
@@ -12,13 +29,17 @@ else
 		if [ "${_as_dir}" != "${AGENT_SECRETS_DIR:-}" ] && [ ! -e "${_as_dir}" ] && [ ! -L "${_as_dir}" ]; then
 			[ "${container:-}" = docker ] && [ "${_as_dir}" = /run/agent-secrets ] || continue
 		fi
-		_as_file="${_as_dir}/gh-token"
-		if [ -f "${_as_file}" ] && [ ! -L "${_as_file}" ] && [ -r "${_as_file}" ]; then
-			IFS= read -r _as_tok <"${_as_file}" || [ -n "${_as_tok}" ]
-		fi
-		if [ -z "${_as_tok}" ]; then
-			echo "gh: guest GitHub lease unavailable (missing or unusable mounted gh-token)" >&2
-			exit 1
+		_as_file="${_as_dir}/gh-token.env"
+		if ! read_lease "${_as_file}" keyed; then
+			if ! read_lease "${_as_dir}/gh-token" raw; then
+				echo "gh: guest GitHub lease unavailable (missing or unusable mounted gh-token.env and gh-token)" >&2
+				exit 1
+			fi
+			_as_state=${XDG_STATE_HOME:-${HOME}/.local/state}/agent-secrets
+			_as_marker=${_as_state}/gh-legacy-warned
+			if (umask 077 && mkdir -p "${_as_state}" && mkdir "${_as_marker}") 2>/dev/null || [ ! -d "${_as_marker}" ]; then
+				echo "gh: using the legacy raw GitHub lease; refresh the host writer" >&2
+			fi
 		fi
 		break
 	done

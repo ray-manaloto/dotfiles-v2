@@ -102,8 +102,8 @@ local `mise.local.toml` stays in place.
 The default dotfiles-v2 guest keeps its writable bind of the Docker host's dedicated
 `~/dev/containers/dotfiles-v2` checkout on pc and Mac. Host sync selects the commit there.
 Guest bootstrap uses `--from-dir /workspace`, links the mise configuration into that checkout,
-and runs `host:trust`. Then `mise -C /workspace deps uv` creates or updates the checkout's
-`.venv`. These writes are visible on the Docker host. D46 treats pc as one trust domain.
+and runs `host:trust`. Then `mise -C /workspace deps` creates or updates the checkout's
+`.venv` and its bun packages. These writes are visible on the Docker host. D46 treats pc as one trust domain.
 D39 project guests keep their own workspace volumes so a project's ordinary checkout operations
 cannot accidentally change the host checkout used by dotfiles-v2 sync.
 
@@ -142,7 +142,7 @@ After merge, `pc:apply-system` installs the files and enables the service throug
 ## GitHub and Claude logins inside a guest
 
 - **gh and git:** the host writes a 1-hour GitHub App installation token, limited to the guest's
-  repository, to `/run/agent-secrets/gh-token` and rewrites it every 30 minutes. The guest's `gh` is a
+  repository, to the raw `gh-token` and keyed `gh-token.env` in the same read-only mount. Both refresh after 30 minutes. The guest's `gh` is a
   wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
