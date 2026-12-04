@@ -5995,6 +5995,25 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
         assert any(
             "changed (normalized sha256" in e for e in errors_for(rel, old, new)
         ), new
+    # Round 3: the whole workflow is pinned (triggers, permissions, env), and so is the CI build step.
+    pkg = "  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n"
+    for rel, old, new in (
+        (wf, "on:\n", "on:\n  push:\n"),
+        (wf, "permissions: {}\n", "permissions: write-all\n"),
+        (
+            wf,
+            pkg,
+            "  # MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n  MIRROR_PACKAGE: ghcr.io/x/y\n",
+        ),
+        (
+            ci,
+            "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}\n",
+            "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}\n            APT_MIRROR_IMAGE=scratch\n",
+        ),
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(rel, old, new)
+        ), new
     # Comments are not part of the pinned text.
     assert (
         errors_for(wf, "    name: Publish\n", "    name: Publish\n    # a note\n") == []

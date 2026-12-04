@@ -1805,14 +1805,14 @@ _APT_WORK_RE = re.compile(
 _RUN_RE = re.compile(r"^\s*(?:ONBUILD\s+)?RUN\b", re.IGNORECASE)
 _MOUNT_FLAG_RE = re.compile(r"--mount=\S+")
 _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
-# Reviewed copies (`_normalized_digest`) of apt-mirror.yml's publish job and ci.yml's apt-mirror
-# resolve step. Changing either needs a review of the privacy and fork-only-fallback guarantees,
-# then a new digest here (the doctor error prints it).
-_APT_MIRROR_PUBLISH_SHA256 = (
-    "5c3f1cd7dd21d4d68d965e30bd0dc0df12172e0422b755149d2bf805bcaf6d0c"
+# Reviewed copies (`_normalized_digest`, comments and blank lines ignored) of the whole apt-mirror
+# workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
+# of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
+_APT_MIRROR_WORKFLOW_SHA256 = (
+    "bb34edd9b193c9900ae4dee8c211c112ca0ba927b694e273a19d06c1e671ec43"
 )
-_CI_APT_MIRROR_RESOLVE_SHA256 = (
-    "d7317c32808910fd35cabbe43f497dd864eec831c4bb65611163615593dac4f5"
+_CI_APT_MIRROR_STEPS_SHA256 = (
+    "5a4bd0b26fa12ef77f1b6ffceb8399b79638e0f1a6652377d428ceef6bb4751e"
 )
 
 
@@ -1863,12 +1863,6 @@ def _normalized_digest(text: str) -> str:
         if ln.strip() and not ln.lstrip().startswith("#")
     ]
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
-
-
-def _workflow_job_text(text: str, job: str) -> str:
-    """The whole block of one job of a GitHub workflow (`  <job>:` up to the next job)."""
-    m = re.search(rf"^  {re.escape(job)}:\s*$(.*?)(?=^  \S|^\S|\Z)", text, re.M | re.S)
-    return m.group(0) if m else ""
 
 
 def _workflow_job_steps(text: str, job: str) -> list[dict[str, str]]:
@@ -2042,7 +2036,10 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     steps = _workflow_job_steps(wf_txt, "publish")
     push = [i for i, s in enumerate(steps) if "push=true" in s["body"]]
     vis = [i for i, s in enumerate(steps) if _VISIBILITY_RUN in s["body"]]
-    if f"MIRROR_PACKAGE: {APT_MIRROR_PACKAGE}" not in wf_txt or len(push) != 1:
+    uncommented = "\n".join(
+        ln for ln in wf_txt.splitlines() if not ln.lstrip().startswith("#")
+    )
+    if f"MIRROR_PACKAGE: {APT_MIRROR_PACKAGE}" not in uncommented or len(push) != 1:
         errors.append(
             f"{label}: apt-mirror.yml's publish job must push MIRROR_PACKAGE {APT_MIRROR_PACKAGE} in one step"
         )
@@ -2103,18 +2100,21 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: ci.yml's Build docker/ubuntu/Dockerfile step must pass APT_MIRROR_IMAGE from the resolve step"
         )
-    # Allowlist backstop: the publish job and the resolve step are pinned whole, so no edit (an
-    # `|| true`, a job-level `if:`, a second push, a forced policy) slips past the checks above.
+    # Allowlist backstop: the whole apt-mirror workflow (triggers, permissions, env, every job) and
+    # ci.yml's resolve and build steps are pinned, so no edit (an `|| true`, a new trigger, a job
+    # `if:`, a second push, another package, a forced policy or build-arg) slips past the checks above.
     for what, got, want in (
         (
-            "apt-mirror.yml's publish job",
-            _normalized_digest(_workflow_job_text(wf_txt, "publish")),
-            _APT_MIRROR_PUBLISH_SHA256,
+            ".github/workflows/apt-mirror.yml",
+            _normalized_digest(wf_txt) if wf_txt else "",
+            _APT_MIRROR_WORKFLOW_SHA256,
         ),
         (
-            "ci.yml's apt-mirror resolve step",
-            _normalized_digest(resolve[0]["body"]) if len(resolve) == 1 else "",
-            _CI_APT_MIRROR_RESOLVE_SHA256,
+            "ci.yml's apt-mirror resolve and image build steps",
+            _normalized_digest(resolve[0]["body"] + "\n" + build[0]["body"])
+            if len(resolve) == 1 and len(build) == 1
+            else "",
+            _CI_APT_MIRROR_STEPS_SHA256,
         ),
     ):
         if got != want:
