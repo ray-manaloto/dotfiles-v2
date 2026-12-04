@@ -120,6 +120,20 @@ def test_reachable_snapshot_probes_inrelease_and_base_main_packages(
 
 
 @pytest.mark.parametrize(
+    "name", ["Packages", "Packages.xz", "Packages.zst", "Packages.lz4"]
+)
+def test_any_base_packages_compression_is_probed(tmp_path: Path, name: str) -> None:
+    # apt picks the index compression (Acquire::CompressionTypes); none of them is a setup error.
+    uris = PRINT_URIS.replace("/Packages.gz'", f"/{name}'")
+    proc = _run(tmp_path, uris=uris)
+    assert proc.returncode == 0, proc.stderr
+    assert f"{SNAP}/stonking/main/binary-amd64/{name}" in _helper_urls(tmp_path)
+    assert f"{SNAP}/stonking-updates/main/binary-amd64/{name}" not in _helper_urls(
+        tmp_path
+    )
+
+
+@pytest.mark.parametrize(
     ("fail_text", "expected"),
     [
         (

@@ -5,7 +5,7 @@
 # defaults to "persistent"), so a degraded snapshot used to surface minutes later as the misleading
 # "Unable to locate package gcc-16". This probe asks apt itself which snapshot URLs it would fetch
 # (`apt-get --print-uris update` with the pinned conf, so apt's own Acquire::Snapshots rewrite is
-# used), then downloads every suite's InRelease and the base suite's main/binary-<arch>/Packages.gz
+# used), then downloads every suite's InRelease and the base suite's main/binary-<arch>/Packages index
 # with apt's own transport (apt-helper: same TLS, CaInfo and proxy settings; no curl needed).
 # Budget per URL matches the build's 10-retries (APT_SNAPSHOT_PREFLIGHT_RETRIES default 8, backoff
 # capped at APT_SNAPSHOT_PREFLIGHT_DELAY_MAX default 60 s, about 3 minutes) with an
@@ -52,21 +52,22 @@ fi
 
 # Lines look like: 'https://snapshot.ubuntu.com/ubuntu/<pin>/dists/<suite>/InRelease' <file> 0
 # Keep only URLs under this pin: every suite's InRelease, and the base suite (no "-updates" style
-# suffix) main/binary-<arch>/Packages.gz, which carries the toolchain (gcc-16, make, gdb).
+# suffix) main/binary-<arch>/Packages index, which carries the toolchain (gcc-16, make, gdb).
+# apt picks the compression (Acquire::CompressionTypes): accept Packages and any Packages.<ext>.
 probes=()
 has_inrelease=0 has_packages=0
 while IFS= read -r url; do
 	case "${url}" in
 	*/binary-all/*) continue ;;
 	*/dists/*/InRelease) has_inrelease=1 ;;
-	*/dists/*-*/main/binary-*/Packages.gz) continue ;;
-	*/dists/*/main/binary-*/Packages.gz) has_packages=1 ;;
+	*/dists/*-*/main/binary-*/Packages | */dists/*-*/main/binary-*/Packages.*) continue ;;
+	*/dists/*/main/binary-*/Packages | */dists/*/main/binary-*/Packages.*) has_packages=1 ;;
 	*) continue ;;
 	esac
 	probes+=("${url}")
 done < <(printf '%s\n' "${uris}" | sed -n "s/^'\([^']*\/${pin}\/dists\/[^']*\)'.*/\1/p" | sort -u)
 if [ "${has_inrelease}" -eq 0 ] || [ "${has_packages}" -eq 0 ]; then
-	printf 'apt-snapshot-preflight: apt listed no InRelease and main Packages.gz URLs for snapshot %s:\n%s\n' \
+	printf 'apt-snapshot-preflight: apt listed no InRelease and main Packages URLs for snapshot %s:\n%s\n' \
 		"${pin}" "${uris}" >&2
 	exit 2
 fi

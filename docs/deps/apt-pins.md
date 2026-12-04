@@ -102,7 +102,7 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `Unable to locate package`. Before each image phase's `mise bootstrap`,
   [`apt-snapshot-preflight.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh)
   probes the pinned suites' `InRelease` and the base suite's
-  `main/binary-<arch>/Packages.gz` with the same retry budget and stops with
+  `main/binary-<arch>/Packages` index with the same retry budget and stops with
   `snapshot.ubuntu.com <id> unavailable (HTTP NNN); retry later`. It never changes
   the pin or falls back to another mirror. It is skipped with `DOTFILES_APT_CACHE`,
   because the cache may still serve the files. `10-retries` stays in the image, so
