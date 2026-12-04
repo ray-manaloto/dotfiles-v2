@@ -12,6 +12,10 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
+  `container:up` never kills a live SSH login or `docker exec` session to recreate a guest. It defers instead: the guest keeps running,
+  `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir (shown by
+  `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next run retry the recreate once no session is live.
+  If the sessions cannot be read it refuses (fail-closed). Pass `--allow-active-sessions` to kill them on purpose.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
