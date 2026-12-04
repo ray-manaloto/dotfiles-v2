@@ -4268,25 +4268,30 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
 
 
 def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
-    """The known-bad case: the exact `mise outdated` warning that hid http:gcloud (2026-12-04)."""
+    """Known-bad case: the exact `mise outdated` warnings that hid http:gcloud (2026-12-04)."""
     doc_mod = _load_task_module("doctor_checks")
     bad = (
         "mise WARN  Error getting latest version for http:gcloud@594.0.1: no latest version found\n"
+        "mise WARN  Error getting latest version for uv@0.13.12: HTTP 403\n"
         "mise WARN  Could not check 2 tools for updates: http:gcloud@594.0.1, uv@0.13.12\n"
     )
-    assert doc_mod.find_unchecked_outdated_tools(bad) == [
-        "http:gcloud@594.0.1",
-        "uv@0.13.12",
-    ]
-    assert doc_mod.find_unchecked_outdated_tools("mise WARN  something else\n") == []
-
-    class _Proc:
-        stderr = bad
-
-    errors, _ = doc_mod.check_mise_outdated_coverage(
-        Path("."), run=lambda *a, **k: _Proc()
+    assert doc_mod.parse_outdated_stderr(bad) == (
+        ["http:gcloud@594.0.1"],
+        ["uv@0.13.12"],
     )
-    assert len(errors) == 2 and "http:gcloud@594.0.1" in errors[0]
+    assert doc_mod.parse_outdated_stderr("mise WARN  something else\n") == ([], [])
+
+    def fake(rc: int, out: str, err: str):
+        proc = type("P", (), {"returncode": rc, "stdout": out, "stderr": err})()
+        return lambda *a, **k: proc
+
+    errors, _ = doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", bad))
+    assert len(errors) == 1 and "http:gcloud@594.0.1" in errors[0]
+    assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(2, "", "boom"))[0]
+    assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "x", ""))[0]
+    assert (
+        doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", ""))[0] == []
+    )
 
 
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:

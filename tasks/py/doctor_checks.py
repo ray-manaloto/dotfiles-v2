@@ -7474,17 +7474,25 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
     return [], f"{len(exes)} distinct python3 interpreter(s) on PATH have a CA bundle"
 
 
+_OUTDATED_NO_LATEST_RE = re.compile(
+    r"Error getting latest version for (\S+): no latest version found", re.IGNORECASE
+)
 _OUTDATED_UNCHECKED_RE = re.compile(
     r"Could not check \d+ tools? for updates:\s*(.+)", re.IGNORECASE
 )
 
 
-def find_unchecked_outdated_tools(stderr: str) -> list[str]:
-    """Tools `mise outdated` could not resolve a latest version for (its "Could not check" warning)."""
-    tools: list[str] = []
+def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
+    """Split `mise outdated` warnings into (tools with no version source, tools that failed otherwise).
+
+    "no latest version found" is structural (nothing to list versions from); any other
+    "Could not check" tool failed for a transient reason (network, rate limit).
+    """
+    no_source = _OUTDATED_NO_LATEST_RE.findall(stderr)
+    unchecked: list[str] = []
     for m in _OUTDATED_UNCHECKED_RE.finditer(stderr):
-        tools.extend(t.strip() for t in m.group(1).split(",") if t.strip())
-    return tools
+        unchecked.extend(t.strip() for t in m.group(1).split(",") if t.strip())
+    return no_source, [t for t in unchecked if t not in no_source]
 
 
 def check_mise_outdated_coverage(
@@ -7493,7 +7501,8 @@ def check_mise_outdated_coverage(
     """Every configured tool (project and global) must resolve a latest version for `mise outdated`.
 
     A tool with no version source (typically an `http:` tool without `version_list_url`) is
-    invisible to update checks. Offline or timed-out probes warn instead of failing.
+    invisible to update checks and fails. A missing mise, a timeout or transient fetch
+    failures (network, rate limit) warn; a non-zero exit or unparsable JSON fails.
     """
     run = run or subprocess.run
     env = {**os.environ, "MISE_AUTO_INSTALL": "0", "MISE_NOT_FOUND_AUTO_INSTALL": "0"}
@@ -7512,14 +7521,29 @@ def check_mise_outdated_coverage(
             [],
             f"WARNING mise-outdated-coverage: `mise outdated` did not run ({exc})",
         )
-    tools = find_unchecked_outdated_tools(proc.stderr or "")
-    if tools:
+    if proc.returncode != 0:
         return [
-            f"mise-outdated-coverage: `mise outdated` cannot check {t} for updates "
-            "(no latest version; add version_list_url + version_json_path/version_regex "
-            "or use a registry backend)"
-            for t in tools
+            f"mise-outdated-coverage: `mise outdated` exited {proc.returncode}: "
+            f"{(proc.stderr or '').strip()[-300:]}"
         ], ""
+    try:
+        json.loads(proc.stdout or "")
+    except ValueError:
+        return [
+            "mise-outdated-coverage: `mise outdated --json` printed invalid JSON"
+        ], ""
+    no_source, transient = parse_outdated_stderr(proc.stderr or "")
+    if no_source:
+        return [
+            f"mise-outdated-coverage: `mise outdated` finds no latest version for {t} "
+            "(add version_list_url + version_json_path/version_regex or use a registry backend)"
+            for t in no_source
+        ], ""
+    if transient:
+        return [], (
+            "WARNING mise-outdated-coverage: could not check "
+            f"{', '.join(transient)} (transient fetch failure, not a missing version source)"
+        )
     return [], "every configured tool resolves a latest version for `mise outdated`"
 
 
