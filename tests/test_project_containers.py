@@ -1219,6 +1219,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             require_project_owner() { :; }
             ensure_project_volumes() { :; }
             require_unchanged_container() { :; }
+            require_no_active_sessions() { :; }
             require_persistent_mounts() { :; }
             needs_recreate() { return 1; }
             read_build_image_id() { echo image; }
