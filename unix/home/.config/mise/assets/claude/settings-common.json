@@ -235,7 +235,10 @@
       "Bash(mise x -- git push*)",
       "Bash(mise exec * -- git push*)",
       "Bash(eval *git push*)",
-      "Bash(sudo git push*)"
+      "Bash(sudo git push*)",
+      "Bash(herdr-app *git push*)",
+      "Bash(herdr-app *\"git\",\"push\"*)",
+      "Bash(herdr-app *--no-verify*)"
     ]
   }
 }

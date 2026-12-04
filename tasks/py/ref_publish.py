@@ -115,6 +115,17 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
             f"cannot tell whether {branch!r} is protected on {repo} (fail closed): {probe.stderr.strip()[:200]}"
         )
 
+    rules = run(["gh", "api", f"repos/{repo}/rules/branches/{branch}"], check=False)
+    if (
+        rules.returncode != 0
+        and "Not Found" not in rules.stderr
+        and "404" not in rules.stderr
+    ):
+        raise Refused(
+            f"cannot read branch rulesets for {branch!r} on {repo} (fail closed): {rules.stderr.strip()[:200]}"
+        )
+    if rules.returncode == 0 and rules.stdout.strip() not in {"", "[]"}:
+        raise Refused(f"{branch!r} is covered by a branch ruleset on {repo}")
     head = run(["git", "-C", top, "rev-parse", "HEAD"]).stdout.strip()
     if run(
         ["git", "-C", top, "config", "--local", "--get", "core.hooksPath"], check=False

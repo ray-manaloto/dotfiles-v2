@@ -290,6 +290,14 @@
       "verdict": "deny"
     },
     {
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\",\"push\"]'",
+      "verdict": "deny"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"sh\",\"-c\",\"x --no-verify\"]'",
+      "verdict": "deny"
+    },
+    {
       "command": "mise run proof:publish --worktree /x --branch a-proof ::: pc:other",
       "verdict": "ask"
     },

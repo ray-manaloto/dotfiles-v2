@@ -182,3 +182,9 @@ def test_publish_refuses_local_hooks_path() -> None:
     answers = {"--get core.hooksPath": (0, "/dev/null\n", ""), **_publish_answers()}
     with pytest.raises(rp.Refused, match="hooksPath"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_branch_ruleset() -> None:
+    answers = {"/rules/branches/": (0, '[{"type":"update"}]', ""), **_publish_answers()}
+    with pytest.raises(rp.Refused, match="ruleset"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
