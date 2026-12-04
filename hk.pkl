@@ -492,6 +492,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
+        "unix/home/.local/bin/agent-send",
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#

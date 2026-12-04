@@ -312,7 +312,12 @@ warm() {
   # --init: PID 1 in the container passes SIGTERM on, so a slot stop during warm ends it instead of waiting.
   # Backgrounded and waited on so a trapped SIGTERM ends the step now instead of after the install.
   WARM_NAME="pc-x86-$SLOT-warm-$$"
-  docker run --rm --init -e container=docker --name "$WARM_NAME" --network "$NET" $DNS_ARGS "${lim[@]}" --log-driver journald --log-opt "tag=gha-slot-$SLOT" \
+  # A warm step that opens a managed service round runs before, never beside, that round's job container, so it
+  # takes the round's own memory allocation. The budget check counts only service-slot-labelled containers that
+  # way; an unlabelled warm (manual `gha-slot warm`) adds on top and can overlap a live round.
+  local warm_labels=()
+  [[ "${WARM_SERVICE_ROUND:-0}" == 1 ]] && warm_labels=(--label "gha-slot.service-slot=$SLOT")
+  docker run --rm --init -e container=docker --name "$WARM_NAME" "${warm_labels[@]}" --network "$NET" $DNS_ARGS "${lim[@]}" --log-driver journald --log-opt "tag=gha-slot-$SLOT" \
     -v "$TOOLS:/cache/mise" "${mounts[@]}" "${envs[@]}" --entrypoint bash "$IMAGE" -c '
       set -euo pipefail
       export MISE_DATA_DIR=/cache/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_STATE_DIR=/tmp/mise-state
@@ -564,7 +569,8 @@ check_toolchains_memory_budget() {
       # Only service rounds carry the provenance label. The exclusive
       # toolchains qualification round is also covered by its candidate
       # reservation; legacy foreground JIT rounds stay additional allocations.
-      # Exec/warm containers with familiar names always add on top.
+      # Exec and manual warm containers with familiar names always add on top;
+      # a service round's warm step carries the label and shares the round's allocation.
       if [[ "$managed_slot" == "$matched_slot" || ( "$matched_slot" == toolchains && -n "$round_id" ) ]]; then
         (( allocation <= 9223372036854775807 - live_round_allocations["$matched_slot"] )) ||
           die "live runner round allocations overflow the budget calculation"
@@ -737,7 +743,7 @@ once() {
       die "missing root-owned toolchains admission hook"
     check_toolchains_group
   else
-    warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
+    WARM_SERVICE_ROUND=$managed_service_round warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
   fi
   check_service_fence
   body=$(jq -nc --arg n "$name" --arg l "$LABELS" --argjson g "$GROUP_ID" '{name:$n, runner_group_id:$g, labels:($l|split(",")), work_folder:"_work"}') || die "bad JIT registration parameters"
