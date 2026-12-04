@@ -14,8 +14,10 @@ the same Claude Code status line and a host-specific concurrent subagent cap fro
   `StatusLine` render site and adds a powerline row under that output:
   host role (`mac`, `vm`, `pc`, `ctr-mac`, `ctr-pc`, `proj-<repo>`) with a host/container/VM
   icon, Tailscale node, IP and tailnet (MagicDNS suffix), git worktree, `PLAN_ID`, and load with
-  free memory. Segments drop from the right when the terminal is narrow, and the row is left out
-  when no spare row exists.
+  free memory. The mod also re-flows a Claude row wider than the terminal at statusline.sh's
+  ` │ ` separators. Everything stays within the rows the render site allows (at most five): the
+  where-segments wrap onto further rows while rows are spare, and whole trailing rows are left
+  out when they are not; a Claude row whose wrap would not fit is passed on unchanged.
 - The mod reads `~/.local/bin/claude-where` at session start and every 30 seconds, never per
   render. The helper caches Tailscale answers for 60 seconds (`CLAUDE_WHERE_TS_TTL`) and the
   resolved `tailscale` binary, since a mise shim costs about 150 ms against about 10 ms for the
@@ -32,6 +34,13 @@ host (macOS without the `vm` mise env), 20 everywhere else. Subagents run inside
 `claude` process, so the cost is quota and 529 bursts on wide fan-outs more than memory. Each
 herdr tab is its own session with its own cap, and a Mac tab counts toward the 5-tab Mac cap.
 Tabs on the pc `hc` machine run their `claude` processes on pc, not on the Mac.
+
+## Rollout
+
+Claude Code picks up `settings.json` edits in a running session, but `env` values such as the cap
+and `CLAUDE_CODE_PLUGIN_DIRS` (which mods load) are read when a session starts. After `mise dot apply`
+(on guests, the next `container:sync` / `vm:sync`), restart open Claude sessions before judging the
+new cap or the where-line row.
 
 ## Checks
 

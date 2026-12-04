@@ -134,28 +134,55 @@ export function wrapStatus(text: string, columns: number): string {
       out.push(line);
       continue;
     }
-    let row = "";
-    for (const part of line.split(SEP)) {
-      if (row && visibleWidth(row) + visibleWidth(SEP) + visibleWidth(part) > columns) {
+    const parts = line.split(SEP);
+    let row = parts[0] ?? "";
+    for (const part of parts.slice(1)) {
+      if (visibleWidth(row) + visibleWidth(SEP) + visibleWidth(part) > columns) {
         out.push(row);
         row = part;
       } else {
-        row = row ? row + SEP + part : part;
+        row = row + SEP + part;
       }
     }
-    if (row) out.push(row);
+    out.push(row);
   }
   return out.join("\n");
 }
 
-/** Runs the helper and stores its answer; a failure leaves the last answer in place. */
+/**
+ * The statusLine text to draw: re-flowed to `columns` when the wrap fits in `maxRows`,
+ * otherwise unchanged (the engine does not cut output passed on unchanged).
+ */
+export function fitStatus(text: string | null, columns: number, maxRows: number): string | null {
+  if (!text) return text;
+  const wrapped = wrapStatus(text, columns);
+  return wrapped.split("\n").length <= maxRows ? wrapped : text;
+}
+
+// After this many failed refreshes in a row the row is cleared rather than left stale.
+const MAX_FAILURES = 3;
+let failures = 0;
+
+/** Runs the helper and stores its answer; repeated failures clear the row. */
 async function refresh($: EngineInterface): Promise<void> {
+  let w: Where | null = null;
   try {
     const r = await $.process.run(HELPER, { timeoutMs: 5000 });
-    const w = r.exitCode === 0 ? parseWhere(r.stdout) : null;
-    if (w) await update($, where, () => w);
+    w = r.exitCode === 0 ? parseWhere(r.stdout) : null;
   } catch {
-    // No helper, no row: the statusLine command still draws.
+    w = null;
+  }
+  try {
+    if (w) {
+      failures = 0;
+      const fresh = w;
+      await update($, where, () => fresh);
+    } else if (++failures === MAX_FAILURES) {
+      // No helper, no row: the statusLine command still draws.
+      await update($, where, () => null);
+    }
+  } catch {
+    // State unavailable: keep drawing whatever is there.
   }
 }
 
@@ -166,25 +193,34 @@ export const register: Register = (on) => {
     // Never hold up session start on the helper: the row appears when it answers.
     void refresh($);
     timer?.cancel();
-    timer = $.clock.every(REFRESH_MS, () => {
-      void refresh($);
-    });
+    timer = null;
+    // A headless run (`claude -p`) draws no status line: no timer there.
+    if (e.isInteractive) {
+      try {
+        timer = $.clock.every(REFRESH_MS, () => {
+          void refresh($);
+        });
+      } catch {
+        timer = null;
+      }
+    }
     return next(e);
   });
 
   on("ui.render", { component: "StatusLine" }, async ($, e, next) => {
     // Two cells of slack: `columns` counts the setting's padding.
     const width = Math.max(1, e.props.columns - 2);
-    const text = e.props.text ? wrapStatus(e.props.text, width) : e.props.text;
+    const text = fitStatus(e.props.text, width, e.props.maxRows);
     const wrapped = { ...e, props: { ...e.props, text } };
     const baseRows = text ? text.split("\n").length : 0;
 
     const w = await read($, where);
-    const rows = w ? packRows(segmentsFor(w), width, e.props.maxRows - baseRows) : [];
+    if (!w) return next(wrapped);
+    const rows = packRows(segmentsFor(w), width, e.props.maxRows - baseRows);
     if (rows.length === 0) return next(wrapped);
 
     const { Box, Text } = $.ui.resolve(e);
-    const glyphs = w?.style !== "flat";
+    const glyphs = w.style !== "flat";
     const base = await next(wrapped);
     return (
       <Box flexDirection="column">

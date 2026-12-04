@@ -98,7 +98,13 @@ fi
 if [ "${fresh}" -eq 0 ]; then
 	tsb=$(ts_bin)
 	if [ -n "${tsb}" ]; then
-		set -- "${tsb}"
+		# A wedged tailscaled must not pile up helpers: bound the call where `timeout` exists
+		# (guests); the mod also kills the helper after 5 s.
+		if command -v timeout >/dev/null 2>&1; then
+			set -- timeout 3 "${tsb}"
+		else
+			set -- "${tsb}"
+		fi
 		sock="${XDG_STATE_HOME:-${HOME}/.local/state}/tailscale/tailscaled.sock"
 		[ "${kind}" = vm ] && [ -S "${sock}" ] && set -- "$@" --socket "${sock}"
 		line=
@@ -109,7 +115,10 @@ if [ "${fresh}" -eq 0 ]; then
 			_ip=$("$@" ip -4 2>/dev/null </dev/null | head -n 1)
 			line=$(printf '%s%s%s' "${us}" "${_ip}" "${us}")
 		fi
-		if mkdir -p "${cache_dir}" 2>/dev/null; then
+		if [ -z "$(printf '%s' "${line}" | tr -d "${us}")" ] && [ -f "${ts_file}" ]; then
+			# A failed lookup keeps the last good answer for another TTL instead of blanking it.
+			touch "${ts_file}" 2>/dev/null
+		elif mkdir -p "${cache_dir}" 2>/dev/null; then
 			printf '%s\n' "${line}" >"${ts_file}.$$" 2>/dev/null && mv -f "${ts_file}.$$" "${ts_file}" 2>/dev/null
 		fi
 	fi
@@ -154,7 +163,8 @@ if command -v git >/dev/null 2>&1; then
 	if [ -n "${top}" ]; then
 		gd=$(git rev-parse --absolute-git-dir 2>/dev/null || true)
 		cd_=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-		[ -n "${gd}" ] && [ "${gd}" != "${cd_}" ] && worktree=${top##*/}
+		# --path-format needs git >= 2.31; an empty answer must not mark every checkout linked.
+		[ -n "${gd}" ] && [ -n "${cd_}" ] && [ "${gd}" != "${cd_}" ] && worktree=${top##*/}
 		if [ -z "${plan}" ] && [ -f "${top}/mise.local.toml" ]; then
 			plan=$(sed -n 's/^[[:space:]]*PLAN_ID[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${top}/mise.local.toml" | head -n 1)
 		fi

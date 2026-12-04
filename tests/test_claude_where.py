@@ -193,3 +193,15 @@ def test_empty_middle_field_does_not_shift(tmp_path: Path) -> None:
     assert got["node"] == "dotfiles-v2-mac"
     assert got["ip"] == ""
     assert got["tailnet"] == "tailnet-example.ts.net"
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="tailscale fields need jq")
+def test_failed_lookup_keeps_the_last_good_answer(tmp_path: Path) -> None:
+    ts, _ = _fake_tailscale(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"CLAUDE_WHERE_TAILSCALE": str(ts), "container": "docker"}
+    assert _run(home, tmp_path, **env)["role"] == "ctr-mac"
+    (tmp_path / "ts-status.json").unlink()  # the stand-in now fails every call
+    got = _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="0", **env)
+    assert got["node"] == "dotfiles-v2-mac" and got["role"] == "ctr-mac"

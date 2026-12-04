@@ -1,6 +1,6 @@
 import { expect, test } from "claude-code/testing";
 
-import { packRows, parseWhere, segmentsFor, visibleWidth, wrapStatus } from "./register";
+import { fitStatus, packRows, parseWhere, segmentsFor, visibleWidth, wrapStatus } from "./register";
 
 // Fake values only: this repository is public.
 const WHERE = {
@@ -95,6 +95,53 @@ test("a failing helper leaves only the statusLine output", async ($, on) => {
 
   await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
   const ui = await $.ui.mount(statusLine("claude row", 5, 200));
+  expect((await ui.find({ type: "Text", text: /claude row/ }))?.text).toBe("claude row");
   expect((await ui.find({ type: "Text", text: /ctr-mac/ })) ?? null).toBe(null);
   await ui.unmount();
+});
+
+const SEP = "\u001b[38;5;245m │ \u001b[0m";
+const WIDE = ["repo ⎇ wt/branch", "Opus 5.5 · medium · think", "wk 46%", "$0.42 +10/-2"].join(SEP);
+
+test("the hook hands the engine the wrapped statusLine, within maxRows", async ($, on) => {
+  const seen: (string | null)[] = [];
+  on("process.run", () => ({
+    value: { ...RUN, exitCode: 0, stdout: `${JSON.stringify(WHERE)}\n` },
+  }));
+  on("session.start", (_, e) => ({ cwd: e.cwd }));
+  on("ui.render", ($, e) => {
+    const text = (e as unknown as { props: { text: string | null } }).props.text;
+    seen.push(text);
+    const { Text } = $.ui.resolve(e);
+    return <Text>{`engine ${text === null ? "null" : text.split("\n").length}`}</Text>;
+  });
+  await $.session.start({ cwd: "/", surface: "terminal", isInteractive: true });
+
+  // Wide line, room to spare: wrapped rows, every row within the width, where rows below.
+  const ui = await $.ui.mount(statusLine(WIDE, 5, 34));
+  const wrapped = seen.at(-1) ?? "";
+  expect(wrapped.split("\n").length).toBeGreaterThan(1);
+  for (const r of wrapped.split("\n")) expect(visibleWidth(r)).toBeLessThanOrEqual(32);
+  expect(wrapped.split("\n").join(SEP)).toBe(WIDE);
+  expect((await ui.find({ type: "Text", text: /ctr-mac/ }))?.text).toContain("ctr-mac");
+  await ui.unmount();
+
+  // The wrap would not fit in one row: the engine gets the line unchanged, and no where row.
+  const tight = await $.ui.mount(statusLine(WIDE, 1, 34));
+  expect(seen.at(-1)).toBe(WIDE);
+  expect((await tight.find({ type: "Text", text: /ctr-mac/ })) ?? null).toBe(null);
+  await tight.unmount();
+
+  // No command output yet: null passes through and the where rows still draw.
+  const empty = await $.ui.mount(statusLine(null, 5, 200));
+  expect(seen.at(-1)).toBe(null);
+  expect((await empty.find({ type: "Text", text: /ctr-mac/ }))?.text).toContain("ctr-mac");
+  await empty.unmount();
+});
+
+test("fitStatus keeps a line without separators and a leading empty segment", () => {
+  expect(fitStatus("no separators here at all", 5, 5)).toBe("no separators here at all");
+  expect(fitStatus(`${SEP}abc${SEP}def`, 7, 5)?.split("\n").join(SEP)).toBe(`${SEP}abc${SEP}def`);
+  expect(fitStatus(null, 10, 5)).toBe(null);
+  expect(fitStatus(WIDE, 34, 0)).toBe(WIDE);
 });
