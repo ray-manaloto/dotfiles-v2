@@ -159,3 +159,20 @@ def test_tag_rejects_short_sha() -> None:
 
 def test_real_allowlist_loads() -> None:
     assert "shipkit" in rp.load_allowlist()
+
+
+def test_publish_refuses_redirected_push_url() -> None:
+    answers = {
+        "get-url --push": (0, "git@github.com:someone/else.git\n", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="ray-manaloto"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_ci_definition_changes() -> None:
+    answers = _publish_answers(
+        **{"diff --name-only": (0, ".github/workflows/ci.yml\n", "")}
+    )
+    with pytest.raises(rp.Refused, match="CI definitions"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))

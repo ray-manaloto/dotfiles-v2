@@ -88,6 +88,13 @@ def repository_of(remote_url: str) -> str:
 def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
     repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)
+    push_repo = repository_of(
+        run(["git", "-C", top, "remote", "get-url", "--push", "origin"]).stdout
+    )
+    if push_repo != repo:
+        raise Refused(
+            f"origin's push URL targets {push_repo}, not {repo}; proof:publish refuses a redirected push"
+        )
     default_branch = run(
         ["gh", "api", f"repos/{repo}", "--jq", ".default_branch"]
     ).stdout.strip()
@@ -109,6 +116,18 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         )
 
     head = run(["git", "-C", top, "rev-parse", "HEAD"]).stdout.strip()
+    touched = run(
+        ["git", "-C", top, "diff", "--name-only", f"origin/{default_branch}...HEAD"],
+        check=False,
+    ).stdout.split()
+    risky = [
+        t for t in touched if t.startswith((".github/workflows/", ".github/actions/"))
+    ]
+    if risky:
+        raise Refused(
+            f"HEAD changes CI definitions ({risky[0]}); a proof branch push would run them with repo secrets. "
+            "Ship that change with `mise run pr:ship`"
+        )
     remote = run(
         ["git", "-C", top, "ls-remote", "origin", f"refs/heads/{branch}"]
     ).stdout.split()
@@ -126,7 +145,8 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("HK_", "HK=")) and k != "HK"
+        if not k.startswith(("HK_", "HK=", "GIT_CONFIG"))
+        and k not in {"HK", "GIT_DIR", "GIT_SSH_COMMAND"}
     }
     # Hooks stay on: this is the plain push every contributor runs; the agent never runs it directly.
     run(["git", "-C", top, "push", "origin", f"HEAD:refs/heads/{branch}"], env=env)

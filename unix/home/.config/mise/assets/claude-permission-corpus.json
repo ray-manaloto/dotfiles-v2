@@ -1,77 +1,302 @@
 {
   "description": "Fixture for the claude-permission-corpus doctor check (tasks/py/claude_permission_corpus.py). Each row records what the managed Claude Bash permissions must do with one command line: deny (denied), ask (never runs unattended), allow (an allow rule matches and no deny or ask does) or free (not denied and not asked). Verdicts match what `claude -p` did in tasks/doctor/claude-permission-probe. D93.",
   "commands": [
-    { "command": "git push", "verdict": "deny" },
-    { "command": "git push origin main", "verdict": "deny" },
-    { "command": "git push --dry-run", "verdict": "deny" },
-    { "command": "git push --force-with-lease origin topic", "verdict": "deny" },
-    { "command": "git push --delete origin topic", "verdict": "deny" },
-    { "command": "git push --mirror", "verdict": "deny" },
-    { "command": "git push origin +main", "verdict": "deny" },
-    { "command": "git -C /x push", "verdict": "deny" },
-    { "command": "git -C /x push origin topic", "verdict": "deny" },
-    { "command": "git -c a.b=c push origin", "verdict": "deny" },
-    { "command": "git --no-pager push", "verdict": "deny" },
-    { "command": "git -P push", "verdict": "deny" },
-    { "command": "HK=0 git push", "verdict": "deny" },
-    { "command": "HK=0 git push origin topic", "verdict": "deny" },
-    { "command": "env HK=0 git push", "verdict": "deny" },
-    { "command": "command git push", "verdict": "deny" },
-    { "command": "/usr/bin/git push", "verdict": "deny" },
-    { "command": "cd /x && git push", "verdict": "deny" },
-    { "command": "git push; echo hi", "verdict": "deny" },
-    { "command": "bash -c 'git push origin x'", "verdict": "deny" },
-    { "command": "sh -c \"git push\"", "verdict": "deny" },
-    { "command": "mise exec -- git push", "verdict": "deny" },
-    { "command": "git subtree push --prefix=a origin b", "verdict": "deny" },
-
-    { "command": "gh run list --event push --limit 5", "verdict": "allow" },
-    { "command": "gh run list --workflow ci.yml --json event,conclusion", "verdict": "allow" },
-    { "command": "gh run view 123 --log-failed", "verdict": "allow" },
-    { "command": "gh run watch 123 --interval 60", "verdict": "allow" },
-    { "command": "gh pr list --search \"push\"", "verdict": "allow" },
-    { "command": "gh pr view 12 --json pushedAt", "verdict": "allow" },
-    { "command": "gh pr checks 12", "verdict": "allow" },
-    { "command": "gh pr diff 12", "verdict": "allow" },
-    { "command": "gh issue view 7", "verdict": "allow" },
-    { "command": "gh issue list --search push", "verdict": "allow" },
-    { "command": "gh workflow list", "verdict": "allow" },
-    { "command": "gh workflow view ci.yml", "verdict": "allow" },
-    { "command": "gh release view v0.1.6", "verdict": "allow" },
-    { "command": "gh search code \"git push\"", "verdict": "allow" },
+    {
+      "command": "git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push origin main",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push --dry-run",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push --force-with-lease origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push --delete origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push --mirror",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push origin +main",
+      "verdict": "deny"
+    },
+    {
+      "command": "git -C /x push",
+      "verdict": "deny"
+    },
+    {
+      "command": "git -C /x push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "git -c a.b=c push origin",
+      "verdict": "deny"
+    },
+    {
+      "command": "git --no-pager push",
+      "verdict": "deny"
+    },
+    {
+      "command": "git -P push",
+      "verdict": "deny"
+    },
+    {
+      "command": "HK=0 git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "HK=0 git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "env HK=0 git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "command git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "/usr/bin/git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "cd /x && git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "git push; echo hi",
+      "verdict": "deny"
+    },
+    {
+      "command": "bash -c 'git push origin x'",
+      "verdict": "deny"
+    },
+    {
+      "command": "sh -c \"git push\"",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise exec -- git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "git subtree push --prefix=a origin b",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh run list --event push --limit 5",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh run list --workflow ci.yml --json event,conclusion",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh run view 123 --log-failed",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh run watch 123 --interval 60",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr list --search \"push\"",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr view 12 --json pushedAt",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr checks 12",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr diff 12",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh issue view 7",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh issue list --search push",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh workflow list",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh workflow view ci.yml",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh release view v0.1.6",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh search code \"git push\"",
+      "verdict": "allow"
+    },
     {
       "command": "gh api repos/ray-manaloto/dotfiles-v2/events --jq '.[].type'",
       "verdict": "allow"
     },
-    { "command": "mise run pr:ship --title \"docs: how a push is gated\"", "verdict": "allow" },
-    { "command": "mise run gate:slot -- mise run pr:ship --title x", "verdict": "allow" },
-    { "command": "mise run pr:finish --pr 5 --sha abc1234", "verdict": "allow" },
-    { "command": "mise run proof:publish --worktree /x --branch g17-proof", "verdict": "allow" },
-    { "command": "mise run release:tag --repo shipkit --tag v0.1.6", "verdict": "allow" },
-    { "command": "herdr-app do tab.new --space 1 --name t --folder /x", "verdict": "allow" },
-
-    { "command": "git log --grep push", "verdict": "free" },
-    { "command": "git log --grep push -n 3", "verdict": "free" },
-    { "command": "git log --oneline origin/main..HEAD", "verdict": "free" },
-    { "command": "git commit -m \"docs: explain the push policy\"", "verdict": "free" },
-    { "command": "git grep -n push", "verdict": "free" },
-    { "command": "git stash push", "verdict": "free" },
-    { "command": "rg push", "verdict": "free" },
-    { "command": "rg -n \"git push\" docs", "verdict": "free" },
-    { "command": "echo push", "verdict": "free" },
-    { "command": "pushd /tmp", "verdict": "free" },
-
-    { "command": "gh api repos/x/y -X POST", "verdict": "ask" },
-    { "command": "gh api repos/x/y -XPOST", "verdict": "ask" },
-    { "command": "gh api repos/x/y --method DELETE", "verdict": "ask" },
-    { "command": "gh api repos/x/y -f a=b", "verdict": "ask" },
-    { "command": "gh api repos/x/y -F a=@f", "verdict": "ask" },
-    { "command": "gh api repos/x/y --field a=b", "verdict": "ask" },
-    { "command": "gh api repos/x/y --raw-field a=b", "verdict": "ask" },
-    { "command": "gh api repos/x/actions/secrets/N --input f.json", "verdict": "ask" },
-    { "command": "gh api -X GET repos/x/y", "verdict": "ask" },
-    { "command": "gh api -f a=b repos/x/y", "verdict": "ask" },
-    { "command": "gh api --method PUT repos/x/y", "verdict": "ask" }
+    {
+      "command": "mise run pr:ship --title \"docs: how a push is gated\"",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run gate:slot -- mise run pr:ship --title x",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run pr:finish --pr 5 --sha abc1234",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run proof:publish --worktree /x --branch g17-proof",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run release:tag --repo shipkit --tag v0.1.6",
+      "verdict": "allow"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x",
+      "verdict": "allow"
+    },
+    {
+      "command": "git log --grep push",
+      "verdict": "free"
+    },
+    {
+      "command": "git log --grep push -n 3",
+      "verdict": "free"
+    },
+    {
+      "command": "git log --oneline origin/main..HEAD",
+      "verdict": "free"
+    },
+    {
+      "command": "git commit -m \"docs: explain the push policy\"",
+      "verdict": "free"
+    },
+    {
+      "command": "git grep -n push",
+      "verdict": "free"
+    },
+    {
+      "command": "git stash push",
+      "verdict": "free"
+    },
+    {
+      "command": "rg push",
+      "verdict": "free"
+    },
+    {
+      "command": "rg -n \"git push\" docs",
+      "verdict": "free"
+    },
+    {
+      "command": "echo push",
+      "verdict": "free"
+    },
+    {
+      "command": "pushd /tmp",
+      "verdict": "free"
+    },
+    {
+      "command": "gh api repos/x/y -X POST",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/y -XPOST",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/y --method DELETE",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/y -f a=b",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/y -F a=@f",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/y --field a=b",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/y --raw-field a=b",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/x/actions/secrets/N --input f.json",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api -X GET repos/x/y",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api -f a=b repos/x/y",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api --method PUT repos/x/y",
+      "verdict": "ask"
+    },
+    {
+      "command": "bash -lc 'git push'",
+      "verdict": "deny"
+    },
+    {
+      "command": "bash -ec 'git push origin x'",
+      "verdict": "deny"
+    },
+    {
+      "command": "zsh -lc 'git push'",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise x -- git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise exec node@22 -- git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "eval 'git push'",
+      "verdict": "deny"
+    },
+    {
+      "command": "sudo git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run proof:publish --worktree /x --branch a-proof ::: pc:other",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run pr:ship --title x ::: run foo",
+      "verdict": "ask"
+    }
   ],
   "known_gaps": [
     {
@@ -79,7 +304,11 @@
       "verdict": "deny",
       "reason": "A glob cannot tell `-C /x log --grep push` from `-C /x push`; the owner accepted this over-match (D93). Use `git log` from the working directory or `--grep=push`."
     },
-    { "command": "git -C /x log --grep push -n 3", "verdict": "deny", "reason": "Same as above." },
+    {
+      "command": "git -C /x log --grep push -n 3",
+      "verdict": "deny",
+      "reason": "Same as above."
+    },
     {
       "command": "python3 -c \"import subprocess; subprocess.run(['git', 'push'])\"",
       "verdict": "free",

@@ -196,7 +196,8 @@
       "Bash(gh api -F*)",
       "Bash(gh api --field*)",
       "Bash(gh api --raw-field*)",
-      "Bash(gh api --input*)"
+      "Bash(gh api --input*)",
+      "Bash(mise run * ::: *)"
     ],
     "defaultMode": "auto",
     "deny": [
@@ -227,7 +228,14 @@
       "Bash(sh -c *git push*)",
       "Bash(zsh -c *git push*)",
       "Bash(mise exec -- git push)",
-      "Bash(mise exec -- git push *)"
+      "Bash(mise exec -- git push *)",
+      "Bash(bash -* *git push*)",
+      "Bash(sh -* *git push*)",
+      "Bash(zsh -* *git push*)",
+      "Bash(mise x -- git push*)",
+      "Bash(mise exec * -- git push*)",
+      "Bash(eval *git push*)",
+      "Bash(sudo git push*)"
     ]
   }
 }
