@@ -207,17 +207,18 @@ def notify(record, path):
     ]
     if len(targets) != 1:
         raise ValueError("could not identify the lead terminal")
-    subprocess.run(
-        [
-            "agent-send",
-            targets[0],
-            "--file",
-            path,
-        ],
-        check=True,
+    # Exit 66: the lead is a Claude tab, so agent-send defers the file to agent-inbox
+    # (the shepherd relays it with SendMessage) instead of typing into the terminal.
+    sent = subprocess.run(
+        ["agent-send", targets[0], "--file", path],
+        check=False,
         timeout=90,
         stdin=subprocess.DEVNULL,
     )
+    if sent.returncode == 66:
+        sys.stderr.write("lead notice deferred to agent-inbox (Claude tab)\n")
+    elif sent.returncode != 0:
+        raise subprocess.CalledProcessError(sent.returncode, sent.args)
 
 
 def finish(record, binary, log, path):

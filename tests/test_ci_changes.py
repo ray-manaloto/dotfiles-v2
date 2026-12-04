@@ -58,6 +58,78 @@ def test_mixed_docs_and_dockerfile_builds_image():
     assert r == {**r, "docs_only": False, "image": True}
 
 
+def test_buildkit_cache_budget_script_edit_builds_image():
+    r = ci.classify([".github/scripts/buildkit-cache-mount-budget.sh"])
+    assert r["docs_only"] is False and r["image"] is True
+
+
+def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits():
+    # mise downloads measured ~2.3 GB per architecture: far over any quota-safe budget, so unpersisted.
+    assert "mise-downloads" not in WORKFLOW
+    assert "buildkit-cache-mount/apt-lib/lists/*_*" in WORKFLOW
+    assert (
+        "key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}-${{ steps.week.outputs.week }}"
+        in WORKFLOW
+    )
+    assert "buildkit-cache-mount/uv-cache/archive-v0/**/*" in WORKFLOW
+    assert "buildkit-cache-mount/uv-cache/wheels-v*/**/*.http" in WORKFLOW
+    assert "buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev" in WORKFLOW
+
+    skip_line = next(
+        line.strip() for line in WORKFLOW.splitlines() if "skip-extraction:" in line
+    )
+    assert skip_line == (
+        "skip-extraction: ${{ env.MOUNT_CACHE_SAVE != 'true' || "
+        "((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-lists.outputs.cache-hit == 'true' || steps.cache-lists-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}"
+    )
+
+    lines = WORKFLOW.splitlines()
+    budget_index = next(
+        i
+        for i, line in enumerate(lines)
+        if "Bound exported BuildKit cache mounts" in line
+    )
+    next_line = lines[budget_index + 1].strip()
+    assert (
+        next_line
+        == "if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-lists.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}"
+    )
+
+
+def test_cache_writes_are_limited_to_main_pushes():
+    cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert WORKFLOW.count("key: buildkit-cache-v6-") == 8
+    assert "buildkit-cache-v5-" not in WORKFLOW
+    # One generation per ISO week, never a content hash: hashes would stack ~1 GiB
+    # generations in the shared 10 GB quota several times a day.
+    assert WORKFLOW.count("-${{ steps.week.outputs.week }}") == 8
+    assert 'run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"' in WORKFLOW
+    assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
+    assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
+    assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}") == 4
+    assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}") == 4
+    # The exporting main job always saves; the read-only job saves only on a proof dispatch.
+    assert (
+        "MOUNT_CACHE_SAVE: ${{ github.event_name == 'workflow_dispatch' && inputs.mount_cache_save }}"
+        in WORKFLOW
+    )
+    assert "MOUNT_CACHE_SAVE: 'true'" in WORKFLOW
+    assert "merge_group:\n    types: [checks_requested]" in WORKFLOW
+
+
+def test_empty_mount_misses_do_not_force_a_cold_image_build():
+    assert "Mount archives are opportunistic." in WORKFLOW
+    assert (
+        "Do not disable layer reuse only to force an expensive cache warm-up"
+        in WORKFLOW
+    )
+    assert "no-cache: true" not in WORKFLOW
+    assert "no-cache-filters:" not in WORKFLOW
+
+
 def test_python_only_change_skips_image_but_runs_gates():
     r = ci.classify(["tasks/py/gate_slot.py"])
     assert r["docs_only"] is False and r["image"] is False

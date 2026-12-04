@@ -26,6 +26,16 @@ on:
         required: false
         default: false
         type: boolean
+      mount_cache_save:
+        description: Save the BuildKit mount caches (apt, apt-llvm, apt indexes, uv); one save per ISO week key from this dispatch ref (main pushes always save)
+        required: false
+        default: false
+        type: boolean
+      cold_image_build:
+        description: Build the image without the layer cache so the mount caches are populated (proof runs)
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -249,9 +259,11 @@ jobs:
       matrix:
         include:
           - platform: linux/amd64
+            arch: amd64
             runner: ubuntu-24.04
             scope: image-amd64
           - platform: linux/arm64
+            arch: arm64
             runner: ubuntu-24.04-arm
             scope: image-arm64
     env:
@@ -260,6 +272,8 @@ jobs:
       IMAGE_PLATFORM: ${{ matrix.platform }}
       IMAGE_RUNNER: ${{ matrix.runner }}
       IMAGE_CACHE_EXPORT: 'false'
+      # Mount-cache saves: the exporting main job always, or a manual dispatch with mount_cache_save (the proof run).
+      MOUNT_CACHE_SAVE: ${{ github.event_name == 'workflow_dispatch' && inputs.mount_cache_save }}
     steps: &image-build-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -267,6 +281,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Docker Buildx
+        id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
       # Readers need no login once the package is public; a failed reader login only costs the cache.
@@ -277,6 +292,125 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+
+      # One cache generation per ISO week per store: content hashes of ci.yml, the Dockerfile and
+      # the mise config change many times a day and would stack ~1 GiB generations in the 10 GB
+      # repo quota. restore-keys seed each new week from the previous one.
+      - name: Compute the mount-cache generation
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache APT package archives
+        if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
+        id: cache-apt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache/archives/*.deb
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-main-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-apt-main-
+
+      - name: Restore APT package archives for read-only events
+        if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
+        id: cache-apt-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache/archives/*.deb
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-main-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-apt-main-
+
+      - name: Cache LLVM APT package archives
+        if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
+        id: cache-apt-llvm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-
+
+      - name: Restore LLVM APT package archives for read-only events
+        if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
+        id: cache-apt-llvm-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-
+
+      # The Ubuntu snapshot is pinned by timestamp, so the index files fetched for that pin stay valid;
+      # a pin bump changes the key and invalidates them.
+      - name: Read the apt snapshot pin
+        id: pin
+        run: |
+          pin="$(grep -oE '[0-9]{8}T[0-9]{6}Z' unix/home/.config/mise/assets/container/apt-snapshot.conf | head -n 1)"
+          [[ -n "${pin}" ]] || { echo "::error::apt snapshot pin not found"; exit 1; }
+          echo "pin=${pin}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache APT package indexes
+        if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
+        id: cache-lists
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-lib/lists/*_*
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}-
+
+      - name: Restore APT package indexes for read-only events
+        if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
+        id: cache-lists-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: buildkit-cache-mount/apt-lib/lists/*_*
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}-
+
+      - name: Cache uv downloads
+        if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
+        id: cache-uv
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            buildkit-cache-mount/uv-cache/archive-v0/**/*
+            buildkit-cache-mount/uv-cache/wheels-v*/**/*.http
+            buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev
+          key: buildkit-cache-v6-${{ matrix.arch }}-uv-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-uv-
+
+      - name: Restore uv downloads for read-only events
+        if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
+        id: cache-uv-readonly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            buildkit-cache-mount/uv-cache/archive-v0/**/*
+            buildkit-cache-mount/uv-cache/wheels-v*/**/*.http
+            buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev
+          key: buildkit-cache-v6-${{ matrix.arch }}-uv-${{ steps.week.outputs.week }}
+          restore-keys: |
+            buildkit-cache-v6-${{ matrix.arch }}-uv-
+
+      # Mount archives are opportunistic. If the layer cache hits a cache-using RUN,
+      # BuildKit may leave that mount empty; actions/cache skips a save with no files.
+      # Do not disable layer reuse only to force an expensive cache warm-up (only the cold_image_build dispatch input does).
+      - name: Restore BuildKit cache mounts
+        uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723  # v3.4.0
+        with:
+          builder: ${{ steps.buildx.outputs.name }}
+          cache-map: |
+            {
+              "buildkit-cache-mount/apt-cache": {"target": "/var/cache/apt", "id": "apt-cache-${{ matrix.arch }}", "sharing": "locked", "uid": 0, "gid": 0},
+              "buildkit-cache-mount/apt-cache-llvm": {"target": "/var/cache/apt", "id": "apt-cache-llvm-${{ matrix.arch }}", "sharing": "locked", "uid": 0, "gid": 0},
+              "buildkit-cache-mount/apt-lib": {"target": "/var/lib/apt", "id": "apt-lib-${{ matrix.arch }}", "sharing": "locked", "uid": 0, "gid": 0},
+              "buildkit-cache-mount/uv-cache": {"target": "/home/dev/.cache/uv", "id": "uv-cache-${{ matrix.arch }}", "uid": 1000, "gid": 1000}
+            }
+          utility-image: ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+          skip-extraction: ${{ env.MOUNT_CACHE_SAVE != 'true' || ((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && (steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && (steps.cache-lists.outputs.cache-hit == 'true' || steps.cache-lists-readonly.outputs.cache-hit == 'true') && (steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}
 
       - name: Record pre-build resource checkpoint
         id: checkpoint-report
@@ -364,7 +498,7 @@ jobs:
           build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}
           # block_snapshot dispatch: cold build with the Ubuntu archives unreachable (the mirror must serve apt).
           add-hosts: ${{ inputs.block_snapshot && 'snapshot.ubuntu.com:0.0.0.0,archive.ubuntu.com:0.0.0.0,security.ubuntu.com:0.0.0.0,ports.ubuntu.com:0.0.0.0' || '' }}
-          no-cache: ${{ inputs.block_snapshot == true }}
+          no-cache: ${{ github.event_name == 'workflow_dispatch' && (inputs.block_snapshot || inputs.cold_image_build) }}
           file: docker/ubuntu/Dockerfile
           platforms: ${{ matrix.platform }}
           push: false
@@ -372,6 +506,38 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
           # ignore-error: a failed export must not fail a built image (BuildKit honours it on cache-to only).
           cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}
+
+      - name: Bound exported BuildKit cache mounts
+        if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-lists.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          context="${RUNNER_TEMP}/cache-mount-budget-context"
+          mkdir -p "${context}"
+          cp .github/scripts/buildkit-cache-mount-budget.sh "${context}/"
+          cat > "${RUNNER_TEMP}/cache-mount-budget.Dockerfile" <<'EOF'
+          FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd
+          ARG TARGETARCH
+          ARG CACHE_BUDGET_NONCE
+          COPY buildkit-cache-mount-budget.sh /usr/local/bin/cache-mount-budget
+          RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-main / 134217728
+          RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-llvm / 33554432
+          RUN --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-lists / 100663296
+          RUN --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget uv / 67108864
+          EOF
+          docker buildx build \
+            --builder "${BUILDER}" \
+            --platform "${PLATFORM}" \
+            --file "${RUNNER_TEMP}/cache-mount-budget.Dockerfile" \
+            --build-arg "CACHE_BUDGET_NONCE=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --progress plain \
+            "${context}"
 
       - name: Stop sampling
         cancel: sampler
@@ -565,6 +731,7 @@ jobs:
       IMAGE_PLATFORM: ${{ matrix.platform }}
       IMAGE_RUNNER: ${{ matrix.runner }}
       IMAGE_CACHE_EXPORT: 'true'
+      MOUNT_CACHE_SAVE: 'true'
     steps: *image-build-steps
 
   # Fail closed on secrets or private paths in an exported cache before the package is made public.
