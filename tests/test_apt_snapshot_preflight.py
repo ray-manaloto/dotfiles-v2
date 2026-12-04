@@ -133,6 +133,14 @@ def test_any_base_packages_compression_is_probed(tmp_path: Path, name: str) -> N
     )
 
 
+def test_pdiff_urls_are_not_probed(tmp_path: Path) -> None:
+    pdiff = f"{SNAP}/stonking/main/binary-amd64/Packages.diff/Index"
+    proc = _run(tmp_path, uris=f"'{pdiff}' p 0 \n" + PRINT_URIS)
+    assert proc.returncode == 0, proc.stderr
+    assert pdiff not in _helper_urls(tmp_path)
+    assert "reachable (3 indexes" in proc.stdout
+
+
 @pytest.mark.parametrize(
     ("fail_text", "expected"),
     [

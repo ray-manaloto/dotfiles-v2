@@ -58,7 +58,7 @@ probes=()
 has_inrelease=0 has_packages=0
 while IFS= read -r url; do
 	case "${url}" in
-	*/binary-all/*) continue ;;
+	*/binary-all/* | */Packages.diff/*) continue ;; # pdiffs: apt lists them on a warm lists dir
 	*/dists/*/InRelease) has_inrelease=1 ;;
 	*/dists/*-*/main/binary-*/Packages | */dists/*-*/main/binary-*/Packages.*) continue ;;
 	*/dists/*/main/binary-*/Packages | */dists/*/main/binary-*/Packages.*) has_packages=1 ;;
