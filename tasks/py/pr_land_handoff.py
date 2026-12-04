@@ -215,7 +215,9 @@ def notify(record, path):
         timeout=90,
         stdin=subprocess.DEVNULL,
     )
-    if sent.returncode not in (0, 66):
+    if sent.returncode == 66:
+        sys.stderr.write("lead notice deferred to agent-inbox (Claude tab)\n")
+    elif sent.returncode != 0:
         raise subprocess.CalledProcessError(sent.returncode, sent.args)
 
 

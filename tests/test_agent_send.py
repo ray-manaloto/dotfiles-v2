@@ -1,12 +1,14 @@
 """Drive the agent-send executable against a scripted fake `hc` under a scratch HOME."""
 
 import contextlib
+import importlib.machinery
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -988,3 +990,21 @@ def test_plain_send_to_missing_tab_fails_without_retry(env):
     result = env.run("t1", "--file", str(env.message), notfound=1)
     assert result.returncode != 0 and "not found" in result.stderr
     assert env.lines("typed.jsonl") == []
+
+
+def test_report_names_the_relay_for_a_deferred_claude_send(env):
+    env.run("t1", "--file", str(env.message), app="claude-code")
+    (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert entry["status"] == "claude_native"
+    assert "SendMessage" in entry["resend"] and "--when-idle" not in entry["resend"]
+
+
+def test_gap_backoff_never_overflows(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_SEND_STATE_DIR", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("agent_send_under_test", str(SCRIPT))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    monkeypatch.setattr(module, "receipt", lambda *a, **k: None)
+    gap = module.Gap("id", {"target": "t1"})
+    gap.misses = 5000
+    assert gap.hit(3600) == module.GAP_CAP

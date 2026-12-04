@@ -92,7 +92,7 @@ class Gap:
                 f"waiting: {self.base['target']} not found (recreate?); retrying until the TTL\n"
             )
         self.misses += 1
-        step = min(GAP_CAP, POLL * 2 ** (self.misses - 1))
+        step = min(GAP_CAP, POLL * 2 ** min(self.misses - 1, 10))
         return max(0.0, min(step, remaining))
 
     def recovered(self) -> None:
@@ -309,7 +309,11 @@ def report(as_json: bool) -> int:
                 file=entry.get("file"),
                 sha256=entry.get("sha256"),
                 age_seconds=max(0, (now_ns - int(entry["queued_ns"])) // 10**9),
-                resend=f"agent-send {entry.get('target')} --file {entry.get('file')} --when-idle",
+                resend=(
+                    "shepherd relays the agent-inbox file with SendMessage"
+                    if entry["status"] == "claude_native"
+                    else f"agent-send {entry.get('target')} --file {entry.get('file')} --when-idle"
+                ),
             )
         )
     inbox = STATE / "agent-inbox"
@@ -837,7 +841,6 @@ def wait_and_send(
                     min(hc_timeout(), expires - monotonic())
                 )
                 failures = 0
-                gap.recovered()
             except TargetGone:
                 # A recreate gap is the TTL's to end, not the failure count's.
                 sleep(gap.hit(expires - monotonic()))
@@ -896,6 +899,7 @@ def wait_and_send(
                 except subprocess.CalledProcessError as exc:
                     return close("gone", 1, f"refused: hc send failed: {exc}")
                 if sent == 0:
+                    gap.recovered()
                     return close("delivered", 0, f"delivered: {send_id}")
                 if caught:
                     raise Terminated(caught[0])
