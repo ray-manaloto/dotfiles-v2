@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import IO
@@ -185,10 +186,11 @@ def test_trash_rename_failure_cleans_up(
     code: int,
     raised: type[Exception],
 ) -> None:
-    def fail(src: Path, dest: Path) -> None:
-        raise OSError(code, os.strerror(code), str(src))
+    def fail(src: str, dest: str, **_dir_fds: int) -> None:
+        raise OSError(code, os.strerror(code), src)
 
     monkeypatch.setattr(pc_trash, "_renameat2", lambda: None)
+    monkeypatch.setattr(pc_trash, "_RACY_FALLBACK_OK", True)
     monkeypatch.setattr(pc_trash.os, "rename", fail)
     with pytest.raises(raised):
         pc_trash.trash("~/dev/tmp/probe", home, NOW_NS)
@@ -255,13 +257,17 @@ def tmp_root(
 def _exdev_from(
     pc_trash: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Make a rename out of *root* fail with EXDEV, as /tmp (tmpfs) does towards the home Trash."""
+    """Make a rename out of *root* fail with EXDEV, as /tmp (tmpfs) does towards the home Trash.
+
+    A rename between two different directory fds is the cross-device one; the staging copy is
+    renamed inside the Trash directory (one fd), which really works.
+    """
     real = pc_trash.move_noreplace
 
-    def move(src: Path, dest: Path) -> None:
-        if Path(src).is_relative_to(root):
-            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
-        real(src, dest)
+    def move(src_fd: int, src_name: str, dst_fd: int, dst_name: str) -> None:
+        if src_fd != dst_fd:
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src_name)
+        real(src_fd, src_name, dst_fd, dst_name)
 
     monkeypatch.setattr(pc_trash, "move_noreplace", move)
 
@@ -306,7 +312,7 @@ def test_tmp_cross_device_failed_verify_keeps_source(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _exdev_from(pc_trash, tmp_root, monkeypatch)
-    monkeypatch.setattr(pc_trash, "_same_tree", lambda a, b: False)
+    monkeypatch.setattr(pc_trash, "_verify_copy", lambda *args: False)
     scratch = _scratch(tmp_root)
     with pytest.raises(OSError):
         pc_trash.trash(str(scratch), home, NOW_NS)
@@ -323,9 +329,16 @@ def test_tmp_copy_never_touches_a_destination_it_did_not_create(
     taken = tmp_root.parent / "taken"
     taken.mkdir()
     (taken / "keep").write_text("k")
-    with pytest.raises(FileExistsError):
-        pc_trash.move_or_copy(scratch, taken)
+    target = pc_trash.Pinned(scratch, tmp_root)
+    parent_fd = os.open(taken.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(FileExistsError):
+            pc_trash.move_or_copy(target, parent_fd, "taken")
+    finally:
+        os.close(parent_fd)
+        target.close()
     assert (taken / "keep").read_text() == "k"
+    assert not [p for p in taken.parent.iterdir() if p.name.startswith(".partial")]
     assert (scratch / "sub/f.txt").read_text() == "payload"
 
 
@@ -351,15 +364,14 @@ def test_tmp_source_changed_during_copy_keeps_source_and_info(
 ) -> None:
     _exdev_from(pc_trash, tmp_root, monkeypatch)
     scratch = _scratch(tmp_root)
-    real = pc_trash._same_tree
+    real = pc_trash._verify_copy
 
-    def late_writer(src: Path, dest: Path) -> bool:
-        verdict = real(src, dest)
-        if src == scratch:
-            (src / "late.txt").write_text("new")  # lands after the copy was verified
+    def late_writer(*args: object) -> bool:
+        verdict = real(*args)
+        (scratch / "late.txt").write_text("new")  # lands after the copy was verified
         return verdict
 
-    monkeypatch.setattr(pc_trash, "_same_tree", late_writer)
+    monkeypatch.setattr(pc_trash, "_verify_copy", late_writer)
     with pytest.raises(pc_trash.KeptSource, match="not fully removed"):
         pc_trash.trash(str(scratch), home, NOW_NS)
     assert (scratch / "late.txt").read_text() == "new"
@@ -379,18 +391,17 @@ def test_tmp_refuses_mount_point_inside_the_tree(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scratch = _scratch(tmp_root)
-    real = os.lstat
-    mount = scratch / "sub"
+    real = pc_trash._lstat
 
-    def lstat(path: str | os.PathLike[str]) -> os.stat_result:
-        info = real(path)
-        if Path(path) != mount:
+    def lstat(name: str, dir_fd: int) -> os.stat_result:
+        info = real(name, dir_fd)
+        if name != "sub":
             return info
         fields = list(info)
         fields[2] += 1  # st_dev
         return os.stat_result(fields)
 
-    monkeypatch.setattr(pc_trash.os, "lstat", lstat)
+    monkeypatch.setattr(pc_trash, "_lstat", lstat)
     with pytest.raises(ValueError, match="another filesystem"):
         pc_trash.trash(str(scratch), home, NOW_NS)
 
@@ -426,18 +437,18 @@ def test_tmp_refuses_foreign_entry_beneath_owned_dir(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scratch = _scratch(tmp_root)
-    real = os.lstat
+    real = pc_trash._lstat
     deep = scratch / "sub/f.txt"
 
-    def lstat(path: str | os.PathLike[str]) -> os.stat_result:
-        info = real(path)
-        if Path(path) != deep:
+    def lstat(name: str, dir_fd: int) -> os.stat_result:
+        info = real(name, dir_fd)
+        if name != "f.txt":
             return info
         fields = list(info)
         fields[4] += 1  # st_uid
         return os.stat_result(fields)
 
-    monkeypatch.setattr(pc_trash.os, "lstat", lstat)
+    monkeypatch.setattr(pc_trash, "_lstat", lstat)
     with pytest.raises(ValueError, match="not owned"):
         pc_trash.trash(str(scratch), home, NOW_NS)
     assert deep.exists()
@@ -660,3 +671,251 @@ def test_dcg_repro_passes_when_fixed_and_fails_closed(tmp_path: Path) -> None:
     broken = _repro(tmp_path, "echo 'mise ERROR dcg is not installed' >&2\nexit 1\n")
     assert broken.returncode == 2 and "dcg exited 1" in broken.stderr
     assert _repro(tmp_path, None).returncode == 2
+
+
+# --- TOCTOU: the target must be the object that was validated (G25, #533 F1) ----------------
+
+
+def _swap_after_validation(
+    pc_trash: ModuleType, monkeypatch: pytest.MonkeyPatch, swap: Callable[[], None]
+) -> None:
+    """Run *swap* once, right after validation and before the move (`reserve` sits between)."""
+    real = pc_trash.reserve
+    fired: list[bool] = []
+
+    def reserve(*args: object, **kwargs: object) -> tuple[str, int]:
+        if not fired:
+            fired.append(True)
+            swap()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pc_trash, "reserve", reserve)
+
+
+@pytest.fixture(params=["home", "tmp"])
+def arena(
+    request: pytest.FixtureRequest,
+    pc_trash: ModuleType,
+    home: Path,
+    tmp_root: Path,
+) -> tuple[Path, Path]:
+    """(base directory that holds `outer/victim`, home): both a home path and a scratch path."""
+    base = home / "dev/tmp" if request.param == "home" else tmp_root
+    (base / "outer/victim").mkdir(parents=True)
+    (base / "outer/victim/mine.txt").write_text("mine")
+    return base, home
+
+
+def _decoy(base: Path) -> Path:
+    decoy = base.parent / f"g25-decoy-{base.name}"
+    (decoy / "victim").mkdir(parents=True)
+    (decoy / "victim/decoy.txt").write_text("decoy")
+    return decoy
+
+
+def test_ancestor_swapped_for_symlink_aborts_and_spares_the_decoy(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, home = arena
+    decoy = _decoy(base)
+
+    def swap() -> None:
+        (base / "outer").rename(base / "outer.moved")
+        (base / "outer").symlink_to(decoy)
+
+    _swap_after_validation(pc_trash, monkeypatch, swap)
+    with pytest.raises(pc_trash.IdentityChanged, match="identity changed"):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    assert (decoy / "victim/decoy.txt").read_text() == "decoy"
+    assert (base / "outer.moved/victim/mine.txt").read_text() == "mine"
+    assert not list((home / ".local/share/Trash/info").iterdir())
+    assert [p.name for p in (home / ".local/share/Trash/files").iterdir()] == ["old"]
+
+
+def test_ancestor_swapped_for_another_directory_aborts(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, home = arena
+
+    def swap() -> None:
+        (base / "outer").rename(base / "outer.moved")
+        (base / "outer/victim").mkdir(parents=True)
+        (base / "outer/victim/other.txt").write_text("other")
+
+    _swap_after_validation(pc_trash, monkeypatch, swap)
+    with pytest.raises(pc_trash.IdentityChanged):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    assert (base / "outer/victim/other.txt").read_text() == "other"
+    assert (base / "outer.moved/victim/mine.txt").read_text() == "mine"
+
+
+def test_target_swapped_for_another_object_aborts(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, home = arena
+
+    def swap() -> None:
+        (base / "outer/victim").rename(base / "outer/victim.moved")
+        (base / "outer/victim").mkdir()
+        (base / "outer/victim/other.txt").write_text("other")
+
+    _swap_after_validation(pc_trash, monkeypatch, swap)
+    with pytest.raises(pc_trash.IdentityChanged):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    assert (base / "outer/victim/other.txt").read_text() == "other"
+    assert (base / "outer/victim.moved/mine.txt").read_text() == "mine"
+
+
+def test_target_swapped_inside_the_rename_window_is_moved_back(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """verify() passes, then the entry is swapped just before the by-name rename."""
+    base, home = arena
+    real = pc_trash.Pinned.verify
+    fired: list[bool] = []
+
+    def verify_then_swap(self: object) -> None:
+        real(self)
+        if not fired:
+            fired.append(True)
+            (base / "outer/victim").rename(base / "outer/victim.moved")
+            (base / "outer/victim").mkdir()
+            (base / "outer/victim/other.txt").write_text("other")
+
+    monkeypatch.setattr(pc_trash.Pinned, "verify", verify_then_swap)
+    with pytest.raises(pc_trash.IdentityChanged, match="moved back"):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    assert (base / "outer/victim/other.txt").read_text() == "other"
+    assert (base / "outer/victim.moved/mine.txt").read_text() == "mine"
+    assert [p.name for p in (home / ".local/share/Trash/files").iterdir()] == ["old"]
+
+
+def test_cross_device_source_swapped_after_copy_is_not_removed(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    scratch = _scratch(tmp_root)
+    real = pc_trash._verify_copy
+
+    def swap_after_verify(*args: object) -> bool:
+        verdict = real(*args)
+        scratch.rename(tmp_root / "g25-moved")
+        scratch.mkdir()
+        (scratch / "newcomer.txt").write_text("not yours")
+        return verdict
+
+    monkeypatch.setattr(pc_trash, "_verify_copy", swap_after_verify)
+    with pytest.raises(pc_trash.KeptSource, match="identity changed"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "newcomer.txt").read_text() == "not yours"
+    assert (tmp_root / "g25-moved/sub/f.txt").read_text() == "payload"
+    assert list((home / ".local/share/Trash/info").iterdir())  # the copy stays recorded
+
+
+def test_cross_device_removal_never_deletes_an_entry_added_after_verification(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    scratch = _scratch(tmp_root)
+    real = pc_trash._unchanged
+
+    def unchanged_then_add(*args: object) -> bool:
+        verdict = real(*args)
+        (scratch / "sub/late.txt").write_text("added meanwhile")
+        return verdict
+
+    monkeypatch.setattr(pc_trash, "_unchanged", unchanged_then_add)
+    with pytest.raises(pc_trash.KeptSource, match="not part of the verified copy"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "sub/late.txt").read_text() == "added meanwhile"
+
+
+def test_without_atomic_noreplace_rename_linux_fails_closed(
+    pc_trash: ModuleType, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pc_trash, "_renameat2", lambda: None)
+    monkeypatch.setattr(pc_trash, "_RACY_FALLBACK_OK", False)
+    with pytest.raises(OSError, match="atomic no-replace"):
+        pc_trash.trash("~/dev/tmp/probe", home, NOW_NS)
+    assert (home / "dev/tmp/probe/out.txt").exists()
+    assert not list((home / ".local/share/Trash/info").iterdir())
+
+
+def test_swapped_object_that_cannot_be_moved_back_keeps_its_trashinfo(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, home = arena
+    real_verify = pc_trash.Pinned.verify
+    real_move = pc_trash.move_noreplace
+    fired: list[bool] = []
+
+    def verify_then_swap(self: object) -> None:
+        real_verify(self)
+        if not fired:
+            fired.append(True)
+            (base / "outer/victim").rename(base / "outer/victim.moved")
+            (base / "outer/victim").mkdir()
+
+    def move(src_fd: int, src_name: str, dst_fd: int, dst_name: str) -> None:
+        if fired and dst_name == "victim":  # the move back to the original name
+            raise OSError(errno.EIO, os.strerror(errno.EIO), dst_name)
+        real_move(src_fd, src_name, dst_fd, dst_name)
+
+    monkeypatch.setattr(pc_trash.Pinned, "verify", verify_then_swap)
+    monkeypatch.setattr(pc_trash, "move_noreplace", move)
+    with pytest.raises(pc_trash.StrandedInTrash, match="could not be moved back"):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    infos = [p.name for p in (home / ".local/share/Trash/info").iterdir()]
+    assert any(name.startswith("victim.") for name in infos)
+
+
+def test_cross_device_copy_carries_extended_attributes(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """File and directory xattrs reach the Trash copy (faked, so it runs on any platform)."""
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    store: dict[tuple[int, int], dict[str, bytes]] = {}
+
+    def key(fd: int) -> tuple[int, int]:
+        info = os.fstat(fd)
+        return (info.st_dev, info.st_ino)
+
+    def fake_list(fd: int) -> list[str]:
+        return list(store.get(key(fd), {}))
+
+    def fake_get(fd: int, name: str) -> bytes:
+        return store[key(fd)][name]
+
+    def fake_set(fd: int, name: str, value: bytes) -> None:
+        store.setdefault(key(fd), {})[name] = value
+
+    monkeypatch.setattr(pc_trash.os, "listxattr", fake_list, raising=False)
+    monkeypatch.setattr(pc_trash.os, "getxattr", fake_get, raising=False)
+    monkeypatch.setattr(pc_trash.os, "setxattr", fake_set, raising=False)
+    scratch = _scratch(tmp_root)
+    for path, value in ((scratch, b"dir"), (scratch / "sub/f.txt", b"file")):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fake_set(fd, "user.tag", value)
+        finally:
+            os.close(fd)
+    dest = pc_trash.trash(str(scratch), home, NOW_NS)
+    got = {}
+    for path in (dest, dest / "sub/f.txt"):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            got[path.name] = fake_get(fd, "user.tag")
+        finally:
+            os.close(fd)
+    assert got[dest.name] == b"dir"
+    assert got["f.txt"] == b"file"
