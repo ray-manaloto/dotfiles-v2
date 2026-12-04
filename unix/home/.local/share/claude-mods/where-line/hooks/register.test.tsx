@@ -1,6 +1,6 @@
 import { expect, test } from "claude-code/testing";
 
-import { parseWhere, segmentsFor } from "./register";
+import { packRows, parseWhere, segmentsFor, visibleWidth, wrapStatus } from "./register";
 
 // Fake values only: this repository is public.
 const WHERE = {
@@ -39,10 +39,27 @@ test("parseWhere keeps the known string fields and refuses junk", () => {
   expect(parseWhere('{"role": "mac", "ip": 7}')?.ip).toBe("");
 });
 
-test("segments are cut from the right to fit the columns", () => {
-  expect(segmentsFor(WHERE, 500).map((s) => s.key)).toEqual(["role", "net", "tree", "plan", "sys"]);
-  expect(segmentsFor(WHERE, 14).map((s) => s.key)).toEqual(["role"]);
-  expect(segmentsFor({ ...WHERE, style: "flat" }, 500)[0]?.text).toBe("ctr-mac");
+test("segments pack onto rows that fit the columns, up to the rows left", () => {
+  const segs = segmentsFor(WHERE);
+  expect(segs.map((s) => s.key)).toEqual(["role", "net", "tree", "plan", "sys"]);
+  expect(segmentsFor({ ...WHERE, style: "flat" })[0]?.text).toBe("ctr-mac");
+  expect(packRows(segs, 500, 5).map((r) => r.length)).toEqual([5]);
+  const narrow = packRows(segs, 60, 5);
+  expect(narrow.flat().map((s) => s.key)).toEqual(["role", "net", "tree", "plan", "sys"]);
+  expect(narrow.length).toBeGreaterThan(1);
+  expect(packRows(segs, 60, 1).length).toBe(1);
+  expect(packRows(segs, 60, 0)).toEqual([]);
+});
+
+test("a statusline wider than the columns wraps at its separators", () => {
+  const sep = "\u001b[38;5;245m │ \u001b[0m";
+  const line = ["\u001b[38;5;39mrepo\u001b[0m", "Opus 5.5 · medium", "wk 46%", "$0.42"].join(sep);
+  expect(visibleWidth(line)).toBe(4 + 3 + 17 + 3 + 6 + 3 + 5);
+  expect(wrapStatus(line, 200)).toBe(line);
+  const rows = wrapStatus(line, 26).split("\n");
+  expect(rows.length).toBeGreaterThan(1);
+  for (const r of rows) expect(visibleWidth(r)).toBeLessThanOrEqual(26);
+  expect(rows.join(sep)).toBe(line);
 });
 
 test("the row is drawn under the statusLine output once the helper answered", async ($, on) => {

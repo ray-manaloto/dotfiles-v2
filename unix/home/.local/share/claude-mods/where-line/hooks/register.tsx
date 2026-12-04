@@ -66,8 +66,8 @@ export function parseWhere(stdout: string): Where | null {
   }
 }
 
-/** The segments, in priority order, cut from the right to fit `columns`. */
-export function segmentsFor(w: Where, columns: number): Segment[] {
+/** Every segment the answer has, in display order. */
+export function segmentsFor(w: Where): Segment[] {
   const glyphs = w.style !== "flat";
   const icon = (i: string, s: string) => (glyphs ? `${i} ${s}` : s);
   const kindIcon =
@@ -94,17 +94,58 @@ export function segmentsFor(w: Where, columns: number): Segment[] {
     .filter(Boolean)
     .join(" · ");
   if (sys) all.push({ key: "sys", text: icon(ICON.sys, sys), bg: COLOR.sys });
+  return all;
+}
 
+/** Packs segments into rows of at most `columns` cells, at most `maxRows` rows. */
+export function packRows(segs: Segment[], columns: number, maxRows: number): Segment[][] {
   // Each segment takes its text, one space either side, and a separator cell.
   const cost = (s: Segment) => [...s.text].length + 3;
-  const kept: Segment[] = [];
+  const rows: Segment[][] = [];
+  let row: Segment[] = [];
   let used = 0;
-  for (const s of all) {
-    if (used + cost(s) > columns) break;
-    kept.push(s);
+  for (const s of segs) {
+    if (row.length > 0 && used + cost(s) > columns) {
+      rows.push(row);
+      row = [];
+      used = 0;
+    }
+    row.push(s);
     used += cost(s);
   }
-  return kept;
+  if (row.length > 0) rows.push(row);
+  return rows.slice(0, Math.max(0, maxRows));
+}
+
+// statusline.sh joins its segments with a dim " │ " (C_DIM ... C_R).
+const SEP = "\u001b[38;5;245m │ \u001b[0m";
+const ESCAPES = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
+
+/** Terminal cells a line takes once its SGR and OSC 8 escapes are left out. */
+export function visibleWidth(s: string): number {
+  return [...s.replace(ESCAPES, "")].length;
+}
+
+/** Re-flows each line wider than `columns` at statusline.sh's separators. */
+export function wrapStatus(text: string, columns: number): string {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    if (visibleWidth(line) <= columns) {
+      out.push(line);
+      continue;
+    }
+    let row = "";
+    for (const part of line.split(SEP)) {
+      if (row && visibleWidth(row) + visibleWidth(SEP) + visibleWidth(part) > columns) {
+        out.push(row);
+        row = part;
+      } else {
+        row = row ? row + SEP + part : part;
+      }
+    }
+    if (row) out.push(row);
+  }
+  return out.join("\n");
 }
 
 /** Runs the helper and stores its answer; a failure leaves the last answer in place. */
@@ -132,32 +173,37 @@ export const register: Register = (on) => {
   });
 
   on("ui.render", { component: "StatusLine" }, async ($, e, next) => {
-    const w = await read($, where);
-    const baseRows = e.props.text ? e.props.text.split("\n").length : 0;
-    if (!w || baseRows + 1 > e.props.maxRows) return next(e);
+    // Two cells of slack: `columns` counts the setting's padding.
+    const width = Math.max(1, e.props.columns - 2);
+    const text = e.props.text ? wrapStatus(e.props.text, width) : e.props.text;
+    const wrapped = { ...e, props: { ...e.props, text } };
+    const baseRows = text ? text.split("\n").length : 0;
 
-    const segs = segmentsFor(w, e.props.columns);
-    if (segs.length === 0) return next(e);
+    const w = await read($, where);
+    const rows = w ? packRows(segmentsFor(w), width, e.props.maxRows - baseRows) : [];
+    if (rows.length === 0) return next(wrapped);
 
     const { Box, Text } = $.ui.resolve(e);
-    const glyphs = w.style !== "flat";
-    const base = await next(e);
+    const glyphs = w?.style !== "flat";
+    const base = await next(wrapped);
     return (
       <Box flexDirection="column">
         {base}
-        <Box>
-          {segs.flatMap((s, i) => {
-            const nextBg = segs[i + 1]?.bg;
-            return [
-              <Text key={`${s.key}-t`} backgroundColor={s.bg} color="black">
-                {` ${s.text} `}
-              </Text>,
-              <Text key={`${s.key}-s`} color={s.bg} backgroundColor={nextBg}>
-                {glyphs ? ARROW : " "}
-              </Text>,
-            ];
-          })}
-        </Box>
+        {rows.map((segs, r) => (
+          <Box key={`row-${r}`}>
+            {segs.flatMap((s, i) => {
+              const nextBg = segs[i + 1]?.bg;
+              return [
+                <Text key={`${s.key}-t`} backgroundColor={s.bg} color="black">
+                  {` ${s.text} `}
+                </Text>,
+                <Text key={`${s.key}-s`} color={s.bg} backgroundColor={nextBg}>
+                  {glyphs ? ARROW : " "}
+                </Text>,
+              ];
+            })}
+          </Box>
+        ))}
       </Box>
     );
   });
