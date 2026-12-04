@@ -193,12 +193,12 @@ require_project_volume() {
 }
 
 require_persistent_mounts() {
-	local keys="$1" workspace="$2" desktop="$3" mounts
-	shift 3
+	local policy_directory="$1" keys="$2" workspace="$3" desktop="$4" mounts
+	shift 4
 	[[ ${guest_id:?} != none ]] || return 0
 	mounts="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}" |
 		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
-			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" -f "${root:?}/docker/ubuntu/persistent-mounts.jq")" || exit 1
+			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" -f "${policy_directory:?}/persistent-mounts.jq")" || exit 1
 	if [[ ${mounts} != true ]]; then
 		echo "project guest: unexpected persistent mounts on ${guest_id}; preserve its data and migrate it before replacement" >&2
 		exit 1

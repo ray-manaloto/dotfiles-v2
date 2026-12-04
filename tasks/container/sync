@@ -73,7 +73,12 @@ check_runtime() {
 	case "${runtime_match}" in
 	false)
 		# Lockstep handles exit 5 with one guarded container:up and a sync retry.
-		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" >&2
+		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ" >&2
+		if [[ -n ${project_repo} ]]; then
+			project_rebuild_help "${sha:-the tip of ${ref}}"
+		else
+			echo "run mise run container:up --target ${target} --host ${host}" >&2
+		fi
 		return 5
 		;;
 	true) ;;
@@ -197,6 +202,10 @@ bootstrap_default_guest() {
 	floor_only=false bootstrap_phase2 "${head_sha}" "${cid}" "$@"
 }
 
+project_rebuild_help() {
+	echo "For a rebuild, check out $1 locally and use mise run container:up --host ${host} --project ${project_repo} --ref <published-ref-pointing-at-that-commit>" >&2
+}
+
 require_workspace_origin() {
 	local workspace_origin workspace_top
 	workspace_top="$(project_workspace_git rev-parse --show-toplevel)" &&
@@ -237,7 +246,8 @@ sync_project() {
 	check_runtime "${guest_id}" "${pc_docker[@]}"
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	[[ ${remote_home} == /* ]]
-	require_persistent_mounts "${remote_home}/.local/state/agent-secrets/${name}" "" false "${pc_docker[@]}"
+	cp "${policy_dir}/persistent-mounts.jq" "${policy_copy_dir}/persistent-mounts.jq"
+	require_persistent_mounts "${policy_copy_dir}" "${remote_home}/.local/state/agent-secrets/${name}" "" false "${pc_docker[@]}"
 	for volume in "${project_volumes[@]}"; do
 		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
 	done
@@ -258,10 +268,15 @@ sync_project() {
 		echo "container:sync: cannot verify ${workspace_sha} is on ${ref}" >&2
 		return 1
 	fi
-	blob="$(project_workspace_git rev-parse --verify "${workspace_sha}:docker/ubuntu/host-equivalent.jq")"
-	[[ ${blob} == "${policy_blob}" ]] || {
-		echo "container:sync: selected revision has a different runtime policy" >&2; return 1
-	}
+	local policy expected
+	for policy in host-equivalent.jq persistent-mounts.jq; do
+		expected="$(git hash-object -- "${policy_copy_dir}/${policy}")"
+		if ! blob="$(project_workspace_git rev-parse --verify "${workspace_sha}:docker/ubuntu/${policy}")" || [[ ${blob} != "${expected}" ]]; then
+			echo "container:sync: selected revision has a different or missing ${policy}; inspect its policy and preserve existing data before rebuilding" >&2
+			project_rebuild_help "${workspace_sha}"
+			return 1
+		fi
+	done
 	# Check the candidate config with the live guest's mise before changing its checkout.
 	local rc=0
 	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
@@ -269,7 +284,7 @@ sync_project() {
 	if ((rc)); then
 		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight" >&2
 		if ((rc == 5)); then
-			echo "For a rebuild, check out ${workspace_sha} locally and use mise run container:up --host ${host} --project ${project_repo} --ref <published-ref-pointing-at-that-commit>" >&2
+			project_rebuild_help "${workspace_sha}"
 		fi
 		return "${rc}"
 	fi

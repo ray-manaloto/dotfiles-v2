@@ -558,7 +558,7 @@ up_pc() {
 		echo "missing non-empty claude-oauth-token on ${host} at ${keys}" >&2
 		exit 1
 	fi
-	require_persistent_mounts "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
 
 	mkdir -p "${inventory_state_dir}"
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
@@ -626,7 +626,7 @@ up_pc() {
 			for v in "${project_volumes[@]}"; do
 				require_project_volume "${name}-${v}" "${pc_docker[@]}" || return 1
 			done
-			require_persistent_mounts "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+			require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
 			if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 				echo "container:up: candidate configuration mismatch" >&2
 				return 1
@@ -711,7 +711,7 @@ up_mac() {
 	local_dir="${HOME}/dev/containers/${name}"
 	existing_snapshot="$(snapshot_container env -u DOCKER_HOST docker --context desktop-linux)" || return 1
 	guest_id="${existing_snapshot%%|*}"
-	require_persistent_mounts "${keys}" "${local_dir}" true env -u DOCKER_HOST docker --context desktop-linux || return 1
+	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${local_dir}" true env -u DOCKER_HOST docker --context desktop-linux || return 1
 	mkdir -p "${HOME}/dev/containers"
 	if [[ -d "${local_dir}/.git" ]]; then
 		git -C "${local_dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}"
