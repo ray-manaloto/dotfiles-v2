@@ -54,7 +54,8 @@ cpp-core)
 	fi
 	name="proj-${project#*/}"
 	# Enter only a checkout of this repository (its token is leased for no other).
-	proj_cd="$(printf 'proj_dir=/project; u="$(git -C "${proj_dir}" remote get-url origin 2>/dev/null | tr "[:upper:]" "[:lower:]")"; [ "$(git -C "${proj_dir}" rev-parse --show-toplevel 2>/dev/null)" = /project ] && [ "${u%%.git}" = https://github.com/%s ] || { printf "%%s\\n" "tasks/container/shell: /project is not a checkout of https://github.com/%s" >&2; exit 1; }; cd "${proj_dir}"' "${project}" "${project}")"
+	# Explicit exits reject failed Git lookups even if they produced partial output.
+	proj_cd="$(printf 'proj_dir=/project; u="$(set -o pipefail; git -C "${proj_dir}" remote get-url origin | tr "[:upper:]" "[:lower:]")" || exit 1; top="$(git -C "${proj_dir}" rev-parse --show-toplevel)" || exit 1; [ "${top}" = /project ] && [ "${u%%.git}" = https://github.com/%s ] || { printf "%%s\\n" "tasks/container/shell: /project is not a checkout of https://github.com/%s" >&2; exit 1; }; cd "${proj_dir}"' "${project}" "${project}")"
 	# Enter only the guest container:up made for this project, by the ID whose label was checked.
 	ids="$("${dcmd[@]}" container ls --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || {
 		echo "could not list containers for ${name}" >&2

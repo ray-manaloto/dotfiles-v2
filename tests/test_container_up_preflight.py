@@ -328,6 +328,7 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
         "tasks/lib/guest-run-flags.sh",
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",
+        "tasks/lib/project-workspace.sh",
     ):
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_bytes((REPO_ROOT / path).read_bytes())
@@ -577,7 +578,10 @@ def test_overlapping_flagless_pc_up_aborts_when_cuda_replaces_its_snapshot(
 
 
 def _function_source(name: str) -> str:
-    lines = CONTAINER_UP.read_text(encoding="utf-8").splitlines()
+    lines = (
+        CONTAINER_UP.read_text()
+        + (REPO_ROOT / "tasks/lib/project-workspace.sh").read_text()
+    ).splitlines()
     start = lines.index(f"{name}() {{")
     end = next(i for i in range(start, len(lines)) if lines[i] == "}")
     return "\n".join(lines[start : end + 1])
