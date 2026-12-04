@@ -298,6 +298,18 @@
       "verdict": "deny"
     },
     {
+      "command": "env -u FOO git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "env --unset=FOO git push origin x",
+      "verdict": "deny"
+    },
+    {
+      "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\", \"push\", \"origin\", \"main\"]'",
+      "verdict": "deny"
+    },
+    {
       "command": "mise run proof:publish --worktree /x --branch a-proof ::: pc:other",
       "verdict": "ask"
     },

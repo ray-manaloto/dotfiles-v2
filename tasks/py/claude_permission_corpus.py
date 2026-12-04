@@ -53,7 +53,8 @@ def _strip_wrappers(sub: str) -> str:
                 or _ASSIGN.match(tokens[0])
                 or tokens[0].isdigit()
             ):
-                tokens = tokens[1:]
+                unset = head == "env" and tokens[0] in {"-u", "--unset"}
+                tokens = tokens[2:] if unset else tokens[1:]
         else:
             break
     if tokens and "/" in tokens[0]:
@@ -108,6 +109,7 @@ _WRAP_PREFIXES = (
     "",
     "HK=0 ",
     "env HK=0 ",
+    "env -u FOO ",
     "command ",
     "cd /x && ",
     "/usr/bin/",

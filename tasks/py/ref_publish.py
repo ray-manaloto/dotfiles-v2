@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pwd
 import re
 import subprocess
 import sys
@@ -145,9 +146,13 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     run(
         ["git", "-C", top, "fetch", "--quiet", "origin", f"refs/heads/{default_branch}"]
     )
-    touched = run(
-        ["git", "-C", top, "diff", "--name-only", "FETCH_HEAD...HEAD"]
-    ).stdout.split()
+    touched = [
+        t
+        for t in run(
+            ["git", "-C", top, "diff", "--name-only", "-z", f"FETCH_HEAD...{head}"]
+        ).stdout.split("\0")
+        if t
+    ]
     risky = [
         t for t in touched if t.startswith((".github/workflows/", ".github/actions/"))
     ]
@@ -174,10 +179,31 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("HK_", "HK=", "GIT_CONFIG"))
-        and k not in {"HK", "GIT_DIR", "GIT_SSH_COMMAND"}
+        and k not in {"HK", "GIT_DIR", "GIT_SSH_COMMAND", "XDG_CONFIG_HOME"}
     }
+    # Pin HOME to the account's real home so a caller-supplied HOME cannot swap in a git config without the hooks.
+    env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+    effective = run(
+        ["git", "-C", top, "config", "--get", "core.hooksPath"], check=False, env=env
+    ).stdout.strip()
+    if effective == "/dev/null":
+        raise Refused(
+            "core.hooksPath is /dev/null in the effective git config, which disables the pre-push hooks"
+        )
     # Hooks stay on: this is the plain push every contributor runs; the agent never runs it directly.
-    run(["git", "-C", top, "push", "origin", f"HEAD:refs/heads/{branch}"], env=env)
+    # --no-follow-tags keeps push.followTags from publishing tags outside release:tag.
+    run(
+        [
+            "git",
+            "-C",
+            top,
+            "push",
+            "--no-follow-tags",
+            "origin",
+            f"{head}:refs/heads/{branch}",
+        ],
+        env=env,
+    )
     return f"proof:publish: {repo} {branch} -> {head[:12]}"
 
 

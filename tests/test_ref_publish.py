@@ -23,9 +23,11 @@ class FakeRun:
     def __init__(self, answers: dict[str, tuple[int, str, str]]) -> None:
         self.answers = answers
         self.calls: list[list[str]] = []
+        self.envs: list[dict | None] = []
 
     def __call__(self, cmd, *, env=None, check=True):
         self.calls.append(list(cmd))
+        self.envs.append(env)
         text = " ".join(cmd)
         for prefix, (code, out, err) in self.answers.items():
             if prefix in text:
@@ -72,7 +74,15 @@ def test_publish_pushes_head_to_proof_branch_without_force() -> None:
     assert "g17-proof" in rp.publish("/w", "g17-proof", run=run)
     pushes = [c for c in run.calls if "push" in c]
     assert pushes == [
-        ["git", "-C", "/w", "push", "origin", "HEAD:refs/heads/g17-proof"]
+        [
+            "git",
+            "-C",
+            "/w",
+            "push",
+            "--no-follow-tags",
+            "origin",
+            f"{SHA}:refs/heads/g17-proof",
+        ]
     ]
     assert not any(
         "--force" in " ".join(c) or "--no-verify" in " ".join(c) for c in run.calls
@@ -201,3 +211,34 @@ def test_publish_refuses_multiple_push_urls() -> None:
     }
     with pytest.raises(rp.Refused, match="exactly one"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_a_disabled_effective_hooks_path() -> None:
+    answers = {
+        "config --get core.hooksPath": (0, "/dev/null\n", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="pre-push hooks"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_reads_changed_paths_nul_delimited() -> None:
+    answers = {
+        "diff --name-only -z": (0, "docs/a.md\0.github/workflows/caf\u00e9.yml\0", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="CI definitions"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_pins_home_and_drops_config_redirects(monkeypatch) -> None:
+    monkeypatch.setenv("HOME", "/tmp/attacker-home")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/tmp/attacker-xdg")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/tmp/attacker-gitconfig")
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    push_env = next(e for c, e in zip(run.calls, run.envs, strict=True) if "push" in c)
+    assert push_env is not None
+    assert push_env["HOME"] != "/tmp/attacker-home"
+    assert "XDG_CONFIG_HOME" not in push_env
+    assert "GIT_CONFIG_GLOBAL" not in push_env

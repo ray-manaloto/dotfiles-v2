@@ -1,6 +1,6 @@
 """Check the managed Claude Bash permissions against the real engine with headless `claude -p`.
 
-`mise run doctor:claude-permission-probe` runs every row of claude-permission-corpus.json as a Bash tool call
+`python3 -I -B tasks/py/claude_permission_probe.py` runs every row of claude-permission-corpus.json as a Bash tool call
 in a scratch directory whose PATH starts with stub executables (git, gh, mise, herdr-app, bash, sh, zsh, rg,
 xargs), so an allowed command prints `STUB-RAN` and touches nothing. Two settings files are built from the
 managed `permissions` block:
@@ -65,11 +65,16 @@ def _results(stream: str) -> dict[str, bool]:
                     )
                 text = str(body)
                 command = commands.get(part.get("tool_use_id", ""), "")
-                refused[command] = (
-                    "STUB-RAN" not in text
-                    and bool(part.get("is_error"))
-                    and "permission" in text.lower()
-                )
+                errored = bool(part.get("is_error"))
+                denied = "permission" in text.lower()
+                if "STUB-RAN" in text or not errored:
+                    refused[command] = False
+                elif denied:
+                    refused[command] = True
+                else:
+                    # A tool error that is neither a permission refusal nor a stub run (command not found,
+                    # shell failure) proves nothing about the rules.
+                    refused.pop(command, None)
     return refused
 
 
