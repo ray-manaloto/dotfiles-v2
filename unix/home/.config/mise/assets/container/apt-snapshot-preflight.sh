@@ -106,14 +106,25 @@ probe() {
 	exit 1
 }
 
+# Every URL gets its own destination directory (a shared path let a 304 from apt's downloader reuse
+# one suite's InRelease for another), keeping the basename so apt-helper cat-file picks the decompressor.
+seq=0
+dest_for() {
+	seq=$((seq + 1))
+	mkdir "${tmp}/${seq}"
+	chmod 1777 "${tmp}/${seq}" # the sandbox user _apt writes into it
+	dest="${tmp}/${seq}/${1##*/}"
+}
 started="${SECONDS}"
 packages=""
+dest=""
 for url in "${probes[@]}"; do
+	dest_for "${url}"
+	probe "${url}" "${dest}"
 	case "${url}" in
-	*/InRelease) probe "${url}" "${tmp}/InRelease" ;;
-	*) # keep the extension: apt-helper cat-file picks the decompressor from it
-		packages="${tmp}/${url##*/}"
-		probe "${url}" "${packages}"
+	*/InRelease) ;;
+	*)
+		packages="${dest}"
 		base="${url%%/dists/*}"
 		;;
 	esac
@@ -129,5 +140,6 @@ if [ -z "${deb}" ]; then
 	echo "apt-snapshot-preflight: no Filename: entry in ${packages##*/}; cannot pick a pool .deb" >&2
 	exit 2
 fi
-probe "${base}/${deb}" "${tmp}/probe.deb"
+dest_for "${deb}"
+probe "${base}/${deb}" "${dest}"
 echo "apt-snapshot-preflight: snapshot.ubuntu.com ${pin} reachable (${#probes[@]} indexes + 1 pool .deb, $((SECONDS - started))s)"
