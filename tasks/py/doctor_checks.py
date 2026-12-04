@@ -7605,7 +7605,8 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         for line in joined.splitlines():
             # Options may take a separate value (`-o Key=V`, `-c conf`, `-t suite`).
             for m in re.finditer(
-                r"\bapt-get\s+(?:-[oct]\s+\S+\s+|-\S+\s+)*(update|install)\b", line
+                r"\bapt-get\s+(?:-[oct]\s+[^-\s]\S*\s+|-\S+\s+)*(update|install)\b",
+                line,
             ):
                 cmd = re.split(r"&&|;|\|", line[m.start() :], maxsplit=1)[0]
                 flags = (
