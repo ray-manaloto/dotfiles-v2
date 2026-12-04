@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -15,6 +16,20 @@ PC_IMAGE_ID = "sha256:" + "a" * 64
 MAC_IMAGE_ID = "sha256:" + "b" * 64
 OLD_IMAGE_ID = "sha256:" + "c" * 64
 PC_STANDARD_IMAGE_ID = "sha256:" + "d" * 64
+# D46 host-equivalent guest flags, in launch order (tasks/lib/guest-run-flags.sh).
+MAC_GUEST_FLAGS = (
+    "--init -e container=docker --privileged"
+    " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+    " --pid host --ipc host --network host --cgroupns host"
+    " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+)
+PC_GUEST_FLAGS = (
+    MAC_GUEST_FLAGS
+    + " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+    " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+    " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+    " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly"
+)
 
 
 def _write_executable(path: Path, content: str) -> None:
@@ -43,6 +58,8 @@ def _harness(
         """#!/bin/sh
 printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
+[ -z "${DOCKER_CONTEXT:-}" ] || exit 98
+if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
 case " $* " in
   *' buildx build '*)
   metadata= iidfile= image_id=
@@ -88,6 +105,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     if [ "$singleton_id" != none ]; then
       case "${4:-}" in
+        '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
@@ -180,18 +198,60 @@ exec {real_git} "$@"
         "OLD_CONTAINER_ID": "existing-container-id",
         "usage_allow_drift": "true",
         "BUILDX_BUILDER": "caller-selected",
+        "FIXTURE_MOUNTS": json.dumps(
+            [
+                {
+                    "Type": "volume",
+                    "Name": f"dotfiles-v2-{suffix}",
+                    "RW": True,
+                    "Destination": dst,
+                }
+                for suffix, dst in (
+                    ("board", "/home/dev/.config/board"),
+                    ("build", "/build"),
+                    ("claude", "/home/dev/.claude"),
+                    ("codex", "/home/dev/.codex"),
+                    ("opencode", "/home/dev/.local/share/opencode"),
+                    ("zcode", "/home/dev/.zcode"),
+                    ("tailscale", "/home/dev/.local/state/tailscale"),
+                )
+            ]
+            + [
+                {
+                    "Type": "bind",
+                    "Source": str(keys),
+                    "Destination": "/run/agent-secrets",
+                    "RW": False,
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/tmp/pc-home/dev/containers/dotfiles-v2",
+                    "Destination": "/workspace",
+                    "RW": True,
+                },
+            ]
+        ),
     }
     env.pop("DOCKER_HOST", None)
-    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_CONTEXT"] = "caller-selected"
     if preflight_fails:
         env["PREFLIGHT_FAIL"] = "true"
     return env, log
 
 
-def _run(target: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run(
+    target: str, env: dict[str, str], cwd: Path = REPO_ROOT
+) -> subprocess.CompletedProcess[str]:
+    if target == "mac":
+        env = {
+            **env,
+            "FIXTURE_MOUNTS": env["FIXTURE_MOUNTS"].replace(
+                "/tmp/pc-home", env["HOME"]
+            ),
+        }
     return subprocess.run(
         ["/bin/bash", str(CONTAINER_UP)],
-        cwd=REPO_ROOT,
+        cwd=cwd,
         env={**env, "usage_target": target},
         text=True,
         capture_output=True,
@@ -205,6 +265,85 @@ def _records(log: Path) -> list[tuple[str, str]]:
         daemon, command = line.split("\t", 1)
         records.append((daemon, command))
     return records
+
+
+@pytest.mark.parametrize(
+    ("target", "drift", "build"),
+    [
+        ("mac", "", True),
+        ("pc", "", False),
+        ("mac", "source", False),
+        ("mac", "mode", False),
+        ("mac", "volume", False),
+        ("mac", "extra", False),
+    ],
+)
+def test_desktop_inspect_mounts_before_build(tmp_path, target, drift, build):
+    env, log = _harness(tmp_path)
+    # Captured from desktop-linux inspect; only the private host home was replaced.
+    mounts = json.loads((REPO_ROOT / "tests/fixtures/desktop-mounts.json").read_text())
+    for mount in mounts:
+        if mount["Destination"] == "/workspace":
+            workspace = (
+                tmp_path / "dev/containers/dotfiles-v2"
+                if target == "mac"
+                else Path("/tmp/pc-home/dev/containers/dotfiles-v2")
+            )
+            mount["Source"] = "/host_mnt" + str(workspace)
+            if drift == "source":
+                mount["Source"] += "-other"
+        if mount["Destination"] == "/run/agent-secrets":
+            mount["Source"] = "/host_mnt" + env["KEYS"]
+            mount["RW"] = drift == "mode"
+        if drift == "volume" and mount["Type"] == "volume":
+            mount["Name"] += "-other"
+    if drift == "extra":
+        mounts.append(mounts[0])
+    env.update(SIMULATE_EXISTING="true", FIXTURE_MOUNTS=json.dumps(mounts))
+    proc = _run(target, env)
+    commands = [command for _, command in _records(log)]
+    assert any("buildx build" in c for c in commands) is build
+    if not build:
+        assert proc.returncode and "unexpected persistent mounts" in proc.stderr
+        assert not any("rm -f" in c for c in commands)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) -> None:
+    env, log = _harness(tmp_path)
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=repo, env=env, text=True
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    for path in (
+        "docker/ubuntu/guest-ports.jq",
+        "docker/ubuntu/guest-ports.json",
+        "tasks/lib/guest-run-flags.sh",
+        "tasks/lib/pc-docker.sh",
+        "tasks/lib/project-lock.sh",
+    ):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_bytes((REPO_ROOT / path).read_bytes())
+        git("add", path)
+    git("commit", "-qm", "selected")
+    env["DOTFILES_LOCKSTEP_EXPECTED_SHA"] = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", str(repo))
+    if moved:
+        git("commit", "-qm", "next", "--allow-empty")
+    env["usage_allow_drift"] = "false"
+    log.touch()
+    result = _run("mac", env, repo)
+    assert ("checkout moved after lockstep selected" in result.stderr) is moved
+    assert any("buildx build" in cmd for _, cmd in _records(log)) is not moved
+    if moved:
+        assert result.returncode != 0
 
 
 def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
@@ -226,39 +365,42 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     pc_iid = pc_build.split("--iidfile ", 1)[1].split()[0]
     mac_iid = mac_build.split("--iidfile ", 1)[1].split()[0]
     assert pc_iid != mac_iid
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(".buildx-*.metadata.*"))
 
     pc_preflight = next(args for args in pc if "run --rm" in args)
     mac_preflight = next(args for args in mac if "run --rm" in args)
     pc_launch = next(args for args in pc if "run -d" in args)
     mac_launch = next(args for args in mac if "run -d" in args)
-    # One private validated copy, never the editable working-tree file.
-    profiles = {
-        command.split("--security-opt seccomp=", 1)[1].split()[0]
-        for command in (pc_preflight, pc_launch, mac_preflight, mac_launch)
-    }
-    assert len(profiles) == 1
-    private_profile = profiles.pop()
-    assert private_profile.endswith("/seccomp.json")
-    assert private_profile != f"{REPO_ROOT}/docker/ubuntu/seccomp.json"
-    expected_profile = f"seccomp={private_profile}"
-    for command, image_id in (
-        (pc_preflight, PC_IMAGE_ID),
-        (pc_launch, PC_IMAGE_ID),
-        (mac_preflight, MAC_IMAGE_ID),
-        (mac_launch, MAC_IMAGE_ID),
+    # D46: the exact host-equivalent flag block, kernel-fs binds on pc only.
+    for command, image_id, flags in (
+        (pc_preflight, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (pc_launch, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (mac_preflight, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
+        (mac_launch, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
     ):
         assert image_id in command
-        assert "--ipc private" in command
-        assert f"--security-opt {expected_profile}" in command
-        assert "--cap-add SYS_PTRACE" in command
-        assert "--cap-add PERFMON" in command
+        assert f" {flags} " in command, command
+        assert command.count("--privileged") == 1
+        assert "--cap-add" not in command
+        assert "seccomp=/" not in command
+    assert "/sys/kernel" not in mac_preflight + mac_launch
+    # Launched guests resolve their own name; the preflight sets no hostname.
+    for command, host in (
+        (pc_launch, "dotfiles-v2-pc"),
+        (mac_launch, "dotfiles-v2-mac"),
+    ):
+        assert f" --hostname {host} --add-host {host}:127.0.1.1 " in command, command
+    for command in (pc_preflight, mac_preflight):
+        assert "--hostname" not in command and "--add-host" not in command
     assert '--gpus device=0,"capabilities=compute,utility"' in pc_preflight
     assert "nvidia-smi -L" in pc_preflight
     assert "--gpus" not in mac_preflight
     assert "/usr/bin/true" in mac_preflight
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
     assert "ssh://pc\tunset" in builder_records
-    assert "desktop\tcaller-selected" in builder_records
+    assert "desktop\tunset" in builder_records
+    assert "--builder desktop-linux" in mac_build
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
@@ -273,6 +415,8 @@ def test_failed_policy_preflight_keeps_existing_container(
     assert any("run --rm" in command for command in commands)
     assert not any("rm -f" in command or "run -d" in command for command in commands)
     assert sum("run --rm" in command for command in commands) == 1
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(f".buildx-{target}.metadata.*"))
 
 
 def test_successful_preflight_removes_the_simulated_existing_container(
@@ -355,14 +499,17 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
         == PC_STANDARD_IMAGE_ID
     )
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
-    assert "ssh://pc\tcaller-selected" in builder_records
-    assert "ssh://pc\tunset" in builder_records
+    assert builder_records.count("ssh://pc\tunset") == 2
 
     standard_runs = [args for args in records if "run --rm" in args or "run -d" in args]
-    assert any(
-        "run --rm" in args and PC_STANDARD_IMAGE_ID in args for args in standard_runs
-    )
-    assert any("run --rm" in args and PC_IMAGE_ID in args for args in standard_runs)
+    # A stale caller can now fail at ID-bound inspection before preflight.
+    preflight_images = {
+        args.split()[-2]
+        for args in standard_runs
+        if "run --rm" in args and "--gpus" not in args
+    }
+    assert preflight_images <= {PC_STANDARD_IMAGE_ID}
+    assert any("run --rm" in args for args in standard_runs)
     # The singleton snapshot lets exactly one overlapping invocation replace the
     # container; the other refuses. The winner launches its own build's image.
     launches = [args for args in standard_runs if "run -d" in args]

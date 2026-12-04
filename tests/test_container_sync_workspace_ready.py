@@ -45,6 +45,9 @@ echo "$*" >> "$FAKE_DIR/mise-calls"
 case " $* " in
 *" --version "*) echo "2099.1.1 linux-arm64 (2099-01-01)"; exit 0 ;;
 *" bootstrap "*)
+	if [ -d "$HOME/.config" ]; then
+		ln -s "$FAKE_DIR" "$HOME/.config/mise" || exit 9
+	fi
 	[ -e "$FAKE_DIR/bootstrap-fails" ] && { echo "mise ERROR bootstrap failed" >&2; exit 7; }
 	dir=""
 	prev=""
@@ -86,6 +89,12 @@ def _run(
     bin_dir = tmp_path / "bin"
     for d in (ws, home, fake, bin_dir):
         d.mkdir()
+    retry = Path("unix/home/.config/mise/lib/retry-on-download-mismatch.sh")
+    (ws / retry).parent.mkdir(parents=True)
+    shutil.copyfile(REPO / retry, ws / retry)
+    config = home / ".config/mise"
+    config.mkdir(parents=True)
+    (config / "original").write_text("prior configuration")
     env = {
         **os.environ,
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -144,9 +153,11 @@ def _run(
     if bootstrap_fails:
         (fake / "bootstrap-fails").write_text("")
     script = _script().replace("/workspace", str(ws)).replace("/home/dev", str(home))
-    args = ["https://example.invalid/r.git"]
-    if sha is not None:
-        args.append(head if sha == "HEAD" else sha)
+    args = [
+        "https://example.invalid/r.git",
+        head if sha == "HEAD" else (sha or ""),
+        (REPO / "tasks/lib/container-mise-rollback.sh").read_text(),
+    ]
     proc = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script, "bash", *args],
         env={
@@ -175,6 +186,9 @@ def test_stale_workspace_view_is_waited_out(tmp_path: Path) -> None:
     """Origin lookup fails 3 times (stale dentry), then recovers: the sync must pass."""
     proc, calls = _run(tmp_path, stale_calls=3, sha="HEAD")
     assert proc.returncode == 0, proc.stderr
+    config_dir = tmp_path / "home/.config"
+    assert (config_dir / "mise").is_symlink()
+    assert not list(config_dir.glob(".mise-rollback.*"))
     assert any(" bootstrap " in f" {c} " for c in calls)
     assert "not a git checkout" not in proc.stderr
     assert int((tmp_path / "fake" / "git-calls").read_text()) > 3, (
@@ -202,6 +216,9 @@ def test_trust_still_runs_when_bootstrap_fails(tmp_path: Path) -> None:
     """Symptom 2: a failed bootstrap used to skip host:trust, so harness-trust failed later."""
     proc, calls = _run(tmp_path, stale_calls=0, bootstrap_fails=True, sha="HEAD")
     assert proc.returncode == 7, "the bootstrap rc must be preserved"
+    config_dir = tmp_path / "home/.config"
+    assert (config_dir / "mise/original").read_text() == "prior configuration"
+    assert not list(config_dir.glob(".mise-rollback.*"))
     assert not any("prune-codex-otel" in c for c in calls)
     assert any("run -q host:trust" in c for c in calls)
 

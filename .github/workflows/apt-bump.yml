@@ -33,7 +33,7 @@ defaults:
 jobs:
   check:
     name: check
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -57,7 +57,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.2
           cache: false
           install: false
 
@@ -83,7 +83,7 @@ jobs:
   bump:
     name: bump (${{ matrix.group }})
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: apt-bump
     permissions:
@@ -128,7 +128,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.2
           cache: false
           install: false
 

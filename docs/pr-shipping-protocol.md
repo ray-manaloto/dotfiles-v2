@@ -102,6 +102,17 @@ ambiguous and has produced live settings without owner approval.
         (issues/PRs/discussions/code). Extra routes you ran may be added (`^[a-z0-9][a-z0-9_-]{0,39}$`).
       - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
         `not-applicable` (cannot bear on this change).
+      - If any last30days source degrades, keep its actual result and start its note with
+        `Degraded:` and the source error. A failed run or a note marked degraded requires a
+        `browser-browse` entry before every other browser route. If the harness cannot load Browse, record why with
+        `not-applicable` and a `Load blocker: <reason>` note on that entry, then add the browser route actually attempted. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
+        then `agent-browser --cdp`. Visit X/Twitter, Hacker News,
+        Reddit, Discord and GitHub issues, PRs and discussions. Record the query, sites or
+        public permalinks visited and outcomes. Keep private channel names and links out of
+        public reports. Use `failed` with the actual blocker for an unsuccessful browser
+        attempt. Only hand login, consent or CAPTCHA steps to the owner. For example:
+        `Research checked: … last30days used (Degraded: Reddit HTTP 402), browser-browse used
+        (visited Reddit search and GitHub issues; …), …`. See the `last30days-browser-fallback` skill.
       - Rules: at least one of the eight canonical routes is `used` (reading the files you changed counts: `local`); `used`/`no-hit`/`failed`
         need a `query`; `failed` and `not-applicable` need a `note` (the error and what you did instead, or why the
         route cannot bear on this change). So a docs-only or tiny change is `local` used plus seven one-line
@@ -132,7 +143,9 @@ ambiguous and has produced live settings without owner approval.
      the proof.
 3. **Ship**: `mise run pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
-   find or open the PR → wait → bot sweep → verdict.
+   find or open the PR → wait → bot sweep → verdict. Managed Claude settings deny every direct push (`Bash(* push *)`
+   and `Bash(* push)`), matched on the Bash command text: keep the standalone word `push` out of the `pr:ship --title`
+   argument (put detail in the body file), or the deny blocks the `pr:ship` call itself.
    **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
    - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
    - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
@@ -204,18 +217,20 @@ Decision D20: every merged change reaches every target (the Mac host, `pc`, the 
 is verified, with no manual step. `pr:land` triggers it as its last step (`tasks/py/lockstep_sync.py trigger`); it never
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 
-- **What it runs:** per target, concurrently with a buffered log each: `mac` is `reviewer_plugins.py sync` then
+- **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
-  Container sync also checks the live debugger seccomp profile and capabilities. Drift triggers one guarded
+  Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
-  syncs (the running one plus one against the latest `main`). It runs under `mise run gate:slot --label lockstep-sync --`
-  when `tasks/gate/slot` exists, and the receipt's `gate` field says `ungated: ...` otherwise.
+  syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only
+  the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
+  if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
+  and retries setup with the same immutable image while its inputs still match.
 - **Main CI gate:** only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
@@ -278,14 +293,15 @@ home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of wh
 gate still runs after their launcher dies).
 
 - **Lanes:** `s1.lock`, `s2.lock`, `s3.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
-  checkout). The default dir is never created by the task; an explicit `DOTFILES_GATE_SLOTS_DIR` is. Never unlink or
+  checkout). The first gate creates the directory with mode 0700 on each host or guest. Status is read-only. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
 - **Capacity:** the gate measures Mac performance cores (physical cores on Intel) or reserves half of Linux
   `nproc` for gates, leaving room for the hub, embedding and runners. Allow one lane per two budgeted CPUs,
-  at least one and at most three. Each suite gets the integer share of the budget divided by the host lane limit
-  through `PYTEST_XDIST_AUTO_NUM_WORKERS`. Nested mise tasks preserve that share. Outside a gate the project defaults
-  to four workers. On the 8P+4E Mac this gives three lanes with two workers each.
-  On the 24-thread remote host it gives three with four workers each. The five runner containers in the organization's
+  at least one and at most three. Linux divides the budget by the host lane limit. On the 8P+4E Mac a new suite
+  starts with six, four or two workers when zero, one or two sibling lanes are occupied. Running suites retain
+  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
+  Outside a gate the project defaults to six workers.
+  On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
@@ -308,10 +324,11 @@ gate still runs after their launcher dies).
   Without a user systemd scope it uses nice 19 and adds `ionice -c3` when available.
   Measured on the Mac host at load 117: `taskpolicy -b` (strict background QoS) did not run even `echo` within 100 s, so the
   lead can select `DOTFILES_BG_QOS=utility` for a build that needs to make progress during sustained foreground work.
-- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>"` records a four-hour grant in
+- **Lead grant:** `mise run gate:slot --grant "<reason, 20+ chars>" --label "$PLAN_ID" --max-uses 1 --ttl 900` records a single-use, 15-minute grant for the matching label in
   `<slots dir>/bypass-grants.jsonl`. A grant may waive the CPU threshold. Each use still acquires a lane and obeys
-  memory pressure limits and the worker budget. The gate records the lane, label, command, reason and expiry in
-  `<slots dir>/bypass.log` and prints the use on stderr. Agents share a local OS account. Only the lead is authorized
+  memory pressure limits and the worker budget. After admission checks pass, one ledger entry consumes the grant
+  and records the lane, label, command, reason and expiry. A refused admission or failed append leaves the grant
+  available until expiry. The gate prints successful use on stderr. Agents share a local OS account. Only the lead is authorized
   to issue a grant, and the lead reports each grant to the owner. The ledger records the OS account and reason.
   `--status` shows the active grant. `--revoke` appends a revocation and preserves history. The detached lock-step
   sync runner records failed admission in its normal receipt.
@@ -322,6 +339,10 @@ gate still runs after their launcher dies).
   A directly gated `pr:ship` holds the lane through local gates and the Git pre-push hook, then explicitly unlocks it on
   successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
   the outer command's lane for its usual lifetime.
+- **Disk guard (exit 73):** a gate never starts while the data volume is at or above the fleet registry's `disk_fail_percent`
+  (95%), the threshold `fleet:status` and the `disk-pressure` doctor check use. Waiting frees nothing, so it refuses at once with the
+  free GiB and the `host:reclaim` remediation; a lead grant does not waive it. `--status` shows the disk use. `roll:start --apply`
+  refuses the same way before resuming any agent (2026-12-02 disk-full incident).
 - **Fail closed (exit 70):** an unreadable operating-system pressure signal, a missing or inaccessible lock dir, or any open/flock error
   other than "busy". A command that is not found exits 127 before taking a lane (a late exec failure: 127 not found, 126 not executable);
   a usage error exits 64 and a timeout 75.
@@ -351,25 +372,6 @@ gate still runs after their launcher dies).
   long pytest took to unwind. Measured exception: xdist workers start with `close_fds=True`, so they do not hold the lane.
   Their final exit came 0.16 to 0.17 s after the lane freed in two of three runs; a gate admitted in that window overlaps
   dying workers that are already shutting down.
-
-### Cutover from the mkdir wrappers
-
-mkdir holders and flock holders cannot see each other, so there is no shared directory, symlink or hybrid period: a
-symlink at the old path would let both kinds take `s1` at once. Until the cutover, agents on the old wrapper use
-`~/dev/tmp/lead-2026-12-01-gate-slots`, and `~/dev/tmp/gate-slots` must stay absent. The lead (with the harness owner of
-the other wrappers) runs these steps after this task merges:
-
-1. **Qualify** in a scratch dir (`DOTFILES_GATE_SLOTS_DIR=<temp>`): `mise run gate:slot --status` and one real
-   `mise run gate:slot -- <gate>` per entry point.
-2. **Freeze** admission: tell every agent to start no new gate on the old wrapper.
-3. **Drain:** wait until every old slot directory is empty (`ls ~/dev/tmp/lead-2026-12-01-gate-slots/s*/owner` finds
-   nothing, and no gate process is left running).
-4. **Switch** one entry point at a time while frozen: create `~/dev/tmp/gate-slots`, then repoint the callers (agent
-   briefs and the `task-agent-brief` skill already use `mise run gate:slot`). Leave the old directory in place, unused.
-5. **Reopen** once, with one canary gate and `mise run gate:slot --status`, then announce.
-
-Rollback is the same sequence in reverse: freeze, drain `gate:slot --status` to all free, repoint to the old wrapper,
-reopen.
 
 ## Enforcement
 

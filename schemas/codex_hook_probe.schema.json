@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/codex_hook_probe.schema.json",
+  "title": "CodexHookProbeModels",
+  "description": "Schema-first models for the live Codex and Claude hook runtime probe (codex:hook-probe).",
+  "$defs": {
+    "ProbeHarness": {
+      "type": "string",
+      "description": "Agent harness whose hooks are probed.",
+      "enum": ["codex", "claude"]
+    },
+    "ProbeVerdict": {
+      "type": "string",
+      "description": "Result of running one hook with a sample payload.",
+      "enum": ["pass", "fail", "skipped"]
+    },
+    "ProbeErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for the hook probe.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_CONFIG_UNREADABLE",
+        "ERR_RPC_FAILED",
+        "ERR_NO_COMMAND",
+        "ERR_MISSING_BINARY",
+        "ERR_NONZERO_EXIT",
+        "ERR_NOT_JSON",
+        "ERR_BAD_CONTRACT",
+        "ERR_TIMEOUT"
+      ]
+    },
+    "ProbeReturnCode": {
+      "type": "string",
+      "description": "Closed domain return codes for the hook probe.",
+      "enum": ["RET_OK", "RET_NO_HOOKS", "RET_FAILED"]
+    },
+    "ProbeErrorEntry": {
+      "type": "object",
+      "description": "Typed hook probe error entry; message names the hook and the fix.",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ProbeErrorCode"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "ProbeReturnEntry": {
+      "type": "object",
+      "description": "Typed hook probe return entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ProbeReturnCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        }
+      }
+    },
+    "HookProbeResult": {
+      "type": "object",
+      "description": "Probe result for a single hook command.",
+      "additionalProperties": false,
+      "required": ["harness", "event", "label", "outcome"],
+      "properties": {
+        "harness": {
+          "$ref": "#/$defs/ProbeHarness"
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable hook identifier: the Codex hook key or settings.json event[group.index]."
+        },
+        "command": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "outcome": {
+          "$ref": "#/$defs/ProbeVerdict"
+        },
+        "rc": {
+          "type": ["integer", "null"],
+          "default": null
+        },
+        "duration_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProbeErrorEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "HookProbeResponse": {
+      "type": "object",
+      "description": "Typed response envelope emitted by `codex:hook-probe`.",
+      "additionalProperties": false,
+      "required": [
+        "rc",
+        "harnesses",
+        "hooks_probed",
+        "timestamp",
+        "timestamp_unix_ns",
+        "results",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "rc": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "harnesses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProbeHarness"
+          }
+        },
+        "codex_home": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "claude_home": {
+          "type": ["string", "null"],
+          "default": null
+        },
+        "hooks_probed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookProbeResult"
+          },
+          "default": []
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProbeErrorEntry"
+          },
+          "default": []
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProbeReturnEntry"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

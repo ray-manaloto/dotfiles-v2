@@ -1,13 +1,13 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.0"
+min_version = "2026.12.2"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
-PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "4" }
+PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "6" }
 
 [vars]
 private_home = "{{ env.HOME }}"
@@ -41,6 +41,19 @@ run = [
 [tasks."py:test"]
 description = "Run full Python test suite via pytest-xdist in locked .venv"
 run = ["mise deps uv", "python3 -I -B tasks/py/local_gate_receipt.py suite"]
+
+[tasks."ci:metrics"]
+description = "Pull recent GitHub Actions CI run and job history into a Markdown baseline report"
+usage = '''
+flag "--limit <count>" default="200" help="Number of recent CI workflow runs to inspect"
+flag "--output <path>" default=".planning/ci-metrics.md" help="Write the baseline report here"
+flag "--json" help="Write JSON instead of Markdown"
+'''
+run = '''
+set -- --limit "${usage_limit}" --output "${usage_output}"
+if [ "${usage_json:-false}" = "true" ]; then set -- "$@" --json; fi
+exec python3 -I -B tasks/py/ci_metrics.py "$@"
+'''
 
 [tasks."worktree:audit"]
 description = "Classify every worktree and local branch: merged, squash-merged, upstream-gone, local-only, behind (deletes nothing unless --prune-merged)"
@@ -89,19 +102,14 @@ description = "Check AgentsView skill installation and fallback behavior in a sc
 run = "python3 -I -B tasks/py/doctor_bootstrap_skills.py"
 
 [tasks."privacy:scan"]
-description = "Refuse this machine's home path in tracked files, given files, or outgoing commits"
+description = "Refuse private paths in tracked files, given files, or outgoing commits"
 env = { PRIVATE_PATTERNS = "{{ vars.private_home }}\n/Users/{{ vars.private_user }}/\n/home/{{ vars.private_user }}/" }
 usage = '''
-flag "--outgoing" help="Scan every commit not yet on a remote, branches and tags (pre-push)"
+flag "--outgoing" help="Scan outgoing commits; without hook input use HK range or unpushed refs"
+flag "--hook-args <hook_args>" help="Pre-push remote name and URL (passed by hk with hook stdin)"
 arg "[file]" var=#true help="Files to scan; default every tracked file"
 '''
-run = '''
-if ! command -v repotools >/dev/null 2>&1; then
-  printf '%s\n' 'privacy:scan requires repotools. Install the managed global tools from dotfiles-v2 with mise install --locked.' >&2
-  exit 1
-fi
-exec repotools privacy-scan --patterns="$PRIVATE_PATTERNS" --files="${usage_file:-}" ${usage_outgoing:+--outgoing}
-'''
+run = "python3 -I -B tasks/py/privacy_scan.py"
 
 [tasks."dcg:repro"]
 description = "Replay the #116 dcg repro fixtures through the installed dcg; exit 1 while any still reproduces"
@@ -110,6 +118,37 @@ run = "python3 -I -B tasks/py/dcg_repro.py"
 [tasks."decisions:check"]
 description = "Validate docs/decisions/decisions-log.md and owner-directives.md (unique D-ids, required fields, valid amends and supersedes)"
 run = "python3 -I -B tasks/py/decisions_log_check.py"
+
+[doctor.checks.agent-send]
+description = "Herdr file-reference delivery accepts agent tabs and refuses shell tabs"
+timeout = "30s"
+run = '''
+set -eu
+settings=unix/home/.config/mise/assets/claude/settings-common.json
+jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:"))) and
+  (.permissions.allow | index("Bash(agent-send *)") != null and
+  all(startswith("Bash(mise run agent:send") | not))' "$settings" >/dev/null
+mise tasks info agent:send >/dev/null
+fixture=$(mktemp)
+trap 'rm -f "$fixture"' EXIT
+export AGENT_SEND_DRY_RUN_FIXTURE="$fixture"
+for app in codex antigravity claude-code zsh; do
+  jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"idle"}}' >"$fixture"
+  if unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run; then
+    test "$app" != zsh
+  else
+    test "$app" = zsh
+  fi
+  if [ "$app" != zsh ]; then
+    jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
+    rc=0
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run || rc=$?
+    test "$rc" = 75
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt
+  fi
+done
+'''
+hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."
 
 [doctor.checks.decisions-log]
 description = "docs/decisions/decisions-log.md has unique D-ids, required fields and valid amends and supersedes refs"
@@ -397,10 +436,15 @@ description = "Global mise config blocks non-native AI harnesses and mise instal
 timeout = "60s"
 run = '''
 python3 - <<'PY'
-import tomllib
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config
 
-cfg = tomllib.loads(Path("unix/home/.config/mise/config.toml").read_text(encoding="utf-8"))
+mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
 settings = cfg.get("settings", {})
 required = {"claude", "codex", "agy", "opencode", "mise"}
@@ -424,14 +468,19 @@ import json
 import os
 import shutil
 import subprocess
-import tomllib
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config
 
 json.loads(Path("unix/home/.zcode/cli/setting.json").read_text(encoding="utf-8"))
-cfg = tomllib.loads(Path("unix/home/.config/mise/config.toml").read_text(encoding="utf-8"))
+mise_dir = Path("unix/home/.config/mise")
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
 dotfiles = cfg.get("dotfiles", {})
 for key in ("~/.zcode/cli/setting.json", "~/.zcode/AGENTS.md"):
-    assert key in dotfiles, f"Missing {key} in unix/home/.config/mise/config.toml [dotfiles]"
+    assert key in dotfiles, f"Missing {key} in unix/home/.config/mise global [dotfiles] declarations"
 if shutil.which("zcode"):
     env = dict(os.environ)
     env["ZCODE_CLI_SETTINGS_FILE"] = str(Path("unix/home/.zcode/cli/setting.json").resolve())
@@ -447,7 +496,7 @@ if shutil.which("zcode"):
     assert zcfg.get("diagnostics") == [], zcfg
 PY
 '''
-hint = "Keep unix/home/.zcode/cli/setting.json valid, registered in [dotfiles] with ~/.zcode/AGENTS.md, and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
+hint = "Keep unix/home/.zcode/cli/setting.json valid, registered in global [dotfiles] declarations with ~/.zcode/AGENTS.md, and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
 
 [doctor.checks.agy-code-review-guard]
 description = "Antigravity code-review PreToolUse guard hook, always-on protocol rule, and hooks.json registration are valid"
@@ -493,27 +542,26 @@ test ! -e unix/home/.codex/mcp-jdx.toml
 test ! -e unix/home/.config/mise/assets/gemini/mcp-jdx.json
 node --check unix/home/.config/mise/assets/board/server.mjs
 python3 - <<'PY'
-import tomllib
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path("unix/home/.config/mise/lib").resolve()))
+from mise_config_files import global_config, global_config_paths, merged_config
 
 mise_dir = Path("unix/home/.config/mise")
-cfg = tomllib.loads((mise_dir / "config.toml").read_text(encoding="utf-8"))
+if not (mise_dir / "config.toml").is_file():
+    sys.exit("missing required unix/home/.config/mise/config.toml")
+cfg = global_config(mise_dir)
 tools = set(cfg.get("tools", {}))
 for tool in ("aube", "communique", "fnox", "hk", "npm:@vercel/board", "packslip:grafana/flint", "pitchfork", "usage"):
-    assert tool in tools, f"Missing {tool} in unix/home/.config/mise/config.toml [tools]"
+    assert tool in tools, f"Missing {tool} in global mise [tools] declarations"
 
-all_dotfiles: dict[str, object] = {}
-all_groups: list[dict[str, object]] = []
-for cfg_path in sorted(mise_dir.glob("config*.toml")):
-    cdata = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-    df = cdata.get("dotfiles")
-    if isinstance(df, dict):
-        all_dotfiles.update(df)
-    dg = cdata.get("dotfile_groups")
-    if isinstance(dg, dict):
-        for grp in dg.values():
-            if isinstance(grp, dict):
-                all_groups.append(grp)
+all_dotfiles = dict(cfg.get("dotfiles", {}))
+all_groups = list(cfg.get("dotfile_groups", {}).values())
+for cfg_path in global_config_paths(mise_dir, environments=True):
+    if cfg_path.parent == mise_dir and cfg_path.name != "config.toml":
+        role = merged_config([cfg_path])
+        all_dotfiles.update(role.get("dotfiles", {}))
+        all_groups.extend(role.get("dotfile_groups", {}).values())
 
 skills_task_txt = (mise_dir / "tasks" / "bootstrap" / "skills").read_text(encoding="utf-8")
 
@@ -524,7 +572,7 @@ def has_target(target_key: str) -> bool:
         name = target_key.rsplit("/", 1)[-1]
         for grp in all_groups:
             entries = grp.get("entries")
-            if grp.get("target") == "~/.agents/skills" and (
+            if grp.get("root") and grp.get("target") == "~/.agents/skills" and (
                 (isinstance(entries, dict) and target_key in entries)
                 or (
                     "*" not in (grp.get("exclude") or [])
@@ -538,7 +586,7 @@ def has_target(target_key: str) -> bool:
         name = target_key.rsplit("/", 1)[-1]
         for grp in all_groups:
             entries = grp.get("entries")
-            if grp.get("target") == "~/.claude/skills" and isinstance(entries, dict) and target_key in entries:
+            if grp.get("root") and grp.get("target") == "~/.claude/skills" and isinstance(entries, dict) and target_key in entries:
                 return True
             if name in (grp.get("items") or []) and "~/.claude/skills" in str(grp.get("dest_dir") or ""):
                 return True
@@ -551,7 +599,7 @@ for key in (
     "~/.claude/skills/vercel-board",
     "~/.agents/AGENTS.md",
 ):
-    assert has_target(key), f"Missing {key} across unix/home/.config/mise/config*.toml [dotfiles]/[dotfile_groups] and bootstrap:skills"
+    assert has_target(key), f"Missing {key} across global mise [dotfiles]/[dotfile_groups] declarations and bootstrap:skills"
 assert "~/.gemini/config/skills" not in all_dotfiles, "Retired ~/.gemini/config/skills mirror must not be declared in [dotfiles]"
 deps = set(cfg.get("tasks", {}).get("bootstrap", {}).get("depends", []))
 assert "bootstrap:skills" in deps, f"bootstrap:skills missing from [tasks.bootstrap].depends: {deps}"
@@ -596,7 +644,7 @@ description = "Audit live Codex hook trust, including project hooks visible from
 timeout = "60s"
 depends = "py-deps-fresh"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-hook-trust"
-hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`. Review changed user hooks before approving them in Codex /hooks. The `--repair` mode is for plugins."
+hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`; the verdict is that command's exit code. Fix with `mise run codex:hook-trust --repair`, then restart the Codex sessions listed by `mise run codex:hook-trust --stale-sessions`. Review changed user hooks before approving them in Codex /hooks. Docs: docs/codex-hook-trust.md."
 
 [doctor.checks.plugin-drift]
 description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
@@ -663,7 +711,7 @@ hint = "See docs/pr-shipping-protocol.md (Enforcement). Restore the hk.pkl revie
 description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
-hint = "Stop it with `codex app-server daemon stop` and `pkill -f 'app-server daemon pid-update-loop'`, then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
+hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
@@ -718,6 +766,11 @@ run = "mise run -q ports:check --warn-only"
 timeout = "60s"
 hint = "Fix docs/port-ledger.json (ported entries must point at live paths; check the ledger before building). Details: `mise run doctor:explain port-ledger`."
 
+[doctor.checks.guest-tailscale-ports]
+description = "Check development guest names and UDP and loopback proxy port reservations for collisions"
+run = "jq -e --arg guest '' -f docker/ubuntu/guest-ports.jq docker/ubuntu/guest-ports.json"
+timeout = "30s"
+
 # Warn-only: a snapshot pin freezes Ubuntu security fixes until the date moves (the daily apt-bump
 # workflow fails its --check after 14 days; this warns after 7).
 [doctor.checks.apt-snapshot-age]
@@ -755,10 +808,10 @@ timeout = "30s"
 hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
 [doctor.checks.mcp-policy]
-description = "Enabled MCP servers and plugins match the approved policy"
+description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, always deny direct pushes, and never allow one"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
-hint = "Follow the fix command in each diagnostic and record approved decisions in unix/home/.config/mise/assets/mcp-policy.json."
+hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in unix/home/.config/mise/assets/mcp-policy.json, Claude permission fixes go in the settings fragment the diagnostic names."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"
@@ -777,3 +830,9 @@ description = "Container C++26 core packages, llvm-tarball Dockerfile stage, cac
 run = "python3 -I -B tasks/py/doctor_checks.py cpp26-core"
 timeout = "60s"
 hint = "Fix unix/home/.config/mise/config.container-cpp.toml, config.ubuntu-cache.toml, docker/ubuntu/Dockerfile, or tasks/container/up. Details: `mise run doctor:explain cpp26-core`."
+
+[doctor.checks.actions-audit]
+description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene findings"
+run = "mise run -q gh:actions-audit --check"
+timeout = "30s"
+hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."

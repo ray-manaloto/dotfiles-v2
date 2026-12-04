@@ -10,7 +10,7 @@ importers:
     dependencies:
       apify-cli:
         specifier: 1.14.0
-        version: 1.14.0(bare-buffer@3.7.3)(debug@4.4.3)
+        version: 1.14.0(bare-buffer@3.7.4)(debug@4.4.3)
 
 packages:
 
@@ -18,8 +18,8 @@ packages:
     resolution: {integrity: sha512-60vepv88RwcJtSHrD6MjIL6Ta3SOYbgfnkHb+ppAVK+o9mXprRtulx7VlRl3lN3bbvysAfCS7WMVfhUYemB0IQ==}
     engines: {node: '>= 16'}
 
-  '@apify/actor-memory-expression@1.0.3':
-    resolution: {integrity: sha512-quOnFsFG0pSW9pBAcVxfS1DEdt+Xt5S1JAJxwYGirhflb0+zaNpk88GNn2kQmCh1B1mmjshjTdaeMqhTQxKmOQ==}
+  '@apify/actor-memory-expression@1.0.5':
+    resolution: {integrity: sha512-OCg3XlgbMOmFZ8qajW5+AQcal4JqBVuu5Xfh+3liFKrU1BxB1RHw0qBknVF8DIRhM5GgHZyTRz7zCvrV2y2K+Q==}
     engines: {node: '>=22'}
 
   '@apify/actor-templates@0.1.5':
@@ -28,44 +28,44 @@ packages:
   '@apify/consts@2.58.1':
     resolution: {integrity: sha512-pKnoPincN2eqiSANmX2u19FihJATX3f1ucMhxss7t2epUmB/UhSjGM7G4immjC7Q/CXrNmbETBbOGmR0/EH4/Q==}
 
-  '@apify/consts@3.1.0':
-    resolution: {integrity: sha512-v9grc89Juh34cuQp0N6GOt1Jls5gQYGaVcNgPpSwAxWm3iBpKgvOP/ORG5IyqKGh0sEOpFHcm7qIaTf8tslWVw==}
+  '@apify/consts@3.2.0':
+    resolution: {integrity: sha512-59pIlhTflZVC9p9yE0cizJ5cqwpBoryDQ6TUG35/Yf4Hk/QMJKkJd4KX1PINMD/2gVMUmtvLJdg7eMck1pRT7Q==}
     engines: {node: '>=22'}
 
-  '@apify/input_schema@4.0.9':
-    resolution: {integrity: sha512-2+FW2ozEFB6IkjCEsxCtULQg+05MbqLcEcZlp9C9UPWDOrpXeW5JnZcfXVQss/femFAp7VuMmIL6qhgp4YCv5w==}
+  '@apify/input_schema@4.0.12':
+    resolution: {integrity: sha512-PJwotC8fm8xpAOWoSLu5vLJ5p1vcPnVhbVuUmTPBgRIgxhXV2ivWeuFhzq3pfBoeTig4//e+e7zmGzpgRSetiw==}
     engines: {node: '>=22'}
     peerDependencies:
       ajv: ^8.0.0
 
-  '@apify/input_secrets@2.0.9':
-    resolution: {integrity: sha512-1nuiyIJBLGwemByRpgaok/ONxfYXcMjx9Kr8ncdEdrb7DPbMpCHUteeobaPo5UFxgf2MLe3UnJmDIZYUqvAHWw==}
+  '@apify/input_secrets@2.0.12':
+    resolution: {integrity: sha512-//XZj8MFq29ztySHK3Uxq2ZleO56OMQZZPRhtCIr6cR4QBMOyxZ6DUbhNUBAfMe47tY9bwYMzZ6tXuZJky75pw==}
     engines: {node: '>=22'}
 
-  '@apify/json_schemas@1.0.2':
-    resolution: {integrity: sha512-Li6959rrEnFfBE/p+ExkFH5TaK0RESe02SWn1j5xfDDuHRCrEsUdW9ynVWDCXcyl9Ge+1B7MgdljXudmjcahKw==}
+  '@apify/json_schemas@1.0.3':
+    resolution: {integrity: sha512-iCcRF3nJnm7yh5nKeiwFVC7bgL55EYqiEPLKnKRdIXHOhEA1mOD9r2Cx76n5SFz9GbIJhbqgOoQZOJNUmLoZFw==}
     engines: {node: '>=22'}
 
   '@apify/log@2.5.54':
     resolution: {integrity: sha512-EZRHrKCWnet0+6WaTx14Mpjxrn/PRudmRk6/N1dCTz+jtHN+Pbdvw5FFtIrCUngPhm4+bdI+kKVYUBmvTwrjvg==}
 
-  '@apify/log@3.0.2':
-    resolution: {integrity: sha512-V7uBClFbym2YZ1ZXoOnIPtR0tpYfIkjkK1hprdNpA/UihI8DGuu1izWfp8/v6kUOvoUnVxzyhM2Zcu+POhbNEA==}
+  '@apify/log@3.1.1':
+    resolution: {integrity: sha512-6JJYvOLTpGSrEJdNmxiJQ9I2dzeTJ/6GWaa/wnVVyoyjcZECONT+FPK+a33AG4FBy86/GK3A0UEFnT1+CQ2n/A==}
     engines: {node: '>=22'}
 
   '@apify/utilities@2.35.11':
     resolution: {integrity: sha512-od9Axa/+OSZB5JO8aljAnN7lS8vDb5KqUEAkUiZZh95K5xIrC0GzN45DNcK8oItnJ3QT/oqtHdaa22TipinDvQ==}
 
-  '@apify/utilities@3.1.1':
-    resolution: {integrity: sha512-7OnOwNeVBcVDkMXp9keZ8aL6O7R+APIOqNgArclf0P9SBN0MOjG9Xl86lyVMfuOIp2LYpb9Xz3i7TJEzqGKWdg==}
+  '@apify/utilities@3.2.2':
+    resolution: {integrity: sha512-+pgE8p8+oNVPkbDdkXxmtdexqUhVMh5HwZJucJv9KTvT2NBGc5T79yN2+cFOGPb0pk29J2pVKD9WpOtY+OLI8w==}
     engines: {node: '>=22'}
 
   '@apify/validations@1.1.4':
     resolution: {integrity: sha512-hEoKbwaLEt0tu7P//EHUDefvFu3Mt49frziEF5NnaSb5NdvDAQmeNgdWRJv2L+kP0GL/ryN0NWFWUCKlu9a+pQ==}
     engines: {node: '>=22'}
 
-  '@babel/runtime@7.29.15':
-    resolution: {integrity: sha512-304gsbbGVmQc+cNGHzwHBlqepYdWLKj3VXCQBGt/EGcV7PUPfKI7kAUNW1FZEOCwlQiLvQjg1JEaAlRQ616h+Q==}
+  '@babel/runtime@7.29.16':
+    resolution: {integrity: sha512-LKBjGopxrQE0aFucNL69OyyyF143MOWUULEOftU3oCgyD35Sy84UUpVnt/sNvTb7ZmCyALSt7om+fojlW35zYQ==}
     engines: {node: '>=6.9.0'}
 
   '@colors/colors@1.5.0':
@@ -271,8 +271,8 @@ packages:
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
 
-  '@types/lodash@4.17.27':
-    resolution: {integrity: sha512-VenMRv/eKNrspX9v3H4dbmjsrnCOYdYBG3kxXKk3dG6X+urBGcj2Prww3xw1U5K4FV/mE4h5GbWd0szEKf+9ew==}
+  '@types/lodash@4.17.28':
+    resolution: {integrity: sha512-2iP9dTMtHQOGZq086o7CyIVz5h3hCS7xqG1dZg3hfbxqcB5/ZaFD+vOp9ebR8YlbCQr84OQjBiv/qgITjHSrYA==}
 
   abort-controller@3.0.0:
     resolution: {integrity: sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg==}
@@ -323,8 +323,8 @@ packages:
     engines: {node: '>=22'}
     hasBin: true
 
-  apify-client@2.26.0:
-    resolution: {integrity: sha512-IVoJLHAwVh0jWTB8hLIiA55cmkS5QSTN30b2MjvXO9MyjyD2dVT7+wYAPhWfsFsteeCXOIaAK3GcCJyWAXzQbQ==}
+  apify-client@2.26.1:
+    resolution: {integrity: sha512-2BolcYmSkYKqMuJpJNORc955DieesU6zOpEN31DBtb6MxK0Luvgkm8hk/htm9g0ti89fev5Se7y/ZVQn6R+p3g==}
 
   archiver@8.0.0:
     resolution: {integrity: sha512-fV1orZfsnPn9BaSByR/qE67rJCLJEy2Ox5bq7nJh+jquWaNh6Sfec75kJ2T6PtdGUbPQlrVoSVCEOa5SdiTQ1g==}
@@ -364,20 +364,20 @@ packages:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
     engines: {node: 18 || 20 || >=22}
 
-  bare-buffer@3.7.3:
-    resolution: {integrity: sha512-77owW16RX6YgdOzddHtM0oGz8wsd0/F9k/0coz6TPmjUHnr/9FwWODVMNKwyYWM/a/ESdTum855nfQxnsKUygA==}
+  bare-buffer@3.7.4:
+    resolution: {integrity: sha512-J7JAMtFcCrE9/5BtnexA+iyxoZB23YYmY0UHxtAyYMt531pex700+phkJ0ofqczoJAzBYVo10ZivEkKgq/7dSQ==}
     engines: {bare: '>=1.20.0'}
 
-  bare-events@2.9.2:
-    resolution: {integrity: sha512-AIPKioV7/Y/8KfZ3AAhjPJxLLbY49S64Ym5DakZlUg75qQiTgUq9hEJoEwa4eUezPUlXRy/i5NpsKvo9jgKmoA==}
+  bare-events@2.10.3:
+    resolution: {integrity: sha512-FA6flBh37AHHzhKco3xneGIfGYaMiPw1D5mn7SlWkqV/QLLqi46ZOSzULnaiATntxshiB1OAdte+B1bHnIw38Q==}
     peerDependencies:
       bare-abort-controller: '*'
     peerDependenciesMeta:
       bare-abort-controller:
         optional: true
 
-  bare-fs@4.8.7:
-    resolution: {integrity: sha512-bNBjq+x9Wezp3risJs7TaPH3jjVnyFmmSSxfpES8tp9xjvL4t6Bk9v2nC+xm5lfxJeDzChK7NBryK+JciM/pfQ==}
+  bare-fs@4.8.8:
+    resolution: {integrity: sha512-T98Fau5GoDAgsg4nansBou+tJrDEb5Ros1x4IxEcfnYQqTk+mLA6GAh+lxfCcNo3mtGxIQ8eWPD4K/Wr6dIqmg==}
     engines: {bare: '>=1.28.0'}
     peerDependencies:
       bare-buffer: '*'
@@ -416,8 +416,8 @@ packages:
     resolution: {integrity: sha512-sXnYK/Ij80TO3lcqZVV2YgfKN5QjUWIRk/XSm2J/4bd/lPko3lvk0O4ZppH6m+6hB2/GTu+ptNwVFe1xh+QLQw==}
     engines: {node: '>=4'}
 
-  brace-expansion@5.1.0:
-    resolution: {integrity: sha512-aa11Dv491GKnYqxaul3aRJ0szew7yMJMfZPnqD44NjGrZXoj62l41OEDDpdpC4eE2P88vBFfLuSyRhpG91NUvg==}
+  brace-expansion@5.1.2:
+    resolution: {integrity: sha512-ELhY3JEerIBbhgW+rh0/8glkZAaMqn1x3BAvp3yTULSEGozMK/5PT6WTdBgsdvJqwwmv7MAQNOydfYbvK1Vgfw==}
     engines: {node: 20 || >=22}
 
   buffer-crc32@1.0.0:
@@ -724,8 +724,8 @@ packages:
   ieee754@1.2.1:
     resolution: {integrity: sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA==}
 
-  ignore@7.0.16:
-    resolution: {integrity: sha512-52N+Y4HRMOJmbLmr+DqO4iSRyyB7N52gm7PWCT6h0p978+oKbqHCB7gIJIwZvBUsjlSdWbrBFqUSmIFNZMpn0A==}
+  ignore@7.0.17:
+    resolution: {integrity: sha512-0c3zcBRlWmcKhcIQWckzkYncJRv5HHB8O32wO/FcWL8DDXWDJgiEF6SX9ThbTv5h/eZ+xJK+VvDjjQ+cQJhp3Q==}
     engines: {node: '>= 4'}
 
   indent-string@6.0.0:
@@ -735,8 +735,8 @@ packages:
   inherits@2.0.4:
     resolution: {integrity: sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==}
 
-  ip-address@10.7.6:
-    resolution: {integrity: sha512-00LYkM6byILa9eQIx6qoaXCM40xTLd56AZ4vyaPW3YTyb49VZYPo5xsiAq4tuQ54GH4R7gVdYScJ1B7B77PuTg==}
+  ip-address@10.7.7:
+    resolution: {integrity: sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==}
     engines: {node: '>= 12'}
 
   is-docker@3.0.0:
@@ -1040,8 +1040,8 @@ packages:
   string_decoder@1.1.1:
     resolution: {integrity: sha512-n/ShnvDi6FHbbVfviro+WojiFzv+s8MPMHBczVePfUpDJLwoLT0ht1l4YwBCbi8pJAveEEdnkHyPyTP/mzRfwg==}
 
-  string_decoder@1.3.0:
-    resolution: {integrity: sha512-hkRX8U1WjJFd8LsDJ2yQ/wWWxaopEsABU1XfkM8A+j0+85JAGppt16cr1Whg6KIbb4okU6Mql6BOj+uup/wKeA==}
+  string_decoder@1.4.0:
+    resolution: {integrity: sha512-r8azg21Y67ckRmeG0hHol5CeDXMs4ZFkFT6eXMO39hX7khvJcopBcYTCeWZ0rQXkMoPh8lVdbjmsOMGL8krxRQ==}
 
   strip-ansi@6.0.1:
     resolution: {integrity: sha512-Y38VPSHcqkFrCpFnQ9vuSXmquuv5oXOKpGeT6aGrr3o3Gc9AlVa6JBfUSOCnbxGGZF+/0ooI7KrPuUSztUdU5A==}
@@ -1158,37 +1158,37 @@ snapshots:
       '@types/json-schema': 7.0.15
       js-yaml: 4.3.2
 
-  '@apify/actor-memory-expression@1.0.3':
+  '@apify/actor-memory-expression@1.0.5':
     dependencies:
-      '@apify/consts': 3.1.0
-      '@apify/log': 3.0.2
+      '@apify/consts': 3.2.0
+      '@apify/log': 3.1.1
       mathjs: 15.3.0
 
   '@apify/actor-templates@0.1.5': {}
 
   '@apify/consts@2.58.1': {}
 
-  '@apify/consts@3.1.0': {}
+  '@apify/consts@3.2.0': {}
 
-  '@apify/input_schema@4.0.9(ajv@8.20.0)':
+  '@apify/input_schema@4.0.12(ajv@8.20.0)':
     dependencies:
-      '@apify/consts': 3.1.0
-      '@apify/input_secrets': 2.0.9
-      '@apify/json_schemas': 1.0.2
+      '@apify/consts': 3.2.0
+      '@apify/input_secrets': 2.0.12
+      '@apify/json_schemas': 1.0.3
       acorn-loose: 8.5.2
       ajv: 8.20.0
       countries-list: 3.4.1
 
-  '@apify/input_secrets@2.0.9':
+  '@apify/input_secrets@2.0.12':
     dependencies:
-      '@apify/log': 3.0.2
-      '@apify/utilities': 3.1.1
+      '@apify/log': 3.1.1
+      '@apify/utilities': 3.2.2
       '@apify/validations': 1.1.4
       zod: 4.6.7
 
-  '@apify/json_schemas@1.0.2':
+  '@apify/json_schemas@1.0.3':
     dependencies:
-      '@apify/consts': 3.1.0
+      '@apify/consts': 3.2.0
       ajv: 8.20.0
 
   '@apify/log@2.5.54':
@@ -1196,9 +1196,9 @@ snapshots:
       '@apify/consts': 2.58.1
       ansi-colors: 4.1.3
 
-  '@apify/log@3.0.2':
+  '@apify/log@3.1.1':
     dependencies:
-      '@apify/consts': 3.1.0
+      '@apify/consts': 3.2.0
       ansi-colors: 4.1.3
 
   '@apify/utilities@2.35.11':
@@ -1206,16 +1206,16 @@ snapshots:
       '@apify/consts': 2.58.1
       '@apify/log': 2.5.54
 
-  '@apify/utilities@3.1.1':
+  '@apify/utilities@3.2.2':
     dependencies:
-      '@apify/consts': 3.1.0
-      '@apify/log': 3.0.2
+      '@apify/consts': 3.2.0
+      '@apify/log': 3.1.1
 
   '@apify/validations@1.1.4':
     dependencies:
       zod: 4.6.7
 
-  '@babel/runtime@7.29.15': {}
+  '@babel/runtime@7.29.16': {}
 
   '@colors/colors@1.5.0':
     optional: true
@@ -1360,7 +1360,7 @@ snapshots:
 
   '@types/json-schema@7.0.15': {}
 
-  '@types/lodash@4.17.27': {}
+  '@types/lodash@4.17.28': {}
 
   abort-controller@3.0.0:
     dependencies:
@@ -1397,14 +1397,14 @@ snapshots:
 
   ansi-styles@6.2.3: {}
 
-  apify-cli@1.14.0(bare-buffer@3.7.3)(debug@4.4.3):
+  apify-cli@1.14.0(bare-buffer@3.7.4)(debug@4.4.3):
     dependencies:
-      '@apify/actor-memory-expression': 1.0.3
+      '@apify/actor-memory-expression': 1.0.5
       '@apify/actor-templates': 0.1.5
-      '@apify/consts': 3.1.0
-      '@apify/input_schema': 4.0.9(ajv@8.20.0)
-      '@apify/json_schemas': 1.0.2
-      '@apify/utilities': 3.1.1
+      '@apify/consts': 3.2.0
+      '@apify/input_schema': 4.0.12(ajv@8.20.0)
+      '@apify/json_schemas': 1.0.3
+      '@apify/utilities': 3.2.2
       '@crawlee/memory-storage': 3.18.2
       '@inquirer/checkbox': 5.3.1
       '@inquirer/core': 12.1.1
@@ -1419,8 +1419,8 @@ snapshots:
       '@skyra/jaro-winkler': 1.1.1
       adm-zip: 0.6.1
       ajv: 8.20.0
-      apify-client: 2.26.0(debug@4.4.3)
-      archiver: 8.0.0(bare-buffer@3.7.3)
+      apify-client: 2.26.1(debug@4.4.3)
+      archiver: 8.0.0(bare-buffer@3.7.4)
       axios: 1.21.1(debug@4.4.3)
       chalk: 6.0.1
       ci-info: 4.4.0
@@ -1432,7 +1432,7 @@ snapshots:
       execa: 10.2.1
       giget: 3.3.1
       handlebars: 4.7.10
-      ignore: 7.0.16
+      ignore: 7.0.17
       indent-string: 6.0.0
       istextorbinary: 9.5.0
       jju: 1.4.0
@@ -1455,7 +1455,7 @@ snapshots:
       - react-native-b4a
       - supports-color
 
-  apify-client@2.26.0(debug@4.4.3):
+  apify-client@2.26.1(debug@4.4.3):
     dependencies:
       '@apify/consts': 2.58.1
       '@apify/log': 2.5.54
@@ -1473,7 +1473,7 @@ snapshots:
       - debug
       - supports-color
 
-  archiver@8.0.0(bare-buffer@3.7.3):
+  archiver@8.0.0(bare-buffer@3.7.4):
     dependencies:
       async: 3.2.6
       buffer-crc32: 1.0.0
@@ -1482,7 +1482,7 @@ snapshots:
       normalize-path: 3.0.0
       readable-stream: 4.8.0
       readdir-glob: 3.0.0
-      tar-stream: 3.3.0(bare-buffer@3.7.3)
+      tar-stream: 3.3.0(bare-buffer@3.7.4)
       zip-stream: 7.0.5
     transitivePeerDependencies:
       - bare-abort-controller
@@ -1519,39 +1519,38 @@ snapshots:
 
   balanced-match@4.0.4: {}
 
-  bare-buffer@3.7.3: {}
+  bare-buffer@3.7.4: {}
 
-  bare-events@2.9.2: {}
+  bare-events@2.10.3: {}
 
-  bare-fs@4.8.7(bare-buffer@3.7.3):
+  bare-fs@4.8.8(bare-buffer@3.7.4):
     dependencies:
-      bare-events: 2.9.2
+      bare-events: 2.10.3
       bare-path: 3.1.3
-      bare-stream: 2.13.4(bare-buffer@3.7.3)(bare-events@2.9.2)
+      bare-stream: 2.13.4(bare-buffer@3.7.4)(bare-events@2.10.3)
       bare-url: 2.5.8
-      fast-fifo: 1.3.2
     optionalDependencies:
-      bare-buffer: 3.7.3
+      bare-buffer: 3.7.4
     transitivePeerDependencies:
       - bare-abort-controller
       - react-native-b4a
 
   bare-path@3.1.3: {}
 
-  bare-stream@2.13.4(bare-buffer@3.7.3)(bare-events@2.9.2):
+  bare-stream@2.13.4(bare-buffer@3.7.4)(bare-events@2.10.3):
     dependencies:
       b4a: 1.9.0
       streamx: 2.28.1
       teex: 1.0.1
     optionalDependencies:
-      bare-buffer: 3.7.3
-      bare-events: 2.9.2
+      bare-buffer: 3.7.4
+      bare-events: 2.10.3
     transitivePeerDependencies:
       - react-native-b4a
 
   bare-url@2.5.8:
     dependencies:
-      bare-buffer: 3.7.3
+      bare-buffer: 3.7.4
       bare-path: 3.1.3
 
   base64-js@1.5.1: {}
@@ -1562,7 +1561,7 @@ snapshots:
     dependencies:
       editions: 6.22.0
 
-  brace-expansion@5.1.0:
+  brace-expansion@5.1.2:
     dependencies:
       balanced-match: 4.0.4
 
@@ -1709,7 +1708,7 @@ snapshots:
 
   events-universal@1.0.1:
     dependencies:
-      bare-events: 2.9.2
+      bare-events: 2.10.3
     transitivePeerDependencies:
       - bare-abort-controller
 
@@ -1859,13 +1858,13 @@ snapshots:
 
   ieee754@1.2.1: {}
 
-  ignore@7.0.16: {}
+  ignore@7.0.17: {}
 
   indent-string@6.0.0: {}
 
   inherits@2.0.4: {}
 
-  ip-address@10.7.6: {}
+  ip-address@10.7.7: {}
 
   is-docker@3.0.0: {}
 
@@ -1917,7 +1916,7 @@ snapshots:
     dependencies:
       '@apidevtools/json-schema-ref-parser': 11.9.3
       '@types/json-schema': 7.0.15
-      '@types/lodash': 4.17.27
+      '@types/lodash': 4.17.28
       js-yaml: 5.5.0
       lodash: 4.18.1
       minimist: 1.2.8
@@ -1948,7 +1947,7 @@ snapshots:
 
   mathjs@15.3.0:
     dependencies:
-      '@babel/runtime': 7.29.15
+      '@babel/runtime': 7.29.16
       complex.js: 2.4.2
       decimal.js: 10.6.0
       escape-latex: 1.2.0
@@ -1968,7 +1967,7 @@ snapshots:
 
   minimatch@10.2.6:
     dependencies:
-      brace-expansion: 5.1.0
+      brace-expansion: 5.1.2
 
   minimist@1.2.8: {}
 
@@ -2087,7 +2086,7 @@ snapshots:
       buffer: 6.0.3
       events: 3.3.0
       process: 0.11.10
-      string_decoder: 1.3.0
+      string_decoder: 1.4.0
 
   readdir-glob@3.0.0:
     dependencies:
@@ -2125,7 +2124,7 @@ snapshots:
 
   socks@2.8.11:
     dependencies:
-      ip-address: 10.7.6
+      ip-address: 10.7.7
       smart-buffer: 4.2.0
 
   source-map@0.6.1: {}
@@ -2159,7 +2158,7 @@ snapshots:
     dependencies:
       safe-buffer: 5.1.2
 
-  string_decoder@1.3.0:
+  string_decoder@1.4.0:
     dependencies:
       safe-buffer: 5.2.1
 
@@ -2173,10 +2172,10 @@ snapshots:
 
   strip-final-newline@4.0.0: {}
 
-  tar-stream@3.3.0(bare-buffer@3.7.3):
+  tar-stream@3.3.0(bare-buffer@3.7.4):
     dependencies:
       b4a: 1.9.0
-      bare-fs: 4.8.7(bare-buffer@3.7.3)
+      bare-fs: 4.8.8(bare-buffer@3.7.4)
       fast-fifo: 1.3.2
       streamx: 2.28.1
     transitivePeerDependencies:

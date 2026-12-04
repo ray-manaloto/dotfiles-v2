@@ -3,3 +3,5 @@
 # The owner's verbatim quotes in docs/decisions/ keep their original spelling.
 [default.extend-words]
 dilligence = "dilligence"
+# BuildKit SolveStatus JSON field name.
+vertexes = "vertexes"

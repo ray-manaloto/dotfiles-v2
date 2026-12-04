@@ -48,7 +48,7 @@ point at that tree and will go stale when the test files change.
 ## Module inventory
 
 Modules are sorted by serial time. "Tests" is the number of collected items,
-including parametrized cases.
+including parametrized cases, at the timing-run base commit above.
 
 | Module | Tests | Serial s | Verdict | Target check(s) / notes |
 | --- | ---: | ---: | --- | --- |
@@ -94,6 +94,30 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 | `tests/test_herdr_tidy.py` | 6 | n/a | keep | `shipkit herdr tidy` / `tasks/herdr/tidy` rules with a fake `hc` |
 
 `tests/tasks_py_loader.py` is a helper and has no tests.
+
+## Current runner test collection
+
+The timing table above is a historical snapshot. A current focused collection
+of the five runner-related modules below used
+`./.venv/bin/pytest --collect-only -q -o addopts='' tests/test_pc_host.py
+tests/test_pc_runner_fence.py tests/test_pc_runner_admission.py
+tests/test_pc_runner_budget.py tests/test_toolchains_runner_policy.py` on the
+current worktree. It collected 162 tests; these counts are not part of the
+historical 609-test timing total.
+
+| Module | Current tests | Coverage |
+| --- | ---: | --- |
+| `tests/test_pc_host.py` | 67 | PC task usage, dry-run and qualification CLI behavior; guarded `qualify-once` remote execution, lock refusals and sudo failure propagation; PC configuration, CDI doctor retries, runner memory-budget reporting, and disk-health configuration, SMART, Scrutiny and watcher behavior. |
+| `tests/test_pc_runner_fence.py` | 18 | Launcher network preflight: exact bridge settings, the six required forwarding drops before the terminal return, duplicate/missing and late-rule rejection, mangle and host-input drops, and qualification-order help text. Extracted `once()` fixture requires exact service/IPv4/IPv6 fence argv, fails each prerequisite on either registration-time pass without posting JIT, and verifies that volume setup and group checks separate the two passes before POST. |
+| `tests/test_pc_runner_admission.py` | 20 | Workflow/repository/ref identity admission and refusal cases; atomic admission-marker races with idle retirement; timeout arbitration, marker probe failures, and container failure handling. |
+| `tests/test_pc_runner_budget.py` | 35 | Fixture-backed cgroup memory projections for active/enabled slots and the toolchains candidate; planned MemoryMax checks before and after candidate provisioning; separate managed-round and manual-container allocations, including candidate and legacy-round attribution; cold-slice read-only behavior, finite helper limits, service-round provenance labels, and fail-closed malformed limits or unknown service state. |
+| `tests/test_toolchains_runner_policy.py` | 22 | Dedicated runner-group policy, exact repository selection and empty-runner requirement; mock JIT POST request body and organization endpoint, generated runner identity and round label, cleanup call ordering/counts at partial-failure boundaries, dispatch service-mode preservation, dry-run output, refresh routing order, and persisted group ID. The JIT request is captured by a fixture; the GitHub endpoint is not called. |
+| **Focused total** | **162** | |
+
+Related host-apply coverage outside this focused runner collection:
+`tests/test_pc_apply_system.py` collects 68 tests, including the planned first
+runner enable's activation-timestamp allowance and refusal of an unexpected
+slot start.
 
 ## Per-test detail (migrate and done)
 
@@ -155,13 +179,14 @@ come from a separate serial rerun of the single test, not from the run above.
    - **The whole suite runs two or three times per gate.** `hk check --all`
      already runs pytest: the `check` hook uses `checkSteps`, which is
      `fastSteps` plus the `pytest` step (`hk.pkl`, `checkSteps` and
-     `hooks["check"]`). The `.github/workflows/ci.yml` job "Lint, Gates, and
-     Tests" then runs `hk check --all` and runs `mise run py:test` again.
+     `hooks["check"]`). The `.github/workflows/ci.yml` job
+     "Lint, Gates, and Tests" runs on GitHub-hosted runners and invokes
+     `hk check --all --skip-step private-paths`, followed by `mise run py:test`.
      `tasks/pr/ship` does the same: `hk check --all` and then
      `mise run -q py:test`. `git push` then runs the pre-push `pytest` step a
      third time when the pushed files match its glob. The timings above show the
      cost: about 18-27 s for the copy inside `hk check --all` and 31.6 s for
-     `py:test`. To save that time, drop the separate `py:test` call from CI and
+     `py:test`. To save that time locally, drop the separate `py:test` call from
      `pr:ship`, since `hk check --all` already covers it. The other option is to
      run `hk check --all --skip-step pytest` before `py:test`. Either change saves
      one full suite run, much more than the roughly 1 s that migration saves.

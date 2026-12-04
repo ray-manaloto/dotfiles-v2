@@ -1175,6 +1175,14 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     else:
         host = "mac"
 
+    in_container = sys.platform.startswith("linux") and (
+        Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()
+    )
+    expected_error = (
+        "ERR_HOST_UNSUPPORTED" if in_container else "ERR_CREDENTIALS_MISSING"
+    )
+    quota_reason = "not an offload fleet host" if in_container else "not provisioned"
+
     policy_path = _make_policy_file(
         tmp_path, host=host, mode="copy" if host == "pc" else "offload"
     )
@@ -1194,8 +1202,15 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
         text=True,
         check=False,
     )
-    assert res_run.returncode == 0, res_run.stderr
-    assert json.loads(res_run.stdout)["actions"][0]["status"] == "planned"
+    run_payload = json.loads(res_run.stdout)
+    if in_container:
+        assert res_run.returncode == 2
+        assert run_payload["returns"][0]["code"] == "RET_PARTIAL"
+        assert run_payload["errors"][0]["code"] == expected_error
+        assert run_payload["actions"] == []
+    else:
+        assert res_run.returncode == 0, res_run.stderr
+        assert run_payload["actions"][0]["status"] == "planned"
 
     res_sched = subprocess.run(
         ["bash", str(ROOT / "unix/home/.config/mise/tasks/offload/run")],
@@ -1207,7 +1222,7 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     assert res_sched.returncode == 0, res_sched.stderr
     sched_payload = json.loads(res_sched.stdout)
     assert sched_payload["returns"][0]["code"] == "RET_SKIPPED"
-    assert sched_payload["errors"][0]["code"] == "ERR_CREDENTIALS_MISSING"
+    assert sched_payload["errors"][0]["code"] == expected_error
 
     res_verify = subprocess.run(
         ["bash", str(ROOT / "unix/home/.config/mise/tasks/offload/verify")],
@@ -1219,7 +1234,7 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     assert res_verify.returncode == 2
     ver_payload = json.loads(res_verify.stdout)
     assert ver_payload["returns"][0]["code"] == "RET_PARTIAL"
-    assert ver_payload["errors"][0]["code"] == "ERR_CREDENTIALS_MISSING"
+    assert ver_payload["errors"][0]["code"] == expected_error
 
     res_quota = subprocess.run(
         ["bash", str(ROOT / "unix/home/.config/mise/tasks/offload/quota")],
@@ -1230,7 +1245,7 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     )
     assert res_quota.returncode == 0, res_quota.stderr
     assert "SKIP: drive-quota" in res_quota.stdout
-    assert "not provisioned" in res_quota.stdout
+    assert quota_reason in res_quota.stdout
 
     res_quota_json = subprocess.run(
         ["bash", str(ROOT / "unix/home/.config/mise/tasks/offload/quota")],
@@ -1242,7 +1257,8 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     assert res_quota_json.returncode == 0, res_quota_json.stderr
     quota_payload = json.loads(res_quota_json.stdout)
     assert quota_payload["returns"][0]["code"] == "RET_SKIPPED"
-    assert "not provisioned" in quota_payload["errors"][0]["message"]
+    assert quota_payload["errors"][0]["code"] == expected_error
+    assert quota_reason in quota_payload["errors"][0]["message"]
     assert list(fake_tmpdir.iterdir()) == []
 
 

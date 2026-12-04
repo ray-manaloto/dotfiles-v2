@@ -19,11 +19,16 @@ from codex_trust import (
     update_plugin,
 )
 from codex_trust.rpc import CodexAppServerClient, CodexRpcError, parse_semver, semver_ge
-from dotfiles_py.generated import (
+from dotfiles_py.generated.codex_trust_schema import (
     CodexHookStatus,
     CodexTrustErrorCode,
     CodexTrustReturnCode,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
 def _write_fake_plugin(
@@ -33,6 +38,7 @@ def _write_fake_plugin(
     stop_cmd: str = "echo ok",
     hook_note: str = "same",
 ) -> Path:
+
     (root / ".codex-plugin").mkdir(parents=True, exist_ok=True)
     (root / "hooks").mkdir(parents=True, exist_ok=True)
     (root / "scripts").mkdir(parents=True, exist_ok=True)

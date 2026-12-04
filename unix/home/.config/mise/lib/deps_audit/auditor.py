@@ -16,6 +16,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from deps_audit import harness_versions
 from dotfiles_py.generated.deps_audit_schema import (
@@ -32,6 +33,7 @@ from dotfiles_py.generated.deps_audit_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from mise_config_files import global_config, global_config_paths
 
 logger = get_logger("deps_audit")
 
@@ -91,6 +93,18 @@ def _http_json(url: str) -> Any | None:
         return None
 
 
+def _http_text(url: str) -> str | None:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "dotfiles-v2-deps-audit/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
+            return resp.read().decode("utf-8")
+    except OSError, UnicodeError, urllib.error.URLError, http.client.HTTPException:
+        return None
+
+
 def _http_head_exists(url: str) -> bool | None:
     """Check whether `url` exists via HTTP HEAD (`False` on 404/410, `None` on transport error)."""
     req = urllib.request.Request(
@@ -141,6 +155,12 @@ def _normalize_ver(ver: str | None) -> str:
     if not ver:
         return ""
     return ver.strip().lstrip("v")
+
+
+def _numeric_version_tuple(ver: str) -> tuple[int, ...]:
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", ver):
+        return ()
+    return tuple(int(part) for part in ver.split("."))
 
 
 def _pep440_equal(a: str | None, b: str | None) -> bool:
@@ -336,13 +356,18 @@ def _audit_mise_binary(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _infer_cfg_os_scope(cfg_name: str, spec: Any) -> list[str]:
+def _infer_cfg_os_scope(cfg_path: Path, spec: Any) -> list[str]:
     if isinstance(spec, dict):
         os_val = spec.get("os")
         if isinstance(os_val, list):
             return [str(x) for x in os_val]
         if isinstance(os_val, str) and os_val.strip():
             return [os_val.strip()]
+    # Every conf.d fragment is shared across environments; names such as
+    # conf.d/container-tools.toml do not make its declarations container-only.
+    if "conf.d" in cfg_path.parts:
+        return ["macos", "linux", "container", "vm"]
+    cfg_name = cfg_path.name
     if "container" in cfg_name:
         return ["linux", "container"]
     if "linux" in cfg_name:
@@ -352,6 +377,24 @@ def _infer_cfg_os_scope(cfg_name: str, spec: Any) -> list[str]:
     if "macos" in cfg_name:
         return ["macos"]
     return ["macos", "linux", "container", "vm"]
+
+
+def _config_dict_section(
+    data: dict[str, Any], section: str, path: str
+) -> dict[str, Any]:
+    value = data.get(section)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(
+            f"invalid mise configuration {path}: [{section}] must be a table"
+        )
+    return value
+
+
+def _require_base_mise_config(mise_dir: Path) -> None:
+    if not (mise_dir / "config.toml").is_file():
+        raise ValueError("missing required unix/home/.config/mise/config.toml")
 
 
 def _probe_mise_tool_remote(
@@ -382,11 +425,13 @@ def _probe_mise_tool_remote(
     return lines[-1], None
 
 
-def _load_locked_versions(mise_dir: Path) -> dict[str, set[str]] | None:
+def _load_locked_entries(
+    mise_dir: Path,
+) -> dict[str, dict[str, list[dict[str, Any]]]] | None:
     main_lock = mise_dir / "mise.lock"
     if not main_lock.is_file():
         return None
-    locked: dict[str, set[str]] = {}
+    locked: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for lock_path in sorted(mise_dir.glob("mise*.lock")):
         if not lock_path.is_file():
             continue
@@ -397,24 +442,101 @@ def _load_locked_versions(mise_dir: Path) -> dict[str, set[str]] | None:
         tools = ldata.get("tools")
         if not isinstance(tools, dict):
             continue
+        lock_tools: dict[str, list[dict[str, Any]]] = {}
         for key, entries in tools.items():
             if not isinstance(entries, list):
                 continue
-            vers = locked.setdefault(str(key), set())
-            for entry in entries:
-                if isinstance(entry, dict) and entry.get("version"):
-                    vers.add(_normalize_ver(str(entry["version"])))
+            lock_tools[str(key)] = [
+                entry for entry in entries if isinstance(entry, dict)
+            ]
+        locked[lock_path.name] = lock_tools
     return locked
 
 
-def _tailscale_tarball_available(version: str) -> bool | None:
+def _lock_name_for_config(config_relpath: str) -> str:
+    if "conf.d" in Path(config_relpath).parts:
+        return "mise.lock"
+    config_name = Path(config_relpath).name
+    suffix = config_name.removeprefix("config").removesuffix(".toml").lstrip(".")
+    return f"mise.{suffix}.lock" if suffix else "mise.lock"
+
+
+def _tailscale_channel_latest(channel: str) -> str | None:
+    if channel not in {"stable", "release-candidate", "unstable"}:
+        return None
+    listing = _http_text(f"https://pkgs.tailscale.com/{channel}/")
+    if listing is None:
+        return None
+    hrefs = re.findall(r"""href\s*=\s*["']([^"']+)["']""", listing, re.IGNORECASE)
+    by_arch = {arch: set() for arch in ("amd64", "arm64")}
+    archive_pattern = re.compile(
+        r"^tailscale_([0-9]+(?:\.[0-9]+)+)_(amd64|arm64)\.tgz$"
+    )
+    for href in hrefs:
+        try:
+            parsed = urlsplit(href)
+        except ValueError:
+            continue
+        if parsed.query or parsed.fragment:
+            continue
+        # Absolute links must point at this exact channel. Relative index links
+        # are accepted because the official directory listing uses basenames.
+        if parsed.scheme or parsed.netloc:
+            if (parsed.scheme, parsed.netloc, parsed.path.rsplit("/", 2)[-2:-1]) != (
+                "https",
+                "pkgs.tailscale.com",
+                [channel],
+            ):
+                continue
+        elif "/" in parsed.path:
+            continue
+        match = archive_pattern.fullmatch(parsed.path.rsplit("/", 1)[-1])
+        if match:
+            by_arch[match.group(2)].add(match.group(1))
+    common = by_arch["amd64"] & by_arch["arm64"]
+    if not common:
+        return None
+    return max(common, key=lambda ver: tuple(int(part) for part in ver.split(".")))
+
+
+def _tailscale_channel(spec: Any) -> str | None:
+    if isinstance(spec, dict):
+        platforms = spec.get("platforms")
+        if isinstance(platforms, dict):
+            expected_arches = {"linux-x64": "amd64", "linux-arm64": "arm64"}
+            if set(platforms) != set(expected_arches):
+                return None
+            channels: set[str] = set()
+            configured_version = _normalize_ver(str(spec.get("version") or ""))
+            pattern = re.compile(
+                r"^https://pkgs\.tailscale\.com/"
+                r"(stable|release-candidate|unstable)/tailscale_"
+                r"([0-9]+(?:\.[0-9]+)+)_(amd64|arm64)\.tgz$"
+            )
+            for platform_name, expected_arch in expected_arches.items():
+                platform = platforms[platform_name]
+                url = platform.get("url") if isinstance(platform, dict) else None
+                match = pattern.fullmatch(url) if isinstance(url, str) else None
+                if (
+                    match is None
+                    or match.group(2) != configured_version
+                    or match.group(3) != expected_arch
+                ):
+                    return None
+                channels.add(match.group(1))
+            if len(channels) == 1:
+                return channels.pop()
+    return None
+
+
+def _tailscale_tarball_available(version: str, channel: str) -> bool | None:
     norm = _normalize_ver(version)
     if not norm:
         return None
     saw_missing = False
     saw_ok = True
     for arch in ("amd64", "arm64"):
-        url = f"https://pkgs.tailscale.com/stable/tailscale_{norm}_{arch}.tgz"
+        url = f"https://pkgs.tailscale.com/{channel}/tailscale_{norm}_{arch}.tgz"
         res = _http_head_exists(url)
         if res is False:
             saw_missing = True
@@ -429,60 +551,146 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
     if not mise_dir.is_dir():
         return []
-    raw_entries: list[tuple[str, str, list[str], str, bool]] = []
-    for cfg_path in sorted(mise_dir.glob("config*.toml")):
+    _require_base_mise_config(mise_dir)
+    raw_entries: list[
+        tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]
+    ] = []
+    shared_entries: dict[
+        str,
+        list[tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]],
+    ] = {}
+    tailscale_channels: dict[str, str | None] = {}
+    try:
+        shared_config = global_config(mise_dir)
+        shared_tool_aliases = _config_dict_section(
+            shared_config, "tool_alias", "shared mise configuration"
+        )
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as exc:
+        raise ValueError(f"could not read shared mise configuration: {exc}") from exc
+    shared_paths = global_config_paths(mise_dir)
+    shared_path_set = set(shared_paths)
+    for cfg_path in global_config_paths(mise_dir, environments=True):
         rel = cfg_path.relative_to(repo_root).as_posix()
         try:
             data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
-            continue
-        tools = data.get("tools")
-        if isinstance(tools, dict):
-            for name, spec in tools.items():
-                key = str(name)
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise ValueError(
+                f"could not read or parse mise configuration {rel}: {exc}"
+            ) from exc
+        tools = _config_dict_section(data, "tools", rel)
+        local_tool_aliases = _config_dict_section(data, "tool_alias", rel)
+        is_shared = cfg_path in shared_path_set
+        target_entries = shared_entries if is_shared else None
+        for name, configured_spec in tools.items():
+            resolver_key = str(name)
+            specs = (
+                configured_spec
+                if isinstance(configured_spec, list)
+                else [configured_spec]
+            )
+            tool_entries: list[
+                tuple[str, str, str, list[str], str, bool, dict[str, str], str | None]
+            ] = []
+            for spec in specs:
+                # mise accepts one version or an array of version strings/tables.
+                if not isinstance(spec, (str, dict)):
+                    raise ValueError(
+                        f"invalid mise configuration {rel}: tool {resolver_key!r} entries must be strings or tables"
+                    )
+                # mise may serialize this backend literally in `[tools]` to
+                # avoid an alias/lock-key mismatch. Keep the stable user-facing
+                # identity while looking up its backend-specific pin.
+                key = "tailscale" if resolver_key == "http:tailscale" else resolver_key
+                tool_aliases = dict(shared_tool_aliases)
+                if not is_shared:
+                    tool_aliases.update(local_tool_aliases)
+                configured_backend = str(tool_aliases.get(resolver_key) or resolver_key)
+                required_platform_urls = {
+                    str(platform_name): str(platform_spec["url"])
+                    for platform_name, platform_spec in (
+                        spec.get("platforms", {}).items()
+                        if isinstance(spec, dict)
+                        and isinstance(spec.get("platforms"), dict)
+                        else []
+                    )
+                    if isinstance(platform_spec, dict)
+                    and isinstance(platform_spec.get("url"), str)
+                }
+                if key == "tailscale":
+                    tailscale_channels[rel] = _tailscale_channel(spec)
+                if (
+                    isinstance(spec, dict)
+                    and "os" in spec
+                    and not isinstance(spec["os"], (list, str))
+                ):
+                    raise ValueError(
+                        f"invalid mise configuration {rel}: tool {resolver_key!r} os must be a list or string"
+                    )
                 if isinstance(spec, str):
                     ver = spec
                     prerelease = False
-                elif isinstance(spec, dict):
+                else:
                     ver = str(spec.get("version") or "")
                     prerelease = bool(spec.get("prerelease"))
+                entry = (
+                    key,
+                    resolver_key,
+                    ver,
+                    _infer_cfg_os_scope(cfg_path, spec),
+                    rel,
+                    prerelease,
+                    required_platform_urls,
+                    configured_backend if key == "tailscale" else None,
+                )
+                if target_entries is not None:
+                    tool_entries.append(entry)
                 else:
-                    ver = ""
-                    prerelease = False
-                raw_entries.append(
-                    (
-                        key,
-                        ver,
-                        _infer_cfg_os_scope(cfg_path.name, spec),
-                        rel,
-                        prerelease,
-                    )
+                    raw_entries.append(entry)
+            if target_entries is not None:
+                target_entries[resolver_key] = tool_entries
+        bootstrap = _config_dict_section(data, "bootstrap", rel)
+        packages = _config_dict_section(bootstrap, "packages", rel)
+        for pkg_name, pkg_ver in packages.items():
+            ver_str = (
+                str(pkg_ver.get("version") or "")
+                if isinstance(pkg_ver, dict)
+                else str(pkg_ver)
+            )
+            raw_entries.append(
+                (
+                    str(pkg_name),
+                    str(pkg_name),
+                    ver_str,
+                    _infer_cfg_os_scope(cfg_path, pkg_ver),
+                    rel,
+                    False,
+                    {},
+                    None,
                 )
-        bootstrap = data.get("bootstrap")
-        if isinstance(bootstrap, dict) and isinstance(bootstrap.get("packages"), dict):
-            for pkg_name, pkg_ver in bootstrap["packages"].items():
-                ver_str = (
-                    str(pkg_ver.get("version") or "")
-                    if isinstance(pkg_ver, dict)
-                    else str(pkg_ver)
-                )
-                raw_entries.append(
-                    (
-                        str(pkg_name),
-                        ver_str,
-                        _infer_cfg_os_scope(cfg_path.name, pkg_ver),
-                        rel,
-                        False,
-                    )
-                )
+            )
 
-    locked_versions = _load_locked_versions(mise_dir)
+    raw_entries.extend(
+        entry for entries in shared_entries.values() for entry in entries
+    )
+
+    locked_entries = _load_locked_entries(mise_dir)
     remote_results: dict[str, tuple[str | None, str | None]] = {}
     if not offline:
         query_keys: list[tuple[str, bool]] = []
         seen_q: set[str] = set()
-        for key, _ver, _scope, _rel, pre in raw_entries:
+        for (
+            key,
+            _resolver_key,
+            _ver,
+            _scope,
+            _rel,
+            pre,
+            _platforms,
+            _backend,
+        ) in raw_entries:
             if key.startswith(("apt:", "brew:", "brew-cask:")):
+                continue
+            if key == "tailscale":
                 continue
             if key not in seen_q:
                 seen_q.add(key)
@@ -501,7 +709,16 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
                     remote_results[key] = (None, f"probe raised: {exc}")
 
     items: list[AuditItem] = []
-    for key, cur_ver, os_scope, rel, _pre in raw_entries:
+    for (
+        key,
+        resolver_key,
+        cur_ver,
+        os_scope,
+        rel,
+        _pre,
+        required_platform_urls,
+        expected_backend,
+    ) in raw_entries:
         rel_url: str | None = None
         cmp_url: str | None = None
         note: str | None = None
@@ -518,39 +735,108 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
             status = DepsAuditStatus.PINNED_HELD
             note = "OS package manager pin (excluded from mise ls-remote)"
         elif offline:
-            base_tool_key = key.split("[", 1)[0]
+            base_tool_key = resolver_key.split("[", 1)[0]
             if not cur_ver:
                 status = DepsAuditStatus.UNKNOWN
                 note = "offline mode (unpinned version)"
-            elif locked_versions is not None and (
-                _normalize_ver(cur_ver) not in locked_versions.get(base_tool_key, set())
-            ):
-                status = DepsAuditStatus.OUTDATED
-                note = f"missing or mismatched {base_tool_key}={cur_ver} in mise*.lock"
             else:
-                status = DepsAuditStatus.CURRENT
-                note = "offline mode"
+                lock_name = _lock_name_for_config(rel)
+                lock_tools = (
+                    locked_entries.get(lock_name, {})
+                    if locked_entries is not None
+                    else {}
+                )
+                matching_entries = [
+                    entry
+                    for entry in lock_tools.get(base_tool_key, [])
+                    if _normalize_ver(str(entry.get("version") or ""))
+                    == _normalize_ver(cur_ver)
+                ]
+                if key == "tailscale":
+                    matching_entries = [
+                        entry
+                        for entry in matching_entries
+                        if entry.get("backend") == expected_backend
+                        and set(required_platform_urls) == {"linux-arm64", "linux-x64"}
+                        and all(
+                            isinstance(
+                                (
+                                    lock_platform := entry.get(
+                                        f"platforms.{platform_name}"
+                                    )
+                                ),
+                                dict,
+                            )
+                            and lock_platform.get("url") == platform_url
+                            and isinstance(lock_platform.get("checksum"), str)
+                            and re.fullmatch(
+                                r"sha256:[0-9a-fA-F]{64}",
+                                lock_platform["checksum"],
+                            )
+                            for platform_name, platform_url in required_platform_urls.items()
+                        )
+                    ]
+                if locked_entries is not None and not matching_entries:
+                    status = DepsAuditStatus.OUTDATED
+                    note = (
+                        f"missing or mismatched {base_tool_key}={cur_ver} "
+                        f"in {lock_name}"
+                    )
+                else:
+                    status = DepsAuditStatus.CURRENT
+                    note = "offline mode"
         else:
-            latest_ver, err_note = remote_results.get(key, (None, None))
+            channel = tailscale_channels.get(rel)
+            if key == "tailscale":
+                if channel is not None:
+                    latest_ver = _tailscale_channel_latest(channel)
+                if channel is None:
+                    err_note = (
+                        "Tailscale config must set matching stable, release-candidate, "
+                        "or unstable archive URLs for linux-x64 and linux-arm64"
+                    )
+                elif latest_ver is None:
+                    err_note = f"could not read {channel} Tailscale listing with both platform archives"
+                else:
+                    err_note = None
+            else:
+                latest_ver, err_note = remote_results.get(key, (None, None))
             if err_note:
                 status = DepsAuditStatus.UNKNOWN
                 note = err_note
+            elif latest_ver and cur_ver and key == "tailscale":
+                available = (
+                    _tailscale_tarball_available(latest_ver, channel)
+                    if channel is not None
+                    else None
+                )
+                if available is None:
+                    status = DepsAuditStatus.UNKNOWN
+                    note = "could not verify both Tailscale platform archives"
+                elif not available:
+                    status = DepsAuditStatus.PINNED_HELD
+                    note = (
+                        f"upstream pkgs.tailscale.com archive unavailable for {latest_ver}; "
+                        f"held at {cur_ver}"
+                    )
+                elif _normalize_ver(latest_ver) == _normalize_ver(cur_ver):
+                    status = DepsAuditStatus.CURRENT
+                elif (
+                    _numeric_version_tuple(latest_ver)
+                    and _numeric_version_tuple(cur_ver)
+                    and _numeric_version_tuple(latest_ver)
+                    < _numeric_version_tuple(cur_ver)
+                ):
+                    status = DepsAuditStatus.CURRENT
+                    note = f"configured channel archive {latest_ver} is older than pinned {cur_ver}"
+                else:
+                    status = DepsAuditStatus.OUTDATED
             elif (
                 latest_ver
                 and cur_ver
                 and _normalize_ver(latest_ver) != _normalize_ver(cur_ver)
             ):
-                if (
-                    key == "tailscale"
-                    and _tailscale_tarball_available(latest_ver) is False
-                ):
-                    status = DepsAuditStatus.PINNED_HELD
-                    note = (
-                        f"upstream pkgs.tailscale.com tarball 404 for {latest_ver}; "
-                        f"held at {cur_ver}"
-                    )
-                else:
-                    status = DepsAuditStatus.OUTDATED
+                status = DepsAuditStatus.OUTDATED
             elif latest_ver:
                 status = DepsAuditStatus.CURRENT
             else:
@@ -576,7 +862,12 @@ def _audit_mise_tools(repo_root: Path, *, offline: bool) -> list[AuditItem]:
     return items
 
 
-def _audit_uv_packages(repo_root: Path, *, offline: bool) -> list[AuditItem]:
+def _audit_uv_packages(
+    repo_root: Path,
+    *,
+    offline: bool,
+    package_names: set[str] | None = None,
+) -> list[AuditItem]:
     pyproject = repo_root / "pyproject.toml"
     if not pyproject.is_file():
         return []
@@ -603,6 +894,13 @@ def _audit_uv_packages(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if m:
             pkg_name = m.group(1).split("[", 1)[0]
             parsed.append((pkg_name, m.group(2)))
+    if package_names is not None:
+        selected = {re.sub(r"[-_.]+", "-", name).casefold() for name in package_names}
+        parsed = [
+            (name, version)
+            for name, version in parsed
+            if re.sub(r"[-_.]+", "-", name).casefold() in selected
+        ]
 
     latest_map: dict[str, str | None] = {}
     if not offline and parsed:
@@ -818,17 +1116,24 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         all_hk = sorted({v for pair in hk_matches for v in pair})
         cur_hk = all_hk[0]
         cfg_hk: str | None = None
-        global_toml = repo_root / "unix" / "home" / ".config" / "mise" / "config.toml"
-        if global_toml.is_file():
-            try:
-                cdata = tomllib.loads(global_toml.read_text(encoding="utf-8"))
-                hk_spec = (cdata.get("tools") or {}).get("hk")
-                if isinstance(hk_spec, dict):
-                    cfg_hk = str(hk_spec.get("version") or "")
-                elif isinstance(hk_spec, str):
-                    cfg_hk = hk_spec
-            except OSError, tomllib.TOMLDecodeError:
-                pass
+        global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+        _require_base_mise_config(global_mise_dir)
+        try:
+            cdata = global_config(global_mise_dir)
+            tools = _config_dict_section(cdata, "tools", "shared mise configuration")
+            hk_spec = tools.get("hk")
+            if isinstance(hk_spec, dict):
+                cfg_hk = str(hk_spec.get("version") or "")
+            elif isinstance(hk_spec, str):
+                cfg_hk = hk_spec
+            elif hk_spec is not None:
+                raise ValueError(
+                    "invalid shared mise configuration: tool 'hk' must be a string or table"
+                )
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as exc:
+            raise ValueError(
+                f"could not read shared mise configuration: {exc}"
+            ) from exc
         lat_tag, rel_url = (None, "https://github.com/jdx/hk/releases")
         if not offline:
             lat_tag, rel_url = _gh_latest_tag("jdx/hk")
@@ -837,7 +1142,7 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
         if len(all_hk) > 1:
             skew_notes.append(f"hk.pkl mixed versions: {', '.join(all_hk)}")
         if cfg_hk and cfg_hk != cur_hk:
-            skew_notes.append(f"hk.pkl={cur_hk} != config.toml hk={cfg_hk}")
+            skew_notes.append(f"hk.pkl={cur_hk} != shared mise config hk={cfg_hk}")
         skew_note = "; ".join(skew_notes) if skew_notes else None
         if skew_note or (lat_hk and lat_hk != cur_hk):
             st_hk = DepsAuditStatus.OUTDATED
@@ -1126,6 +1431,7 @@ def audit_dependencies(
     sources: set[DepsAuditSourceKind] | None = None,
     fail_on_outdated: bool = False,
     kb_root: Path | None = None,
+    uv_package_names: set[str] | None = None,
 ) -> DepsAuditResponse:
     """Run a schema-first cross-OS audit across tools, OCI images, Python deps, hk, harnesses, and kb."""
     resolved_root = repo_root.resolve()
@@ -1144,7 +1450,9 @@ def audit_dependencies(
         ),
         (
             DepsAuditSourceKind.UV_PACKAGE,
-            lambda: _audit_uv_packages(resolved_root, offline=offline),
+            lambda: _audit_uv_packages(
+                resolved_root, offline=offline, package_names=uv_package_names
+            ),
         ),
         (
             DepsAuditSourceKind.OCI_IMAGE,

@@ -7,7 +7,7 @@ upgrade.prune_after = "24h"
 # Declared so `mise prune` and upgrade.auto_prune keep it while the hub service is stopped (#117).
 # hub:up links ~/.local/bin/ollama to this version; keep the two in step.
 [tools]
-ollama = "0.40.18"
+ollama = "0.40.19"
 
 [bootstrap.packages]
 "pacman:zsh" = "latest"
@@ -28,6 +28,27 @@ source = "assets/pc/gha-slot@.service"
 owner = "root"
 group = "root"
 mode = "0644"
+
+[bootstrap.files."/etc/systemd/system/ghajobs.slice"]
+os = "linux"
+source = "assets/pc/ghajobs.slice"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/gha-runner/runner.json"]
+os = "linux"
+source = "assets/pc/runner.json"
+owner = "root"
+group = "root"
+mode = "0600"
+
+[bootstrap.files."/etc/gha-runner/toolchains-admit.sh"]
+os = "linux"
+source = "assets/pc/toolchains-admit.sh"
+owner = "root"
+group = "root"
+mode = "0555"
 
 [bootstrap.files."/etc/systemd/system/gha-fence.service"]
 os = "linux"
@@ -100,10 +121,6 @@ enabled = true
 state = "running"
 enabled = true
 
-[bootstrap.services."gha-slot@dotfiles"]
-state = "running"
-enabled = true
-
 [bootstrap.services."gha-slot@hft-challenges-prototype"]
 state = "running"
 enabled = true
@@ -111,6 +128,12 @@ enabled = true
 [bootstrap.services."gha-slot@knowledge-base-v2"]
 state = "running"
 enabled = true
+
+# Kept stopped until the dedicated-group canary passes. After qualification,
+# change this declaration to running/enabled and apply it through pc:apply-system.
+[bootstrap.services."gha-slot@toolchains"]
+state = "stopped"
+enabled = false
 
 [bootstrap.services."acu-trial.service"]
 state = "running"
@@ -211,6 +234,41 @@ state = "running"
 enabled = true
 
 [bootstrap.services."hw-heartbeat.timer"]
+state = "running"
+enabled = true
+
+# D46 development sysctls (perf, ptrace, kptr, io_uring); the pc doctor checks the
+# effective values.
+[bootstrap.files."/etc/sysctl.d/90-dotfiles-dev.conf"]
+os = "linux"
+source = "assets/pc/90-dotfiles-dev.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+# rr 5.9.0, upstream commit aaed29dc0324444e36503a26dcec96731d1942b0.
+[bootstrap.files."/usr/local/lib/rr/zen_workaround.py"]
+os = "linux"
+source = "assets/pc/rr-5.9.0/zen_workaround.upstream"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/usr/lib/systemd/system-sleep/rr-zen"]
+os = "linux"
+source = "assets/pc/rr-zen-resume"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/systemd/system/rr-zen.service"]
+os = "linux"
+source = "assets/pc/rr-zen.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.services."rr-zen.service"]
 state = "running"
 enabled = true
 

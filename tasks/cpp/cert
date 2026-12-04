@@ -49,16 +49,9 @@ if [[ ${target} == "all" && -n ${container_name} ]]; then
 	exit 2
 fi
 
-# Snapshot the profile once into a private copy and validate that copy, so an edit
-# of the working-tree file during a build cannot bypass the pin; every run uses it.
-profile_tmp_dir="$(mktemp -d)"
-trap 'rm -rf "${profile_tmp_dir:-}"' EXIT
-cp "${root}/docker/ubuntu/seccomp.json" "${profile_tmp_dir}/seccomp.json"
-seccomp_profile="${profile_tmp_dir}/seccomp.json"
-python3 -I -B "${root}/tasks/py/debugger_profile.py" --validate "${seccomp_profile}" || {
-	echo "cpp:cert: debugger seccomp reference is invalid; refusing to build or launch" >&2
-	exit 1
-}
+# Throwaway guests run with the production development guest flags (D46).
+# shellcheck source=tasks/lib/guest-run-flags.sh
+source "${root}/tasks/lib/guest-run-flags.sh"
 
 if [[ -n ${shipkit_dir} && ! -d ${shipkit_dir} ]]; then
 	echo "cpp:cert: --shipkit dir not found: ${shipkit_dir}" >&2
@@ -277,14 +270,11 @@ run_one_target() (
 		build_vol="dotfiles-v2-cpp-cert-build-${run_id}"
 		"${dcmd[@]}" volume create "${build_vol}" >/dev/null
 		cname="dotfiles-v2-cpp-cert-${run_id}"
+		local -a guest_flags=()
+		guest_run_flags "${label}" "cpp-cert-${label}" || exit 1
 		"${dcmd[@]}" run -d --rm \
-			--init \
-			--security-opt "seccomp=${seccomp_profile}" \
-			--cap-add SYS_PTRACE \
-			--cap-add PERFMON \
+			"${guest_flags[@]}" \
 			--name "${cname}" \
-			--hostname "cpp-cert-${label}" \
-			-e container=docker \
 			-e MISE_AUTO_INSTALL=0 \
 			-e MISE_NOT_FOUND_AUTO_INSTALL=0 \
 			-v "${build_vol}:/build" \
@@ -294,10 +284,6 @@ run_one_target() (
 	fi
 
 	img_base="$("${dcmd[@]}" inspect -f '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "${target_image:-$cname}" 2>/dev/null || true)"
-	local runtime_matches
-	runtime_matches="$("${dcmd[@]}" container inspect --format '{{json .HostConfig}}' "${cname}" |
-		jq -L "${root}/docker/ubuntu" -r --slurpfile profile "${seccomp_profile}" 'include "debugger-profile"; matches_debugger_runtime($profile)')"
-
 	cert_tmp="$("${dcmd[@]}" exec -i "${cname}" mktemp -d /tmp/cpp-cert.XXXXXX </dev/null)"
 	COPYFILE_DISABLE=1 tar ${tar_xattr_flags[@]+"${tar_xattr_flags[@]}"} -C "${cert_dir}" -cf - . | "${dcmd[@]}" exec -i "${cname}" tar -C "${cert_tmp}" -xf -
 
@@ -307,8 +293,8 @@ run_one_target() (
 		-e PYTHONDONTWRITEBYTECODE=1
 		-e "EXPECT_DIGEST=${expect_digest}"
 		-e "IMAGE_BASE=${img_base}"
-		-e "DEBUGGER_RUNTIME_MATCH=${runtime_matches}"
 		-e "HOST_THREADS=${host_threads}"
+		-e "CERT_TARGET=${label}"
 		-e "HOST_ARCH=${host_arch}"
 		-e "HOST_BINFMT_X86=${host_binfmt}"
 	)
@@ -360,9 +346,9 @@ _tmp_cert_dir=""
 run_all_targets() {
 	local log_pc log_mac pid_pc="" pid_mac="" rc_pc=0 rc_mac=0
 	_tmp_cert_dir="$(mktemp -d)"
-	trap 'rm -rf "${_tmp_cert_dir:-}" "${profile_tmp_dir:-}"' EXIT
-	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}" "${profile_tmp_dir:-}"; exit 130' INT
-	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}" "${profile_tmp_dir:-}"; exit 143' TERM
+	trap 'rm -rf "${_tmp_cert_dir:-}"' EXIT
+	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}"; exit 130' INT
+	trap 'kill "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; wait "${pid_pc:-}" "${pid_mac:-}" 2>/dev/null || true; rm -rf "${_tmp_cert_dir:-}"; exit 143' TERM
 	log_pc="${_tmp_cert_dir}/pc.log"
 	log_mac="${_tmp_cert_dir}/mac.log"
 

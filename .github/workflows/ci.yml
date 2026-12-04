@@ -8,6 +8,8 @@ on:
     branches:
       - main
       - wt/**
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -33,13 +35,14 @@ jobs:
   # (merge_group, workflow_dispatch, no base, git failure) runs everything.
   changes:
     name: Changes
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       image: ${{ steps.classify.outputs.image }}
+      deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -89,11 +92,18 @@ jobs:
 
           python3 -I -B "${tmp_script}" --event "${EVENT_NAME}" --base "${BASE_SHA}"
 
+      - name: Record downstream deadline lower bound
+        id: deadline-clock
+        if: ${{ always() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: echo "deadline_lower_bound=$(date +%s)" >> "${GITHUB_OUTPUT}"
+
   lint-and-test:
     name: Lint, Gates, and Tests
     needs: [changes]
     if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -118,7 +128,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.2
           cache: false
           install: false
 
@@ -136,15 +146,15 @@ jobs:
           MISE_OFFLINE=1 mise -C unix/home/.config/mise lock --check --global
           switch_out="$(mise -C unix/home/.config/mise backends switch --dry-run --global)"
           printf '%s\n' "${switch_out}"
-          if printf '%s\n' "${switch_out}" | grep -Eq 'would switch|would replace stale'; then
+          if grep -Eq 'would switch|would replace stale' <<< "${switch_out}"; then
             echo "mise backends switch --dry-run detected backend drift" >&2
             exit 1
           fi
 
       - name: Run hk check suite
-        # private-paths uses repotools to scan for the machine's own $HOME and $USER paths.
+        # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
-        run: hk check --all --skip-step private-paths
+        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
 
       - name: Run mise doctor project checks
         env:
@@ -160,14 +170,11 @@ jobs:
           cat "${DOTFILES_LOCK_DIAGNOSTIC}"
           exit 1
 
-      - name: Run pytest suite
-        run: mise run py:test
-
   bootstrap-convergence:
     name: Bootstrap Convergence
     needs: [changes]
     if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -182,7 +189,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.2
           cache: false
           install: false
 
@@ -231,6 +238,11 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
             scope: image-arm64
+    env:
+      DOCKER_BUILD_SUMMARY: 'false'
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      IMAGE_PLATFORM: ${{ matrix.platform }}
+      IMAGE_RUNNER: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -240,9 +252,70 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
+      - name: Record pre-build resource checkpoint
+        id: checkpoint-report
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          set -uo pipefail
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          mkdir -p "${telemetry_dir}"
+          valid=false
+          if python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --checkpoint \
+            --output "${telemetry_dir}/pre-build.json" \
+            --platform "${IMAGE_PLATFORM}" \
+            --runner "${IMAGE_RUNNER}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            --summary-output "${telemetry_dir}/checkpoint-summary.md"; then
+            hard_timeout_note='- Hard timeout evidence: only a completed pre-build checkpoint upload is a durable artifact while Buildx runs. Flushed numeric frames and live BuildKit progress remain in the job log. The runner-local raw trace and final metadata/summary require post-build finalization and may be absent if the hard timeout terminates the job.'
+            printf '\n%s\n' "${hard_timeout_note}" >> "${telemetry_dir}/checkpoint-summary.md"
+            printf '\n%s\n' "${hard_timeout_note}" >> "${GITHUB_STEP_SUMMARY}"
+            if [[ -s "${telemetry_dir}/pre-build.json" && -s "${telemetry_dir}/checkpoint-summary.md" ]]; then valid=true; fi
+          fi
+          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
+          if [[ "${valid}" != true ]]; then
+            echo "Pre-build checkpoint artifact skipped: required JSON and summary pair is incomplete."
+          fi
+
+      - name: Upload pre-build checkpoint
+        id: checkpoint-upload
+        if: ${{ steps.checkpoint-report.outputs.valid == 'true' }}
+        background: true
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-build-checkpoint-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-image-telemetry/pre-build.json
+            ${{ runner.temp }}/ci-image-telemetry/checkpoint-summary.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Start runner resource sampling
+        id: sampler
+        background: true
+        continue-on-error: true
+        run: |
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          mkdir -p "${telemetry_dir}"
+          exec python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --output "${telemetry_dir}/runner-resource.jsonl" \
+            --sampler-status "${telemetry_dir}/sampler-status.json" \
+            --interval 10 \
+            --console-interval 60 \
+            --max-console-frames 62 \
+            </dev/null 2>/dev/null
+
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
+        id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        env:
+          BUILDKIT_PROGRESS: plain
         with:
           context: .
           file: docker/ubuntu/Dockerfile
@@ -250,13 +323,164 @@ jobs:
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=gha,scope=${{ matrix.scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.scope }}
+          # PR-ref exports compete with main's indexes for the repository cache quota.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
+
+      - name: Stop sampling
+        cancel: sampler
+
+      - name: Wait for checkpoint artifact upload
+        wait: checkpoint-upload
+
+      - name: Check post-build telemetry budget
+        id: telemetry-budget
+        if: ${{ always() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          DEADLINE_START_LOWER_BOUND: ${{ needs.changes.outputs.deadline_lower_bound }}
+        run: |
+          set -euo pipefail
+          now="$(date +%s)"
+          runner_boot_raw="$(awk '$1 == "btime" && $2 ~ /^[0-9]+$/ { print $2; exit }' /proc/stat || true)"
+          lower_bound=0
+
+          # The upstream time precedes downstream queueing and runner setup.
+          # The kernel boot time is also a lower bound: this host cannot execute
+          # the job before it boots. Queue delay and warm-host age may cause a
+          # conservative skip; a fresh hosted VM supplies a current bound on reruns.
+          for raw_epoch in "${DEADLINE_START_LOWER_BOUND}" "${runner_boot_raw}"; do
+            if [[ "${raw_epoch}" =~ ^[0-9]{1,12}$ ]]; then
+              epoch=$((10#${raw_epoch}))
+              if (( epoch > 0 && epoch <= now )); then
+                if (( epoch > lower_bound )); then lower_bound="${epoch}"; fi
+              fi
+            fi
+          done
+
+          if (( lower_bound > 0 )); then
+            remaining=$((3600 - (now - lower_bound)))
+          else
+            remaining=0
+          fi
+          fallback=false
+          history=false
+          # Reserve 120s beyond bounded step limits for cleanup and scheduling
+          # (observed post-build cleanup has taken up to 84s).
+          if (( remaining >= 300 )); then fallback=true; fi
+          if (( remaining >= 420 )); then history=true; fi
+          echo "fallback=${fallback}" >> "${GITHUB_OUTPUT}"
+          echo "history=${history}" >> "${GITHUB_OUTPUT}"
+          if [[ "${fallback}" != true ]]; then
+            echo "Fallback telemetry artifact skipped: no valid deadline lower bound or fewer than 300 conservative seconds remain. Check the pre-build checkpoint upload step for artifact availability; job logs retain flushed samples and live BuildKit progress."
+          fi
+          if [[ "${history}" != true ]]; then
+            echo "Optional BuildKit history skipped: no valid deadline lower bound or fewer than 420 conservative seconds remain."
+          fi
+
+      - name: Assemble fallback image telemetry
+        id: fallback-report
+        if: ${{ always() && steps.telemetry-budget.outputs.fallback == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          BUILD_OUTCOME: ${{ steps.image.outcome }}
+          BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
+          IMAGE_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.digest'] }}
+          IMAGE_CONFIG_DIGEST: ${{ fromJSON(steps.image.outputs.metadata || '{}')['containerimage.config.digest'] }}
+          HISTORY_STATUS: ${{ steps.telemetry-budget.outputs.history == 'true' && 'history-not-collected' || 'history-skipped-deadline' }}
+        run: |
+          set -uo pipefail
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          checkout_sha="$(git rev-parse HEAD)"
+          valid=false
+          python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --report \
+            --resource-trace "${telemetry_dir}/runner-resource.jsonl" \
+            --sampler-status "${telemetry_dir}/sampler-status.json" \
+            --metadata-output "${telemetry_dir}/build-metadata.json" \
+            --outcome "${BUILD_OUTCOME}" \
+            --platform "${IMAGE_PLATFORM}" \
+            --runner "${IMAGE_RUNNER}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            --summary-output "${telemetry_dir}/telemetry-summary.md" \
+            --checkout-sha "${checkout_sha}" \
+            --history-status "${HISTORY_STATUS}" \
+            --build-ref "${BUILD_REF}" \
+            --image-digest "${IMAGE_DIGEST}" \
+            --image-config-digest "${IMAGE_CONFIG_DIGEST}" && \
+            [[ -s "${telemetry_dir}/build-metadata.json" && -s "${telemetry_dir}/telemetry-summary.md" ]] && valid=true
+          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
+          if [[ "${valid}" != true ]]; then
+            echo "Fallback telemetry artifact skipped: required JSON and summary pair is incomplete."
+          fi
+
+      - name: Upload fallback image telemetry artifact
+        if: ${{ always() && steps.fallback-report.outputs.valid == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-build-telemetry-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-image-telemetry/build-metadata.json
+            ${{ runner.temp }}/ci-image-telemetry/runner-resource.jsonl
+            ${{ runner.temp }}/ci-image-telemetry/telemetry-summary.md
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Collect optional bounded BuildKit history
+        id: history-report
+        if: ${{ always() && steps.telemetry-budget.outputs.history == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
+          CACHE_EXPORT_CONFIGURED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
+          python3 -I -B tasks/py/ci_image_resource_trace.py \
+            --history-report \
+            --history-output "${telemetry_dir}/buildkit-history.json" \
+            --history-timeout-seconds 35 \
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            --summary-output "${telemetry_dir}/buildkit-history-summary.md" \
+            --build-ref "${BUILD_REF}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --platform "${IMAGE_PLATFORM}" \
+            --runner "${IMAGE_RUNNER}" \
+            --image-export-configured false \
+            --cache-export-configured "${CACHE_EXPORT_CONFIGURED}" \
+            --cache-import-configured true
+
+          valid=false
+          if [[ -s "${telemetry_dir}/buildkit-history.json" && -s "${telemetry_dir}/buildkit-history-summary.md" ]]; then valid=true; fi
+          echo "valid=${valid}" >> "${GITHUB_OUTPUT}"
+          if [[ "${valid}" != true ]]; then
+            echo "Optional history artifact skipped: required JSON and summary pair is incomplete."
+          fi
+
+      - name: Upload optional BuildKit history artifact
+        if: ${{ always() && steps.history-report.outputs.valid == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: image-build-history-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-image-telemetry/buildkit-history.json
+            ${{ runner.temp }}/ci-image-telemetry/buildkit-history-summary.md
+          if-no-files-found: warn
+          retention-days: 14
 
   compose-config:
     name: Compose Config
     needs: [changes]
     if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -281,7 +505,7 @@ jobs:
     name: Image Build
     if: ${{ always() }}
     needs: [changes, image-build, compose-config]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:

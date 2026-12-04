@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Run the CPU probe in the selected Modal environment"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT:?}/tools/offload"
+exec fnox --non-interactive -c "$HOME/.config/fnox/config.toml" -P offload-modal --no-defaults exec -- modal run --env "${MODAL_ENVIRONMENT:?set the offload environment}" modal_smoke.py

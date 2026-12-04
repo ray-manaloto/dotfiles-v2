@@ -16,6 +16,7 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,7 +39,8 @@ case " $* " in
       *" {{.Id}} "*) printf "%s\n" "fake-container-id-1"; exit 0 ;;
     esac
     [ -z "$FAKE_REQUIRE_ID" ] || case " $* " in *" fake-container-id-1"*) ;; *) exit 1 ;; esac
-    cat "$FAKE_DIR/hostconfig.json"; exit $? ;;
+    if [ -n "${DOCKER_HOST:-}" ]; then cat "$FAKE_DIR/hostconfig-pc.json"; else cat "$FAKE_DIR/hostconfig-mac.json"; fi
+    exit $? ;;
   *" exec "*) ;;
   *) exit 0 ;;
 esac
@@ -108,6 +110,49 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def _guest_inspect(*, pc: bool) -> dict[str, Any]:
+    """A running D46 guest as docker inspect records it (probed on pc and mac)."""
+    binds = [
+        {"Type": "bind", "Source": src, "Target": src, **extra}
+        for src, extra in (
+            ("/sys/kernel/tracing", {}),
+            ("/sys/kernel/debug", {}),
+            ("/sys/fs/bpf", {}),
+            ("/sys/kernel/btf", {"ReadOnly": True}),
+        )
+    ]
+    return {
+        "Config": {"Labels": {}, "Hostname": "dotfiles-v2-test"},
+        "HostConfig": {
+            "ExtraHosts": ["dotfiles-v2-test:127.0.1.1"],
+            "Runtime": "runc",
+            "Privileged": True,
+            "Init": True,
+            "SecurityOpt": [
+                "seccomp=unconfined",
+                "apparmor=unconfined",
+                "label=disable",
+            ],
+            "CapAdd": None,
+            "CapDrop": None,
+            "PidMode": "host",
+            "IpcMode": "host",
+            "NetworkMode": "host",
+            "CgroupnsMode": "host",
+            "Mounts": binds if pc else [],
+            "Ulimits": [
+                {"Name": name, "Soft": limit, "Hard": limit}
+                for name, limit in (
+                    ("core", -1),
+                    ("memlock", -1),
+                    ("nofile", 1048576),
+                    ("rtprio", 99),
+                )
+            ],
+        },
+    }
+
+
 class Rig:
     def __init__(self, tmp: Path, home: Path) -> None:
         self.dir = tmp / "fake"
@@ -122,27 +167,16 @@ class Rig:
         lib.write_text(FANOUT_LIB.read_text())
         policy_dir = proj / "docker/ubuntu"
         policy_dir.mkdir(parents=True)
-        for asset in ("seccomp.json", "debugger-profile.jq"):
-            shutil.copyfile(REPO / "docker/ubuntu" / asset, policy_dir / asset)
-        verifier = Path("tasks/py/debugger_profile.py")
-        (proj / verifier.parent).mkdir(parents=True)
-        shutil.copyfile(REPO / verifier, proj / verifier)
-        (self.dir / "hostconfig.json").write_text(
-            json.dumps(
-                {
-                    "Config": {"Labels": {}},
-                    "HostConfig": {
-                        "Privileged": False,
-                        "CapAdd": ["CAP_PERFMON", "CAP_SYS_PTRACE"],
-                        "CapDrop": None,
-                        "IpcMode": "private",
-                        "SecurityOpt": [
-                            "seccomp=" + (policy_dir / "seccomp.json").read_text()
-                        ],
-                    },
-                }
-            )
+        shutil.copyfile(
+            REPO / "docker/ubuntu/host-equivalent.jq", policy_dir / "host-equivalent.jq"
         )
+        for dependency in (Path("tasks/lib/container-mise-rollback.sh"),):
+            (proj / dependency.parent).mkdir(parents=True)
+            shutil.copyfile(REPO / dependency, proj / dependency)
+        for target in ("pc", "mac"):
+            (self.dir / f"hostconfig-{target}.json").write_text(
+                json.dumps(_guest_inspect(pc=target == "pc"))
+            )
         _git("init", "-q", "-b", "main", cwd=proj)
         # mac leaf fetches/checks out inside $HOME/dev/containers/dotfiles-v2
         origin = tmp / "origin.git"
@@ -156,9 +190,9 @@ class Rig:
         self.seed = seed
         (seed / "docker/ubuntu").mkdir(parents=True)
         shutil.copyfile(
-            policy_dir / "seccomp.json", seed / "docker/ubuntu/seccomp.json"
+            policy_dir / "host-equivalent.jq", seed / "docker/ubuntu/host-equivalent.jq"
         )
-        _git("add", "f", "docker/ubuntu/seccomp.json", cwd=seed)
+        _git("add", "f", "docker/ubuntu/host-equivalent.jq", cwd=seed)
         _git(
             "-c",
             "user.name=t",
@@ -253,10 +287,12 @@ def _combined(r: subprocess.CompletedProcess[str]) -> str:
 def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
     rig: Rig, inspect_ok: bool, expected_rc: int
 ) -> None:
-    config = rig.dir / "hostconfig.json"
+    config = rig.dir / "hostconfig-pc.json"
     if inspect_ok:
         hostconfig = json.loads(config.read_text())
-        hostconfig["HostConfig"]["SecurityOpt"] = ["seccomp=unconfined"]
+        # Today's pre-D46 guests: unprivileged under a pinned profile.
+        hostconfig["HostConfig"]["Privileged"] = False
+        hostconfig["HostConfig"]["SecurityOpt"] = ["seccomp={}"]
         config.write_text(json.dumps(hostconfig))
     else:
         config.unlink()
@@ -267,17 +303,17 @@ def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
 
 
 def test_sync_detects_namespace_drift_and_rejects_a_bad_reference(rig: Rig) -> None:
-    inspect_path = rig.dir / "hostconfig.json"
+    inspect_path = rig.dir / "hostconfig-pc.json"
     container = json.loads(inspect_path.read_text())
-    container["HostConfig"]["IpcMode"] = "host"
+    container["HostConfig"]["IpcMode"] = "private"
     inspect_path.write_text(json.dumps(container))
     drift = rig.run(target="pc")
     assert drift.returncode == 5 and "container:up --target pc" in drift.stderr
-    (rig.proj / "docker/ubuntu/seccomp.json").write_text("{}")
-    (rig.dir / "ssh").unlink()
+    # A working-tree policy that differs from the selected revision is refused.
+    (rig.proj / "docker/ubuntu/host-equivalent.jq").write_text("def x: true;\n")
     invalid = rig.run(target="pc")
     assert invalid.returncode == 1 and "container:up" not in invalid.stderr
-    assert not (rig.dir / "ssh").exists()
+    assert "different or missing guest runtime policy" in invalid.stderr
     assert not (rig.dir / "exec-pc").exists()
 
 
@@ -288,8 +324,8 @@ def test_sync_validates_selected_revision_before_checkout(
     accepted = subprocess.check_output(
         ["git", "-C", rig.seed, "rev-parse", "HEAD"], text=True
     ).strip()
-    (rig.seed / "docker/ubuntu/seccomp.json").write_text("{}")
-    _git("add", "docker/ubuntu/seccomp.json", cwd=rig.seed)
+    (rig.seed / "docker/ubuntu/host-equivalent.jq").write_text("def x: true;\n")
+    _git("add", "docker/ubuntu/host-equivalent.jq", cwd=rig.seed)
     _git(
         "-c",
         "user.name=t",
@@ -304,7 +340,7 @@ def test_sync_validates_selected_revision_before_checkout(
     rejected = rig.run(target=target)
     assert (
         rejected.returncode == 1
-        and "different or missing debugger policy" in rejected.stderr
+        and "different or missing guest runtime policy" in rejected.stderr
     )
     assert not (rig.dir / f"exec-{target}").exists()
     dest_home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
@@ -509,36 +545,91 @@ def test_host_with_unsafe_characters_is_rejected(rig: Rig) -> None:
     assert not (rig.dir / "exec-pc").exists()
 
 
-@pytest.mark.parametrize(
-    "caps", [["SYS_PTRACE", "PERFMON"], ["CAP_PERFMON", "CAP_SYS_PTRACE"]]
-)
-def test_runtime_predicate_accepts_prefixed_and_bare_capability_names(
-    caps: list[str],
+@pytest.mark.parametrize("pc", [True, False])
+def test_sync_accepts_a_host_equivalent_guest_and_rejects_the_other_targets_binds(
+    pc: bool,
 ) -> None:
-    profile = REPO / "docker/ubuntu/seccomp.json"
-    hostconfig = {
-        "Privileged": False,
-        "CapAdd": caps,
-        "CapDrop": None,
-        "SecurityOpt": ["seccomp=" + profile.read_text()],
-    }
+    def check(record: dict[str, object], is_pc: bool) -> str:
+        return subprocess.run(
+            [
+                "jq",
+                "-L",
+                str(REPO / "docker/ubuntu"),
+                "-r",
+                "--argjson",
+                "is_pc",
+                json.dumps(is_pc),
+                'include "host-equivalent"; matches_development_container($is_pc)',
+            ],
+            input=json.dumps(record),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    assert check(_guest_inspect(pc=pc), pc) == "true"
+    assert check(_guest_inspect(pc=pc), not pc) == "false"
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("HostConfig", "UTSMode", "host"),
+        ("HostConfig", "ReadonlyRootfs", True),
+        ("HostConfig", "PidsLimit", 100),
+        ("HostConfig", "Memory", 1 << 30),
+        ("HostConfig", "NanoCpus", 2_000_000_000),
+        ("HostConfig", "CpusetCpus", "0-3"),
+        ("HostConfig", "CgroupParent", "/custom"),
+        ("HostConfig", "Sysctls", {"net.core.somaxconn": "1024"}),
+        ("HostConfig", "Tmpfs", {"/run": ""}),
+        ("HostConfig", "Runtime", "runsc"),
+        ("HostConfig", "Binds", ["/sys:/sys"]),
+        ("HostConfig", "Binds", ["/sys/kernel/debug:/sys/kernel/debug"]),
+        ("HostConfig", "ExtraHosts", []),
+        ("Config", "Hostname", "other-name"),
+    ],
+)
+def test_runtime_predicate_rejects_drift_from_the_launch_defaults(
+    section: str, key: str, value: object
+) -> None:
+    record = _guest_inspect(pc=True)
+    record[section][key] = value
     out = subprocess.run(
         [
             "jq",
             "-L",
             str(REPO / "docker/ubuntu"),
             "-r",
-            "--slurpfile",
-            "profile",
-            str(profile),
-            'include "debugger-profile"; matches_debugger_runtime($profile)',
+            'include "host-equivalent"; matches_development_container(true)',
         ],
-        input=json.dumps(hostconfig),
+        input=json.dumps(record),
         capture_output=True,
         text=True,
         check=True,
+    ).stdout.strip()
+    assert out == "false", (key, value)
+
+
+def test_runtime_predicate_rejects_an_exact_sys_mount() -> None:
+    record = _guest_inspect(pc=True)
+    record["HostConfig"]["Mounts"].append(
+        {"Type": "bind", "Source": "/sys", "Target": "/sys"}
     )
-    assert out.stdout.strip() == "true"
+    out = subprocess.run(
+        [
+            "jq",
+            "-L",
+            str(REPO / "docker/ubuntu"),
+            "-r",
+            'include "host-equivalent"; matches_development_container(true)',
+        ],
+        input=json.dumps(record),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert out == "false"
 
 
 def test_profile_check_and_bootstrap_use_one_resolved_container_id(rig: Rig) -> None:

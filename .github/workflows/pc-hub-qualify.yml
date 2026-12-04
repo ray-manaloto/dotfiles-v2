@@ -14,8 +14,7 @@ on:
       - tests/fixtures/otel/**
       - tasks/hub/backup
       - unix/home/.config/mise/lib/pc_hub/**
-      - unix/home/.config/mise/config.toml
-      - unix/home/.config/mise/mise.lock
+      - unix/home/.config/mise/lib/mise_config_files.py
       - unix/home/.config/mise/lib/retry-on-download-mismatch.sh
       - .github/workflows/pc-hub-qualify.yml
   workflow_dispatch:
@@ -33,7 +32,7 @@ defaults:
 jobs:
   lgtm-boot-amd64:
     name: LGTM boot, hop auth, backup and restore (native amd64)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -49,7 +48,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
         with:
-          version: 2026.12.0
+          version: 2026.12.2
           cache: false
           install: false
 

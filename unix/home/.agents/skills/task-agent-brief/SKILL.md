@@ -54,12 +54,13 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 ## 4. Gates and commits
 
+- For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
+  It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
+  and prints the local JUnit path. Require exit zero on the SHA being shipped.
 - Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
-  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure for up to 4h, with each use logged and lane and memory limits enforced), and the Shared gate slots section of
-  `docs/pr-shipping-protocol.md` has the protocol. Before the lead announces the cutover, `gate:slot` exits 70 on the
-  default lock dir (it is created only at cutover): hold a slot in the lead's directory by hand as the spawn prompt
-  says, and never point `DOTFILES_GATE_SLOTS_DIR` at that mkdir directory.
+  lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
+  `docs/pr-shipping-protocol.md` has the protocol. The first gate creates a private slot directory on each host or guest.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
@@ -81,6 +82,8 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
   section of `docs/pr-shipping-protocol.md` define every field; read those, not memory. The `research` array must list
   all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
 - `head` is the exact committed sha under review, so commit before each round.
+- For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
+  error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.
 - Record Stage 1: `... agy-code-review-guard.py --record --review-report <stage1.md> --summary "..."`.
 - Record Stage 2: `... --verify --run "<command that drives the changed behaviour, absolute paths>" --proof "<what you observed>"`.
   The guard executes `--run`. It must be able to fail (exit non-zero when a verdict

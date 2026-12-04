@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.herdr_roll_schema import (
     AgyLogProof,
     GraphSnapshot,
     HarnessKind,

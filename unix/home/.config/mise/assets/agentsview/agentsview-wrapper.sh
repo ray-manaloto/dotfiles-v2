@@ -70,11 +70,12 @@ for arg in "$@"; do
 done
 
 if [[ ${is_ts_target} -eq 1 ]]; then
-	if (exec 3<>/dev/tcp/127.0.0.1/1055) 2>/dev/null; then
-		export HTTPS_PROXY="http://127.0.0.1:1055"
-		export HTTP_PROXY="http://127.0.0.1:1055"
-		export https_proxy="http://127.0.0.1:1055"
-		export http_proxy="http://127.0.0.1:1055"
+	proxy_port="${DOTFILES_TS_PROXY_PORT:-1055}"
+	if (exec 3<>/dev/tcp/127.0.0.1/"${proxy_port}") 2>/dev/null; then
+		export HTTPS_PROXY="http://127.0.0.1:${proxy_port}"
+		export HTTP_PROXY="http://127.0.0.1:${proxy_port}"
+		export https_proxy="http://127.0.0.1:${proxy_port}"
+		export http_proxy="http://127.0.0.1:${proxy_port}"
 		unset ALL_PROXY all_proxy
 	else
 		# Native-Tailscale hosts (macOS host) must bypass fnox localhost CONNECT proxy, which rejects *.ts.net with 403.

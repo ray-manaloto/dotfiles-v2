@@ -1,0 +1,42 @@
+#:schema https://raw.githubusercontent.com/openai/codex/rust-v0.173.0/codex-rs/core/config.schema.json
+# Keep synthesis on the ordinary review lead. The eight critics use the deep tier.
+
+model = "gpt-6.2-sol"
+model_reasoning_effort = "medium"
+sandbox_mode = "read-only"
+approval_policy = "never"
+
+[features.multi_agent_v2]
+# Multi-agent V2 counts the lead as one of the nine threads.
+enabled = true
+max_concurrent_threads_per_session = 9
+disable_native_tools = false
+wait_agent_enabled = true
+
+[agents]
+default_subagent_model = "gpt-6.2-astra"
+default_subagent_reasoning_effort = "xhigh"
+
+[agents.egm-deep-codebase-details]
+config_file = "egm-deep/egm-codebase-details.toml"
+
+[agents.egm-deep-comprehension]
+config_file = "egm-deep/egm-comprehension.toml"
+
+[agents.egm-deep-design]
+config_file = "egm-deep/egm-design.toml"
+
+[agents.egm-deep-implementation-readiness]
+config_file = "egm-deep/egm-implementation-readiness.toml"
+
+[agents.egm-deep-inventive-catalyst]
+config_file = "egm-deep/egm-inventive-catalyst.toml"
+
+[agents.egm-deep-structural]
+config_file = "egm-deep/egm-structural.toml"
+
+[agents.egm-deep-style]
+config_file = "egm-deep/egm-style.toml"
+
+[agents.egm-deep-zoom-out]
+config_file = "egm-deep/egm-zoom-out.toml"

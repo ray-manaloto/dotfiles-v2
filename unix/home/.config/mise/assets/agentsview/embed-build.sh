@@ -160,7 +160,7 @@ pause() {
 	for unit in "${build_unit}" "${daemon_unit}"; do
 		active "${unit}" || continue
 		systemctl --user show -p Environment --value "${unit}" | tr ' ' '\n' |
-			grep -qxF "AGENTSVIEW_DATA_DIR=${data_dir}" ||
+			grep -xF "AGENTSVIEW_DATA_DIR=${data_dir}" >/dev/null ||
 			die "${unit} is running against another data dir, not ${data_dir}"
 	done
 	local version gens
