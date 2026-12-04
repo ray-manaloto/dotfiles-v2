@@ -771,6 +771,32 @@ def test_target_swapped_for_another_object_aborts(
     assert (base / "outer/victim.moved/mine.txt").read_text() == "mine"
 
 
+def test_target_swapped_inside_the_rename_window_is_moved_back(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """verify() passes, then the entry is swapped just before the by-name rename."""
+    base, home = arena
+    real = pc_trash.Pinned.verify
+    fired: list[bool] = []
+
+    def verify_then_swap(self: object) -> None:
+        real(self)
+        if not fired:
+            fired.append(True)
+            (base / "outer/victim").rename(base / "outer/victim.moved")
+            (base / "outer/victim").mkdir()
+            (base / "outer/victim/other.txt").write_text("other")
+
+    monkeypatch.setattr(pc_trash.Pinned, "verify", verify_then_swap)
+    with pytest.raises(pc_trash.IdentityChanged, match="moved back"):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    assert (base / "outer/victim/other.txt").read_text() == "other"
+    assert (base / "outer/victim.moved/mine.txt").read_text() == "mine"
+    assert [p.name for p in (home / ".local/share/Trash/files").iterdir()] == ["old"]
+
+
 def test_cross_device_source_swapped_after_copy_is_not_removed(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

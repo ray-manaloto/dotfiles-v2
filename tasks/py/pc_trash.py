@@ -22,7 +22,9 @@ from the allowed root (`$HOME`, `/tmp` or `/var/tmp`) opens each component with
 ancestor swapped for a symlink after validation cannot redirect the move. The (device, inode)
 of every ancestor and of the target is recorded at validation and re-checked immediately before
 the rename and before the source is removed after a cross-device copy; a mismatch aborts with
-IdentityChanged and moves nothing. The copy, verify and removal walk the tree with `os.fwalk`.
+IdentityChanged. A swap that still lands inside the final rename window is caught by comparing
+what arrived in the Trash with the pinned identity, and that entry is moved back. The copy,
+verify and removal walk the tree by directory fd (`os.scandir(fd)`, recursion).
 """
 
 from __future__ import annotations
@@ -292,6 +294,7 @@ def _vet(path: Path, info: os.stat_result, uid: int, device: int, scope: Path) -
     if info.st_uid != uid:
         raise ValueError(f"{path}: not owned by the invoking user (uid {uid})")
     if stat.S_ISLNK(info.st_mode):
+        # Only a policy check on where a link points; nothing is moved or read through this path.
         roots = tuple(root.resolve() for root in TMP_ROOTS)
         target = Path(os.path.realpath(path))
         if not any(target.is_relative_to(root) for root in roots):
@@ -463,7 +466,11 @@ def _copy_dir(target: Pinned, files_fd: int, staging: str) -> Manifest:
         ("", _lstat(target.name, target.parent_fd))
     ]
     top = _open_leaf_dir(target)
-    root = _open_dir(staging, files_fd)
+    try:
+        root = _open_dir(staging, files_fd)
+    except BaseException:
+        os.close(top)
+        raise
     try:
         for rel, names, dirfd in _walk(top):
             out = _open_dir(rel, root) if rel else os.dup(root)
@@ -508,7 +515,7 @@ def move_or_copy(
     snapshot, or is no longer the object that was copied.
     """
     try:
-        move_noreplace(target.parent_fd, target.name, files_fd, name)
+        _rename_into_trash(target, files_fd, name)
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
@@ -537,14 +544,24 @@ def move_or_copy(
         raise ValueError(f"{target.path}: not a regular file, directory or symlink")
     try:
         manifest: Manifest
-        if stat.S_ISDIR(info.st_mode):
-            manifest = _copy_dir(target, files_fd, staging)
-        elif stat.S_ISLNK(info.st_mode):
-            manifest = {"": ("lnk", os.readlink(staging, dir_fd=files_fd))}
-        else:
-            manifest = {
-                "": _copy_file(target.parent_fd, target.name, files_fd, staging, False)
-            }
+        try:
+            if stat.S_ISDIR(info.st_mode):
+                manifest = _copy_dir(target, files_fd, staging)
+            elif stat.S_ISLNK(info.st_mode):
+                manifest = {
+                    "": ("lnk", os.readlink(target.name, dir_fd=target.parent_fd))
+                }
+            else:
+                manifest = {
+                    "": _copy_file(
+                        target.parent_fd, target.name, files_fd, staging, False
+                    )
+                }
+        except FileExistsError as exc:
+            # Inside our private staging tree this is corruption, not a Trash-name collision.
+            raise OSError(
+                errno.EIO, f"unexpected entry while copying: {exc.filename}"
+            ) from exc
         if not _verify_copy(manifest, files_fd, staging):
             raise OSError(errno.EIO, "copy does not match the source", str(target.path))
         move_noreplace(files_fd, staging, files_fd, name)
@@ -559,7 +576,7 @@ def move_or_copy(
                 errno.ESTALE, "source changed while it was copied", str(target.path)
             )
         _rm_tree_at(target.parent_fd, target.name, target.leaf)
-    except (OSError, IdentityChanged) as exc:
+    except (OSError, IdentityChanged, RecursionError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) else str(exc)
         raise KeptSource(
             f"{target.path}: copied to {name} but the source was not fully removed ({reason});"
@@ -567,8 +584,30 @@ def move_or_copy(
         ) from exc
 
 
-def _move_same_fs(target: Pinned, files_fd: int, name: str) -> None:
+def _rename_into_trash(target: Pinned, files_fd: int, name: str) -> None:
+    """Rename the pinned target into the Trash, then confirm the arrival is that object.
+
+    verify() and the by-name rename are two steps; whoever can write the pinned parent could
+    swap the entry in between. If what arrived is not the pinned object, move it back (never
+    over anything) and raise IdentityChanged.
+    """
     move_noreplace(target.parent_fd, target.name, files_fd, name)
+    if _identity(_lstat(name, files_fd)) == target.leaf:
+        return
+    try:
+        move_noreplace(files_fd, name, target.parent_fd, target.name)
+    except OSError as exc:
+        raise IdentityChanged(
+            f"{target.path}: identity changed (a different object reached the Trash as {name}"
+            f" and could not be moved back: {exc.strerror})"
+        ) from exc
+    raise IdentityChanged(
+        f"{target.path}: identity changed (target replaced during the rename; moved back)"
+    )
+
+
+def _move_same_fs(target: Pinned, files_fd: int, name: str) -> None:
+    _rename_into_trash(target, files_fd, name)
 
 
 def trash(raw: str, home: Path, now_ns: int) -> Path:

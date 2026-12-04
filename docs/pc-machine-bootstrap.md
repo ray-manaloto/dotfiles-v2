@@ -465,10 +465,12 @@ tmpfs, so it is not used.
 The script holds the target by directory file descriptors rather than by path. It
 opens each component from the allowed root (`$HOME`, `/tmp` or `/var/tmp`) with
 `O_DIRECTORY|O_NOFOLLOW` and does every stat, rename, read and unlink with `dir_fd=`
-(`os.fwalk` for the copy and the verify). It records the device and inode of each
+(`os.scandir(fd)` for the copy, the verify and the removal). It records the device and inode of each
 ancestor and of the target, and re-checks them immediately before the rename and
 before it removes the source after a cross-device copy. If an ancestor or the
-target was swapped in between, it aborts with `identity changed` and moves nothing.
+target was swapped in between, it aborts with `identity changed`. The by-name rename is
+itself followed by a check that the arrival in the Trash is the pinned object; if not, it is
+moved back.
 A cross-device source that changes after the verified copy stays in place and the
 copy stays in the Trash.
 
