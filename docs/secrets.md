@@ -20,8 +20,8 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   and `git-identity` (0600, atomic). It skips a guest whose GitHub token is under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
 - **GitHub lease format rollout:** The guest wrapper reads either the original raw token or a
-  single `GH_TOKEN=<value>` line. Registration starts with raw output, including re-registration
-  for a different image or ref. After verifying the dual-format reader on a guest during the
+  single `GH_TOKEN=<value>` line. New registrations start with raw output. Refreshing an existing
+  registration preserves its format. After verifying the dual-format reader on a guest during the
   host-equivalent lock-step rollout or provisioning, run
   `mise run agents:secrets-write --only <guest> --gh-format keyed` on its host.
   The timer preserves each registration's current format. Before rolling a guest back to an

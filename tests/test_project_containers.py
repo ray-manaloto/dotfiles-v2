@@ -572,7 +572,18 @@ esac
     subprocess.run(
         [writer], env={**select, "usage_register": "ray-manaloto/fixture"}, check=True
     )
-    assert lease.read_text() == env["FIXTURE_VALUE"]
+    assert lease.read_text() == expected
+    new_guest = "proj-second"
+    subprocess.run(
+        [writer],
+        env={
+            **select,
+            "usage_only": new_guest,
+            "usage_register": "ray-manaloto/fixture",
+        },
+        check=True,
+    )
+    assert (state / new_guest / "gh-token").read_text() == env["FIXTURE_VALUE"]
 
 
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
