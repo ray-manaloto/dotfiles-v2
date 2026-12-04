@@ -20,6 +20,11 @@ Before changing the runner firewall or launcher, let the guarded `pc:apply-syste
 check that jobs are idle, stop the active runner slots, apply the reviewed
 file changes, and restore the slots it stopped. Leave services running for
 the task to inventory unless you intend to retire them. Recheck the fence after applying.
+
+A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
+its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (300) for a running job, then removes its
+container. The `runner-orphans` doctor check fails on any `pc-x86-*` container that no live
+slot process owns; remove one by hand only after its runner is idle and unregistered.
 The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
 lives under `/run/cdi`.

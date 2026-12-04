@@ -937,3 +937,75 @@ def test_doctor_runner_memory_budget_rejects_empty_checker_report(
     )
     with pytest.raises(ValueError, match="budget check returned no report"):
         pc_stack_doctor.runner_memory_budget()
+
+
+def _orphan_rows(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, rows: str
+):
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout=rows),
+    )
+    monkeypatch.setattr(
+        pc_stack_doctor, "_slot_process_alive", lambda pid, slot="": pid == "4242"
+    )
+
+
+def test_doctor_runner_orphans_accepts_containers_owned_by_a_live_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _orphan_rows(
+        pc_stack_doctor,
+        monkeypatch,
+        "pc-x86-glaze-20261203201433|running|1796-4242-77\n"
+        "pc-x86-glaze-warm-4242|running|\n",
+    )
+    assert pc_stack_doctor.runner_orphans().startswith("2 pc-x86 container(s)")
+
+
+def test_doctor_runner_orphans_flags_dead_owner_and_exited_containers(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _orphan_rows(
+        pc_stack_doctor,
+        monkeypatch,
+        "pc-x86-glaze-20261203154949|running|1796-9999-77\n"
+        "pc-x86-hft-20261203154950|exited|1796-4242-78\n"
+        "pc-x86-glaze-20261203201433|running|1796-4242-79\n",
+    )
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    message = str(error.value)
+    assert "pc-x86-glaze-20261203154949 (running)" in message
+    assert "pc-x86-hft-20261203154950 (exited)" in message
+    assert "20261203201433" not in message
+
+
+def test_doctor_registers_the_runner_orphans_check() -> None:
+    source = (
+        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
+    ).read_text()
+    assert '("runner-orphans", runner_orphans)' in source
+
+
+def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "10").mkdir()
+    (tmp_path / "10" / "cmdline").write_bytes(
+        b"/bin/bash\0/usr/local/sbin/gha-slot\0once\0glaze\0service\0"
+    )
+    (tmp_path / "11").mkdir()
+    (tmp_path / "11" / "cmdline").write_bytes(b"/usr/bin/vim\0notes.txt\0")
+    real_path = pc_stack_doctor.Path
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "Path",
+        lambda value: real_path(str(value).replace("/proc", str(tmp_path), 1)),
+    )
+
+    assert pc_stack_doctor._slot_process_alive("10", "glaze")
+    assert not pc_stack_doctor._slot_process_alive("10", "hft")
+    assert not pc_stack_doctor._slot_process_alive("11", "glaze")
+    assert not pc_stack_doctor._slot_process_alive("12", "glaze")
