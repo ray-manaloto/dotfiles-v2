@@ -1496,10 +1496,9 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
     assert merged_q["quota"]["gemini-5h"]["remaining_fraction"] == 0.65
 
     # Benchmark latency across 10 invocations:
-    # - Always verify the cheapest call's child CPU time (user+sys) < 25ms. Contention (cache
-    #   and TLB misses, SMT sharing, frequency drops) adds CPU to a call, so the minimum over
-    #   N calls is the load-robust floor, and a regression on the normal path raises every call.
-    #   (A cold-path cost on only some calls is out of scope for this budget.)
+    # - Always verify the median call's child CPU time (user+sys) < 25ms. Contention (cache and
+    #   TLB misses, SMT sharing, frequency drops) inflates a few calls, which skews a mean but
+    #   not the median, while a regression on most calls raises the median.
     # - In isolated runs (no PYTEST_XDIST_WORKER), strictly require wall-clock median < 25ms.
     # - Under parallel xdist load, allow OS scheduler jitter up to 75ms wall-clock median.
     timings_ms: list[float] = []
@@ -1527,11 +1526,11 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
             )
             * 1000.0
         )
-    cpu_per_call_ms = min(cpu_ms)
+    cpu_per_call_ms = sorted(cpu_ms)[len(cpu_ms) // 2]
     timings_ms.sort()
     median_ms = timings_ms[len(timings_ms) // 2]
     assert cpu_per_call_ms < 25.0, (
-        f"agy-statusline cheapest-call child CPU {cpu_per_call_ms:.2f}ms >= 25ms ({cpu_ms})"
+        f"agy-statusline median-call child CPU {cpu_per_call_ms:.2f}ms >= 25ms ({cpu_ms})"
     )
     # The wall-clock median catches blocking latency (sleeps, I/O) that CPU time cannot
     # see, but it only means something on a quiet host. Above 0.7 load per core the
