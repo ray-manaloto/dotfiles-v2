@@ -154,6 +154,7 @@ def test_recreate_protects_legacy_codex_state(
                 case "$4" in
                     '{{.Id}}') printf '%s\n' existing ;;
                     *io.dotfiles-v2.cuda*) printf '\n' ;;
+                    *State.Paused*) printf 'false\n' ;;
                     *State.Running*) printf 'true\n' ;;
                     *ExecIDs*) printf '0\n' ;;
                     *) printf '%s\n' "$CODEX_VOLUME" ;;

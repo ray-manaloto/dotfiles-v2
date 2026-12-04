@@ -117,6 +117,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           fi
           printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
+        '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
@@ -142,10 +143,13 @@ fi
 if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
 if [ "${1:-}" = pause ]; then
   [ "${PAUSE_FAIL:-false}" = true ] && exit 1
+  # The daemon applied the pause but the client saw an error (dropped ssh, timeout).
+  [ "${PAUSE_APPLIED_BUT_ERRORS:-false}" = true ] && { : >"$PAUSED_STATE"; exit 1; }
   [ ! -e "$PAUSED_STATE" ] || exit 1
   : >"$PAUSED_STATE"; exit 0
 fi
 if [ "${1:-}" = unpause ]; then
+  [ "${UNPAUSE_FAIL:-false}" != true ] || exit 1
   [ -e "$PAUSED_STATE" ] || exit 1
   rm -f "$PAUSED_STATE"; exit 0
 fi
@@ -812,3 +816,47 @@ def test_a_failure_after_the_pause_unpauses_the_guest(tmp_path: Path) -> None:
     assert not any("rm -f" in args for _, args in _records(log))
     assert "pause" in _verbs(log)
     assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_a_pause_the_daemon_applied_but_reported_as_failed_is_still_thawed(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "PAUSE_APPLIED_BUT_ERRORS": "true"}
+    )
+
+    assert result.returncode != 0
+    assert "could not pause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "unpause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_a_guest_left_paused_by_an_earlier_run_is_refused_with_a_hint(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "ALREADY_PAUSED": "true"})
+
+    assert result.returncode != 0
+    assert "already paused" in result.stderr
+    assert "docker unpause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_failed_unpause_still_records_the_deferral(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "EXEC_APPEARS_ON_PAUSE": "true",
+            "UNPAUSE_FAIL": "true",
+        },
+    )
+
+    assert "could not unpause" in result.stderr
+    assert _pending(env, "pc").exists()
+    assert not any("rm -f" in args for _, args in _records(log))

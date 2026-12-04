@@ -297,6 +297,8 @@ restart_stopped_guest() {
 
 finish_project() {
 	local rc=$? recovered=true
+	# A start of the old guest below is refused while it is frozen.
+	release_pause || rc=1
 	if [[ -n ${reused_guest_id} ]]; then
 		"${pc_docker[@]}" stop "${reused_guest_id}" >/dev/null || {
 			echo "could not stop reused guest ${reused_guest_id}; workspace rollback skipped" >&2
@@ -456,14 +458,22 @@ live_ssh=0
 pending_key=""
 paused_guest_id=""
 paused_docker=()
+# Thaw the guest (two tries). The id is forgotten only once the unpause worked, so a later call or
+# the EXIT trap tries again; --quiet is for a pause whose outcome is unknown (it may never have applied).
 release_pause() {
 	[[ -n ${paused_guest_id} ]] || return 0
-	local id="${paused_guest_id}"
-	paused_guest_id=""
-	"${paused_docker[@]}" unpause "${id}" >/dev/null 2>&1 </dev/null || {
-		echo "container:up: WARN could not unpause ${id}; run: docker unpause ${id}" >&2
-		return 1
-	}
+	for _ in 1 2; do
+		if "${paused_docker[@]}" unpause "${paused_guest_id}" >/dev/null 2>&1 </dev/null; then
+			paused_guest_id=""
+			return 0
+		fi
+	done
+	if [[ ${1:-} == "--quiet" ]]; then
+		paused_guest_id=""
+		return 0
+	fi
+	echo "container:up: WARN could not unpause ${paused_guest_id}; run: docker unpause ${paused_guest_id}" >&2
+	return 1
 }
 
 # Sets the caller's execs and procs; status 1 when either cannot be read.
@@ -489,7 +499,7 @@ require_no_active_sessions() {
 	local container_id="$1"
 	shift
 	local -a dcmd=("$@")
-	local running execs=0 procs=0
+	local running paused execs=0 procs=0
 	[[ ${usage_allow_active_sessions:-false} != "true" ]] || return 0
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not read its state, so live sessions cannot be ruled out." >&2
@@ -497,19 +507,30 @@ require_no_active_sessions() {
 	}
 	# A stopped guest has no sessions to kill.
 	[[ ${running} == "true" ]] || return 0
+	# A guest an earlier run left frozen (SIGKILL, failed unpause) still reports Running=true.
+	paused="$("${dcmd[@]}" container inspect --format '{{.State.Paused}}' "${container_id}")" || {
+		echo "container:up: WARN refusing to recreate ${name}: could not read whether it is paused, so live sessions cannot be ruled out." >&2
+		return 1
+	}
+	if [[ ${paused} == "true" ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: it is already paused (an earlier run was killed?). Run: docker unpause ${container_id}" >&2
+		return 1
+	fi
 	count_sessions "${container_id}" "${dcmd[@]}" || return 1
 	if ((execs > 0 || procs > 0)); then
 		live_execs="${execs}"
 		live_ssh="${procs}"
 		return 10
 	fi
-	# Idle: block new sessions, then look again before anything is destroyed.
+	# Idle: block new sessions, then look again before anything is destroyed. Record the pause first:
+	# a failing `docker pause` may still have frozen the guest (dropped ssh, timeout).
+	paused_guest_id="${container_id}"
+	paused_docker=("${dcmd[@]}")
 	"${dcmd[@]}" pause "${container_id}" >/dev/null || {
+		release_pause --quiet
 		echo "container:up: WARN refusing to recreate ${name}: could not pause it, so a session starting now cannot be ruled out." >&2
 		return 1
 	}
-	paused_guest_id="${container_id}"
-	paused_docker=("${dcmd[@]}")
 	count_sessions "${container_id}" "${dcmd[@]}" || {
 		release_pause
 		return 1
@@ -517,7 +538,8 @@ require_no_active_sessions() {
 	if ((execs > 0 || procs > 0)); then
 		live_execs="${execs}"
 		live_ssh="${procs}"
-		release_pause || return 1
+		# Still frozen if the unpause failed (warned; the EXIT trap retries): the deferral is recorded anyway.
+		release_pause || true
 		return 10
 	fi
 }
@@ -957,7 +979,7 @@ _tmp_all_dir=""
 run_all_containers() {
 	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
 	_tmp_all_dir="$(mktemp -d)"
-	trap 'rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
+	trap 'release_pause; rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
 	log_pc="${_tmp_all_dir}/pc.log"
 	log_mac="${_tmp_all_dir}/mac.log"
 
