@@ -12,6 +12,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 TASK = REPO / "tasks" / "cpp" / "guest-accept"
 SHA = "a" * 40
+# macOS ships Bash 3.2, where an empty array under `set -u` is an unbound variable; run the stock one.
+SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 COMPILER_SHIMS = (
     "clang++",
     "gcc-15",
@@ -19,6 +21,8 @@ COMPILER_SHIMS = (
     "cc",
     "clang-23",
     "clang-cpp-18",
+    "x86_64-linux-gnu-cc",
+    "x86_64-linux-gnu-c++",
 )
 # Compiler-adjacent tools a project may pin: the driver exclusion must not catch them.
 LOOKALIKE_SHIMS = ("clang-format", "clang-tidy", "ccache", "gcc-ar", "cpplint")
@@ -61,7 +65,7 @@ def _run(
     }
     env.update({f"usage_{k}": v for k, v in flags.items()})
     res = subprocess.run(
-        ["bash", str(TASK)], env=env, capture_output=True, text=True, check=False
+        [SHELL, str(TASK)], env=env, capture_output=True, text=True, check=False
     )
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     return res, calls

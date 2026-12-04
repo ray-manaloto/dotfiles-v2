@@ -50,7 +50,8 @@ fi
 
 guest="proj-${project#*/}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-failed=()
+nfailed=0
+failed_ids=""
 verdicts=()
 
 step() {
@@ -62,7 +63,8 @@ step() {
 		verdicts+=("PASS ${id}")
 	else
 		verdicts+=("FAIL ${id} (exit ${rc})")
-		failed+=("${id}")
+		nfailed=$((nfailed + 1))
+		failed_ids="${failed_ids:+${failed_ids} }${id}"
 	fi
 	return "${rc}"
 }
@@ -76,8 +78,8 @@ report() {
 	for line in "${verdicts[@]}"; do
 		printf 'cpp:guest-accept: %s\n' "${line}"
 	done
-	if ((${#failed[@]})); then
-		printf 'cpp:guest-accept: %s NOT READY (failed: %s)\n' "${guest}" "${failed[*]}"
+	if ((nfailed > 0)); then
+		printf 'cpp:guest-accept: %s NOT READY (failed: %s)\n' "${guest}" "${failed_ids}"
 		exit 1
 	fi
 	printf 'cpp:guest-accept: %s READY\n' "${guest}"
