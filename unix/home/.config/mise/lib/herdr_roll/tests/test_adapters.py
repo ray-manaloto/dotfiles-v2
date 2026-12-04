@@ -397,6 +397,20 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(
                     cmd, ["claude", "--permission-mode", "auto", "--resume", "cl-123"]
                 )
+                renamed = snap.model_copy(
+                    update={"fg_argv": ["claude", "--name=stale", "-n", "old"]}
+                )
+                self.assertEqual(
+                    adapter.resume_argv(
+                        renamed,
+                        session_id="cl-123",
+                        is_coordinator=False,
+                        prompt=None,
+                        screen_text="",
+                        tab_name="review",
+                    ),
+                    ["claude", "--name", "review", "--resume", "cl-123"],
+                )
 
     def test_opencode_sqlite_fallback_and_ambiguity_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

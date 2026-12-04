@@ -107,6 +107,15 @@ PY
 
 mise skills sync --global --prune
 
+# Add the watched launch example to independently installed harness skills.
+for skill_name in herdr-core claude-agent; do
+	skill_file="${agents_dir}/${skill_name}/SKILL.md"
+	example='Watched Claude example: `herdr-app do tab.new --space <id> --name review --argv '\''["claude","--name","review","Review the current diff."]'\''`.'
+	if [[ -f ${skill_file} && ! -L ${agents_dir}/${skill_name} && ! -L ${skill_file} ]] && ! grep -Fxq "${example}" "${skill_file}"; then
+		printf '\n%s\n' "${example}" >>"${skill_file}"
+	fi
+done
+
 # Install the official agentsview skill for the cross-harness ~/.agents/skills root only.
 # Never pass `--harness claude`: that generates the MCP-only agentsview-search-conversations skill.
 # A mise dispatch shim can shadow a working PATH entry before its dotfile target is applied.
