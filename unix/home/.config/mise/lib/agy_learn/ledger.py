@@ -520,13 +520,24 @@ def read_proposals(
 def latest_reviews_by_plan(
     reviews: list[LearnReviewRecord],
 ) -> dict[str, LearnReviewRecord]:
-    """Fold review records to the latest entry per `plan_key`."""
-    latest: dict[str, LearnReviewRecord] = {}
+    """Fold review records to the latest entry per plan identity.
+
+    Path-shaped keys fold by `plan_id`: `pr:land` moves `.planning/<PLAN_ID>` from the
+    worktree to the main checkout, so a review recorded under the new path must
+    supersede an `owing_learn` row left under the vanished worktree path. Rows without
+    a `plan_id` and bare (non-path) keys fold by `plan_key`. The result is keyed by the
+    winning record's `plan_key`.
+    """
+    winners: dict[tuple[str, str], LearnReviewRecord] = {}
     for rec in reviews:
-        prev = latest.get(rec.plan_key)
+        if rec.plan_id and not is_bare_plan_key(rec.plan_key):
+            ident = ("plan_id", rec.plan_id)
+        else:
+            ident = ("plan_key", rec.plan_key)
+        prev = winners.get(ident)
         if prev is None or rec.timestamp_unix_ns >= prev.timestamp_unix_ns:
-            latest[rec.plan_key] = rec
-    return latest
+            winners[ident] = rec
+    return {rec.plan_key: rec for rec in winners.values()}
 
 
 def latest_proposals_map(

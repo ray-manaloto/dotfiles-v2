@@ -198,6 +198,30 @@ def test_record_review_derives_plan_id_and_slug_from_the_worktree(
     assert (resp.review.plan_id, resp.review.worktree_slug) == ("EXPLICIT", "s2")
 
 
+def test_heal_clears_owing_when_review_recorded_under_moved_plan_key(
+    tmp_path: Path,
+) -> None:
+    """Regression: pr:land moves .planning/<id> from the worktree to the main checkout.
+
+    A Stop-hook owing_learn row under the vanished worktree key must not outlive a
+    later genuine review of the same PLAN_ID under the main-checkout key.
+    """
+    state_dir = tmp_path / "agy-learn"
+    rel = Path(".planning") / "2026-12-04-moved-plan" / "task_plan.md"
+    wt_key = str(tmp_path / "repo-wt" / rel)
+    main_key = str(tmp_path / "repo" / rel)
+    assert _review(wt_key, state_dir, outcome=ReviewVerdict.OWING_LEARN).rc == 0
+    before = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert len(before.owing_plans) == 1
+    assert _review(main_key, state_dir).rc == 0
+    after = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert after.owing_plans == []
+    # A newer owing marker for the same plan id still wins.
+    assert _review(wt_key, state_dir, outcome=ReviewVerdict.OWING_LEARN).rc == 0
+    again = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert len(again.owing_plans) == 1
+
+
 def test_record_review_refuses_when_plan_id_cannot_be_derived(tmp_path: Path) -> None:
     state_dir = tmp_path / "agy-learn"
     odd = tmp_path / "plans" / "task_plan.md"
