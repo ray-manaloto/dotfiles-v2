@@ -19,6 +19,14 @@ if [[ -n $_mise_bin && -x $_mise_bin ]]; then
 	eval "$("$_mise_bin" activate zsh)"
 fi
 unset _mise_bin
+# `mise activate` exports PATH as one scalar string, and `typeset -U path` only dedupes array assignments, so an entry
+# mise adds up front (config.container.toml `env._.path`: /usr/lib/llvm-23/bin) repeats the one the inherited
+# PATH already carries. Re-assigning the array re-applies the uniqueness; the precmd hook (added after mise's own)
+# repeats it whenever mise's hook rewrites PATH. No external commands.
+_df_dedupe_path() { path=("${path[@]}"); }
+_df_dedupe_path
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _df_dedupe_path
 
 _df_refresh_zsh_comp() {
 	local tool="$1" out="$ZSH_CACHE_DIR/completions/_$1" bin
