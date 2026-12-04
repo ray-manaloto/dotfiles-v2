@@ -2722,7 +2722,8 @@ def test_reviewer_plugins_doctor_reports_a_degraded_read_with_the_pass(
     errs, msg = doc_mod.check_reviewer_plugins(root)
     assert errs[: len(errs_want)] == errs_want, errs
     if errs_want:
-        assert not any("DEGRADED" in e for e in errs), errs
+        # Real drift fails, and the advisory stays visible beside it.
+        assert "reviewer-plugins: " + found[0] in errs, errs
     else:
         assert msg.endswith("; " + found[0]), msg
 

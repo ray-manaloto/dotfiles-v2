@@ -6134,6 +6134,8 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
     degraded = "".join(f"; {e}" for e in found if lib.is_advisory(e))
     live = [f"reviewer-plugins: {e}" for e in found if not lib.is_advisory(e)]
     if live:
+        # Drift fails the check; keep the advisory beside it so the unverified remote plugins show.
+        live += [f"reviewer-plugins: {e}" for e in found if lib.is_advisory(e)]
         live.append(
             "reviewer-plugins: run `mise run bootstrap:reviewer-plugins` to sync plugins"
         )

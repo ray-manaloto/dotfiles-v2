@@ -178,20 +178,19 @@ path_rows() {
 }
 
 # reviewer_plugins_row <target> <rc> <output> <fail text>: a `reviewer_plugins.py check` result.
-# A DEGRADED line (a remote Codex catalog that could not be read in time) is a WARN, never a PASS.
+# A DEGRADED line (a remote Codex catalog that could not be read in time) is a WARN, never a PASS,
+# and it is shown beside a FAIL for real drift too.
 reviewer_plugins_row() {
 	local target="$1" rc="$2" out="$3" fail_text="$4" line warned=0
-	if [[ ${rc} -ne 0 ]]; then
-		fail_row "${target}" "${fail_text}"
-		return
-	fi
 	while IFS= read -r line; do
 		if [[ ${line} == "DEGRADED: "* ]]; then
 			printf 'WARN  %-6s  %s\n' "${target}" "reviewer plugins: ${line#DEGRADED: }"
 			warned=1
 		fi
 	done <<<"${out}"
-	if [[ ${warned} -eq 0 ]]; then
+	if [[ ${rc} -ne 0 ]]; then
+		fail_row "${target}" "${fail_text}"
+	elif [[ ${warned} -eq 0 ]]; then
 		pass_row "${target}" "reviewer plugins: every declared plugin is installed"
 	fi
 }

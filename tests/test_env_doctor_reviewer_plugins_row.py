@@ -6,8 +6,6 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
-
 DOCTOR = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
 
 
@@ -50,6 +48,13 @@ def test_each_degraded_line_is_its_own_warn_row() -> None:
     ]
 
 
-@pytest.mark.parametrize("out", ["", "DEGRADED: x\ncodex plugin missing/disabled: p@m"])
-def test_a_failing_check_is_a_fail_row_even_when_degraded(out: str) -> None:
-    assert _rows(1, out) == ["FAIL  pc-host  drift"]
+def test_a_failing_check_is_a_fail_row() -> None:
+    assert _rows(1, "codex plugin missing/disabled: p@m") == ["FAIL  pc-host  drift"]
+
+
+def test_a_failing_check_still_shows_its_degraded_warn() -> None:
+    out = "DEGRADED: x unreachable\ncodex plugin missing/disabled: p@m"
+    assert _rows(1, out) == [
+        "WARN  pc-host  reviewer plugins: x unreachable",
+        "FAIL  pc-host  drift",
+    ]
