@@ -34,6 +34,7 @@ def test_list_advisories_matches_the_ordered_registry() -> None:
         "landed-plan-open-phases",
         "host-dns",
         "stale-workaround",
+        "codex-catalog-cache",
         "agent-tab-health",
     ]
 

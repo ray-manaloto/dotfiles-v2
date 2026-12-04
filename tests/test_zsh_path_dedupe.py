@@ -16,16 +16,24 @@ ZSHRC_D = (
 )
 
 # `mise activate zsh` exports PATH as one scalar string with an `env._.path` entry up front, so the entry repeats
-# the copy the inherited PATH already holds (`typeset -U path` does not dedupe scalar assignments).
+# the copy the inherited PATH already holds (`typeset -U path` does not dedupe scalar assignments). Like the real
+# activation it also registers a precmd hook that rewrites PATH as a scalar again at every prompt.
 FAKE_MISE = """#!/bin/sh
 if [ "$1" = activate ]; then
-  printf '%s\\n' 'export PATH="/opt/llvm/bin:/opt/tools/bin:$PATH"'
+  cat <<'EOS'
+export PATH="/opt/llvm/bin:/opt/tools/bin:$PATH"
+_fake_mise_hook() { export PATH="/opt/llvm/bin:$PATH"; typeset -gi FAKE_MISE_HOOK_RUNS=$(( ${FAKE_MISE_HOOK_RUNS:-0} + 1 )); }
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _fake_mise_hook
+EOS
 fi
 """
 
 
-@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
-def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> None:
+def _prompt_cycle(
+    tmp_path: Path, *, dedupe_first: bool
+) -> tuple[list[str], list[str], list[str], str]:
+    """Source the zsh config under a fake mise, run one prompt cycle, return PATH after source and precmd."""
     home = tmp_path / "home"
     bindir = tmp_path / "bin"
     home.mkdir()
@@ -40,6 +48,12 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
         "XDG_STATE_HOME": str(home / ".state"),
         "PATH": f"{bindir}:/opt/llvm/bin:/usr/bin:/bin",
     }
+    # Negative control: put the dedupe hook ahead of mise's, the order the test must reject.
+    reorder = (
+        "precmd_functions=(_df_dedupe_path ${precmd_functions:#_df_dedupe_path}); "
+        if dedupe_first
+        else ""
+    )
     out = subprocess.run(
         [
             "zsh",
@@ -47,10 +61,10 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
             "-i",
             "-c",
             # /etc/zshenv (read even with -f) may rewrite PATH on a guest; pin the inherited PATH here.
-            # The precmd line plays mise's hook rewriting PATH as a scalar at a prompt, then runs the precmd hooks.
             f"typeset -U path; export PATH={shlex.quote(env['PATH'])}; source {shlex.quote(os.fspath(ZSHRC_D))}; "
-            "print -r -- $PATH; export PATH=/opt/llvm/bin:$PATH:/opt/llvm/bin; "
-            'for _f in $precmd_functions; do $_f; done; print -r -- "PRECMD $PATH"',
+            'print -r -- "HOOKS ${precmd_functions[*]}"; print -r -- $PATH; '
+            f"{reorder}"
+            'for _f in $precmd_functions; do $_f; done; print -r -- "RUNS $FAKE_MISE_HOOK_RUNS"; print -r -- "PRECMD $PATH"',
         ],
         capture_output=True,
         text=True,
@@ -61,8 +75,20 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
     )
     assert out.returncode == 0, out.stderr
     lines = out.stdout.strip().splitlines()
-    after_source = lines[-2].split(":")
+    hooks = lines[-4].removeprefix("HOOKS ")
+    after_source = lines[-3].split(":")
+    assert lines[-2] == "RUNS 1", lines  # mise's real precmd hook ran exactly once
     after_precmd = lines[-1].removeprefix("PRECMD ").split(":")
+    return after_source, after_precmd, hooks.split(), os.fspath(bindir)
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
+def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> None:
+    after_source, after_precmd, hooks, bindir = _prompt_cycle(
+        tmp_path, dedupe_first=False
+    )
+    # The dedupe hook must run after mise's own, or mise's scalar PATH rewrite wins at the prompt.
+    assert hooks.index("_fake_mise_hook") < hooks.index("_df_dedupe_path"), hooks
     for stage, entries in (
         ("after source", after_source),
         ("after precmd", after_precmd),
@@ -72,5 +98,11 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
     assert "/opt/tools/bin" in after_source, (
         after_source
     )  # the fake activation really ran
-    assert os.fspath(bindir) in after_source
-    assert lines[-1].startswith("PRECMD "), lines
+    assert bindir in after_source
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="zsh not installed")
+def test_dedupe_hook_ahead_of_mise_hook_leaves_duplicates(tmp_path: Path) -> None:
+    """Negative control: the wrong hook order must be visible to the test above."""
+    _, after_precmd, _, _ = _prompt_cycle(tmp_path, dedupe_first=True)
+    assert after_precmd.count("/opt/llvm/bin") > 1, after_precmd
