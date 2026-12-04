@@ -1574,6 +1574,22 @@ def test_project_session_appearing_during_the_pause_unpauses_and_defers(
     assert not Path(env["PAUSED_STATE"]).exists()
 
 
+@pytest.mark.parametrize("step", ["create", "start", "exec"])
+def test_project_recreate_whose_replacement_fails_is_not_success(
+    tmp_path: Path, step: str
+) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path)
+    _with_replacement_that_starts(guest, step)
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode != 0
+    assert f"replacement {step} failed" in result.stderr
+    records = [args for _, args in _records(log)]
+    # The old guest is restarted and never removed.
+    assert records[-1] == "start existing-container-id", records
+    assert "rm existing-container-id" not in records
+
+
 def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> None:
     env, log = _harness(tmp_path)
     guest = _live_project_guest(env, tmp_path)

@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -1185,7 +1186,12 @@ FIXED_NOW = 1_800_000_000
 
 
 def _status_lines(
-    lk: Env, monkeypatch: pytest.MonkeyPatch, key: str, age_s: int, sessions: int
+    lk: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    age_s: int,
+    exec_sessions: int,
+    ssh_logins: int = 0,
 ) -> list[str]:
     pending = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
@@ -1194,22 +1200,27 @@ def _status_lines(
             {
                 "key": key,
                 "since_unix": FIXED_NOW - age_s,
-                "exec_sessions": sessions,
-                "ssh_logins": 0,
+                "exec_sessions": exec_sessions,
+                "ssh_logins": ssh_logins,
             }
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv("XDG_STATE_HOME", str(lk.state))
     mod = _load_lockstep()
-    monkeypatch.setattr(mod.time, "time", lambda: float(FIXED_NOW))
+    # Only this module sees the fixed clock; the shared time module is left alone.
+    monkeypatch.setattr(
+        mod,
+        "time",
+        types.SimpleNamespace(time=lambda: float(FIXED_NOW), time_ns=time.time_ns),
+    )
     return [x for x in mod.warn_lines(lk.root) if f"{key} pending" in x]
 
 
 def test_status_reports_a_deferred_recreate_with_its_age(
     lk: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 3)
+    (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 2, 1)
     assert "recreate deferred: pc pending 2h05m (3 live sessions" in line
 
 
