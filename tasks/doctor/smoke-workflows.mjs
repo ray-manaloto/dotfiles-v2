@@ -812,6 +812,13 @@ for (const name of RESEARCH_WORKFLOWS) {
   );
   assert.deepEqual(lib.privateDetail("open file:///Us" + "ers/someone/x"), ["home path"]);
   assert.deepEqual(lib.privateDetail("(/ho" + "me/someone)"), ["home path"]);
+  // R8 F15: relative, nested and file://host paths are still private.
+  for (const p of [
+    "../../Us" + "ers/someone/proj",
+    "file://localhost/Us" + "ers/someone/x",
+    "/System/Volumes/Data/Us" + "ers/someone/x",
+  ])
+    assert.deepEqual(lib.privateDetail("see " + p), ["home path"], p);
   assert.deepEqual(lib.privateDetail("ssh " + "100.101.2.3"), ["tailnet address"]);
   assert.deepEqual(lib.privateDetail("token " + "gh" + "p_" + "abcdEFGH1234abcdEFGH12"), ["token"]);
   assert.deepEqual(lib.privateDetail("Bear" + "er " + "a1B2c3D4e5F6g7H8i9J0k"), ["token"]);

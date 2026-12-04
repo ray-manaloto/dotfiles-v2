@@ -147,10 +147,12 @@ const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 // A pattern cannot recognize a private project name: pass args.publicQuery for that.
 const PRIVATE_DETAIL = [
   // Well-known public homes (GitHub Actions runner, Homebrew on Linux, macOS Shared) are not private.
-  // Left boundary: a URL path segment (docs.example.com/home/x) is public; file:///Users/x is not.
+  // Matched anywhere (relative, nested and file:// paths too) except inside an http(s) URL, whose
+  // /home/ or /Users/ segment is a public web path (see privateDetail).
   [
     "home path",
-    /(?:^|[^A-Za-z0-9._~%/-]|file:\/\/)\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/,
+    /\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/,
+    "outside-web-urls",
   ],
   ["tailnet host", /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b/i],
   ["tailnet address", /\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b/],
@@ -164,8 +166,13 @@ const PRIVATE_DETAIL = [
   ],
 ];
 // The kinds found, never the matched text: the result lands in the Research checked footer.
-const privateDetail = (text) =>
-  PRIVATE_DETAIL.filter(([, re]) => re.test(String(text))).map(([kind]) => kind);
+const privateDetail = (text) => {
+  const all = String(text);
+  const offWeb = all.replace(/\bhttps?:\/\/\S+/gi, " ");
+  return PRIVATE_DETAIL.filter(([, re, scope]) => re.test(scope ? offWeb : all)).map(
+    ([kind]) => kind,
+  );
+};
 // Optional caller-approved public wording for the external routes; checked by the same patterns.
 const publicQueryArg = (value) => {
   if (value === undefined || value === null) return undefined;
