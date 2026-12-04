@@ -32,6 +32,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -178,6 +179,56 @@ def registry_token(
     if not token:
         raise ScanError(f"{host} returned no pull token for {repo}")
     return token
+
+
+def download_blob(
+    host: str,
+    repo: str,
+    descriptor: dict[str, Any],
+    secret: str,
+    user: str,
+    dest: Path,
+    attempts: int = 6,
+) -> None:
+    """Download one blob to ``dest``, resuming after a dropped or truncated stream.
+
+    A multi-GB layer outlives a registry token and sometimes a connection; each attempt
+    mints a fresh token and resumes with a Range request (or restarts when the server
+    ignores it). The finished file must match the descriptor's digest and size.
+    """
+    digest = str(descriptor["digest"])
+    size = int(descriptor.get("size", 0))
+    have = 0
+    dest.write_bytes(b"")
+    last = "no attempt ran"
+    for _ in range(attempts):
+        token = registry_token(host, repo, secret, user)
+        headers = {"Authorization": f"Bearer {token}"}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        try:
+            with _open(f"https://{host}/v2/{repo}/blobs/{digest}", headers) as response:
+                if have and getattr(response, "status", 200) != 206:
+                    have = 0
+                with dest.open("r+b" if have else "wb") as out:
+                    out.seek(have)
+                    while chunk := response.read(CHUNK):
+                        out.write(chunk)
+                        have += len(chunk)
+        except (OSError, http.client.HTTPException, urllib.error.URLError) as exc:
+            last = type(exc).__name__
+            have = dest.stat().st_size
+            continue
+        have = dest.stat().st_size
+        if not size or have >= size:
+            break
+        last = f"stream ended at {have} of {size} bytes"
+    sha = hashlib.sha256()
+    with dest.open("rb") as handle:
+        while chunk := handle.read(CHUNK):
+            sha.update(chunk)
+    if f"sha256:{sha.hexdigest()}" != digest or (size and dest.stat().st_size != size):
+        raise ScanError(f"blob {digest[:19]} failed its digest or size check ({last})")
 
 
 def manifest_blobs(
@@ -480,11 +531,19 @@ def scan(args: argparse.Namespace) -> int:
         root = workdir / f"layer-{index}"
         shutil.rmtree(root, ignore_errors=True)
         root.mkdir()
-        with _open(f"https://{host}/v2/{repo}/blobs/{digest}", auth) as response:
-            blob = _Digesting(response)
-            stream, helper = _decompressed(blob, str(layer.get("mediaType", "")))
+        spool = workdir / f"layer-{index}.blob"
+        download_blob(
+            host,
+            repo,
+            layer,
+            os.environ.get("GHCR_TOKEN", ""),
+            os.environ.get("GHCR_USER", ""),
+            spool,
+        )
+        with spool.open("rb") as response:
+            stream, helper = _decompressed(response, str(layer.get("mediaType", "")))
             files, hits = extract_layer(stream, root, patterns)
-            # Drain what follows the tar end marker so zstd and the hash see the whole blob.
+            # Drain what follows the tar end marker so zstd sees the whole blob.
             while stream.read(CHUNK):
                 pass
             if helper is not None:
@@ -492,7 +551,7 @@ def scan(args: argparse.Namespace) -> int:
                 thread.join()
                 if proc.wait() != 0:
                     raise ScanError(f"zstd failed on {digest}")
-            blob.verify(digest, int(layer.get("size", 0)))
+        spool.unlink()
         found = betterleaks_findings(
             args.betterleaks, args.config, root, workdir / f"report-{index}.json"
         )
