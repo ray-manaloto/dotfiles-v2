@@ -5440,7 +5440,7 @@ def _codex_catalog_newest_fetch(
 
 def _codex_catalog_backoff_note(warm: ModuleType, home: Path, now: datetime) -> str:
     """Empty, or a clause naming the warmer's failure backoff (count and next attempt)."""
-    failures, next_attempt = warm.read_backoff(warm.state_dir(home))
+    failures, next_attempt = warm.read_backoff(warm.state_dir(home), now)
     if failures <= 0 or next_attempt is None:
         return ""
     if now < next_attempt:

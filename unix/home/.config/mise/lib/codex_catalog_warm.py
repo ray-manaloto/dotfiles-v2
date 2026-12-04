@@ -131,7 +131,9 @@ def backoff_delay(failures: int) -> timedelta:
     return min(BACKOFF_BASE * (2 ** min(max(failures - 1, 0), 10)), BACKOFF_CAP)
 
 
-def read_backoff(state: Path) -> tuple[int, datetime | None]:
+def read_backoff(
+    state: Path, now: datetime | None = None
+) -> tuple[int, datetime | None]:
     """(consecutive failures, next attempt time) from the state dir; (0, None) when absent or corrupt."""
     try:
         data = json.loads((state / BACKOFF_FILE).read_text(encoding="utf-8"))
@@ -142,12 +144,12 @@ def read_backoff(state: Path) -> tuple[int, datetime | None]:
     if failures < 1:
         return 0, None
     # A far-future stamp (clock jump, hand edit) must not block the warmer for good: never wait past the cap.
-    ceiling = datetime.now(timezone.utc) + BACKOFF_CAP
+    ceiling = (now or _now()) + BACKOFF_CAP
     return failures, min(next_attempt, ceiling)
 
 
 def _record_failure(state: Path, now: datetime) -> str:
-    failures, _ = read_backoff(state)
+    failures, _ = read_backoff(state, now)
     failures += 1
     next_attempt = now + backoff_delay(failures)
     body = json.dumps(
@@ -172,7 +174,7 @@ def _fail(state: Path) -> str:
 
 
 def _clear_backoff(state: Path) -> None:
-    with contextlib.suppress(FileNotFoundError):
+    with contextlib.suppress(OSError):
         (state / BACKOFF_FILE).unlink()
 
 

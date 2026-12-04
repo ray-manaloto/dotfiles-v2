@@ -454,3 +454,12 @@ def test_far_future_or_corrupt_backoff_never_blocks_forever(tmp_path) -> None:
     ):
         path.write_text(bad)
         assert lib.read_backoff(tmp_path) == (0, None)
+
+
+def test_backoff_clamp_follows_the_injected_clock(tmp_path) -> None:
+    lib = _warm_lib()
+    (tmp_path / "backoff.json").write_text(
+        json.dumps({"failures": 2, "next_attempt": "2999-01-01T00:00:00Z"})
+    )
+    _, nxt = lib.read_backoff(tmp_path, now=NOW)
+    assert nxt == NOW + timedelta(hours=3)
