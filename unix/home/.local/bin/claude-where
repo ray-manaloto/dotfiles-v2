@@ -39,14 +39,19 @@ else
 fi
 
 # --- tailscale (cached) -------------------------------------------------------------
+# CLAUDE_WHERE_JQ pins the jq binary (a non-executable value means "no jq"; tests use it).
 jq_bin=
-for _c in /usr/bin/jq /opt/homebrew/bin/jq; do
-	[ -x "${_c}" ] && {
-		jq_bin=${_c}
-		break
-	}
-done
-[ -n "${jq_bin}" ] || jq_bin=$(command -v jq 2>/dev/null || true)
+if [ -n "${CLAUDE_WHERE_JQ+set}" ]; then
+	[ -x "${CLAUDE_WHERE_JQ}" ] && jq_bin=${CLAUDE_WHERE_JQ}
+else
+	for _c in /usr/bin/jq /opt/homebrew/bin/jq; do
+		[ -x "${_c}" ] && {
+			jq_bin=${_c}
+			break
+		}
+	done
+	[ -n "${jq_bin}" ] || jq_bin=$(command -v jq 2>/dev/null || true)
+fi
 
 ts_bin() {
 	if [ -n "${CLAUDE_WHERE_TAILSCALE:-}" ]; then
@@ -80,7 +85,10 @@ ts_bin() {
 	printf '%s' "${_b}"
 }
 
-ts_file="${cache_dir}/tailscale.tsv"
+# Fields are split by US (0x1f), never tab: tab is IFS whitespace, so `read` would collapse an
+# empty field (a logged-out node has no IP) and shift the later values one slot left.
+us=$(printf '\037')
+ts_file="${cache_dir}/tailscale.us"
 node='' ip='' tailnet=''
 fresh=0
 if [ -f "${ts_file}" ]; then
@@ -96,10 +104,10 @@ if [ "${fresh}" -eq 0 ]; then
 		line=
 		if [ -n "${jq_bin}" ]; then
 			line=$("$@" status --json --peers=false 2>/dev/null </dev/null |
-				"${jq_bin}" -r '[(.Self.HostName // ""), (.Self.TailscaleIPs[0] // ""), (.MagicDNSSuffix // "")] | join("\t")' 2>/dev/null)
+				"${jq_bin}" -r '[(.Self.HostName // ""), (.Self.TailscaleIPs[0] // ""), (.MagicDNSSuffix // "")] | join("\u001f")' 2>/dev/null)
 		else
 			_ip=$("$@" ip -4 2>/dev/null </dev/null | head -n 1)
-			line=$(printf '\t%s\t' "${_ip}")
+			line=$(printf '%s%s%s' "${us}" "${_ip}" "${us}")
 		fi
 		if mkdir -p "${cache_dir}" 2>/dev/null; then
 			printf '%s\n' "${line}" >"${ts_file}.$$" 2>/dev/null && mv -f "${ts_file}.$$" "${ts_file}" 2>/dev/null
@@ -107,8 +115,7 @@ if [ "${fresh}" -eq 0 ]; then
 	fi
 fi
 if [ -f "${ts_file}" ]; then
-	tab=$(printf '\t')
-	IFS="${tab}" read -r node ip tailnet <"${ts_file}" || true
+	IFS="${us}" read -r node ip tailnet <"${ts_file}" || true
 fi
 node=$(clean "${node:-}")
 ip=$(clean "${ip:-}")

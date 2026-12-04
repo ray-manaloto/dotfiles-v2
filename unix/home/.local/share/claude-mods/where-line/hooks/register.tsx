@@ -122,7 +122,8 @@ export const register: Register = (on) => {
   let timer: { cancel: () => void } | null = null;
 
   on("session.start", async ($, e, next) => {
-    await refresh($);
+    // Never hold up session start on the helper: the row appears when it answers.
+    void refresh($);
     timer?.cancel();
     timer = $.clock.every(REFRESH_MS, () => {
       void refresh($);

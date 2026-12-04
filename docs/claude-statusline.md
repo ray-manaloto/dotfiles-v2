@@ -30,8 +30,8 @@ the same Claude Code status line and a host-specific concurrent subagent cap fro
 no documented maximum). `assets/claude/env-common.json.tera` is its only owner: 16 on the Mac
 host (macOS without the `vm` mise env), 20 everywhere else. Subagents run inside the parent
 `claude` process, so the cost is quota and 529 bursts on wide fan-outs more than memory. Each
-herdr tab is its own session with its own cap, and on the Mac it counts toward the 5-tab cap;
-tabs on pc do not.
+herdr tab is its own session with its own cap, and a Mac tab counts toward the 5-tab Mac cap.
+Tabs on the pc `hc` machine run their `claude` processes on pc, not on the Mac.
 
 ## Checks
 

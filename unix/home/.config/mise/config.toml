@@ -227,9 +227,10 @@ exclude = [".DS_Store"]
 [dotfile_groups.claude-mods]
 root = ".local/share/claude-mods"
 target = "~/.local/share/claude-mods"
-mode = "symlink-each"
-# Tracked files only; Claude Code writes each mod's .claude-plugin/types/ and tsconfig.json
-# into the deployed (real) directories, never into the checkout.
+# Copies, not links: the plugin loader reads hooks.json and plugin.json without following symlinks
+# and refuses a `types` path that resolves outside the mod folder. Tracked files only; Claude Code
+# writes each mod's .claude-plugin/types/ and tsconfig.json into the deployed copy, never the checkout.
+mode = "copy"
 manifest = "git"
 exclude = [".DS_Store"]
 

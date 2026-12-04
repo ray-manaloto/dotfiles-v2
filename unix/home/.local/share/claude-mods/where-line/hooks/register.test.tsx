@@ -16,6 +16,14 @@ const WHERE = {
   style: "powerline",
 };
 
+const RUN = {
+  exitCode: 0,
+  stdout: "",
+  stderr: "",
+  isStdoutTruncated: false,
+  isStderrTruncated: false,
+};
+
 const statusLine = (text: string | null, maxRows: number, columns: number) =>
   ({
     plugin: "where-line",
@@ -39,7 +47,7 @@ test("segments are cut from the right to fit the columns", () => {
 
 test("the row is drawn under the statusLine output once the helper answered", async ($, on) => {
   on("process.run", () => ({
-    value: { exitCode: 0, stdout: `${JSON.stringify(WHERE)}\n`, stderr: "" },
+    value: { ...RUN, exitCode: 0, stdout: `${JSON.stringify(WHERE)}\n` },
   }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("ui.render", ($, e) => {
@@ -61,7 +69,7 @@ test("the row is drawn under the statusLine output once the helper answered", as
 });
 
 test("a failing helper leaves only the statusLine output", async ($, on) => {
-  on("process.run", () => ({ value: { exitCode: 1, stdout: "", stderr: "boom" } }));
+  on("process.run", () => ({ value: { ...RUN, exitCode: 1, stderr: "boom" } }));
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("ui.render", ($, e) => {
     const { Text } = $.ui.resolve(e);

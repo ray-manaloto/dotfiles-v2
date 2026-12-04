@@ -31,6 +31,7 @@ def _fake_tailscale(tmp: Path, status: dict = TS_STATUS) -> tuple[Path, Path]:
         "#!/bin/sh\n"
         f"echo x >> '{calls}'\n"
         f"[ \"$1\" = status ] && exec cat '{status_file}'\n"
+        '[ "$1" = ip ] && { echo 100.64.0.10; exit 0; }\n'
         "exit 1\n"
     )
     script.chmod(0o755)
@@ -170,3 +171,25 @@ def test_cached_run_latency_budget(tmp_path: Path) -> None:
             f"host too busy for a timing budget (load/cpu {load:.1f}); median {median:.0f}ms"
         )
     assert median < 250, f"warm claude-where median {median:.0f}ms >= 250ms ({timings})"
+
+
+def test_without_jq_the_ip_stays_in_its_field(tmp_path: Path) -> None:
+    """No jq: only `tailscale ip -4`; the empty node must not swallow the IP (US delimiter)."""
+    ts, _ = _fake_tailscale(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    got = _run(home, tmp_path, CLAUDE_WHERE_TAILSCALE=str(ts), CLAUDE_WHERE_JQ="none")
+    assert got["node"] == "" and got["ip"] == "100.64.0.10" and got["tailnet"] == ""
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="tailscale fields need jq")
+def test_empty_middle_field_does_not_shift(tmp_path: Path) -> None:
+    """A logged-out node has a HostName and no IP: the suffix stays in `tailnet`."""
+    status = {**TS_STATUS, "Self": {"HostName": "dotfiles-v2-mac", "TailscaleIPs": []}}
+    ts, _ = _fake_tailscale(tmp_path, status)
+    home = tmp_path / "home"
+    home.mkdir()
+    got = _run(home, tmp_path, CLAUDE_WHERE_TAILSCALE=str(ts))
+    assert got["node"] == "dotfiles-v2-mac"
+    assert got["ip"] == ""
+    assert got["tailnet"] == "tailnet-example.ts.net"
