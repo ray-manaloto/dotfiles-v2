@@ -488,7 +488,8 @@ def main() -> int:
             digest,
             send_id,
             queued_ns,
-            args.ttl or 7200,
+            # One TTL budget: the first lookup already spent part of it.
+            max(1, int(first_deadline - monotonic())),
             base,
             recipient,
             lambda current: condition(agent, current, True),
