@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Refuse private content before publishing a local Git ref"
+#USAGE flag "--repo <dir>" required=#true help="Local checkout or bare repository to publish"
+#USAGE flag "--ref <ref>" default="HEAD" help="Exact ref to inspect, including its history"
+#USAGE flag "--publish-ref <name>" help="Destination refs/heads/... or refs/tags/... when renaming a ref or publishing an object ID"
+#USAGE flag "--pr-title-file <file>" help="Exact proposed PR title"
+#USAGE flag "--pr-body-file <file>" help="Exact proposed PR body"
+#USAGE flag "--release-title-file <file>" help="Exact proposed release title"
+#USAGE flag "--artifacts <dir>" var=#true help="Generated publication directory (repeatable)"
+#USAGE flag "--markers-file <file>" help="Private literal phrases, one per line"
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd -P)"
+cd "${MISE_ORIGINAL_CWD:-$PWD}"
+exec "${root}/.venv/bin/python" -I -B "${root}/tasks/py/publication_gate.py"
