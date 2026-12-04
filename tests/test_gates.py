@@ -2693,6 +2693,41 @@ def test_reviewer_plugins_repo_scope_rejects_drift(
     assert any(needle in e for e in errs), errs
 
 
+@pytest.mark.parametrize(
+    ("found", "errs_want"),
+    [
+        (["DEGRADED: codex remote marketplace r unreachable; not verified: p@r"], []),
+        (
+            [
+                "DEGRADED: codex remote marketplace r unreachable; not verified: p@r",
+                "codex plugin missing/disabled: q@local",
+            ],
+            ["reviewer-plugins: codex plugin missing/disabled: q@local"],
+        ),
+    ],
+)
+def test_reviewer_plugins_doctor_reports_a_degraded_read_with_the_pass(
+    monkeypatch, tmp_path, found, errs_want
+) -> None:
+    """G13: a DEGRADED line is advisory in the doctor; real drift beside it still fails."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    root = _reviewer_repo(tmp_path / "repo")
+    lib = doc_mod._load_reviewer_plugins_lib(root)
+    monkeypatch.setattr(doc_mod, "_load_reviewer_plugins_lib", lambda _r: lib)
+    monkeypatch.setattr(lib, "check", lambda *_a, **_k: list(found))
+    errs, msg = doc_mod.check_reviewer_plugins(root)
+    assert errs[: len(errs_want)] == errs_want, errs
+    if errs_want:
+        # Real drift fails, and the advisory stays visible beside it.
+        assert "reviewer-plugins: " + found[0] in errs, errs
+    else:
+        assert msg.endswith("; " + found[0]), msg
+
+
 @pytest.mark.parametrize(("system", "vm"), [("linux", False), ("darwin", True)])
 def test_reviewer_plugins_headless_checks_plugin_drift_only(
     monkeypatch, tmp_path, system, vm
@@ -2741,7 +2776,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -2785,7 +2820,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")
@@ -4273,7 +4308,7 @@ def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
     calls: list[list[str]] = []
 
-    def fake_json(argv: list[str]) -> object:
+    def fake_json(argv: list[str], **_: object) -> object:
         calls.append(argv[1:])
         if argv[1:3] == ["plugin", "marketplace"]:
             return {"marketplaces": [{"name": "egm"}]}
@@ -4295,7 +4330,7 @@ def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     finally:
         lib._json = orig
     assert installed == {"coderabbit@openai-curated-remote", "egm@egm"}
-    assert names == {"egm"} and blocked == set()
+    assert names == {"egm"} and blocked == {}
     assert ["plugin", "list", "-m", "openai-curated-remote", "--json"] in calls
 
 
