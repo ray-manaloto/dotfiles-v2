@@ -1,0 +1,9 @@
+{
+  "name": "where-line",
+  "version": "0.1.0",
+  "description": "Adds a powerline row under the status line: host role, container/VM marker, tailnet node and IP, worktree, PLAN_ID, load and free memory",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "ray-manaloto"
+  }
+}

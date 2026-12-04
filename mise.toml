@@ -764,6 +764,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
 hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/shipping/review-and-receipts.md (Preconditions kept by guards). Details: `mise run doctor:explain claude-ship-env`."
 
+[doctor.checks.claude-where-line]
+description = "One managed Claude fragment owns the subagent cap, CLAUDE_CODE_PLUGIN_DIRS and statusLine; the where-line mod is complete; live, every PLUGIN_DIRS entry is a mod and the cap matches the host (Mac host 16, guests and pc 20)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-where-line"
+hint = "Keep each key in one fragment (assets/claude/env-common.json.tera owns the cap and PLUGIN_DIRS, settings-common.json owns statusLine), then `mise dot apply`. Details: `mise run doctor:explain claude-where-line`."
+
 [doctor.checks.claude-model-routing]
 description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"
 timeout = "60s"

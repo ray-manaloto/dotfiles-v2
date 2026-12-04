@@ -25,6 +25,10 @@
     }
   },
   "promptSuggestionEnabled": false,
+  "statusLine": {
+    "command": "$HOME/.claude/statusline.sh",
+    "type": "command"
+  },
   "subagentPromptCacheTtl": "1h",
   "teammateMode": "in-process",
   "autoMode": {
@@ -50,7 +54,6 @@
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
     "CLAUDE_CODE_BRIEF": "1",
     "CLAUDE_CODE_FORK_SUBAGENT": "1",
-    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "10",
     "CLAUDE_CODE_NEW_INIT": "1",
     "CLAUDE_CODE_SUBAGENT_EFFORT": "medium",
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
