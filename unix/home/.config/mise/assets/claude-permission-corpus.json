@@ -320,6 +320,30 @@
     {
       "command": "mise run pr:ship --title x ::: run foo",
       "verdict": "ask"
+    },
+    {
+      "command": "mise run ship",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run ship --title \"feat: guest ship route\"",
+      "verdict": "allow"
+    },
+    {
+      "command": "MISE_YES=1 mise run ship --title x",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run ship --title x ::: run foo",
+      "verdict": "ask"
+    },
+    {
+      "command": "mise run shipx",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run ship && git push",
+      "verdict": "deny"
     }
   ],
   "known_gaps": [

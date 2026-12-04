@@ -182,6 +182,20 @@ After merge, `pc:apply-system` installs the files and enables the service throug
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md).
 
+## Shipping from a guest
+
+Guest agents follow the host's PR workflow with the host's privileges (D46). They push and open
+PRs only through the project repo's `ship` mise task, a thin wrapper around shipkit's
+`shipkit pr ship`, the same way the host ships through `mise run pr:ship`. The managed Claude
+settings (`assets/claude/settings-common.json`) allow `mise run ship *` on every target, and a
+raw `git push` stays denied everywhere, so a routine push never needs the owner.
+
+The `guest-ship-route` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails
+for any registered `proj-*` guest whose `/project` has no `ship` task, whose live Claude settings
+the real permission engine (`tasks/py/claude_permission_probe.py --match "mise run ship"`) does
+not let run it, whose `gh auth status` fails, or whose GitHub lease does not cover its repository
+with `contents` and `pull_requests` write in `unix/home/.config/fnox/agents.toml`.
+
 ## Entering a project guest
 
 From the Mac host (or any machine with the repo and Docker over SSH to pc):

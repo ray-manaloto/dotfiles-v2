@@ -133,6 +133,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--pass", dest="which", choices=("deny", "allow", "both"), default="both"
     )
+    parser.add_argument(
+        "--match",
+        default="",
+        help="probe only corpus rows whose command contains this text (guest-ship-route uses `mise run ship`)",
+    )
     args = parser.parse_args(argv)
 
     permissions = json.loads(Path(args.settings).read_text(encoding="utf-8"))[
@@ -141,6 +146,12 @@ def main(argv: list[str] | None = None) -> int:
     corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
     rows = [r for r in corpus["commands"] if isinstance(r, dict)]
     rows += [r for r in corpus.get("known_gaps", []) if isinstance(r, dict)]
+    rows = [r for r in rows if args.match in r["command"]]
+    if not rows:
+        sys.stderr.write(
+            f"claude-permission-probe: no corpus row contains {args.match!r}\n"
+        )
+        return 2
     failures: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="claude-permission-probe.") as tmp:

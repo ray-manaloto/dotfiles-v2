@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Fail when a project guest cannot ship through the sanctioned PR-workflow task like the host (D46).
+
+Guest agents get the host's privileges and the host's PR workflow (D46): they push and open PRs only
+through the project repo's `mise run ship` task (shipkit `pr ship`), which the managed Claude allow
+rules sanction exactly like `pr:ship` on the host, while a raw `git push` stays denied. For every
+registered `proj-*` guest on pc this check, run as `dev` through `docker exec`, requires:
+
+  task    `mise tasks info ship` succeeds in /project
+  engine  the real Claude permission engine allows `mise run ship` under the guest's own live
+          ~/.claude/settings.json (claude_permission_probe.py --match "mise run ship" --pass allow,
+          from the guest's dotfiles-v2 checkout at /workspace; one headless haiku call)
+  gh      `gh auth status` succeeds and the lease covers the guest's repository
+  lease   unix/home/.config/fnox/agents.toml grants that repository's lease contents and
+          pull_requests write
+
+Prints names, repositories and verdicts only, never a token.
+"""
+
+import re
+import shlex
+import subprocess
+import sys
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+REPO = Path(__file__).resolve().parents[2]
+AGENTS_TOML = REPO / "unix/home/.config/fnox/agents.toml"
+WRITE = ("contents", "pull_requests")
+
+# Only enumerate registration metadata. Never open the mounted lease.
+INVENTORY = """
+set -eu
+cd "$HOME/.local/state/agent-secrets"
+test -r . && test -x . || exit 1
+for dir in */; do
+    test -d "$dir" || continue
+    test -f "${dir}repo" || continue
+    printf '%s\\n' "${dir%/}"
+done
+"""
+# One line per fact: `<key>=<value>`.
+PROBE = """
+set -u
+cd /project 2>/dev/null || { echo task=no-project; exit 0; }
+repo=$(git remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\\.git$##')
+printf 'repo=%s\\n' "$repo"
+if mise tasks info ship >/dev/null 2>&1; then echo task=ok; else echo task=missing; fi
+if gh auth status >/dev/null 2>&1; then echo gh=ok; else echo gh=fail; fi
+if covered=$(gh api installation/repositories --jq '.repositories[].full_name' 2>/dev/null); then
+    if printf '%s\\n' "$covered" | grep -Fxq -- "$repo"; then echo lease_repo=ok; else echo lease_repo=missing; fi
+else
+    echo lease_repo=lookup-failed
+fi
+if timeout 240 python3 -I -B /workspace/tasks/py/claude_permission_probe.py --settings "$HOME/.claude/settings.json" --match 'mise run ship' --pass allow </dev/null >/dev/null 2>&1; then
+    echo engine=ok
+else
+    echo "engine=fail $?"
+fi
+"""
+
+
+def output(command: list[str], timeout: int = 30) -> str:
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout, check=True
+    ).stdout
+
+
+def lease_write(repo: str, agents: dict) -> bool:
+    """True when agents.toml has a lease for `repo` granting contents and pull_requests write."""
+    name = repo.rsplit("/", 1)[-1]
+    for lease in (agents.get("leases") or {}).values():
+        if not isinstance(lease, dict) or name not in (lease.get("repositories") or []):
+            continue
+        perms = lease.get("permissions") or {}
+        if all(perms.get(key) == "write" for key in WRITE):
+            return True
+    return False
+
+
+def judge(report: str, agents: dict) -> list[str]:
+    """Return the problems a probe report shows; an empty list means the guest can ship."""
+    facts = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
+    repo = facts.get("repo", "").strip()
+    problems = []
+    if facts.get("task") != "ok":
+        problems.append(
+            f"no sanctioned ship task in /project ({facts.get('task', 'unknown')}): add a shipkit-based `ship` mise task"
+        )
+    if not facts.get("engine", "").startswith("ok"):
+        problems.append(
+            f"the Claude permission engine does not allow `mise run ship` ({facts.get('engine', 'unknown')})"
+        )
+    if facts.get("gh") != "ok":
+        problems.append("`gh auth status` fails")
+    if facts.get("lease_repo") != "ok":
+        problems.append(
+            f"the GitHub lease does not cover {repo or 'the project repository'} ({facts.get('lease_repo', 'unknown')})"
+        )
+    if not repo or not lease_write(repo, agents):
+        problems.append(
+            f"agents.toml grants no contents and pull_requests write lease for {repo or 'the project repository'}"
+        )
+    return problems
+
+
+def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
+    command = [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
+        shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-lc", PROBE]),
+    ]  # fmt: skip
+    try:
+        return name, judge(output(command, timeout=300), agents)
+    except PROBE_ERRORS as error:
+        return name, [f"probe failed: {type(error).__name__}"]
+
+
+def main() -> int:
+    try:
+        agents = tomllib.loads(AGENTS_TOML.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        sys.stdout.write(f"cannot read {AGENTS_TOML.name}: {type(error).__name__}\n")
+        return 1
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    try:
+        names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
+    except PROBE_ERRORS:
+        sys.stdout.write("pc registration inventory unavailable\n")
+        return 1
+    guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    failed = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for name, problems in pool.map(lambda g: inspect_guest(g, agents), guests):
+            sys.stdout.write(
+                f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
+            )
+            failed += bool(problems)
+    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

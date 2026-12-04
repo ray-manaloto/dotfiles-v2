@@ -37,6 +37,13 @@ os = "macos"
 run = "mise -C ../.. run doctor:guest-gh-lease-readers"
 timeout = "3m"
 
+[doctor.checks.guest-ship-route]
+description = "Every project guest ships like the host (D46): a sanctioned `mise run ship` task in /project, allowed by the real Claude permission engine under the guest's settings, and a working gh lease covering its repo with contents and pull_requests write"
+os = "macos"
+run = "mise -C ../.. run doctor:guest-ship-route"
+timeout = "10m"
+hint = "Add a shipkit-based `ship` mise task to the project repo (`shipkit pr ship`), sync the guest's managed settings with `mise run container:sync --project ray-manaloto/<repo>`, and check its lease in unix/home/.config/fnox/agents.toml. Never loosen the raw push deny. Details: docs/project-containers.md (Shipping from a guest)."
+
 [doctor.checks.guest-identity-env]
 description = "Every project guest has the owner's noreply git identity and a usable VCPKG_ROOT in login and non-login shells"
 os = "macos"

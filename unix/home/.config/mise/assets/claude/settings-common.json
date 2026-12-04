@@ -155,6 +155,8 @@
       "Bash(MISE_YES=1 mise run pr:ship *)",
       "Bash(mise run gate:slot -- mise run pr:ship *)",
       "Bash(MISE_YES=1 mise run gate:slot -- mise run pr:ship *)",
+      "Bash(mise run ship *)",
+      "Bash(MISE_YES=1 mise run ship *)",
       "Bash(herdr-app do tab.new *)"
     ],
     "ask": [
