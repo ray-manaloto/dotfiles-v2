@@ -1794,20 +1794,37 @@ _APT_MIRROR_MOUNT = "--mount=type=bind,from=apt-mirror,target=/mirror"
 # Any package-manager fetch or install, with any options in between (`-o Key=val` included), and the
 # mise bootstrap phase that installs apt packages. Matched after --mount flags are removed, so cache
 # ids and /etc/apt paths never count.
+# Word separators include exec-form JSON (`["apt-get", "install", ...]`).
+_APT_SEP = r"""[\s"',\[\]]+"""
 _APT_WORK_RE = re.compile(
-    r"\b(?:apt-get|apt|aptitude)\s+(?:[^\s;&|]+\s+)*?"
+    rf"\b(?:apt-get|apt|aptitude){_APT_SEP}(?:[^\s;&|\"',\[\]]+{_APT_SEP})*?"
     r"(?:update|install|upgrade|dist-upgrade|full-upgrade|build-dep|download|source)\b"
-    r"|\bdpkg\s+(?:[^\s;&|]+\s+)*?(?:-i|--install|--unpack)\b"
+    rf"|\bdpkg{_APT_SEP}(?:[^\s;&|\"',\[\]]+{_APT_SEP})*?(?:-i|--install|--unpack)\b"
     r"|\bbootstrap\s+--only\s+[\w,]*packages"
 )
-_RUN_RE = re.compile(r"^\s*RUN\b", re.IGNORECASE)
+_RUN_RE = re.compile(r"^\s*(?:ONBUILD\s+)?RUN\b", re.IGNORECASE)
 _MOUNT_FLAG_RE = re.compile(r"--mount=\S+")
 _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
+# Reviewed copies (`_normalized_digest`) of apt-mirror.yml's publish job and ci.yml's apt-mirror
+# resolve step. Changing either needs a review of the privacy and fork-only-fallback guarantees,
+# then a new digest here (the doctor error prints it).
+_APT_MIRROR_PUBLISH_SHA256 = (
+    "5c3f1cd7dd21d4d68d965e30bd0dc0df12172e0422b755149d2bf805bcaf6d0c"
+)
+_CI_APT_MIRROR_RESOLVE_SHA256 = (
+    "d7317c32808910fd35cabbe43f497dd864eec831c4bb65611163615593dac4f5"
+)
 
 
 def _dockerfile_stages(text: str) -> list[tuple[str, str]]:
-    """`(stage name, body)` per FROM of a Dockerfile, with backslash continuations joined."""
-    joined = re.sub(r"\\\n\s*", " ", text)
+    """`(stage name, body)` per FROM of a Dockerfile, with backslash continuations joined.
+
+    Comment-only lines are dropped first, as Docker drops them even inside a continuation.
+    """
+    uncommented = "\n".join(
+        ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+    )
+    joined = re.sub(r"\\\n\s*", " ", uncommented)
     stages: list[tuple[str, str]] = []
     for chunk in re.split(r"^(?=FROM\s)", joined, flags=re.MULTILINE | re.IGNORECASE):
         if chunk[:4].upper() != "FROM":
@@ -1836,6 +1853,22 @@ def _run_instructions(body: str) -> list[str]:
             i += 1  # the delimiter
         runs.append("\n".join(parts))
     return runs
+
+
+def _normalized_digest(text: str) -> str:
+    """sha256 of *text* without comment-only lines, blank lines and trailing whitespace."""
+    lines = [
+        ln.rstrip()
+        for ln in text.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def _workflow_job_text(text: str, job: str) -> str:
+    """The whole block of one job of a GitHub workflow (`  <job>:` up to the next job)."""
+    m = re.search(rf"^  {re.escape(job)}:\s*$(.*?)(?=^  \S|^\S|\Z)", text, re.M | re.S)
+    return m.group(0) if m else ""
 
 
 def _workflow_job_steps(text: str, job: str) -> list[dict[str, str]]:
@@ -2057,10 +2090,39 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
                 f"{label}: ci.yml needs one apt-mirror resolve step with {needle!r} "
                 "(this repository's builds require the mirror; only forks fall back)"
             )
-    if "APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}" not in ci_txt:
+    build = [
+        s
+        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
+        for s in _workflow_job_steps(ci_txt, job)
+        if s.get("name") == "Build docker/ubuntu/Dockerfile"
+    ]
+    if len(build) != 1 or (
+        "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}"
+        not in build[0]["body"]
+    ):
         errors.append(
-            f"{label}: ci.yml image build must pass APT_MIRROR_IMAGE from the resolve step"
+            f"{label}: ci.yml's Build docker/ubuntu/Dockerfile step must pass APT_MIRROR_IMAGE from the resolve step"
         )
+    # Allowlist backstop: the publish job and the resolve step are pinned whole, so no edit (an
+    # `|| true`, a job-level `if:`, a second push, a forced policy) slips past the checks above.
+    for what, got, want in (
+        (
+            "apt-mirror.yml's publish job",
+            _normalized_digest(_workflow_job_text(wf_txt, "publish")),
+            _APT_MIRROR_PUBLISH_SHA256,
+        ),
+        (
+            "ci.yml's apt-mirror resolve step",
+            _normalized_digest(resolve[0]["body"]) if len(resolve) == 1 else "",
+            _CI_APT_MIRROR_RESOLVE_SHA256,
+        ),
+    ):
+        if got != want:
+            errors.append(
+                f"{label}: {what} changed (normalized sha256 {got or '<missing>'}); review that "
+                "the package stays private before and after every push and that only forks fall "
+                "back to the snapshot, then update the pinned digest in tasks/py/doctor_checks.py"
+            )
     return errors
 
 

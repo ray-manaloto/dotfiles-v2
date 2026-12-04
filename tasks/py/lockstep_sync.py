@@ -524,9 +524,20 @@ def image_matches(
         expected = (
             {"build-arg:DOTFILES_APT_CACHE": cache} if available is not None else {}
         )
-        if {k: v for k, v in args.items() if k.startswith("build-arg:")} != expected:
-            return False
         recipe = git(root, "show", f"{sha}:{dockerfile}")
+        build_args = {k: v for k, v in args.items() if k.startswith("build-arg:")}
+        # G26: container:up passes the recipe's own digest-pinned apt mirror, or `scratch` when the
+        # host cannot pull it. Both install the same pinned packages (D87), so either matches; any
+        # other mirror image does not.
+        mirror = build_args.pop("build-arg:APT_MIRROR_IMAGE", None)
+        pinned = re.search(r"^ARG APT_MIRROR_IMAGE=(\S+)$", recipe or "", re.M)
+        if mirror is not None and mirror not in {
+            "scratch",
+            pinned[1] if pinned else "scratch",
+        }:
+            return False
+        if build_args != expected:
+            return False
         paths = image_inputs(recipe, dockerfile) if recipe else None
         return (
             paths is not None

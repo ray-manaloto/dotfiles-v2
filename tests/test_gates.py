@@ -5975,3 +5975,41 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
         ('--policy "${policy}"', "--policy fallback"),
     ):
         assert any("only forks fall back" in e for e in errors_for(ci, old, new)), old
+    # Round-2 bypasses: the publish job and the resolve step are pinned whole (normalized sha256).
+    vis = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
+    for rel, old, new in (
+        (wf, vis + "\n", vis + " || true\n"),  # swallow the before-push check
+        (wf, "    name: Publish\n", "    name: Publish\n    if: false\n"),
+        (
+            wf,
+            "    name: Publish\n",
+            "    name: Publish\n    continue-on-error: true\n",
+        ),
+        (
+            ci,
+            'if [[ "${FORK}" == true ]]; then policy=fallback; fi\n',
+            'if [[ "${FORK}" == true ]]; then policy=fallback; fi\n          policy=fallback\n',
+        ),
+        (ci, '--policy "${policy}")"', '--policy "${policy}" || echo scratch)"'),
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(rel, old, new)
+        ), new
+    # Comments are not part of the pinned text.
+    assert (
+        errors_for(wf, "    name: Publish\n", "    name: Publish\n    # a note\n") == []
+    )
+    # ONBUILD, exec form, and a comment inside a continuation still count as apt RUNs.
+    for extra in (
+        "ONBUILD RUN apt-get install -y make\n",
+        'RUN ["apt-get", "install", "-y", "make"]\n',
+        "RUN echo hi \\\n    # c\n    && apt-get install -y curl\n",
+    ):
+        assert any(
+            "bind-mount" in e
+            for e in errors_for(
+                df,
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
+            )
+        ), extra

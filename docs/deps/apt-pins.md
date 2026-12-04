@@ -154,6 +154,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     workflow on that branch and pin the printed digest in the same pull request. The
     `apt-mirror-pin` doctor and hk check fails while the mirror tag differs from `APT::Snapshot`,
     while the digest is a placeholder, or while an apt `RUN` lacks the mount or `apt-sources.sh`.
+    It also pins the whole `publish` job of apt-mirror.yml and ci.yml's mirror resolve step by a
+    normalized sha256, so a change to either needs a review of the privacy checks and the
+    fork-only fallback, then a new digest in `tasks/py/doctor_checks.py` (the error prints it).
     The pc-cuda-only `offload-runtimes` stage inherits llvm-tarball's pinned snapshot source but
     does not use the mirror yet (G26b).
 - **Snapshot outages fail early and clearly**: snapshot.ubuntu.com sometimes answers

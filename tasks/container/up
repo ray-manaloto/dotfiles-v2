@@ -739,6 +739,10 @@ up_pc() {
 		exit 1
 	fi
 	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+	# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
+	# Probed before the temp files below exist, so a refusal leaves nothing behind.
+	apt_mirror_image="$(apt_mirror_image "${pc_docker[@]}")" || return 1
+	pc_build+=(--build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}")
 
 	mkdir -p "${inventory_state_dir}"
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
@@ -746,9 +750,6 @@ up_pc() {
 	[[ -z ${project_repo} ]] || meta_file="${inventory_state_dir}/buildx-${name}.metadata.json"
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.metadata.XXXXXX")"
 	iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.iid.XXXXXX")"
-	# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
-	apt_mirror_image="$(apt_mirror_image "${pc_docker[@]}")" || return 1
-	pc_build+=(--build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}")
 	build_succeeded=0
 	DOCKER_BUILDKIT=1 "${pc_build[@]}" --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_succeeded=$?
 	if [[ ${build_succeeded} -ne 0 ]]; then
