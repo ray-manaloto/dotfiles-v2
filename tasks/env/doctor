@@ -177,6 +177,24 @@ path_rows() {
 	return 0
 }
 
+# reviewer_plugins_row <target> <rc> <output> <fail text>: a `reviewer_plugins.py check` result.
+# A DEGRADED line (a remote Codex catalog that could not be read in time) is a WARN, never a PASS,
+# and it is shown beside a FAIL for real drift too.
+reviewer_plugins_row() {
+	local target="$1" rc="$2" out="$3" fail_text="$4" line warned=0
+	while IFS= read -r line; do
+		if [[ ${line} == "DEGRADED: "* ]]; then
+			printf 'WARN  %-6s  %s\n' "${target}" "reviewer plugins: ${line#DEGRADED: }"
+			warned=1
+		fi
+	done <<<"${out}"
+	if [[ ${rc} -ne 0 ]]; then
+		fail_row "${target}" "${fail_text}"
+	elif [[ ${warned} -eq 0 ]]; then
+		pass_row "${target}" "reviewer plugins: every declared plugin is installed"
+	fi
+}
+
 want_main_sha=""
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
@@ -708,12 +726,10 @@ check_mac_host() {
 		# shellcheck disable=SC2016 # literal backticks in the remediation text.
 		fail_row "mac-host" 'harness trust missing; run `mise run host:trust`'
 	fi
-	if python3 -I -B "${co}/unix/home/.config/mise/lib/reviewer_plugins.py" check --plugins-only </dev/null >/dev/null 2>&1; then
-		pass_row "mac-host" "reviewer plugins: every declared plugin is installed"
-	else
-		# shellcheck disable=SC2016 # literal backticks in the remediation text.
-		fail_row "mac-host" 'reviewer plugins drift; run `mise run bootstrap:reviewer-plugins`'
-	fi
+	local plugins_out plugins_rc=0
+	plugins_out="$(python3 -I -B "${co}/unix/home/.config/mise/lib/reviewer_plugins.py" check --plugins-only </dev/null 2>&1)" || plugins_rc=$?
+	# shellcheck disable=SC2016 # literal backticks in the remediation text.
+	reviewer_plugins_row "mac-host" "${plugins_rc}" "${plugins_out}" 'reviewer plugins drift; run `mise run bootstrap:reviewer-plugins`'
 	local dot_out dot_helper
 	dot_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")/../pr" && pwd)/land-dotfiles"
 	if dot_out="$(bash "${dot_helper}" --check --strict "${co}" </dev/null 2>&1)"; then
@@ -744,12 +760,10 @@ check_pc_host() {
 	else
 		fail_row "pc-host" "dotfiles or global tools not deployed (${out##*$'\n'}); run \`mise run pc:sync --host ${host}\`"
 	fi
+	local plugins_out plugins_rc=0
 	# shellcheck disable=SC2016 # expands on the remote host.
-	if ssh "${ssh_opts[@]}" -- "${host}" '/bin/bash -lc '"'"'python3 -I -B "$HOME/.config/mise/lib/reviewer_plugins.py" check --plugins-only'"'"'' </dev/null >/dev/null 2>&1; then
-		pass_row "pc-host" "reviewer plugins: every declared plugin is installed"
-	else
-		fail_row "pc-host" "reviewer plugins drift; run \`mise run bootstrap:reviewer-plugins\` on ${host}"
-	fi
+	plugins_out="$(ssh "${ssh_opts[@]}" -- "${host}" '/bin/bash -lc '"'"'python3 -I -B "$HOME/.config/mise/lib/reviewer_plugins.py" check --plugins-only'"'"'' </dev/null 2>/dev/null)" || plugins_rc=$?
+	reviewer_plugins_row "pc-host" "${plugins_rc}" "${plugins_out}" "reviewer plugins drift; run \`mise run bootstrap:reviewer-plugins\` on ${host}"
 }
 
 run_doctor_target() {
