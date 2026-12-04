@@ -181,6 +181,23 @@ as `dev`: `ssh dev@proj-<repo>-pc`, then `cd /project`. A Herdr tab for an agent
 herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude --name <repo>"]'
 ```
 
+### Starting sessions from the Claude app (Remote Control)
+
+`mise run container:rc --project ray-manaloto/<repo>` (or `-p dotfiles-v2`, `--target mac`) starts
+`claude remote-control --spawn worktree` inside the guest, detached, under the name
+`proj-<repo>-pc`. Sessions started from the Claude app or claude.ai/code then run in the guest,
+each in its own git worktree of `/project`, with the guest's tools and privileges, so on pc
+`perf` reads the host's hardware counters (Claude's cloud sessions have only software events).
+`--status` shows whether the server runs, with the end of its log; `--stop` stops it. The server
+lives as long as the guest, so start it again after `container:up` or `container:sync` recreates it.
+
+Remote Control needs a full claude.ai login, and the guest's `CLAUDE_CODE_OAUTH_TOKEN` cannot
+open Remote Control sessions, so the server runs the native `~/.local/bin/claude` with that token
+removed from its environment. Once per guest, in an interactive `mise run container:shell`, run
+`env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login`, then
+`env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude remote-control` and answer `y` to the workspace
+trust prompt before pressing Ctrl-C. The login lives in the guest's `-claude` volume.
+
 ## C++26 readiness (D45)
 
 Every new project is a C++26 project, and a project guest is ready only when all of these pass inside it,
