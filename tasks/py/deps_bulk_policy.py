@@ -8,6 +8,7 @@ import fnmatch
 import json
 import re
 import shutil
+import subprocess
 import sys
 import time
 from datetime import UTC, datetime
@@ -74,8 +75,30 @@ def read_config(root: Path) -> dict[str, Any]:
         raise RuntimeError(
             "reading renovate.json5 requires the locked Node Renovate tool and Node.js"
         )
+    executable = Path(renovate).resolve()
+    if Path(renovate).parent.name == "shims" or executable.name == "mise":
+        hint = "Renovate resolves to a shim. Run mise install, then check mise which renovate."
+        try:
+            lookup = cancellation.run(
+                ["mise", "which", "renovate"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(hint) from error
+        candidate = Path(lookup.stdout.strip())
+        executable = candidate.resolve()
+        if (
+            not candidate.is_absolute()
+            or candidate.parent.name == "shims"
+            or executable.name == "mise"
+            or not executable.is_file()
+        ):
+            raise RuntimeError(hint)
     result = cancellation.run(
-        [node, "-e", _NODE_JSON5, str(Path(renovate).resolve())],
+        [node, "-e", _NODE_JSON5, str(executable)],
         input=path.read_text(encoding="utf-8"),
         text=True,
         capture_output=True,

@@ -41,6 +41,36 @@ def test_read_config_parses_comments_unquoted_keys_and_trailing_commas(
     assert config["packageRules"][0]["dependencyDashboardApproval"] is True
 
 
+@pytest.mark.parametrize("resolved", [True, False], ids=["real-tool", "still-shim"])
+def test_read_config_resolves_renovate_shim(tmp_path, monkeypatch, resolved) -> None:
+    root = _project(tmp_path, "{packageRules: []}")
+    shim = tmp_path / "shims" / "renovate"
+    shim.parent.mkdir()
+    mise = tmp_path / "mise"
+    mise.touch()
+    shim.symlink_to(mise)
+    tool = tmp_path / "renovate.js"
+    tool.touch()
+    monkeypatch.setattr(
+        deps_bulk_policy.shutil,
+        "which",
+        lambda name: str(shim) if name == "renovate" else name,
+    )
+
+    def run(command, **kwargs):
+        if command == ["mise", "which", "renovate"]:
+            return SimpleNamespace(stdout=str(tool if resolved else shim))
+        assert command[-1] == str(tool)
+        return SimpleNamespace(stdout='{"packageRules": []}')
+
+    monkeypatch.setattr(deps_bulk_policy.cancellation, "run", run)
+    if resolved:
+        assert deps_bulk_policy.read_config(root) == {"packageRules": []}
+    else:
+        with pytest.raises(RuntimeError, match=r"shim.*mise install"):
+            deps_bulk_policy.read_config(root)
+
+
 def test_read_config_uses_managed_child_runner(tmp_path, monkeypatch) -> None:
     root = _project(tmp_path, "{packageRules: []}")
     calls = []

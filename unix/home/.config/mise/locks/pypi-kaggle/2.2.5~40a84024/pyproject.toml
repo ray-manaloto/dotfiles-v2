@@ -1,0 +1,5 @@
+[project]
+name = "mise-pypi-tool-environment"
+version = "0.0.0"
+requires-python = "==3.13.*"
+dependencies = ["kaggle==2.2.5", "six==1.17.0"]

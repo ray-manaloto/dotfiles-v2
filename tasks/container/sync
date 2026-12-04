@@ -155,6 +155,12 @@ bootstrap_phase2() {
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
+		# Create and check SCCACHE_DIR on the mounted /build volume; refs older than the task skip it.
+		if [ -f /workspace/tasks/container/sccache-cache ] &&
+			! mise -E container,linux -C /workspace run -q container:sccache-cache </dev/null; then
+			echo "container:sync: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
+			exit 1
+		fi
 		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
 }
@@ -199,6 +205,15 @@ bootstrap_default_guest() {
 	shift
 	cid="$("$@" container inspect --format '{{.Id}}' "${name}")" || return 1
 	check_runtime "${cid}" "$@" || return $?
+	# The compiler cache lives on the guest's own build volume (project guests get the same check
+	# from require_persistent_mounts). Mount drift needs a rebuild, like runtime drift (exit 5).
+	local build_volume
+	build_volume="$("$@" container inspect --format '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/build")}}{{.Name}}{{end}}{{end}}' "${cid}")" || return 1
+	if [[ ${build_volume} != "${name}-build" ]]; then
+		echo "container:sync: /build is not the writable ${name}-build volume" >&2
+		echo "run mise run container:up --target ${target} --host ${host}" >&2
+		return 5
+	fi
 	floor_only=false bootstrap_phase2 "${head_sha}" "${cid}" "$@"
 }
 

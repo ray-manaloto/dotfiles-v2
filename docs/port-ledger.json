@@ -969,6 +969,20 @@
       "verified": "2026-11-30"
     },
     {
+      "id": "dev-cmake-sccache",
+      "feature": "Persistent sccache for developer CMake builds",
+      "source": {
+        "repo": "cpp-standard",
+        "path": ".devcontainer/compose.yaml",
+        "sha": "33486e6"
+      },
+      "status": "ported",
+      "location": "unix/home/.config/mise",
+      "slug": "build-cache-parity",
+      "notes": "config.toml sets CMAKE_C/CXX_COMPILER_LAUNCHER to sccache only when the caller left them unset (an explicit empty value turns the launcher off). SCCACHE_DIR is the XDG cache on the Mac host and Tart VM (config.macos.toml) and /build/sccache in containers, where container:up and container:sync run container:sccache-cache to create it on the mounted per-container build volume and reject symlinks or paths outside it. Tests assert the effective mise env and the task against fixtures; live cache persistence and hit rates are not measured here. CMake reads the launcher variables only when its cache has no entry, so existing build trees keep their launcher: configure a fresh tree or pass -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache. In containers SCCACHE_SERVER_UDS gives each host-networked guest its own sccache server socket in /tmp.",
+      "verified": "2026-12-03"
+    },
+    {
       "id": "disk-watch-monit",
       "feature": "monit disk watch: low-disk alerts, per-minute top writers (disk:log), disk:snapshot",
       "source": {
