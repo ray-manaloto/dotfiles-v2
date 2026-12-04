@@ -32,10 +32,16 @@ an external script requires readable-directory access. Record the resolved check
 
 | Workflow | Use when | Required args |
 | --- | --- | --- |
-| `research-sweep.js` | One question: does X already exist or work, what did upstream decide | `question`; optional `repo`, `relatedRepos[]`, `links[]`, `context`, `reportPath`, `readMax`, `verifyMax`, `models` |
-| `adopt-or-build.js` | You are about to build something and want an adopt / fork / build verdict | `question`, `requirements: [{id, text}]`; optional `groups: [{key, title, items[]}]`, `decisions[]`, `knownPriorArt`, `runDir`, `shortlist`, `liveRun`, `trialSpecs`, `trialReceipts[]` |
-| `prior-art-harvest.js` | A repo has predecessors or siblings and you want to stop redoing solved work | `target` (absolute path), `sources: [{key, paths[], note}]`; optional `focus`, `docScopes`, `maxFeatures` |
-| `deep-research-plus.js` | A deep, fact-checked web report (tuned fork of the built-in `deep-research`; this copy adds the canonical routes and a critic) | `question`; optional `votes`, `refutes`, `fetchPerAngle`, `verifyPerAngle`, `maxAngles`, `routeClaimCap`, `models` |
+| `research-sweep.js` | One question: does X already exist or work, what did upstream decide | `question`; optional `publicQuery`, `repo`, `relatedRepos[]`, `links[]`, `context`, `reportPath`, `readMax`, `verifyMax`, `models` |
+| `adopt-or-build.js` | You are about to build something and want an adopt / fork / build verdict | `question`, `requirements: [{id, text}]`; optional `publicQuery`, `groups: [{key, title, items[]}]`, `decisions[]`, `knownPriorArt`, `runDir`, `shortlist`, `liveRun`, `trialSpecs`, `trialReceipts[]` |
+| `prior-art-harvest.js` | A repo has predecessors or siblings and you want to stop redoing solved work | `target` (absolute path), `sources: [{key, paths[], note}]`; optional `focus`, `publicQuery`, `docScopes`, `maxFeatures` |
+| `deep-research-plus.js` | A deep, fact-checked web report (tuned fork of the built-in `deep-research`; this copy adds the canonical routes and a critic) | `question`; optional `publicQuery`, `votes`, `refutes`, `fetchPerAngle`, `verifyPerAngle`, `maxAngles`, `routeClaimCap`, `models` |
+
+External routes (github, ctx7, exa, firecrawl, last30days, and deep-research-plus web angles) get
+`publicQuery` when given, otherwise the question. If that text holds a private detail (a home path,
+a tailnet host or address, or a token shape), they are not run and are recorded as failed, while the
+internal routes still run. A pattern cannot recognize a private project name, so pass a `publicQuery`
+whenever the question names one.
 
 Every workflow runs one agent per route concurrently, downgrades an unarmed zero to FAILED, builds the
 `Research checked:` line in code, and finishes with a completeness critic. Tune with `args`, not by

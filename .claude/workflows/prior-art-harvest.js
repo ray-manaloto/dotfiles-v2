@@ -20,7 +20,7 @@ export const meta = {
 };
 
 // Ported from the 2026-11-30 prior-art-harvest run; target, sources and doc scopes are args now.
-// args: { target (absolute repo path, required), focus (what to look for), sources: [{key,paths[],note}] (required),
+// args: { target (absolute repo path, required), focus (what to look for), publicQuery (public wording of focus for external routes), sources: [{key,paths[],note}] (required),
 //         docScopes: [{key,prompt}] (optional), maxFeatures=40, models: {mine,verify,synth,critic} }
 // BEGIN ROUTES (byte-identical in every research workflow; `node tasks/doctor/validate-workflows.mjs` enforces it, `--sync` rewrites it)
 const ROUTE_RULES = [
@@ -139,7 +139,36 @@ const CONTROL_OPERATION = {
 };
 // Routes that send the question to an external service. Their prompt never carries private scope.
 const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
+// Private detail that must never reach an external route. Generic forms of the repo's own patterns:
+// privacy:scan PRIVATE_PATTERNS in mise.toml (home dir, /Users/<user>/, /home/<user>/), the tailnet
+// IP check in tasks/hub/mac-pull-key, and the redaction regexes in env_inventory/collector.py
+// (_HOME_PATH_RE, _TS_NET_HOST_RE, _SECRET_TOKEN_RE) and project_harness_overrides.py (_TOKEN_SHAPES).
+// A pattern cannot recognize a private project name: pass args.publicQuery for that.
+const PRIVATE_DETAIL = [
+  ["home path", /\/(?:Users|home)\/[A-Za-z0-9._-]+/],
+  ["tailnet host", /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b/i],
+  ["tailnet address", /\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b/],
+  [
+    "token",
+    /\bgh[pousr]_[A-Za-z0-9_]{4,}|\bgithub_pat_[A-Za-z0-9_]{4,}|\bsk-[A-Za-z0-9_-]{6,}|\btskey-[A-Za-z0-9_-]{4,}|\bdp\.st\.[A-Za-z0-9_.-]{4,}|\bxox[abprs]-[A-Za-z0-9-]{4,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bBearer\s+[A-Za-z0-9._~+/=-]{4,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^/\s:@]+:[^/\s@]+@/,
+  ],
+];
+// The kinds found, never the matched text: the result lands in the Research checked footer.
+const privateDetail = (text) =>
+  PRIVATE_DETAIL.filter(([, re]) => re.test(String(text))).map(([kind]) => kind);
+// Optional caller-approved public wording for the external routes; checked by the same patterns.
+const publicQueryArg = (value) => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !value.trim())
+    throw new Error("args.publicQuery must be a non-empty string when given");
+  return value.trim();
+};
+const questionWords = (text) => String(text).trim().split(/\s+/).slice(0, 256);
 let routeQuestionWords = [];
+// External routes see (and index into) only their own word list, never the internal question.
+let routeExternalWords = [];
+const routeWords = (key) =>
+  EXTERNAL_ROUTES.includes(key) ? routeExternalWords : routeQuestionWords;
 const ROUTE_SCHEMA = {
   type: "object",
   required: [
@@ -188,23 +217,40 @@ ${r.brief}
 Rules:
 - ${ROUTE_RULES}
 
-Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the zero-based positions of the actual primary query terms in this caller-provided word list (queryWordIndices): ${JSON.stringify(routeQuestionWords)}. The primary query operation must be one of this ordered list: ${JSON.stringify(ROUTE_OPERATIONS[r.key])}; return its zero-based queryOperation (-1 if none). When a zero answer came from more than one operation, return FAILED unless every one of them has a control. For the positive control, run the probe that exercises that SAME operation from this ordered list: ${JSON.stringify(CONTROL_PROBES[r.key])}. Return its zero-based controlIndex (-1 if none), controlHit (true only for a real control hit), and remediation ("" when OK).`;
+Return route="${r.key}", status, a short summary, up to 12 hits ranked by relevance (url or file:line or session id, title, a verbatim quote), the zero-based positions of the actual primary query terms in this caller-provided word list (queryWordIndices): ${JSON.stringify(routeWords(r.key))}. The primary query operation must be one of this ordered list: ${JSON.stringify(ROUTE_OPERATIONS[r.key])}; return its zero-based queryOperation (-1 if none). When a zero answer came from more than one operation, return FAILED unless every one of them has a control. For the positive control, run the probe that exercises that SAME operation from this ordered list: ${JSON.stringify(CONTROL_PROBES[r.key])}. Return its zero-based controlIndex (-1 if none), controlHit (true only for a real control hit), and remediation ("" when OK).`;
 // extra is a string for every route, or {routeKey: string} to scope a route (external routes get none by default).
 const extraFor = (extra, key) =>
   extra && typeof extra === "object" ? String(extra[key] || "") : String(extra || "");
 // One agent per route, all concurrent. A null agent result is FAILED, never a skip.
-const runRoutes = (question, extra, phaseName, opts) => {
-  routeQuestionWords = String(question).trim().split(/\s+/).slice(0, 256);
+// External routes get externalQuestion (default: question). When it holds a private detail they are
+// not run and fail closed; the internal routes still run on the full question.
+const runRoutes = (question, extra, phaseName, opts, externalQuestion) => {
+  const external = externalQuestion === undefined ? String(question) : String(externalQuestion);
+  routeQuestionWords = questionWords(question);
+  routeExternalWords = questionWords(external);
+  const kinds = privateDetail(external);
   return parallel(
-    ROUTES.map(
-      (r) => () =>
-        agent(routePrompt(r, question, extraFor(extra, r.key)), {
-          label: `route:${r.key}`,
-          phase: phaseName,
-          schema: ROUTE_SCHEMA,
-          ...(opts || {}),
-        }),
-    ),
+    ROUTES.map((r) => () => {
+      const isExternal = EXTERNAL_ROUTES.includes(r.key);
+      if (isExternal && kinds.length)
+        return {
+          route: r.key,
+          status: "FAILED",
+          summary: `not run: question contains private detail (${kinds.join(", ")})`,
+          hits: [],
+          controlIndex: -1,
+          controlHit: false,
+          queryWordIndices: [],
+          queryOperation: -1,
+          remediation: "pass args.publicQuery with no private paths, hosts or tokens",
+        };
+      return agent(routePrompt(r, isExternal ? external : question, extraFor(extra, r.key)), {
+        label: `route:${r.key}`,
+        phase: phaseName,
+        schema: ROUTE_SCHEMA,
+        ...(opts || {}),
+      });
+    }),
   );
 };
 // An OK route with no hits and no same-operation control hit is an unarmed zero: it is downgraded to FAILED.
@@ -232,8 +278,9 @@ const routeLedger = (results) =>
     // A schema-valid reply for another route must never be credited to this one.
     if (x.route !== r.key)
       return failedRow(`route identity mismatch: expected ${r.key}, got ${oneLine(x.route)}`);
+    const words = routeWords(r.key);
     const queryWordIndices = (Array.isArray(x.queryWordIndices) ? x.queryWordIndices : [])
-      .filter((i) => Number.isInteger(i) && i >= 0 && i < routeQuestionWords.length)
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < words.length)
       .slice(0, 32);
     const control = Number.isInteger(x.controlIndex) ? CONTROL_PROBES[r.key][x.controlIndex] : null;
     const operation = Number.isInteger(x.queryOperation)
@@ -244,7 +291,7 @@ const routeLedger = (results) =>
       : undefined;
     const proof = {
       queryWordIndices,
-      queryTerms: queryWordIndices.map((i) => routeQuestionWords[i]),
+      queryTerms: queryWordIndices.map((i) => words[i]),
       queryOperation: operation || null,
       control: control || null,
       controlHit: !!control && x.controlHit === true,
@@ -358,6 +405,7 @@ const criticPrompt = (
 ${researchChecked(ledger)}
 
 Caller question words (zero-based indices for queryWordIndices): ${JSON.stringify(routeQuestionWords)}
+External-route words (indices for ${EXTERNAL_ROUTES.join(", ")}): ${JSON.stringify(routeExternalWords)}
 Route ledger:
 ${JSON.stringify(ledger.map((l) => ({ ...ledgerProof(l), hits: l.hits.length })))}
 
@@ -401,6 +449,7 @@ const FOCUS =
   typeof A.focus === "string" && A.focus.trim()
     ? A.focus.trim()
     : "everything the owner keeps re-requesting";
+const PUBLIC_QUERY = publicQueryArg(A.publicQuery);
 const MAX_FEATURES = Number.isInteger(A.maxFeatures) ? A.maxFeatures : 40;
 if (MAX_FEATURES < 1 || MAX_FEATURES > 200) throw new Error("need 1 <= maxFeatures <= 200");
 const M = {
@@ -513,12 +562,16 @@ phase("Harvest");
 // External routes get only the public-safe topic. The checkout path and source-group names go to
 // the routes that read local files or private indexes.
 const localScope = `Target checkout: ${TARGET}. Sources of prior art: ${SOURCES.map((s) => s.key).join(", ")}.`;
+const sweepAsk = (q) =>
+  `Find solutions the owner already built or decided, and upstream tools, for: ${q}.`;
 const sweepP = runRoutes(
-  `Find solutions the owner already built or decided, and upstream tools, for: ${FOCUS}.`,
+  sweepAsk(FOCUS),
   Object.fromEntries(
     ROUTES.filter((r) => !EXTERNAL_ROUTES.includes(r.key)).map((r) => [r.key, localScope]),
   ),
   "Harvest",
+  undefined,
+  PUBLIC_QUERY === undefined ? undefined : sweepAsk(PUBLIC_QUERY),
 );
 const harvestP = pipeline(
   SOURCES,

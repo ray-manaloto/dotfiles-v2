@@ -88,6 +88,7 @@ function mockRuntime(args, mode) {
     reader: "",
     refute: "",
     routePrompts: {},
+    webPrompts: [],
   };
   const checked = "Research checked: ";
   const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -129,6 +130,8 @@ function mockRuntime(args, mode) {
       trace.critic = prompt;
       return value;
     }
+    if (label === "scope" || label.startsWith("search:") || label.startsWith("fetch:"))
+      trace.webPrompts.push(prompt);
     if (label === "scope")
       return { angles: ["first", "middle", "last"].map((label) => ({ label, query: label })) };
     if (label.startsWith("search:"))
@@ -626,18 +629,122 @@ for (const name of RESEARCH_WORKFLOWS) {
   cases++;
 }
 
+// F1 (OpenAI 7397099345): a private detail in the external query never reaches an external route.
+// Fixtures are assembled from pieces so the repo's own privacy and leak scans stay quiet.
+{
+  const PRIV_PATH = "/Us" + "ers/" + "fakeuser" + "/src/secret-proj";
+  const PRIV_HOST = "box." + "tail0000" + ".ts" + ".net";
+  const PUBLIC = "public-safe-marker query";
+  const EXTERNAL = ["github", "ctx7", "exa", "firecrawl", "last30days"];
+  const INTERNAL = KEYS.filter((k) => !EXTERNAL.includes(k));
+  const privateArgs = (name, secret) =>
+    name === "prior-art-harvest"
+      ? { ...ARGS[name], focus: "why does " + secret + " break" }
+      : { ...ARGS[name], question: "why does " + secret + " break" };
+  for (const name of RESEARCH_WORKFLOWS) {
+    const src = readFileSync(join(dir, name + ".js"), "utf8").replace(
+      /^export const meta\b/m,
+      "const meta",
+    );
+    for (const [variant, secret, publicQuery] of [
+      ["home-path", PRIV_PATH, undefined],
+      ["tailnet-host", PRIV_HOST, undefined],
+      ["public-query", PRIV_PATH, PUBLIC],
+      ["private-public-query", PRIV_PATH, "see " + PRIV_HOST],
+    ]) {
+      const args = privateArgs(name, secret);
+      if (publicQuery !== undefined) args.publicQuery = publicQuery;
+      const result = await run({
+        source: `const fill=${fill.toString()}; const {hooks,trace}=(${mockRuntime.toString()})(${JSON.stringify(args)},"all-ok"); const {args, agent, parallel, pipeline, phase, log, budget, workflow}=hooks; const out=await(async()=>{${src}\n})(); return {out,trace};`,
+        limits: { timeoutMs: 10000, memoryLimitBytes: 64 * 1024 * 1024 },
+      });
+      const tag = name + " [private:" + variant + "]";
+      assert.equal(result.status, "completed", tag);
+      const { out, trace } = result.value;
+      const blocked = variant !== "public-query";
+      for (const key of INTERNAL)
+        assert.ok(trace.routePrompts[key], tag + " internal " + key + " ran");
+      for (const key of EXTERNAL) {
+        if (blocked) {
+          assert.equal(trace.routePrompts[key], undefined, tag + " external " + key + " not run");
+          assert.ok(
+            out.researchChecked.includes(
+              key + " failed (not run: question contains private detail",
+            ),
+            tag + " " + key + " recorded failed",
+          );
+        } else {
+          assert.ok(
+            trace.routePrompts[key].includes(PUBLIC),
+            tag + " " + key + " gets publicQuery",
+          );
+          assert.ok(!trace.routePrompts[key].includes("fakeuser"), tag + " " + key + " no private");
+          assert.ok(out.researchChecked.includes(key + " used"), tag + " " + key + " used");
+        }
+      }
+      assert.ok(!out.researchChecked.includes("fakeuser"), tag + " footer never echoes the path");
+      assert.ok(!out.researchChecked.includes("tail0000"), tag + " footer never echoes the host");
+      for (const prompt of trace.webPrompts)
+        assert.ok(
+          !prompt.includes("fakeuser") && !prompt.includes("tail0000"),
+          tag + " web angle prompt carries no private detail",
+        );
+      if (name === "deep-research-plus") {
+        if (blocked) {
+          assert.equal(trace.webPrompts.length, 0, tag + " web angles not run");
+          assert.equal(out.status, "web-not-run", tag);
+        } else
+          assert.ok(
+            trace.webPrompts.some((p) => p.includes(PUBLIC)),
+            tag + " web angles use publicQuery",
+          );
+      }
+      cases++;
+    }
+  }
+  // A clean question runs every route: the all-ok mode above asserts each one is used.
+  const src = readFileSync(join(dir, "research-sweep.js"), "utf8").replace(
+    /^export const meta\b/m,
+    "const meta",
+  );
+  const badArgs = { ...ARGS["research-sweep"], publicQuery: 7 };
+  const rejected = await run({
+    source: `const fill=${fill.toString()}; const {hooks}=(${mockRuntime.toString()})(${JSON.stringify(badArgs)},"all-ok"); const {args, agent, parallel, pipeline, phase, log, budget, workflow}=hooks; return await(async()=>{${src}\n})();`,
+    limits: { timeoutMs: 10000, memoryLimitBytes: 64 * 1024 * 1024 },
+  }).then(
+    () => "",
+    (e) => String(e && e.message),
+  );
+  assert.match(
+    rejected,
+    /publicQuery must be a non-empty string/,
+    "non-string publicQuery rejected",
+  );
+  cases++;
+}
+
 // Direct cases for the shared route ledger (the ROUTES block, run in a plain function scope).
 {
   const block = readFileSync(join(root, "tasks/doctor/research-routes.block.js"), "utf8");
   const load = new Function(
     "agent",
     "parallel",
-    `${block}\nreturn { ROUTES, routeLedger, routeHitsByRank, runRoutes, researchChecked, ledgerProof };`,
+    `${block}\nreturn { ROUTES, routeLedger, routeHitsByRank, runRoutes, researchChecked, ledgerProof, privateDetail };`,
   );
   const lib = load(
     async () => null,
     (thunks) => Promise.all(thunks.map((f) => f())),
   );
+  // a: each private-detail kind is recognized; plain research wording is not.
+  assert.deepEqual(lib.privateDetail("/ho" + "me/someone/x"), ["home path"]);
+  assert.deepEqual(lib.privateDetail("ssh " + "100.101.2.3"), ["tailnet address"]);
+  assert.deepEqual(lib.privateDetail("token " + "gh" + "p_" + "abcdEFGH1234"), ["token"]);
+  assert.deepEqual(
+    lib.privateDetail("does mise support task-level env with risk-free sk-learn?"),
+    [],
+  );
+  assert.deepEqual(lib.privateDetail("100.1.2.3 and 10.0.0.1"), []);
+  cases++;
   await lib.runRoutes("alpha beta gamma", "", "Test");
   const hit = { url: "https://example.org/x", title: "t", quote: "q" };
   const base = (key, over = {}) => ({
