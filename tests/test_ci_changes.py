@@ -302,6 +302,18 @@ def test_copy_sources_refuses_sources_it_cannot_turn_into_a_prefix(source):
     assert images.copy_sources(f"FROM a\nCOPY {source} /x\n") is None
 
 
+def test_a_root_markdown_the_dockerfile_copies_is_an_image_input_not_docs(tmp_path):
+    dockerfile = tmp_path / "docker/ubuntu/Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    dockerfile.write_text("FROM scratch\nCOPY NOTES.md /notes.md\n", encoding="utf-8")
+    out = ci.classify(["NOTES.md"], root=tmp_path)
+    assert out["image"] is True
+    assert out["docs_only"] is False
+    other = ci.classify(["ROADMAP.md"], root=tmp_path)
+    assert other["docs_only"] is True
+    assert other["image"] is False
+
+
 def test_an_unreadable_dockerfile_fails_open(tmp_path):
     result = ci.classify([f"{MISE}/tasks/codex/hook-probe"], root=tmp_path)
     assert result["image"] is True

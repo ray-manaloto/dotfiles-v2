@@ -176,21 +176,25 @@ def classify(
             "image": True,
             "reason": "classifier or workflow changed, running everything",
         }
-    docs_only = all(is_light_docs(p) for p in paths)
+    triggers = image_triggers(root)
+    # A root *.md the Dockerfile COPYs is an image input before it is documentation.
+    reads_image = triggers is not None and any(
+        is_image_trigger(p, triggers) for p in paths
+    )
+    docs_only = all(is_light_docs(p) for p in paths) and not reads_image
     if docs_only and base is not None and diff_adds_links(base, paths):
         return {
             "docs_only": False,
             "image": False,
             "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
         }
-    triggers = image_triggers(root)
     if triggers is None and not docs_only:
         return {
             "docs_only": False,
             "image": True,
             "reason": f"cannot derive image inputs from {DOCKERFILE}, running everything",
         }
-    image = (not docs_only) and any(is_image_trigger(p, triggers) for p in paths)
+    image = (not docs_only) and reads_image
     return {
         "docs_only": docs_only,
         "image": image,
