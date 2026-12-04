@@ -1,0 +1,278 @@
+"""Hermetic tests for the snapshot canary (fake docker, curl and gh on PATH)."""
+
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+canary = load_module("ci_snapshot_canary")
+SCRIPT = Path(str(canary.__file__))
+
+PREFLIGHT_OK = {
+    "ok": True,
+    "exit_code": 0,
+    "duration_s": 3.0,
+    "failure_class": "none",
+    "http_status": None,
+}
+PREFLIGHT_503 = {
+    "ok": False,
+    "exit_code": 1,
+    "duration_s": 9.0,
+    "failure_class": "http_5xx",
+    "http_status": 503,
+}
+
+
+def _attempt(status: int, rate: int) -> dict:
+    return {
+        "http_status": status,
+        "bytes": 5_000_000 if status == 200 else 0,
+        "seconds": 1.0,
+        "bytes_per_s": rate,
+    }
+
+
+def _tp(*attempts: dict) -> dict:
+    rate = next((a["bytes_per_s"] for a in attempts if a["http_status"] == 200), 0)
+    return {
+        "ok": rate > 0,
+        "url_path": "pool/main/x/x.deb",
+        "expected_bytes": 5_000_000,
+        "bytes_per_s": rate,
+        "attempts": list(attempts),
+    }
+
+
+@pytest.mark.parametrize(
+    ("preflight", "tp", "err", "verdict"),
+    [
+        (PREFLIGHT_OK, _tp(_attempt(200, 4_800_000)), None, "pass"),
+        (PREFLIGHT_OK, _tp(_attempt(200, 999_999)), None, "warn"),
+        (PREFLIGHT_OK, _tp(_attempt(200, 249_999)), None, "fail"),
+        (PREFLIGHT_OK, _tp(_attempt(200, 250_000)), None, "warn"),
+        (PREFLIGHT_OK, _tp(_attempt(503, 0), _attempt(200, 3_000_000)), None, "warn"),
+        (
+            PREFLIGHT_OK,
+            _tp(_attempt(503, 0), _attempt(502, 0), _attempt(503, 0)),
+            None,
+            "fail",
+        ),
+        (PREFLIGHT_503, None, None, "fail"),
+        (PREFLIGHT_OK, None, "docker pull failed", "error"),
+    ],
+)
+def test_verdict_thresholds(preflight, tp, err, verdict) -> None:
+    got, reasons = canary.verdict_for(preflight, tp, 1_000_000, 250_000, err)
+    assert got == verdict
+    assert (reasons == []) == (verdict == "pass")
+
+
+def test_classify_preflight_reads_apt_text() -> None:
+    text = "snapshot.ubuntu.com 2026 unavailable (HTTP 503); retry later"
+    assert canary.classify_preflight(1, text) == ("http_5xx", 503)
+    assert canary.classify_preflight(1, "not found (HTTP 404); check") == (
+        "http_4xx",
+        404,
+    )
+    assert canary.classify_preflight(1, "unavailable (timeout after 30s); retry") == (
+        "timeout",
+        None,
+    )
+    assert canary.classify_preflight(0, "") == ("none", None)
+
+
+def test_ubuntu_base_ref_comes_from_the_dockerfile() -> None:
+    assert canary.ubuntu_base_ref().startswith("ubuntu:26.10@sha256:")
+
+
+def test_parse_pick() -> None:
+    out = "noise\nCANARY_PICK pool/main/l/linux/a.deb 4900000\nCANARY_BASE https://s/ubuntu/20261201T192657Z\n"
+    assert canary.parse_pick(out) == (
+        "pool/main/l/linux/a.deb",
+        4_900_000,
+        "https://s/ubuntu/20261201T192657Z",
+    )
+    assert canary.parse_pick("nothing") is None
+
+
+def _write_exe(path: Path, body: str) -> None:
+    path.write_text("#!/bin/bash\n" + body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+def _fake_bin(
+    tmp_path: Path, docker_rc: int, docker_out: str, curl_out: str
+) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_exe(
+        bin_dir / "docker",
+        f"if [ \"$1\" = pull ]; then exit 0; fi\ncat <<'EOF'\n{docker_out}\nEOF\nexit {docker_rc}\n",
+    )
+    _write_exe(bin_dir / "curl", f"echo '{curl_out}'\n")
+    return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def _probe(tmp_path: Path, env: dict[str, str], *extra: str) -> tuple[int, dict]:
+    out = tmp_path / "probe.jsonl"
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), "probe", "--arch", "amd64", "--runner", "ubuntu-24.04", "--out", str(out), *extra],
+        capture_output=True, text=True, env=env, check=False,
+    )  # fmt: skip
+    assert proc.returncode in (0, 1), proc.stderr
+    return proc.returncode, json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+
+
+PICK = "CANARY_PICK pool/main/l/linux/a.deb 4900000\nCANARY_BASE https://snapshot.example/ubuntu/20261201T192657Z"
+
+
+def test_probe_green_writes_a_schema_valid_record(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 1.020 4803921")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (0, "pass")
+    assert record["throughput"]["bytes_per_s"] == 4_803_921
+
+
+def test_probe_below_warn_line_warns_and_still_exits_zero(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 9.0 540000")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (0, "warn")
+
+
+def test_probe_below_fail_line_fails(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 40.0 120000")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (1, "fail")
+
+
+def test_probe_threshold_override_forces_red(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 1.0 4800000")
+    rc, record = _probe(tmp_path, env, "--fail-bps", "999999999")
+    assert (rc, record["verdict"]) == (1, "fail")
+    assert record["thresholds"]["fail_bytes_per_s"] == 999_999_999
+
+
+def test_probe_bad_pin_reaches_the_container_and_fails_on_5xx(tmp_path: Path) -> None:
+    text = "apt-snapshot-preflight: snapshot.ubuntu.com 20200101T000000Z not found (HTTP 404); check APT::Snapshot"
+    env = _fake_bin(tmp_path, 1, text, "000 0 0 0")
+    rc, record = _probe(tmp_path, env, "--pin", "20200101T000000Z")
+    assert (rc, record["verdict"], record["pin"]) == (1, "fail", "20200101T000000Z")
+    assert record["preflight"]["failure_class"] == "http_4xx"
+
+
+def test_probe_three_5xx_downloads_in_a_row_fail(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "503 0 0.1 0")
+    rc, record = _probe(tmp_path, env, "--retry-pause", "0")
+    assert (rc, record["verdict"]) == (1, "fail")
+    assert [a["http_status"] for a in record["throughput"]["attempts"]] == [
+        503,
+        503,
+        503,
+    ]
+
+
+def test_probe_container_setup_error_is_error_not_fail(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 3, "CANARY_PICK_ERROR no main Packages uri", "000 0 0 0")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (1, "error")
+
+
+def _fake_gh(tmp_path: Path, listing: list[dict]) -> tuple[dict[str, str], Path]:
+    bin_dir = tmp_path / "ghbin"
+    bin_dir.mkdir()
+    log = tmp_path / "gh.log"
+    listing_file = tmp_path / "listing.json"
+    listing_file.write_text(json.dumps(listing), encoding="utf-8")
+    _write_exe(
+        bin_dir / "gh",
+        f'echo "$*" >> {log}\ncase "$*" in *"-X "*) echo "{{}}";; *) cat {listing_file};; esac\n',
+    )
+    return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}, log
+
+
+def _round(tmp_path: Path, *verdicts: str) -> Path:
+    directory = tmp_path / "round"
+    directory.mkdir(exist_ok=True)
+    lines = []
+    for n, verdict in enumerate(verdicts):
+        lines.append(
+            json.dumps(
+                {
+                    "arch": ("amd64", "arm64")[n],
+                    "verdict": verdict,
+                    "reasons": [],
+                    "throughput": None,
+                    "preflight": {"failure_class": "none"},
+                }
+            )
+        )
+    (directory / "r.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return directory
+
+
+def _alert(tmp_path: Path, listing: list[dict], *verdicts: str) -> list[str]:
+    env, log = _fake_gh(tmp_path, listing)
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), "alert", "--records-dir", str(_round(tmp_path, *verdicts)), "--repo", "o/r"],
+        capture_output=True, text=True, env=env, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    if not log.exists():
+        return []
+    return [
+        c
+        for c in re.split(r"(?m)^(?=api )", log.read_text(encoding="utf-8"))
+        if c.strip()
+    ]
+
+
+def test_alert_healthy_round_without_issue_costs_one_call(tmp_path: Path) -> None:
+    calls = _alert(tmp_path, [], "pass", "warn")
+    assert len(calls) == 1
+    assert "issues?state=open&labels=ci-health-canary" in calls[0]
+
+
+def test_alert_failure_opens_one_issue(tmp_path: Path) -> None:
+    calls = _alert(tmp_path, [], "pass", "fail")
+    assert len(calls) == 2
+    assert "-X POST repos/o/r/issues" in calls[1]
+    assert "labels[]=ci-health-canary" in calls[1]
+
+
+def test_alert_missing_probe_counts_as_failure(tmp_path: Path) -> None:
+    assert len(_alert(tmp_path, [], "pass")) == 2
+
+
+def test_alert_failure_resets_the_streak_on_the_open_issue(tmp_path: Path) -> None:
+    issue = {"number": 7, "body": "<!-- ci-health-canary streak=2 -->"}
+    calls = _alert(tmp_path, [issue], "fail", "pass")
+    assert len(calls) == 2
+    assert "-X PATCH repos/o/r/issues/7" in calls[1]
+    assert "streak=0" in calls[1]
+    assert "state=closed" not in calls[1]
+
+
+def test_alert_closes_after_three_healthy_rounds(tmp_path: Path) -> None:
+    open_issue = {"number": 7, "body": "<!-- ci-health-canary streak=1 -->"}
+    calls = _alert(tmp_path, [open_issue], "pass", "pass")
+    assert "streak=2" in calls[1]
+    assert "state=closed" not in calls[1]
+    last = {"number": 7, "body": "<!-- ci-health-canary streak=2 -->"}
+    (tmp_path / "again").mkdir()
+    calls = _alert(tmp_path / "again", [last], "pass", "warn")
+    assert "state=closed" in calls[1]
+    assert len(calls) == 2
+
+
+def test_alert_ignores_pull_requests_in_the_listing(tmp_path: Path) -> None:
+    calls = _alert(
+        tmp_path, [{"number": 3, "pull_request": {}, "body": ""}], "pass", "fail"
+    )
+    assert "-X POST" in calls[1]
