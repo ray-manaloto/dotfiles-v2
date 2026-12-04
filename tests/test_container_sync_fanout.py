@@ -170,8 +170,11 @@ class Rig:
         shutil.copyfile(
             REPO / "docker/ubuntu/host-equivalent.jq", policy_dir / "host-equivalent.jq"
         )
-        for dependency in (Path("tasks/lib/container-mise-rollback.sh"),):
-            (proj / dependency.parent).mkdir(parents=True)
+        for dependency in map(
+            Path,
+            ("tasks/lib/container-mise-rollback.sh", "tasks/lib/project-workspace.sh"),
+        ):
+            (proj / dependency.parent).mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / dependency, proj / dependency)
         for target in ("pc", "mac"):
             (self.dir / f"hostconfig-{target}.json").write_text(

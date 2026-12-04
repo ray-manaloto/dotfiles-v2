@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,61 @@ SYNC = REPO / "tasks/container/sync"
 SCRIPT = re.compile(r"-c '\n(.*?)\n\t' bash ", re.S)
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+
+@pytest.mark.parametrize(
+    "failure", ["checkout-running", "checkout-stopped", "bootstrap"]
+)
+def test_project_sync_releases_lock_only_after_writes_stop(
+    tmp_path: Path, failure: str
+):
+    source = SYNC.read_text().split("finish_project_sync() {", 1)[1].split("\n}", 1)[0]
+    script = (
+        "set -eu\nfinish_project_sync() {"
+        + source
+        + "\n}\n"
+        + """
+        pc_docker=(docker_stub)
+        checkout_helper=helper checkout_stopped=false host=pc guest_id=guest
+        project_lock_path=path project_lock_owner=holder
+        touch calls
+        pause_requested=true paused=true workspace_before=old
+        workspace_branch=refs/heads/main workspace_target_before=old workspace_sha=new ref=main
+        policy_copy_dir=$(mktemp -d) bootstrap_pending=false fetch_ref=
+        if [[ $FAILURE == bootstrap ]]; then
+            checkout_helper= pause_requested=false paused=false workspace_before=
+            bootstrap_pending=true bootstrap_in_flight=true project_repo=owner/repo
+        fi
+        docker_stub() {
+            case "$1" in
+                rm) [[ $2 == helper && $FAILURE == checkout-stopped ]] ;;
+                container) echo true ;;
+                unpause) echo unpause >>calls ;;
+            esac
+        }
+        restore_workspace() { echo restore >>calls; }
+        release_project_lock() { echo release >>calls; }
+        trap finish_project_sync EXIT
+        exit 1
+    """
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "FAILURE": failure},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    expected = (
+        ["restore", "unpause", "release"] if failure == "checkout-stopped" else []
+    )
+    if failure != "checkout-stopped":
+        assert "retained path on pc (owner holder)" in result.stderr
+    if failure == "bootstrap":
+        assert "verify the bootstrap processes have exited" in result.stderr
+    assert (tmp_path / "calls").read_text().splitlines() == expected
+
 
 FAKE_GIT = """#!/bin/bash
 # Stale view: the origin lookup fails (silently, exit 1) for the first $STALE_CALLS calls.
@@ -67,12 +123,53 @@ FAKE_SLEEP = "#!/bin/sh\nexit 0\n"
 def _script() -> str:
     match = SCRIPT.search(SYNC.read_text(encoding="utf-8"))
     assert match, "container:sync lost its in-container script"
-    return match.group(1)
+    body = match.group(1)
+    # The Linux image provides tomllib in system Python. Use the test interpreter on macOS.
+    return (
+        body.replace("/usr/bin/python3", f'"{sys.executable}"')
+        if sys.platform == "darwin"
+        else body
+    )
 
 
 def _exe(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
+
+
+@pytest.mark.parametrize(("need", "rc"), [("2026.1.0", 0), ("2099.1.0", 5)])
+def test_candidate_floor_preflight_only_reads_version(
+    tmp_path: Path, need: str, rc: int
+) -> None:
+    _exe(
+        tmp_path / "mise",
+        '#!/bin/sh\n[ "$*" = --version ] || exit 90\necho "2026.2.0 linux"\n',
+    )
+    remedy = "--target pc --host build --project ray-manaloto/cpp-core"
+    result = subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            _script(),
+            "bash",
+            "",
+            "",
+            "",
+            remedy,
+            "true",
+        ],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        input=f"min_version = '{need}'\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == rc, result.stderr
+    if rc:
+        assert f"guest mise 2026.2.0 < {need}" in result.stderr
+        assert "container:up" not in result.stderr
 
 
 def _run(
@@ -92,6 +189,7 @@ def _run(
     retry = Path("unix/home/.config/mise/lib/retry-on-download-mismatch.sh")
     (ws / retry).parent.mkdir(parents=True)
     shutil.copyfile(REPO / retry, ws / retry)
+    (ws / retry.parent.parent / "config.toml").write_text('min_version = "2026.12.0"\n')
     config = home / ".config/mise"
     config.mkdir(parents=True)
     (config / "original").write_text("prior configuration")
@@ -157,6 +255,8 @@ def _run(
         "https://example.invalid/r.git",
         head if sha == "HEAD" else (sha or ""),
         (REPO / "tasks/lib/container-mise-rollback.sh").read_text(),
+        "--target pc --host pc --project ray-manaloto/cpp-core",
+        "false",
     ]
     proc = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script, "bash", *args],

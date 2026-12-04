@@ -18,7 +18,7 @@ because every lease mints from that one App installation, and `<repo>` may hold 
 | `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
 | Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
 | Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale,agy}` | `dotfiles-v2-*` |
-| Lock | `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>` on pc while `up` or `down` runs | - |
+| Lock | `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>` on pc during bring-up, explicit project sync and teardown | - |
 | Secrets | `agents:register proj-<repo> ray-manaloto/<repo>` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
 | GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
 | Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
@@ -99,7 +99,31 @@ replaces the guest, restarting the old guest so you can push or discard that wor
 guest's reflog), git keeps edits that do not conflict with the target and stops on ones that do, and a
 local `mise.local.toml` stays in place.
 
-Unattended jobs (`container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
+The default dotfiles-v2 guest keeps its writable bind of the Docker host's dedicated
+`~/dev/containers/dotfiles-v2` checkout on pc and Mac. Host sync selects the commit there.
+Guest bootstrap uses `--from-dir /workspace`, links the mise configuration into that checkout,
+and runs `host:trust`. Then `mise -C /workspace deps` creates or updates the checkout's
+`.venv` and its bun packages. These writes are visible on the Docker host. D46 treats pc as one trust domain.
+D39 project guests keep their own workspace volumes so a project's ordinary checkout operations
+cannot accidentally change the host checkout used by dotfiles-v2 sync.
+
+To update a running project guest in place, run
+`mise run container:sync --project ray-manaloto/<repo> --ref main`. An optional `--sha`
+pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
+and leased checkout at `/project`, pauses the guest while updating its workspace volume,
+then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
+If bootstrap fails, the workspace stays on the selected revision. Correct the reported
+error and retry the pinned sync command in the diagnostic to finish applying that revision.
+If sync retains the project lock, check the reported checkout helper and guest on pc.
+After an interrupted bootstrap, use `docker top <guest-id>` on pc to confirm the bootstrap
+and its children have exited. To inspect a paused guest's checkout, mount its existing
+workspace volume read-only in a helper using the same guest image and compare Git's HEAD,
+branch and target ref to the revisions in the diagnostic.
+Confirm that the helper has stopped and verify the workspace revision and local changes
+before resuming a paused guest. Release the reported lock only after confirming its
+owner token still matches and recovery is complete.
+
+Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run
 `container:up --project ray-manaloto/<repo>` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
 volumes and recreates the container only when its image or runtime settings changed. The fleet

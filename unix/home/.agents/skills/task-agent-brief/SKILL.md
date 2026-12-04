@@ -35,7 +35,7 @@ Done when each phase's status matches the work done and the Errors table lists e
 
 Review is independent and read-only. On Claude, spawn one reviewer with the Agent tool
 (`subagent_type: general-purpose`); a branch-target `code-review` Skill detaches the shared
-checkout, so never use it. A harness without an Agent tool (codex, agy) runs
+checkout, so never use it. Codex uses the pool below. Other harnesses without an Agent tool run
 `mise run review:stage1` when `mise tasks info review:stage1` exists, and otherwise asks the lead for a
 reviewer; either way the reviewer is read-only and not the implementer. The brief to the reviewer carries:
 
@@ -48,6 +48,13 @@ reviewer; either way the reviewer is read-only and not the implementer. The brie
 - a request for findings as JSON with severity critical, high, medium, low or nit;
 - `~/.agents/review-standards.md` as the rule set to apply.
 
+Batch review fixes into one push. For Codex, submit every pre-push review to the two-tab
+agy pool (three parallel requests per tab). Follow the atomic claim and receipt protocol in
+`docs/pr-shipping-protocol.md`. Use `review:stage1` only after the shepherd confirms the
+request stayed unclaimed for over 30 minutes and record the timeout in the receipt summary.
+Quota or subscription depletion follows the documented reroute instead: use Codex when agy is depleted,
+agy when Codex is depleted, and Claude when both are depleted. Record the exact-head reroute and the
+fallback reviewer's engine as described in the protocol before promoting the draft.
 Loop: commit, review that exact sha, fix every critical, high and medium finding,
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.

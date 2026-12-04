@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import fnmatch
 import hashlib
@@ -15,6 +16,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -26,7 +28,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from pprint import pformat
 from types import ModuleType
 from typing import Any
@@ -2641,6 +2643,95 @@ def _check_flag_fetch_env(
     return errors
 
 
+# Directories every target already has (or an installed package owns), so a [bootstrap.files] entry
+# inside one needs no declaration.
+_BOOTSTRAP_STANDARD_PARENTS = frozenset(
+    {
+        "/etc",
+        "/etc/apt/apt.conf.d",
+        "/etc/modules-load.d",
+        "/etc/profile.d",
+        "/etc/sysctl.d",
+        "/etc/systemd/system",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "~",
+        "~/.config",
+        "~/.local/bin",
+        # Created by the sudo, zsh and ufw packages, which apply before files.
+        "/etc/sudoers.d",
+        "/etc/zsh",
+        "/etc/ufw",
+    }
+)
+
+
+def _bootstrap_scope(entry: object) -> tuple[frozenset[str] | None, str]:
+    """`(os selector or None for every OS, phase)` of a [bootstrap.files|directories] entry."""
+    if not isinstance(entry, dict):
+        return None, ""
+    raw_os = entry.get("os")
+    selector = (
+        frozenset([raw_os])
+        if isinstance(raw_os, str)
+        else frozenset(str(o) for o in raw_os)
+        if isinstance(raw_os, list)
+        else None
+    )
+    return selector, str(entry.get("phase", ""))
+
+
+def _check_bootstrap_file_parents(
+    repo_root: Path, config_paths: list[Path]
+) -> list[str]:
+    """mise creates no missing parent for a [bootstrap.files] target (apply fails with ENOENT).
+
+    Every file's parent must be a standard directory or be declared in [bootstrap.directories] (or be an
+    ancestor of a declared directory, which mise creates like `mkdir -p`). A declaration only counts for a
+    file on the same OS and in the same phase. Declarations are pooled across configs because the container
+    phases and the pc config layer on one another.
+    """
+    files: list[tuple[str, str, frozenset[str] | None, str]] = []
+    declared: list[tuple[str, frozenset[str] | None, str]] = []
+    for cfg_file in config_paths:
+        try:
+            data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            continue  # reported by the caller
+        boot = data.get("bootstrap")
+        if not isinstance(boot, dict):
+            continue
+        rel = cfg_file.relative_to(repo_root).as_posix()
+        dirs = boot.get("directories")
+        if isinstance(dirs, dict):
+            for path, entry in dirs.items():
+                scope_os, phase = _bootstrap_scope(entry)
+                declared.append((str(path).rstrip("/") or "/", scope_os, phase))
+        entries = boot.get("files")
+        if isinstance(entries, dict):
+            for target, entry in entries.items():
+                scope_os, phase = _bootstrap_scope(entry)
+                files.append((rel, str(target), scope_os, phase))
+    errors: list[str] = []
+    for rel, target, file_os, file_phase in sorted(files):
+        parent = str(PurePosixPath(target).parent)
+        if parent in _BOOTSTRAP_STANDARD_PARENTS:
+            continue
+        covered = any(
+            (parent == path or parent in {str(p) for p in PurePosixPath(path).parents})
+            and phase == file_phase
+            and (dir_os is None or (file_os is not None and file_os <= dir_os))
+            for path, dir_os, phase in declared
+        )
+        if not covered:
+            errors.append(
+                f"config-hygiene: {rel}: [bootstrap.files.{target!r}] parent {parent} is neither a "
+                "standard directory nor declared in [bootstrap.directories] for the same os and phase; "
+                "mise does not create it"
+            )
+    return errors
+
+
 def check_config_hygiene(repo_root: Path) -> list[str]:
     """Validate registry short names, hyphenated npm prerelease, wrapper flags, programs.json, and [dotfiles] paths."""
     errors: list[str] = []
@@ -2743,6 +2834,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
                     )
 
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
+    errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
@@ -7559,6 +7651,81 @@ ADVISORY_CHECKS = {
     "stale-workaround": check_stale_workaround,
 }
 
+# Mixed-severity checks: fail non-zero on hard errors and exit 0 with WARN
+# stdout on advisories (which `mise doctor project` hides on pass).
+# `list-advisories` includes them so `doctor:matrix` replays their WARN lines
+# once while preserving non-zero failure propagation.
+MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
+ADVISORY_TIMEOUT_EXIT = 124
+ADVISORY_KILL_GRACE_SECONDS = 5
+
+
+def _doctor_timeout_seconds(repo_root: Path, name: str) -> float:
+    """Return the `[doctor.checks.<name>].timeout` from the repo mise.toml."""
+    data = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    spec = data.get("doctor", {}).get("checks", {}).get(name)
+    raw = spec.get("timeout") if isinstance(spec, dict) else None
+    match = (
+        re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|m)", raw) if isinstance(raw, str) else None
+    )
+    if not match:
+        raise ValueError(f"[doctor.checks.{name}] needs a timeout such as '60s'")
+    value, unit = float(match[1]), match[2]
+    return value / 1000 if unit == "ms" else value * 60 if unit == "m" else value
+
+
+def _run_advisory(repo_root: Path, name: str) -> int:
+    """Replay one advisory check for doctor:matrix under its mise doctor timeout."""
+    if name not in (*ADVISORY_CHECKS, *MIXED_ADVISORY_CHECKS):
+        sys.stderr.write(f"run-advisory: {name!r} is not an advisory check\n")
+        return 2
+    try:
+        timeout = _doctor_timeout_seconds(repo_root, name)
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        sys.stderr.write(f"run-advisory: {exc}\n")
+        return 2
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), name],
+        cwd=repo_root,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+    def cancel(signum: int, _frame: object) -> None:
+        # Ctrl-C or a CI SIGTERM on this wrapper never reaches the child's own
+        # session, so route it through the same group teardown as a timeout.
+        _reap_advisory_group(proc)
+        raise SystemExit(128 + signum)
+
+    previous = {
+        sig: signal.signal(sig, cancel) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _reap_advisory_group(proc)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    sys.stderr.write(f"run-advisory: {name} exceeded its {timeout:g}s doctor timeout\n")
+    return ADVISORY_TIMEOUT_EXIT
+
+
+def _reap_advisory_group(proc: subprocess.Popen[bytes]) -> None:
+    """Tear down an advisory check's process group: SIGTERM, grace, then SIGKILL."""
+    # SIGTERM first: agent-tab-health then kills its own probe sessions (each
+    # probe runs in a new session, outside this group).
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=ADVISORY_KILL_GRACE_SECONDS)
+    # Kill what is left of the group even when the check itself has exited:
+    # a TERM-resistant descendant could otherwise keep matrix's output pipe open.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(ChildProcessError):
+        proc.wait()
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
@@ -7614,6 +7781,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-managed-config")
     sub.add_parser("codex-marketplaces")
     sub.add_parser("codex-hook-trust")
+    sub.add_parser("agent-tab-health")
+    run_advisory = sub.add_parser("run-advisory")
+    run_advisory.add_argument("name")
     sub.add_parser("codex-hook-guard")
     sub.add_parser("mise-binary-integrity")
     sub.add_parser("plugin-drift")
@@ -7630,7 +7800,9 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = Path.cwd().resolve()
 
     if args.cmd == "list-advisories":
-        sys.stdout.write("".join(f"{name}\n" for name in ADVISORY_CHECKS))
+        sys.stdout.write(
+            "".join(f"{name}\n" for name in (*ADVISORY_CHECKS, *MIXED_ADVISORY_CHECKS))
+        )
         return 0
 
     if args.cmd == "no-project-tools":
@@ -7782,6 +7954,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "codex-marketplaces":
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
+    if args.cmd == "agent-tab-health":
+        if _live_host_skipped():
+            return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))
+        sys.path.insert(0, str(repo_root / "unix/home/.config/mise/lib"))
+        try:
+            errors, warnings, quota_rows, message = importlib.import_module(
+                "fleet.tab_health"
+            ).check()
+        finally:
+            sys.path.pop(0)
+        if quota_rows:
+            sys.stdout.write(f"QUOTA {args.cmd}: harness window left reset\n")
+            sys.stdout.writelines(f"QUOTA {args.cmd}: {row}\n" for row in quota_rows)
+        for warning in warnings:
+            sys.stdout.write(f"WARN {args.cmd}: {warning}\n")
+        return _report(args.cmd, errors, message)
+    if args.cmd == "run-advisory":
+        return _run_advisory(repo_root, args.name)
     if args.cmd in {"codex-hook-trust", "codex-hook-guard"}:
         errs, msg = check_codex_hook_trust(repo_root)
         if errs and msg:

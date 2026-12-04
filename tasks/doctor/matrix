@@ -46,8 +46,12 @@ if [[ -x ${shipkit_bin} ]]; then
 	"${shipkit_bin}" worktree audit --doctor --repo "${repo_root}" </dev/null | grep '^WARNING' >&2 || true
 fi
 
-# Advisory checks always pass, so print their WARN lines once. Bash 3.2 on macOS
-# has no mapfile, so read one check per line.
+# `list-advisories` returns both warn-only and mixed-severity checks (such as
+# `agent-tab-health`). Because `mise doctor project` hides passing stdout,
+# replay each check once here to surface its `^WARN` lines on exit 0, while
+# propagating any non-zero exit (for example hook/cwd failures, or exit 124 when
+# the check outlives its configured doctor timeout) as a matrix failure.
+# Bash 3.2 on macOS has no mapfile, so read one check per line.
 # Command substitution removes trailing newlines. Preserve them with a sentinel so
 # a trailing blank row from list-advisories remains visible to the loop below.
 advisory_output="$(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py list-advisories </dev/null && printf '\034')"
@@ -64,7 +68,8 @@ while IFS= read -r advisory; do
 		continue
 	fi
 	local_output=""
-	if local_output="$(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py "${advisory}" </dev/null 2>&1)"; then
+	# run-advisory applies the check's [doctor.checks.*].timeout, as mise doctor would.
+	if local_output="$(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py run-advisory "${advisory}" </dev/null 2>&1)"; then
 		printf '%s\n' "${local_output}" | grep '^WARN' >&2 || true
 	else
 		advisory_rc=$?

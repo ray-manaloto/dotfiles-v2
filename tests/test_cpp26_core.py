@@ -258,15 +258,19 @@ def test_container_up_launches_guests_only_through_the_shared_flags() -> None:
     # Preflight, pc launch and mac launch use the library; the two git-only
     # workspace helpers keep Docker's default isolation.
     assert up_txt.count('"${guest_flags[@]}"') == 3
-    assert up_txt.count("--ipc private") == 2
+    workspace = (REPO_ROOT / "tasks/lib/project-workspace.sh").read_text(
+        encoding="utf-8"
+    )
+    assert workspace.count("--ipc private") == 2
+    assert "persistent-mounts.jq" in workspace
     for retired in ("--cap-add", "seccomp_profile", "seccomp.json", "--privileged"):
-        assert retired not in up_txt, retired
+        assert retired not in up_txt + workspace, retired
     for needle in (
         'source "${root}/tasks/lib/guest-run-flags.sh"',
         "guest_run_flags pc",
         "guest_run_flags mac",
         '-v "${name}-build:/build"',
-        "persistent-mounts.jq",
+        'source "${root}/tasks/lib/project-workspace.sh"',
         'include "host-equivalent"',
     ):
         assert needle in up_txt, f"missing {needle!r} in tasks/container/up"
