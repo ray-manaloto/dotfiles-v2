@@ -106,6 +106,9 @@ def test_no_sync_checks_the_guest_as_is(tmp_path: Path) -> None:
         ({"project": "someone-else/cpp-core"}, "--project takes"),
         ({"preset": "x; touch /tmp/pwned"}, "--preset must be"),
         ({"sha": "abc"}, "--sha needs"),
+        ({"sha": SHA, "no_sync": "true"}, "--sha needs a sync"),
+        ({"host": "-oProxyCommand=x"}, "--host and --ref"),
+        ({"ref": "--upload-pack=x"}, "--host and --ref"),
         ({"shipkit": "/nonexistent/shipkit"}, "is not a directory"),
     ],
 )

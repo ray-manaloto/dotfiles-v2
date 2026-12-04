@@ -36,6 +36,17 @@ if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 	echo "cpp:guest-accept: --sha needs 40 lowercase hex digits" >&2
 	exit 64
 fi
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ || ! ${ref} =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+	echo "cpp:guest-accept: --host and --ref take a host alias and a branch name" >&2
+	exit 64
+fi
+no_sync=false
+[[ ${usage_no_sync:-false} != true ]] || no_sync=true
+# --no-sync checks the guest as it is, so a pin would be silently ignored.
+if [[ ${no_sync} == true && -n ${sha} ]]; then
+	echo "cpp:guest-accept: --sha needs a sync; drop --no-sync or --sha" >&2
+	exit 64
+fi
 
 guest="proj-${project#*/}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -72,7 +83,7 @@ report() {
 	printf 'cpp:guest-accept: %s READY\n' "${guest}"
 }
 
-if [[ -z ${usage_no_sync:-} || ${usage_no_sync} == false ]]; then
+if [[ ${no_sync} == false ]]; then
 	sync=(mise -C "${root}" run container:sync --target pc --host "${host}" --project "${project}" --ref "${ref}")
 	[[ -z ${sha} ]] || sync+=(--sha "${sha}")
 	step sync "${sync[@]}" || report
