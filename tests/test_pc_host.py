@@ -949,7 +949,7 @@ def _orphan_rows(
         lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout=rows),
     )
     monkeypatch.setattr(
-        pc_stack_doctor, "_slot_process_alive", lambda pid: pid == "4242"
+        pc_stack_doctor, "_slot_process_alive", lambda pid, slot="": pid == "4242"
     )
 
 
@@ -988,3 +988,25 @@ def test_doctor_registers_the_runner_orphans_check() -> None:
         Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
     ).read_text()
     assert '("runner-orphans", runner_orphans)' in source
+
+
+def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "10").mkdir()
+    (tmp_path / "10" / "cmdline").write_bytes(
+        b"/bin/bash\0/usr/local/sbin/gha-slot\0once\0glaze\0service\0"
+    )
+    (tmp_path / "11").mkdir()
+    (tmp_path / "11" / "cmdline").write_bytes(b"/usr/bin/vim\0notes.txt\0")
+    real_path = pc_stack_doctor.Path
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "Path",
+        lambda value: real_path(str(value).replace("/proc", str(tmp_path), 1)),
+    )
+
+    assert pc_stack_doctor._slot_process_alive("10", "glaze")
+    assert not pc_stack_doctor._slot_process_alive("10", "hft")
+    assert not pc_stack_doctor._slot_process_alive("11", "glaze")
+    assert not pc_stack_doctor._slot_process_alive("12", "glaze")

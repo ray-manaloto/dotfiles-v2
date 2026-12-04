@@ -24,7 +24,7 @@ RestartSec=10
 # delete and docker rm (each call capped at 15 s); this host sets DefaultTimeoutStopSec=5s, too short for that.
 # The stop path exits 143 (TERM) or 130 (INT), which systemd must count as a clean stop.
 KillMode=mixed
-TimeoutStopSec=360
+TimeoutStopSec=480
 SuccessExitStatus=130 143
 SyslogIdentifier=gha-slot-%i
 # The loop only talks to GitHub and the Docker daemon; jobs themselves run inside the containers.

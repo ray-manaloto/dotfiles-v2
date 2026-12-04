@@ -47,7 +47,7 @@ def test_unit_signals_only_the_run_loop_and_leaves_time_to_drain() -> None:
     )
 
     assert re.search(r"^KillMode=mixed$", unit, re.M)
-    assert timeout >= drain + 45
+    assert timeout >= drain + 120
 
 
 def test_run_loop_lets_the_round_finish_its_cleanup_after_a_double_sigterm(
@@ -80,7 +80,9 @@ while :; do sleep 0.1; done
     assert log.read_text().splitlines() == ["started", "term", "cleaned"]
 
 
-def _run_round(tmp_path: Path, *, runner_busy: bool) -> list[str]:
+def _run_round(
+    tmp_path: Path, *, runner_busy: bool, stop: bool = True
+) -> tuple[list[str], str]:
     bash = shutil.which("bash")
     jq = shutil.which("jq")
     if bash is None or jq is None:
@@ -141,9 +143,13 @@ curl() {{
 api() {{ printf '%s\\n' '{{"runner":{{"id":321}},"encoded_jit_config":"opaque"}}'; }}
 wait_for_runner() {{
   record waiting
-  sleep 30 &
-  BG_PID=$!
-  wait "$BG_PID"
+  if [[ {1 if stop else 0} == 1 ]]; then
+    sleep 30 &
+    BG_PID=$!
+    wait "$BG_PID"
+  else
+    die "round failed without a stop request"
+  fi
 }}
 {_once()}
 once toolchains manual
@@ -156,16 +162,17 @@ once toolchains manual
         env={"PATH": f"{Path(jq).parent}:/usr/bin:/bin"},
     )
     _wait_for(events, "waiting")
-    proc.terminate()
-    returncode = proc.wait(timeout=20)
-    assert returncode == 143, proc.stderr.read() if proc.stderr else ""
-    return events.read_text().splitlines()
+    if stop:
+        proc.terminate()
+    stderr = proc.communicate(timeout=20)[1]
+    assert proc.returncode == (143 if stop else 1), stderr
+    return events.read_text().splitlines(), stderr
 
 
 def test_stop_deregisters_an_idle_runner_before_removing_its_container(
     tmp_path: Path,
 ) -> None:
-    events = _run_round(tmp_path, runner_busy=False)
+    events, _ = _run_round(tmp_path, runner_busy=False)
 
     assert events[0] == "waiting"
     assert events[1:] == ["DELETE-204", "docker-rm rm -f cid-123"]
@@ -174,7 +181,7 @@ def test_stop_deregisters_an_idle_runner_before_removing_its_container(
 def test_stop_waits_for_a_running_job_before_removing_its_container(
     tmp_path: Path,
 ) -> None:
-    events = _run_round(tmp_path, runner_busy=True)
+    events, _ = _run_round(tmp_path, runner_busy=True)
 
     assert events[1:] == [
         "DELETE-422",
@@ -182,3 +189,12 @@ def test_stop_waits_for_a_running_job_before_removing_its_container(
         "DELETE-404",
         "docker-rm rm -f cid-123",
     ]
+
+
+def test_busy_runner_without_a_stop_request_is_logged_not_drained(
+    tmp_path: Path,
+) -> None:
+    events, stderr = _run_round(tmp_path, runner_busy=True, stop=False)
+
+    assert "docker-wait cid-123" not in events
+    assert "busy but the round is ending without a stop request" in stderr

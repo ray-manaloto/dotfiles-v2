@@ -645,8 +645,8 @@ once() {
   }
   cleanup() { # safe to run twice, and scoped to this round's container and JIT runner
     local failed=0 label code busy=0 target
-    # Deregister first. GitHub answers 204 for an idle (or already gone) runner, so no job can be assigned to
-    # it afterwards, and 422 for a runner that is running a job: then wait (bounded) for that job instead of
+    # Deregister first. GitHub answers 204 for an idle runner and 404 for one that is already gone, so no job can
+    # be assigned to it afterwards; 422 means it is running a job: then wait (bounded) for that job instead of
     # killing it. A JIT runner deletes itself when its job ends, so the second DELETE is normally a 404.
     # 204 or 404 means it is gone, so only other failures are logged.
     if [ -n "$ROUND_CLEANUP_RID" ]; then
@@ -656,7 +656,9 @@ once() {
       else
         case "$code" in
           204|404) ROUND_CLEANUP_RID= ;;
-          422) busy=1 ;;
+          422)
+            busy=1
+            (( STOPPING )) || { echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is busy but the round is ending without a stop request; its job will be killed" >&2; failed=1; } ;;
           *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
         esac
       fi
@@ -665,7 +667,13 @@ once() {
     if (( busy )) && (( STOPPING )) && [[ -n "$target" ]]; then
       echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is running a job; waiting up to ${DRAIN_SECONDS}s for it to finish" >&2
       timeout --kill-after=5s "$DRAIN_SECONDS" docker wait "$target" >/dev/null 2>&1 || true
-      code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
+      # GitHub can report the runner busy for a moment after its job ends, so retry the delete a few times.
+      local _
+      for _ in 1 2 3; do
+        code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
+        [[ "$code" == 204 || "$code" == 404 ]] && break
+        sleep 2
+      done
       case "$code" in
         204|404) ROUND_CLEANUP_RID= ;;
         *) echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID still registered after the drain wait (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
@@ -705,14 +713,15 @@ once() {
     # exits): ignore them for the rest of the round, and stop the background wait that was interrupted.
     trap '' INT TERM HUP
     trap - EXIT
+    # An interrupted warm step leaves its (--rm) container to the docker daemon: remove it first, so the docker
+    # CLI waiting on it (BG_PID) exits at once instead of holding up the deregistration below.
+    [[ -z "$WARM_NAME" ]] || docker rm -f "$WARM_NAME" >/dev/null 2>&1 || true
     if [[ -n "$BG_PID" ]]; then
       kill "$BG_PID" 2>/dev/null || true
       wait "$BG_PID" 2>/dev/null || true
       BG_PID=
     fi
     [[ -z "$BG_OUT" ]] || rm -f "$BG_OUT"
-    # An interrupted warm step leaves its (--rm) container to the docker daemon; remove it now if still there.
-    [[ -z "$WARM_NAME" ]] || docker rm -f "$WARM_NAME" >/dev/null 2>&1 || true
     cleanup || status=1
     exit "$status"
   }
@@ -997,6 +1006,8 @@ case "${1:-}" in
       # even though the loop must catch its status to retry after a transient failure.
       rc=0
       "$SELF" once "$slot" service & child=$!
+      # A stop that arrived before `child` was set had nothing to forward to.
+      (( ! stopping )) || kill -TERM "$child" 2>/dev/null || true
       # `wait` returns early when a trapped signal arrives; keep waiting until the round has really exited.
       while :; do
         rc=0
@@ -1008,6 +1019,7 @@ case "${1:-}" in
       if (( rc )); then
         echo "gha-slot $slot: round failed with status $rc; retry in 30 s" >&2
         sleep 30 & sleeper=$!
+        (( ! stopping )) || kill -TERM "$sleeper" 2>/dev/null || true
         wait "$sleeper" || true
         sleeper=0
       fi

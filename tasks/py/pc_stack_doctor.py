@@ -576,12 +576,14 @@ def runner_memory_budget() -> str:
     return report
 
 
-def _slot_process_alive(pid: str) -> bool:
+def _slot_process_alive(pid: str, slot: str = "") -> bool:
     try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
     except OSError:
         return False
-    return any(part.endswith(b"gha-slot") for part in cmdline[:3])
+    if not any(part.endswith(b"gha-slot") for part in cmdline[:3]):
+        return False
+    return not slot or slot.encode() in cmdline
 
 
 def runner_orphans() -> str:
@@ -599,13 +601,16 @@ def runner_orphans() -> str:
     owned = 0
     for row in filter(None, rows):
         name, state, round_label = [*row.split("|", 2), "", ""][:3]
-        if re.fullmatch(r"pc-x86-.+-\d{14}", name):
+        slot = ""
+        job = re.fullmatch(r"pc-x86-(.+)-\d{14}", name)
+        if job:
+            slot = job.group(1)
             parts = round_label.split("-")
             pid = parts[1] if len(parts) == 3 and parts[1].isdigit() else ""
         else:
             match = re.fullmatch(r"pc-x86-.+-(\d+)", name)
             pid = match.group(1) if match else ""
-        if state == "running" and pid and _slot_process_alive(pid):
+        if state == "running" and pid and _slot_process_alive(pid, slot):
             owned += 1
         else:
             orphans.append(f"{name} ({state})")
