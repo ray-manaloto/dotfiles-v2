@@ -67,7 +67,7 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 - Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
-  `docs/pr-shipping-protocol.md` has the protocol. The first gate creates a private slot directory on each host or guest.
+  `docs/shipping/gate-slots.md` has the protocol. The first gate creates a private slot directory on each host or guest.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
@@ -86,7 +86,7 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
 - Write `.planning/<PLAN_ID>/reviews/stage1.md`. Generate the skeleton with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
   and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
-  section of `docs/pr-shipping-protocol.md` define every field; read those, not memory. The `research` array must list
+  section of `docs/shipping/review-and-receipts.md` define every field; read those, not memory. The `research` array must list
   all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
 - `head` is the exact committed sha under review, so commit before each round.
 - For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
@@ -137,11 +137,11 @@ Read every bot line comment `pr:ship` lists and fix the real ones (back through 
 three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
-`mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/pr-shipping-protocol.md`).
+`mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
 `~/.local/state/dotfiles-v2/lockstep/`, read with `mise run sync:all --status`; pause pc with `mise run sync:hold --on`). Do not run
-the manual sync steps yourself; see "Lock-step sync" in `docs/pr-shipping-protocol.md`.
+the manual sync steps yourself; see "Lock-step sync" in `docs/shipping/lockstep-sync.md`.
 
 ## 9. Hard limits
 
@@ -154,7 +154,7 @@ env vars or secrets, use `set -x`, mutate mise install dirs (set `MISE_AUTO_INST
 End with a concise report holding:
 
 - `Research checked:` listing all eight canonical routes with `used` / `no-hit` / `failed` / `not-applicable`
-  (the same list as the `research` array in the Stage 1 report; definitions in `docs/pr-shipping-protocol.md`,
+  (the same list as the `research` array in the Stage 1 report; definitions in `docs/shipping/review-and-receipts.md`,
   skeleton from `agy-code-review-guard.py --print-template`): `local` (`git grep`, `rg --hidden`), `history`
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP), `ctx7` (`find-docs` skill),
   `exa` (`exa-search` skill), `firecrawl` (`firecrawl` skill), `last30days` (the `last30days:last30days`

@@ -32,7 +32,7 @@
           "note": "disables the deb datasource because Ubuntu 26.10 InRelease is SHA512-only"
         },
         {
-          "path": "docs/dependency-updates.md",
+          "path": "docs/deps/apt-pins.md",
           "note": "documents the manual apt pin flow (deps:apt-pin)"
         },
         {
@@ -54,7 +54,7 @@
           "note": "keeps mise pypi:* tool bumps out of the automerged group because Renovate's mise lock runs without uv and drops their locks/pypi-* uv graph"
         },
         {
-          "path": "docs/dependency-updates.md",
+          "path": "docs/deps/renovate.md",
           "note": "documents relocking a Renovate pypi branch with uv on PATH"
         }
       ]
