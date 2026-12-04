@@ -1,5 +1,6 @@
 """Read-only inventory of pc's bootstrap resources and runtime guards."""
 
+import datetime
 import http.client
 import ipaddress
 import json
@@ -14,6 +15,9 @@ import time
 from pathlib import Path
 from urllib.request import urlopen
 
+# Where the runner-orphans check reads process identity (a test points it at a fixture).
+PROC = Path("/proc")
+CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
@@ -576,9 +580,29 @@ def runner_memory_budget() -> str:
     return report
 
 
+def _process_identity(pid: str) -> tuple[str, int, float] | None:
+    """(boot id, start ticks, start epoch seconds) of a live process, or None.
+
+    The start time is /proc/<pid>/stat field 22 (clock ticks after boot); the command name
+    (field 2) may contain spaces and parentheses, so parse after its closing parenthesis.
+    """
+    try:
+        stat = (PROC / pid / "stat").read_text()
+        boot_id = (PROC / "sys/kernel/random/boot_id").read_text().strip()
+        btime = next(
+            int(line.split()[1])
+            for line in (PROC / "stat").read_text().splitlines()
+            if line.startswith("btime ")
+        )
+        ticks = int(stat.rpartition(")")[2].split()[19])
+    except OSError, ValueError, StopIteration, IndexError:
+        return None
+    return boot_id, ticks, btime + ticks / CLOCK_TICKS
+
+
 def _slot_process_alive(pid: str, slot: str = "") -> bool:
     try:
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        cmdline = (PROC / pid / "cmdline").read_bytes().split(b"\0")
     except OSError:
         return False
     if not any(part.endswith(b"gha-slot") for part in cmdline[:3]):
@@ -586,41 +610,97 @@ def _slot_process_alive(pid: str, slot: str = "") -> bool:
     return not slot or slot.encode() in cmdline
 
 
-def runner_orphans() -> str:
-    """Flag pc-x86-* containers that no live gha-slot process owns."""
-    rows = run(
-        "docker",
-        "ps",
-        "-a",
-        "--filter",
-        "name=^pc-x86-",
-        "--format",
-        '{{.Names}}|{{.State}}|{{index .Labels "gha-slot.round"}}',
-    ).stdout.splitlines()
-    orphans: list[str] = []
-    owned = 0
-    for row in filter(None, rows):
-        name, state, round_label = [*row.split("|", 2), "", ""][:3]
-        slot = ""
-        job = re.fullmatch(r"pc-x86-(.+)-\d{14}", name)
+def _created_epoch(created: str) -> float | None:
+    """Docker's RFC 3339 `Created` (nanosecond fraction, trailing Z) as epoch seconds."""
+    match = re.fullmatch(
+        r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z", str(created or "")
+    )
+    if not match:
+        return None
+    moment = datetime.datetime.fromisoformat(match.group(1) + "+00:00")
+    return moment.timestamp() + float("0." + (match.group(2) or "0"))
+
+
+def _owner_kind(container: dict) -> str:
+    """ "labelled", "legacy" or "" for a running container's owning gha-slot process.
+
+    A PID alone proves nothing: Linux reuses PIDs, so a stale container could match a later
+    round (or, for a warm step, another slot's process). Containers started by a launcher
+    that records the owner carry its boot id and process start time as labels, and both
+    must match the live process; the slot must match its command line. Containers created
+    before those labels existed are accepted only when their owner process started no
+    later than the container was created.
+    """
+    labels = container.get("Config", {}).get("Labels") or {}
+    name = str(container.get("Name", "")).lstrip("/")
+    job = re.fullmatch(r"pc-x86-(.+)-\d{14}", name)
+    warm = re.fullmatch(r"pc-x86-(.+)-warm-(\d+)", name)
+    named = job or warm
+    named_slot = named.group(1) if named else ""
+    slot = labels.get("gha-slot.slot", "")
+    if slot and named_slot and slot != named_slot:
+        return ""
+    slot = slot or named_slot
+    parts = labels.get("gha-slot.round", "").split("-")
+    pid = labels.get("gha-slot.owner-pid", "")
+    if not pid:
         if job:
-            slot = job.group(1)
-            parts = round_label.split("-")
-            pid = parts[1] if len(parts) == 3 and parts[1].isdigit() else ""
+            pid = parts[1] if len(parts) == 3 else ""
+        elif warm:
+            pid = warm.group(2)
         else:
-            match = re.fullmatch(r"pc-x86-.+-(\d+)", name)
-            pid = match.group(1) if match else ""
-        if state == "running" and pid and _slot_process_alive(pid, slot):
-            owned += 1
+            tail = re.fullmatch(r"pc-x86-.+-(\d+)", name)
+            pid = tail.group(1) if tail else ""
+    if not pid.isdigit() or not _slot_process_alive(pid, slot):
+        return ""
+    identity = _process_identity(pid)
+    if identity is None:
+        return ""
+    boot_id, ticks, started = identity
+    recorded_boot = labels.get("gha-slot.boot-id", "")
+    recorded_start = labels.get("gha-slot.owner-start", "")
+    if recorded_boot or recorded_start:
+        matches = recorded_boot == boot_id and recorded_start == str(ticks)
+        return "labelled" if matches else ""
+    created = _created_epoch(str(container.get("Created", "")))
+    return "legacy" if created is not None and started <= created else ""
+
+
+def runner_orphans() -> str:
+    """Flag pc-x86-* containers that no live gha-slot process instance owns."""
+    ids = run(
+        "docker", "ps", "-a", "--filter", "name=^pc-x86-", "--format", "{{.ID}}"
+    ).stdout.split()
+    containers: list[dict] = []
+    if ids:
+        # `docker ps --format` flattens .Labels into one string; inspect keeps the label map.
+        # Exit 1 only means a container vanished between the two calls.
+        inspected = run("docker", "inspect", *ids, accepted=(0, 1)).stdout
+        containers = json.loads(inspected or "[]")
+        if not containers:
+            raise ValueError("docker inspect returned no pc-x86 containers")
+    orphans: list[str] = []
+    kinds = {"labelled": 0, "legacy": 0}
+    for container in containers:
+        state = container.get("State", {}).get("Status", "")
+        kind = _owner_kind(container) if state == "running" else ""
+        if kind:
+            kinds[kind] += 1
         else:
-            orphans.append(f"{name} ({state})")
+            orphans.append(f"{str(container.get('Name', '')).lstrip('/')} ({state})")
     if orphans:
         raise ValueError(
             "pc-x86 containers without a live gha-slot owner: "
             + ", ".join(orphans)
             + "; verify the runner is idle and unregistered, then remove each by hand"
         )
-    return f"{owned} pc-x86 container(s), all owned by a live gha-slot process"
+    owned = kinds["labelled"] + kinds["legacy"]
+    note = (
+        f" ({kinds['legacy']} predate the owner labels; matched by start order)"
+        if kinds["legacy"]
+        else ""
+    )
+    return f"{owned} pc-x86 container(s), all owned by a live gha-slot process{note}"
 
 
 def apt_cache_route() -> str:

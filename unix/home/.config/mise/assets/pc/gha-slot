@@ -48,7 +48,15 @@ DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
 # A stop waits this long for a running job before the container is removed (the unit's TimeoutStopSec must exceed it).
 DRAIN_SECONDS=${GHA_SLOT_DRAIN_SECONDS:-300}
 # The unit's TimeoutStopSec (480) leaves 150 s after the drain for the delete retries and docker rm: cap the override.
-[[ "$DRAIN_SECONDS" =~ ^[0-9]+$ ]] && (( DRAIN_SECONDS <= 330 )) || DRAIN_SECONDS=330
+# Digits only (at most five) and normalised with base 10 first: bash arithmetic reads a leading zero as octal
+# ("0500" is 320, "08" is an error), while `timeout` reads the same string as decimal. Anything else gets the cap.
+if [[ "$DRAIN_SECONDS" =~ ^[0-9]{1,5}$ ]]; then
+  DRAIN_SECONDS=$((10#$DRAIN_SECONDS))
+  (( DRAIN_SECONDS <= 330 )) || DRAIN_SECONDS=330
+else
+  DRAIN_SECONDS=330
+fi
+PROC_ROOT=/proc
 STOPPING=0
 
 die() { echo "gha-slot: $*" >&2; exit 1; }
@@ -110,6 +118,20 @@ limits() { # resource and security limits shared by job, warm and test container
     --cap-drop ALL --security-opt no-new-privileges -u 1001:1001 -e USER=runner
   [ -n "$CPUSET" ] && printf '%s\n' --cpuset-cpus "$CPUSET"
   return 0
+}
+
+# Binds a container to the process instance that started it. A bare PID is not an identity: Linux reuses PIDs, so
+# the doctor's orphan check compares this boot id and process start time (/proc/<pid>/stat field 22, the 20th after
+# the closing parenthesis of the command name) with the live process, and the slot with its command line.
+owner_args() { # sets OWNER_ARGS (docker label arguments) for this process
+  local boot stat
+  local -a rest
+  boot=$(<"$PROC_ROOT/sys/kernel/random/boot_id") || die "cannot read the boot id"
+  stat=$(<"$PROC_ROOT/$$/stat") || die "cannot read this process's start time"
+  read -ra rest <<<"${stat##*) }"
+  [[ "${rest[19]:-}" =~ ^[0-9]+$ ]] || die "cannot parse this process's start time"
+  OWNER_ARGS=(--label "gha-slot.slot=$SLOT" --label "gha-slot.owner-pid=$$"
+              --label "gha-slot.owner-start=${rest[19]}" --label "gha-slot.boot-id=$boot")
 }
 
 volume_helper_limits() { # ownership helpers only chown or stat two volume roots
@@ -309,6 +331,7 @@ warm() {
           -e GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader -e GIT_CONFIG_VALUE_0)
   fi
   mapfile -t lim < <(limits)
+  owner_args
   # --init: PID 1 in the container passes SIGTERM on, so a slot stop during warm ends it instead of waiting.
   # Backgrounded and waited on so a trapped SIGTERM ends the step now instead of after the install.
   WARM_NAME="pc-x86-$SLOT-warm-$$"
@@ -317,7 +340,7 @@ warm() {
   # way; an unlabelled warm (manual `gha-slot warm`) adds on top and can overlap a live round.
   local warm_labels=()
   [[ "${WARM_SERVICE_ROUND:-0}" == 1 ]] && warm_labels=(--label "gha-slot.service-slot=$SLOT")
-  docker run --rm --init -e container=docker --name "$WARM_NAME" "${warm_labels[@]}" --network "$NET" $DNS_ARGS "${lim[@]}" --log-driver journald --log-opt "tag=gha-slot-$SLOT" \
+  docker run --rm --init -e container=docker --name "$WARM_NAME" "${warm_labels[@]}" "${OWNER_ARGS[@]}" --network "$NET" $DNS_ARGS "${lim[@]}" --log-driver journald --log-opt "tag=gha-slot-$SLOT" \
     -v "$TOOLS:/cache/mise" "${mounts[@]}" "${envs[@]}" --entrypoint bash "$IMAGE" -c '
       set -euo pipefail
       export MISE_DATA_DIR=/cache/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_STATE_DIR=/tmp/mise-state
@@ -651,37 +674,62 @@ once() {
       -H @- -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
       "$(cfg .github.api)$RUNNERS/$1" <<<"Authorization: Bearer $token"
   }
+  # Delete the JIT runner until GitHub answers 204 or 404 (gone), leaving the last HTTP status in `code`.
+  # $1 = attempts, $2 = pause between them; with "busy-stops" a 422 ends the loop at once, because a running job
+  # keeps the answer at 422 and only the caller can change that.
+  delete_until_gone() {
+    local attempts=$1 pause=$2 mode=${3:-} n
+    for (( n = 1; n <= attempts; n++ )); do
+      code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
+      [[ "$code" == 204 || "$code" == 404 ]] && return 0
+      [[ "$mode" == busy-stops && "$code" == 422 ]] && return 1
+      (( n < attempts )) && sleep "$pause"
+    done
+    return 1
+  }
   cleanup() { # safe to run twice, and scoped to this round's container and JIT runner
-    local failed=0 label code busy=0 target
+    local failed=0 label code busy=0 target waited
     # Deregister first. GitHub answers 204 for an idle runner and 404 for one that is already gone, so no job can
     # be assigned to it afterwards; 422 means it is running a job: then wait (bounded) for that job instead of
     # killing it. A JIT runner deletes itself when its job ends, so the second DELETE is normally a 404.
-    # 204 or 404 means it is gone, so only other failures are logged.
+    # 204 or 404 means it is gone; a transient failure (network, 5xx) is retried, then logged.
     if [ -n "$ROUND_CLEANUP_RID" ]; then
-      if ! code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ); then
-        echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID; remove it by hand" >&2
-        failed=1
+      if delete_until_gone 3 2 busy-stops; then
+        ROUND_CLEANUP_RID=
+      elif [[ "$code" == 422 ]]; then
+        busy=1
+        (( STOPPING )) || { echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is busy but the round is ending without a stop request; its job will be killed" >&2; failed=1; }
       else
-        case "$code" in
-          204|404) ROUND_CLEANUP_RID= ;;
-          422)
-            busy=1
-            (( STOPPING )) || { echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is busy but the round is ending without a stop request; its job will be killed" >&2; failed=1; } ;;
-          *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
-        esac
+        echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2
+        failed=1
       fi
     fi
     target=${ROUND_CLEANUP_CID:-$ROUND_CLEANUP_NAME}
     if (( busy )) && (( STOPPING )) && [[ -n "$target" ]]; then
       echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID is running a job; waiting up to ${DRAIN_SECONDS}s for it to finish" >&2
-      timeout --kill-after=5s "$DRAIN_SECONDS" docker wait "$target" >/dev/null 2>&1 || true
-      # GitHub can report the runner busy for a moment after its job ends, so retry the delete a few times.
-      local _
-      for _ in 1 2 3; do
-        code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
-        [[ "$code" == 204 || "$code" == 404 ]] && break
-        sleep 2
-      done
+      waited=0
+      timeout --kill-after=5s "$DRAIN_SECONDS" docker wait "$target" >/dev/null 2>&1 || waited=$?
+      if (( waited )); then
+        # The job outlived the drain (or docker wait failed). GitHub keeps answering 422 for a runner whose job
+        # container is alive, so stop the container first and only then retry the delete: every retry before that
+        # is wasted and leaves a stale registration behind.
+        echo "gha-slot $SLOT: the job did not finish within the drain; stopping its container before deregistering runner $ROUND_CLEANUP_RID" >&2
+        # (Only a container id is removed here; one known by name alone is label-checked by the removal below.)
+        if [[ -n "$ROUND_CLEANUP_CID" ]]; then
+          if docker rm -f "$ROUND_CLEANUP_CID" >/dev/null 2>&1; then
+            ROUND_CLEANUP_CID=
+            ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+          else
+            echo "gha-slot $SLOT: failed to remove container $ROUND_CLEANUP_CID" >&2
+            failed=1
+          fi
+        fi
+        # GitHub notices the dead job a moment later: retry for about 90 s of the 150 s the unit leaves after the drain.
+        delete_until_gone 18 5 || true
+      else
+        # GitHub can report the runner busy for a moment after its job ends, so retry the delete a few times.
+        delete_until_gone 3 2 || true
+      fi
       case "$code" in
         204|404) ROUND_CLEANUP_RID= ;;
         *) echo "gha-slot $SLOT: runner $ROUND_CLEANUP_RID still registered after the drain wait (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
@@ -736,6 +784,7 @@ once() {
   # On SIGTERM/SIGINT (systemctl stop or restart) clean up and leave. `gha-slot run` forwards one SIGTERM to this
   # process only (the unit uses KillMode=mixed); the long waits are backgrounded so the trap runs at once. Set
   # before the runner is registered, so a signal at any point of the round removes what it made.
+  owner_args
   trap finish EXIT; trap 'STOPPING=1; exit 130' INT; trap 'STOPPING=1; exit 143' TERM
   TOKEN=$(app_token) || die "cannot get the runner registration token"
   if [[ "$REPO" == toolchains ]]; then
@@ -758,7 +807,7 @@ once() {
     # service round while adding manual containers independently.
     args+=(--label "gha-slot.service-slot=$SLOT")
   fi
-  args+=(--label "gha-slot.round=$round_id")
+  args+=(--label "gha-slot.round=$round_id" "${OWNER_ARGS[@]}")
   # The runner reads its single-use config from ACTIONS_RUNNER_INPUT_JITCONFIG, so the config is in no process's
   # argv (ps), on the host or in the container. The listener removes the variable from its environment when it
   # reads its settings at startup (actions/runner CommandSettings.cs), before it starts any job (upstream code, not
@@ -784,6 +833,8 @@ test_run() { # $1 = name suffix, rest = bash script; a job-shaped container with
   ensure_volumes
   mapfile -t args < <(job_args "pc-x86-$SLOT-$suffix-$$")
   args=("${args[@]/#-d/--rm}")
+  owner_args
+  args+=("${OWNER_ARGS[@]}")
   docker "${args[@]}" --entrypoint bash "$IMAGE" -c "$SEED $*"
 }
 
@@ -1000,7 +1051,7 @@ case "${1:-}" in
     # The unit uses KillMode=mixed: systemd signals only this loop, which forwards one SIGTERM to the round so the
     # round (not systemd) removes its container and deregisters its runner, then leaves. (With the default
     # control-group mode every process got SIGTERM at once, twice, and cleanup was cut short.)
-    stopping=0 child=0 sleeper=0
+    stopping=0 child=0 sleeper=0 stop_rc=0
     on_stop() {
       (( stopping )) && return 0
       stopping=1
@@ -1024,7 +1075,7 @@ case "${1:-}" in
         kill -0 "$child" 2>/dev/null || break
       done
       child=0
-      (( stopping )) && break
+      if (( stopping )); then stop_rc=$rc; break; fi
       if (( rc )); then
         echo "gha-slot $slot: round failed with status $rc; retry in 30 s" >&2
         sleep 30 & sleeper=$!
@@ -1033,6 +1084,11 @@ case "${1:-}" in
         sleeper=0
       fi
     done
-    exit 143 ;;
+    # A stop is a clean 143 (the unit counts 130 and 143 as success), unless the round's cleanup failed (it then
+    # exits 1): report that status so the unit shows failed instead of hiding a stale runner or container.
+    case "$stop_rc" in
+      0|130|143) exit 143 ;;
+      *) echo "gha-slot $slot: the stopping round exited with status $stop_rc; its cleanup was incomplete" >&2; exit "$stop_rc" ;;
+    esac ;;
   *) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'; exit 2 ;;
 esac

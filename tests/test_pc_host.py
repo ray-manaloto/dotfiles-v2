@@ -939,47 +939,255 @@ def test_doctor_runner_memory_budget_rejects_empty_checker_report(
         pc_stack_doctor.runner_memory_budget()
 
 
-def _orphan_rows(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, rows: str
-):
-    monkeypatch.setattr(
-        pc_stack_doctor,
-        "run",
-        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout=rows),
-    )
-    monkeypatch.setattr(
-        pc_stack_doctor, "_slot_process_alive", lambda pid, slot="": pid == "4242"
-    )
+BOOT = "0b0f4c1e-boot-a"
+BTIME = 1_800_000_000
+CLK_TCK = 100
 
 
-def test_doctor_runner_orphans_accepts_containers_owned_by_a_live_slot(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+def _iso(epoch: float) -> str:
+    import datetime
+
+    when = datetime.datetime.fromtimestamp(epoch, datetime.UTC)
+    return when.strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+
+
+def _fake_proc(
+    root: Path, procs: dict[int, tuple[bytes, int]], boot: str = BOOT
+) -> Path:
+    """A /proc fixture: pid -> (cmdline, start ticks after boot)."""
+    (root / "sys/kernel/random").mkdir(parents=True)
+    (root / "sys/kernel/random/boot_id").write_text(boot + "\n")
+    (root / "stat").write_text(f"cpu  1 2 3\nbtime {BTIME}\n")
+    for pid, (cmdline, start) in procs.items():
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "cmdline").write_bytes(cmdline)
+        # comm may contain spaces and parentheses; field 22 is the 20th after the last ")"
+        fields = ["S", *["0"] * 18, str(start), *["0"] * 5]
+        (root / str(pid) / "stat").write_text(
+            f"{pid} (gha (slot) x) {' '.join(fields)}\n"
+        )
+    return root
+
+
+def _slot_cmd(slot: str, verb: str = "once") -> bytes:
+    return f"/bin/bash\0/usr/local/sbin/gha-slot\0{verb}\0{slot}\0service\0".encode()
+
+
+def _container(
+    name: str,
+    *,
+    state: str = "running",
+    created: float = BTIME + 100,
+    labels: dict[str, str] | None = None,
+) -> dict[str, object]:
+    return {
+        "Name": f"/{name}",
+        "State": {"Status": state},
+        "Created": _iso(created),
+        "Config": {"Labels": labels or {}},
+    }
+
+
+def _owner_labels(slot: str, pid: int, start: int, boot: str = BOOT) -> dict[str, str]:
+    return {
+        "gha-slot.slot": slot,
+        "gha-slot.owner-pid": str(pid),
+        "gha-slot.owner-start": str(start),
+        "gha-slot.boot-id": boot,
+        "gha-slot.round": f"1796-{pid}-77",
+    }
+
+
+def _doctor_fixture(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    containers: list[dict[str, object]],
+    procs: dict[int, tuple[bytes, int]],
+    boot: str = BOOT,
 ) -> None:
-    _orphan_rows(
+    monkeypatch.setattr(
+        pc_stack_doctor, "PROC", _fake_proc(tmp_path / "proc", procs, boot)
+    )
+    monkeypatch.setattr(pc_stack_doctor, "CLOCK_TICKS", CLK_TCK)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[:2] == ("docker", "ps"):
+            ids = "".join(f"id{i}\n" for i, _ in enumerate(containers))
+            return subprocess.CompletedProcess(args, 0, stdout=ids)
+        assert args[:2] == ("docker", "inspect"), args
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(containers))
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+
+
+def test_doctor_runner_orphans_accepts_labelled_containers_of_the_live_owner(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(
         pc_stack_doctor,
         monkeypatch,
-        "pc-x86-glaze-20261203201433|running|1796-4242-77\n"
-        "pc-x86-glaze-warm-4242|running|\n",
+        tmp_path,
+        [
+            _container(
+                "pc-x86-hft-challenges-20261203201433",
+                labels=_owner_labels("hft-challenges", 4242, 1000),
+            ),
+            _container(
+                "pc-x86-hft-challenges-warm-4242",
+                labels=_owner_labels("hft-challenges", 4242, 1000),
+            ),
+        ],
+        {4242: (_slot_cmd("hft-challenges"), 1000)},
     )
-    assert pc_stack_doctor.runner_orphans().startswith("2 pc-x86 container(s)")
+
+    assert pc_stack_doctor.runner_orphans() == (
+        "2 pc-x86 container(s), all owned by a live gha-slot process"
+    )
+
+
+def test_doctor_runner_orphans_rejects_a_reused_pid_for_a_job_container(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The stale container's owner (start tick 1000) is gone; Linux handed PID 4242 to a later
+    # gha-slot round for the same slot (start tick 90000).
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203154949",
+                labels=_owner_labels("glaze", 4242, 1000),
+            )
+        ],
+        {4242: (_slot_cmd("glaze"), 90000)},
+    )
+
+    with pytest.raises(ValueError, match=r"pc-x86-glaze-20261203154949 \(running\)"):
+        pc_stack_doctor.runner_orphans()
+
+
+def test_doctor_runner_orphans_rejects_a_warm_container_owned_by_another_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-warm-4242", labels=_owner_labels("glaze", 4242, 1000)
+            ),
+            _container("pc-x86-glaze-warm-4243"),
+        ],
+        {
+            4242: (_slot_cmd("hft"), 1000),  # same start, wrong slot
+            4243: (_slot_cmd("hft"), 100),  # legacy container, wrong slot
+        },
+    )
+
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    assert "pc-x86-glaze-warm-4242" in str(error.value)
+    assert "pc-x86-glaze-warm-4243" in str(error.value)
+
+
+def test_doctor_runner_orphans_rejects_a_container_from_a_previous_boot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203154949",
+                labels=_owner_labels("glaze", 4242, 1000, boot="previous-boot"),
+            )
+        ],
+        {4242: (_slot_cmd("glaze"), 1000)},
+    )
+
+    with pytest.raises(ValueError, match="pc-x86-glaze-20261203154949"):
+        pc_stack_doctor.runner_orphans()
+
+
+def test_doctor_runner_orphans_checks_legacy_containers_by_start_order(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Containers created before the identity labels shipped carry only the round label. Their
+    # owner must have started before the container was created; a later process holds a reused PID.
+    created = (
+        BTIME + 50
+    )  # the owner (start tick 1000 = +10 s) predates it; tick 9000 (+90 s) does not
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203201433",
+                created=created,
+                labels={"gha-slot.round": "1796-4242-77"},
+            ),
+            _container(
+                "pc-x86-glaze-20261203201434",
+                created=created,
+                labels={"gha-slot.round": "1796-4243-78"},
+            ),
+        ],
+        {4242: (_slot_cmd("glaze"), 1000), 4243: (_slot_cmd("glaze"), 9000)},
+    )
+
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    message = str(error.value)
+    assert "20261203201434" in message
+    assert "20261203201433" not in message
 
 
 def test_doctor_runner_orphans_flags_dead_owner_and_exited_containers(
-    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _orphan_rows(
+    _doctor_fixture(
         pc_stack_doctor,
         monkeypatch,
-        "pc-x86-glaze-20261203154949|running|1796-9999-77\n"
-        "pc-x86-hft-20261203154950|exited|1796-4242-78\n"
-        "pc-x86-glaze-20261203201433|running|1796-4242-79\n",
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203154949",
+                labels=_owner_labels("glaze", 9999, 1000),
+            ),
+            _container(
+                "pc-x86-hft-20261203154950",
+                state="exited",
+                labels=_owner_labels("hft", 4242, 1000),
+            ),
+            _container(
+                "pc-x86-glaze-20261203201433",
+                labels=_owner_labels("glaze", 4242, 1000),
+            ),
+        ],
+        {4242: (_slot_cmd("glaze"), 1000)},
     )
+
     with pytest.raises(ValueError) as error:
         pc_stack_doctor.runner_orphans()
     message = str(error.value)
     assert "pc-x86-glaze-20261203154949 (running)" in message
     assert "pc-x86-hft-20261203154950 (exited)" in message
     assert "20261203201433" not in message
+
+
+def test_doctor_runner_orphans_with_no_containers_passes(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
+
+    assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
 
 
 def test_doctor_registers_the_runner_orphans_check() -> None:
@@ -989,20 +1197,28 @@ def test_doctor_registers_the_runner_orphans_check() -> None:
     assert '("runner-orphans", runner_orphans)' in source
 
 
+def test_doctor_lists_containers_with_a_format_docker_ps_supports() -> None:
+    # `docker ps --format` exposes .Labels as one "k=v,k=v" string, so indexing it fails at
+    # runtime ("cannot index slice/array with type string"); the doctor must not do that.
+    source = (
+        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
+    ).read_text()
+    assert "index .Labels" not in source
+
+
 def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    (tmp_path / "10").mkdir()
-    (tmp_path / "10" / "cmdline").write_bytes(
-        b"/bin/bash\0/usr/local/sbin/gha-slot\0once\0glaze\0service\0"
-    )
-    (tmp_path / "11").mkdir()
-    (tmp_path / "11" / "cmdline").write_bytes(b"/usr/bin/vim\0notes.txt\0")
-    real_path = pc_stack_doctor.Path
     monkeypatch.setattr(
         pc_stack_doctor,
-        "Path",
-        lambda value: real_path(str(value).replace("/proc", str(tmp_path), 1)),
+        "PROC",
+        _fake_proc(
+            tmp_path / "proc",
+            {
+                10: (_slot_cmd("glaze"), 1),
+                11: (b"/usr/bin/vim\0notes.txt\0", 1),
+            },
+        ),
     )
 
     assert pc_stack_doctor._slot_process_alive("10", "glaze")
