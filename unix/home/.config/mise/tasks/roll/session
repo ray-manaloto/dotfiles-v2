@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+#MISE description="Print the resume ID verified for one live Herdr terminal"
+#USAGE arg "<address>" help="Local Herdr terminal address"
+set -euo pipefail
+
+lib_dir="$(cd "$(dirname "$0")/../../lib" && pwd -P)"
+repo_root="$(git -C "${lib_dir}" rev-parse --show-toplevel)"
+common_dir="$(git -C "${lib_dir}" rev-parse --path-format=absolute --git-common-dir)"
+python="${repo_root}/.venv/bin/python"
+[[ -x ${python} ]] || python="${common_dir%/*}/.venv/bin/python"
+exec "${python}" -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from herdr_roll.graph import build_terminal
+from herdr_roll.herdr import LiveClient
+address = sys.argv[2]
+live = LiveClient()
+if address not in live.terminals:
+    sys.exit("no such live terminal")
+session = build_terminal(live, address, None).session_id
+if not session:
+    sys.exit("cannot identify the active session")
+print(session)
+' "${lib_dir}" "${usage_address:?terminal address required}"
