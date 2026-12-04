@@ -114,7 +114,11 @@ def test_trash_moves_symlink_not_target(pc_trash: ModuleType, home: Path) -> Non
         "~/.local/share/Trash/files/old",
     ],
 )
-def test_trash_refuses(pc_trash: ModuleType, home: Path, raw: str) -> None:
+def test_trash_refuses(
+    pc_trash: ModuleType, home: Path, raw: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pytest's tmp_path can itself sit under /tmp, which is now a trashable root.
+    monkeypatch.setattr(pc_trash, "TMP_ROOTS", ())
     (home.parent / "outside").mkdir()
     before = sorted(p.relative_to(home.parent) for p in home.parent.rglob("*"))
     with pytest.raises((ValueError, OSError)):
