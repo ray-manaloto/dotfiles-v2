@@ -460,7 +460,19 @@ allows (section 2, trashing other partitions "into the home trash directory").
 Across filesystems the script copies the tree, compares every entry and file
 byte, and removes the source only after the copy matches; a failed copy leaves
 the source in place. A per-volume `/tmp/.Trash-$uid` would vanish with the
-tmpfs, so it is not used. Quote the path. If your shell expands `~` to the local home, the
+tmpfs, so it is not used.
+
+The script holds the target by directory file descriptors rather than by path. It
+opens each component from the allowed root (`$HOME`, `/tmp` or `/var/tmp`) with
+`O_DIRECTORY|O_NOFOLLOW` and does every stat, rename, read and unlink with `dir_fd=`
+(`os.fwalk` for the copy and the verify). It records the device and inode of each
+ancestor and of the target, and re-checks them immediately before the rename and
+before it removes the source after a cross-device copy. If an ancestor or the
+target was swapped in between, it aborts with `identity changed` and moves nothing.
+A cross-device source that changes after the verified copy stays in place and the
+copy stays in the Trash.
+
+Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
 
 Agents use this task because dcg blocks `ssh pc 'mv ... Trash'`. See
