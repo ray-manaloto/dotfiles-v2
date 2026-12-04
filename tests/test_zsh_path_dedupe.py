@@ -19,7 +19,7 @@ ZSHRC_D = (
 # the copy the inherited PATH already holds (`typeset -U path` does not dedupe scalar assignments).
 FAKE_MISE = """#!/bin/sh
 if [ "$1" = activate ]; then
-  echo "export PATH='/opt/llvm/bin:/opt/tools/bin:$PATH'"
+  printf '%s\\n' 'export PATH="/opt/llvm/bin:/opt/tools/bin:$PATH"'
 fi
 """
 
