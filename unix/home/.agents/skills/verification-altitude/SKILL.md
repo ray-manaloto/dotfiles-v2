@@ -36,7 +36,7 @@ repo that violates the check, `expect.txt` names the substring the failure must
 print. The hk step `check-canaries` runs the registered check against each fixture and
 requires a non-zero exit with that substring. Any registered check missing a canary is
 listed in `uncovered.txt`; a new check enters with its canary, and the step refuses a name
-added to the list since `origin/main`. The runner takes a simple argv `run` command.
+added to the list since `origin/main`. A check already on `origin/main` without a canary only warns, so a concurrent merge never fails your branch. The runner takes a simple argv `run` command.
 
 Done when `mise exec -- hk check --all --step check-canaries` is green and your check has a canary (or an entry in
 `uncovered.txt` that an existing reduction step already owns).

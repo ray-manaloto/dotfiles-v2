@@ -79,3 +79,10 @@ def test_altitude_lint_flags_added_config_reader_only() -> None:
 def test_baseline_names_parse_and_missing_baseline(tmp_path: Path) -> None:
     assert canaries.parse_names("# c\nfoo # t\n\nbar\n") == {"foo", "bar"}
     assert canaries.baseline_names(tmp_path) is None
+
+
+def test_main_checks_is_none_without_origin_main(tmp_path: Path) -> None:
+    assert canaries.main_checks(tmp_path) is None
+    assert canaries.checks_from(
+        {"doctor": {"checks": {"a": {"run": "x"}, "b": 1}}}
+    ) == {"a": "x"}

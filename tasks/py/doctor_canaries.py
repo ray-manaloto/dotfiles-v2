@@ -28,7 +28,27 @@ TIMEOUT_SECONDS = 60
 
 
 def registered_checks(repo: Path) -> dict[str, str]:
-    data = tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8"))
+    return checks_from(tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8")))
+
+
+def main_checks(repo: Path) -> set[str] | None:
+    """Doctor checks registered on origin/main, or None when that ref cannot be read."""
+    proc = subprocess.run(
+        ["git", "show", "origin/main:mise.toml"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        return set(checks_from(tomllib.loads(proc.stdout)))
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def checks_from(data: dict) -> dict[str, str]:
     checks = data.get("doctor", {}).get("checks", {})
     return {
         name: spec["run"]
@@ -113,11 +133,19 @@ def main() -> int:
         problem = run_canary(repo, case.name, checks[case.name], case)
         if problem:
             problems.append(problem)
+    on_main = main_checks(repo)
+    notes: list[str] = []
     for name in sorted(set(checks) - covered - listed):
-        problems.append(
+        msg = (
             f"{name}: registered check has no canary; add tests/fixtures/doctor-canaries/{name}/ "
             f"(tree/ + expect.txt) instead of listing it in {UNCOVERED}"
         )
+        # A check already on origin/main came from another PR: warn, so a concurrent merge never
+        # fails this branch (an unreadable ref cannot tell, so it warns too). A check this branch introduces must ship with its canary.
+        if on_main is None or name in on_main:
+            notes.append(f"WARN {msg}")
+        else:
+            problems.append(msg)
     base = baseline_names(repo)
     if base is not None:
         for name in sorted(listed - base):
@@ -134,6 +162,8 @@ def main() -> int:
     if problems:
         sys.stderr.write("\n".join(f"doctor-canaries: {p}" for p in problems) + "\n")
         return 1
+    for note in notes:
+        sys.stdout.write(f"doctor-canaries: {note}\n")
     sys.stdout.write(
         f"doctor-canaries: {len(cases)} checks fail on their known-bad fixture; "
         f"{len(listed)} still uncovered (ratchet in {UNCOVERED})\n"
