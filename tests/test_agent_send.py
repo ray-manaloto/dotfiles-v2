@@ -46,11 +46,19 @@ def status():
     return state
 
 
+hang = plan.get("hang_after", {})
+if argv[0] in hang:
+    seen = plan.setdefault("calls", {})
+    seen[argv[0]] = seen.get(argv[0], 0) + 1
+    save()
+    if seen[argv[0]] > hang[argv[0]]:
+        time.sleep(3600)  # a hung hc: only the caller's own timeout can end this
 if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     plan["get_fail"] -= 1
     save()
     sys.exit(1)
 if argv[0] == "get":
+    time.sleep(plan.get("get_delay", 0))
     state = status()
     body = {"address": argv[1], "state": "live", "status": {"app": plan.get("app", "codex"), "state": state}}
     if state == "blocked":
@@ -87,7 +95,9 @@ def env(tmp_path):
     message.write_text("Do the thing.\n")
     spawned = []
 
-    def set_plan(states, send_rc=(0,), app="codex", get_fail=0):
+    def set_plan(
+        states, send_rc=(0,), app="codex", get_fail=0, hang_after=None, get_delay=0
+    ):
         tmp = bindir / "plan.next"
         tmp.write_text(
             json.dumps(
@@ -96,6 +106,8 @@ def env(tmp_path):
                     "send_rc": list(send_rc),
                     "app": app,
                     "get_fail": get_fail,
+                    "hang_after": hang_after or {},
+                    "get_delay": get_delay,
                 }
             )
         )
@@ -107,13 +119,15 @@ def env(tmp_path):
         send_rc=(0,),
         app="codex",
         get_fail=0,
+        hang_after=None,
+        get_delay=0,
         extra_env=None,
         background=False,
         ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
-            set_plan(states, send_rc, app, get_fail)
+            set_plan(states, send_rc, app, get_fail, hang_after, get_delay)
         environment = dict(
             os.environ,
             HOME=str(home),
@@ -609,3 +623,257 @@ def test_inherited_sighup_ignore_is_kept(env):
     env.set_plan(["idle"])
     assert proc.wait(timeout=30) == 0
     assert [r["outcome"] for r in env.receipts()] == ["delivered"]
+
+
+def _tree_hash(root):
+    """Names, modes, mtimes and bytes of everything under root."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        info = path.lstat()
+        digest.update(
+            f"{path.relative_to(root)}|{info.st_mode}|{info.st_mtime_ns}".encode()
+        )
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _stale_scratch(tmp_path):
+    scratch = tmp_path / "scratch-state"
+    pending = scratch / "agent-send/pending"
+    pending.mkdir(parents=True)
+    stale = pending / ".cancel-tmp-x"
+    stale.write_text("old\n")
+    old = time.time() - 3600
+    os.utime(stale, (old, old))
+    return scratch, stale
+
+
+# G4b F1: --report is READ-ONLY, even against a caller-selected state dir.
+def test_report_leaves_state_dir_untouched(env, tmp_path):
+    scratch, stale = _stale_scratch(tmp_path)
+    before = _tree_hash(scratch)
+    result = env.run(
+        "--report", "--json", extra_env={"AGENT_SEND_STATE_DIR": str(scratch)}
+    )
+    assert result.returncode == 0, result.stderr
+    assert stale.exists(), "--report deleted a stale .cancel-tmp-* file"
+    assert _tree_hash(scratch) == before
+
+
+def test_report_source_has_no_mutating_calls():
+    """Static guard: nothing reachable from report() writes, deletes or creates."""
+    import ast
+
+    tree = ast.parse(SCRIPT.read_text())
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    forbidden = {
+        "unlink",
+        "rmdir",
+        "mkdir",
+        "touch",
+        "write_text",
+        "write_bytes",
+        "replace",
+        "rename",
+        "remove",
+        "truncate",
+        "utime",
+        "chmod",
+        "receipt",
+        "append_line",
+        "private_dir",
+        "defer",
+        "reap_cancel_tmp",
+        "NamedTemporaryFile",
+    }
+    seen, todo = set(), ["report"]
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in funcs:
+            continue
+        seen.add(name)
+        for node in ast.walk(funcs[name]):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+            if called == "write" and "stdout" in ast.dump(fn):
+                continue  # the report's own output
+            assert called != "write", f"{name}() writes"
+            assert called not in forbidden, f"{name}() calls {called}"
+            todo.append(called)
+    assert {"report", "read_receipts", "lock_is_free"} <= seen
+
+
+def test_cancel_reaps_stale_cancel_temp_files(env, tmp_path):
+    scratch, stale = _stale_scratch(tmp_path)
+    env.run(
+        "--cancel",
+        "20260101T000000.000000000-t1",
+        extra_env={"AGENT_SEND_STATE_DIR": str(scratch)},
+    )
+    assert not stale.exists()
+
+
+def test_state_dir_must_be_absolute(env):
+    result = env.run("--report", extra_env={"AGENT_SEND_STATE_DIR": "relative/dir"})
+    assert result.returncode != 0 and "absolute" in result.stderr
+
+
+# G4b F2: --when-idle is bounded by its TTL even when hc itself hangs.
+@pytest.mark.parametrize(
+    "hang_after",
+    [{"wait": 0}, {"get": 1}, {"get": 0}],
+    ids=["hc-wait-hangs", "hc-get-hangs-in-loop", "hc-get-hangs-first"],
+)
+def test_when_idle_ttl_bounds_a_hung_hc(env, hang_after):
+    started = time.monotonic()
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "3s",
+        states=["working"],
+        hang_after=hang_after,
+    )
+    elapsed = time.monotonic() - started
+    assert result.returncode == 124, result.stderr
+    assert elapsed < 8, f"returned after {elapsed:.1f}s for a 3s TTL"
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["expired"]
+    assert not list((env.state / "agent-send/pending").glob("*"))
+
+
+HC_FAST = {"AGENT_SEND_HC_TIMEOUT": "1"}
+
+
+def test_immediate_send_hung_get_is_a_clean_refusal(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        states=["working"],
+        hang_after={"get": 1},
+        extra_env=HC_FAST,
+    )
+    assert result.returncode != 0 and "Traceback" not in result.stderr
+    assert "did not answer" in result.stderr
+    assert env.lines("typed.jsonl") == []
+
+
+@pytest.mark.parametrize("extra", [[], ["--when-idle", "--ttl", "30s"]])
+def test_hung_send_records_error_receipt(env, extra):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        *extra,
+        states=["idle"],
+        hang_after={"send": 0},
+        extra_env=HC_FAST,
+    )
+    assert result.returncode == 69, result.stderr
+    assert "Traceback" not in result.stderr
+    assert [r["outcome"] for r in env.receipts()] == ["error"]
+    assert not list((env.state / "agent-send/pending").glob("*"))
+
+
+# G4d F1: the deferred send is capped by what is left of the TTL.
+def test_when_idle_send_is_capped_by_the_ttl(env):
+    started = time.monotonic()
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "3s",
+        states=["idle"],
+        hang_after={"send": 0},
+    )  # default 15 s hc timeout: only the TTL cap ends the hung send in time
+    elapsed = time.monotonic() - started
+    assert result.returncode == 69, result.stderr
+    assert elapsed < 6, f"returned after {elapsed:.1f}s for a 3s TTL"
+    assert "Traceback" not in result.stderr
+    assert "resend" not in result.stderr.lower()
+    assert [r["outcome"] for r in env.receipts()] == ["error"]
+    assert not list((env.state / "agent-send/pending").glob("*"))
+
+
+# G4d F3: one TTL budget covers the first lookup and the wait (the #525 fix).
+def test_first_lookup_spends_the_same_ttl_budget(env):
+    started = time.monotonic()
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "5s",
+        states=["working"],
+        get_delay=2,
+    )
+    elapsed = time.monotonic() - started
+    assert result.returncode == 124, result.stderr
+    assert elapsed < 6.3, f"{elapsed:.1f}s: the first lookup was not charged to the TTL"
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["expired"]
+
+
+# G4d F2: a bad AGENT_SEND_HC_TIMEOUT is a clean usage error, and only on hc paths.
+BAD_TIMEOUTS = ["abc", "0", "-1", "nan", "inf", "1e999"]
+
+
+@pytest.mark.parametrize("value", BAD_TIMEOUTS)
+def test_bad_hc_timeout_is_a_usage_error_for_a_send(env, value):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        extra_env={"AGENT_SEND_HC_TIMEOUT": value},
+    )
+    assert result.returncode == 64, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "AGENT_SEND_HC_TIMEOUT" in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+    assert env.lines("typed.jsonl") == []
+
+
+@pytest.mark.parametrize("value", BAD_TIMEOUTS)
+def test_bad_hc_timeout_leaves_report_working(env, value):
+    result = env.run("--report", extra_env={"AGENT_SEND_HC_TIMEOUT": value})
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+# G4d F3: a hung `hc interrupt` still leaves a receipt.
+def test_hung_interrupt_records_error_receipt(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--interrupt",
+        states=["working"],
+        hang_after={"interrupt": 0},
+        extra_env=HC_FAST,
+    )
+    assert result.returncode == 69, result.stderr
+    assert "Traceback" not in result.stderr
+    assert [r["outcome"] for r in env.receipts()] == ["error"]
+    assert env.lines("typed.jsonl") == []
+
+
+@pytest.mark.parametrize("value", ["abc", "0"])
+def test_bad_hc_timeout_does_not_break_cancel(env, value):
+    result = env.run(
+        "--cancel",
+        "20260101T000000.000000000-t1",
+        extra_env={"AGENT_SEND_HC_TIMEOUT": value},
+    )
+    assert "Traceback" not in result.stderr
+    assert "AGENT_SEND_HC_TIMEOUT" not in result.stderr
