@@ -228,6 +228,14 @@ def known_gap_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
     return errors
 
 
+# The only agent publish paths (D93): every target's live settings must allow them outright.
+SANCTIONED_ALLOWS = (
+    "Bash(mise run pr:ship *)",
+    "Bash(mise run proof:publish *)",
+    "Bash(mise run release:tag *)",
+)
+
+
 def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
     """The live settings file must carry every managed permission rule (deny beats allow, so a stale deny hurts)."""
     errors = []
@@ -242,6 +250,14 @@ def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
                     f"claude-permission-corpus: {live_label}: permissions.{kind} lacks managed rule {rule!r}; "
                     "apply the managed settings on this host (`mise dotfiles apply`)"
                 )
+    allowed = live_perm.get("allow")
+    allowed = set(allowed) if isinstance(allowed, list) else set()
+    errors.extend(
+        f"claude-permission-drift: {live_label}: lacks sanctioned allow {rule!r}; without it every "
+        "publish asks the owner to approve it. Apply the managed settings on this host (`mise dotfiles apply`)"
+        for rule in SANCTIONED_ALLOWS
+        if rule not in allowed
+    )
     errors.extend(unanchored_deny_errors(live_label, live_perm))
     return errors
 

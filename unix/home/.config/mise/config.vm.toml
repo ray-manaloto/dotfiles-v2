@@ -20,6 +20,7 @@ dotfile_groups = [
   "zsh",
   "jouet-rules",
   "agents-skills",
+  "claude-mods",
 ]
 
 [bootstrap.packages]
