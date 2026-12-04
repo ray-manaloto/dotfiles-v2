@@ -41,7 +41,7 @@ if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ || ! ${ref} =~ ^[A-Za-z0-9][A-Z
 	exit 64
 fi
 # cpp:cert runs from the repo root, so pin a relative --shipkit to the caller's cwd now.
-shipkit="$(cd "${shipkit}" && pwd)"
+shipkit="$(CDPATH='' cd -- "${shipkit}" && pwd)"
 no_sync=false
 [[ ${usage_no_sync:-false} != true ]] || no_sync=true
 # --no-sync checks the guest as it is, so a pin would be silently ignored.
