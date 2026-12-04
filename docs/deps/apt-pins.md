@@ -93,6 +93,30 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.
+- **Snapshot outages fail early and clearly**: snapshot.ubuntu.com sometimes answers
+  with 5xx for minutes. The shared `10-retries` apt.conf (and the `-o` flags on the
+  Dockerfile's direct `apt-get` lines) sets `Acquire::Retries "8"` with exponential
+  backoff capped at `Acquire::Retries::Delay::Maximum "60"` (about 3 minutes per
+  index), and `APT::Update::Error-Mode "any"`. Without that mode apt only warns when
+  an index still fails after its retries, and the install then reports the misleading
+  `Unable to locate package`. Before each image phase's `mise bootstrap`,
+  [`apt-snapshot-preflight.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh)
+  probes the pinned suites' `InRelease` and the base suite's
+  `main/binary-<arch>/Packages` index, then one small pool `.deb` named by that
+  index, with the same retry budget, and stops with
+  `snapshot.ubuntu.com <id> unavailable (HTTP NNN); retry later`. It never changes
+  the pin or falls back to another mirror. It is skipped with `DOTFILES_APT_CACHE`,
+  because the cache may still serve the files. The retries also cover each `.deb`
+  download, so a degradation that starts mid-install (502/503 on `pool/`) is retried
+  per package. Each phase 1a package bootstrap then runs under
+  [`apt-snapshot-guard.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-guard.sh),
+  a deadline (`DOTFILES_APT_DEADLINE`, default 1200 s; a healthy phase takes 1 to 3
+  minutes) that turns a slow-but-up snapshot crawl or an exhausted `.deb` retry into
+  `snapshot.ubuntu.com <id> unavailable (...); retry later`, and leaves any other
+  install failure with its own message. `10-retries` stays in the image, so
+  an `apt-get update` inside a running container also retries for minutes and then
+  fails on any missing index instead of warning. The `cpp26-core` doctor check pins
+  all of this.
 - **Stale snapshots never pass silently**: a snapshot pin freezes Ubuntu security
   fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
   after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
