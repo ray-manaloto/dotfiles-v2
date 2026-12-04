@@ -818,7 +818,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pytest"] = (pytestStep) {
     stdin = "{{hook_stdin}}"
     check =
-      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || uv run --offline --locked pytest -n auto"
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || python3 -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
   }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]

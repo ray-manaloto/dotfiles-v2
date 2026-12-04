@@ -7897,6 +7897,92 @@ def _dns_system_servers() -> list[str]:
     return list(dict.fromkeys(found))
 
 
+HOST_LOAD_FACTOR = 2.0
+HOST_LOAD_TOP = 15
+
+
+def _repo_family(repo_root: Path) -> str:
+    """The main checkout's directory name; worktrees are siblings named `<main>-<slug>`."""
+    name = "dotfiles-v2"
+    if repo_root.name == name or repo_root.name.startswith(name + "-"):
+        return name
+    return repo_root.name
+
+
+def _load_top_worktrees(family: str) -> list[str]:
+    """Checkout directories (`<family>` or `<family>-<slug>`) holding the busiest processes' cwd, summed %CPU."""
+    try:
+        listing = subprocess.run(
+            ["ps", "-Ao", "pid=,pcpu="],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        ).stdout
+    except OSError, subprocess.SubprocessError:
+        return []
+    rows: list[tuple[float, str]] = []
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit():
+            try:
+                rows.append((float(parts[1]), parts[0]))
+            except ValueError:
+                continue
+    totals: dict[str, float] = {}
+    deadline = (
+        time.monotonic() + 20.0
+    )  # lsof is slowest exactly when this runs; stay inside the doctor timeout
+    for cpu, pid in sorted(rows, reverse=True)[:HOST_LOAD_TOP]:
+        if time.monotonic() > deadline:
+            break
+        try:
+            cwd = subprocess.run(
+                ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            ).stdout
+        except OSError, subprocess.SubprocessError:
+            continue
+        for field in cwd.splitlines():
+            if field.startswith("n"):
+                for part in Path(field[1:]).parts:
+                    if part == family or part.startswith(family + "-"):
+                        totals[part] = totals.get(part, 0.0) + cpu
+                        break
+    return [
+        f"{name} {cpu:.0f}%"
+        for name, cpu in sorted(totals.items(), key=lambda item: -item[1])[:5]
+    ]
+
+
+def check_host_load(
+    repo_root: Path, *, load: float | None = None, cores: int | None = None
+) -> tuple[list[str], str]:
+    """Warn-only: the 1-minute load average is within HOST_LOAD_FACTOR x cores; else name the busiest worktrees."""
+    if _live_host_skipped():
+        return [], f"host-load skipped ({_skip_reason('live load probe')})"
+    if load is None:
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            return [], "host-load skipped (load average unavailable)"
+    cores = cores or os.cpu_count() or 1
+    if load <= HOST_LOAD_FACTOR * cores:
+        return [], f"load average {load:.1f} on {cores} cores"
+    top = _load_top_worktrees(_repo_family(repo_root))
+    return [
+        f"host-load: load average {load:.1f} on {cores} cores (limit {HOST_LOAD_FACTOR:g}x = "
+        f"{HOST_LOAD_FACTOR * cores:.0f}); busiest worktrees: {', '.join(top) or 'none identified'}. "
+        "Route heavy runs through `mise run gate:slot -- <cmd>` (py:test does this itself); "
+        "`mise run gate:slot --status` shows who holds the lanes"
+    ], ""
+
+
 def check_host_dns(
     repo_root: Path,
     *,
@@ -8703,6 +8789,7 @@ ADVISORY_CHECKS = {
     "native-status-coverage": check_native_status_coverage,
     "landed-plan-open-phases": check_landed_plan_open_phases,
     "host-dns": check_host_dns,
+    "host-load": check_host_load,
     "stale-workaround": check_stale_workaround,
     "codex-catalog-cache": check_codex_catalog_cache,
 }

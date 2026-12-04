@@ -50,9 +50,14 @@ def test_monitrc_thresholds_match_the_fleet_registry(macos_cfg) -> None:
     assert {int(n) for n in re.findall(r"if space free < (\d+) GB", rc)} == {150, 100}
     assert "check filesystem data with path /System/Volumes/Data" in rc
     assert (
-        'check program disk-log with path "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:log"'
+        'check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log"'
         in rc
     )
+    # A timeout kill (status 9) is a probe-slow warning, never a disk alert.
+    assert re.search(
+        r"if status == 1 then exec \"[^\"]*monit:alert\"", rc
+    ) and re.search(r"if status > 1 then exec \"[^\"]*monit:probe-slow\"", rc)
+    assert "if status != 0" not in rc
     # Every exec runs a task that exists in the global task dir.
     # Every exec skips tool installs, so a missing tool never blocks an alert on a full disk.
     assert not re.search(r"mise run (?!--skip-tools )", rc)
@@ -75,7 +80,13 @@ def test_monitrc_is_a_managed_0600_file_and_monit_is_declared(macos_cfg) -> None
 
 
 def test_disk_tasks_are_executable() -> None:
-    for task in ("disk/log", "disk/snapshot", "disk/check", "monit/alert"):
+    for task in (
+        "disk/log",
+        "disk/snapshot",
+        "disk/check",
+        "monit/alert",
+        "monit/probe-slow",
+    ):
         mode = (MISE / "tasks" / task).stat().st_mode
         assert mode & stat.S_IXUSR, task
 
@@ -116,6 +127,27 @@ def test_alert_notifies_with_argv_and_records(tmp_path: Path) -> None:
         (tmp_path / "state/monit-alert.json").read_text()
     )
     assert saved.description == env["MONIT_DESCRIPTION"] and saved.service == "data"
+
+
+def test_probe_slow_warns_once_per_quiet_window_and_is_not_a_disk_alert(
+    tmp_path: Path,
+) -> None:
+    exe = fake_osascript(tmp_path)
+    env = {"MONIT_SERVICE": "disk-log", "MONIT_DESCRIPTION": "status failed (9)"}
+    state = tmp_path / "state"
+    first, failed = watch.probe_slow(env, state, str(exe), load=120.0, cores=12)
+    assert failed == [] and first.notified and first.occurrences == 1
+    second, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
+    third, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
+    assert not second.notified and second.occurrences == 2 and third.occurrences == 3
+    shown = (tmp_path / "osa.log").read_text().splitlines()
+    assert len([line for line in shown if line.startswith("probe slow")]) == 1
+    assert (
+        "disk status is unknown" in shown[-1]
+        and "load average 120 on 12 cores" in shown[-1]
+    )
+    assert (state / "probe-slow.json").exists()
+    assert not (state / "monit-alert.json").exists()
 
 
 def test_alert_reports_a_failed_notification_but_still_records(tmp_path: Path) -> None:
