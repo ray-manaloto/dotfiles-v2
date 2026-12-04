@@ -104,6 +104,7 @@ def _run_round(
 set -euo pipefail
 EVENTS={json.dumps(str(events))}
 DELETES={json.dumps(str(deletes))}
+MAXTIMES={json.dumps(str(tmp_path / "maxtimes"))}
 RUNNER_BUSY={1 if runner_busy else 0}
 DRAIN_EXPIRES={1 if drain_expires else 0}
 UNTIL_REMOVED={1 if busy_until_removed else 0}
@@ -150,7 +151,8 @@ docker() {{
   esac
 }}
 curl() {{
-  local n
+  local n a prev=
+  for a in "$@"; do [[ "$prev" != --max-time ]] || echo "$a" >> "$MAXTIMES"; prev=$a; done
   n=$(($(cat "$DELETES" 2>/dev/null || echo 0) + 1))
   echo "$n" > "$DELETES"
   if (( NEVER )); then record DELETE-422; printf 422
@@ -305,9 +307,27 @@ def test_post_drain_delete_retries_are_bounded_by_the_clock_not_the_count(
     )
 
     assert (
-        events.count("DELETE-422") == 6
-    )  # one before the drain, five within the budget
+        events.count("DELETE-422") == 5
+    )  # one before the drain, four within the budget; none starts after the 100 s deadline
     assert "still registered after the drain wait" in stderr
+
+
+def test_post_drain_delete_attempts_are_capped_to_the_remaining_budget(
+    tmp_path: Path,
+) -> None:
+    # Attempts start at 0, 30, 60 and 90 s of the 100 s budget: the last one may use at most the 10 s left.
+    _run_round(
+        tmp_path,
+        runner_busy=False,
+        drain_expires=True,
+        never_deregisters=True,
+        sleep_cost=30,
+        expected_rc=1,
+    )
+
+    caps = [int(x) for x in (tmp_path / "maxtimes").read_text().split()]
+    assert caps[0] == 15  # the pre-drain delete is not budgeted
+    assert caps[1:] == [15, 15, 15, 10]
 
 
 def test_idle_runner_delete_is_retried_after_a_transient_failure(

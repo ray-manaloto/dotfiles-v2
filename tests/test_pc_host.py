@@ -1146,6 +1146,34 @@ def test_doctor_runner_orphans_checks_legacy_containers_by_start_order(
     assert "20261203201433" not in message
 
 
+def test_doctor_runner_orphans_rejects_a_partial_owner_label_set_as_legacy(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Legacy start-order matching applies only when ALL owner-label keys are absent. A container
+    # with just owner-pid (no boot-id or owner-start) would pass the start-order test, so it must
+    # be flagged instead of being accepted as legacy.
+    _doctor_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        [
+            _container(
+                "pc-x86-glaze-20261203201433",
+                created=BTIME + 50,
+                labels={
+                    "gha-slot.round": "1796-4242-77",
+                    "gha-slot.owner-pid": "4242",
+                },
+            ),
+        ],
+        {4242: (_slot_cmd("glaze"), 1000)},
+    )
+
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    assert "20261203201433" in str(error.value)
+
+
 def test_doctor_runner_orphans_flags_dead_owner_and_exited_containers(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

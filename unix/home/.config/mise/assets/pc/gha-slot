@@ -268,8 +268,8 @@ SEED='mise reshim 2>/dev/null || true;'
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
-app_token() {
-  local app inst key now hdr pay sig jwt
+app_token() { # $1 = optional curl --max-time in seconds (default 15)
+  local app inst key now hdr pay sig jwt maxt=${1:-15}
   app=$(jq -r --arg a "$APP" '.apps[$a].app_id // empty' "$CONF")
   inst=$(jq -r --arg a "$APP" '.apps[$a].installation_id // empty' "$CONF")
   key=$(jq -r --arg a "$APP" '.apps[$a].private_key_path // empty' "$CONF")
@@ -281,7 +281,7 @@ app_token() {
   sig=$(printf '%s.%s' "$hdr" "$pay" | openssl dgst -sha256 -sign "$key" | b64url)
   jwt="$hdr.$pay.$sig"
   # Bearer tokens go to curl on stdin (-H @-), never in its argv, where any local user could read them in ps.
-  curl -fsS --max-time 15 -X POST -H @- -H "Accept: application/vnd.github+json" \
+  curl -fsS --max-time "$maxt" -X POST -H @- -H "Accept: application/vnd.github+json" \
     "$(cfg .github.api)/app/installations/$inst/access_tokens" <<<"Authorization: Bearer $jwt" | jq -er .token
 }
 
@@ -669,10 +669,20 @@ once() {
   ROUND_CLEANUP_CID=
   ROUND_CLEANUP_RID=
   ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
-  delete_runner() { # $1 = runner id; prints the HTTP status. A fresh token: an installation token lasts one hour.
-    local token
-    token=$(app_token) || return 1
-    curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X DELETE \
+  # $1 = runner id; $2 = optional SECONDS deadline (0 or unset: none): each curl is capped to the time left and none starts after it.
+  # Prints the HTTP status. A fresh token: an installation token lasts one hour.
+  delete_runner() {
+    local token t=15 rem
+    if (( ${2:-0} )); then
+      rem=$(( $2 - SECONDS )); (( rem >= 1 )) || return 1
+      (( rem >= 15 )) || t=$rem
+    fi
+    token=$(app_token "$t") || return 1
+    if (( ${2:-0} )); then
+      rem=$(( $2 - SECONDS )); (( rem >= 1 )) || return 1
+      t=15; (( rem >= 15 )) || t=$rem
+    fi
+    curl -sS -o /dev/null -w '%{http_code}' --max-time "$t" -X DELETE \
       -H @- -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
       "$(cfg .github.api)$RUNNERS/$1" <<<"Authorization: Bearer $token"
   }
@@ -683,7 +693,9 @@ once() {
     local attempts=$1 pause=$2 mode=${3:-} budget=${4:-0} n deadline
     deadline=$(( SECONDS + budget ))
     for (( n = 1; n <= attempts; n++ )); do
-      code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
+      # A retry never starts after the deadline (the pause may have run past it); the first attempt always runs.
+      (( n == 1 || budget == 0 || SECONDS < deadline )) || break
+      code=$( { delete_runner "$ROUND_CLEANUP_RID" $(( budget == 0 ? 0 : deadline )); } 2>/dev/null ) || code=
       [[ "$code" == 204 || "$code" == 404 ]] && return 0
       [[ "$mode" == busy-stops && "$code" == 422 ]] && return 1
       (( n < attempts )) || break
