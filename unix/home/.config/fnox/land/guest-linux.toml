@@ -1,0 +1,19 @@
+#:schema https://fnox.jdx.dev/schema.json
+
+[providers.mounted_lease]
+type = "plain"
+format = "env"
+file = "/run/agent-secrets/gh-token"
+
+[profiles.agents.secrets]
+GH_TOKEN = { provider = "mounted_lease", value = "GH_TOKEN", env = false }
+
+[proxy]
+egress = "strict"
+
+[[proxy.rules]]
+secret = "GH_TOKEN"
+domain = "api.github.com"
+header = "authorization"
+methods = ["GET", "POST"]
+paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2", "/repos/ray-manaloto/shipkit"]

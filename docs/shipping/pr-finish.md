@@ -61,7 +61,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    failing `land-post` hook as a warning and exits 0 (verified against `shipkit pr land` in `tests/test_pr_land.py`), so
    `tasks/pr/land` re-runs the same helper read-only (`--check`) after shipkit returns and exits 1 with an ERROR while entries
    still differ. It then closes the finished Herdr agent tabs that worked in the removed worktree
-   (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
+   (`shipkit herdr tidy --apply --cwd`). Shipkit refuses removal when another live agent occupies the worktree.
+   `--force-live-tabs` records resume IDs before stopping the named tabs. Self-land hands off to an independent terminal
+   in the main checkout before closing the caller. Its result and log live under `~/.local/state/dotfiles-v2/land/`.
+   Use `mise run pr:land --resume <pr>` from main to finish an interrupted handoff. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
    Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every

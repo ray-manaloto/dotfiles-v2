@@ -9,7 +9,7 @@ LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
 
 
-def _write_gh_stub(bin_dir: Path, merged: str) -> None:
+def _write_gh_stub(bin_dir: Path, merged: str, *, deny_merge_check=False) -> None:
     gh = bin_dir / "gh"
     gh.write_text(
         f"""#!/bin/sh
@@ -31,6 +31,12 @@ esac
         encoding="utf-8",
     )
     gh.chmod(0o755)
+    scoped = bin_dir / "shipkit-land-gh"
+    deny = 'case "$*" in *"state,mergeCommit") exit 17;; esac\n'
+    scoped.write_text(
+        "#!/bin/sh\n" + (deny if deny_merge_check else "") + 'exec gh "$@"\n'
+    )
+    scoped.chmod(0o755)
 
 
 def _wait_for_lockstep_receipt(state: Path, timeout: float = 90.0) -> dict:
@@ -65,21 +71,39 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
     helper = dest_repo / "tasks/pr/land-dotfiles"
     helper.write_bytes((LAND.parent / "land-dotfiles").read_bytes())
     helper.chmod(0o755)
+    (dest_repo / "tasks/pr/land-after").write_bytes(
+        (LAND.parent / "land-after").read_bytes()
+    )
 
 
 @pytest.mark.parametrize(
-    ("ahead", "doctor_fails", "dot_drift"),
+    "case",
     [
-        (True, False, False),
-        (False, False, False),
-        (False, True, False),
-        (False, False, True),
+        "ahead",
+        "in-sync",
+        "doctor-fails",
+        "dotfiles-drift",
+        "busy-tab",
+        "self-land",
+        "self-no-learn",
+        "self-auth-fails",
+        "self-credential",
+        "self-credential-url",
+        "self-resume",
+        "self-sync-retry",
+        "self-notify",
+        "self-launch-fails",
+        "force-live-tabs",
+        "scan-error",
+        "no-tabs",
+        "no-herdr",
     ],
-    ids=["ahead", "in-sync", "doctor-fails", "dotfiles-drift"],
 )
-def test_pr_land_requires_main_to_match_origin(
-    tmp_path, ahead, doctor_fails, dot_drift
-):
+def test_pr_land_requires_main_to_match_origin(tmp_path, case):
+    ahead = case == "ahead"
+    doctor_fails = case == "doctor-fails"
+    dot_drift = case in {"dotfiles-drift", "self-resume"}
+    self_land = case.startswith("self-")
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -119,6 +143,11 @@ def test_pr_land_requires_main_to_match_origin(
     # The merged main still lists a shipped path as Remaining: pr:land surfaces the drift.
     _copy_shipkit_hooks(origin)
     (origin / "tasks/py").mkdir(parents=True, exist_ok=True)
+    (origin / "tasks/pr/land").write_bytes(LAND.read_bytes())
+    for helper in ("pr_land_handoff.py", "pr_finish.py", "pr_ship_receipts.py"):
+        (origin / "tasks/py" / helper).write_bytes(
+            (LAND.parents[1] / "py" / helper).read_bytes()
+        )
     (origin / "tasks/env").mkdir(parents=True, exist_ok=True)
     (origin / "tasks/py/doctor_checks.py").write_bytes(
         (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
@@ -127,6 +156,17 @@ def test_pr_land_requires_main_to_match_origin(
     (origin / "tasks/py/lockstep_sync.py").write_bytes(
         (LAND.parents[1] / "py/lockstep_sync.py").read_bytes()
     )
+    sync_failure = tmp_path / "fail-trigger"
+    if case == "self-sync-retry":
+        sync_failure.touch()
+        sync_script = origin / "tasks/py/lockstep_sync.py"
+        sync_script.write_text(
+            sync_script.read_text().replace(
+                'if __name__ == "__main__":',
+                f'if __name__ == "__main__" and Path({str(sync_failure)!r}).exists():\n'
+                '    raise SystemExit(3)\nif __name__ == "__main__":',
+            )
+        )
     (origin / "ROADMAP.md").write_text(
         "- [ ] Work. **Remaining:** `tasks/env/quota`.\n", encoding="utf-8"
     )
@@ -154,7 +194,7 @@ def test_pr_land_requires_main_to_match_origin(
         + "\n",
         encoding="utf-8",
     )
-    _write_gh_stub(bin_dir, merged)
+    _write_gh_stub(bin_dir, merged, deny_merge_check=case == "self-auth-fails")
     # Scratch HOME so land-dotfiles never sees the real one; ~/.config/mise links into the fixture main.
     home = tmp_path / "home"
     (home / ".config").mkdir(parents=True)
@@ -164,7 +204,9 @@ def test_pr_land_requires_main_to_match_origin(
     mise = bin_dir / "mise"
     doctor_rc = 1 if doctor_fails else 0
     mise.write_text(
-        '#!/bin/sh\nif [ "$1 $2" = "doctor project" ] && [ -n "$VIRTUAL_ENV" ]; then\n'
+        # Simulate the active session resolver independently of the launch argv.
+        '#!/bin/sh\ncase "$*" in *"roll:session t2") echo fixture-session; exit 0;; esac\n'
+        'if [ "$1 $2" = "doctor project" ] && [ -n "$VIRTUAL_ENV" ]; then\n'
         '  echo "FAIL venv-leak: $VIRTUAL_ENV"; echo "1 failed"; exit 1\nfi\n'
         'if [ "$1 $2" = "doctor project" ]; then\n'
         f'  echo "FAIL fake-check: boom"; echo "1 failed"; exit {doctor_rc}\nfi\n'
@@ -182,6 +224,7 @@ def test_pr_land_requires_main_to_match_origin(
         {
             "address": "t1",
             "agent": "claude-code",
+            "state": "finished",
             "status": "done",
             "cwd": str(feature),
             "where": "s / lane",
@@ -189,32 +232,178 @@ def test_pr_land_requires_main_to_match_origin(
         {
             "address": "t2",
             "agent": "codex",
+            "state": "live",
             "status": "working",
             "cwd": str(feature),
             "where": "s / busy",
         },
     ]
+    # Launch outside the target and change into a subdirectory after launch.
+    tabs[1]["cwd"] = str(main)
+    inside = self_land or case in {"busy-tab", "force-live-tabs"}
+    nested = feature / "tasks"
+    detail = {
+        "address": "t2",
+        "state": "live",
+        "name": "busy",
+        "cwd": str(main),
+        "pid": os.getpid(),
+        "foreground": {
+            "cwd": str(nested if inside else main),
+            "argv": ["codex", "resume", "--last"],
+        },
+    }
+    if case == "no-tabs":
+        tabs = []
     hc = bin_dir / "hc"
+    stopped = tmp_path / "caller-stopped"
+    lead = {"address": "lead", "where": "s / dotfiles-v2-lead-claude", "state": "live"}
+    lead_detail = {**lead, "foreground": {"cwd": str(main)}}
+    if self_land:
+        (main / ".git/agy-code-review-receipt.json").write_text(
+            json.dumps({"receipts": {merged: {"commit_sha": merged}}})
+        )
+        tabs.append(lead)
+    notification_failure = tmp_path / "fail-notice"
+    if case == "self-notify":
+        notification_failure.touch()
+    sender = bin_dir / "agent-send"
+    sender.write_text(
+        f'#!/bin/sh\ntest "$2" = --file && test -f "$3" || exit 1\n'
+        f'echo "report $1 $(jq -r .status "$3")" >> "{hc_log}"\n'
+        f'test ! -f "{notification_failure}"\n'
+    )
+    sender.chmod(0o755)
     hc.write_text(
-        f"#!/bin/sh\necho \"$*\" >> '{hc_log}'\n"
+        '#!/bin/sh\nif [ "$1" = run ]; then\n'
+        '  test -z "${GH_TOKEN:-}${HTTPS_PROXY:-}" || exit 12\n'
+        '  case "$*" in *fixture-secret*|*fixture-proxy*) exit 13;; esac\n'
+        "fi\n"
+        f"echo \"$*\" >> '{hc_log}'\n"
+        'if [ "$1" = run ]; then\n'
+        f"  [ '{case}' = self-launch-fails ] && exit 4\n"
+        '  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do if [ "$1" = --cwd ]; then cd "$2" || exit 1; fi; shift; done\n'
+        '  shift; export HC_TERMINAL_ID=finisher; exec "$@"\nfi\n'
+        "if [ \"$1 $2\" = 'get finisher' ]; then printf '%s\\n' "
+        '\'{"address":"finisher","parent":"t2","die_with_parent":false}\'; exit 0; fi\n'
+        f"if [ \"$1 $2\" = 'get lead' ]; then printf '%s\\n' '{json.dumps(lead_detail)}'; exit 0; fi\n"
+        f"if [ \"$1 $2\" = 'kill t2' ]; then\n"
+        f"  if [ '{int(self_land)}' = 1 ]; then jq -e '.status == \"running\" and .learn_verified and .review_receipt.commit_sha == \"{merged}\"' "
+        f"'{tmp_path}/state/dotfiles-v2/land/1.json' >/dev/null || exit 8; fi\n"
+        f"  touch '{stopped}'; fi\n"
+        f"if [ \"$1\" = send ]; then test ! -f '{notification_failure}'; exit $?; fi\n"
+        f"if [ \"$1 $2\" = 'rm t2' ]; then test -f '{stopped}'; exit $?; fi\n"
+        f"if [ \"$1\" = ls ] && [ -f '{stopped}' ]; then "
+        f"printf '%s\\n' '{json.dumps([*tabs[:1], lead])}'; exit 0; fi\n"
+        f"[ \"$1\" = ls ] && [ '{case}' = scan-error ] && exit 7\n"
+        f"[ \"$1 $2\" = 'get t2' ] && printf '%s\\n' '{json.dumps(detail)}'\n"
         f"[ \"$1\" = ls ] && printf '%s\\n' '{json.dumps({'terminals': tabs, 'machines': [], 'hidden_finished': 0})}'\nexit 0\n",
         encoding="utf-8",
     )
     hc.chmod(0o755)
+    if case == "no-herdr":
+        hc.unlink()
+        env["PATH"] = os.pathsep.join(
+            directory
+            for directory in env["PATH"].split(os.pathsep)
+            if not (Path(directory) / "hc").exists()
+        )
     env.pop("HC_TERMINAL_ID", None)
+    env.pop("HERDR_TERMINAL", None)
+    env.pop("SHIPKIT_LAND_PARENT", None)
+    env.pop("usage_force_live_tabs", None)
+    if case == "self-no-learn":
+        reviews.write_text("")
+    if self_land:
+        env["HC_TERMINAL_ID"] = "t2"
+    if case == "self-credential":
+        env.update(
+            GH_TOKEN="fixture-secret", HTTPS_PROXY="http://fixture-proxy.invalid"
+        )
+    if case == "self-credential-url":
+        env["SSH_AUTH_SOCK"] = "http://fixture:fixture-" + "pass@example.invalid"
+    if case == "force-live-tabs":
+        env["usage_force_live_tabs"] = "true"
 
     result = subprocess.run(
-        ["bash", str(LAND)],
+        ["bash", str(feature / "tasks/pr/land")],
         cwd=feature,
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
+    if case == "self-credential-url":
+        assert result.returncode and "refused unverified Herdr handoff" in result.stderr
+        assert feature.exists() and not stopped.exists()
+        assert "run --outlive-parent" not in hc_log.read_text()
+        assert "fixture-pass" not in result.stderr
+        return
+    if case == "self-no-learn":
+        assert result.returncode and "missing post-task-learn" in result.stderr
+        assert feature.exists() and not stopped.exists()
+        assert "run --outlive-parent" not in hc_log.read_text()
+        return
+    if self_land:
+        result_dir = tmp_path / "state/dotfiles-v2/land"
+        record = json.loads((result_dir / "1.json").read_text())
+        trace = (result_dir / "1.log").read_text()
+        if case == "self-auth-fails":
+            assert result.returncode and record["status"] == "failed"
+            assert feature.exists() and not stopped.exists()
+            assert "exit status 17" in trace
+            return
+        if case == "self-launch-fails":
+            assert result.returncode == 4 and feature.exists() and not stopped.exists()
+            assert record["status"] == "failed" and record["error"] in trace
+            assert "report lead failed" in hc_log.read_text()
+            return
+        if case in {"self-resume", "self-notify", "self-sync-retry"}:
+            assert result.returncode and not feature.exists(), (record, trace)
+            if case == "self-resume":
+                assert record["status"] == "failed" and "dotfiles not in sync" in trace
+                assert "report lead failed" in hc_log.read_text()
+                mise.write_text(
+                    mise.read_text().replace("if [ 1 = 1 ]", "if [ 0 = 1 ]")
+                )
+            elif case == "self-sync-retry":
+                assert record["status"] == "failed" and not record.get("sync_triggered")
+                assert "could not trigger the lock-step sync" in trace
+                sync_failure.unlink()
+            else:
+                assert record["status"] == "success" and record["notification_error"]
+                notification_failure.unlink()
+            for _ in range(2):
+                result = subprocess.run(
+                    ["bash", str(main / "tasks/pr/land")],
+                    cwd=main,
+                    env={**env, "usage_resume": "1"},
+                    capture_output=True,
+                    text=True,
+                )
+                assert result.returncode == 0, result.stderr
+            assert hc_log.read_text().count("kill t2") == 1
+            record = json.loads((result_dir / "1.json").read_text())
+            assert record["status"] == "success" and not record.get(
+                "notification_error"
+            )
+            assert "report lead success" in hc_log.read_text()
+            return
+        assert record["status"] == "success", (record, trace)
+        assert record["learn_verified"] and "Starting land #1" in trace
+        assert "report lead success" in hc_log.read_text()
+        result.stdout += trace
+        result.stderr += trace
 
     assert git("-C", str(main), "rev-parse", "HEAD") == local_head
     assert git("-C", str(main), "rev-parse", "origin/main") == merged
     lockstep_state = tmp_path / "state" / "dotfiles-v2" / "lockstep"
+    if case in {"busy-tab", "scan-error"}:
+        assert feature.exists(), f"removed worktree despite {case}"
+        assert result.returncode != 0, result.stdout
+        assert ("busy (t2)" if case == "busy-tab" else "scan") in result.stderr
+        assert not lockstep_state.exists()
+        return
     if not ahead:
         # D20: a successful land triggers the all-target sync in the background, and it leaves a receipt for the merged sha.
         receipt = _wait_for_lockstep_receipt(lockstep_state)
@@ -241,12 +430,23 @@ def test_pr_land_requires_main_to_match_origin(
         )
         assert not feature.exists()
         assert "live doctor on main" in result.stdout or doctor_fails
-        assert hc_log.read_text(encoding="utf-8").splitlines() == [
-            "ls --json",
-            "kill t1",
-            "rm t1",
-        ]
-        assert "herdr:tidy: closed lane (t1)" in result.stdout
+        calls = (
+            hc_log.read_text(encoding="utf-8").splitlines() if hc_log.exists() else []
+        )
+        if case == "no-herdr":
+            assert not (tmp_path / "state/dotfiles-v2/land/1.json").exists()
+            assert not calls
+        if case not in {"no-tabs", "no-herdr"}:
+            assert "kill t1" in calls and "rm t1" in calls
+            assert "herdr:tidy: closed lane (t1)" in result.stdout
+        if case == "self-land":
+            assert stopped.exists()
+            assert calls.index("kill t2") < calls.index("rm t2")
+            assert "fresh tab" in (result.stdout + result.stderr).lower()
+        if case == "force-live-tabs":
+            assert "WARNING" in result.stderr and "busy (t2)" in result.stderr
+            retirement = (tmp_path / "state/shipkit/land/retired-tabs.log").read_text()
+            assert "busy (t2) resume fixture-session" in retirement
         # Warn-only roadmap drift on the merged main is printed, never fatal.
         assert (
             "pr:land: WARNING: roadmap-drift: ROADMAP.md:1 " in result.stderr
@@ -265,7 +465,7 @@ echo "$* venv=${VIRTUAL_ENV:-} root=${MISE_PROJECT_ROOT:-}" >> '{log}'
 if [ "$1 $2" = "deps uv" ]; then
   cur="$(cat uv.lock pyproject.toml)"
   if [ "$3" = "--explain" ]; then [ "$cur" = "$(cat '{stamp}' 2>/dev/null)" ]; exit $?; fi
-  if [ -n "$FAKE_SYNC_FAIL" ]; then echo "uv sync failed: boom"; exit 2; fi
+  if [ "{sync_fails}" = 1 ]; then echo "uv sync failed: boom"; exit 2; fi
   printf '%s' "$cur" > '{stamp}'; exit 0
 fi
 if [ "$1 $2" = "doctor project" ]; then echo "0 failed"; fi
@@ -299,8 +499,7 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
         PLAN_ID="deps-uv-test",
         usage_pr="1",
     )
-    for key in ("usage_skip_learn_check", "FAKE_SYNC_FAIL"):
-        env.pop(key, None)
+    env.pop("usage_skip_learn_check", None)
 
     def git(*args):
         return subprocess.check_output(
@@ -351,18 +550,18 @@ def test_pr_land_syncs_stale_venv(tmp_path, changed, stamp, sync_fails, expect):
     _write_gh_stub(bin_dir, merged)
     mise = bin_dir / "mise"
     mise.write_text(
-        FAKE_MISE.replace("{log}", str(log)).replace("{stamp}", str(stamp_file)),
+        FAKE_MISE.replace("{log}", str(log))
+        .replace("{stamp}", str(stamp_file))
+        .replace("{sync_fails}", str(int(sync_fails))),
         encoding="utf-8",
     )
     mise.chmod(0o755)
     hc = bin_dir / "hc"
-    hc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hc.write_text("#!/bin/sh\nprintf '[]\\n'\n", encoding="utf-8")
     hc.chmod(0o755)
     # A stale caller venv and the worktree's mise project root must not reach the sync.
     env["VIRTUAL_ENV"] = str(tmp_path / "caller" / ".venv")
     env["MISE_PROJECT_ROOT"] = str(feature)
-    if sync_fails:
-        env["FAKE_SYNC_FAIL"] = "1"
 
     result = subprocess.run(
         ["bash", str(LAND)],

@@ -846,26 +846,26 @@ url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/826599
 provenance = "github-attestations"
 
 [[tools."github:ray-manaloto/shipkit"]]
-version = "0.1.3"
+version = "0.1.4"
 backend = "github:ray-manaloto/shipkit"
-specifiers = ["0.1.3"]
+specifiers = ["0.1.4"]
 
 [tools."github:ray-manaloto/shipkit"."platforms.linux-arm64"]
-checksum = "sha256:070faf7ec30fe1be4874e72e60b507160b6c6d6159bd78c36518602089c91328"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.3/shipkit-0.1.3-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/828374822"
+checksum = "sha256:4dbc82f3b946e09a25d57857159b2adadb02be6b17799eb09a53e4a225d0a5ed"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.4/shipkit-0.1.4-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/830316418"
 provenance = "github-attestations"
 
 [tools."github:ray-manaloto/shipkit"."platforms.linux-x64"]
-checksum = "sha256:7ba7143cfd50bd1cb5f882d5ef4f69c2df1d3f24a5273bacf34a86e877b0840e"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.3/shipkit-0.1.3-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/828374831"
+checksum = "sha256:fe81cd807846eb9a377c1dd31541acd8a47ca05cce4b0923cc6710dc47ea9244"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.4/shipkit-0.1.4-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/830316421"
 provenance = "github-attestations"
 
 [tools."github:ray-manaloto/shipkit"."platforms.macos-arm64"]
-checksum = "sha256:0dc1062d191de0b30dd7d9a5ac6f876f380e63e078a3f9d43dfc9a3467d5a83f"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.3/shipkit-0.1.3-macos-arm64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/828374818"
+checksum = "sha256:ffce1b39e51263899de4600f2e756ce7edc8c607ffb5a752cea6cd486f151e8a"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.4/shipkit-0.1.4-macos-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/830316420"
 provenance = "github-attestations"
 
 [[tools.hadolint]]

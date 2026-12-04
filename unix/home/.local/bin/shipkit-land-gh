@@ -1,0 +1,86 @@
+#!/usr/bin/python3 -I
+"""Run one landing query using the current repository's GitHub App lease."""
+
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, stdin=subprocess.DEVNULL).strip()
+
+
+def profile():
+    linux = Path("/run/agent-secrets")
+    vm = Path("/Volumes/My Shared Files/agent-secrets")
+    if (
+        linux.exists()
+        or Path("/.dockerenv").exists()
+        or os.getenv("container") == "docker"  # noqa: SIM112 - the OCI convention is lowercase
+    ):
+        kind, mount = "linux", linux
+    elif vm.exists() or os.getenv("MISE_ENV") == "vm":
+        kind, mount = "vm", vm
+    else:
+        origin = command("git", "remote", "get-url", "origin").removesuffix(".git")
+        for repo in ("shipkit", "dotfiles-v2"):
+            if origin in (
+                f"https://github.com/ray-manaloto/{repo}",
+                f"git@github.com:ray-manaloto/{repo}",
+                f"ssh://git@github.com/ray-manaloto/{repo}",
+            ):
+                return f"host-{repo}"
+        raise ValueError("no landing lease configured for this origin")
+    info = (mount / "gh-token").lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or not info.st_size
+        or not 0 <= time.time() - info.st_mtime < 3600
+    ):
+        raise ValueError("guest landing lease is unavailable or stale")
+    return f"guest-{kind}"
+
+
+def main():
+    config = Path.home() / ".config/fnox/land" / (profile() + ".toml")
+    gh = command("mise", "-C", str(Path.home()), "which", "--tool", "github-cli", "gh")
+    for key in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GH_DEBUG",
+    ):
+        os.environ.pop(key, None)
+    os.environ["GH_PROMPT_DISABLED"] = "1"
+    with tempfile.TemporaryDirectory(prefix="shipkit-gh-") as isolated:
+        os.environ["GH_CONFIG_DIR"] = isolated
+        return subprocess.run(
+            [
+                "fnox",
+                "--non-interactive",
+                "-c",
+                str(config),
+                "-P",
+                "agents",
+                "--no-defaults",
+                "proxy",
+                "run",
+                "--",
+                gh,
+                *sys.argv[1:],
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"shipkit-land-gh: {exc}")
