@@ -527,7 +527,7 @@ case " $* " in
   *" lease create gh-fixture "*)
     printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE"
     exit "$FIXTURE_STATUS" ;;
-  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture; exit "${FIXTURE_CLAUDE_STATUS:-0}" ;;
   *) exit 1 ;;
 esac
 """,
@@ -547,9 +547,16 @@ esac
     assert lease.read_text() == FAKE_TOKEN
     env["FIXTURE_VALUE"] = FAKE_TOKEN + "-rotated"
     select = {**env, "usage_only": guest.name, "usage_force": "false"}
+    claude_lease = guest / "claude-oauth-token"
+    claude_lease.write_text("previous-fixture")
     with lease.open() as original:
-        subprocess.run([writer], env={**select, "usage_gh_format": "keyed"}, check=True)
+        subprocess.run(
+            [writer],
+            env={**select, "usage_gh_format": "keyed", "FIXTURE_CLAUDE_STATUS": "1"},
+            check=True,
+        )
         assert original.read() == FAKE_TOKEN
+    assert claude_lease.read_text() == "previous-fixture"
     expected = f"GH_TOKEN={env['FIXTURE_VALUE']}\n"
     assert lease.read_text() == expected
     assert lease.stat().st_mode & 0o777 == 0o600
