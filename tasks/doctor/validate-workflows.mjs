@@ -1,5 +1,6 @@
-// Validate the four published research entry points. With --sync, splice their canonical route block.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// Validate the published research entry points (parse, meta literal, shared ROUTES block) and every other
+// .claude/workflows/*.js script (parse, meta literal, phases, runtime-forbidden APIs). With --sync, splice the route block.
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const { parse } = await import(
@@ -9,7 +10,9 @@ import { RESEARCH_WORKFLOWS } from "./workflow-names.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
-const dir = join(root, ".claude/workflows");
+const dirFlag = process.argv.indexOf("--dir");
+// --dir <path> checks another workflows directory (a known-bad fixture for red/green proof); never with --sync.
+const dir = dirFlag > 0 ? resolve(process.argv[dirFlag + 1]) : join(root, ".claude/workflows");
 const canonical = readFileSync(join(here, "research-routes.block.js"), "utf8").replace(/\n$/, "");
 const KEYS = [
   "local",
@@ -25,6 +28,19 @@ const KEYS = [
 const BEGIN = "// BEGIN ROUTES";
 const END = "// END ROUTES";
 const sync = process.argv.includes("--sync");
+if (sync && dirFlag > 0) throw Error("--dir cannot be combined with --sync");
+function callsIdentifier(node, id) {
+  if (!node || typeof node.type !== "string") return false;
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === id
+  )
+    return true;
+  for (const v of Object.values(node))
+    for (const c of Array.isArray(v) ? v : [v]) if (c && callsIdentifier(c, id)) return true;
+  return false;
+}
 function literal(node) {
   if (node.type === "Literal" && ["string", "number", "boolean"].includes(typeof node.value))
     return node.value;
@@ -43,7 +59,13 @@ function literal(node) {
   throw Error("expected an object, array or scalar literal");
 }
 const problems = [];
-for (const name of RESEARCH_WORKFLOWS) {
+const others = readdirSync(dir)
+  .filter((f) => f.endsWith(".js"))
+  .map((f) => f.slice(0, -3))
+  .filter((n) => !RESEARCH_WORKFLOWS.includes(n))
+  .sort();
+for (const name of [...RESEARCH_WORKFLOWS, ...others]) {
+  const research = RESEARCH_WORKFLOWS.includes(name);
   const f = name + ".js";
   const path = join(dir, f);
   if (!existsSync(path)) {
@@ -53,7 +75,7 @@ for (const name of RESEARCH_WORKFLOWS) {
   let src = readFileSync(path, "utf8");
   const fail = (m) => problems.push(`${f}: ${m}`);
 
-  if (sync) {
+  if (sync && research) {
     const placeholder = "//@@ROUTES@@";
     const b = src.indexOf(BEGIN);
     const e = src.indexOf(END);
@@ -67,8 +89,9 @@ for (const name of RESEARCH_WORKFLOWS) {
   }
 
   let meta;
+  let ast;
   try {
-    const ast = parse(src, {
+    ast = parse(src, {
       ecmaVersion: "latest",
       sourceType: "module",
       allowReturnOutsideFunction: true,
@@ -110,6 +133,19 @@ for (const name of RESEARCH_WORKFLOWS) {
   if (/Date\.now\(|Math\.random\(|new Date\(\)/.test(src.replace(/\/\/.*$/gm, "")))
     fail("uses Date.now/Math.random/argless new Date (they throw in the Workflow runtime)");
   if (/^\s*(import\s|require\()/m.test(src)) fail("imports are not available in workflow scripts");
+  // A dcg block must never be retried through a script file (owner rule); only a different command is allowed.
+  // Match the instruction (a sentence naming dcg and `bash <file>`), not an explicit prohibition of it.
+  // dcg is matched per line, `bash <file>` and the prohibition per clause (split on . ; ,).
+  for (const line of src.split("\n"))
+    for (const clause of /dcg/i.test(line) ? line.split(/[.;,]\s/) : [])
+      if (/bash <file>/i.test(clause) && !/\b(never|do not|don't|must not)\b/i.test(clause))
+        fail("tells agents to retry a dcg-blocked command through a script file (bash <file>)");
+
+  // research-sweep is the nested child of other workflows; a child may not call workflow().
+  // Walk the AST: a regex misses `workflow ()` and `workflow /* c */ (`, and trips on strings and comments.
+  if (name === "research-sweep" && ast && callsIdentifier(ast, "workflow"))
+    fail("research-sweep is run nested and must not call workflow()");
+  if (!research) continue;
 
   // 3. shared ROUTES block
   const b = src.indexOf(BEGIN);
@@ -132,5 +168,5 @@ if (problems.length) {
   process.exit(1);
 }
 console.log(
-  `ok: ${RESEARCH_WORKFLOWS.length} workflows parse, meta literal, ROUTES block identical`,
+  `ok: ${RESEARCH_WORKFLOWS.length} research workflows (ROUTES block identical) and ${others.length} other workflows parse with literal meta`,
 );
