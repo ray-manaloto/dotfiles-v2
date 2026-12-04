@@ -101,6 +101,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = ls ]; then
   exit 0
 fi
 if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
+  if [ "${ACTIVE_EXECS:-false}" = true ] && [ "${4:-}" = '{{len .ExecIDs}}' ]; then printf '2\\n'; exit 0; fi
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     if [ "$singleton_id" != none ]; then
@@ -108,6 +109,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
+        '{{len .ExecIDs}}') [ "${EXECIDS_FAIL:-false}" = true ] && exit 1; printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
@@ -120,6 +122,9 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
     fi
   fi
   exit 1
+fi
+if [ "${1:-}" = top ] && [ "${ACTIVE_SESSIONS:-false}" = true ]; then
+  printf 'ARGS\\ntailscaled be-child ssh --login-shell=/bin/bash\\n'; exit 0
 fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
@@ -437,6 +442,72 @@ def test_successful_preflight_removes_the_simulated_existing_container(
     removal_index = next(i for i, args in enumerate(commands) if "rm -f" in args)
     assert preflight_index < removal_index
     assert "existing-container-id" in commands[removal_index]
+
+
+def _pending(env: dict[str, str], key: str) -> Path:
+    return (
+        Path(env["XDG_STATE_HOME"])
+        / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
+    )
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS"])
+def test_recreate_defers_for_a_guest_with_live_sessions(
+    tmp_path: Path, target: str, allow: bool, kind: str
+) -> None:
+    env, log = _harness(tmp_path)
+    # A bare docker exec shows only in .ExecIDs; an SSH login only in docker top.
+    extra = {"SIMULATE_EXISTING": "true", kind: "true"}
+    if allow:
+        extra["usage_allow_active_sessions"] = "true"
+    result = _run(target, {**env, **extra})
+
+    removed = any("rm -f" in args for _, args in _records(log))
+    marker = _pending(env, target)
+    if allow:
+        assert removed
+        assert not marker.exists()
+    else:
+        assert result.returncode == 0
+        assert "WARN recreate deferred: " in result.stderr
+        assert not removed
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        assert data["key"] == target
+        assert data["exec_sessions"] + data["ssh_logins"] > 0
+
+
+def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    deferred = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "ACTIVE_SESSIONS": "true"}
+    )
+    assert deferred.returncode == 0
+    marker = _pending(env, "pc")
+    first = json.loads(marker.read_text(encoding="utf-8"))["since_unix"]
+    assert not any("rm -f" in args for _, args in _records(log))
+
+    # Still busy: the deferral keeps its original start so the status age keeps growing.
+    again = _run("pc", {**env, "SIMULATE_EXISTING": "true", "ACTIVE_SESSIONS": "true"})
+    assert again.returncode == 0
+    assert json.loads(marker.read_text(encoding="utf-8"))["since_unix"] == first
+
+    # Idle now: the recreate proceeds (the launch stub stops it after the removal).
+    _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    assert any("rm -f" in args for _, args in _records(log))
+    assert not marker.exists()
+
+
+def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "EXECIDS_FAIL": "true"})
+
+    assert result.returncode != 0
+    assert "live sessions cannot be ruled out" in result.stderr
+    assert "WARN" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert not _pending(env, "pc").exists()
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
