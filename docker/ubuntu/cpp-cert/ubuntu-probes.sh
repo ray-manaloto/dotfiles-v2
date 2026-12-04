@@ -116,6 +116,9 @@ ver_ge() {
 	[[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" == "$2" ]]
 }
 
+# Output of probes/cmake/m: `import std` plus a call into the named module probe_mod (FILE_SET CXX_MODULES).
+CMAKE_PROBE_OK="import std ok; probe_mod 42"
+
 cmake_probe() {
 	local cxx="$1" tag="$2" flags="${3:-}"
 	local b="${PROBE}/cm_${tag}"
@@ -453,8 +456,8 @@ else
 		a="$(cmake_probe "${lc}" c4 -stdlib=libc++ || true)"
 		b="$(cmake_probe "${L}" c4b || true)"
 		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
-		[[ ${a} == *"import std ok"* && ${b} == *"import std ok"* && ${u} == *"import std ok"* ]] &&
-			res C4 PASS "import std ok across clang++-23 (libc++ & libstdc++) and unversioned clang++" ||
+		[[ ${a} == *"${CMAKE_PROBE_OK}"* && ${b} == *"${CMAKE_PROBE_OK}"* && ${u} == *"${CMAKE_PROBE_OK}"* ]] &&
+			res C4 PASS "import std + named module ok across clang++-23 (libc++ & libstdc++) and unversioned clang++" ||
 			res C4 FAIL "libc++: ${a}; libstdc++: ${b}; alias clang++: ${u}"
 	fi
 
@@ -528,8 +531,8 @@ else
 	if want G2; then
 		r="$("${G}" -std=c++26 -freflection "${PROBE}/refl.cpp" -o "${PROBE}/g2" 2>&1 && "${PROBE}/g2" || true)"
 		m="$(cmake_probe "${G}" g2 || true)"
-		[[ ${r} == "members=2" && ${m} == *"import std ok"* ]] &&
-			res G2 PASS "members=2; import std ok" ||
+		[[ ${r} == "members=2" && ${m} == *"${CMAKE_PROBE_OK}"* ]] &&
+			res G2 PASS "members=2; import std + named module ok" ||
 			res G2 FAIL "refl: '${r}'; cmake: '${m}'"
 	fi
 
@@ -1073,7 +1076,7 @@ if want V4; then
 			rm -rf "${V4_TMP}"
 			V4_TMP=""
 		fi
-		[[ ${m_rc} -eq 0 && ${out} == *"import std ok"* ]] &&
+		[[ ${m_rc} -eq 0 && ${out} == *"${CMAKE_PROBE_OK}"* ]] &&
 			res V4 PASS "BUILD_DIR ${BUILD_DIR} on ${fs} (non-overlayfs), writable, CMake build ok" ||
 			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed (rc=${m_rc})"
 	else
