@@ -11,6 +11,8 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tasks/lib/pc-host.sh
+source "$taskdir/../lib/pc-host.sh"
 result=0
 # The expected mise version is the one pc:up installs (single source: MISE_VER in tasks/pc/up, bumped by Renovate).
 expected_mise=$(sed -n 's/^MISE_VER="\([0-9][0-9.]*\)"$/\1/p' "$taskdir/up")
@@ -18,7 +20,8 @@ if [[ ! $expected_mise =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
 	echo "pc:doctor: cannot read MISE_VER from tasks/pc/up" >&2
 	exit 1
 fi
-ssh -o BatchMode=yes -- "$host" /usr/bin/python3 -I -B - <"$taskdir/../py/pc_stack_doctor.py" || result=1
+# local-python-ok: the payload runs on the pc host (locally there, over ssh elsewhere), never on this machine's mise python
+pc_run "$host" /usr/bin/python3 -I -B - <"$taskdir/../py/pc_stack_doctor.py" || result=1
 {
 	printf 'export EXPECTED_MISE_VER=%q\n' "$expected_mise"
 	cat <<'REMOTE'
@@ -85,7 +88,7 @@ done
 exit "$result"
 ZSH
 REMOTE
-} | ssh -o BatchMode=yes -- "$host" /bin/bash -euo pipefail || result=1
+} | pc_run "$host" /bin/bash -euo pipefail || result=1
 if ((result)); then
 	echo "FAIL  pc:doctor ($host)" >&2
 	exit "$result"
