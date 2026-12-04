@@ -101,9 +101,24 @@ export function segmentsFor(w: Where): Segment[] {
 }
 
 // Combining marks take no cell; East Asian wide and fullwidth characters and emoji take two.
-const ZERO_WIDTH = /^[\p{M}​-‏⁠﻿]$/u;
-const WIDE =
-  /^[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]$/u;
+// Built from escaped strings so the source holds no invisible or wide literal characters
+// (a formatter rewrites regex-literal escapes into the characters themselves).
+const ZERO_WIDTH = new RegExp("^[\\p{M}\\u200b-\\u200f\\u2060\\ufeff]$", "u");
+const WIDE = new RegExp(
+  "^[" +
+    "\\u1100-\\u115f\\u231a\\u231b\\u23e9-\\u23ec\\u23f0\\u23f3\\u25fd\\u25fe\\u2614\\u2615" +
+    "\\u2648-\\u2653\\u267f\\u2693\\u26a1\\u26aa\\u26ab\\u26bd\\u26be\\u26c4\\u26c5\\u26ce" +
+    "\\u26d4\\u26ea\\u26f2\\u26f3\\u26f5\\u26fa\\u26fd\\u2705\\u270a\\u270b\\u2728\\u274c" +
+    "\\u274e\\u2753-\\u2755\\u2757\\u2795-\\u2797\\u27b0\\u27bf\\u2b1b\\u2b1c\\u2b50\\u2b55" +
+    "\\u2e80-\\u303e\\u3041-\\u33ff\\u3400-\\u4dbf\\u4e00-\\u9fff\\ua000-\\ua4cf\\uac00-\\ud7a3" +
+    "\\uf900-\\ufaff\\ufe30-\\ufe4f\\uff00-\\uff60\\uffe0-\\uffe6" +
+    "\\u{1f300}-\\u{1f64f}\\u{1f680}-\\u{1f6ff}\\u{1f900}-\\u{1f9ff}\\u{1fa70}-\\u{1faff}" +
+    "\\u{20000}-\\u{3fffd}" +
+    "]$",
+  "u",
+);
+// A Nerd Font icon (private use area) and its space, kept in front of a clipped segment.
+const ICON_PREFIX = new RegExp("^[\\ue000-\\uf8ff\\u{f0000}-\\u{ffffd}] ", "u");
 
 /** Terminal cells a plain string takes (no escapes). */
 export function cellWidth(s: string): number {
@@ -125,7 +140,18 @@ export function clipStart(s: string, cells: number): string {
     out = chars[i] + out;
     used += w;
   }
-  return `…${out}`;
+  // Marks whose base character was cut would attach to the ellipsis: drop them.
+  const lead = [...out].findIndex((ch) => !ZERO_WIDTH.test(ch));
+  return `…${lead < 0 ? "" : [...out].slice(lead).join("")}`;
+}
+
+/** Clips segment text to `cells`, keeping a leading icon when there is room for more. */
+export function clipSegment(text: string, cells: number): string {
+  const icon = ICON_PREFIX.exec(text)?.[0] ?? "";
+  const room = cells - cellWidth(icon);
+  return icon && room >= 2
+    ? icon + clipStart(text.slice(icon.length), room)
+    : clipStart(text, cells);
 }
 
 /** Packs segments into rows of at most `columns` cells, at most `maxRows` rows. */
@@ -137,7 +163,7 @@ export function packRows(segs: Segment[], columns: number, maxRows: number): Seg
   let used = 0;
   for (const seg of segs) {
     // A segment wider than a whole row keeps its tail (the useful end of a path).
-    const s = cost(seg) > columns ? { ...seg, text: clipStart(seg.text, columns - 3) } : seg;
+    const s = cost(seg) > columns ? { ...seg, text: clipSegment(seg.text, columns - 3) } : seg;
     if (!s.text) continue;
     if (row.length > 0 && used + cost(s) > columns) {
       rows.push(row);

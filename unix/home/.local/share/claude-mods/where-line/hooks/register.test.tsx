@@ -12,6 +12,17 @@ import {
   wrapStatus,
 } from "./register";
 
+test("clipping keeps a segment's icon, drops orphaned marks, and counts more emoji as wide", () => {
+  const icon = "";
+  const seg = { key: "tree", text: `${icon} /${"deep/".repeat(20)}end`, bg: "blue" };
+  const text = packRows([seg], 20, 1)[0]?.[0]?.text ?? "";
+  expect(text.startsWith(`${icon} …`)).toBe(true);
+  expect(text.endsWith("end")).toBe(true);
+  expect(cellWidth(text) + 3).toBeLessThanOrEqual(20);
+  expect(clipStart("xé", 1)).toBe("…");
+  expect(cellWidth("\u{1f680}✅")).toBe(4);
+});
+
 // Fake values only: this repository is public.
 const WHERE = {
   role: "ctr-mac",
