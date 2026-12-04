@@ -23,7 +23,10 @@ unset _mise_bin
 # mise adds up front (config.container.toml `env._.path`: /usr/lib/llvm-23/bin) repeats the one the inherited
 # PATH already carries. Re-assigning the array re-applies the uniqueness; the precmd hook (added after mise's own)
 # repeats it whenever mise's hook rewrites PATH. No external commands.
-_df_dedupe_path() { path=("${path[@]}"); }
+_df_dedupe_path() {
+	typeset -gU path
+	path=("${path[@]}")
+}
 _df_dedupe_path
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _df_dedupe_path
