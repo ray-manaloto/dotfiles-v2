@@ -111,9 +111,11 @@ probe() {
 seq=0
 dest_for() {
 	seq=$((seq + 1))
+	local name="${1##*/}"
+	case "${name}" in "" | . | ..) name="probe.bin" ;; esac
 	mkdir "${tmp}/${seq}"
 	chmod 1777 "${tmp}/${seq}" # the sandbox user _apt writes into it
-	dest="${tmp}/${seq}/${1##*/}"
+	dest="${tmp}/${seq}/${name}"
 }
 started="${SECONDS}"
 packages=""

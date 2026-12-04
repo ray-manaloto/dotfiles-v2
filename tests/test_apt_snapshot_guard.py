@@ -16,14 +16,22 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 def _run(
-    tmp_path: Path, body: str, *, deadline: str = "20", conf: bool = True
+    tmp_path: Path,
+    body: str,
+    *,
+    deadline: str = "20",
+    conf: bool = True,
+    conf_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     cmd = tmp_path / "cmd.sh"
     cmd.write_text("#!/bin/sh\n" + body, encoding="utf-8")
     cmd.chmod(0o755)
     conf_path = tmp_path / "apt-snapshot.conf"
     if conf:
-        conf_path.write_text(f'APT::Snapshot "{PIN}";\n', encoding="utf-8")
+        conf_path.write_text(
+            conf_text if conf_text is not None else f'APT::Snapshot "{PIN}";\n',
+            encoding="utf-8",
+        )
     return subprocess.run(
         [BASH, str(SCRIPT), str(conf_path), str(cmd)],
         capture_output=True,
@@ -267,3 +275,22 @@ def test_real_apt_fetch_line_shape_without_trailing_path_is_the_snapshot(
     proc = _run(tmp_path, f"echo '{line}'\nsleep 30\n", deadline="2")
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert f"snapshot.ubuntu.com {PIN} unavailable (too slow" in proc.stderr
+
+
+def test_prefixed_fetch_lines_are_still_attributed(tmp_path: Path) -> None:
+    # A wrapper that prefixes each line (build log timestamps) must not hide the pending fetch.
+    proc = _run(tmp_path, f"echo '#7 41.2 Ign:1 {POOL}'\nsleep 30\n", deadline="2")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"snapshot.ubuntu.com {PIN} unavailable (too slow" in proc.stderr
+
+
+def test_unreadable_pin_never_claims_the_snapshot(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        f"echo 'Ign:1 {POOL}'\nsleep 30\n",
+        deadline="2",
+        conf_text="# no pin here\n",
+    )
+    assert proc.returncode == 124
+    assert "retry later" not in proc.stderr
+    assert "apt deadline exceeded (snapshot.ubuntu.com)" in proc.stderr
