@@ -222,6 +222,21 @@ def test_heal_clears_owing_when_review_recorded_under_moved_plan_key(
     assert len(again.owing_plans) == 1
 
 
+def test_heal_plan_id_fold_does_not_cross_unrelated_repos(tmp_path: Path) -> None:
+    """A review of a reused PLAN_ID in an unrelated repo must not mask an owing row."""
+    state_dir = tmp_path / "agy-learn"
+    rel = Path(".planning") / "fix-ci" / "task_plan.md"
+    assert (
+        _review(
+            str(tmp_path / "repo-a" / rel), state_dir, outcome=ReviewVerdict.OWING_LEARN
+        ).rc
+        == 0
+    )
+    assert _review(str(tmp_path / "other" / rel), state_dir).rc == 0
+    report = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert len(report.owing_plans) == 1
+
+
 def test_record_review_refuses_when_plan_id_cannot_be_derived(tmp_path: Path) -> None:
     state_dir = tmp_path / "agy-learn"
     odd = tmp_path / "plans" / "task_plan.md"

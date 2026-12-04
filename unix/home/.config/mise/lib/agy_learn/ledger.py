@@ -517,27 +517,66 @@ def read_proposals(
     return _read_jsonl_models(resolved / "proposals.jsonl", LearnProposal)
 
 
+def _plan_root(plan_key: str) -> str:
+    """Checkout root of a `<root>/.planning/<PLAN_ID>/task_plan.md` key (the key itself otherwise)."""
+    plan = Path(plan_key)
+    if plan.name == "task_plan.md" and plan.parent.parent.name == ".planning":
+        return str(plan.parent.parent.parent)
+    return plan_key
+
+
 def latest_reviews_by_plan(
     reviews: list[LearnReviewRecord],
 ) -> dict[str, LearnReviewRecord]:
     """Fold review records to the latest entry per plan identity.
 
-    Path-shaped keys fold by `plan_id`: `pr:land` moves `.planning/<PLAN_ID>` from the
-    worktree to the main checkout, so a review recorded under the new path must
-    supersede an `owing_learn` row left under the vanished worktree path. Rows without
-    a `plan_id` and bare (non-path) keys fold by `plan_key`. The result is keyed by the
-    winning record's `plan_key`.
+    `pr:land` moves `.planning/<PLAN_ID>` from the worktree (`<main>-<slug>`) to the main
+    checkout (`<main>`), so a review recorded under the new path must supersede an
+    `owing_learn` row left under the vanished worktree path. Path-shaped keys therefore
+    fold by `plan_id` within one checkout family (same root, or a root that extends
+    another by `-<suffix>`), so an unrelated repo reusing a PLAN_ID never masks a row.
+    Rows without `plan_id` and bare (non-path) keys fold by `plan_key`. The result is
+    keyed by the winning record's `plan_key`; on a key collision the later row wins and
+    `owing_learn` wins an exact timestamp tie (fail closed).
     """
-    winners: dict[tuple[str, str], LearnReviewRecord] = {}
+    roots_by_plan: dict[str, set[str]] = {}
     for rec in reviews:
         if rec.plan_id and not is_bare_plan_key(rec.plan_key):
-            ident = ("plan_id", rec.plan_id)
+            roots_by_plan.setdefault(rec.plan_id, set()).add(_plan_root(rec.plan_key))
+
+    def family(plan_id: str, root: str) -> str:
+        known = sorted(roots_by_plan.get(plan_id, ()), key=len)
+        for cand in known:
+            if root == cand or root.startswith(cand + "-"):
+                return cand
+        return root
+
+    def newer(rec: LearnReviewRecord, prev: LearnReviewRecord | None) -> bool:
+        if prev is None or rec.timestamp_unix_ns > prev.timestamp_unix_ns:
+            return True
+        if rec.timestamp_unix_ns < prev.timestamp_unix_ns:
+            return False
+        return rec.outcome is ReviewVerdict.OWING_LEARN or (
+            prev.outcome is not ReviewVerdict.OWING_LEARN
+        )
+
+    winners: dict[tuple[str, ...], LearnReviewRecord] = {}
+    for rec in reviews:
+        if rec.plan_id and not is_bare_plan_key(rec.plan_key):
+            ident = (
+                "plan_id",
+                rec.plan_id,
+                family(rec.plan_id, _plan_root(rec.plan_key)),
+            )
         else:
             ident = ("plan_key", rec.plan_key)
-        prev = winners.get(ident)
-        if prev is None or rec.timestamp_unix_ns >= prev.timestamp_unix_ns:
+        if newer(rec, winners.get(ident)):
             winners[ident] = rec
-    return {rec.plan_key: rec for rec in winners.values()}
+    latest: dict[str, LearnReviewRecord] = {}
+    for rec in winners.values():
+        if newer(rec, latest.get(rec.plan_key)):
+            latest[rec.plan_key] = rec
+    return latest
 
 
 def latest_proposals_map(
