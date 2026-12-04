@@ -107,6 +107,7 @@ def env(tmp_path):
         get_fail=0,
         extra_env=None,
         background=False,
+        ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
@@ -128,6 +129,11 @@ def env(tmp_path):
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
+                preexec_fn=(
+                    (lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+                    if ignore_hup
+                    else None
+                ),
             )
         return subprocess.run(
             argv, env=environment, capture_output=True, text=True, timeout=60
@@ -519,3 +525,23 @@ def test_report_and_cancel_reject_send_options(env):
     assert env.run("--report", "--ttl", "1h").returncode == 2
     assert env.run("--report", "--reason", "x").returncode == 2
     assert env.run("t1", "--file", str(env.message), "--json").returncode == 2
+
+
+def test_inherited_sighup_ignore_is_kept(env):
+    """A nohup'd waiter survives its launcher's hangup and still delivers."""
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        states=["working"],
+        background=True,
+        ignore_hup=True,
+    )
+    env.wait_pending()
+    os.kill(proc.pid, signal.SIGHUP)
+    time.sleep(0.3)
+    assert proc.poll() is None
+    env.set_plan(["idle"])
+    assert proc.wait(timeout=30) == 0
+    assert [r["outcome"] for r in env.receipts()] == ["delivered"]

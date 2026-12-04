@@ -204,6 +204,13 @@ def report(as_json: bool) -> int:
         )
     inbox = STATE / "agent-inbox"
     deferred = sorted(str(p) for p in inbox.glob("*/*.md")) if inbox.is_dir() else []
+    # A cancel that died between writing its marker and renaming it leaves a temp file.
+    for tmp in PENDING.glob(".cancel-tmp-*") if PENDING.is_dir() else ():
+        try:
+            if time() - tmp.stat().st_mtime > 300:
+                tmp.unlink()
+        except OSError:
+            pass
     if as_json:
         sys.stdout.write(json.dumps(dict(entries=out, deferred_inbox=deferred)) + "\n")
         return 0
@@ -618,9 +625,12 @@ def wait_and_send(
         if armed[0]:
             raise Terminated(caught[0])
 
-    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(signum, terminate)
     failures = 0
+    # Keep an inherited SIG_IGN (nohup, background jobs): only a signal the
+    # launcher left live cancels the wait. SIGTERM always cancels.
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signum == signal.SIGTERM or signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, terminate)
     try:
         while True:
             rc = stop()
