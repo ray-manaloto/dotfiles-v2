@@ -31,6 +31,7 @@ CLAUDE_WINDOWS = (("five_hour", "5-hour"), ("seven_day", "Weekly"))
 CHECK_BUDGET_SECONDS = 160
 QUOTA_TIMEOUT_SECONDS = 60
 READ_TIMEOUT_SECONDS = 10
+DRAIN_TIMEOUT_SECONDS = 2
 HARNESSES = {
     "antigravity": "agy",
     "codex": "codex",
@@ -132,7 +133,13 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill_group(proc.pid)
-            proc.communicate()
+            try:
+                proc.communicate(timeout=DRAIN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                # A descendant outside the group still holds the pipe: drop it.
+                if proc.stdout:
+                    proc.stdout.close()
+                proc.wait()
             raise
         finally:
             _ACTIVE_PROBES.discard(proc.pid)
@@ -302,8 +309,12 @@ def _tab(row: object) -> tuple[str, str, str, str | None] | None:
     """Validate one `hc ls --json` terminal; None when it is not a live agent tab."""
     if not isinstance(row, dict):
         raise ValueError("terminal entry is not an object")
+    if row.get("state") != "live":
+        return None
     agent = row.get("agent")
-    if row.get("state") != "live" or agent not in HARNESSES:
+    if not isinstance(agent, str):
+        raise ValueError("terminal has a malformed agent")
+    if agent not in HARNESSES:
         return None
     address = row.get("address")
     where = row.get("where")

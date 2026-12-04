@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+PS = shutil.which("ps") or "/bin/ps"
 sys.path.insert(0, str(ROOT / "unix/home/.config/mise/lib"))
 
 from tasks_py_loader import load_module  # noqa: E402
@@ -83,6 +85,26 @@ def _run_doctor(
         check=False,
         timeout=60,
     )
+
+
+def _gone(pid: int, wait: float = 5.0) -> bool:
+    """True once pid no longer runs; an unreaped zombie counts as gone."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        state = subprocess.run(
+            [PS, "-o", "stat=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        if not state or state.startswith("Z"):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _row(tmp_path: Path, agent: str = "codex", cwd_exists: bool = True) -> dict:
@@ -166,6 +188,7 @@ def test_malformed_terminal_row_does_not_hide_later_tabs(tmp_path: Path) -> None
     terminals = [
         "junk",
         {"state": "live", "agent": "codex", "address": 7, "where": "x"},
+        {"state": "live", "agent": ["codex"], "address": "t9", "where": "x"},
         _row(tmp_path, cwd_exists=False),
     ]
     result = _run_doctor(tmp_path, terminals=terminals, screen="ready")
@@ -173,6 +196,7 @@ def test_malformed_terminal_row_does_not_hide_later_tabs(tmp_path: Path) -> None
     assert result.returncode == 1, output
     assert "terminal 0: terminal entry is not an object" in output
     assert "terminal 1: invalid terminal address" in output
+    assert "terminal 2: terminal has a malformed agent" in output
     assert "reviewer (t1): working directory disappeared" in output
     assert "inspected 1 live agent tabs" not in output  # errors go to stderr only
 
@@ -288,10 +312,7 @@ def test_read_kills_probe_process_group_on_timeout(tmp_path: Path) -> None:
     with pytest.raises(subprocess.TimeoutExpired):
         tab_health._read(str(script), timeout=1)
     assert time.monotonic() - started < 10
-    pid = int(marker.read_text())
-    time.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    assert _gone(int(marker.read_text()))
 
 
 def test_run_advisory_enforces_configured_timeout(tmp_path: Path) -> None:
@@ -335,10 +356,49 @@ def test_run_advisory_timeout_reaps_in_flight_probe(tmp_path: Path) -> None:
         cwd=repo,
     )
     assert result.returncode == 124, result.stdout + result.stderr
-    pid = int(marker.read_text())
-    time.sleep(0.3)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    assert _gone(int(marker.read_text()))
+
+
+def test_run_advisory_kills_term_resistant_descendant(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A group member that ignores SIGTERM dies even after the check exits."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "unix").symlink_to(ROOT / "unix")
+    (repo / "mise.toml").write_text(
+        '[doctor.checks.agent-tab-health]\nrun = "x"\ntimeout = "2s"\n',
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "hc").write_text("#!/bin/sh\nexec /bin/sleep 60\n")
+    (bin_dir / "hc").chmod(0o755)
+    marker = tmp_path / "stubborn.pid"
+    # Stands in for the interpreter run-advisory launches: it leaves a
+    # TERM-ignoring sleeper in the check's process group, then runs the check.
+    wrapper = tmp_path / "python-wrapper"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        "(trap '' TERM; exec /bin/sleep 60) &\n"
+        f'echo $! > "{marker}"\n'
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    doctor_checks = load_module("doctor_checks")
+    monkeypatch.setattr(doctor_checks.sys, "executable", str(wrapper))
+    for key, value in (
+        ("PATH", str(bin_dir)),
+        ("HOME", str(tmp_path)),
+        ("CI", ""),
+        ("DOTFILES_DOCTOR_SCOPE", ""),
+    ):
+        monkeypatch.setenv(key, value)
+    started = time.monotonic()
+    assert doctor_checks._run_advisory(repo, "agent-tab-health") == 124
+    assert time.monotonic() - started < 30
+    assert _gone(int(marker.read_text()))
 
 
 def test_run_advisory_rejects_unknown_check(tmp_path: Path) -> None:

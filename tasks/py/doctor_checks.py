@@ -7608,12 +7608,13 @@ def _run_advisory(repo_root: Path, name: str) -> int:
             # the group if the check does not exit within the grace period.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGTERM)
-            try:
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=ADVISORY_KILL_GRACE_SECONDS)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+            # Kill what is left of the group even when the check itself has exited:
+            # a TERM-resistant descendant could otherwise keep matrix's output pipe open.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
     sys.stderr.write(f"run-advisory: {name} exceeded its {timeout:g}s doctor timeout\n")
     return ADVISORY_TIMEOUT_EXIT
 

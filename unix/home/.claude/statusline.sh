@@ -93,33 +93,6 @@ $(printf '%s' "$payload" | jq -j '
 	] | map(tostring) | join("\u001f")' 2>/dev/null)
 EOF
 
-# Cache the subscription windows for agent-tab-health. Skip when the payload has
-# none (API-key sessions, or before the first response) so a good file survives.
-# Builtins only, except one mv when the values change or the file is a minute old.
-usage_file="${HOME}/.cache/claude-usage.json"
-if [[ -n ${usage_win:-} && ${now_s:-} =~ ^[0-9]+$ && ${now_ns:-} =~ ^[0-9]+$ ]]; then
-	_prev=""
-	[[ -r $usage_file ]] && IFS= read -r _prev <"$usage_file"
-	_prev_s=0
-	_re='"written_at_unix_ns":([0-9]+)[0-9]{9}}'
-	[[ $_prev =~ $_re ]] && _prev_s=${BASH_REMATCH[1]}
-	if [[ ${_prev%%,\"written_at\"*} != "$usage_win" ]] || ((now_s - _prev_s >= 60)); then
-		_stamp=""
-		# printf %(...)T is bash >= 4.2; macOS /bin/bash 3.2 falls back to one date call.
-		printf -v _stamp '%(%Y%m%dT%H%M%S%z)T' "$now_s" 2>/dev/null || _stamp=""
-		if [[ -z $_stamp || $_stamp == *%* ]]; then
-			_stamp=$(date -r "$now_s" +%Y%m%dT%H%M%S%z 2>/dev/null ||
-				date -d "@$now_s" +%Y%m%dT%H%M%S%z 2>/dev/null)
-		fi
-		[[ -d ${usage_file%/*} ]] || mkdir -p "${usage_file%/*}"
-		_tmp="${usage_file}.tmp.$$"
-		if printf '%s,"written_at":"%s.%s%s","written_at_unix_ns":%s}\n' \
-			"$usage_win" "${_stamp:0:15}" "${now_ns: -9}" "${_stamp:15}" "$now_ns" >"$_tmp" 2>/dev/null; then
-			mv -f "$_tmp" "$usage_file" 2>/dev/null || rm -f "$_tmp"
-		fi
-	fi
-fi
-
 # --- colors (256-colour, readable on light and dark backgrounds) ---
 C_REPO=$'\033[38;5;39m'    # blue
 C_BRANCH=$'\033[38;5;179m' # amber
@@ -380,3 +353,32 @@ fi
 add "$tail_seg"
 
 printf '%s\n' "$out"
+
+# Cache the subscription windows for agent-tab-health. Skip when the payload has
+# none (API-key sessions, or before the first response) so a good file survives.
+# Builtins only, except one mv when the values change or the file is a minute old.
+# Runs last, after git, so umask 077 (owner-only file) affects nothing else.
+usage_file="${HOME}/.cache/claude-usage.json"
+if [[ -n ${usage_win:-} && ${now_s:-} =~ ^[0-9]+$ && ${now_ns:-} =~ ^[0-9]+$ ]]; then
+	_prev=""
+	[[ -r $usage_file ]] && IFS= read -r _prev <"$usage_file"
+	_prev_s=0
+	_re='"written_at_unix_ns":([0-9]+)[0-9]{9}}'
+	[[ $_prev =~ $_re ]] && _prev_s=${BASH_REMATCH[1]}
+	if [[ ${_prev%%,\"written_at\"*} != "$usage_win" ]] || ((now_s - _prev_s >= 60)); then
+		_stamp=""
+		# printf %(...)T is bash >= 4.2; macOS /bin/bash 3.2 falls back to one date call.
+		printf -v _stamp '%(%Y%m%dT%H%M%S%z)T' "$now_s" 2>/dev/null || _stamp=""
+		if [[ -z $_stamp || $_stamp == *%* ]]; then
+			_stamp=$(date -r "$now_s" +%Y%m%dT%H%M%S%z 2>/dev/null ||
+				date -d "@$now_s" +%Y%m%dT%H%M%S%z 2>/dev/null)
+		fi
+		[[ -d ${usage_file%/*} ]] || mkdir -p "${usage_file%/*}"
+		_tmp="${usage_file}.tmp.$$"
+		umask 077
+		if printf '%s,"written_at":"%s.%s%s","written_at_unix_ns":%s}\n' \
+			"$usage_win" "${_stamp:0:15}" "${now_ns: -9}" "${_stamp:15}" "$now_ns" >"$_tmp" 2>/dev/null; then
+			mv -f "$_tmp" "$usage_file" 2>/dev/null || rm -f "$_tmp"
+		fi
+	fi
+fi
