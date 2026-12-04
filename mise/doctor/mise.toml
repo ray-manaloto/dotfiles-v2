@@ -1,6 +1,11 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # Deep live checks across all 3 Day-1 environments (run via `mise -C mise/doctor doctor project`).
 
+[doctor.checks.land-handoff-credentials]
+description = "A disposable self-land keeps caller credentials out of the Herdr request"
+run = "cd ../.. && .venv/bin/python -B -m pytest -q tests/test_pr_land.py -k self-credential"
+timeout = "60s"
+
 [doctor.checks.env-pc]
 description = "pc Ubuntu 26.10 amd64 container passes live doctor"
 run = "mise -C ../.. run env:doctor --target pc"
@@ -25,3 +30,9 @@ run = '''
 env -u __MISE_DIFF -u __MISE_SHIM -u __MISE_SESSION -u __MISE_ORIG_PATH PATH=/usr/bin:/bin:/usr/sbin:/sbin zsh -ic 'command -v mise >/dev/null 2>&1 && mise --version >/dev/null'
 '''
 timeout = "30s"
+
+[doctor.checks.guest-gh-lease-readers]
+description = "Every registered guest has a verified keyed GitHub lease reader"
+os = "macos"
+run = "mise -C ../.. run doctor:guest-gh-lease-readers"
+timeout = "3m"
