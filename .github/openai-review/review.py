@@ -745,6 +745,8 @@ def run(env, send=None):
         env.get("EXPECTED_BASE", ""),
         env.get("EXPECTED_HEAD", ""),
     )
+    if expected_head and not SHA.fullmatch(expected_head):
+        raise ReviewError("Invalid event revision SHA.")
     if automatic and not (
         SHA.fullmatch(expected_base) and SHA.fullmatch(expected_head)
     ):
@@ -756,11 +758,12 @@ def run(env, send=None):
     pr = send(pr_url, gh_token)
     base, head, count, private = identity(pr, repo)
     note_base = expected_base if automatic else base
-    note_head = expected_head if automatic else head
+    note_head = expected_head or head
     try:
         if (
             pr["state"] != "open"
             or pr["base"]["ref"] != branch
+            or (expected_head and expected_head != head)
             or (
                 automatic
                 and (
