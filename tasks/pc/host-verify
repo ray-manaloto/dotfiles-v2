@@ -9,6 +9,8 @@ set -euo pipefail
 # Only stdout is parsed: mise warnings on stderr must not turn a named diagnosis into a parse failure.
 export PATH="$PATH:/usr/local/bin:$HOME/.local/bin"
 export MISE_YES=1
+# Same environments the bootstrap leg runs under (tasks/pc/sync), so linux/pc-only dotfiles and tools are checked too.
+export MISE_ENV=linux,pc
 cd "$HOME"
 rc=0
 
