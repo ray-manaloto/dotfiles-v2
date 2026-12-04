@@ -208,7 +208,7 @@ def test_heal_clears_owing_when_review_recorded_under_moved_plan_key(
     """
     state_dir = tmp_path / "agy-learn"
     rel = Path(".planning") / "2026-12-04-moved-plan" / "task_plan.md"
-    wt_key = str(tmp_path / "repo-wt" / rel)
+    wt_key = str(tmp_path / "repo-moved-plan" / rel)
     main_key = str(tmp_path / "repo" / rel)
     assert _review(wt_key, state_dir, outcome=ReviewVerdict.OWING_LEARN).rc == 0
     before = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
@@ -235,6 +235,24 @@ def test_heal_plan_id_fold_does_not_cross_unrelated_repos(tmp_path: Path) -> Non
     assert _review(str(tmp_path / "other" / rel), state_dir).rc == 0
     report = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
     assert len(report.owing_plans) == 1
+    # A sibling dir that merely extends the repo name is not a worktree of it.
+    assert _review(str(tmp_path / "repo-a-other" / rel), state_dir).rc == 0
+    report = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert len(report.owing_plans) == 1
+    # A real worktree-style root (`<repo>-<slug>`, plan_id ends with the slug) does fold.
+    wt_rel = Path(".planning") / "2026-12-04-fix-ci" / "task_plan.md"
+    owing = ReviewVerdict.OWING_LEARN
+    assert (
+        _review(str(tmp_path / "r2-fix-ci" / wt_rel), state_dir, outcome=owing).rc == 0
+    )
+    assert _review(str(tmp_path / "r2" / wt_rel), state_dir).rc == 0
+    report = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert len(report.owing_plans) == 1  # only repo-a remains
+    # An unrelated `-wt` suffix does not.
+    assert _review(str(tmp_path / "r3-wt" / wt_rel), state_dir, outcome=owing).rc == 0
+    assert _review(str(tmp_path / "r3" / wt_rel), state_dir).rc == 0
+    report = run_heal_check(state_dir=state_dir, repo_root=tmp_path)
+    assert len(report.owing_plans) == 2
 
 
 def test_record_review_refuses_when_plan_id_cannot_be_derived(tmp_path: Path) -> None:

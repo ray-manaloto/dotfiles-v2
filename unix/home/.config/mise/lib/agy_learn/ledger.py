@@ -534,7 +534,7 @@ def latest_reviews_by_plan(
     checkout (`<main>`), so a review recorded under the new path must supersede an
     `owing_learn` row left under the vanished worktree path. Path-shaped keys therefore
     fold by `plan_id` within one checkout family (same root, or a root that extends
-    another by `-<suffix>`), so an unrelated repo reusing a PLAN_ID never masks a row.
+    another by `-<slug>` where the plan_id ends with `-<slug>`), so an unrelated repo reusing a PLAN_ID never masks a row.
     Rows without `plan_id` and bare (non-path) keys fold by `plan_key`. The result is
     keyed by the winning record's `plan_key`; on a key collision the later row wins and
     `owing_learn` wins an exact timestamp tie (fail closed).
@@ -547,7 +547,9 @@ def latest_reviews_by_plan(
     def family(plan_id: str, root: str) -> str:
         known = sorted(roots_by_plan.get(plan_id, ()), key=len)
         for cand in known:
-            if root == cand or root.startswith(cand + "-"):
+            if root == cand or (
+                root.startswith(cand + "-") and plan_id.endswith(root[len(cand) :])
+            ):
                 return cand
         return root
 
