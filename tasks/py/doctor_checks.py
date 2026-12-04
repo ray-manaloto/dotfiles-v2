@@ -1816,6 +1816,25 @@ _CI_APT_MIRROR_STEPS_SHA256 = (
 )
 
 
+_HEREDOC_RE = re.compile(r"""(?<!<)<<(?!<)-?(['"]?)([A-Za-z_]\w*)\1""")
+
+
+def _heredoc_end(lines: list[str], i: int, line: str) -> int:
+    """Index just past the heredoc bodies that *line* opens, with lines[i] the first body line.
+
+    `<<<word` (a here-string) is not a heredoc. When a terminator is missing (a `$((1<<n))` shift,
+    say), *line* is treated as opening none, so the rest of the file is never swallowed.
+    """
+    j = i
+    for m in _HEREDOC_RE.finditer(line):
+        while j < len(lines) and lines[j].strip() != m.group(2):
+            j += 1
+        if j >= len(lines):
+            return i
+        j += 1  # the delimiter
+    return j
+
+
 def _dockerfile_stages(text: str) -> list[tuple[str, str]]:
     """`(stage name, body)` per FROM of a Dockerfile, with backslash continuations joined.
 
@@ -1837,14 +1856,10 @@ def _dockerfile_stages(text: str) -> list[tuple[str, str]]:
             continue
         if chunks:
             chunks[-1].append(line)
-        for m in re.finditer(r"<<-?(['\"]?)([A-Za-z_]\w*)\1", line):
-            while i < len(lines) and lines[i].strip() != m.group(2):
-                if chunks:
-                    chunks[-1].append(lines[i])
-                i += 1
-            if i < len(lines) and chunks:
-                chunks[-1].append(lines[i])
-            i += 1  # the delimiter
+        end = _heredoc_end(lines, i, line)
+        if chunks:
+            chunks[-1].extend(lines[i:end])
+        i = end
     stages: list[tuple[str, str]] = []
     for chunk in chunks:
         m = re.search(r"\sAS\s+(\S+)\s*$", chunk[0], re.IGNORECASE)
@@ -1862,13 +1877,9 @@ def _run_instructions(body: str) -> list[str]:
         i += 1
         if not _RUN_RE.match(line):
             continue
-        parts = [line]
-        for m in re.finditer(r"<<-?(['\"]?)([A-Za-z_]\w*)\1", line):
-            while i < len(lines) and lines[i].strip() != m.group(2):
-                parts.append(lines[i])
-                i += 1
-            i += 1  # the delimiter
-        runs.append("\n".join(parts))
+        end = _heredoc_end(lines, i, line)
+        runs.append("\n".join([line, *lines[i:end]]))
+        i = end
     return runs
 
 
@@ -2055,7 +2066,7 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
             )
             # Every FROM of the image is digest-pinned in both files.
             every = re.compile(
-                rf"{plat}({re.escape(image)}[:@\s]\S*|{re.escape(image)}$)",
+                rf"{plat}((?:docker\.io/(?:library/)?)?{re.escape(image)}(?:[:@\s]\S*|$))",
                 re.MULTILINE | re.IGNORECASE,
             )
             for name, txt in (

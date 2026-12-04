@@ -5897,9 +5897,20 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
     base = "FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS development"
     heredoc = base + "\nRUN <<'EOF'\nFROM scratch\napt-get install -y curl\nEOF"
     assert any("bind-mount" in e for e in errors_for(df, base, heredoc))
+    # Round 5: a here-string or a shift is not a heredoc, so later stages are still split and checked.
+    for opener in (
+        "RUN cat <<<foo",
+        "RUN echo $((1<<n))",
+        "RUN <<-EOF\n\tFROM x\n\tEOF",
+    ):
+        stages = doc_mod._dockerfile_stages(
+            f"FROM a AS x\n{opener}\nFROM b AS y\nRUN apt-get install z\n"
+        )
+        assert [n for n, _ in stages] == ["x", "y"], opener
     for unpinned in (
         "FROM ubuntu:26.10 AS development",
         "FROM --platform=$BUILDPLATFORM ubuntu AS development",
+        "FROM docker.io/library/ubuntu:26.10 AS development",
     ):
         assert any("not digest-pinned" in e for e in errors_for(df, base, unpinned)), (
             unpinned
