@@ -46,7 +46,10 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
             "-i",
             "-c",
             # /etc/zshenv (read even with -f) may rewrite PATH on a guest; pin the inherited PATH here.
-            f"typeset -U path; export PATH={env['PATH']}; source {ZSHRC_D}; print -r -- $PATH",
+            # The precmd line plays mise's hook rewriting PATH as a scalar at a prompt, then runs the precmd hooks.
+            f"typeset -U path; export PATH={env['PATH']}; source {ZSHRC_D}; "
+            "print -r -- $PATH; export PATH=/opt/llvm/bin:$PATH:/opt/llvm/bin; "
+            'for _f in $precmd_functions; do $_f; done; print -r -- "PRECMD $PATH"',
         ],
         capture_output=True,
         text=True,
@@ -56,8 +59,17 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
         check=False,
     )
     assert out.returncode == 0, out.stderr
-    entries = out.stdout.strip().splitlines()[-1].split(":")
-    dups = sorted({e for e in entries if entries.count(e) > 1})
-    assert not dups, f"PATH repeats {dups}: {entries}"
-    assert "/opt/tools/bin" in entries, entries  # the fake activation really ran
-    assert os.fspath(bindir) in entries
+    lines = out.stdout.strip().splitlines()
+    after_source = lines[-2].split(":")
+    after_precmd = lines[-1].removeprefix("PRECMD ").split(":")
+    for stage, entries in (
+        ("after source", after_source),
+        ("after precmd", after_precmd),
+    ):
+        dups = sorted({e for e in entries if entries.count(e) > 1})
+        assert not dups, f"PATH repeats {dups} {stage}: {entries}"
+    assert "/opt/tools/bin" in after_source, (
+        after_source
+    )  # the fake activation really ran
+    assert os.fspath(bindir) in after_source
+    assert lines[-1].startswith("PRECMD "), lines
