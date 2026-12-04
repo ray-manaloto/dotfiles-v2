@@ -26,7 +26,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from pprint import pformat
 from types import ModuleType
 from typing import Any
@@ -2641,6 +2641,75 @@ def _check_flag_fetch_env(
     return errors
 
 
+# Directories every target already has, so a [bootstrap.files] entry inside one needs no declaration.
+_BOOTSTRAP_STANDARD_PARENTS = frozenset(
+    {
+        "/",
+        "/etc",
+        "/etc/apt/apt.conf.d",
+        "/etc/modules-load.d",
+        "/etc/profile.d",
+        "/etc/sysctl.d",
+        "/etc/systemd/system",
+        # Owned by an installed package (sudo, zsh, ufw) or provisioned on pc before mise manages files in it.
+        "/etc/sudoers.d",
+        "/etc/zsh",
+        "/etc/ufw",
+        "/etc/gha-runner",
+        "/etc/cdi",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "/var/lib",
+        "~",
+        "~/.config",
+        "~/.local/bin",
+    }
+)
+
+
+def _check_bootstrap_file_parents(
+    repo_root: Path, config_paths: list[Path]
+) -> list[str]:
+    """mise creates no missing parent for a [bootstrap.files] target (apply fails with ENOENT).
+
+    Every file's parent must be a standard directory or be declared in [bootstrap.directories], or be
+    an ancestor of a declared directory (mise creates those like `mkdir -p`). Declarations are pooled
+    across all configs because the container phases and the pc config layer on one another.
+    """
+    files: dict[str, list[str]] = {}
+    declared: set[str] = set()
+    for cfg_file in config_paths:
+        try:
+            data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            continue  # reported by the caller
+        boot = data.get("bootstrap")
+        if not isinstance(boot, dict):
+            continue
+        rel = cfg_file.relative_to(repo_root).as_posix()
+        dirs = boot.get("directories")
+        if isinstance(dirs, dict):
+            declared.update(str(d).rstrip("/") or "/" for d in dirs)
+        entries = boot.get("files")
+        if isinstance(entries, dict):
+            for target in entries:
+                files.setdefault(rel, []).append(str(target))
+    covered = set(_BOOTSTRAP_STANDARD_PARENTS)
+    for directory in declared:
+        covered.add(directory)
+        covered.update(str(p) for p in PurePosixPath(directory).parents)
+    errors: list[str] = []
+    for rel, targets in sorted(files.items()):
+        for target in targets:
+            parent = str(PurePosixPath(target).parent)
+            if parent not in covered:
+                errors.append(
+                    f"config-hygiene: {rel}: [bootstrap.files.{target!r}] parent {parent} is neither a "
+                    "standard directory nor declared in [bootstrap.directories]; mise does not create it"
+                )
+    return errors
+
+
 def check_config_hygiene(repo_root: Path) -> list[str]:
     """Validate registry short names, hyphenated npm prerelease, wrapper flags, programs.json, and [dotfiles] paths."""
     errors: list[str] = []
@@ -2743,6 +2812,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
                     )
 
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
+    errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (

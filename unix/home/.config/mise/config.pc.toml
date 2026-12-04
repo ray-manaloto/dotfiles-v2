@@ -246,6 +246,20 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+# mise creates no missing parent for a [bootstrap.files] target (apply fails with ENOENT), so
+# declare the rr directory and the systemd sleep-hook directory before the files inside them.
+[bootstrap.directories."/usr/local/lib/rr"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.directories."/usr/lib/systemd/system-sleep"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
 # rr 5.9.0, upstream commit aaed29dc0324444e36503a26dcec96731d1942b0.
 [bootstrap.files."/usr/local/lib/rr/zen_workaround.py"]
 os = "linux"
