@@ -223,7 +223,7 @@ Inputs:
 Write these sections:
 1. Article takeaways: a table of practice, our application, adopt/adapt/skip, citation.
 2. What changed since the baseline: measured drift, new evidence, invalidated assumptions.
-3. Ordered PRs, smallest first, each independently shippable: scope (files), Stage 2 proof, the problem it fixes, risk, and whether it triggers the Image Build (docker/, unix/home/.config/mise/, ci.yml, ci_changes.py do).
+3. Ordered PRs, smallest first, each independently shippable: scope (files), Stage 2 proof, the problem it fixes, risk, and whether it triggers the Image Build (docker/, the Dockerfile COPY sources such as mise config.toml, mise.lock, tasks/bootstrap/, ci.yml, ci_changes.py, image_inputs.py do; other mise paths do not).
 4. Tuning: metrics in the ledger, review cadence, thresholds that change intervals or the ${BUDGET}/h budget, and the depletion fallback order (GraphQL batch, REST ETag 304, event-only plus one owner notification).
 5. More research needed: each blocking unknown and the exact route to resolve it, or "none".
 6. Owner questions: ONLY preferences research cannot settle, each with a recommended option first and pros/cons.

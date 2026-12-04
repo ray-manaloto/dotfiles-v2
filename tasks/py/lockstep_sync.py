@@ -55,6 +55,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from image_inputs import copy_sources
+
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 DEFAULT_HOLD = (
@@ -363,58 +366,21 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
 
 
 def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
-    """Return conservative repo-root pathspecs. Unknown COPY or context mounts require a build."""
-    inputs = [
+    """Return conservative repo-root pathspecs. Unknown COPY or context mounts require a build.
+
+    The COPY/ADD sources come from `image_inputs.copy_sources`, the parser CI's path gate
+    (`ci_changes.py`) uses too, so lock-step and CI read one set of inputs.
+    """
+    sources = copy_sources(recipe)
+    if sources is None:
+        return None
+    return [
         dockerfile,
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        *sources,
     ]
-    stages = set()
-    for line in recipe.replace("\\\n", " ").splitlines():
-        line = line.strip()
-        if re.match(r"#\s*escape\s*=", line, re.I):
-            return None
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split(None, 1)
-        op = fields[0].upper()
-        rest = fields[1] if len(fields) == 2 else ""
-        if op == "FROM":
-            stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
-        if op == "RUN" and any(
-            not mount.startswith("type=cache,")
-            for mount in re.findall(r"--mount=(\S+)", rest)
-        ):
-            return None
-        if op not in {"COPY", "ADD"}:
-            continue
-        stage = ""
-        while rest.startswith("--"):
-            parts = rest.split(None, 1)
-            if len(parts) != 2:
-                return None
-            flag, rest = parts
-            if flag.startswith("--from="):
-                stage = flag.removeprefix("--from=")
-            elif not flag.startswith(("--chown=", "--chmod=")):
-                return None
-        if stage and stage in stages:
-            continue
-        if stage:
-            return None
-        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
-        if not isinstance(args, list) or len(args) < 2:
-            return None
-        for source in args[:-1]:
-            if (
-                not re.fullmatch(r"[\w./ -]+", source)
-                or ".." in Path(source).parts
-                or source.startswith("/")
-            ):
-                return None
-            inputs.append(source)
-    return inputs
 
 
 def probe(argv: list[str]) -> str | None:
