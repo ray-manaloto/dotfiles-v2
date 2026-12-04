@@ -2,6 +2,7 @@
 #MISE description="Sync checkout(s) of dotfiles-v2 and apply Option A mise bootstrap inside running container(s)"
 #USAGE flag "--target <target>" default="pc" help="Target environment: pc, mac, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
+#USAGE flag "--project <ray-manaloto/repo>" help="Sync this running project guest on pc in place"
 #USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
 #USAGE flag "--sha <sha>" help="Pin the checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 set -euo pipefail
@@ -21,8 +22,11 @@ policy_dir="${root}/docker/ubuntu"
 resolve_ref() {
 	local r="${usage_ref:-}"
 	if [[ -z ${r} ]]; then
-		r="$(git -C "${root}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
-		if [[ ${r} == "HEAD" || -z ${r} ]]; then
+		r="$(git -C "${root}" rev-parse --abbrev-ref HEAD)" || {
+			echo "could not determine checkout branch" >&2
+			return 1
+		}
+		if [[ ${r} == "HEAD" ]]; then
 			r="main"
 		fi
 	fi
@@ -33,22 +37,16 @@ resolve_ref() {
 	printf '%s' "${r}"
 }
 
-# bootstrap_phase2 <expected-host-HEAD-or-empty> <docker command...>
-bootstrap_phase2() {
-	local expect_sha="$1"
+check_runtime() {
+	local cid="$1" runtime_match
 	shift
 	local -a dcmd=("$@")
-	local rollback
-	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
-	local runtime_match cid
-	# Resolve the container once so the runtime check and the exec hit the same one.
-	cid="$("${dcmd[@]}" container inspect --format '{{.Id}}' "${name}")" || return 1
 	runtime_match="$("${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}},"Hostname":{{json .Config.Hostname}}}}' "${cid}" |
 		jq -L "${policy_copy_dir}" -r --arg target "${target}" 'include "host-equivalent"; matches_development_container($target == "pc")')" || return 1
 	case "${runtime_match}" in
 	false)
 		# Lockstep handles exit 5 with one guarded container:up and a sync retry.
-		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target}" >&2
+		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target}${project_repo:+ --project ${project_repo}}" >&2
 		return 5
 		;;
 	true) ;;
@@ -57,6 +55,13 @@ bootstrap_phase2() {
 		return 1
 		;;
 	esac
+}
+
+bootstrap_phase2() {
+	local expect_sha="$1" cid="$2" rollback
+	shift 2
+	local -a dcmd=("$@")
+	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${cid}" /bin/bash -euo pipefail -c '
 		# Docker Desktop bind mounts (virtiofs) keep the old dentry for a few seconds after the host
@@ -65,6 +70,7 @@ bootstrap_phase2() {
 		# misleading "not a git checkout with an origin remote". Wait for the view to match the host.
 		workspace_ready() {
 		  local i cur_head
+		  # Retry stale reads until the origin and HEAD checks both succeed.
 		  for i in $(seq 1 60); do
 		    if git -C /workspace config --local --get remote.origin.url >/dev/null 2>&1 \
 		      && cur_head="$(git -C /workspace rev-parse --verify HEAD 2>/dev/null)" && [ -n "${cur_head}" ]; then
@@ -82,7 +88,7 @@ bootstrap_phase2() {
 		# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 		mise_floor_guard() {
 		  local need have
-		  need="$(grep -m1 ^min_version "$2" 2>/dev/null | cut -d\" -f2 || true)"
+		  need="$(awk -F\" "/^min_version/ {print \$2; exit}" "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
 		  have="$("$1" --version | awk "{print \$1}")"
 		  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
 		    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
@@ -110,6 +116,9 @@ bootstrap_phase2() {
 	' bash "${repo_url}" "${expect_sha}" "${rollback}"
 }
 
+slug_repo="ray-manaloto/dotfiles-v2"
+# shellcheck source=tasks/lib/project-workspace.sh
+source "${root}/tasks/lib/project-workspace.sh"
 ref="$(resolve_ref)"
 sha="${usage_sha:-}"
 if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
@@ -142,6 +151,85 @@ sync_clients() {
 	fi
 }
 
+bootstrap_default_guest() {
+	local head_sha="$1" cid
+	shift
+	cid="$("$@" container inspect --format '{{.Id}}' "${name}")" || return 1
+	check_runtime "${cid}" "$@" || return $?
+	bootstrap_phase2 "${head_sha}" "${cid}" "$@"
+}
+
+sync_project() {
+	# Project sync has no --allow-drift override.
+	local usage_allow_drift=false
+	# shellcheck source=tasks/lib/pc-docker.sh
+	source "${root}/tasks/lib/pc-docker.sh"
+	# shellcheck source=tasks/lib/project-lock.sh
+	source "${root}/tasks/lib/project-lock.sh"
+	take_project_lock
+	paused=false
+	workspace_before=""
+	trap finish_project_sync EXIT
+	local identity status remote_home volume fetched blob
+	identity="$("${pc_docker[@]}" container inspect --format '{{.Id}}|{{.Image}}|{{.State.Status}}' "${name}")"
+	IFS='|' read -r guest_id rollback_image status <<<"${identity}"
+	if [[ ! ${guest_id} =~ ^[0-9a-f]{64}$ || ! ${rollback_image} =~ ^sha256:[0-9a-f]{64}$ || ${status} != running ]]; then
+		echo "container:sync: expected a running ${name}" >&2
+		return 1
+	fi
+	require_project_owner "${guest_id}" "${pc_docker[@]}"
+	check_runtime "${guest_id}" "${pc_docker[@]}"
+	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
+	[[ ${remote_home} == /* ]]
+	require_persistent_mounts "${remote_home}/.local/state/agent-secrets/${name}" "" false "${pc_docker[@]}"
+	for volume in "${project_volumes[@]}"; do
+		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
+	done
+	check_project_checkout "${pc_docker[@]}"
+	"${pc_docker[@]}" pause "${guest_id}" >/dev/null
+	paused=true
+	project_workspace_git fetch -q "${repo_url}" "${ref}"
+	fetched="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')"
+	workspace_sha="${sha:-${fetched}}"
+	if ! project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}"; then
+		echo "container:sync: cannot verify ${workspace_sha} is on ${ref}" >&2
+		return 1
+	fi
+	blob="$(project_workspace_git rev-parse --verify "${workspace_sha}:docker/ubuntu/host-equivalent.jq")"
+	[[ ${blob} == "${policy_blob}" ]] || {
+		echo "container:sync: selected revision has a different runtime policy" >&2; return 1
+	}
+	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
+	remember_workspace "${rollback_image}"
+	sync_project_workspace apply "${rollback_image}" "${pc_docker[@]}"
+	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
+	paused=false
+	bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
+	workspace_before=""
+	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
+}
+
+finish_project_sync() {
+	local rc=$? can_resume=true
+	if [[ -n ${workspace_before} ]]; then
+		if [[ ${paused} == true ]] || "${pc_docker[@]}" pause "${guest_id}" >/dev/null; then
+			paused=true
+			if ! restore_workspace; then
+				echo "container:sync: could not restore /workspace; leaving ${guest_id} paused for recovery" >&2
+				can_resume=false
+				rc=1
+			fi
+		else
+			echo "could not pause ${name} for workspace rollback" >&2
+			rc=1
+		fi
+	fi
+	if [[ ${paused} == true && ${can_resume} == true ]]; then "${pc_docker[@]}" unpause "${guest_id}" >/dev/null || rc=1; fi
+	release_project_lock || rc=1
+	rm -rf "${policy_copy_dir:?}"
+	exit "${rc}"
+}
+
 sync_pc() {
 	local head_sha
 	head_sha="$(printf '%s\n' "$(declare -f checkout_workspace)" 'checkout_workspace "$@"' |
@@ -150,7 +238,7 @@ sync_pc() {
 		echo "container:sync: could not determine the checked-out revision" >&2
 		exit 1
 	}
-	bootstrap_phase2 "${head_sha}" env "DOCKER_HOST=ssh://${host}" docker
+	bootstrap_default_guest "${head_sha}" env "DOCKER_HOST=ssh://${host}" docker
 	sync_clients pc
 }
 
@@ -166,7 +254,7 @@ sync_mac() {
 		echo "container:sync: could not determine the checked-out revision" >&2
 		exit 1
 	}
-	bootstrap_phase2 "${head_sha}" env -u DOCKER_HOST docker --context desktop-linux
+	bootstrap_default_guest "${head_sha}" env -u DOCKER_HOST docker --context desktop-linux
 	sync_clients mac
 }
 
@@ -219,7 +307,13 @@ if [[ ${target} == pc || ${target} == mac ]]; then
 	policy_blob="$(git hash-object -- "${policy_copy_dir}/host-equivalent.jq")"
 fi
 case "${target}" in
-pc) sync_pc ;;
+pc)
+	if [[ -n ${project_repo} ]]; then
+		sync_project
+	else
+		sync_pc
+	fi
+	;;
 mac) sync_mac ;;
 all) run_all_sync ;;
 *)

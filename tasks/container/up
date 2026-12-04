@@ -24,36 +24,9 @@ slug_repo="ray-manaloto/dotfiles-v2"
 # but in the guest's own proj-<repo>-workspace volume, cloned and updated only inside containers: the
 # host never runs git on files a project agent can write. The project is cloned inside the guest, with
 # the guest's own token, into the proj-<repo>-project volume at /project. Unattended jobs (container:sync, env:doctor, lock-step sync) address only dotfiles-v2.
-project="${usage_project:-}"
-project_repo=""
-if [[ -n ${project} ]]; then
-	# The owner must be ray-manaloto: every [leases.gh-<repo>] mints from that one App installation, so
-	# another owner's repository of the same name would get a token for ours. Repository names are limited
-	# to letters, digits and '-', so proj-<lowercase repo> is one-to-one (GitHub names ignore case) and
-	# two projects can never share a container, volumes, registration or Tailscale name.
-	if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
-		echo "container:up: --project must be ray-manaloto/<repo> with only letters, digits and '-' in <repo>, got '${project}'" >&2
-		exit 1
-	fi
-	if [[ ${target} != pc ]]; then
-		echo "container:up: --project runs project guests on pc only (--target pc)" >&2
-		exit 1
-	fi
-	# One spelling everywhere (lease gh-<repo>, registration, labels): GitHub names ignore case.
-	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
-	if [[ ${project} == "${slug_repo}" ]]; then
-		echo "container:up: ${slug_repo} is the dotfiles-v2 container; omit --project" >&2
-		exit 1
-	fi
-	project_repo="${project}"
-	name="proj-${project#*/}"
-	project_volumes=(workspace build board claude codex opencode zcode tailscale project agy)
-	if [[ ${#name} -gt 55 ]]; then
-		echo "container:up: repository name too long for a Tailscale name: '${project}'" >&2
-		exit 1
-	fi
-	slug_repo="${project}"
-fi
+root="$(git rev-parse --show-toplevel)"
+# shellcheck source=tasks/lib/project-workspace.sh
+source "${root}/tasks/lib/project-workspace.sh"
 tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
@@ -63,7 +36,6 @@ elif [[ -n ${project_repo} && ${tag} != "dotfiles-v2:${name}" && ${tag} != "dotf
 	echo "container:up: --tag for ${project_repo} must be dotfiles-v2:${name} or dotfiles-v2:${name}_<suffix>, got '${tag}'" >&2
 	exit 1
 fi
-root="$(git rev-parse --show-toplevel)"
 guest_ports="$(jq -ce --arg guest "${name}" -f "${root}/docker/ubuntu/guest-ports.jq" "${root}/docker/ubuntu/guest-ports.json")"
 ts_udp_port="$(jq -r .udp <<<"${guest_ports}")"
 ts_proxy_port="$(jq -r .proxy <<<"${guest_ports}")"
@@ -88,8 +60,11 @@ trap 'cleanup_build_metadata; rm -rf "${profile_tmp_dir:-}"' EXIT
 resolve_ref() {
 	local r="${usage_ref:-}"
 	if [[ -z ${r} ]]; then
-		r="$(git -C "${root}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
-		if [[ ${r} == "HEAD" || -z ${r} ]]; then
+		r="$(git -C "${root}" rev-parse --abbrev-ref HEAD)" || {
+			echo "could not determine checkout branch" >&2
+			return 1
+		}
+		if [[ ${r} == "HEAD" ]]; then
 			r="main"
 		fi
 	fi
@@ -102,8 +77,12 @@ resolve_ref() {
 
 resolve_apt_cache_url() {
 	local pc_host
-	pc_host="$(ssh -G "${host}" 2>/dev/null | awk '/^hostname / {print $2; exit}')"
-	[[ -n ${pc_host} ]] || return 0
+	# The cache is optional. An unresolved SSH alias uses the normal apt repositories.
+	if ! pc_host="$(ssh -G "${host}" | awk '$1 == "hostname" && !found {print $2; found=1}')" || [[ -z ${pc_host} ]]; then
+		echo "container:up: could not resolve ${host} for optional apt cache; using upstream" >&2
+		return 0
+	fi
+	# Only a healthy cache is passed to the build.
 	if curl -fsS --noproxy '*' --max-time 2 "http://${pc_host}:3142/healthz" >/dev/null 2>&1; then
 		printf 'http://%s:3142' "${pc_host}"
 	fi
@@ -171,10 +150,14 @@ want="$(id -G dev | tr ' ' '\n' | sort -u)"
 gids="$(awk '/^Groups:/ { for (i = 2; i <= NF; i++) print $i }' "/proc/${GUEST_MAIN_PID}/status" | sort -u)"
 for gid in ${gids}; do
 	grep -qx "${gid}" <<<"${want}" && continue
-	grp="$(getent group "${gid}" | cut -d: -f1 || true)"
-	if [[ -z ${grp} ]]; then
+	if entry="$(getent group "${gid}")"; then
+		grp="${entry%%:*}"
+	elif [[ $? == 2 ]]; then
 		grp="runtime-gid-${gid}"
 		groupadd -g "${gid}" "${grp}"
+	else
+		echo "could not resolve runtime group ${gid}" >&2
+		exit 1
 	fi
 	usermod -aG "${grp}" dev
 done
@@ -190,13 +173,12 @@ ensure_tailscale_container() {
 	ensure_runtime_supplementary_groups "${dcmd[@]}"
 
 	for _ in $(seq 1 20); do
-		status_json="$("${dcmd[@]}" exec "${guest_id:?}" tailscale status --json 2>/dev/null || true)"
-		if [[ -n ${status_json} ]]; then
-			state="$(printf '%s' "${status_json}" | jq -r '.BackendState // empty' 2>/dev/null || true)"
-			if [[ -n ${state} && ${state} != "NoState" && ${state} != "Starting" ]]; then
-				ready=1
-				break
-			fi
+		# Retry transient startup errors. Only successful status and JSON lookups can mark it ready.
+		if status_json="$("${dcmd[@]}" exec "${guest_id:?}" tailscale status --json 2>/dev/null)" &&
+			state="$(jq -er '.BackendState | strings | select(length > 0)' <<<"${status_json}" 2>/dev/null)" &&
+			[[ ${state} != NoState && ${state} != Starting ]]; then
+			ready=1
+			break
 		fi
 		sleep 1
 	done
@@ -273,14 +255,7 @@ ensure_project_checkout() {
 		if [ -e /project/.git ]; then
 			# The guest token is leased for one repository: /project must be that repository, so a
 			# checkout bound elsewhere is never used with it.
-			top="$(git -C /project rev-parse --show-toplevel 2>/dev/null || true)"
-			url="$(git -C /project remote get-url origin 2>/dev/null || true)"
-			url="$(printf "%s" "${url%.git}" | tr "[:upper:]" "[:lower:]")"
-			if [ "${top}" != /project ] || [ "${url}" != "https://github.com/$1" ]; then
-				echo "container:up: /project is not a checkout of https://github.com/$1 (top-level ${top:-none}); fix or move it inside the guest" >&2
-				exit 1
-			fi
-			echo "container:up: /project already holds a checkout of $1; left as is" >&2
+			echo "container:up: /project already holds a checkout; verifying its origin" >&2
 		elif [ -n "$(ls -A /project)" ]; then
 			echo "container:up: /project is not empty and not a git checkout; refusing to clone over it" >&2
 			exit 1
@@ -288,26 +263,11 @@ ensure_project_checkout() {
 			GIT_TERMINAL_PROMPT=0 git clone -q "https://github.com/$1.git" /project
 		fi
 	' bash "${project_repo}" </dev/null
+	check_project_checkout "${dcmd[@]}"
 }
 
 # Project guests own their container and volumes through the io.dotfiles-v2.project label, so a
 # same-named object that some other hand made is never started, replaced, attached or deleted.
-require_project_owner() {
-	local expected="$1" id label
-	shift
-	[[ -n ${project_repo} ]] || return 0
-	IFS='|' read -r id _ _ <<<"${expected}"
-	[[ ${id} != none ]] || return 0
-	label="$("$@" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${id}")" || {
-		echo "container:up: could not inspect ${name}; nothing changed" >&2
-		return 1
-	}
-	if [[ ${label} != "${project_repo}" ]]; then
-		echo "container:up: ${name} exists but is not labelled io.dotfiles-v2.project=${project_repo} (has '${label}'); leaving it untouched" >&2
-		return 1
-	fi
-}
-
 # shellcheck source=tasks/lib/pc-docker.sh
 source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
@@ -318,59 +278,6 @@ candidate_id=""
 previous_id=""
 workspace_before=""
 rollback_image=""
-# The local driver rejects this deliberately unsupported create option. Moby
-# resolves existing volumes before calling the driver, so a missing name
-# fails closed. A plain --mount creates an unlabelled volume on a miss.
-project_mount_options="volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
-project_workspace_git() {
-	# A git-only helper, not a development guest: it keeps Docker's default isolation.
-	"${pc_docker[@]}" run --rm --init -e container=docker --ipc private \
-		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
-		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
-}
-
-workspace_target_tip() {
-	project_workspace_git for-each-ref --format='%(refname) %(objectname) %(symref)' "refs/heads/${ref}" |
-		awk -v target="refs/heads/${ref}" '$1 == target {if (NF != 2) exit 1; print $2}'
-}
-
-remember_workspace() {
-	rollback_image="$1"
-	workspace_branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
-	# An empty result means this exact branch did not exist before the upgrade.
-	workspace_target_before="$(workspace_target_tip)" || return 1
-	if [[ -z ${workspace_sha} ]]; then
-		project_workspace_git fetch -q "${repo_url}" "${ref}" || return 1
-		workspace_sha="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')" || return 1
-	fi
-	workspace_before="$(project_workspace_git rev-parse --verify 'HEAD^{commit}')" || return 1
-	[[ ${workspace_before} =~ ^[0-9a-f]{40}$ ]]
-}
-
-restore_workspace() {
-	local current original target_ref="refs/heads/${ref}"
-	current="$(workspace_target_tip)" || return 1
-	if [[ ${current} != "${workspace_target_before}" && ${current} != "${workspace_sha}" ]]; then
-		echo "container:up: ${target_ref} changed unexpectedly; refusing rollback" >&2
-		return 1
-	fi
-	if [[ ${workspace_branch} != HEAD && ${workspace_branch} != "${target_ref}" ]]; then
-		original="$(project_workspace_git rev-parse --verify "${workspace_branch}")" || return 1
-		[[ ${original} == "${workspace_before}" ]] || return 1
-	fi
-	project_workspace_git checkout --no-overwrite-ignore --detach "${workspace_before}" || return 1
-	if [[ ${current} != "${workspace_target_before}" ]]; then
-		if [[ -n ${workspace_target_before} ]]; then
-			project_workspace_git update-ref --no-deref "${target_ref}" "${workspace_target_before}" "${workspace_sha}" || return 1
-		else
-			project_workspace_git update-ref --no-deref -d "${target_ref}" "${workspace_sha}" || return 1
-		fi
-	fi
-	if [[ ${workspace_branch} != HEAD ]]; then
-		project_workspace_git checkout --no-overwrite-ignore --no-guess "${workspace_branch#refs/heads/}" || return 1
-	fi
-}
-
 restart_stopped_guest() {
 	[[ -n ${stopped_guest_id} ]] || return 0
 	"${pc_docker[@]}" start "${stopped_guest_id}" >/dev/null </dev/null || {
@@ -415,77 +322,6 @@ finish_project() {
 	exit "${rc}"
 }
 
-# Clone or update the guest's dotfiles-v2 checkout in its workspace volume from a throwaway container of
-# the new image (no secrets, no other mounts), pinned to the verified commit like the host checkout.
-# Mode `check` runs only the safety checks (local edits, local commits) and changes nothing but git's fetch
-# state, so it can run before the old guest is removed; mode `apply` checks again and moves the checkout.
-sync_project_workspace() {
-	local mode="$1" image="$2"
-	shift 2
-	# A git-only helper, not a development guest: it keeps Docker's default isolation.
-	local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
-	# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
-	# shellcheck disable=SC2016
-	[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
-	# shellcheck disable=SC2016
-	"${run[@]}" "${image}" /bin/bash -euo pipefail -c '
-		g() { git -c core.hooksPath=/dev/null "$@"; }
-		if [ -d /workspace/.git ]; then
-			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.
-			if [ "$4" != true ]; then
-				dirty="$(g -C /workspace status --porcelain --untracked-files=all)"
-				local_mise="$(g -C /workspace ls-files --others --ignored --exclude-standard -- "*mise.local.toml" "*mise.*.local.toml" "*.mise.local.toml")"
-				if [ -n "${dirty}${local_mise}" ]; then
-					echo "container:up: the guest /workspace has local changes; push or discard them inside the guest, or pass --allow-drift to skip this check (git then keeps edits that do not conflict and stops on ones that do):" >&2
-					printf "%s\n" "${dirty}" "${local_mise}" | sed "/^$/d" >&2
-					exit 1
-				fi
-			fi
-			# Fetch from the expected repository, never from whatever origin the guest configured.
-			g -C /workspace fetch -q "$1" "$2"
-			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
-			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
-			# lacks (they would survive only in the reflog).
-			if [ "$4" != true ]; then
-				for r in HEAD "refs/heads/$2"; do
-					if [ "$r" != HEAD ] && ! g -C /workspace show-ref --verify --quiet "$r"; then
-						continue
-					fi
-					ahead="$(g -C /workspace rev-list -n 1 "$target..$r")"
-					if [ -n "$ahead" ]; then
-						echo "container:up: the guest /workspace $r has commits that $target lacks; push them or save them on another branch inside the guest, or pass --allow-drift to move the branch anyway (those commits then survive only in the reflog of the guest)" >&2
-						exit 1
-					fi
-				done
-			fi
-			[ "$5" = check ] && exit 0
-			g -C /workspace checkout --no-overwrite-ignore -q -B "$2" "$target"
-		elif [ -n "$(ls -A /workspace)" ]; then
-			echo "container:up: /workspace volume is not empty and not a checkout" >&2
-			exit 1
-		elif [ "$5" = check ]; then
-			exit 0
-		else
-			g clone -q -b "$2" "$1" /workspace
-		fi
-		[ -z "$3" ] || g -C /workspace checkout --no-overwrite-ignore -q -B "$2" "$3"
-	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" "${mode}" </dev/null
-}
-
-require_project_volume() {
-	local volume="$1" identity
-	shift
-	identity="$("$@" volume inspect --format '{{.Driver}}|{{if .Options}}configured{{else}}default{{end}}|{{index .Labels "io.dotfiles-v2.project"}}' "${volume}")" || return 1
-	if [[ ${identity} != "local|default|"* ]]; then
-		echo "container:up: volume ${volume} must use the local driver with default options" >&2
-		return 1
-	fi
-	if [[ ${identity} != "local|default|${project_repo}" ]]; then
-		echo "container:up: volume ${volume} must be labelled io.dotfiles-v2.project=${project_repo}" >&2
-		return 1
-	fi
-}
-
 ensure_project_volumes() {
 	local v
 	[[ -n ${project_repo} ]] || return 0
@@ -495,19 +331,6 @@ ensure_project_volumes() {
 		"$@" volume create --label "io.dotfiles-v2.project=${project_repo}" "${name}-${v}" >/dev/null || return 1
 		require_project_volume "${name}-${v}" "$@" || return 1
 	done
-}
-
-require_persistent_mounts() {
-	local keys="$1" workspace="$2" desktop="$3" mounts
-	shift 3
-	[[ ${guest_id} != none ]] || return 0
-	mounts="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}" |
-		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
-			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" -f "${root}/docker/ubuntu/persistent-mounts.jq")" || exit 1
-	if [[ ${mounts} != true ]]; then
-		echo "container:up: unexpected persistent mounts on ${guest_id}; preserve its data and migrate it before replacement" >&2
-		exit 1
-	fi
 }
 
 needs_recreate() {
@@ -636,7 +459,10 @@ require_build_context_matches_ref() {
 		echo "container:up: --allow-drift set; image is built from the local tree and may differ from origin/${ref}" >&2
 		return 0
 	fi
-	dirty="$(git -C "${root}" status --porcelain --untracked-files=all 2>/dev/null)"
+	dirty="$(git -C "${root}" status --porcelain --untracked-files=all)" || {
+		echo "container:up: could not inspect build checkout" >&2
+		return 1
+	}
 	if [[ -n ${dirty} ]]; then
 		echo "container:up: working tree has uncommitted or untracked changes; the image build would diverge from origin/${ref}. Commit and push, or stash, first (or pass --allow-drift):" >&2
 		printf '%s\n' "${dirty}" >&2
@@ -674,7 +500,7 @@ pin_workspace_cmd() {
 ref="$(resolve_ref)"
 workspace_sha=""
 require_build_context_matches_ref
-apt_cache_url="$(resolve_apt_cache_url || true)"
+apt_cache_url="$(resolve_apt_cache_url)"
 inventory_state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/inventory"
 build_args=(docker buildx build --progress=plain --load --sbom=true --provenance=mode=max -t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
 if [[ -n ${apt_cache_url} ]]; then

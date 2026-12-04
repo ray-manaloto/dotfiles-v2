@@ -97,7 +97,11 @@ def test_missing_config_does_not_exit_silently(
         text=True,
         check=False,
     )
-    assert (res.returncode, res.stdout.strip()) == (0, "passed")
+    if rel == "tasks/container/sync":
+        assert res.returncode != 0
+        assert "cannot read guest mise version floor" in res.stderr
+    else:
+        assert (res.returncode, res.stdout.strip()) == (0, "passed")
 
 
 @pytest.mark.parametrize(("rel", "remedy"), SCRIPTS)

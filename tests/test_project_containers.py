@@ -105,6 +105,57 @@ def _run_up(env: dict[str, str], **usage: str) -> subprocess.CompletedProcess[st
     )
 
 
+@pytest.mark.parametrize("task", ["up", "sync"])
+def test_failed_branch_lookup_stops_before_docker(tmp_path: Path, task: str) -> None:
+    env, log = _harness(tmp_path)
+    tools = Path(env["PATH"].split(":", 1)[0])
+    _write_executable(
+        tools / "git",
+        '#!/bin/sh\ncase "$*" in *"--abbrev-ref HEAD") echo main; exit 9 ;; esac\n'
+        'exec /usr/bin/git "$@"\n',
+    )
+    env.pop("usage_ref", None)
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "tasks/container" / task)],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "could not determine checkout branch" in result.stderr
+    assert not log.exists() or not log.read_text()
+
+
+def test_project_sync_refuses_foreign_guest_before_workspace_access(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    tools = Path(env["PATH"].split(":", 1)[0])
+    _write_executable(
+        tools / "docker",
+        '#!/bin/sh\nprintf "%s\\n" "$*" >>"$DOCKER_LOG"\n'
+        'case "$*" in\n'
+        '  "info --format "*) echo daemon ;;\n'
+        f'  *".State.Status"*) echo "{"1" * 64}|sha256:{"2" * 64}|running" ;;\n'
+        '  *"io.dotfiles-v2.project"*) echo ray-manaloto/other ;;\n'
+        "  *) exit 99 ;;\nesac\n",
+    )
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "tasks/container/sync")],
+        cwd=REPO_ROOT,
+        env={**env, "usage_project": "ray-manaloto/Cpp-Core"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "proj-cpp-core exists but is not labelled" in result.stderr
+    assert "pause " not in log.read_text()
+    assert " exec " not in log.read_text()
+
+
 def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
     ssh_log = tmp_path / "ssh.log"
     tools = Path(env["PATH"].split(":", 1)[0])

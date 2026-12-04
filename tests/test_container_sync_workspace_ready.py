@@ -92,6 +92,7 @@ def _run(
     retry = Path("unix/home/.config/mise/lib/retry-on-download-mismatch.sh")
     (ws / retry).parent.mkdir(parents=True)
     shutil.copyfile(REPO / retry, ws / retry)
+    (ws / retry.parent.parent / "config.toml").write_text('min_version = "2026.12.0"\n')
     config = home / ".config/mise"
     config.mkdir(parents=True)
     (config / "original").write_text("prior configuration")
