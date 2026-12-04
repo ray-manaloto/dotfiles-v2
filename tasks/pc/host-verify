@@ -7,7 +7,7 @@ set -euo pipefail
 # Read-only: it never applies anything. Exit 1 names each declared dotfile that is missing, differs or has no
 # source, and each global tool that is declared but not installed, so a sync that did not deploy can never read OK.
 # Only stdout is parsed: mise warnings on stderr must not turn a named diagnosis into a parse failure.
-export PATH="/usr/local/bin:$HOME/.local/bin:$PATH"
+export PATH="$PATH:/usr/local/bin:$HOME/.local/bin"
 export MISE_YES=1
 cd "$HOME"
 rc=0
