@@ -35,7 +35,7 @@ def profile():
             ):
                 return f"host-{repo}"
         raise ValueError("no landing lease configured for this origin")
-    info = (mount / "gh-token").lstat()
+    info = (mount / "gh-token.env").lstat()
     if (
         not stat.S_ISREG(info.st_mode)
         or not info.st_size

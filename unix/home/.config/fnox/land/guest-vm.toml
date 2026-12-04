@@ -3,7 +3,7 @@
 [providers.mounted_lease]
 type = "plain"
 format = "env"
-file = "/Volumes/My Shared Files/agent-secrets/gh-token"
+file = "/Volumes/My Shared Files/agent-secrets/gh-token.env"
 
 [profiles.agents.secrets]
 GH_TOKEN = { provider = "mounted_lease", value = "GH_TOKEN", env = false }

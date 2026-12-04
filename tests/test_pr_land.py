@@ -1,12 +1,41 @@
 import json
 import os
+import runpy
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
 
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
+
+
+@pytest.mark.parametrize(
+    ("kind", "mount"),
+    [("linux", "/run/agent-secrets"), ("vm", "/Volumes/My Shared Files/agent-secrets")],
+)
+def test_scoped_guest_lease_freshness(kind, mount, tmp_path, monkeypatch):
+    home = REPO_ROOT / "unix/home"
+    config = tomllib.loads((home / f".config/fnox/land/guest-{kind}.toml").read_text())
+    lease = Path(config["providers"]["mounted_lease"]["file"])
+    assert lease == Path(mount) / "gh-token.env"
+    profile = runpy.run_path(str(home / ".local/bin/shipkit-land-gh"))["profile"]
+    monkeypatch.setitem(
+        profile.__globals__,
+        "Path",
+        lambda path: tmp_path if path == mount else tmp_path / "absent",
+    )
+    monkeypatch.delenv("container", raising=False)
+    (tmp_path / "gh-token").write_text("legacy")
+    with pytest.raises(FileNotFoundError):
+        profile()
+    keyed = tmp_path / lease.name
+    keyed.write_text("GH_TOKEN=fixture")
+    assert profile() == f"guest-{kind}"
+    os.utime(keyed, (1, 1))
+    with pytest.raises(ValueError, match="stale"):
+        profile()
 
 
 def _write_gh_stub(bin_dir: Path, merged: str, *, deny_merge_check=False) -> None:
