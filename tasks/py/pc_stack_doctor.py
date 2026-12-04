@@ -676,8 +676,17 @@ def runner_orphans() -> str:
         # `docker ps --format` flattens .Labels into one string; inspect keeps the label map.
         # Exit 1 only means a container vanished between the two calls.
         inspected = run("docker", "inspect", *ids, accepted=(0, 1)).stdout
-        # Every listed container may have finished (a --rm job) before inspect ran: that is zero containers.
         containers = json.loads(inspected or "[]")
+        if not containers:
+            # Every listed container may have finished (a --rm job) before inspect ran: that is zero
+            # containers only when a fresh listing agrees; otherwise inspect itself failed.
+            again = run(
+                "docker", "ps", "-a", "--filter", "name=^pc-x86-", "--format", "{{.ID}}"
+            ).stdout.split()
+            if again:
+                raise ValueError(
+                    "docker inspect returned nothing for existing pc-x86 containers"
+                )
     orphans: list[str] = []
     kinds = {"labelled": 0, "legacy": 0}
     for container in containers:

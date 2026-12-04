@@ -1194,7 +1194,23 @@ def test_doctor_runner_orphans_tolerates_every_listed_container_vanishing(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # A --rm job container can finish between `docker ps` and `docker inspect`: inspect then
-    # prints [] and exits 1, which is zero containers, not a failure.
+    # prints [] and a fresh listing is empty, which is zero containers, not a failure.
+    _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
+    listings = iter(["pc-x86-glaze-20261203154949\n", ""])
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout=next(listings) if args[1] == "ps" else "[]", stderr=""
+        ),
+    )
+
+    assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
+
+
+def test_doctor_runner_orphans_fails_when_inspect_returns_nothing_for_live_containers(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
     monkeypatch.setattr(
         pc_stack_doctor,
@@ -1202,12 +1218,13 @@ def test_doctor_runner_orphans_tolerates_every_listed_container_vanishing(
         lambda *args, **kwargs: subprocess.CompletedProcess(
             args,
             0,
-            stdout="pc-x86-glaze-20261203154949\n" if args[1] == "ps" else "[]",
+            stdout="pc-x86-glaze-20261203154949\n" if args[1] == "ps" else "",
             stderr="",
         ),
     )
 
-    assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
+    with pytest.raises(ValueError, match="inspect returned nothing"):
+        pc_stack_doctor.runner_orphans()
 
 
 def test_doctor_registers_the_runner_orphans_check() -> None:
