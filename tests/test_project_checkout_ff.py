@@ -104,6 +104,19 @@ def test_untracked_files_count_as_dirty(fx: Fixture) -> None:
     assert head == fx.base
 
 
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_edits_hidden_by_index_flags_are_skipped(fx: Fixture, flag: str) -> None:
+    git(fx.project, "update-index", flag, "base")
+    (fx.project / "base").write_text("local edit")
+    out, head = fx.run()
+    assert out == (
+        "project checkout: skipped: 1 files hidden from status "
+        "(assume-unchanged or skip-worktree)"
+    )
+    assert head == fx.base
+    assert (fx.project / "base").read_text() == "local edit"
+
+
 def test_ahead_is_skipped(fx: Fixture) -> None:
     git(fx.project, "pull", "-q", "--ff-only")
     mine = commit(fx.project, "mine")

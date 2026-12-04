@@ -115,7 +115,7 @@ and leased checkout at `/project`, pauses the guest while updating its workspace
 then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
 After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then
 `git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
-revert or bisect in progress, has no modified or untracked files, and is 0 ahead and at least 1 behind.
+revert or bisect in progress, has no modified or untracked files (including edits hidden by `assume-unchanged` or `skip-worktree`), and is 0 ahead and at least 1 behind.
 Otherwise it leaves the working tree, branch and local commits untouched (only the remote-tracking refs
 move, from the fetch, which has a 120 second limit) and prints one `project checkout:` line with the
 reason (`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,

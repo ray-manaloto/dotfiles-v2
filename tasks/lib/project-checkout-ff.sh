@@ -50,6 +50,13 @@ if [[ ${changed} != 0 ]]; then
 	exit 0
 fi
 
+# status hides edits to files flagged assume-unchanged (lowercase) or skip-worktree (S).
+hidden="$(g ls-files -v | grep -c '^[a-zS] ' || true)"
+if [[ ${hidden} != 0 ]]; then
+	say "skipped: ${hidden} files hidden from status (assume-unchanged or skip-worktree)"
+	exit 0
+fi
+
 # Pin the commit id of the fetched tracking ref: a local branch or tag named origin/main must not
 # shadow it, and the ancestry check and the merge must use the same commit.
 if ! upstream="$(g rev-parse --verify -q "refs/remotes/origin/main^{commit}")"; then
