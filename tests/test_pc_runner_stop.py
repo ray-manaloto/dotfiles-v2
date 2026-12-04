@@ -198,3 +198,27 @@ def test_busy_runner_without_a_stop_request_is_logged_not_drained(
 
     assert "docker-wait cid-123" not in events
     assert "busy but the round is ending without a stop request" in stderr
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"), [("60", "60"), ("99999", "330"), ("soon", "330")]
+)
+def test_drain_override_is_capped_below_the_unit_stop_timeout(
+    override: str, expected: str
+) -> None:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("Bash is required to evaluate the drain setting")
+    lines = LAUNCHER.read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("DRAIN_SECONDS="))
+    script = "\n".join(lines[start : start + 3]) + '\nprintf %s "$DRAIN_SECONDS"'
+    done = subprocess.run(
+        [bash, "-c", script],
+        env={"GHA_SLOT_DRAIN_SECONDS": override, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert done.stdout == expected
+    assert int(expected) + 150 <= _number(r"^TimeoutStopSec=(\d+)$", UNIT.read_text())
