@@ -118,15 +118,21 @@ const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 // Private detail that must never reach an external route. Generic forms of the repo's own patterns:
 // privacy:scan PRIVATE_PATTERNS in mise.toml (home dir, /Users/<user>/, /home/<user>/), the tailnet
 // IP check in tasks/hub/mac-pull-key, and the redaction regexes in env_inventory/collector.py
-// (_HOME_PATH_RE, _TS_NET_HOST_RE, _SECRET_TOKEN_RE) and project_harness_overrides.py (_TOKEN_SHAPES).
+// (_HOME_PATH_RE, _TS_NET_HOST_RE, tskey-/dp.st. from _SECRET_TOKEN_RE) and project_harness_overrides.py
+// (_TOKEN_SHAPES: its credential-shaped lengths, so prose such as "Bearer authentication" passes).
 // A pattern cannot recognize a private project name: pass args.publicQuery for that.
 const PRIVATE_DETAIL = [
-  ["home path", /\/(?:Users|home)\/[A-Za-z0-9._-]+/],
+  // Well-known public homes (GitHub Actions runner, Homebrew on Linux, macOS Shared) are not private.
+  ["home path", /\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/],
   ["tailnet host", /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b/i],
   ["tailnet address", /\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b/],
   [
     "token",
-    /\bgh[pousr]_[A-Za-z0-9_]{4,}|\bgithub_pat_[A-Za-z0-9_]{4,}|\bsk-[A-Za-z0-9_-]{6,}|\btskey-[A-Za-z0-9_-]{4,}|\bdp\.st\.[A-Za-z0-9_.-]{4,}|\bxox[abprs]-[A-Za-z0-9-]{4,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bBearer\s+[A-Za-z0-9._~+/=-]{4,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^/\s:@]+:[^/\s@]+@/,
+    /\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-ant-[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9_-]{24,}|\btskey-[A-Za-z0-9_-]{4,}|\bdp\.st\.[A-Za-z0-9_.-]{4,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^/\s:@$]+:(?!\$|\{)[^/\s@$]{3,}@/,
+  ],
+  [
+    "credential parameter",
+    /[?&](?:api[_-]?key|access[_-]?token|token|secret|passw(?:or)?d|key)=(?!\$|\{|<)[^&\s]{8,}/i,
   ],
 ];
 // The kinds found, never the matched text: the result lands in the Research checked footer.

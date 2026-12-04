@@ -150,15 +150,21 @@ const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 // Private detail that must never reach an external route. Generic forms of the repo's own patterns:
 // privacy:scan PRIVATE_PATTERNS in mise.toml (home dir, /Users/<user>/, /home/<user>/), the tailnet
 // IP check in tasks/hub/mac-pull-key, and the redaction regexes in env_inventory/collector.py
-// (_HOME_PATH_RE, _TS_NET_HOST_RE, _SECRET_TOKEN_RE) and project_harness_overrides.py (_TOKEN_SHAPES).
+// (_HOME_PATH_RE, _TS_NET_HOST_RE, tskey-/dp.st. from _SECRET_TOKEN_RE) and project_harness_overrides.py
+// (_TOKEN_SHAPES: its credential-shaped lengths, so prose such as "Bearer authentication" passes).
 // A pattern cannot recognize a private project name: pass args.publicQuery for that.
 const PRIVATE_DETAIL = [
-  ["home path", /\/(?:Users|home)\/[A-Za-z0-9._-]+/],
+  // Well-known public homes (GitHub Actions runner, Homebrew on Linux, macOS Shared) are not private.
+  ["home path", /\/(?:Users\/(?!Shared\b)|home\/(?!runner\b|linuxbrew\b))[A-Za-z0-9._-]+/],
   ["tailnet host", /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b/i],
   ["tailnet address", /\b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b/],
   [
     "token",
-    /\bgh[pousr]_[A-Za-z0-9_]{4,}|\bgithub_pat_[A-Za-z0-9_]{4,}|\bsk-[A-Za-z0-9_-]{6,}|\btskey-[A-Za-z0-9_-]{4,}|\bdp\.st\.[A-Za-z0-9_.-]{4,}|\bxox[abprs]-[A-Za-z0-9-]{4,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bBearer\s+[A-Za-z0-9._~+/=-]{4,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^/\s:@]+:[^/\s@]+@/,
+    /\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bsk-ant-[A-Za-z0-9_-]{16,}|\bsk-[A-Za-z0-9_-]{24,}|\btskey-[A-Za-z0-9_-]{4,}|\bdp\.st\.[A-Za-z0-9_.-]{4,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{30,}|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|:\/\/[^/\s:@$]+:(?!\$|\{)[^/\s@$]{3,}@/,
+  ],
+  [
+    "credential parameter",
+    /[?&](?:api[_-]?key|access[_-]?token|token|secret|passw(?:or)?d|key)=(?!\$|\{|<)[^&\s]{8,}/i,
   ],
 ];
 // The kinds found, never the matched text: the result lands in the Research checked footer.
@@ -602,6 +608,8 @@ if (WEB_PRIVATE.length) {
     ledger: ledger.map(ledgerProof),
     caveats: footer,
     status: "web-not-run",
+    // The internal routes ran: keep their evidence (unverified; no web voters run in this mode).
+    routeHits: routeHitsByRank(ledger, ROUTE_CLAIM_CAP),
     error: `Web angles not run: question contains private detail (${WEB_PRIVATE.join(", ")}). Pass args.publicQuery with no private paths, hosts or tokens.`,
   };
 }
@@ -615,12 +623,13 @@ const scope = await agent(
   { label: "scope", phase: "Scope", schema: SCOPE_SCHEMA, model: M.scope },
 );
 // A model-written angle passes the same private-detail gate before it reaches WebSearch.
+let blockedAngles = 0;
 if (scope && Array.isArray(scope.angles)) {
   const kept = scope.angles.filter(
     (a) => !privateDetail(`${a.label} ${a.query} ${a.rationale || ""}`).length,
   );
-  if (kept.length < scope.angles.length)
-    log(`dropped ${scope.angles.length - kept.length} angle(s) holding private detail`);
+  blockedAngles = scope.angles.length - kept.length;
+  if (blockedAngles) log(`dropped ${blockedAngles} angle(s) holding private detail`);
   scope.angles = kept;
 }
 if (!scope || !Array.isArray(scope.angles) || !scope.angles.length) {
@@ -646,6 +655,9 @@ const seen = new Map();
 const dupes = [];
 const budgetDropped = [];
 const searchGaps = [];
+// A blocked angle is a coverage gap; its text is never copied (it held private detail).
+for (let i = 0; i < blockedAngles; i++)
+  searchGaps.push({ angle: `blocked angle ${i + 1}`, stage: "private-detail" });
 const relRank = { high: 0, medium: 1, low: 2 };
 
 phase("Search");
@@ -822,6 +834,13 @@ if (!ranked.length)
   };
 
 phase("Verify");
+// Internal-route evidence (local files, qmd, OpenWiki, history) answered the private question, so its
+// voters stay on internal tools; so does any claim holding a private detail.
+const internalClaim = (c) =>
+  (typeof c.route === "string" && !EXTERNAL_ROUTES.includes(c.route)) ||
+  privateDetail(`${c.claim} ${c.sourceUrl} ${c.quote}`).length > 0;
+const INTERNAL_VERIFY_NOTE =
+  "\n\n## INTERNAL EVIDENCE: no external services\nThis claim came from a private source. Verify it only by re-reading the cited source with local tools (git, file reads, the same internal index). Never send any of its text to WebSearch, WebFetch, gh, exa, firecrawl, ctx7, last30days or any other external service; in the checklist below, 'search' and 'second route' mean internal routes only.";
 const voted = (
   await parallel(
     ranked.map(
@@ -849,6 +868,7 @@ const voted = (
                     quality: claim.sourceQuality,
                     quote: claim.quote,
                   }) +
+                  (internalClaim(claim) ? INTERNAL_VERIFY_NOTE : "") +
                   "\n\n## Checklist\n1. Does the quote support the claim, or is it an overreach?\n2. Search for contradicting evidence from credible sources.\n3. Is the source quality enough for the claim strength?\n4. Is it outdated for a fast-moving field?\n5. Marketing, press release, cherry-picked benchmark or speculation?\n6. If the claim says something does NOT exist, run a second route of a different kind with a control query that must hit.\n\nrefuted=true if unsupported, contradicted, weak source, outdated or marketing. refuted=false ONLY if well supported, current and source quality matches. Default refuted=true when unsure.\n\nStructured output only; evidence must be specific.",
                 {
                   label: `v${v}:` + lab(claim.claim),

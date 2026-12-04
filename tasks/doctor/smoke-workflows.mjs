@@ -89,6 +89,7 @@ function mockRuntime(args, mode) {
     refute: "",
     routePrompts: {},
     webPrompts: [],
+    voters: [],
   };
   const checked = "Research checked: ";
   const SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
@@ -162,6 +163,7 @@ function mockRuntime(args, mode) {
       return mode === "coverage" && label.endsWith("/last") ? null : { ...value, fetched: true };
     if (/^v[0-9]+:/.test(label)) {
       if (prompt.includes("An option is ")) trace.verifier = prompt;
+      trace.voters.push(prompt);
       return mode === "undecided"
         ? label.startsWith("v2:")
           ? null
@@ -651,6 +653,7 @@ for (const name of RESEARCH_WORKFLOWS) {
       ["tailnet-host", PRIV_HOST, undefined],
       ["public-query", PRIV_PATH, PUBLIC],
       ["private-public-query", PRIV_PATH, "see " + PRIV_HOST],
+      ["credential-url", "https://example.com/x?api" + "_key=" + "abcd1234efgh", undefined],
     ]) {
       const args = privateArgs(name, secret);
       if (publicQuery !== undefined) args.publicQuery = publicQuery;
@@ -693,11 +696,30 @@ for (const name of RESEARCH_WORKFLOWS) {
         if (blocked) {
           assert.equal(trace.webPrompts.length, 0, tag + " web angles not run");
           assert.equal(out.status, "web-not-run", tag);
+          assert.ok(
+            out.routeHits.some((h) => h.route === "local") &&
+              out.routeHits.every((h) => !EXTERNAL.includes(h.route)),
+            tag + " internal route evidence kept",
+          );
         } else
           assert.ok(
             trace.webPrompts.some((p) => p.includes(PUBLIC)),
             tag + " web angles use publicQuery",
           );
+        // Codex P1: internal-route evidence is verified with internal tools only.
+        const voterFor = (route) =>
+          trace.voters.filter((p) => p.includes("example.org/" + route + "/"));
+        if (!blocked) {
+          assert.ok(voterFor("local").length, tag + " internal route claim reached voters");
+          assert.ok(
+            voterFor("local").every((p) => p.includes("INTERNAL EVIDENCE: no external services")),
+            tag + " internal claim voters stay internal",
+          );
+          assert.ok(
+            voterFor("github").every((p) => !p.includes("INTERNAL EVIDENCE")),
+            tag + " external claim voters unchanged",
+          );
+        }
       }
       cases++;
     }
@@ -737,8 +759,15 @@ for (const name of RESEARCH_WORKFLOWS) {
   );
   // a: each private-detail kind is recognized; plain research wording is not.
   assert.deepEqual(lib.privateDetail("/ho" + "me/someone/x"), ["home path"]);
+  assert.deepEqual(lib.privateDetail("/home/runner/work/x and /home/linuxbrew/.linuxbrew"), []);
   assert.deepEqual(lib.privateDetail("ssh " + "100.101.2.3"), ["tailnet address"]);
-  assert.deepEqual(lib.privateDetail("token " + "gh" + "p_" + "abcdEFGH1234"), ["token"]);
+  assert.deepEqual(lib.privateDetail("token " + "gh" + "p_" + "abcdEFGH1234abcdEFGH12"), ["token"]);
+  assert.deepEqual(lib.privateDetail("Bear" + "er " + "a1B2c3D4e5F6g7H8i9J0k"), ["token"]);
+  assert.deepEqual(lib.privateDetail("How does Bearer authentication work?"), []);
+  assert.deepEqual(lib.privateDetail("GET /x?" + "tok" + "en=" + "abcd1234efgh"), [
+    "credential parameter",
+  ]);
+  assert.deepEqual(lib.privateDetail("GET /x?token=${TOKEN}"), []);
   assert.deepEqual(
     lib.privateDetail("does mise support task-level env with risk-free sk-learn?"),
     [],
