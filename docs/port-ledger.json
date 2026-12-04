@@ -195,7 +195,7 @@
       "status": "pending",
       "location": null,
       "slug": "renovate-validate-step",
-      "notes": "Wave 1. Command only in docs/dependency-updates.md:165.",
+      "notes": "Wave 1. Command only in docs/deps/renovate.md#verify-locally.",
       "verified": "2026-11-30"
     },
     {
@@ -767,9 +767,9 @@
         "sha": null
       },
       "status": "ported",
-      "location": "docs/pr-shipping-protocol.md",
+      "location": "docs/shipping/review-and-receipts.md",
       "slug": null,
-      "notes": "docs/pr-shipping-protocol.md:89-98.",
+      "notes": "See the Stage 1 research routes.",
       "verified": "2026-11-30"
     },
     {

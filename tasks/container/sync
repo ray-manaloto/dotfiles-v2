@@ -2,10 +2,29 @@
 #MISE description="Sync checkout(s) of dotfiles-v2 and apply Option A mise bootstrap inside running container(s)"
 #USAGE flag "--target <target>" default="pc" help="Target environment: pc, mac, or all"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
-#USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
+#USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch, or main when --sha is given)"
 #USAGE flag "--sha <sha>" help="Pin the checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 set -euo pipefail
 unset DOCKER_CONTEXT BUILDX_BUILDER
+
+# Fail closed on a repeated single-value flag so a trailing flag cannot override --target.
+for flag in --target --host --ref --sha; do
+	count=0
+	for arg in "$@"; do
+		[[ ${arg} == "${flag}" || ${arg} == "${flag}="* ]] && count=$((count + 1))
+	done
+	if ((count > 1)); then
+		echo "container:sync: ${flag} given more than once" >&2
+		exit 64
+	fi
+done
+
+for arg in "$@"; do
+	if [[ ${arg} == --sha && -z ${usage_sha:-} ]] || [[ ${arg} == --sha= && -z ${usage_sha:-} ]]; then
+		echo "container:sync: --sha needs a 40-hex value" >&2
+		exit 64
+	fi
+done
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
@@ -20,6 +39,10 @@ policy_dir="${root}/docker/ubuntu"
 
 resolve_ref() {
 	local r="${usage_ref:-}"
+	# A pinned --sha without --ref resyncs to main only, never to the caller's current branch.
+	if [[ -z ${r} && -n ${usage_sha:-} ]]; then
+		r="main"
+	fi
 	if [[ -z ${r} ]]; then
 		r="$(git -C "${root}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 		if [[ ${r} == "HEAD" || -z ${r} ]]; then

@@ -7,11 +7,40 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from time import gmtime, monotonic, sleep, strftime
+from time import gmtime, monotonic, sleep, strftime, time_ns
 
 HC = Path.home() / ".local/bin/hc"
 AGENTS = {"codex", "claude-code", "antigravity"}
+
+
+def defer(tab: str, payload: bytes) -> None:
+    inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox" / tab
+    inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ns = time_ns()
+    seconds, nanos = divmod(ns, 10**9)
+    stamp = strftime("%Y%m%dT%H%M%S", gmtime(seconds)) + f".{nanos:09d}+0000"
+    with tempfile.NamedTemporaryFile(dir=inbox, delete=False) as tmp:
+        try:
+            tmp.write(payload)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            dest = inbox / (stamp + ".md")
+            os.link(tmp.name, dest)
+        finally:
+            os.unlink(tmp.name)
+    sys.stdout.write(
+        json.dumps(
+            dict(
+                timestamp=stamp,
+                kind="DELIVERY-DEFERRED",
+                subject=tab,
+                message=dest.name,
+            )
+        )
+        + "\n"
+    )
 
 
 def main() -> int:
@@ -93,7 +122,12 @@ def main() -> int:
     with os.fdopen(
         os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
     ) as stream:
-        subprocess.run([HC, "send", "--if", state, tab, message], check=True)
+        payload = path.read_bytes()
+        sent = subprocess.run([HC, "send", "--if", state, tab, message], check=False)
+        if sent.returncode == 9:
+            defer(tab, payload)
+            return 9
+        sent.check_returncode()
         record = dict(
             time=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime()),
             sender=os.environ.get("HC_TERMINAL_ID") or "local",
