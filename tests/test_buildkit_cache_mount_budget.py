@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -211,3 +212,25 @@ def test_apt_lists_over_budget_drops_indexes_but_keeps_lock_and_partial(tmp_path
     assert "after_bytes=0" in result.stdout
     assert (lists / "lock").exists() and (lists / "partial").is_dir()
     assert not list(lists.glob("*_*"))
+
+
+def test_apt_archives_over_budget_keep_newest_files_that_fit(tmp_path: Path):
+    _require_gnu_find()
+    root = tmp_path / "root"
+    archives = root / "var/cache/apt/archives"
+    archives.mkdir(parents=True)
+    for index, size in enumerate((100, 100, 300, 100, 100)):
+        deb = archives / f"p{index}.deb"
+        deb.write_bytes(b"x" * size)
+        # Higher index is newer.
+        os.utime(deb, (1_000_000 + index, 1_000_000 + index))
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "apt-main", str(root), "250"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "before_bytes=700 after_bytes=200" in result.stdout
+    assert sorted(path.name for path in archives.glob("*.deb")) == ["p3.deb", "p4.deb"]

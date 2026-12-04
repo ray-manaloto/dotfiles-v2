@@ -68,7 +68,7 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
     assert "mise-downloads" not in WORKFLOW
     assert "buildkit-cache-mount/apt-lib/lists/*_*" in WORKFLOW
     assert (
-        "key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}"
+        "key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}-${{ steps.week.outputs.week }}"
         in WORKFLOW
     )
     assert "buildkit-cache-mount/uv-cache/archive-v0/**/*" in WORKFLOW
@@ -105,7 +105,7 @@ def test_cache_writes_are_limited_to_main_pushes():
     assert "buildkit-cache-v5-" not in WORKFLOW
     # One generation per ISO week, never a content hash: hashes would stack ~1 GiB
     # generations in the shared 10 GB quota several times a day.
-    assert WORKFLOW.count("-${{ steps.week.outputs.week }}") == 6
+    assert WORKFLOW.count("-${{ steps.week.outputs.week }}") == 8
     assert 'run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"' in WORKFLOW
     assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
