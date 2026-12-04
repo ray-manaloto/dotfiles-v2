@@ -5811,34 +5811,54 @@ CODEX_CATALOG_TTL_HOURS = 3.0
 # TTL plus two warmer cycles: Codex only refetches once the cache is older than its TTL, so a healthy warmer
 # leaves it up to ~3.1 h old; older than this means the warmer is not running or its fetch keeps failing.
 CODEX_CATALOG_WARN_HOURS = 3.5
-_CODEX_FETCHED_AT = re.compile(rb'"fetched_at"\s*:\s*"([^"]+)"')
 
 
-def _codex_catalog_newest_fetch(cache_dir: Path) -> tuple[datetime | None, list[str]]:
-    """Newest `fetched_at` in the catalog cache files (head read only: the files are ~120 MB) and any unreadable ones."""
+def _load_codex_catalog_warm_lib(repo_root: Path | None):
+    """The warmer's own stdlib lib, so the doctor reads `fetched_at` and the backoff state the same way."""
+    import importlib.util
+
+    root = repo_root or Path(__file__).resolve().parents[2]
+    path = root / "unix/home/.config/mise/lib/codex_catalog_warm.py"
+    spec = importlib.util.spec_from_file_location("codex_catalog_warm", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _codex_catalog_newest_fetch(
+    warm: ModuleType, cache_dir: Path
+) -> tuple[datetime | None, list[str]]:
+    """Newest top-level `fetched_at` in the catalog cache files (streamed, never loaded) and any unreadable ones."""
     newest: datetime | None = None
     bad: list[str] = []
     for path in sorted(cache_dir.glob("*.json")):
-        try:
-            with path.open("rb") as handle:
-                head = handle.read(8192)
-        except OSError as exc:
-            bad.append(f"{path.name}: {exc}")
+        raw = warm.read_fetched_at(path)
+        if raw is None:
+            bad.append(f"{path.name}: no readable top-level fetched_at")
             continue
-        match = _CODEX_FETCHED_AT.search(head)
-        if not match:
-            bad.append(f"{path.name}: no fetched_at field")
-            continue
-        raw = re.sub(r"(\.\d{6})\d+", r"\1", match.group(1).decode("ascii", "replace"))
         try:
-            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            stamp = warm.parse_stamp(raw)
         except ValueError:
             bad.append(f"{path.name}: unparsable fetched_at")
             continue
-        stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
         if newest is None or stamp > newest:
             newest = stamp
     return newest, bad
+
+
+def _codex_catalog_backoff_note(warm: ModuleType, home: Path, now: datetime) -> str:
+    """Empty, or a clause naming the warmer's failure backoff (count and next attempt)."""
+    failures, next_attempt = warm.read_backoff(warm.state_dir(home), now)
+    if failures <= 0 or next_attempt is None:
+        return ""
+    if now < next_attempt:
+        return (
+            f"codex-catalog-warmer is in backoff after {failures} consecutive fetch failures "
+            f"(next attempt {next_attempt:%Y-%m-%d %H:%M}Z)"
+        )
+    return f"codex-catalog-warmer has {failures} consecutive fetch failures (retry due)"
 
 
 def check_codex_catalog_cache(
@@ -5859,31 +5879,38 @@ def check_codex_catalog_cache(
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
     cache_dir = codex_home / "cache" / "remote_plugin_catalog"
     fix = "check `~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log` and `mise run host:services`"
+    try:
+        warm = _load_codex_catalog_warm_lib(repo_root)
+    except (ImportError, OSError, SyntaxError) as exc:
+        return [f"codex-catalog-cache: cannot load the warmer lib ({exc})"], ""
+    clock = now or datetime.now(UTC)
+    backoff = _codex_catalog_backoff_note(warm, home, clock)
+    tail = f"; {backoff}" if backoff else ""
     if not cache_dir.is_dir():
         return [
-            f"codex-catalog-cache: no catalog cache under {cache_dir.name}; codex-catalog-warmer has not fetched it ({fix})"
+            f"codex-catalog-cache: no catalog cache under {cache_dir.name}; codex-catalog-warmer has not fetched it{tail} ({fix})"
         ], ""
-    newest, bad = _codex_catalog_newest_fetch(cache_dir)
+    newest, bad = _codex_catalog_newest_fetch(warm, cache_dir)
     if newest is None:
         detail = "; ".join(bad) or "no cache files"
         return [
-            f"codex-catalog-cache: no catalog cache with a readable fetched_at ({detail}); {fix}"
+            f"codex-catalog-cache: no catalog cache with a readable fetched_at ({detail}){tail}; {fix}"
         ], ""
-    age_h = ((now or datetime.now(UTC)) - newest).total_seconds() / 3600
+    age_h = (clock - newest).total_seconds() / 3600
     if age_h < -0.1:
         return [
             f"codex-catalog-cache: catalog cache fetched_at is {-age_h:.1f}h in the future (clock skew?); "
-            f"the warmer treats it as expired ({fix})"
+            f"the warmer treats it as expired{tail} ({fix})"
         ], ""
     if age_h > CODEX_CATALOG_WARN_HOURS:
         return [
             f"codex-catalog-cache: catalog cache is {age_h:.1f}h old (TTL {CODEX_CATALOG_TTL_HOURS:.0f}h, warn after "
             f"{CODEX_CATALOG_WARN_HOURS}h); the next `codex plugin list -m openai-curated-remote` refetches it for ~140 s. "
-            f"codex-catalog-warmer is not keeping it fresh ({fix})"
+            f"codex-catalog-warmer is not keeping it fresh{tail} ({fix})"
         ], ""
     return (
         [],
-        f"catalog cache is {age_h:.1f}h old (warn after {CODEX_CATALOG_WARN_HOURS}h)",
+        f"catalog cache is {age_h:.1f}h old (warn after {CODEX_CATALOG_WARN_HOURS}h){tail}",
     )
 
 

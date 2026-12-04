@@ -44,7 +44,7 @@ def status():
     state = states[0]
     if len(states) > 1:
         states.pop(0)
-    save()
+        save()  # never rewrite an unchanged plan: it would clobber a concurrent set_plan
     return state
 
 
@@ -74,8 +74,11 @@ if argv[0] == "get":
     print(json.dumps(body))
 elif argv[0] == "send":
     rcs = plan.get("send_rc", [0])
-    rc = rcs.pop(0) if len(rcs) > 1 else rcs[0]
-    save()
+    if len(rcs) > 1:
+        rc = rcs.pop(0)
+        save()
+    else:
+        rc = rcs[0]
     if rc == 10:
         sys.stderr.write(json.dumps({"error": {"kind": "status_mismatch", "message": "changed", "hint": "nothing was typed"}}) + "\\n")
     elif rc == 9:
