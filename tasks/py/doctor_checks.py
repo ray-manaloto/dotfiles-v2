@@ -1999,6 +1999,25 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
             f"{label}: only the scan job may read IMAGE_CACHE_PRIVATE_PATTERNS"
         )
     _, _, anchored_steps = reader.partition("steps: &image-build-steps")
+    for needle in (
+        "IMAGE_CACHE_VISIBILITY: private",
+        "ci_cache_leak_scan.py visibility",
+        f"--package {_IMAGE_STAGING_REPO} --expect private",
+        f'--package {_IMAGE_CACHE_REPO} --expect "${{IMAGE_CACHE_VISIBILITY}}"',
+    ):
+        if needle not in text:
+            errors.append(
+                f"{label}: ci.yml must carry the visibility preflight `{needle}`"
+            )
+    preflight = anchored_steps.find("ci_cache_leak_scan.py visibility")
+    first_push = min(
+        (i for i in (anchored_steps.find("docker/build-push-action@"),) if i >= 0),
+        default=-1,
+    )
+    if preflight < 0 or first_push < 0 or preflight > first_push:
+        errors.append(
+            f"{label}: the visibility preflight must run before the build/export step"
+        )
     if "docker/login-action@" not in anchored_steps:
         errors.append(f"{label}: the anchored image build steps must log in to GHCR")
     return errors

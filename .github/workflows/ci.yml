@@ -16,6 +16,16 @@ on:
         description: Expected commit when dispatched by the autofix workflow
         required: false
         type: string
+      bootstrap_staging:
+        description: Proof only, create the private staging package with a content-free image
+        required: false
+        default: false
+        type: boolean
+      rescan_digests:
+        description: Proof only, amd64 and arm64 cache digests to rescan, comma separated
+        required: false
+        default: ''
+        type: string
       cache_export:
         description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only; autofix never sets it)
         required: false
@@ -23,6 +33,11 @@ on:
         type: boolean
 
 permissions: {}
+
+env:
+  # Expected visibility of the GHCR cache package. The owner changes this to 'public' in the same
+  # change that flips the package. The staging package must always be private (hardcoded below).
+  IMAGE_CACHE_VISIBILITY: private
 
 concurrency:
   # A push to main never cancels or replaces another push: the path gate classifies each push
@@ -238,7 +253,7 @@ jobs:
   image-build:
     name: Image Build (${{ matrix.platform }})
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/g17-proof') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/g17-proof' && inputs.cache_export) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -279,6 +294,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+
+      # Never create a package implicitly: a package first pushed by GITHUB_TOKEN from this public
+      # repository is created PUBLIC. Both packages must already exist with the expected visibility.
+      - name: Check cache package visibility
+        if: ${{ env.IMAGE_CACHE_EXPORT == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -B tasks/py/ci_cache_leak_scan.py visibility \
+            --package ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging --expect private
+          python3 -I -B tasks/py/ci_cache_leak_scan.py visibility \
+            --package ghcr.io/ray-manaloto/dotfiles-v2-buildcache --expect "${IMAGE_CACHE_VISIBILITY}"
 
       - name: Record pre-build resource checkpoint
         id: checkpoint-report
@@ -549,7 +577,7 @@ jobs:
     name: Image Build (${{ matrix.platform }})
     needs: [changes]
     # An explicit cache_export dispatch of main bypasses the image path filter; a push still honours it.
-    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/g17-proof' && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/g17-proof' && inputs.cache_export)) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -710,6 +738,80 @@ jobs:
             --repo ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging \
             --run-id "${GITHUB_RUN_ID}"
 
+  image-staging-bootstrap:
+    name: Proof Staging Bootstrap
+    if: ${{ inputs.bootstrap_staging }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Push a content-free bootstrap image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging:bootstrap
+          printf 'FROM scratch\nLABEL org.opencontainers.image.source="https://github.com/ray-manaloto/dotfiles-v2"\nLABEL org.opencontainers.image.description="content-free staging package bootstrap"\n' > "${RUNNER_TEMP}/Dockerfile.bootstrap"
+          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
+          docker build -t "${ref}" -f "${RUNNER_TEMP}/Dockerfile.bootstrap" "${RUNNER_TEMP}"
+          docker push "${ref}"
+
+  image-cache-rescan:
+    name: Proof Cache Rescan (${{ matrix.arch }})
+    if: ${{ inputs.rescan_digests != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    environment: image-cache-leak-scan
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        with:
+          version: 2026.12.2
+          cache: false
+          install: false
+
+      - name: Install locked betterleaks
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
+
+      - name: Rescan the pinned digest
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}
+          DIGESTS: ${{ inputs.rescan_digests }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if [[ "${ARCH}" == "amd64" ]]; then D="${DIGESTS%%,*}"; else D="${DIGESTS##*,}"; fi
+          python3 -I -B tasks/py/ci_cache_leak_scan.py scan \
+            --ref "ghcr.io/ray-manaloto/dotfiles-v2-buildcache@${D}" \
+            --workdir "${RUNNER_TEMP}/cache-leak-scan" \
+            --betterleaks "$(mise -C unix/home/.config/mise which betterleaks)" \
+            --config .betterleaks.toml \
+            --summary "${GITHUB_STEP_SUMMARY}"
+
   # One stable required-check name over the matrix legs and the compose validation.
   image-build-gate:
     name: Image Build
@@ -736,7 +838,7 @@ jobs:
           echo "changes=${CHANGES} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} promote=${PROMOTE} cleanup=${CLEANUP} compose=${COMPOSE}"
           [[ "${CHANGES}" == "success" ]] || exit 1
           # An explicit cache_export dispatch of main must export: the image path filter never skips it.
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${REF}" == "refs/heads/main" && "${CACHE_EXPORT}" == "true" ]]; then
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${REF}" == "refs/heads/g17-proof" && "${CACHE_EXPORT}" == "true" ]]; then
             [[ "${EXPORT_BUILD}" != "skipped" ]] || exit 1
           fi
           # Exactly one of the reader and exporter builds runs; the other is skipped by its event condition.

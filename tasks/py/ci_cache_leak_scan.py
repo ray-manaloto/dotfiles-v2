@@ -15,6 +15,7 @@ without having been leak-scanned. The flow, driven by ci.yml, is:
    * a generic report of macOS home paths (``/Users/<name>/``), which third-party binaries
      carry from their own build hosts: listed for triage, not failed on.
 
+0. ``visibility``: fail closed unless a package exists with the expected visibility.
 3. ``promote``: copy only the scanned digest from the private STAGING package into the
    cache package (every blob by digest, then the manifest PUT to the cache tag) and verify
    the tag resolves to that digest. Staging lives in its own always-private package because
@@ -763,6 +764,35 @@ def cleanup(args: argparse.Namespace) -> int:
     return 0
 
 
+def visibility(args: argparse.Namespace) -> int:
+    """Fail closed unless a GHCR package exists with exactly the expected visibility.
+
+    A package first created by GITHUB_TOKEN from a public repository is created PUBLIC, so the
+    workflow never creates one implicitly: a missing package (404) is an error, not a pass.
+    """
+    _host, repo, _ = parse_tag_ref(f"{args.package}:x")
+    owner, _, package = repo.partition("/")
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not (owner and package and token) or args.expect not in ("private", "public"):
+        raise ScanError(
+            "visibility needs ghcr.io/<owner>/<package>, GITHUB_TOKEN and an expectation"
+        )
+    try:
+        _, body = _api(
+            token,
+            f"https://api.github.com/users/{owner}/packages/container/{package}",
+        )
+    except urllib.error.HTTPError as exc:
+        raise ScanError(
+            f"package {package} could not be read (HTTP {exc.code}); it must already exist"
+        ) from exc
+    seen = body.get("visibility") if isinstance(body, dict) else None
+    sys.stdout.write(f"package {package}: visibility {seen}, expected {args.expect}\n")
+    if seen != args.expect:
+        raise ScanError(f"package {package} is {seen}, expected {args.expect}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -789,8 +819,14 @@ def main(argv: list[str] | None = None) -> int:
     cle.add_argument("--repo", required=True, help="host/owner/staging-package")
     cle.add_argument("--run-id", required=True)
     cle.add_argument("--max-age-hours", type=int, default=24)
+    vis = sub.add_parser(
+        "visibility", help="fail unless a package has the expected visibility"
+    )
+    vis.add_argument("--package", required=True, help="ghcr.io/owner/package")
+    vis.add_argument("--expect", required=True, choices=("private", "public"))
     args = parser.parse_args(argv)
     handlers = {
+        "visibility": visibility,
         "scan": scan,
         "resolve": resolve,
         "promote": promote,
