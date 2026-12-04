@@ -132,7 +132,17 @@ def test_ensure_private_network_is_idempotent_and_fails_on_non_404(
         calls.append(list(argv))
         if argv[2:4] == ["networks", "subnets"] and "describe" in argv:
             return subprocess.CompletedProcess(
-                argv, 0, stdout='{"privateIpGoogleAccess": true}', stderr=""
+                argv,
+                0,
+                stdout='{"privateIpGoogleAccess": true, "network": "projects/p/global/networks/offload-vpc"}',
+                stderr="",
+            )
+        if argv[2:4] == ["routers", "describe"]:
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout='{"network": "projects/p/global/networks/offload-vpc"}',
+                stderr="",
             )
         if "describe" in argv and "firewall-rules" in argv:
             return subprocess.CompletedProcess(
@@ -187,8 +197,23 @@ GOOD_NAT: dict[str, Any] = {
         ({"direction": "EGRESS"}, "direction"),
         ({"network": "projects/p/global/networks/default"}, "network is default"),
         ({"sourceRanges": ["0.0.0.0/0"]}, "sourceRanges"),
+        ({"sourceRanges": ["35.235.240.0/20", "0.0.0.0/0"]}, "sourceRanges"),
+        ({"sourceTags": ["web"]}, "sourceTags is set"),
+        ({"sourceServiceAccounts": ["sa@p"]}, "sourceServiceAccounts is set"),
+        ({"targetServiceAccounts": ["sa@p"]}, "targetServiceAccounts is set"),
         ({"targetTags": ["other"]}, "targetTags"),
-        ({"allowed": [{"IPProtocol": "tcp", "ports": ["443"]}]}, "tcp:22"),
+        ({"targetTags": ["offload-burst", "web"]}, "targetTags"),
+        ({"allowed": [{"IPProtocol": "tcp", "ports": ["443"]}]}, "only tcp:22"),
+        (
+            {
+                "allowed": [
+                    {"IPProtocol": "tcp", "ports": ["22"]},
+                    {"IPProtocol": "tcp", "ports": ["3389"]},
+                ]
+            },
+            "only tcp:22",
+        ),
+        ({"allowed": [{"IPProtocol": "all"}]}, "only tcp:22"),
     ],
 )
 def test_existing_firewall_rule_is_validated(
@@ -265,7 +290,17 @@ def test_ensure_private_network_refuses_unsafe_existing_nat(
         calls.append(list(argv))
         if argv[2:4] == ["networks", "subnets"] and "describe" in argv:
             return subprocess.CompletedProcess(
-                argv, 0, stdout='{"privateIpGoogleAccess": true}', stderr=""
+                argv,
+                0,
+                stdout='{"privateIpGoogleAccess": true, "network": "projects/p/global/networks/offload-vpc"}',
+                stderr="",
+            )
+        if argv[2:4] == ["routers", "describe"]:
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout='{"network": "projects/p/global/networks/offload-vpc"}',
+                stderr="",
             )
         if "describe" in argv and "firewall-rules" in argv:
             return subprocess.CompletedProcess(
@@ -306,9 +341,16 @@ def test_create_and_join_passes_iap_command_prefix(
 
     recorded: list[tuple[list[str], str, str]] = []
     fake_tailnet_join: Any = types.ModuleType("tailnet_join")
-    fake_tailnet_join.join_guest = lambda remote, hostname, api_key: recorded.append(
-        (list(remote), hostname, api_key)
-    )
+    seen_impersonation: list[str | None] = []
+
+    def fake_join(remote, hostname, api_key):
+        seen_impersonation.append(
+            os.environ.get("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT")
+        )
+        recorded.append((list(remote), hostname, api_key))
+
+    fake_tailnet_join.join_guest = fake_join
+    monkeypatch.delenv("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT", raising=False)
     monkeypatch.setitem(sys.modules, "tailnet_join", fake_tailnet_join)
     monkeypatch.setattr(sys, "path", list(sys.path))
 
@@ -331,10 +373,11 @@ def test_create_and_join_passes_iap_command_prefix(
     assert remote[-1] == "--command"
     assert "--tunnel-through-iap" in remote
     assert "--ssh-flag=-oBatchMode=yes" in remote
-    assert (
-        "--impersonate-service-account=offload-burst@gce_project.iam.gserviceaccount.com"
-        in remote
-    )
+    # gcloud's IAP ProxyCommand drops --impersonate-service-account, so the join
+    # must run with the env var both gcloud processes read, scoped to the join.
+    assert not any(arg.startswith("--impersonate-service-account") for arg in remote)
+    assert seen_impersonation == ["offload-burst@gce_project.iam.gserviceaccount.com"]
+    assert "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT" not in os.environ
 
 
 def test_gce_region_mismatch_and_custom_image_project(
@@ -376,3 +419,52 @@ def test_google_smoke_task_hardening() -> None:
     kaggle_smoke = (root / "tasks/offload/kaggle/smoke").read_text(encoding="utf-8")
     assert "${FNOX_CONFIG_FILE:-$HOME/.config/fnox/config.toml}" in kaggle_smoke
     assert "-P offload-kaggle" in kaggle_smoke
+
+
+@pytest.mark.parametrize("foreign", ["subnet", "router"])
+def test_ensure_private_network_refuses_subnet_or_router_on_other_vpc(
+    monkeypatch: pytest.MonkeyPatch, foreign: str
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    sub = module["subprocess"]
+    calls: list[list[str]] = []
+    other = "projects/p/global/networks/default"
+    ours = "projects/p/global/networks/offload-vpc"
+
+    def fake(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[2:4] == ["networks", "subnets"] and "describe" in argv:
+            net = other if foreign == "subnet" else ours
+            body = {"privateIpGoogleAccess": False, "network": net}
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(body), stderr=""
+            )
+        if "describe" in argv and "firewall-rules" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(GOOD_FIREWALL), stderr=""
+            )
+        if argv[2:4] == ["routers", "describe"]:
+            net = other if foreign == "router" else ours
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps({"network": net}), stderr=""
+            )
+        if "describe" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sub, "run", fake)
+    monkeypatch.setattr(sub, "check_output", lambda argv, **_kw: "[]")
+    label = (
+        "subnet offload-us-central1"
+        if foreign == "subnet"
+        else "Cloud Router offload-router"
+    )
+    with pytest.raises(
+        RuntimeError, match=f"existing {label} belongs to network default"
+    ):
+        module["ensure_private_network"]("dotfiles-v2-burst", "us-central1")
+    mutating = [c for c in calls if "create" in c]
+    if foreign == "subnet":
+        # Never enable Private Google Access on another VPC's subnet.
+        assert not any("update" in c for c in calls)
+    assert mutating == []

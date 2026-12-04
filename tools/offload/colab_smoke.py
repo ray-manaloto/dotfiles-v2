@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -12,9 +13,16 @@ import uuid
 from pathlib import Path
 
 STOP_TIMEOUT_SECONDS = 300.0
+STOP_CONFIRMATION = "[colab] Session terminated."
+
+
+def _raise_on_sigterm(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
 
 
 def main() -> int:
+    # Turn SIGTERM into SystemExit so the stop and recovery paths below still run.
+    signal.signal(signal.SIGTERM, _raise_on_sigterm)
     probe_path = Path(__file__).with_name("probe.py")
     if not probe_path.is_file():
         raise FileNotFoundError(
@@ -39,10 +47,18 @@ def main() -> int:
                 stop = subprocess.run(
                     [*base, "stop", "-s", session],
                     check=False,
+                    capture_output=True,
+                    text=True,
                     timeout=STOP_TIMEOUT_SECONDS,
                 )
-                if stop.returncode != 0:
-                    raise RuntimeError(f"colab stop -s {session} failed")
+                sys.stderr.write((stop.stdout or "") + (stop.stderr or ""))
+                # `colab stop` also exits 0 when it cannot read the session ("not
+                # found") without unassigning, so require its confirmation line.
+                if stop.returncode != 0 or STOP_CONFIRMATION not in (stop.stdout or ""):
+                    raise RuntimeError(
+                        f"colab stop -s {session} did not confirm teardown "
+                        f"(exit {stop.returncode})"
+                    )
                 keep_config = False
     except BaseException:
         if keep_config:

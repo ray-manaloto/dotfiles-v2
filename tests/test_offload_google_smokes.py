@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import runpy
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,14 @@ ROOT = Path(__file__).parents[1]
 KAGGLE_SMOKE = ROOT / "tools/offload/kaggle_smoke.py"
 COLAB_SMOKE = ROOT / "tools/offload/colab_smoke.py"
 GWSCLI_TASK = ROOT / "unix/home/.config/mise/tasks/bootstrap/gwscli"
+
+
+@pytest.fixture(autouse=True)
+def _restore_sigterm_handler():
+    """The smokes install a SIGTERM handler; never leak it into the test process."""
+    previous = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, previous)
 
 
 def test_kaggle_smoke_enforces_monotonic_deadline_and_timeout(
@@ -218,7 +227,9 @@ def test_colab_smoke_stops_named_session_and_fails_closed_on_stop_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     module = runpy.run_path(str(COLAB_SMOKE))
-    counter = iter(["ok", "runfail", "stopfail", "stoptimeout", "missing"])
+    counter = iter(
+        ["ok", "runfail", "stopfail", "notfound", "stoptimeout", "sigterm", "missing"]
+    )
     created: dict[str, Path] = {}
 
     def fake_mkdtemp(prefix: str = "") -> str:
@@ -239,11 +250,12 @@ def test_colab_smoke_stops_named_session_and_fails_closed_on_stop_error(
         raise subprocess.CalledProcessError(1, argv)
 
     stops: list[list[str]] = []
+    terminated = "[colab] Stopping session 'x'...\n[colab] Session terminated.\n"
 
-    def stop_rc(rc: int):
+    def stop_rc(rc: int, stdout: str = terminated):
         def fake(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
             stops.append(argv)
-            return subprocess.CompletedProcess(argv, rc)
+            return subprocess.CompletedProcess(argv, rc, stdout=stdout, stderr="")
 
         return fake
 
@@ -269,13 +281,23 @@ def test_colab_smoke_stops_named_session_and_fails_closed_on_stop_error(
     capsys.readouterr()
     monkeypatch.setattr(module["subprocess"], "check_output", run_ok)
     monkeypatch.setattr(module["subprocess"], "run", stop_rc(1))
-    with pytest.raises(RuntimeError, match="colab stop"):
+    with pytest.raises(RuntimeError, match="did not confirm teardown"):
         module["main"]()
     saved = created["colab-smoke-stopfail"] / "sessions.json"
     assert saved.is_file()
     err_text = capsys.readouterr().err
     assert f"--config {saved} sessions" in err_text
     assert f"--config {saved} stop -s smoke-" in err_text
+
+    # Case C2: `stop` exits 0 on "not found" without unassigning; that is not proof.
+    monkeypatch.setattr(
+        module["subprocess"],
+        "run",
+        stop_rc(0, stdout="[colab] Session 'smoke-x' not found.\n"),
+    )
+    with pytest.raises(RuntimeError, match="did not confirm teardown"):
+        module["main"]()
+    assert (created["colab-smoke-notfound"] / "sessions.json").is_file()
 
     # Case D: a stop timeout also keeps config and fails.
     def stop_timeout(
@@ -287,6 +309,26 @@ def test_colab_smoke_stops_named_session_and_fails_closed_on_stop_error(
     with pytest.raises(subprocess.TimeoutExpired):
         module["main"]()
     assert (created["colab-smoke-stoptimeout"] / "sessions.json").is_file()
+
+    # Case D2: SIGTERM is turned into SystemExit, and the session is still stopped.
+    assert (
+        module["signal"].getsignal(module["signal"].SIGTERM)
+        is module["_raise_on_sigterm"]
+    )
+    stops.clear()
+    monkeypatch.setattr(module["subprocess"], "run", stop_rc(0))
+
+    def run_sigterm(argv: list[str], **_kw: object) -> str:
+        Path(argv[argv.index("--config") + 1]).write_text("{}", encoding="utf-8")
+        module["_raise_on_sigterm"](module["signal"].SIGTERM, None)
+        return ""
+
+    monkeypatch.setattr(module["subprocess"], "check_output", run_sigterm)
+    with pytest.raises(SystemExit) as exc:
+        module["main"]()
+    assert exc.value.code == 128 + module["signal"].SIGTERM
+    assert len(stops) == 1
+    assert not created["colab-smoke-sigterm"].exists()
 
     # Case E: failure before sessions.json exists skips stop and removes the temp dir.
     stops.clear()
@@ -443,3 +485,31 @@ def test_bootstrap_gwscli_rejects_directory_destination(tmp_path: Path) -> None:
         assert str(dest) in proc.stderr
         assert "directory" in proc.stderr
         assert list(dest.iterdir()) == []
+
+
+def test_kaggle_smoke_cleans_up_when_sigterm_interrupts_push(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = runpy.run_path(str(KAGGLE_SMOKE))
+    monkeypatch.setenv("KAGGLE_USERNAME", "test-user")
+    monkeypatch.setattr(
+        module["tempfile"], "TemporaryDirectory", lambda: _FakeTempDir(tmp_path)
+    )
+    deletes: list[list[str]] = []
+
+    def fake_run(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["kernels", "push"]:
+            module["_raise_on_sigterm"](module["signal"].SIGTERM, None)
+        if argv[1:3] == ["kernels", "delete"]:
+            deletes.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(module["subprocess"], "run", fake_run)
+    with pytest.raises(SystemExit):
+        module["main"]()
+    assert (
+        module["signal"].getsignal(module["signal"].SIGTERM)
+        is module["_raise_on_sigterm"]
+    )
+    assert len(deletes) == 1
+    assert deletes[0][:4] == ["kaggle", "kernels", "delete", "-y"]

@@ -21,6 +21,7 @@ DEFAULT_IMAGE_FAMILY = "ubuntu-2404-lts-arm64"
 DEFAULT_IMAGE_PROJECT = "ubuntu-os-cloud"
 IAP_SOURCE_RANGE = "35.235.240.0/20"
 NETWORK_TAG = "offload-burst"
+IMPERSONATE_ENV = "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT"
 
 
 def _get_json(args: list[str]) -> Any:
@@ -54,18 +55,29 @@ def _validate_firewall(info: dict[str, Any], *, firewall: str, network: str) -> 
         problems.append(f"direction is {info.get('direction')}")
     if _resource_name(info.get("network")) != network:
         problems.append(f"network is {_resource_name(info.get('network')) or 'unset'}")
-    if IAP_SOURCE_RANGE not in (info.get("sourceRanges") or []):
-        problems.append(f"sourceRanges lacks {IAP_SOURCE_RANGE}")
-    if NETWORK_TAG not in (info.get("targetTags") or []):
-        problems.append(f"targetTags lacks {NETWORK_TAG}")
-    if not any(
-        rule.get("IPProtocol") == "tcp" and "22" in (rule.get("ports") or [])
-        for rule in info.get("allowed") or []
+    # The rule must equal the IAP-only rule this task creates: no extra sources,
+    # selectors, targets or traffic.
+    if (info.get("sourceRanges") or []) != [IAP_SOURCE_RANGE]:
+        problems.append(
+            f"sourceRanges is {info.get('sourceRanges')} (need [{IAP_SOURCE_RANGE}])"
+        )
+    for selector in (
+        "sourceTags",
+        "sourceServiceAccounts",
+        "targetServiceAccounts",
+        "denied",
     ):
-        problems.append("allowed lacks tcp:22")
+        if info.get(selector):
+            problems.append(f"{selector} is set")
+    if (info.get("targetTags") or []) != [NETWORK_TAG]:
+        problems.append(
+            f"targetTags is {info.get('targetTags')} (need [{NETWORK_TAG}])"
+        )
+    if (info.get("allowed") or []) != [{"IPProtocol": "tcp", "ports": ["22"]}]:
+        problems.append(f"allowed is {info.get('allowed')} (need only tcp:22)")
     if problems:
         raise RuntimeError(
-            f"existing firewall rule {firewall} cannot carry IAP SSH: "
+            f"existing firewall rule {firewall} is not the IAP-only SSH rule: "
             + "; ".join(problems)
             + "; fix or delete it, then rerun"
         )
@@ -256,6 +268,12 @@ def ensure_private_network(
             ],
             check=True,
         )
+    elif _resource_name(subnet_info.get("network")) != network:
+        raise RuntimeError(
+            f"existing subnet {subnet} belongs to network "
+            f"{_resource_name(subnet_info.get('network')) or 'unset'}, not {network}; "
+            "choose another OFFLOAD_GCE_SUBNET or fix it, then rerun"
+        )
     elif not subnet_info.get("privateIpGoogleAccess"):
         subprocess.run(
             [
@@ -312,24 +330,29 @@ def ensure_private_network(
             check=True,
         )
 
-    if (
-        _describe_json(
-            [
-                "gcloud",
-                "compute",
-                "routers",
-                "describe",
-                router,
-                "--project",
-                project,
-                "--region",
-                region,
-                "--format=json",
-            ],
-            label="router",
-        )
-        is None
-    ):
+    router_info = _describe_json(
+        [
+            "gcloud",
+            "compute",
+            "routers",
+            "describe",
+            router,
+            "--project",
+            project,
+            "--region",
+            region,
+            "--format=json",
+        ],
+        label="router",
+    )
+    if router_info is not None:
+        if _resource_name(router_info.get("network")) != network:
+            raise RuntimeError(
+                f"existing Cloud Router {router} belongs to network "
+                f"{_resource_name(router_info.get('network')) or 'unset'}, not {network}; "
+                "choose another OFFLOAD_GCE_ROUTER or fix it, then rerun"
+            )
+    else:
         subprocess.run(
             [
                 "gcloud",
@@ -500,12 +523,24 @@ def create_and_join() -> None:
         "--zone",
         zone,
         "--tunnel-through-iap",
-        f"--impersonate-service-account={_service_account(project)}",
         "--quiet",
         "--ssh-flag=-oBatchMode=yes",
         "--command",
     ]
-    join_guest(remote, "offload-c4a", api_key)
+    # `compute ssh --tunnel-through-iap` opens the tunnel in an inner
+    # `gcloud compute start-iap-tunnel` ProxyCommand that does not receive the outer
+    # --impersonate-service-account flag. The identity task grants IAP access to the
+    # service account only, so pass impersonation through the environment, which both
+    # gcloud processes read, and scope it to the SSH join.
+    previous = os.environ.get(IMPERSONATE_ENV)
+    os.environ[IMPERSONATE_ENV] = _service_account(project)
+    try:
+        join_guest(remote, "offload-c4a", api_key)
+    finally:
+        if previous is None:
+            os.environ.pop(IMPERSONATE_ENV, None)
+        else:
+            os.environ[IMPERSONATE_ENV] = previous
 
 
 def main(argv: list[str] | None = None) -> int:

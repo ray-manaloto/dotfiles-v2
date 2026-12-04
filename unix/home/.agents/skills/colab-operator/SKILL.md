@@ -30,7 +30,7 @@ gcloud auth application-default set-quota-project "$OFFLOAD_GCE_PROJECT"
 
 ## Workflow
 
-- **One-shot offload (preferred):** Create a private scratch directory per workflow and pass `--config "$dir/sessions.json"` to `colab run` with a named session and `--keep`, then stop it explicitly. `colab run`'s own teardown swallows `unassign` errors and can exit zero while the runtime stays allocated; `colab stop` exits non-zero when `unassign` fails. Remove `"$dir"` only after `stop` succeeds:
+- **One-shot offload (preferred):** Create a private scratch directory per workflow and pass `--config "$dir/sessions.json"` to `colab run` with a named session and `--keep`, then stop it explicitly. `colab run`'s own teardown swallows `unassign` errors and can exit zero while the runtime stays allocated; `colab stop` exits non-zero when `unassign` fails. It also exits 0 on "not found" without unassigning, so treat only its `[colab] Session terminated.` line as proof of teardown. Remove `"$dir"` only after that line appears, and fail otherwise:
 
 ```sh
 dir="$(mktemp -d)"
@@ -38,10 +38,12 @@ cfg="$dir/sessions.json"
 name="run-$(date +%s)"
 colab --auth adc --config "$cfg" run -s "$name" --keep script.py
 rc=$?
-if colab --auth adc --config "$cfg" stop -s "$name"; then
+# `stop` also exits 0 on "not found", so require its confirmation line.
+if colab --auth adc --config "$cfg" stop -s "$name" | grep -qF '[colab] Session terminated.'; then
   rm -rf -- "$dir"
 else
-  echo "Stop failed; retry: colab --auth adc --config \"$cfg\" stop -s \"$name\"" >&2
+  echo "Stop unconfirmed; retry: colab --auth adc --config \"$cfg\" stop -s \"$name\"" >&2
+  rc=1
 fi
 exit "$rc"
 ```

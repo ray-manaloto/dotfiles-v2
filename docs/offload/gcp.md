@@ -23,7 +23,13 @@ mise run offload:gcp:create
 mise run offload:gcp:smoke
 ```
 
-The `auth` task obtains owner Google CLI and local Application Default Credentials (`openid`, `cloud-platform`, `userinfo.email`, `colaboratory`) and binds ADC quota to `$OFFLOAD_GCE_PROJECT`. The `identity` task enables required APIs (including `compute`, `iap`, `billingbudgets`, `iamcredentials`, and `colaboratory.googleapis.com`), creates `offload-burst`, grants owner token creation, and binds `roles/compute.instanceAdmin.v1` and `roles/iap.tunnelResourceAccessor` without creating service-account JSON keys. The `network` task idempotently creates or verifies `offload-vpc`, `offload-us-central1`, IAP SSH firewall, and Cloud Router/NAT.
+The `auth` task obtains owner Google CLI and local Application Default Credentials (`openid`, `cloud-platform`, `userinfo.email`, `colaboratory`) and binds ADC quota to `$OFFLOAD_GCE_PROJECT`. The `identity` task enables required APIs (including `compute`, `iap`, `billingbudgets`, `iamcredentials`, and `colaboratory.googleapis.com`), creates `offload-burst`, grants owner token creation, and binds `roles/compute.instanceAdmin.v1` and `roles/iap.tunnelResourceAccessor` without creating service-account JSON keys. The `network` task idempotently creates or verifies `offload-vpc`, `offload-us-central1`, IAP SSH firewall, and Cloud Router/NAT. It fails closed without changing anything when a same-named resource differs from what it would create:
+
+- a subnet or router on another VPC;
+- a firewall rule that is disabled or has any source, target, port or selector beyond IAP `35.235.240.0/20` to tag `offload-burst` on tcp:22;
+- a NAT that is not `AUTO_ONLY`, holds reserved IPs, or does not cover the subnet's primary range.
+
+The `create` task runs the IAP SSH tailnet join with `CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT=offload-burst@...`. `--impersonate-service-account` alone does not reach the inner `gcloud compute start-iap-tunnel` ProxyCommand, and only the service account holds `roles/iap.tunnelResourceAccessor`.
 
 After merge, apply the repository tailnet policy with `mise run tailnet:policy --apply` (check first with `mise run tailnet:policy --check`). `offload:gcp:create` waits for bootstrap over `--tunnel-through-iap`, mints an ephemeral single-use `tag:offload` key locally, and delivers it via SSH stdin.
 

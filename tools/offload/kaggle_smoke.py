@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -69,7 +70,13 @@ def _cleanup_remote_kernel(kernel: str) -> None:
     )
 
 
+def _raise_on_sigterm(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
+    # Turn SIGTERM into SystemExit so the remote kernel cleanup below still runs.
+    signal.signal(signal.SIGTERM, _raise_on_sigterm)
     probe_path = Path(__file__).with_name("probe.py")
     if not probe_path.is_file():
         raise FileNotFoundError(
@@ -105,7 +112,10 @@ def main() -> int:
                     timeout=CLI_TIMEOUT_SECONDS,
                 )
                 pushed = True
-            except subprocess.TimeoutExpired, KeyboardInterrupt:
+            except subprocess.CalledProcessError:
+                raise
+            except BaseException:
+                # Timeout, Ctrl-C or SIGTERM mid-push: the kernel may exist remotely.
                 pushed = True
                 raise
             deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
