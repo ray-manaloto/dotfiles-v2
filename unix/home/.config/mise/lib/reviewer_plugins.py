@@ -59,8 +59,13 @@ REMOTE_LIST_TIMEOUT_S = 180
 
 def remote_list_timeout() -> int:
     raw = os.environ.get(REMOTE_LIST_TIMEOUT_ENV, "")
-    ok = raw.isascii() and raw.isdigit() and int(raw) > 0
-    return int(raw) if ok else REMOTE_LIST_TIMEOUT_S
+    if not (raw.isascii() and raw.isdigit()):
+        return REMOTE_LIST_TIMEOUT_S
+    try:
+        value = int(raw)
+    except ValueError:  # beyond Python's int-from-str digit limit
+        return REMOTE_LIST_TIMEOUT_S
+    return value if value > 0 else REMOTE_LIST_TIMEOUT_S
 
 
 def split_ref(source: str) -> tuple[str, str]:
