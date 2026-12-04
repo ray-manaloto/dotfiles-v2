@@ -252,6 +252,20 @@ def tmp_root(
     return root
 
 
+def _exdev_from(
+    pc_trash: ModuleType, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Make a rename out of *root* fail with EXDEV, as /tmp (tmpfs) does towards the home Trash."""
+    real = pc_trash.move_noreplace
+
+    def move(src: Path, dest: Path) -> None:
+        if Path(src).is_relative_to(root):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
+        real(src, dest)
+
+    monkeypatch.setattr(pc_trash, "move_noreplace", move)
+
+
 def _scratch(root: Path) -> Path:
     scratch = root / "g9proof"
     (scratch / "sub").mkdir(parents=True)
@@ -276,10 +290,7 @@ def test_tmp_path_is_trashed_with_info(
 def test_tmp_cross_device_copies_verifies_then_removes(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def exdev(src: Path, dest: Path) -> None:
-        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
-
-    monkeypatch.setattr(pc_trash, "move_noreplace", exdev)
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
     scratch = _scratch(tmp_root)
     dest = pc_trash.trash(str(scratch), home, NOW_NS)
     assert not scratch.exists()
@@ -290,10 +301,7 @@ def test_tmp_cross_device_copies_verifies_then_removes(
 def test_tmp_cross_device_failed_verify_keeps_source(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def exdev(src: Path, dest: Path) -> None:
-        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
-
-    monkeypatch.setattr(pc_trash, "move_noreplace", exdev)
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
     monkeypatch.setattr(pc_trash, "_same_tree", lambda a, b: False)
     scratch = _scratch(tmp_root)
     with pytest.raises(OSError):
@@ -306,10 +314,7 @@ def test_tmp_cross_device_failed_verify_keeps_source(
 def test_tmp_copy_never_touches_a_destination_it_did_not_create(
     pc_trash: ModuleType, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def exdev(src: Path, dest: Path) -> None:
-        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
-
-    monkeypatch.setattr(pc_trash, "move_noreplace", exdev)
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
     scratch = _scratch(tmp_root)
     taken = tmp_root.parent / "taken"
     taken.mkdir()
@@ -318,6 +323,72 @@ def test_tmp_copy_never_touches_a_destination_it_did_not_create(
         pc_trash.move_or_copy(scratch, taken)
     assert (taken / "keep").read_text() == "k"
     assert (scratch / "sub/f.txt").read_text() == "payload"
+
+
+def test_tmp_read_only_dir_is_trashed_and_info_kept(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    scratch = _scratch(tmp_root)
+    (scratch / "sub").chmod(0o555)
+    try:
+        dest = pc_trash.trash(str(scratch), home, NOW_NS)
+    finally:
+        for path in (tmp_root, home):
+            for sub in path.rglob("sub"):
+                sub.chmod(0o755)
+    assert not scratch.exists()
+    assert (home / f".local/share/Trash/info/{dest.name}.trashinfo").exists()
+    assert not [p for p in dest.parent.iterdir() if p.name.startswith(".partial")]
+
+
+def test_tmp_source_changed_during_copy_keeps_source_and_info(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    scratch = _scratch(tmp_root)
+    real = pc_trash._same_tree
+
+    def late_writer(src: Path, dest: Path) -> bool:
+        verdict = real(src, dest)
+        if src == scratch:
+            (src / "late.txt").write_text("new")  # lands after the copy was verified
+        return verdict
+
+    monkeypatch.setattr(pc_trash, "_same_tree", late_writer)
+    with pytest.raises(pc_trash.KeptSource, match="not fully removed"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "late.txt").read_text() == "new"
+    assert list((home / ".local/share/Trash/info").iterdir())
+
+
+def test_tmp_refuses_a_tree_that_contains_home(
+    pc_trash: ModuleType, tmp_root: Path
+) -> None:
+    nested = tmp_root / "r/home"
+    (nested / "x").mkdir(parents=True)
+    with pytest.raises(ValueError, match="contains the home directory"):
+        pc_trash.trash(str(tmp_root / "r"), nested, NOW_NS)
+
+
+def test_tmp_refuses_mount_point_inside_the_tree(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = _scratch(tmp_root)
+    real = os.lstat
+    mount = scratch / "sub"
+
+    def lstat(path: str | os.PathLike[str]) -> os.stat_result:
+        info = real(path)
+        if Path(path) != mount:
+            return info
+        fields = list(info)
+        fields[2] += 1  # st_dev
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(pc_trash.os, "lstat", lstat)
+    with pytest.raises(ValueError, match="another filesystem"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
 
 
 def test_tmp_refuses_path_owned_by_another_user(

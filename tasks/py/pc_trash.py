@@ -19,14 +19,17 @@ vanish on reboot.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import filecmp
+import functools
 import os
 import shutil
 import stat
 import sys
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -146,28 +149,74 @@ def _tmp_root(src: Path) -> Path | None:
     return None
 
 
-def refuse_unowned_tmp(src: Path, uid: int) -> None:
+Snapshot = dict[Path, tuple[int, int, int, int]]
+
+
+class KeptSource(ValueError):
+    """The verified copy is in the Trash (its `.trashinfo` stays), but the source was not removed."""
+
+
+def refuse_unowned_tmp(src: Path, uid: int) -> Snapshot:
     """Raise unless *src* and every entry beneath it is the user's own regular file, dir or safe symlink.
 
     Nothing is followed: a symlink is judged by where it points, and one whose target leaves
-    /tmp and /var/tmp is refused so a trashed tree never carries a link into the system.
+    /tmp and /var/tmp is refused so a trashed tree never carries a link into the system. A
+    directory on another filesystem (a mount inside the tree) is refused. Returns a snapshot
+    (device, inode, mtime, size) per entry so the source can be re-checked before it is removed.
     """
     roots = tuple(root.resolve() for root in TMP_ROOTS)
+    snapshot: Snapshot = {}
     entries = [src]
+    device = os.lstat(src).st_dev
     while entries:
         entry = entries.pop()
         info = os.lstat(entry)
         if info.st_uid != uid:
             raise ValueError(f"{entry}: not owned by the invoking user (uid {uid})")
+        snapshot[entry] = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
         if stat.S_ISLNK(info.st_mode):
             target = Path(os.path.realpath(entry))
             if not any(target.is_relative_to(root) for root in roots):
                 raise ValueError(f"{entry}: symlink escapes /tmp and /var/tmp")
         elif stat.S_ISDIR(info.st_mode):
+            if info.st_dev != device:
+                raise ValueError(f"{entry}: on another filesystem than {src}")
             with os.scandir(entry) as it:
                 entries.extend(Path(child.path) for child in it)
         elif not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{entry}: not a regular file, directory or symlink")
+    return snapshot
+
+
+def _unchanged(snapshot: Snapshot) -> bool:
+    """True when every snapshotted entry is as it was and nothing new appeared in a directory."""
+    for entry, seen in snapshot.items():
+        try:
+            info = os.lstat(entry)
+        except OSError:
+            return False
+        if (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size) != seen:
+            return False
+        if stat.S_ISDIR(info.st_mode):
+            with os.scandir(entry) as it:
+                if any(Path(child.path) not in snapshot for child in it):
+                    return False
+    return True
+
+
+def _force_rmtree(path: Path) -> None:
+    """`rmtree` that makes a read-only directory writable and retries, as `rm -r` would not."""
+
+    def retry(func, target, exc) -> None:
+        if not isinstance(exc, PermissionError):
+            raise exc
+        parent = os.path.dirname(target)
+        for fix in (parent, target):
+            with contextlib.suppress(OSError):
+                os.chmod(fix, os.lstat(fix).st_mode | stat.S_IRWXU)
+        func(target)
+
+    shutil.rmtree(path, onexc=retry)
 
 
 def _same_tree(src: Path, dest: Path) -> bool:
@@ -187,40 +236,55 @@ def _same_tree(src: Path, dest: Path) -> bool:
     )
 
 
-def move_or_copy(src: Path, dest: Path) -> None:
-    """Rename *src* to *dest*; across filesystems copy, verify, and only then remove *src*."""
+def move_or_copy(src: Path, dest: Path, snapshot: Snapshot | None = None) -> None:
+    """Rename *src* to *dest*; across filesystems copy, verify, and only then remove *src*.
+
+    The copy is built under a hidden staging name and renamed into place, so a killed run never
+    leaves a truncated tree under a real Trash name. Raises KeptSource when the verified copy is
+    in place but the source could not be removed or changed after the snapshot.
+    """
     try:
         move_noreplace(src, dest)
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+    staging = dest.with_name(f".partial.{os.getpid()}.{dest.name}")
     is_dir = src.is_dir() and not src.is_symlink()
-    # Claim *dest* exclusively first: a FileExistsError here means it is not ours to clean up.
+    # Claim the staging name exclusively: a FileExistsError means it is not ours to clean up.
     if is_dir:
-        dest.mkdir()
+        staging.mkdir()
     elif src.is_symlink():
-        dest.symlink_to(os.readlink(src))
+        staging.symlink_to(os.readlink(src))
     else:
-        os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     try:
         if is_dir:
-            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+            shutil.copytree(src, staging, symlinks=True, dirs_exist_ok=True)
         elif not src.is_symlink():
-            shutil.copy2(src, dest)
-        if not _same_tree(src, dest):
+            shutil.copy2(src, staging)
+        if not _same_tree(src, staging):
             raise OSError(errno.EIO, "copy does not match the source", str(src))
+        move_noreplace(staging, dest)
     except BaseException:
         # Only our own half-written copy goes; the source is untouched.
-        if dest.is_symlink() or not dest.is_dir():
-            dest.unlink(missing_ok=True)
+        if staging.is_symlink() or not staging.is_dir():
+            staging.unlink(missing_ok=True)
         else:
-            shutil.rmtree(dest, ignore_errors=True)
+            _force_rmtree(staging)
         raise
-    if is_dir:
-        shutil.rmtree(src)
-    else:
-        src.unlink()
+    try:
+        if snapshot is not None and not _unchanged(snapshot):
+            raise OSError(errno.ESTALE, "source changed while it was copied", str(src))
+        if is_dir:
+            _force_rmtree(src)
+        else:
+            src.unlink()
+    except OSError as exc:
+        raise KeptSource(
+            f"{src}: copied to {dest} but the source was not fully removed ({exc.strerror});"
+            " re-run on what remains"
+        ) from exc
 
 
 def trash(raw: str, home: Path, now_ns: int) -> Path:
@@ -229,12 +293,15 @@ def trash(raw: str, home: Path, now_ns: int) -> Path:
     src = resolve(raw, home)
     if not os.path.lexists(src):
         raise ValueError(f"{src}: no such file or directory")
-    mover = move_noreplace
+    mover: Callable[[Path, Path], None] = move_noreplace
     if src.is_relative_to(home):
         refuse_protected(src, home)
     elif _tmp_root(src) is not None:
-        refuse_unowned_tmp(src, os.geteuid())
-        mover = move_or_copy
+        if home.is_relative_to(src):
+            raise ValueError(f"{src}: contains the home directory {home}")
+        mover = functools.partial(
+            move_or_copy, snapshot=refuse_unowned_tmp(src, os.geteuid())
+        )
     else:
         raise ValueError(
             f"{src}: only paths inside {home}, /tmp or /var/tmp can be trashed"
