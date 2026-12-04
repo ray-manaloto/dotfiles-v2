@@ -2693,6 +2693,40 @@ def test_reviewer_plugins_repo_scope_rejects_drift(
     assert any(needle in e for e in errs), errs
 
 
+@pytest.mark.parametrize(
+    ("found", "errs_want"),
+    [
+        (
+            [
+                "DEGRADED: codex remote marketplace r unreachable; not verified: p@r",
+                "codex plugin missing/disabled: q@local",
+            ],
+            ["reviewer-plugins: codex plugin missing/disabled: q@local"],
+        ),
+    ],
+)
+def test_reviewer_plugins_doctor_reports_a_degraded_read_with_the_pass(
+    monkeypatch, tmp_path, found, errs_want
+) -> None:
+    """G13: a DEGRADED line is advisory in the doctor; real drift beside it still fails."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    root = _reviewer_repo(tmp_path / "repo")
+    lib = doc_mod._load_reviewer_plugins_lib(root)
+    monkeypatch.setattr(doc_mod, "_load_reviewer_plugins_lib", lambda _r: lib)
+    monkeypatch.setattr(lib, "check", lambda *_a, **_k: list(found))
+    errs, msg = doc_mod.check_reviewer_plugins(root)
+    assert errs[: len(errs_want)] == errs_want, errs
+    if errs_want:
+        # Real drift fails, and the advisory stays visible beside it.
+        assert "reviewer-plugins: " + found[0] in errs, errs
+    else:
+        assert msg.endswith("; " + found[0]), msg
+
+
 @pytest.mark.parametrize(("system", "vm"), [("linux", False), ("darwin", True)])
 def test_reviewer_plugins_headless_checks_plugin_drift_only(
     monkeypatch, tmp_path, system, vm
