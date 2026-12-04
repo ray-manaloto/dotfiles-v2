@@ -512,6 +512,59 @@ def _seen(out: Path) -> dict[str, str]:
     )
 
 
+def test_lease_writer_rollout_and_rotation(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    guest = state / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (state / ".ray-manaloto-agents-bot-id").write_text("123\n")
+    config = tmp_path / "agents.toml"
+    config.touch()
+    _write_executable(
+        tmp_path / "fnox",
+        """#!/bin/sh
+case " $* " in
+  *" lease create gh-fixture "*)
+    printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE"
+    exit "$FIXTURE_STATUS" ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *) exit 1 ;;
+esac
+""",
+    )
+    env = {
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "HOME": str(tmp_path),
+        "AGENTS_FNOX_CONFIG": str(config),
+        "usage_state": str(state),
+        "usage_force": "true",
+        "FIXTURE_VALUE": FAKE_TOKEN,
+        "FIXTURE_STATUS": "0",
+    }
+    writer = REPO_ROOT / "unix/home/.config/mise/tasks/agents/secrets-write"
+    lease = guest / "gh-token"
+    subprocess.run([writer], env=env, check=True)
+    assert lease.read_text() == FAKE_TOKEN
+    (state / ".gh-token-keyed").touch()
+    env["FIXTURE_VALUE"] = FAKE_TOKEN + "-rotated"
+    with lease.open() as original:
+        subprocess.run([writer], env=env, check=True)
+        assert original.read() == FAKE_TOKEN
+    expected = f"GH_TOKEN={env['FIXTURE_VALUE']}\n"
+    assert lease.read_text() == expected
+    assert lease.stat().st_mode & 0o777 == 0o600
+
+    for value, status in [("", "0"), ("partial", "1")]:
+        result = subprocess.run(
+            [writer],
+            env={**env, "FIXTURE_VALUE": value, "FIXTURE_STATUS": status},
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert lease.read_text() == expected
+
+
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     secrets = tmp_path / "agent-secrets"
     secrets.mkdir()

@@ -19,6 +19,13 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `claude-oauth-token`, `agy-oauth-token`
   and `git-identity` (0600, atomic). It skips a guest whose GitHub token is under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
+- **GitHub lease format rollout:** The guest wrapper reads either the original raw token or a
+  single `GH_TOKEN=<value>` line. During the host-equivalent lock-step rollout, verify the updated
+  wrapper on every guest served by a host. Then create the empty file
+  `~/.local/state/agent-secrets/.gh-token-keyed` on that host and run
+  `mise run agents:secrets-write --force`. The marker selects keyed output for registrations and
+  subsequent timer runs. Older readers require raw output, so leave the marker absent on hosts
+  with any guest still awaiting sync.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
   the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
   `pc:sync` and `host:services`.
