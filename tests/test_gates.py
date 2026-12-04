@@ -2569,6 +2569,68 @@ def test_real_claude_settings_deny_every_direct_push() -> None:
     assert doc_mod._claude_permission_rule_errors("c", data) == []
 
 
+def test_claude_push_policy_rejects_the_overbroad_deny() -> None:
+    """Red for #443's `Bash(* push *)`: it blocks `gh run list --event push` and `git log --grep push`."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    data["permissions"]["deny"] = [
+        *data["permissions"]["deny"],
+        "Bash(* push *)",
+        "Bash(* push)",
+    ]
+    errors = doc_mod._claude_push_policy_errors(root, "c", data)
+    assert any("opens with `*`" in e for e in errors)
+    assert any(
+        "gh run list --event push" in e and "should be allow" in e for e in errors
+    )
+    assert any("git log --grep push" in e and "should be free" in e for e in errors)
+
+
+def test_claude_push_policy_requires_each_push_form_denied() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    for dropped in ("Bash(git -* push *)", "Bash(git push *)"):
+        trimmed = json.loads(json.dumps(data))
+        trimmed["permissions"]["deny"].remove(dropped)
+        errors = doc_mod._claude_push_policy_errors(root, "c", trimmed)
+        assert any("not denied" in e or "should be deny" in e for e in errors), dropped
+    assert doc_mod._claude_push_policy_errors(root, "c", {})
+
+
+def test_claude_permission_model_matches_observed_engine() -> None:
+    """Spot-check the matcher model against behaviour recorded with `claude -p` (see claude_permission_probe)."""
+    lib = _load_task_module("claude_permission_corpus")
+    perm = {
+        "deny": [
+            "Bash(git push)",
+            "Bash(git push *)",
+            "Bash(git -* push)",
+            "Bash(git -* push *)",
+        ]
+    }
+    assert lib.verdict(perm, "FOO=1 git push origin x") == "deny"
+    assert lib.verdict(perm, "cd /x && git push") == "deny"
+    assert lib.verdict(perm, "/usr/bin/git push") == "deny"
+    assert lib.verdict(perm, "git stash push") == "free"
+    assert lib.verdict(perm, "git log --grep push") == "free"
+    assert lib.verdict(perm, "git -C /x log --grep push") == "deny"
+
+
+def test_claude_live_drift_reports_missing_managed_rules() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    managed = {"deny": ["Bash(git push)"], "allow": ["Bash(gh run list *)"], "ask": []}
+    live = {"permissions": {"deny": ["Bash(* push *)"], "allow": []}}
+    errors = lib.live_drift_errors("~/.claude/settings.json", live, managed)
+    assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
+    assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
+    assert any("opens with `*`" in e for e in errors)
+    assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
+
+
 @pytest.mark.parametrize(
     "rule",
     [
