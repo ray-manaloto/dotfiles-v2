@@ -92,20 +92,23 @@ jobs:
             write_fail_open "non-main base: running everything"
           fi
 
-          if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py)"; then
+          if ! meta_diff="$(git --literal-pathspecs diff --name-only --no-renames "${BASE_SHA}" HEAD -- .github/workflows/ci.yml tasks/py/ci_changes.py tasks/py/image_inputs.py)"; then
             write_fail_open "git diff failed: running everything"
           fi
           if [[ -n "${meta_diff}" ]]; then
             write_fail_open "classifier or workflow changed: running everything"
           fi
 
-          tmp_script="$(mktemp)"
-          trap 'rm -f "${tmp_script:-}"' EXIT
-          if ! git show "${BASE_SHA}:tasks/py/ci_changes.py" > "${tmp_script}"; then
-            write_fail_open "classifier missing on base: running everything"
-          fi
+          # Run the base's classifier and the Dockerfile parser it imports (a PR cannot weaken its own gate).
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -f "${tmp_dir:-}/ci_changes.py" "${tmp_dir:-}/image_inputs.py"; rmdir "${tmp_dir:-}"' EXIT
+          for f in ci_changes.py image_inputs.py; do
+            if ! git show "${BASE_SHA}:tasks/py/${f}" > "${tmp_dir}/${f}"; then
+              write_fail_open "classifier missing on base: running everything"
+            fi
+          done
 
-          python3 -I -B "${tmp_script}" --event "${EVENT_NAME}" --base "${BASE_SHA}"
+          python3 -I -B "${tmp_dir}/ci_changes.py" --event "${EVENT_NAME}" --base "${BASE_SHA}"
 
       - name: Record downstream deadline lower bound
         id: deadline-clock

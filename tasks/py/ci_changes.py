@@ -14,13 +14,21 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from image_inputs import copy_sources, covers
 
 # Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
 # openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
 REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
 
 # Any edit to the classifier or workflow itself forces a full run.
-FULL_RUN_TRIGGERS = (".github/workflows/ci.yml", "tasks/py/ci_changes.py")
+FULL_RUN_TRIGGERS = (
+    ".github/workflows/ci.yml",
+    "tasks/py/ci_changes.py",
+    "tasks/py/image_inputs.py",
+)
 
 # Added Markdown link/URL patterns on root *.md files that require CI link checks (lychee).
 LINK_RE = re.compile(
@@ -32,18 +40,43 @@ LINK_RE = re.compile(
 OPEN_DEST_RE = re.compile(r"\]\(\s*$|\]:\s*$")
 DIFF_PATH_CHUNK_SIZE = 200
 
-# Paths the Docker build context and the compose validation consume: the Dockerfile and its
-# context allowlist (.dockerignore: docker/ubuntu/Dockerfile + unix/home/.config/mise/**),
-# every compose file and sibling config under docker/, and this workflow. A prefix ends in "/".
-IMAGE_TRIGGERS = (
+# The Dockerfile whose COPY/ADD lines define what the image build reads.
+DOCKERFILE = "docker/ubuntu/Dockerfile"
+
+# Image triggers that are not COPY sources. The COPY sources are derived from DOCKERFILE by
+# `image_inputs.copy_sources`, the parser lock-step sync (`lockstep_sync.image_inputs`) uses too,
+# so CI, lock-step and the Dockerfile cannot drift (tests/test_ci_changes.py pins the two sets).
+# A prefix ends in "/". Each entry states why the image build or compose validation reads it.
+EXTRA_IMAGE_TRIGGERS = (
+    # The Dockerfile itself and its siblings, the compose files, start scripts and CUDA config.
     "docker/",
-    "unix/home/.config/mise/",
-    ".github/scripts/buildkit-cache-mount-budget.sh",
+    # Filters the build context: it decides which files the COPY lines can see.
     ".dockerignore",
+    # Copied into the Image Build job's cache-budget context.
+    ".github/scripts/buildkit-cache-mount-budget.sh",
+    # Defines the Image Build and compose jobs, so any edit must prove them.
     ".github/workflows/ci.yml",
+    # The classifier and the Dockerfile parser it imports decide whether the image builds.
     "tasks/py/ci_changes.py",
+    "tasks/py/image_inputs.py",
+    # Reads the build resources the image jobs record.
     "tasks/py/ci_image_resource_trace.py",
 )
+
+
+def image_triggers(root: str | Path = ".") -> tuple[str, ...] | None:
+    """The paths whose change runs Image Build: the Dockerfile's COPY sources plus the extras.
+
+    None when the Dockerfile cannot be read or its COPY set cannot be proven; callers fail open.
+    """
+    try:
+        recipe = (Path(root) / DOCKERFILE).read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return None
+    sources = copy_sources(recipe)
+    if sources is None:
+        return None
+    return tuple(dict.fromkeys((*EXTRA_IMAGE_TRIGGERS, *sources)))
 
 
 def is_docs(path: str) -> bool:
@@ -65,10 +98,13 @@ def is_light_docs(path: str) -> bool:
     return is_docs(path) and "/" not in path and path.endswith(".md")
 
 
-def is_image_trigger(path: str) -> bool:
-    return any(
-        path == t or (t.endswith("/") and path.startswith(t)) for t in IMAGE_TRIGGERS
-    )
+def is_image_trigger(path: str, triggers: tuple[str, ...] | None = None) -> bool:
+    """True when ``path`` is, or lies under, a trigger. ``triggers`` defaults to the derived set."""
+    if triggers is None:
+        triggers = image_triggers()
+    if triggers is None:  # unreadable Dockerfile: assume everything is an input
+        return True
+    return any(covers(t, path) for t in triggers)
 
 
 def diff_adds_links(base: str, paths: list[str]) -> bool:
@@ -124,7 +160,9 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
     return False
 
 
-def classify(paths: list[str], *, base: str | None = None) -> dict[str, object]:
+def classify(
+    paths: list[str], *, base: str | None = None, root: str | Path = "."
+) -> dict[str, object]:
     paths = [p for p in paths if p]
     if not paths:
         return {
@@ -145,7 +183,14 @@ def classify(paths: list[str], *, base: str | None = None) -> dict[str, object]:
             "image": False,
             "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
         }
-    image = (not docs_only) and any(is_image_trigger(p) for p in paths)
+    triggers = image_triggers(root)
+    if triggers is None and not docs_only:
+        return {
+            "docs_only": False,
+            "image": True,
+            "reason": f"cannot derive image inputs from {DOCKERFILE}, running everything",
+        }
+    image = (not docs_only) and any(is_image_trigger(p, triggers) for p in paths)
     return {
         "docs_only": docs_only,
         "image": image,
