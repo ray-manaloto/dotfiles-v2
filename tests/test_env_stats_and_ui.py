@@ -1497,8 +1497,9 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
 
     # Benchmark latency across 10 invocations:
     # - Always verify the cheapest call's child CPU time (user+sys) < 25ms. Contention (cache
-    #   and TLB misses, SMT sharing, frequency drops) only ever adds CPU to a call, so the
-    #   minimum over N calls is the load-robust cost, while a real regression raises every call.
+    #   and TLB misses, SMT sharing, frequency drops) adds CPU to a call, so the minimum over
+    #   N calls is the load-robust floor, and a regression on the normal path raises every call.
+    #   (A cold-path cost on only some calls is out of scope for this budget.)
     # - In isolated runs (no PYTEST_XDIST_WORKER), strictly require wall-clock median < 25ms.
     # - Under parallel xdist load, allow OS scheduler jitter up to 75ms wall-clock median.
     timings_ms: list[float] = []

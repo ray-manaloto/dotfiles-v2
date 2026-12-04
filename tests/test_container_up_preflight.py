@@ -59,7 +59,11 @@ def _harness(
 # One log line is one critical section: printf flushes a line over the stdio buffer size (1 KiB)
 # in several write calls, and the concurrent mac and pc daemons would interleave them.
 log_line() {
-  until mkdir "$DOCKER_LOG.lock" 2>/dev/null; do :; done
+  tries=0
+  until mkdir "$DOCKER_LOG.lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100000 ] || { echo 'fake docker: stale docker.log lock' >&2; exit 97; }
+  done
   printf '%s\\t%s\\n' "$1" "$2" >>"$DOCKER_LOG"
   rmdir "$DOCKER_LOG.lock"
 }
