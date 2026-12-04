@@ -46,6 +46,7 @@ const KEYS: readonly (keyof Where)[] = [
   "ip",
   "tailnet",
   "worktree",
+  "path",
   "plan",
   "load",
   "mem_free",
@@ -87,7 +88,9 @@ export function segmentsFor(w: Where): Segment[] {
   ];
   const net = [w.node, w.ip, w.tailnet.split(".")[0]].filter(Boolean).join(" · ");
   if (net) all.push({ key: "net", text: icon(ICON.net, net), bg: COLOR.net });
-  if (w.worktree) all.push({ key: "tree", text: icon(ICON.tree, w.worktree), bg: COLOR.tree });
+  // The absolute checkout path (owner ask 2026-12-04); a helper without `path` gives the slug.
+  const tree = w.path || w.worktree;
+  if (tree) all.push({ key: "tree", text: icon(ICON.tree, tree), bg: COLOR.tree });
   if (w.plan && w.plan !== w.worktree)
     all.push({ key: "plan", text: icon(ICON.plan, w.plan), bg: COLOR.plan });
   const sys = [w.load && `load ${w.load}`, w.mem_free && `${w.mem_free}% free`]

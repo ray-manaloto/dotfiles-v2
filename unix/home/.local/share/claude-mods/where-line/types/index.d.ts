@@ -6,6 +6,8 @@ export type Where = {
   ip: string;
   tailnet: string;
   worktree: string;
+  /** The checkout's absolute top-level path (linked worktree or main checkout). */
+  path: string;
   plan: string;
   load: string;
   mem_free: string;

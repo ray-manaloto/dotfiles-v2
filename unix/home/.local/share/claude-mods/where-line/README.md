@@ -4,7 +4,7 @@ A Claude Code mod that adds powerline rows under the status line (and re-flows a
 status line at its separators), showing where the
 session runs: the host role (`mac`, `vm`, `pc`, `ctr-mac`, `ctr-pc`, `proj-<repo>`) with a
 host, container or VM icon, the Tailscale node, IP and tailnet (MagicDNS suffix), the git
-worktree, the pinned `PLAN_ID`, and the load average with free memory.
+checkout's absolute path (a linked worktree's own path), the pinned `PLAN_ID`, and the load average with free memory.
 
 The statusLine command (`~/.claude/statusline.sh`) keeps drawing the Claude row, and its
 rate-limit cache for `agent-tab-health`, above these rows. The mod runs

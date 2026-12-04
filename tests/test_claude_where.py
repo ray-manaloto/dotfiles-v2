@@ -131,12 +131,14 @@ def test_worktree_and_plan_id_from_mise_local(tmp_path: Path) -> None:
     home.mkdir()
     got = _run(home, wt, CLAUDE_WHERE_TAILSCALE=str(tmp_path / "absent"))
     assert got["worktree"] == "repo-demo"
+    assert got["path"] == str(wt.resolve())
     assert got["plan"] == "2026-01-01-demo"
     # The main checkout is not a linked worktree; PLAN_ID from the env wins.
     got = _run(
         home, main, CLAUDE_WHERE_TAILSCALE=str(tmp_path / "absent"), PLAN_ID="p-env"
     )
     assert got["worktree"] == "" and got["plan"] == "p-env"
+    assert got["path"] == str(main.resolve())
 
 
 def test_values_are_sanitized(tmp_path: Path) -> None:

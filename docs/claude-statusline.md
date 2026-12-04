@@ -13,7 +13,7 @@ the same Claude Code status line and a host-specific concurrent subagent cap fro
   the `claude-mods` dotfile group and loaded through `CLAUDE_CODE_PLUGIN_DIRS`) hooks the
   `StatusLine` render site and adds a powerline row under that output:
   host role (`mac`, `vm`, `pc`, `ctr-mac`, `ctr-pc`, `proj-<repo>`) with a host/container/VM
-  icon, Tailscale node, IP and tailnet (MagicDNS suffix), git worktree, `PLAN_ID`, and load with
+  icon, Tailscale node, IP and tailnet (MagicDNS suffix), the git checkout's absolute path (the worktree's own path in a linked worktree), `PLAN_ID`, and load with
   free memory. The mod also re-flows a Claude row wider than the terminal at statusline.sh's
   ` │ ` separators. Everything stays within the rows the render site allows (at most five): the
   where-segments wrap onto further rows while rows are spare, and whole trailing rows are left

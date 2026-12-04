@@ -10,6 +10,7 @@ const WHERE = {
   ip: "100.64.0.10",
   tailnet: "tailnet-example.ts.net",
   worktree: "dotfiles-v2-demo",
+  path: "/srv/example/dotfiles-v2-demo",
   plan: "2026-01-01-demo",
   load: "1.50",
   mem_free: "80",
@@ -43,6 +44,14 @@ test("segments pack onto rows that fit the columns, up to the rows left", () => 
   const segs = segmentsFor(WHERE);
   expect(segs.map((s) => s.key)).toEqual(["role", "net", "tree", "plan", "sys"]);
   expect(segmentsFor({ ...WHERE, style: "flat" })[0]?.text).toBe("ctr-mac");
+  // The folder segment shows the absolute checkout path, else the worktree slug.
+  const flat = { ...WHERE, style: "flat" };
+  expect(segmentsFor(flat).find((s) => s.key === "tree")?.text).toBe(
+    "/srv/example/dotfiles-v2-demo",
+  );
+  expect(segmentsFor({ ...flat, path: "" }).find((s) => s.key === "tree")?.text).toBe(
+    "dotfiles-v2-demo",
+  );
   expect(packRows(segs, 500, 5).map((r) => r.length)).toEqual([5]);
   const narrow = packRows(segs, 60, 5);
   expect(narrow.flat().map((s) => s.key)).toEqual(["role", "net", "tree", "plan", "sys"]);

@@ -6,7 +6,7 @@
 # the statusLine command's output. Prints, on one line:
 #
 #   {"role":"ctr-mac","kind":"ctr","node":"<tailscale host>","ip":"100.x.y.z",
-#    "tailnet":"<magicdns suffix>","worktree":"<slug>","plan":"<PLAN_ID>",
+#    "tailnet":"<magicdns suffix>","worktree":"<slug>","path":"<abs checkout path>","plan":"<PLAN_ID>",
 #    "load":"1.23","mem_free":"87","style":"powerline"}
 #
 # role: mac | vm | pc | ctr-mac | ctr-pc | proj-<repo> (the lock-step target names).
@@ -172,6 +172,8 @@ if command -v git >/dev/null 2>&1; then
 fi
 worktree=$(clean "${worktree}")
 plan=$(clean "${plan}")
+# The checkout's absolute top-level path (a linked worktree's own path, or the main checkout's).
+path=$(printf '%s' "${top:-}" | tr -cd 'A-Za-z0-9._:/@+ -' | cut -c1-256)
 
 # --- load + free memory -------------------------------------------------------------
 load='' mem_free=''
@@ -188,5 +190,5 @@ mem_free=$(clean "${mem_free}")
 style=powerline
 [ "${CLAUDE_WHERE_STYLE:-}" = flat ] && style=flat
 
-printf '{"role":"%s","kind":"%s","node":"%s","ip":"%s","tailnet":"%s","worktree":"%s","plan":"%s","load":"%s","mem_free":"%s","style":"%s"}\n' \
-	"${role}" "${kind}" "${node}" "${ip}" "${tailnet}" "${worktree}" "${plan}" "${load}" "${mem_free}" "${style}"
+printf '{"role":"%s","kind":"%s","node":"%s","ip":"%s","tailnet":"%s","worktree":"%s","path":"%s","plan":"%s","load":"%s","mem_free":"%s","style":"%s"}\n' \
+	"${role}" "${kind}" "${node}" "${ip}" "${tailnet}" "${worktree}" "${path}" "${plan}" "${load}" "${mem_free}" "${style}"
