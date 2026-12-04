@@ -323,6 +323,7 @@ const modes = {
     "trial-missing",
     "trial-failed",
     "trial-contradiction",
+    "trial-spec-mismatch",
     "trial-passed",
     "publish",
     "run-dir-only",
@@ -346,6 +347,12 @@ for (const name of RESEARCH_WORKFLOWS) {
     const args = { ...ARGS[name] };
     if (mode.startsWith("trial-")) {
       args.liveRun = true;
+      args.trialSpecs = {
+        ["owner/tool-x@" + SHA]: {
+          image: "sha256:" + "a".repeat(64),
+          argv: mode === "trial-spec-mismatch" ? ["other-cmd"] : ["example"],
+        },
+      };
       if (mode !== "trial-missing")
         args.trialReceipts = [
           {
@@ -488,7 +495,19 @@ for (const name of RESEARCH_WORKFLOWS) {
       else assert.equal(out.reportPath, null, tag);
       for (const [key, p] of Object.entries(trace.routePrompts)) {
         const external = ["github", "ctx7", "exa", "firecrawl", "last30days"].includes(key);
-        assert.equal(p.includes("private-org/private-repo"), !external, tag + " scope " + key);
+        assert.equal(
+          p.includes("private-org/private-repo") ||
+            p.includes("Requirements:") ||
+            p.includes("runs offline"),
+          !external,
+          tag + " scope " + key,
+        );
+        if (!external) {
+          assert.ok(
+            p.includes("private-org/private-repo") && p.includes("runs offline"),
+            tag + " internal scope and requirements " + key,
+          );
+        }
       }
     }
     if (mode === "missing-verdict")
@@ -500,6 +519,7 @@ for (const name of RESEARCH_WORKFLOWS) {
           "trial-passed": "passed",
           "trial-failed": "failed",
           "trial-contradiction": "needs-isolated-trial",
+          "trial-spec-mismatch": "needs-isolated-trial",
           "trial-missing": "needs-isolated-trial",
         }[mode],
       );
@@ -550,6 +570,7 @@ for (const name of RESEARCH_WORKFLOWS) {
         "missing-verdict",
         "trial-missing",
         "trial-failed",
+        "trial-spec-mismatch",
         "undecided",
         "empty-angle",
         "synth-throw",
@@ -611,7 +632,7 @@ for (const name of RESEARCH_WORKFLOWS) {
   const load = new Function(
     "agent",
     "parallel",
-    `${block}\nreturn { ROUTES, routeLedger, runRoutes, researchChecked, ledgerProof };`,
+    `${block}\nreturn { ROUTES, routeLedger, routeHitsByRank, runRoutes, researchChecked, ledgerProof };`,
   );
   const lib = load(
     async () => null,
@@ -674,6 +695,24 @@ for (const name of RESEARCH_WORKFLOWS) {
   assert.equal(row(wrong, "history").outcome, "failed");
   assert.equal(row(wrong, "history").hitCount, 0);
   assert.match(row(wrong, "history").detail, /identity mismatch/);
+  cases++;
+
+  // e: FAILED routes never supply hits to the ledger or routeHitsByRank.
+  const failedWithHits = ledgerFor({
+    exa: base("exa", { status: "FAILED", hits: [hit], remediation: "api error" }),
+  });
+  assert.equal(row(failedWithHits, "exa").outcome, "failed");
+  assert.equal(row(failedWithHits, "exa").hitCount, 0);
+  assert.equal(row(failedWithHits, "exa").hits.length, 0);
+  assert.ok(
+    lib.routeHitsByRank(failedWithHits, 20).every((h) => h.route !== "exa"),
+    "FAILED route hits excluded from routeHitsByRank",
+  );
+  assert.deepEqual(
+    lib.routeHitsByRank([{ key: "exa", status: "FAILED", hits: [hit] }], 20),
+    [],
+    "routeHitsByRank filters non-OK rows defensively",
+  );
   cases++;
 }
 console.log(`ok: ${cases} isolated cases across ${RESEARCH_WORKFLOWS.length} research workflows`);

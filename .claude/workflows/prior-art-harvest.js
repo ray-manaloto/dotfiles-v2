@@ -268,17 +268,18 @@ const routeLedger = (results) =>
       );
     }
     const ok = x.status === "OK";
+    const acceptedHits = ok ? hits : [];
     return {
       key: r.key,
       title: r.title,
       status: ok ? "OK" : "FAILED",
-      outcome: !ok ? "failed" : hits.length ? "used" : "no-hit",
+      outcome: !ok ? "failed" : acceptedHits.length ? "used" : "no-hit",
       detail: ok
         ? String(x.summary || "")
         : `${x.summary || ""} | remediation: ${x.remediation || "none given"}`,
       ...proof,
-      hitCount: hits.length,
-      hits,
+      hitCount: acceptedHits.length,
+      hits: acceptedHits,
     };
   });
 const ledgerProof = ({
@@ -308,9 +309,10 @@ const ledgerProof = ({
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
 const routeHitsByRank = (ledger, limit) => {
+  const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
-  for (let rank = 0; rank < Math.max(0, ...ledger.map((l) => l.hits.length)); rank++) {
-    for (const row of ledger) {
+  for (let rank = 0; rank < Math.max(0, ...okRows.map((l) => l.hits.length)); rank++) {
+    for (const row of okRows) {
       if (hits.length >= limit) return hits;
       if (row.hits[rank]) hits.push({ ...row.hits[rank], route: row.key });
     }

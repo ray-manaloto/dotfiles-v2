@@ -24,7 +24,7 @@ export const meta = {
 // and paths are all args now; nothing is specific to one project.
 // args: { question (required), requirements: [{id,text}] (required), decisions[], groups: [{key,title,items[]}],
 //         knownPriorArt (path or text), runDir (absolute scratch dir; the report path is reportPath only),
-//         shortlist=3, liveRun=false, trialReceipts=[],
+//         shortlist=3, liveRun=false, trialSpecs={}, trialReceipts=[],
 //         repo, relatedRepos[], models: {eval, verify, synth, critic} }
 // BEGIN ROUTES (byte-identical in every research workflow; `node tasks/doctor/validate-workflows.mjs` enforces it, `--sync` rewrites it)
 const ROUTE_RULES = [
@@ -272,17 +272,18 @@ const routeLedger = (results) =>
       );
     }
     const ok = x.status === "OK";
+    const acceptedHits = ok ? hits : [];
     return {
       key: r.key,
       title: r.title,
       status: ok ? "OK" : "FAILED",
-      outcome: !ok ? "failed" : hits.length ? "used" : "no-hit",
+      outcome: !ok ? "failed" : acceptedHits.length ? "used" : "no-hit",
       detail: ok
         ? String(x.summary || "")
         : `${x.summary || ""} | remediation: ${x.remediation || "none given"}`,
       ...proof,
-      hitCount: hits.length,
-      hits,
+      hitCount: acceptedHits.length,
+      hits: acceptedHits,
     };
   });
 const ledgerProof = ({
@@ -312,9 +313,10 @@ const ledgerProof = ({
 });
 // The route agent orders its evidence by relevance. Take one rank from every route before the next.
 const routeHitsByRank = (ledger, limit) => {
+  const okRows = ledger.filter((row) => row.status === "OK");
   const hits = [];
-  for (let rank = 0; rank < Math.max(0, ...ledger.map((l) => l.hits.length)); rank++) {
-    for (const row of ledger) {
+  for (let rank = 0; rank < Math.max(0, ...okRows.map((l) => l.hits.length)); rank++) {
+    for (const row of okRows) {
       if (hits.length >= limit) return hits;
       if (row.hits[rank]) hits.push({ ...row.hits[rank], route: row.key });
     }
@@ -515,10 +517,11 @@ const score = (c) =>
   );
 
 phase("Sweep");
+const internalExtra = [scope, `Requirements:\n${reqText}`].filter(Boolean).join("\n\n");
 const routeResults = await runRoutes(
-  `Find existing tools, libraries, upstream features and prior owner solutions that could satisfy: ${A.question}\nRequirements:\n${reqText}`,
+  `Find existing tools, libraries, upstream features and prior owner solutions that could satisfy: ${A.question}`,
   Object.fromEntries(
-    ROUTES.filter((r) => !EXTERNAL_ROUTES.includes(r.key)).map((r) => [r.key, scope]),
+    ROUTES.filter((r) => !EXTERNAL_ROUTES.includes(r.key)).map((r) => [r.key, internalExtra]),
   ),
   "Sweep",
 );
@@ -626,25 +629,41 @@ const trials = verified
   .map(({ c }) => {
     const identity = { id: c.id, repo: c.repo, commit: c.commit };
     if (!LIVE_RUN) return { ...identity, status: "not-requested" };
-    const matches = (Array.isArray(A.trialReceipts) ? A.trialReceipts : []).filter(
-      (r) =>
-        r &&
-        r.id === c.id &&
-        r.repo === c.repo &&
-        typeof r.commit === "string" &&
-        r.commit.trim().toLowerCase() === c.commit &&
-        r.format === "research-trial-v1" &&
-        /^sha256:[0-9a-f]{64}$/.test(r.image) &&
-        Array.isArray(r.argv) &&
-        r.argv.length &&
-        r.argv.every((a) => typeof a === "string") &&
-        typeof r.timedOut === "boolean" &&
-        (!r.timedOut || r.exitCode === 124) &&
-        Number.isInteger(r.exitCode) &&
-        r.exitCode >= 0 &&
-        r.exitCode <= 255 &&
-        r.cleaned === true,
-    );
+    const spec =
+      A.trialSpecs &&
+      typeof A.trialSpecs === "object" &&
+      !Array.isArray(A.trialSpecs) &&
+      Object.hasOwn(A.trialSpecs, c.id)
+        ? A.trialSpecs[c.id]
+        : null;
+    const validSpec =
+      spec &&
+      typeof spec === "object" &&
+      /^sha256:[0-9a-f]{64}$/.test(spec.image) &&
+      Array.isArray(spec.argv) &&
+      spec.argv.length > 0 &&
+      spec.argv.every((a) => typeof a === "string");
+    const matches = validSpec
+      ? (Array.isArray(A.trialReceipts) ? A.trialReceipts : []).filter(
+          (r) =>
+            r &&
+            r.id === c.id &&
+            r.repo === c.repo &&
+            typeof r.commit === "string" &&
+            r.commit.trim().toLowerCase() === c.commit &&
+            r.format === "research-trial-v1" &&
+            r.image === spec.image &&
+            Array.isArray(r.argv) &&
+            r.argv.length === spec.argv.length &&
+            r.argv.every((a, idx) => a === spec.argv[idx]) &&
+            typeof r.timedOut === "boolean" &&
+            (!r.timedOut || r.exitCode === 124) &&
+            Number.isInteger(r.exitCode) &&
+            r.exitCode >= 0 &&
+            r.exitCode <= 255 &&
+            r.cleaned === true,
+        )
+      : [];
     if (matches.length !== 1) return { ...identity, status: "needs-isolated-trial" };
     const receipt = matches[0];
     return { ...identity, status: receipt.exitCode === 0 ? "passed" : "failed", receipt };

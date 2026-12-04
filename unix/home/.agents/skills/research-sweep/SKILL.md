@@ -33,7 +33,7 @@ an external script requires readable-directory access. Record the resolved check
 | Workflow | Use when | Required args |
 | --- | --- | --- |
 | `research-sweep.js` | One question: does X already exist or work, what did upstream decide | `question`; optional `repo`, `relatedRepos[]`, `links[]`, `context`, `reportPath`, `readMax`, `verifyMax`, `models` |
-| `adopt-or-build.js` | You are about to build something and want an adopt / fork / build verdict | `question`, `requirements: [{id, text}]`; optional `groups: [{key, title, items[]}]`, `decisions[]`, `knownPriorArt`, `runDir`, `shortlist`, `liveRun`, `trialReceipts[]` |
+| `adopt-or-build.js` | You are about to build something and want an adopt / fork / build verdict | `question`, `requirements: [{id, text}]`; optional `groups: [{key, title, items[]}]`, `decisions[]`, `knownPriorArt`, `runDir`, `shortlist`, `liveRun`, `trialSpecs`, `trialReceipts[]` |
 | `prior-art-harvest.js` | A repo has predecessors or siblings and you want to stop redoing solved work | `target` (absolute path), `sources: [{key, paths[], note}]`; optional `focus`, `docScopes`, `maxFeatures` |
 | `deep-research-plus.js` | A deep, fact-checked web report (tuned fork of the built-in `deep-research`; this copy adds the canonical routes and a critic) | `question`; optional `votes`, `refutes`, `fetchPerAngle`, `verifyPerAngle`, `maxAngles`, `routeClaimCap`, `models` |
 
@@ -61,7 +61,7 @@ process. Resolve `scripts/` beside this installed skill. Use its helpers in the 
   `python3 <skill>/scripts/trial.py --id ID --repo REPO --commit REV --image sha256:DIGEST --seconds 60 -- /program arg`.
   The helper runs without host mounts, an external network, capabilities or a writable image and
   enforces the deadline by disposing of the container. Preserve its JSON stdout even on a nonzero exit.
-  Pass those receipts as `trialReceipts[]` on the next invocation with the same inputs. Only a matching
+  Pass those receipts as `trialReceipts[]` alongside `trialSpecs` (`{ [id]: { image, argv } }`) on the next invocation with the same inputs so each receipt is bound to the current owner-approved image digest and argument vector. Only a matching
   successful exit for the approved command supports that trial. If Docker, image or approval is
   unavailable, report `needs-isolated-trial`. Never run a candidate or its install instructions on the host.
 
