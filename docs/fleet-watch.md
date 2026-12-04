@@ -35,6 +35,29 @@ and reports `DELIVERY-DEFERRED`. The shepherd can deliver that file once the
 dialog closes and remove it from the inbox after confirming receipt. It does so
 whether the dialog was seen before the send or Herdr refused the paste.
 
+## Claude Code targets and recreate gaps
+
+`agent-send` never types into a Claude Code tab (exit 66). Typed text lands in
+whichever view the Claude UI has focused, so a background-subagent transcript
+view swallows a worker's report. Claude documents no way for a non-Claude
+process to write to a session's main thread: `SendMessage` and the
+`cc-socks` inbox socket are Claude-session-only (the wire format is not
+documented), channels need a custom MCP server in research preview, and
+`claude agents --json` and `claude logs` are read-only. A worker tab therefore
+reports by pointer file: `agent-send <lead-or-shepherd-tab> --file <report>`
+defers the file to `agent-inbox/<tab>/`, records a `claude_native` receipt, and
+the shepherd (a Claude session) lists it with `agent-send --report` and relays
+it to the lead with `SendMessage` (target names from `ListAgents`). A Claude
+sender calls `SendMessage` directly. `--allow-claude-typing` overrides, only
+when the target's main thread is known to be focused. After relaying, clear the
+report row with `agent-send --cancel <id> --reason relayed`.
+
+`--when-idle` also retries a target that is briefly `not_found` (a lock-step
+guest recreate takes about 20 s). It backs off up to 15 s per step and
+records a `gap` receipt, then `resumed` with `gap_seconds`. The gap never counts
+toward the five-failure `gone` limit; the TTL ends the wait (exit 124). A plain
+send without `--when-idle` still fails at once.
+
 Every non-dry-run outcome also appends a receipt to
 `~/.local/state/dotfiles-v2/agent-send/receipts.jsonl`. Each receipt holds the
 send ID, outcome, timestamp, target, file and SHA-256. The SHA-256 covers the

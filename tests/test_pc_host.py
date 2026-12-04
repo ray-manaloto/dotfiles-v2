@@ -1006,3 +1006,108 @@ def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
     assert not pc_stack_doctor._slot_process_alive("10", "hft")
     assert not pc_stack_doctor._slot_process_alive("11", "glaze")
     assert not pc_stack_doctor._slot_process_alive("12", "glaze")
+
+
+def _doctor_tree(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
+    """Copy pc:doctor beside a stub payload; ssh fails like it does ON pc (no `pc` host)."""
+    tree = tmp_path / "tree/tasks"
+    (tree / "pc").mkdir(parents=True)
+    (tree / "py").mkdir()
+    (tree / "lib").mkdir()
+    for name in ("doctor", "up"):
+        shutil.copy(TASKS / name, tree / "pc" / name)
+    shutil.copy(ROOT / "tasks/lib/pc-host.sh", tree / "lib/pc-host.sh")
+    (tree / "py/pc_stack_doctor.py").write_text('print("LOCAL-PAYLOAD-RAN")\n')
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "ssh-calls"
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$G24_CALLS"\n'
+        'echo "ssh: Could not resolve hostname pc: Name or service not known" >&2\n'
+        "exit 255\n"
+    )
+    ssh.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {
+        **{k: v for k, v in os.environ.items() if k != "MISE_ENV"},
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "G24_CALLS": str(calls),
+        "HOME": str(home),
+    }
+    return tree / "pc/doctor", env, calls
+
+
+def test_doctor_runs_locally_on_the_pc_host(tmp_path: Path) -> None:
+    doctor, env, calls = _doctor_tree(tmp_path)
+    result = subprocess.run(
+        [doctor], env={**env, "MISE_ENV": "linux,pc"}, text=True, capture_output=True
+    )
+    assert not calls.exists(), calls.read_text()
+    assert "Could not resolve" not in result.stderr
+    assert "LOCAL-PAYLOAD-RAN" in result.stdout
+
+
+@pytest.mark.parametrize("mise_env", [None, "container", "linux", "mac,pcx"])
+def test_doctor_uses_ssh_off_the_pc_host(tmp_path: Path, mise_env: str | None) -> None:
+    doctor, env, calls = _doctor_tree(tmp_path)
+    if mise_env is not None:
+        env["MISE_ENV"] = mise_env
+    subprocess.run([doctor], env=env, text=True, capture_output=True, check=False)
+    lines = calls.read_text().splitlines()
+    assert lines == [
+        "-o BatchMode=yes -- pc /usr/bin/python3 -I -B -",
+        "-o BatchMode=yes -- pc /bin/bash -euo pipefail",
+    ]
+
+
+def _pc_run(tmp_path: Path, mise_env: str, host: str, *argv: str, stdin: str = ""):
+    env = {
+        **os.environ,
+        "MISE_ENV": mise_env,
+        "MISE_DATA_DIR": "/leak",
+        "HOME": str(tmp_path),
+    }
+    script = f'. "{ROOT}/tasks/lib/pc-host.sh"; pc_run "{host}" "$@"'
+    return subprocess.run(
+        ["bash", "-c", script, "x", *argv],
+        env=env,
+        input=stdin,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_pc_run_local_keeps_stdin_cwd_exit_code_and_scrubs_mise_env(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path.resolve()
+    result = _pc_run(
+        tmp_path,
+        "linux,pc",
+        "pc",
+        "/bin/sh",
+        "-c",
+        'cat; pwd; echo "leak=${MISE_DATA_DIR-unset}"; exit 3',
+        stdin="piped\n",
+    )
+    assert result.returncode == 3
+    assert result.stdout.splitlines() == ["piped", str(home), "leak=unset"]
+
+
+def test_pc_run_uses_ssh_for_a_non_default_host_even_on_pc(tmp_path: Path) -> None:
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\necho "ssh $*"\n')
+    ssh.chmod(0o755)
+    env_path = f"{tmp_path}:{os.environ['PATH']}"
+    script = f'. "{ROOT}/tasks/lib/pc-host.sh"; pc_run other true'
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "PATH": env_path, "MISE_ENV": "linux,pc"},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert result.stdout == "ssh -o BatchMode=yes -- other true\n"
