@@ -1311,15 +1311,17 @@ def warn_lines(root: Path) -> list[str]:
             since = float(data.get("since_unix") or now)
         except TypeError, ValueError:
             sessions, since = 0, now
-        retry = (
-            "the next lock-step run retries it"
-            if key in PENDING_KEYS.values()
-            else "the next `mise run container:up --project` retries it"
-        )
+        if key in PENDING_KEYS.values():
+            retry = "the next lock-step run retries it once no session is live"
+        else:
+            retry = (
+                "lock-step does not retry project guests: re-run "
+                "`mise run container:up --project <owner>/<repo>` once no session is live"
+            )
         lines.append(
             f"recreate deferred: {key} pending {format_age(now - since)} "
-            f"({sessions} live sessions at the last attempt); {retry} "
-            "once no session is live, or `mise run container:up --allow-active-sessions` forces it"
+            f"({sessions} live sessions at the last attempt); {retry}, "
+            "or `mise run container:up --allow-active-sessions` forces it"
         )
     last = read_json(state / "last.json")
     if last and last.get("status") == "failed":

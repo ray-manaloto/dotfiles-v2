@@ -160,7 +160,9 @@ def test_recreate_protects_legacy_codex_state(
                 esac
                 ;;
             'top '*)
-                printf 'ARGS\n'
+                printf 'PID COMMAND\n1 sleep\n'
+                ;;
+            'pause '*|'unpause '*)
                 ;;
             'rm -f')
                 test "$3" = existing
