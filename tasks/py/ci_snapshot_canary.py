@@ -47,7 +47,7 @@ t0="$(date +%s.%N)"
 bash /assets/apt-snapshot-preflight.sh "$conf"
 rc=$?
 t1="$(date +%s.%N)"
-echo "CANARY_PREFLIGHT_DONE $rc $(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b - a }')"
+echo "CANARY_PREFLIGHT_DONE $rc $(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", (b > a) ? b - a : 0 }')"
 [ "$rc" -eq 0 ] || exit "$rc"
 pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' "$conf")"
 o=(-c "$conf" -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
