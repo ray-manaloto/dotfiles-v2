@@ -648,6 +648,18 @@ jobs:
           MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
           mise -C unix/home/.config/mise exec -- betterleaks version
 
+      # Clean-layer verdicts only: each is MAC-signed with a key stretched from the private
+      # patterns and bound to the policy, betterleaks and scanner fingerprint, so a stale,
+      # forged or differently-configured file is ignored and every layer is rescanned.
+      - name: Restore the clean-layer verdicts
+        id: layer-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/layer-cache
+          key: leak-scan-layers-v1-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: |
+            leak-scan-layers-v1-${{ matrix.arch }}-
+
       - name: Scan every staged cache layer
         id: scan
         env:
@@ -667,7 +679,15 @@ jobs:
             --betterleaks "$(mise -C unix/home/.config/mise which betterleaks)" \
             --config .betterleaks.toml \
             --summary "${GITHUB_STEP_SUMMARY}" \
+            --layer-cache "${RUNNER_TEMP}/layer-cache/layers.json" \
             --output-name "scanned_${ARCH}"
+
+      - name: Save the clean-layer verdicts
+        if: ${{ !cancelled() && hashFiles(format('{0}/layer-cache/layers.json', runner.temp)) != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/layer-cache
+          key: leak-scan-layers-v1-${{ matrix.arch }}-${{ github.run_id }}
 
   # The second writer: copies only the digests that scanned clean (both architectures) to the
   # tag PR builds import. No secrets here.

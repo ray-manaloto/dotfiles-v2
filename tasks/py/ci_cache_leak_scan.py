@@ -32,6 +32,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -476,8 +477,29 @@ def load_policy(path: Path) -> frozenset[str]:
     return frozenset(ids)
 
 
+def _glob_regex(glob: str) -> str | None:
+    """A layer-path glob as a regex: `*` is one path segment's characters, a final `**` the rest."""
+    parts = glob.split("/")
+    if (
+        glob.startswith("/")
+        or len(parts) < 3
+        or any(not part or part == ".." for part in parts)
+        or any(
+            "**" in part and (part != "**" or i != len(parts) - 1)
+            for i, part in enumerate(parts)
+        )
+        or any(not re.fullmatch(r"[A-Za-z0-9._*+@-]+", part) for part in parts)
+    ):
+        return None
+    body = [
+        ".*" if part == "**" else re.escape(part).replace(r"\*", "[^/]*")
+        for part in parts
+    ]
+    return "^" + "/".join(body) + "$"
+
+
 def load_allowlist(path: Path) -> tuple[tuple[str, str], ...]:
-    """(rule id, layer path prefix) pairs that are report-only despite a blocking rule."""
+    """(rule id, path regex) pairs that are report-only despite a blocking rule."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -489,23 +511,20 @@ def load_allowlist(path: Path) -> tuple[tuple[str, str], ...]:
     pairs: list[tuple[str, str]] = []
     for entry in entries if isinstance(entries, list) else [None]:
         rule = entry.get("rule_id") if isinstance(entry, dict) else None
-        prefix = entry.get("path_prefix") if isinstance(entry, dict) else None
+        glob = entry.get("path_glob") if isinstance(entry, dict) else None
         reason = entry.get("reason") if isinstance(entry, dict) else None
+        regex = _glob_regex(glob) if isinstance(glob, str) else None
         if (
             not isinstance(rule, str)
             or rule not in rules
-            or not isinstance(prefix, str)
-            or not prefix.endswith("/")
-            or prefix.startswith("/")
-            or ".." in prefix.split("/")
-            or len(prefix.strip("/").split("/")) < 3
+            or regex is None
             or not (isinstance(reason, str) and reason.strip())
         ):
             raise ScanError(
                 "leak scan policy path_allowlist entries need a blocking rule_id, "
-                "a relative path_prefix of 3 or more segments ending in /, and a reason"
+                "a relative path_glob of 3 or more segments, and a reason"
             )
-        pairs.append((rule, prefix))
+        pairs.append((rule, regex))
     return tuple(pairs)
 
 
@@ -520,10 +539,10 @@ def _is_allowlisted(
         return False
     # The first path part is the member index extract_layer prefixes to each file.
     rel = "/".join(parts[1:])
-    return any(item["RuleID"] == rule and rel.startswith(pre) for rule, pre in allow)
+    return any(item["RuleID"] == rule and re.match(regex, rel) for rule, regex in allow)
 
 
-def verify_policy_rules(binary: str, config: str, blocking: frozenset[str]) -> None:
+def verify_policy_rules(binary: str, config: str, blocking: frozenset[str]) -> str:
     """Every blocking id must be a rule the resolved betterleaks config defines.
 
     A typo would otherwise silently downgrade a credential format to report-only.
@@ -543,6 +562,7 @@ def verify_policy_rules(binary: str, config: str, blocking: frozenset[str]) -> N
             "policy names rule ids the betterleaks config does not define: "
             + ", ".join(missing)
         )
+    return shown.stdout
 
 
 def split_findings(
@@ -558,6 +578,92 @@ def split_findings(
         if item["RuleID"] in blocking and not _is_allowlisted(item, root, allow)
     ]
     return hard, [item for item in found if item not in hard]
+
+
+CACHE_SCHEMA = 1
+
+
+def _cache_material(
+    binary: str, resolved_config: str, policy: Path, patterns: list[bytes]
+) -> tuple[str, bytes]:
+    """(public fingerprint, MAC key) for the per-layer clean cache.
+
+    The fingerprint covers everything that decides a verdict except the secret patterns: the
+    policy file, the resolved betterleaks rules, the betterleaks version and this scanner.
+    The MAC key is stretched from the private patterns, so a cache entry written under other
+    patterns, or forged by someone without them, fails verification and is ignored.
+    """
+    version = subprocess.run(
+        [binary, "version"], check=False, capture_output=True, text=True
+    )
+    digest = hashlib.sha256()
+    for part in (
+        policy.read_bytes(),
+        resolved_config.encode(),
+        version.stdout.encode(),
+        Path(__file__).read_bytes(),
+    ):
+        digest.update(hashlib.sha256(part).digest())
+    key = hashlib.scrypt(
+        b"\0".join(sorted(patterns)),
+        salt=b"image-cache-layer-clean-v1",
+        n=2**14,
+        r=8,
+        p=1,
+        dklen=32,
+    )
+    return digest.hexdigest(), key
+
+
+def _cache_mac(key: bytes, fingerprint: str, layers: dict[str, Any]) -> str:
+    body = json.dumps(
+        {"v": CACHE_SCHEMA, "fingerprint": fingerprint, "layers": layers},
+        sort_keys=True,
+    ).encode()
+    return hmac.new(key, body, hashlib.sha256).hexdigest()
+
+
+def load_layer_cache(path: Path, fingerprint: str, key: bytes) -> dict[str, Any]:
+    """Clean-layer verdicts valid under this fingerprint and these patterns, else {}."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        layers = data["layers"]
+        valid = (
+            data["v"] == CACHE_SCHEMA
+            and data["fingerprint"] == fingerprint
+            and isinstance(layers, dict)
+            and hmac.compare_digest(
+                str(data["mac"]), _cache_mac(key, fingerprint, layers)
+            )
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if not valid:
+        return {}
+    return {
+        digest: entry
+        for digest, entry in layers.items()
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", str(digest))
+        and isinstance(entry, dict)
+        and isinstance(entry.get("files"), int)
+        and isinstance(entry.get("mac_home"), int)
+        and isinstance(entry.get("reported"), dict)
+    }
+
+
+def save_layer_cache(
+    path: Path, fingerprint: str, key: bytes, layers: dict[str, Any]
+) -> None:
+    body = {
+        "v": CACHE_SCHEMA,
+        "fingerprint": fingerprint,
+        "layers": layers,
+        "mac": _cache_mac(key, fingerprint, layers),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body, sort_keys=True), encoding="utf-8")
+    tmp.replace(path)
 
 
 def fetch_manifest(
@@ -617,7 +723,18 @@ def scan(args: argparse.Namespace) -> int:
     ]
     blocking = load_policy(Path(getattr(args, "policy", "") or POLICY_PATH))
     allow = load_allowlist(Path(getattr(args, "policy", "") or POLICY_PATH))
-    verify_policy_rules(args.betterleaks, args.config, blocking)
+    policy_path = Path(getattr(args, "policy", "") or POLICY_PATH)
+    resolved = verify_policy_rules(args.betterleaks, args.config, blocking)
+    cache_path = Path(args.layer_cache) if getattr(args, "layer_cache", "") else None
+    fingerprint, mac_key = _cache_material(
+        args.betterleaks, resolved, policy_path, patterns
+    )
+    clean_before = (
+        load_layer_cache(cache_path, fingerprint, mac_key) if cache_path else {}
+    )
+    clean_now: dict[str, Any] = {}
+    mac_home_skipped = 0
+    skipped_layers = 0
     reported: dict[str, int] = {}
     failures: list[str] = []
     private_failures: list[str] = []
@@ -653,6 +770,21 @@ def scan(args: argparse.Namespace) -> int:
         root = workdir / f"layer-{index}"
         shutil.rmtree(root, ignore_errors=True)
         root.mkdir()
+        known = clean_before.get(digest)
+        if known is not None:
+            # Same blob digest, same policy and patterns: it scanned clean, so it still is.
+            skipped_layers += 1
+            clean_now[digest] = known
+            for rule, count in known["reported"].items():
+                reported[rule] = reported.get(rule, 0) + int(count)
+            mac_home_skipped += known["mac_home"]
+            lines.append(
+                f"- `{digest[:19]}` {int(layer.get('size', 0)) / 1e9:.2f} GB, "
+                f"{known['files']} files: SKIPPED, clean under the current policy "
+                f"fingerprint (report-only {sum(known['reported'].values())}, "
+                f"mac-home {known['mac_home']})"
+            )
+            continue
         spool = workdir / f"layer-{index}.blob"
         download_blob(
             host,
@@ -678,8 +810,10 @@ def scan(args: argparse.Namespace) -> int:
             args.betterleaks, args.config, root, workdir / f"report-{index}.json"
         )
         found, soft = split_findings(found_all, blocking, root, allow)
+        layer_reported: dict[str, int] = {}
         for item in soft:
             reported[item["RuleID"]] = reported.get(item["RuleID"], 0) + 1
+            layer_reported[item["RuleID"]] = layer_reported.get(item["RuleID"], 0) + 1
         shutil.rmtree(root, ignore_errors=True)
         size = int(layer.get("size", 0))
         lines.append(
@@ -696,6 +830,17 @@ def scan(args: argparse.Namespace) -> int:
             f"private pattern in {digest[:19]}:{name}" for name in hits["private"]
         )
         mac_home.extend(f"{digest[:19]}:{name}" for name in hits["mac-home"])
+        if not found and not hits["private"]:
+            clean_now[digest] = {
+                "files": files,
+                "reported": layer_reported,
+                "mac_home": len(hits["mac-home"]),
+            }
+    if cache_path is not None:
+        save_layer_cache(cache_path, fingerprint, mac_key, clean_now)
+    lines.append(
+        f"- layers skipped from the clean cache: {skipped_layers} of {len(layers)}"
+    )
     if reported:
         top = sorted(reported.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
         lines += [
@@ -705,7 +850,10 @@ def scan(args: argparse.Namespace) -> int:
             + ", ".join(f"{rule} {count}" for rule, count in top)
             + ")",
         ]
-    lines += ["", f"macOS home path files (report-only): {len(mac_home)}"]
+    lines += [
+        "",
+        f"macOS home path files (report-only): {len(mac_home) + mac_home_skipped}",
+    ]
     if mac_home:
         lines += [
             "",
@@ -1000,6 +1148,11 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--config", required=True)
     one.add_argument("--summary", default="")
     one.add_argument("--policy", default="", help="blocking-rule policy JSON")
+    one.add_argument(
+        "--layer-cache",
+        default="",
+        help="JSON file of layer digests that scanned clean (read, then rewritten)",
+    )
     one.add_argument("--output-name", default="", help="output written only on PASS")
     res = sub.add_parser(
         "resolve", help="confirm a staging export and print its digest"
