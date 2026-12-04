@@ -120,6 +120,13 @@ for (const name of [...RESEARCH_WORKFLOWS, ...others]) {
   if (/Date\.now\(|Math\.random\(|new Date\(\)/.test(src.replace(/\/\/.*$/gm, "")))
     fail("uses Date.now/Math.random/argless new Date (they throw in the Workflow runtime)");
   if (/^\s*(import\s|require\()/m.test(src)) fail("imports are not available in workflow scripts");
+  // A dcg block must never be retried through a script file (owner rule); only a different command is allowed.
+  for (const line of src.split("\n"))
+    if (
+      /dcg/i.test(line) &&
+      /(write a script|script file|script with)[^\n]*bash <file>|bash <file>[^\n]*dcg/i.test(line)
+    )
+      fail("tells agents to retry a dcg-blocked command through a script file (bash <file>)");
 
   // research-sweep is the nested child of other workflows; a child may not call workflow().
   if (name === "research-sweep" && /\bworkflow\(/.test(src.replace(/\/\/.*$/gm, "")))
