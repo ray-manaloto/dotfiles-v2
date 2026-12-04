@@ -1,8 +1,10 @@
+import importlib.machinery
 import json
 import os
 import runpy
 import subprocess
 import tomllib
+import types
 from pathlib import Path
 
 import pytest
@@ -801,3 +803,26 @@ def test_land_post_warns_but_does_not_fail_or_apply_for_source_missing(tmp_path)
     assert applies == []
     assert "WARNING: dotfile source missing" in p.stderr
     assert "~/.codex/AGENTS.md=source_missing" in p.stderr
+
+
+@pytest.mark.parametrize(("rc", "ok"), [(0, True), (66, True), (1, False)])
+def test_land_notice_to_a_claude_lead_accepts_deferral(rc, ok, monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "tasks/py/pr_land_handoff.py"
+    loader = importlib.machinery.SourceFileLoader(
+        "pr_land_handoff_under_test", str(path)
+    )
+    module = types.ModuleType(loader.name)
+    module.__file__ = loader.path
+    loader.exec_module(module)
+    lead = {"address": "t1", "where": "s / dotfiles-v2-lead-claude", "state": "live"}
+    monkeypatch.setattr(module, "output", lambda *a: json.dumps([lead]))
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda argv, **k: subprocess.CompletedProcess(argv, rc),
+    )
+    if ok:
+        module.notify({}, "/x/notice.json")
+    else:
+        with pytest.raises(subprocess.CalledProcessError):
+            module.notify({}, "/x/notice.json")
