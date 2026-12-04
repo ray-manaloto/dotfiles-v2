@@ -114,7 +114,7 @@ def test_reachable_snapshot_probes_inrelease_and_base_main_packages(
     for args in (apt_get_args, helper_args):
         assert "-o Acquire::Retries=8" in args
         assert "-o Acquire::Retries::Delay::Maximum=60" in args
-        assert "-o Acquire::https::Timeout=20" in args
+        assert "-o Acquire::https::Timeout=30" in args
         assert "-o Acquire::http::Proxy=http://p:3142" in args
     assert "--print-uris update" in apt_get_args
 
@@ -154,7 +154,7 @@ def test_pdiff_urls_are_not_probed(tmp_path: Path) -> None:
         ),
         (
             f"E: Failed to fetch {SNAP}/stonking/InRelease  Connection timed out [IP: 185.125.189.36 443]",
-            f"snapshot.ubuntu.com {PIN} unavailable (timeout after 20s); retry later",
+            f"snapshot.ubuntu.com {PIN} unavailable (timeout after 30s); retry later",
         ),
         (
             f"E: Failed to fetch {SNAP}/stonking/InRelease  404  Not Found [IP: 185.125.189.36 443]",

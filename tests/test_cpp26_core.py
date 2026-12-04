@@ -231,6 +231,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (
+            "docker/ubuntu/Dockerfile",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get -o Acquire::Retries=5 update \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get line missing '-o APT::Update::Error-Mode=any'",
+        ),
+        (
             "unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh",
             "unavailable (${reason}); retry later",
             "failed",

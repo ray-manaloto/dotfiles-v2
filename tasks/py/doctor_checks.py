@@ -7603,7 +7603,10 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         # and match each flag exactly (`Retries=80` must not satisfy `Retries=8`).
         joined = re.sub(r"\\\n\s*", " ", df_txt)
         for line in joined.splitlines():
-            for m in re.finditer(r"\bapt-get\s+(?:-\S+\s+)*(update|install)\b", line):
+            # Options may take a separate value (`-o Key=V`, `-c conf`, `-t suite`).
+            for m in re.finditer(
+                r"\bapt-get\s+(?:-[oct]\s+\S+\s+|-\S+\s+)*(update|install)\b", line
+            ):
                 cmd = re.split(r"&&|;|\|", line[m.start() :], maxsplit=1)[0]
                 flags = (
                     APT_UPDATE_FLAGS if m.group(1) == "update" else APT_UPDATE_FLAGS[:2]

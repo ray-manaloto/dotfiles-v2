@@ -9,7 +9,7 @@
 # with apt's own transport (apt-helper: same TLS, CaInfo and proxy settings; no curl needed).
 # Budget per URL matches the build's 10-retries (APT_SNAPSHOT_PREFLIGHT_RETRIES default 8, backoff
 # capped at APT_SNAPSHOT_PREFLIGHT_DELAY_MAX default 60 s, about 3 minutes) with an
-# APT_SNAPSHOT_PREFLIGHT_TIMEOUT second timeout (default 20). So it never fails a build the real
+# APT_SNAPSHOT_PREFLIGHT_TIMEOUT second timeout (default 30, the 10-retries value). So it never fails a build the real
 # apt-get update would survive (run 47294620143 saw intermittent 503s for ~7 minutes), and a hard
 # outage still stops about 3 minutes in, at the first dead index, instead of after the whole update.
 # It never changes the pin or falls back to another mirror.
@@ -29,7 +29,7 @@ apt_get="${APT_SNAPSHOT_PREFLIGHT_APT_GET:-apt-get}"
 apt_helper="${APT_SNAPSHOT_PREFLIGHT_APT_HELPER:-/usr/lib/apt/apt-helper}"
 retries="${APT_SNAPSHOT_PREFLIGHT_RETRIES:-8}"
 delay_max="${APT_SNAPSHOT_PREFLIGHT_DELAY_MAX:-60}"
-timeout="${APT_SNAPSHOT_PREFLIGHT_TIMEOUT:-20}"
+timeout="${APT_SNAPSHOT_PREFLIGHT_TIMEOUT:-30}"
 
 pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' "${conf}")"
 if ! [[ ${pin} =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
