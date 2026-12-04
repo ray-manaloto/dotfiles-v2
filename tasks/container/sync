@@ -231,6 +231,13 @@ sync_project() {
 	local workspace_offline
 	# shellcheck disable=SC2034 # consumed by sync_project_workspace
 	workspace_offline=true
+	local workspace_origin workspace_top
+	workspace_top="$(project_workspace_git rev-parse --show-toplevel)" &&
+		workspace_origin="$(project_workspace_git config --local --get-all remote.origin.url)" &&
+		[[ ${workspace_top} == /workspace && ${workspace_origin%.git} == "${repo_url%.git}" ]] || {
+			echo "container:sync: /workspace must be the dotfiles-v2 checkout with its expected local origin" >&2
+			return 1
+		}
 	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
 	remember_workspace "${rollback_image}"
 	sync_project_workspace apply "${rollback_image}" "${pc_docker[@]}"
@@ -248,7 +255,7 @@ finish_project_sync() {
 	local rc=$? can_resume=true state
 	if [[ ${pause_requested} == true ]]; then
 		if ! state="$("${pc_docker[@]}" container inspect --format '{{.State.Paused}}' "${guest_id}")" || [[ ${state} != true && ${state} != false ]]; then
-			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and unpause it if paused" >&2
+			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and verify /workspace before resuming any processes" >&2
 			paused=false
 			rc=1
 		elif [[ ${state} == true && ${paused} == false ]]; then
