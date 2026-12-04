@@ -10,6 +10,10 @@ apt-main | apt-llvm)
 	directory="$root/var/cache/apt/archives"
 	find_args=(-maxdepth 1 -type f -name '*.deb')
 	;;
+apt-lists)
+	directory="$root/var/lib/apt/lists"
+	find_args=(-maxdepth 1 -type f -name '*_*')
+	;;
 mise)
 	directory="$root/opt/mise/cache/downloads-cas"
 	find_args=(-type f
@@ -28,7 +32,7 @@ uv)
 	;;
 esac
 
-[[ $budget =~ ^[0-9]+$ ]] || {
+[[ $budget =~ ^(0|[1-9][0-9]*)$ ]] || {
 	printf 'budget must be bytes: %s\n' "$budget" >&2; exit 2
 }
 mkdir -p "$directory"
@@ -41,6 +45,13 @@ fi
 measure_bytes() {
 	find "$directory" "${find_args[@]}" -printf '%s\n' | awk '{ total += $1 } END { printf "%.0f\n", total + 0 }'
 }
+
+if [[ $store == mise ]]; then
+	# Interrupted `.building-*` staging directories are never exported; drop them (and empty
+	# hash directories) before measuring so they cannot push a store over budget.
+	find "$directory/blobs" -mindepth 1 -maxdepth 1 -regextype posix-extended -type d ! -regex '.*/[0-9a-f]{64}' -exec find {} -depth -delete \;
+	find "$directory/blobs" -mindepth 1 -maxdepth 1 -regextype posix-extended -type d -regex '.*/[0-9a-f]{64}' -empty -delete
+fi
 
 before="$(measure_bytes)"
 if ((before > budget)); then
@@ -55,11 +66,15 @@ if ((before > budget)); then
 			fi
 		done < <(find "$directory" "${find_args[@]}" -printf '%T@\t%s\t%p\n' | LC_ALL=C sort -t $'\t' -k1,1nr)
 		;;
-	mise | uv)
+	apt-lists | mise | uv)
 		# These cache formats are opaque; discard the whole store rather than
 		# removing individual files that may be part of a logical entry.
 		printf '::warning::cache-mount-budget %s over budget (%s > %s); store discarded\n' "$store" "$before" "$budget" >&2
-		find "$directory" -mindepth 1 -delete
+		if [[ $store == apt-lists ]]; then
+			find "$directory" "${find_args[@]}" -delete
+		else
+			find "$directory" -mindepth 1 -delete
+		fi
 		;;
 	esac
 fi
@@ -68,8 +83,6 @@ if [[ $store == mise ]]; then
 	# Indexes do not identify reusable downloads without their content blobs.
 	# Completed CAS blobs live at blobs/<blake3>/<filename>; `.building-*`
 	# directories are interrupted staging entries and must not be exported.
-	find "$directory/blobs" -mindepth 1 -maxdepth 1 -regextype posix-extended -type d ! -regex '.*/[0-9a-f]{64}' -exec find {} -depth -delete \;
-	find "$directory/blobs" -mindepth 1 -maxdepth 1 -regextype posix-extended -type d -regex '.*/[0-9a-f]{64}' -empty -delete
 	mkdir -p "$directory/blobs" "$directory/pins" "$directory/urls"
 	valid_blob="$(find "$directory/blobs" -mindepth 2 -maxdepth 2 -regextype posix-extended -type f -regex '.*/[0-9a-f]{64}/[^/]+' -print -quit)"
 	if [[ -z $valid_blob ]]; then

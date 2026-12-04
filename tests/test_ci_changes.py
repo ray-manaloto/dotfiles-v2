@@ -64,9 +64,13 @@ def test_buildkit_cache_budget_script_edit_builds_image():
 
 
 def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits():
-    assert "buildkit-cache-mount/mise-downloads/downloads-cas/blobs/*" in WORKFLOW
-    assert "buildkit-cache-mount/mise-downloads/downloads-cas/pins/*/*.json" in WORKFLOW
-    assert "buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json" in WORKFLOW
+    # mise downloads measured ~2.3 GB per architecture: far over any quota-safe budget, so unpersisted.
+    assert "mise-downloads" not in WORKFLOW
+    assert "buildkit-cache-mount/apt-lib/lists/*_*" in WORKFLOW
+    assert (
+        "key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}"
+        in WORKFLOW
+    )
     assert "buildkit-cache-mount/uv-cache/archive-v0/**/*" in WORKFLOW
     assert "buildkit-cache-mount/uv-cache/wheels-v*/**/*.http" in WORKFLOW
     assert "buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev" in WORKFLOW
@@ -78,7 +82,7 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
         "skip-extraction: ${{ env.MOUNT_CACHE_SAVE != 'true' || "
         "((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && "
         "(steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && "
-        "(steps.cache-mise.outputs.cache-hit == 'true' || steps.cache-mise-readonly.outputs.cache-hit == 'true') && "
+        "(steps.cache-lists.outputs.cache-hit == 'true' || steps.cache-lists-readonly.outputs.cache-hit == 'true') && "
         "(steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}"
     )
 
@@ -91,7 +95,7 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
     next_line = lines[budget_index + 1].strip()
     assert (
         next_line
-        == "if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}"
+        == "if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-lists.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}"
     )
 
 
@@ -101,7 +105,7 @@ def test_cache_writes_are_limited_to_main_pushes():
     assert "buildkit-cache-v5-" not in WORKFLOW
     # One generation per ISO week, never a content hash: hashes would stack ~1 GiB
     # generations in the shared 10 GB quota several times a day.
-    assert WORKFLOW.count("-${{ steps.week.outputs.week }}") == 8
+    assert WORKFLOW.count("-${{ steps.week.outputs.week }}") == 6
     assert 'run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"' in WORKFLOW
     assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4

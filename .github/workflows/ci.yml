@@ -314,31 +314,30 @@ jobs:
           restore-keys: |
             buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-
 
-      - name: Cache mise downloads
+      # The Ubuntu snapshot is pinned by timestamp, so the index files fetched for that pin stay valid;
+      # a pin bump changes the key and invalidates them.
+      - name: Read the apt snapshot pin
+        id: pin
+        run: |
+          pin="$(grep -oE '[0-9]{8}T[0-9]{6}Z' unix/home/.config/mise/assets/container/apt-snapshot.conf | head -n 1)"
+          [[ -n "${pin}" ]] || { echo "::error::apt snapshot pin not found"; exit 1; }
+          echo "pin=${pin}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache APT package indexes
         if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
-        id: cache-mise
+        id: cache-lists
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: |
-            buildkit-cache-mount/mise-downloads/downloads-cas/blobs/*
-            buildkit-cache-mount/mise-downloads/downloads-cas/pins/*/*.json
-            buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json
-          key: buildkit-cache-v6-${{ matrix.arch }}-mise-${{ steps.week.outputs.week }}
-          restore-keys: |
-            buildkit-cache-v6-${{ matrix.arch }}-mise-
+          path: buildkit-cache-mount/apt-lib/lists/*_*
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}
 
-      - name: Restore mise downloads for read-only events
+      - name: Restore APT package indexes for read-only events
         if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
-        id: cache-mise-readonly
+        id: cache-lists-readonly
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: |
-            buildkit-cache-mount/mise-downloads/downloads-cas/blobs/*
-            buildkit-cache-mount/mise-downloads/downloads-cas/pins/*/*.json
-            buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json
-          key: buildkit-cache-v6-${{ matrix.arch }}-mise-${{ steps.week.outputs.week }}
-          restore-keys: |
-            buildkit-cache-v6-${{ matrix.arch }}-mise-
+          path: buildkit-cache-mount/apt-lib/lists/*_*
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-lists-${{ steps.pin.outputs.pin }}
 
       - name: Cache uv downloads
         if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
@@ -377,11 +376,11 @@ jobs:
             {
               "buildkit-cache-mount/apt-cache": {"target": "/var/cache/apt", "id": "apt-cache-${{ matrix.arch }}", "sharing": "locked"},
               "buildkit-cache-mount/apt-cache-llvm": {"target": "/var/cache/apt", "id": "apt-cache-llvm-${{ matrix.arch }}", "sharing": "locked"},
-              "buildkit-cache-mount/mise-downloads": {"target": "/opt/mise/cache", "id": "mise-downloads-${{ matrix.arch }}", "uid": 1000, "gid": 1000},
+              "buildkit-cache-mount/apt-lib": {"target": "/var/lib/apt", "id": "apt-lib-${{ matrix.arch }}", "sharing": "locked"},
               "buildkit-cache-mount/uv-cache": {"target": "/home/dev/.cache/uv", "id": "uv-cache-${{ matrix.arch }}", "uid": 1000, "gid": 1000}
             }
           utility-image: ghcr.io/containerd/busybox@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
-          skip-extraction: ${{ env.MOUNT_CACHE_SAVE != 'true' || ((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && (steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && (steps.cache-mise.outputs.cache-hit == 'true' || steps.cache-mise-readonly.outputs.cache-hit == 'true') && (steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}
+          skip-extraction: ${{ env.MOUNT_CACHE_SAVE != 'true' || ((steps.cache-apt.outputs.cache-hit == 'true' || steps.cache-apt-readonly.outputs.cache-hit == 'true') && (steps.cache-apt-llvm.outputs.cache-hit == 'true' || steps.cache-apt-llvm-readonly.outputs.cache-hit == 'true') && (steps.cache-lists.outputs.cache-hit == 'true' || steps.cache-lists-readonly.outputs.cache-hit == 'true') && (steps.cache-uv.outputs.cache-hit == 'true' || steps.cache-uv-readonly.outputs.cache-hit == 'true')) }}
 
       - name: Record pre-build resource checkpoint
         id: checkpoint-report
@@ -459,7 +458,7 @@ jobs:
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
 
       - name: Bound exported BuildKit cache mounts
-        if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-mise.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}
+        if: ${{ env.MOUNT_CACHE_SAVE == 'true' && !(steps.cache-apt.outputs.cache-hit == 'true' && steps.cache-apt-llvm.outputs.cache-hit == 'true' && steps.cache-lists.outputs.cache-hit == 'true' && steps.cache-uv.outputs.cache-hit == 'true') }}
         env:
           BUILDER: ${{ steps.buildx.outputs.name }}
           PLATFORM: ${{ matrix.platform }}
@@ -474,13 +473,13 @@ jobs:
           ARG CACHE_BUDGET_NONCE
           COPY buildkit-cache-mount-budget.sh /usr/local/bin/cache-mount-budget
           RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
-              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-main / 67108864
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-main / 134217728
           RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
-              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-llvm / 67108864
-          RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
-              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget mise / 268435456
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-llvm / 33554432
+          RUN --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget apt-lists / 100663296
           RUN --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
-              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget uv / 134217728
+              test -n "${CACHE_BUDGET_NONCE}" && /usr/local/bin/cache-mount-budget uv / 67108864
           EOF
           docker buildx build \
             --builder "${BUILDER}" \

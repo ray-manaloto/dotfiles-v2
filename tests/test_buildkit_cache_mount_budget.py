@@ -39,7 +39,7 @@ def test_mise_empty_blob_store_drops_stale_indexes(tmp_path: Path):
         text=True,
     )
 
-    assert "before_bytes=8 after_bytes=0" in result.stdout
+    assert "before_bytes=4 after_bytes=0" in result.stdout
     assert not list((cas / "blobs").iterdir())
     assert not list((cas / "pins").rglob("*.json"))
     assert not list((cas / "urls").rglob("*.json"))
@@ -71,7 +71,7 @@ def test_mise_hash_directory_blob_keeps_indexes_and_discards_staging(tmp_path: P
         text=True,
     )
 
-    assert "before_bytes=13 after_bytes=8" in result.stdout
+    assert "before_bytes=8 after_bytes=8" in result.stdout
     assert (blob / "tool.tar").exists()
     assert (pins / "abc.json").exists()
     assert (urls / "request.json").exists()
@@ -158,3 +158,56 @@ def test_uv_pointer_without_archive_is_not_cached(tmp_path: Path):
 
     assert "before_bytes=5 after_bytes=0" in result.stdout
     assert not list(cache.rglob("*.http"))
+
+
+def test_mise_over_budget_discards_store_and_still_exits_zero(tmp_path: Path):
+    _require_gnu_find()
+    root = tmp_path / "root"
+    cas = root / "opt/mise/cache/downloads-cas"
+    blob = cas / "blobs" / ("b" * 64)
+    (cas / "pins/sha256").mkdir(parents=True)
+    blob.mkdir(parents=True)
+    (cas / "pins/sha256/abc.json").write_text("{}", encoding="utf-8")
+    (blob / "big.tar").write_bytes(b"x" * 2000)
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "mise", str(root), "1000"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "store discarded" in result.stderr
+    assert "after_bytes=0" in result.stdout
+
+
+def test_budget_rejects_zero_padded_octal(tmp_path: Path):
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "apt-main", str(tmp_path), "010"],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 2
+    assert "budget must be bytes" in result.stderr
+
+
+def test_apt_lists_over_budget_drops_indexes_but_keeps_lock_and_partial(tmp_path: Path):
+    _require_gnu_find()
+    root = tmp_path / "root"
+    lists = root / "var/lib/apt/lists"
+    (lists / "partial").mkdir(parents=True)
+    (lists / "lock").touch()
+    (lists / "snapshot.ubuntu.com_Packages.lz4").write_bytes(b"x" * 2000)
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "apt-lists", str(root), "1000"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "store discarded" in result.stderr
+    assert "after_bytes=0" in result.stdout
+    assert (lists / "lock").exists() and (lists / "partial").is_dir()
+    assert not list(lists.glob("*_*"))
