@@ -109,22 +109,49 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
-        '{{len .ExecIDs}}') [ "${EXECIDS_FAIL:-false}" = true ] && exit 1; printf '0\\n'; exit 0 ;;
+        '{{len .ExecIDs}}')
+          [ "${EXECIDS_FAIL:-false}" = true ] && exit 1
+          if [ -e "$PAUSED_STATE" ]; then
+            [ "${PAUSED_QUERY_FAIL:-false}" = true ] && exit 1
+            [ "${EXEC_APPEARS_ON_PAUSE:-false}" = true ] && { printf '1\\n'; exit 0; }
+          fi
+          printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
+        '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
           if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
           exit 0 ;;
-        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf 'dotfiles-v2-codex\\n'; exit 0 ;;
+        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf '%s\\n' "${CODEX_VOLUME:-dotfiles-v2-codex}"; exit 0 ;;
         '{{json .HostConfig}}') printf '{}\\n'; exit 0 ;;
+        '{{index .Config.Labels "io.dotfiles-v2.project"}}') [ -n "${PROJECT_LABEL+x}" ] || exit 1; printf '%s\\n' "$PROJECT_LABEL"; exit 0 ;;
       esac
     fi
   fi
   exit 1
 fi
-if [ "${1:-}" = top ] && [ "${ACTIVE_SESSIONS:-false}" = true ]; then
-  printf 'ARGS\\ntailscaled be-child ssh --login-shell=/bin/bash\\n'; exit 0
+if [ "${1:-}" = top ]; then
+  # Like Docker, a ps column list without pid is an error.
+  case "$*" in *pid*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
+  printf 'PID COMMAND\\n1 sleep\\n'
+  if [ "${ACTIVE_SESSIONS:-false}" = true ] || { [ -e "$PAUSED_STATE" ] && [ "${SSH_APPEARS_ON_PAUSE:-false}" = true ]; }; then
+    printf '2 tailscaled be-child ssh --login-shell=/bin/bash\\n'
+  fi
+  exit 0
+fi
+if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
+if [ "${1:-}" = pause ]; then
+  [ "${PAUSE_FAIL:-false}" = true ] && exit 1
+  # The daemon applied the pause but the client saw an error (dropped ssh, timeout).
+  [ "${PAUSE_APPLIED_BUT_ERRORS:-false}" = true ] && { : >"$PAUSED_STATE"; exit 1; }
+  [ ! -e "$PAUSED_STATE" ] || exit 1
+  : >"$PAUSED_STATE"; exit 0
+fi
+if [ "${1:-}" = unpause ]; then
+  [ "${UNPAUSE_FAIL:-false}" != true ] || exit 1
+  [ -e "$PAUSED_STATE" ] || exit 1
+  rm -f "$PAUSED_STATE"; exit 0
 fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
@@ -137,6 +164,7 @@ if [ "${1:-}" = rm ]; then
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
   printf '%s\\tREMOVED %s\\n' "${DOCKER_HOST:-desktop}" "${3:-}" >>"$DOCKER_LOG"
+  rm -f "$PAUSED_STATE"
   exit 0
 fi
 if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
@@ -195,6 +223,7 @@ exec {real_git} "$@"
         "CUDA_RUN_DONE": str(cuda_run_done),
         "STANDARD_SNAPSHOT_DONE": str(standard_snapshot_done),
         "SINGLETON_STATE": str(singleton_state),
+        "PAUSED_STATE": str(tmp_path / "paused-state"),
         "KEYS": str(keys),
         "PC_IMAGE_ID": PC_IMAGE_ID,
         "PC_STANDARD_IMAGE_ID": PC_STANDARD_IMAGE_ID,
@@ -708,3 +737,147 @@ esac
     else:
         assert proc.returncode == 0, proc.stderr
         assert "start checked-id" in recorded
+
+
+def _verbs(log: Path) -> list[str]:
+    verbs = []
+    for _, args in _records(log):
+        words = args.split()
+        if words[:2] == ["--context", "desktop-linux"]:
+            words = words[2:]
+        if words:
+            verbs.append(words[0])
+    return verbs
+
+
+def test_idle_guest_is_paused_while_it_is_rechecked_then_removed(
+    tmp_path: Path,
+) -> None:
+    # The session count is a snapshot; pausing blocks docker exec and tailscaled so a
+    # session cannot start between the final count and the removal.
+    env, log = _harness(tmp_path)
+    _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    verbs = _verbs(log)
+    assert "pause" in verbs and "unpause" not in verbs
+    assert verbs.index("pause") < next(
+        i for i, a in enumerate(_records(log)) if "rm -f" in a[1]
+    )
+    assert not Path(env["PAUSED_STATE"]).exists()  # removed, so nothing stays frozen
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+def test_a_session_appearing_during_the_pause_unpauses_and_defers(
+    tmp_path: Path, target: str, kind: str
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", kind: "true"})
+
+    assert result.returncode == 0
+    assert "WARN recreate deferred: " in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    verbs = _verbs(log)
+    assert verbs.count("pause") == 1 and verbs.count("unpause") == 1
+    assert not Path(env["PAUSED_STATE"]).exists()
+    assert _pending(env, target).exists()
+
+
+def test_an_error_during_the_pause_unpauses_and_never_removes(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "PAUSED_QUERY_FAIL": "true"}
+    )
+
+    assert result.returncode != 0
+    assert "live sessions cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "unpause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+    assert not _pending(env, "pc").exists()
+
+
+def test_a_guest_that_cannot_be_paused_is_never_removed(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "PAUSE_FAIL": "true"})
+
+    assert result.returncode != 0
+    assert "could not pause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_failure_after_the_pause_unpauses_the_guest(tmp_path: Path) -> None:
+    # The Codex volume check runs after the pause and can refuse; the guest must not stay frozen.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "CODEX_VOLUME": "unrelated-volume"}
+    )
+
+    assert result.returncode != 0
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "pause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_a_pause_the_daemon_applied_but_reported_as_failed_is_still_thawed(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "PAUSE_APPLIED_BUT_ERRORS": "true"}
+    )
+
+    assert result.returncode != 0
+    assert "could not pause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "unpause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_a_guest_left_paused_by_an_earlier_run_is_refused_with_a_hint(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "ALREADY_PAUSED": "true"})
+
+    assert result.returncode != 0
+    assert "already paused" in result.stderr
+    assert "docker unpause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_failed_unpause_still_records_the_deferral(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "EXEC_APPEARS_ON_PAUSE": "true",
+            "UNPAUSE_FAIL": "true",
+        },
+    )
+
+    assert "could not unpause" in result.stderr
+    assert _pending(env, "pc").exists()
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_pause_that_cannot_be_thawed_keeps_the_guest_tracked_for_the_exit_trap(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "PAUSE_APPLIED_BUT_ERRORS": "true",
+            "UNPAUSE_FAIL": "true",
+        },
+    )
+
+    assert result.returncode != 0
+    assert "run: docker unpause" in result.stderr
+    # Two tries in the failure path and two more in the EXIT trap.
+    assert _verbs(log).count("unpause") >= 4
+    assert not any("rm -f" in args for _, args in _records(log))

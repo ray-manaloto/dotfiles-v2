@@ -318,6 +318,33 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
         assert any("build skipped" in label for label in labels) is (not rebuild)
 
 
+@pytest.mark.parametrize("target,key", [("ctr-pc", "pc"), ("ctr-mac", "mac")])
+@pytest.mark.parametrize("pending", [False, True])
+def test_a_pending_recreate_forces_up_despite_unchanged_image_inputs(
+    lk: Env, target: str, key: str, pending: bool
+) -> None:
+    lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", target).returncode == 0
+    assert lk.last()["targets"][target]["up_ran"]
+    # Only README changes: the image inputs are identical, so a plain run skips the build...
+    with (lk.root / "README.md").open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", "README.md")
+    git(lk.root, "commit", "-qm", "docs only")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if pending:
+        # ...unless container:up deferred a recreate for live sessions: it must retry up.
+        record = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"key": key, "since_unix": 1}), encoding="utf-8")
+    assert lk.run("run", "--targets", target).returncode == 0
+    result = lk.last()["targets"][target]
+    labels = [step["name"] for step in result["steps"]]
+    assert result["up_ran"] is pending
+    assert any("build skipped" in label for label in labels) is (not pending)
+
+
 def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
     lk.record_build()
     path = lk.state / "dotfiles-v2/inventory/buildx-mac.metadata.json"
@@ -1168,6 +1195,29 @@ def test_status_reports_a_deferred_recreate_with_its_age(lk: Env) -> None:
     )
     out = lk.run("doctor").stdout + lk.run("status").stdout
     assert "recreate deferred: pc pending 2h05m (3 live sessions" in out
+
+
+def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(lk: Env) -> None:
+    # Lock-step does not retry project guests (accepted), so status must say who does.
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-proj-cpp-core.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(
+        json.dumps(
+            {
+                "key": "proj-cpp-core",
+                "since_unix": int(time.time()) - 300,
+                "exec_sessions": 1,
+                "ssh_logins": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = lk.run("status").stdout
+    line = next(x for x in out.splitlines() if "proj-cpp-core pending" in x)
+    assert "recreate deferred: proj-cpp-core pending 5m" in line
+    assert "lock-step does not retry project guests" in line
+    assert "container:up --project <owner>/<repo>" in line
+    assert "lock-step run retries it" not in line
 
 
 def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
