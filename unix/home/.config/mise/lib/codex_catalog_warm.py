@@ -44,8 +44,7 @@ def _now() -> datetime:
     raw = os.environ.get("CODEX_CATALOG_WARM_NOW")
     if not raw:
         return datetime.now(timezone.utc)
-    stamp = datetime.fromisoformat(raw)
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    return parse_stamp(raw)
 
 
 def parse_stamp(text: str) -> datetime:
@@ -137,9 +136,14 @@ def read_backoff(state: Path) -> tuple[int, datetime | None]:
     try:
         data = json.loads((state / BACKOFF_FILE).read_text(encoding="utf-8"))
         failures = int(data["failures"])
-        return failures, parse_stamp(str(data["next_attempt"]))
-    except (OSError, ValueError, KeyError, TypeError):
+        next_attempt = parse_stamp(str(data["next_attempt"]))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return 0, None
+    if failures < 1:
+        return 0, None
+    # A far-future stamp (clock jump, hand edit) must not block the warmer for good: never wait past the cap.
+    ceiling = datetime.now(timezone.utc) + BACKOFF_CAP
+    return failures, min(next_attempt, ceiling)
 
 
 def _record_failure(state: Path, now: datetime) -> str:
@@ -156,7 +160,15 @@ def _record_failure(state: Path, now: datetime) -> str:
     tmp.write_text(body, encoding="utf-8")
     os.chmod(tmp, 0o600)
     os.replace(tmp, state / BACKOFF_FILE)
-    return f"failures={failures} next attempt {next_attempt.strftime('%H:%M:%SZ')}"
+    return f"failures={failures} next attempt {next_attempt.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+
+
+def _fail(state: Path) -> str:
+    """Record a failure; never let a state-write error hide the failure being logged."""
+    try:
+        return _record_failure(state, _now())
+    except OSError as exc:
+        return f"backoff not recorded: {exc}"
 
 
 def _clear_backoff(state: Path) -> None:
@@ -222,7 +234,7 @@ def main() -> int:
     if next_attempt is not None and _now() < next_attempt:
         _log(
             state,
-            f"backoff: {failures} consecutive failures, next attempt {next_attempt.strftime('%H:%M:%SZ')} ({before})",
+            f"backoff: {failures} consecutive failures, next attempt {next_attempt.strftime('%Y-%m-%dT%H:%M:%SZ')} ({before})",
         )
         return 0
 
@@ -243,7 +255,7 @@ def main() -> int:
     except OSError as exc:
         _log(
             state,
-            f"failed: cannot start codex: {exc}; {_record_failure(state, _now())}",
+            f"failed: cannot start codex: {exc}; {_fail(state)}",
         )
         return 127
     try:
@@ -258,7 +270,7 @@ def main() -> int:
                 proc.communicate(timeout=5)
         _log(
             state,
-            f"failed: timed out after {timeout:.0f}s ({before}); {_record_failure(state, _now())}",
+            f"failed: timed out after {timeout:.0f}s ({before}); {_fail(state)}",
         )
         return 1
     seconds = (datetime.now(timezone.utc) - started).total_seconds()
@@ -268,20 +280,24 @@ def main() -> int:
         )
         _log(
             state,
-            f"failed: exit {proc.returncode} after {seconds:.0f}s ({before}); {_record_failure(state, _now())}: {tail}",
+            f"failed: exit {proc.returncode} after {seconds:.0f}s ({before}); {_fail(state)}{': ' + tail if tail else ''}",
         )
         return 1
-    _clear_backoff(state)
     after = newest_fetch(codex_home)
     if (
         after is not None
         and after <= _now() + FUTURE_SKEW
         and (baseline is None or after > baseline)
     ):
+        _clear_backoff(state)
         _log(state, f"warmed: {seconds:.0f}s ({before})")
     else:
-        # Codex exited 0 but wrote no newer cache: it judged the cache still fresh (TTL not yet reached).
-        _log(state, f"noop: cache not refreshed after {seconds:.0f}s ({before})")
+        # Codex exited 0 but wrote no newer cache (it judged the cache fresh, or fetched nothing): not a
+        # success, so it backs off like a failure instead of being retried every 10 minutes.
+        _log(
+            state,
+            f"noop: cache not refreshed after {seconds:.0f}s ({before}); {_fail(state)}",
+        )
     return 0
 
 

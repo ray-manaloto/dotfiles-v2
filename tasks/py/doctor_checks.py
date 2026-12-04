@@ -5446,7 +5446,7 @@ def _codex_catalog_backoff_note(warm: ModuleType, home: Path, now: datetime) -> 
     if now < next_attempt:
         return (
             f"codex-catalog-warmer is in backoff after {failures} consecutive fetch failures "
-            f"(next attempt {next_attempt:%H:%M}Z)"
+            f"(next attempt {next_attempt:%Y-%m-%d %H:%M}Z)"
         )
     return f"codex-catalog-warmer has {failures} consecutive fetch failures (retry due)"
 
@@ -5469,14 +5469,17 @@ def check_codex_catalog_cache(
     codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
     cache_dir = codex_home / "cache" / "remote_plugin_catalog"
     fix = "check `~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log` and `mise run host:services`"
-    if not cache_dir.is_dir():
-        return [
-            f"codex-catalog-cache: no catalog cache under {cache_dir.name}; codex-catalog-warmer has not fetched it ({fix})"
-        ], ""
-    warm = _load_codex_catalog_warm_lib(repo_root)
+    try:
+        warm = _load_codex_catalog_warm_lib(repo_root)
+    except (ImportError, OSError, SyntaxError) as exc:
+        return [f"codex-catalog-cache: cannot load the warmer lib ({exc})"], ""
     clock = now or datetime.now(UTC)
     backoff = _codex_catalog_backoff_note(warm, home, clock)
     tail = f"; {backoff}" if backoff else ""
+    if not cache_dir.is_dir():
+        return [
+            f"codex-catalog-cache: no catalog cache under {cache_dir.name}; codex-catalog-warmer has not fetched it{tail} ({fix})"
+        ], ""
     newest, bad = _codex_catalog_newest_fetch(warm, cache_dir)
     if newest is None:
         detail = "; ".join(bad) or "no cache files"

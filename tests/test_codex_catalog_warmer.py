@@ -429,3 +429,28 @@ def test_doctor_reads_a_late_fetched_at(scratch) -> None:
     _late_cache(scratch / ".codex", age=timedelta(hours=1))
     warnings, msg = _doctor().check_codex_catalog_cache(REPO, home=scratch, now=NOW)
     assert warnings == [] and "1.0h" in msg
+
+
+def test_noop_backs_off_instead_of_clearing(scratch, tmp_path) -> None:
+    _cache(scratch / ".codex", age=timedelta(hours=4))
+    _stub_codex(tmp_path / "bin", "exit 0\n")
+    for _ in range(2):
+        assert _run_warm(scratch, tmp_path / "bin").returncode == 0
+    state = scratch / ".local/state/dotfiles-v2/codex-catalog-warm"
+    assert json.loads((state / "backoff.json").read_text())["failures"] == 1
+    assert "backoff:" in (state / "warm.log").read_text()
+
+
+def test_far_future_or_corrupt_backoff_never_blocks_forever(tmp_path) -> None:
+    lib = _warm_lib()
+    path = tmp_path / "backoff.json"
+    path.write_text(json.dumps({"failures": 2, "next_attempt": "2999-01-01T00:00:00Z"}))
+    failures, nxt = lib.read_backoff(tmp_path)
+    assert failures == 2 and nxt - datetime.now(UTC) <= timedelta(hours=3, minutes=1)
+    for bad in (
+        '{"failures": Infinity, "next_attempt": "2026-12-04T12:00:00Z"}',
+        "{",
+        "[]",
+    ):
+        path.write_text(bad)
+        assert lib.read_backoff(tmp_path) == (0, None)
