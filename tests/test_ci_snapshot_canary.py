@@ -479,3 +479,11 @@ def test_probe_missing_config_still_writes_an_error_record(tmp_path: Path) -> No
     assert proc.returncode == 1, proc.stderr
     record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
     assert record["verdict"] == "error"
+
+
+def test_alert_job_is_limited_to_the_default_branch_ref() -> None:
+    text = (SCRIPT.parents[2] / ".github/workflows/snapshot-canary.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "github.ref == format('refs/heads/{0}'" in text
+    assert "github.ref_name ==" not in text
