@@ -599,6 +599,60 @@ def test_budget_accounts_live_slice_containers_without_double_counting(
     assert (result.returncode == 0) is fits, result.stderr
 
 
+def _production_slots() -> dict[str, dict[str, str]]:
+    root = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/assets/pc"
+    config = json.loads((root / "runner.json").read_text())
+    default = config["defaults"]["memory"]
+    return {
+        name: {"memory": slot.get("memory", default)}
+        for name, slot in config["slots"].items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("service_slot", "fits"),
+    [("glaze", True), ("", False)],
+    ids=["service-warm-shares-round-allocation", "manual-warm-adds-on-top"],
+)
+def test_production_slots_fill_the_slice_and_warm_steps_do_not_overflow_it(
+    budget_runner: tuple[str, BudgetFixture], service_slot: str, fits: bool
+) -> None:
+    """The production table reserves exactly the slice; the per-job warm step must not add to it."""
+    slots = _production_slots()
+    memory = {
+        name: int(slot["memory"].removesuffix("g")) for name, slot in slots.items()
+    }
+    assert sum(memory.values()) == 32
+    result = run_budget(
+        budget_runner,
+        slots=slots,
+        active=tuple(slots),
+        containers=(
+            (
+                "warm",
+                "pc-x86-glaze-warm-123",
+                "ghajobs.slice",
+                memory["glaze"] * 1024**3,
+                True,
+                service_slot,
+                "",
+            ),
+        ),
+    )
+    assert (result.returncode == 0) is fits, result.stderr
+
+
+def test_service_round_warm_step_carries_the_service_slot_label() -> None:
+    source = LAUNCHER.read_text()
+    warm = source[
+        source.index("warm() {") : source.index("\n}\n", source.index("warm() {"))
+    ]
+    assert '--label "gha-slot.service-slot=$SLOT"' in warm
+    assert '"${warm_labels[@]}"' in warm
+    once = source[source.index("once() {") : source.index("\n}\n\ntest_run()")]
+    assert "WARM_SERVICE_ROUND=$managed_service_round warm" in once
+
+
 def test_volume_ownership_helpers_have_finite_slice_limits() -> None:
     source = LAUNCHER.read_text()
     helper_start = source.index("volume_helper_limits() {")
