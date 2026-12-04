@@ -292,6 +292,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.image-build-cache]
+description = "CI Image Build reads main's per-arch gha cache and exports only on a main push with mode=max and ignore-error=true"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
+hint = "Restore the `Build docker/ubuntu/Dockerfile` step cache settings in `.github/workflows/ci.yml`: no per-ref scope or PR export (they evict main's blobs from the 10 GB gha quota), and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
+
 [doctor.checks.git-index-locks]
 description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has a stale index.lock"
 timeout = "60s"

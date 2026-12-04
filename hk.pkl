@@ -320,6 +320,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List(".dockerignore", "docker/**")
     check = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
   }
+  ["image-build-cache"] = new Step {
+    glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
+    check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
+  }
   ["mise-version-parity"] = new Step {
     glob =
       List(
@@ -797,6 +801,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
+  ["image-build-cache"] = fastSteps["image-build-cache"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]

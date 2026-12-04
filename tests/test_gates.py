@@ -5775,3 +5775,44 @@ def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
     # A pre-packages file needs a pre-packages directory.
     phased = file_entry + 'phase = "pre-packages"\n'
     assert len(errors(declared + phased)) == 1
+
+
+def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    assert doc_mod.check_image_build_cache(repo_root) == []
+
+    live = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    good_to = "format('type=gha,mode=max,ignore-error=true,scope={0}', matrix.scope)"
+    assert good_to in live
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+
+    def errors_for(text: str) -> list[str]:
+        wf.write_text(text, encoding="utf-8")
+        return doc_mod.check_image_build_cache(tmp_path)
+
+    # The pre-fix export (no ignore-error) is the regression this guard exists for.
+    no_ignore = live.replace(
+        good_to, "format('type=gha,mode=max,scope={0}', matrix.scope)"
+    )
+    assert any("ignore-error=true" in e for e in errors_for(no_ignore))
+
+    # A per-ref read scope or an export on every ref multiplies quota churn.
+    per_ref = live.replace(
+        "cache-from: type=gha,scope=${{ matrix.scope }}",
+        "cache-from: type=gha,scope=${{ matrix.scope }}-${{ github.ref_name }}",
+    )
+    assert any("cache-from must read" in e for e in errors_for(per_ref))
+    pr_export = live.replace(
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && format(",
+        "format(",
+    )
+    assert any("only on a push to main" in e for e in errors_for(pr_export))
+    min_mode = live.replace(good_to, good_to.replace("mode=max", "mode=min"))
+    assert any("mode=max" in e for e in errors_for(min_mode))
+
+    # A removed or renamed build step fails closed.
+    assert errors_for("jobs: {}\n") == [
+        "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
+    ]

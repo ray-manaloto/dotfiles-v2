@@ -324,7 +324,9 @@ jobs:
           tags: dotfiles-v2:ci
           cache-from: type=gha,scope=${{ matrix.scope }}
           # PR-ref exports compete with main's indexes for the repository cache quota.
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
+          # ignore-error: a failed export (quota eviction mid-upload) must not fail a
+          # built image. BuildKit honours it on cache-to only. Pinned by doctor image-build-cache.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,ignore-error=true,scope={0}', matrix.scope) || '' }}
 
       - name: Stop sampling
         cancel: sampler

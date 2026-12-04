@@ -1766,6 +1766,81 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+_IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
+_IMAGE_CACHE_MAIN_PUSH = (
+    "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+)
+
+
+def check_image_build_cache(repo_root: Path) -> list[str]:
+    """Pin the CI Image Build BuildKit cache settings against the eviction race.
+
+    The gha backend shares one 10 GB LRU quota per repository. Each extra
+    exporter (a PR or per-ref scope) evicts blobs main's index still names, and
+    a failed export must not fail an image that built. So: read main's
+    per-arch scope, export only on a main push with ``mode=max``, and set
+    ``ignore-error=true`` on the export (BuildKit honours it on cache-to only).
+    """
+    label = "image-build-cache"
+    workflow = repo_root / ".github" / "workflows" / "ci.yml"
+    if not workflow.is_file():
+        return [f"{label}: .github/workflows/ci.yml is missing"]
+    lines = workflow.read_text(encoding="utf-8").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == _IMAGE_BUILD_STEP]
+    if len(starts) != 1:
+        return [
+            f"{label}: expected exactly one `{_IMAGE_BUILD_STEP}` step in ci.yml, found {len(starts)}"
+        ]
+    start = starts[0]
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    step: dict[str, str] = {}
+    for line in lines[start + 1 :]:
+        stripped = line.strip()
+        if stripped and len(line) - len(line.lstrip()) <= indent:
+            break
+        for key in ("cache-from", "cache-to"):
+            if stripped.startswith(f"{key}:"):
+                if key in step:
+                    return [f"{label}: duplicate `{key}` in the image build step"]
+                step[key] = stripped.split(":", 1)[1].strip()
+    errors: list[str] = []
+    cache_from = step.get("cache-from")
+    cache_to = step.get("cache-to")
+    if cache_from is None:
+        errors.append(f"{label}: image build step has no cache-from")
+    elif cache_from != "type=gha,scope=${{ matrix.scope }}":
+        errors.append(
+            f"{label}: cache-from must read main's per-arch scope "
+            f"(`type=gha,scope=${{{{ matrix.scope }}}}`), got `{cache_from}`"
+        )
+    if cache_to is None:
+        errors.append(f"{label}: image build step has no cache-to")
+        return errors
+    if _IMAGE_CACHE_MAIN_PUSH not in cache_to or not cache_to.endswith("|| '' }}"):
+        errors.append(
+            f"{label}: cache-to must export only on a push to main "
+            f"(`{_IMAGE_CACHE_MAIN_PUSH}... || ''`), got `{cache_to}`"
+        )
+    match = re.search(r"format\('([^']*)'\s*,\s*matrix\.scope\s*\)", cache_to)
+    if match is None:
+        errors.append(
+            f"{label}: cache-to must format its scope from matrix.scope, got `{cache_to}`"
+        )
+        return errors
+    opts = dict(part.split("=", 1) for part in match.group(1).split(",") if "=" in part)
+    for key, want in (
+        ("type", "gha"),
+        ("mode", "max"),
+        ("ignore-error", "true"),
+        ("scope", "{0}"),
+    ):
+        if opts.get(key) != want:
+            errors.append(
+                f"{label}: cache-to needs `{key}={want}`, got `{opts.get(key)}`"
+            )
+    return errors
+
+
 _OPTIONAL_LOCKS_ENV = re.compile(
     r'^env\s*\{[^}]*\["GIT_OPTIONAL_LOCKS"\]\s*=\s*"0"', re.MULTILINE
 )
@@ -7767,6 +7842,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("image-build-cache")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -7878,6 +7954,12 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "image-build-cache":
+        return _report(
+            "image-build-cache",
+            check_image_build_cache(repo_root),
+            "Image Build reads main's per-arch cache and exports on main only, with ignore-error",
         )
     if args.cmd == "packslip-mise-pin":
         pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
