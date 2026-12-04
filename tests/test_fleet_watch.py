@@ -280,16 +280,18 @@ def test_delivery(tmp_path, monkeypatch, rc):
     path = tmp_path / "notice.md"
     path.write_text("READY\n")
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["agent-send", "t1", "--file", str(path)])
     monkeypatch.setattr(
-        subprocess,
-        "check_output",
-        lambda *_, **__: (
-            b'{"address":"t1","state":"live","status":{"app":"claude-code","state":"idle"}}'
-        ),
+        sys,
+        "argv",
+        ["agent-send", "t1", "--file", str(path), "--allow-claude-typing"],
+    )
+    found = (
+        b'{"address":"t1","state":"live","status":{"app":"claude-code","state":"idle"}}'
     )
 
     def send(argv, **_):
+        if "get" in argv:
+            return subprocess.CompletedProcess(argv, 0, found, b"")
         path.unlink()
         return subprocess.CompletedProcess(argv, rc)
 
