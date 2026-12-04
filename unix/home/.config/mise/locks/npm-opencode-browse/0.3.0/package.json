@@ -2,6 +2,6 @@
   "name": "mise-npm-install",
   "private": true,
   "dependencies": {
-    "@vercel/board": "0.58.1"
+    "@opencode/browse": "0.3.0"
   }
 }

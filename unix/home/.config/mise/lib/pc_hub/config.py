@@ -30,7 +30,7 @@ LOGGER = get_logger("pc_hub")
 
 BESZEL_VERSION = "0.21.2"
 QMD_VERSION = "2.9.0"
-OLLAMA_VERSION = "0.40.19"
+OLLAMA_VERSION = "0.40.21"
 CODEBASE_MEMORY_MCP_VERSION = "0.12.1"
 
 # 8087: Scrutiny's tailnet-bound web UI (SCRUTINY_PORT in assets/pc/disk-health.conf); outside compose.
@@ -109,7 +109,7 @@ OTELCOL_IMAGE = "otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181
 OTELCOL_LINUX_AMD64_DIGEST = (
     "sha256:3a457b435f530121ad979771bc23d11f7ddd2cc7be219d27db0e6c3751750118"
 )
-LGTM_IMAGE = "grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e"
+LGTM_IMAGE = "grafana/otel-lgtm:0.42.0@sha256:4985d774edb38c05314eb517b929af7464340d8e025e4aff789d395ca74281f1"
 LGTM_LINUX_AMD64_DIGEST = (
     "sha256:017e2445d557820ab808c8e4f341968bf3bca0c4831e354f9f650d283b9b1c41"
 )
@@ -232,7 +232,7 @@ PC_HUB_SERVICES = frozenset(
 TELEMETRY_SERVICE_SHA256 = {
     "telemetry-guard": "8b8438060cb32b2166d4a976aa5081efe340f51372a3bd26d55aa378d986d4e7",
     "otelcol": "3a11b7743ccf8611a4619ba207027d893ee9e0424c68bebf47dc6294fd3fe1bf",
-    "lgtm": "4e8d1bc67b4b00a24e1c94254667dbc9a2e09416f9f1ed9582eebbd4f0fb7b0e",
+    "lgtm": "8d80ca8c0022f2093663f110f06bf2715181792c6978c161bb2103162e77d06f",
     "telemetry-gate": "3cd640a06f00f972acb39275fbf6a43f46f68f26eee6653dd19cfa5fba8b6861",
 }
 TELEMETRY_NETWORK_SHA256 = {
