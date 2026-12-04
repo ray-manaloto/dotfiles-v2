@@ -1057,3 +1057,21 @@ def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> N
             task,
             res.stderr,
         )
+
+
+def test_status_reports_a_deferred_recreate_with_its_age(lk: Env) -> None:
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-pc.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(
+        json.dumps(
+            {
+                "key": "pc",
+                "since_unix": int(time.time()) - 7500,
+                "exec_sessions": 2,
+                "ssh_logins": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = lk.run("doctor").stdout + lk.run("status").stdout
+    assert "recreate deferred: pc pending 2h05m (3 live sessions" in out

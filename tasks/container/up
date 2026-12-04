@@ -436,9 +436,14 @@ read_build_image_id() {
 	printf '%s' "${image_id}"
 }
 
-# `docker rm -f` kills every process in the guest. Tailscale SSH logins and `docker exec` sessions
-# are not children the operator sees, so a recreate silently ended a running lease check. Count them
-# first and refuse, loudly, unless --allow-active-sessions is given.
+# `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
+# `docker exec` sessions are not children the operator sees, so a recreate silently ended a running
+# lease check. Guests host long-lived sessions, so live ones DEFER the recreate (status 10, see
+# defer_recreate) and the in-place container:sync that follows applies the ref. Sessions that cannot
+# be read refuse (status 1): never a blind removal. --allow-active-sessions forces the recreate.
+live_execs=0
+live_ssh=0
+pending_key=""
 require_no_active_sessions() {
 	local container_id="$1"
 	shift
@@ -446,25 +451,65 @@ require_no_active_sessions() {
 	local running execs top_out procs
 	[[ ${usage_allow_active_sessions:-false} != "true" ]] || return 0
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_id}")" || {
-		echo "container:up: refusing to recreate ${name}: could not read its state, so live sessions cannot be ruled out." >&2
+		echo "container:up: WARN refusing to recreate ${name}: could not read its state, so live sessions cannot be ruled out." >&2
 		return 1
 	}
 	# A stopped guest has no sessions to kill.
 	[[ ${running} == "true" ]] || return 0
 	execs="$("${dcmd[@]}" container inspect --format '{{len .ExecIDs}}' "${container_id}")" || {
-		echo "container:up: refusing to recreate ${name}: could not list its exec sessions, so live sessions cannot be ruled out." >&2
+		echo "container:up: WARN refusing to recreate ${name}: could not list its exec sessions, so live sessions cannot be ruled out." >&2
 		return 1
 	}
 	top_out="$("${dcmd[@]}" top "${container_id}" -eo args)" || {
-		echo "container:up: refusing to recreate ${name}: could not list its processes, so live SSH logins cannot be ruled out." >&2
+		echo "container:up: WARN refusing to recreate ${name}: could not list its processes, so live SSH logins cannot be ruled out." >&2
 		return 1
 	}
 	procs="$(grep -c 'tailscaled be-child ssh --login-shell' <<<"${top_out}" || true)"
-	if [[ ${execs:-0} =~ ^[1-9][0-9]*$ || ${procs:-0} =~ ^[1-9][0-9]*$ ]]; then
-		echo "container:up: refusing to recreate ${name}: ${execs:-0} exec session(s) and ${procs:-0} SSH login(s) are live in it and would be killed." >&2
-		echo "container:up: wait for them to finish, or rerun with --allow-active-sessions to kill them on purpose." >&2
-		return 1
+	[[ ${execs:-0} =~ ^[0-9]+$ ]] || execs=0
+	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
+	if ((execs > 0 || procs > 0)); then
+		live_execs="${execs}"
+		live_ssh="${procs}"
+		return 10
 	fi
+}
+
+pending_recreate_file() {
+	printf '%s/dotfiles-v2/lockstep/pending-recreate-%s.json' "${XDG_STATE_HOME:-${HOME}/.local/state}" "${pending_key:-${name}}"
+}
+
+# Record the deferred recreate where lock-step status and its next run read it.
+defer_recreate() {
+	local file dir since tmp
+	file="$(pending_recreate_file)"
+	dir="$(dirname "${file}")"
+	mkdir -p "${dir}" && chmod 0700 "${dir}"
+	since=""
+	[[ ! -f ${file} ]] || since="$(sed -n 's/.*"since_unix": *\([0-9][0-9]*\).*/\1/p' "${file}" | head -n 1)"
+	[[ -n ${since} ]] || since="$(date +%s)"
+	tmp="$(mktemp "${dir}/.pending-recreate.XXXXXX")"
+	printf '{"key": "%s", "since_unix": %s, "updated_unix": %s, "exec_sessions": %s, "ssh_logins": %s, "image": "%s"}\n' \
+		"${pending_key:-${name}}" "${since}" "$(date +%s)" "${live_execs}" "${live_ssh}" "${want_image:-unknown}" >"${tmp}"
+	mv -f "${tmp}" "${file}"
+	echo "container:up: WARN recreate deferred: $((live_execs + live_ssh)) live sessions (${live_execs} exec, ${live_ssh} SSH) in ${name}; the new image is built and the guest keeps running." >&2
+	echo "container:up: run container:sync to apply ${ref:-the ref} in place; the next lock-step run retries the recreate once no session is live (--allow-active-sessions forces it now)." >&2
+}
+
+clear_pending_recreate() {
+	rm -f -- "$(pending_recreate_file)"
+}
+
+# Status 0 proceeds; 10 records the deferral and tells the caller to stop; 1 refuses.
+session_gate() {
+	local rc=0
+	require_no_active_sessions "$@" || rc=$?
+	if [[ ${rc} -eq 10 ]]; then
+		defer_recreate
+		return 10
+	fi
+	# Idle (or forced): the recreate proceeds now, so any earlier deferral is settled.
+	[[ ${rc} -ne 0 ]] || clear_pending_recreate
+	return "${rc}"
 }
 
 remove_container_for_recreate() {
@@ -478,7 +523,7 @@ remove_container_for_recreate() {
 		return 0
 	fi
 	container_id="${expected_id}"
-	require_no_active_sessions "${container_id}" "${dcmd[@]}" || return 1
+	session_gate "${container_id}" "${dcmd[@]}" || return $?
 	have_codex_volume="$("${dcmd[@]}" container inspect --format "${codex_volume_format}" "${container_id}")" || return 1
 	if [[ ${have_codex_volume} != "${name}-codex" && ${usage_codex_state_backed_up:-false} != "true" ]]; then
 		echo "container:up: ${name} does not use the writable ${name}-codex volume. Recreating it could discard Codex state." >&2
@@ -547,6 +592,8 @@ if [[ -n ${apt_cache_url} ]]; then
 fi
 
 up_pc() {
+	pending_key="pc"
+	[[ -z ${project_repo} ]] || pending_key="${name}"
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local old_id=none launch_name="${name}" launch=(run -d)
 	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
@@ -635,7 +682,10 @@ up_pc() {
 			IFS='|' read -r old_id old_cuda old_running <<<"${existing_snapshot}"
 			if [[ ${old_id} != none && ${old_running} == true ]]; then
 				require_unchanged_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
-				require_no_active_sessions "${old_id}" "${pc_docker[@]}" || return 1
+				session_gate "${old_id}" "${pc_docker[@]}" || {
+					[[ $? -eq 10 ]] && return 0
+					return 1
+				}
 				stopped_guest_id="${old_id}"
 				"${pc_docker[@]}" stop "${old_id}" >/dev/null || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
@@ -645,7 +695,10 @@ up_pc() {
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
-			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || return 1
+			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || {
+				[[ $? -eq 10 ]] && return 0
+				return 1
+			}
 		fi
 		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			"${guest_flags[@]}" \
@@ -681,7 +734,10 @@ up_pc() {
 			IFS='|' read -r guest_id previous_cuda previous_running <<<"${existing_snapshot}"
 			require_unchanged_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 			if [[ ${previous_running} == true ]]; then
-				require_no_active_sessions "${guest_id}" "${pc_docker[@]}" || return 1
+				session_gate "${guest_id}" "${pc_docker[@]}" || {
+					[[ $? -eq 10 ]] && return 0
+					return 1
+				}
 				stopped_guest_id="${guest_id}"
 				"${pc_docker[@]}" stop "${guest_id}" >/dev/null || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
@@ -715,6 +771,7 @@ up_pc() {
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
+	clear_pending_recreate
 	if [[ -n ${project_repo} ]]; then
 		printf 'Enter: mise run container:shell --project %s   (or: ssh dev@%s, then cd /project)\n' "${project_repo}" "${ts_hostname}"
 	fi
@@ -731,6 +788,7 @@ require_lockstep_checkout() {
 }
 
 up_mac() {
+	pending_key="mac"
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	local -a guest_flags=()
 	guest_run_flags mac "${ts_hostname}" || return 1
@@ -792,7 +850,10 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
-		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
+		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || {
+			[[ $? -eq 10 ]] && return 0
+			return 1
+		}
 		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \
 			"${guest_flags[@]}" \
 			--name "${name}" \
@@ -819,6 +880,7 @@ up_mac() {
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
+	clear_pending_recreate
 }
 
 _tmp_all_dir=""

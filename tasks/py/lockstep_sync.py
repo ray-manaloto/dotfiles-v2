@@ -223,6 +223,29 @@ def cmd_hold(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- deferred recreates ------------------------------------------------------------------------------
+# container:up writes pending-recreate-<key>.json instead of killing a guest that has live sessions.
+PENDING_KEYS = {"ctr-pc": "pc", "ctr-mac": "mac"}
+
+
+def pending_recreates() -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted(state_dir().glob("pending-recreate-*.json")):
+        data = read_json(path)
+        if isinstance(data, dict):
+            found[path.stem.removeprefix("pending-recreate-")] = data
+    return found
+
+
+def format_age(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600}h"
+
+
 # --- one target ------------------------------------------------------------------------------------------
 
 
@@ -657,8 +680,11 @@ def cmd_target(args: argparse.Namespace) -> int:
             return code
 
         prior = read_json(record_path) or {}
+        # A recreate deferred for live sessions must retry, even when the image inputs are unchanged.
+        has_pending = PENDING_KEYS.get(args.name) in pending_recreates()
         if (
             clean_main
+            and not has_pending
             and not prior.get("up_failed")
             and image_matches(
                 root,
@@ -675,7 +701,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "seconds": 0,
                 }
             )
-        elif (eligible or args.needs_up) and plan["up"]:
+        elif (eligible or args.needs_up or has_pending) and plan["up"]:
             rc = up()
         for label, argv in plan["sync"] if rc == 0 else []:
             rc = step(label, argv)
@@ -1275,6 +1301,14 @@ def warn_lines(root: Path) -> list[str]:
     if (dirty_path().exists() or claimed_path().exists()) and not runner_active():
         lines.append(
             "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
+        )
+    now = time.time()
+    for key, data in pending_recreates().items():
+        sessions = int(data.get("exec_sessions", 0)) + int(data.get("ssh_logins", 0))
+        lines.append(
+            f"recreate deferred: {key} pending {format_age(now - float(data.get('since_unix', now)))} "
+            f"({sessions} live sessions at the last attempt); the next lock-step run retries it "
+            "once no session is live, or `mise run container:up --allow-active-sessions` forces it"
         )
     last = read_json(state / "last.json")
     if last and last.get("status") == "failed":
