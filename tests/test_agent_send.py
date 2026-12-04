@@ -866,3 +866,14 @@ def test_hung_interrupt_records_error_receipt(env):
     assert "Traceback" not in result.stderr
     assert [r["outcome"] for r in env.receipts()] == ["error"]
     assert env.lines("typed.jsonl") == []
+
+
+@pytest.mark.parametrize("value", ["abc", "0"])
+def test_bad_hc_timeout_does_not_break_cancel(env, value):
+    result = env.run(
+        "--cancel",
+        "20260101T000000.000000000-t1",
+        extra_env={"AGENT_SEND_HC_TIMEOUT": value},
+    )
+    assert "Traceback" not in result.stderr
+    assert "AGENT_SEND_HC_TIMEOUT" not in result.stderr

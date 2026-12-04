@@ -283,7 +283,11 @@ def cancel(send_id: str, reason: str) -> int:
             tmp.write(reason + "\n")
         os.replace(tmp.name, marker)
         # The waiter sees the marker within one hc wait slice, then releases its lock.
-        deadline = monotonic() + WAIT_SLICE + hc_timeout() + POLL + 5
+        try:  # cancel never calls hc; a bad setting must not undo the marker write
+            slice_cap = hc_timeout()
+        except UsageError:
+            slice_cap = 15.0
+        deadline = monotonic() + WAIT_SLICE + slice_cap + POLL + 5
         while not lock_is_free(lock) and monotonic() < deadline:
             sleep(0.1)
     # A waiter closes its own receipt before releasing the lock; report what it recorded.
@@ -765,7 +769,7 @@ def wait_and_send(
                     return close(
                         "error",
                         ERROR_STATE,
-                        "refused: hc send did not answer; delivery unknown, check the tab before sending again",
+                        "refused: hc send did not answer; delivery unknown; check the tab (hc read)",
                     )
                 except subprocess.CalledProcessError as exc:
                     return close("gone", 1, f"refused: hc send failed: {exc}")
