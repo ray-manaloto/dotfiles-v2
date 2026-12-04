@@ -459,7 +459,7 @@ pending_key=""
 paused_guest_id=""
 paused_docker=()
 # Thaw the guest (two tries). The id is forgotten only once the unpause worked, so a later call or
-# the EXIT trap tries again; --quiet is for a pause whose outcome is unknown (it may never have applied).
+# the EXIT trap tries again.
 release_pause() {
 	[[ -n ${paused_guest_id} ]] || return 0
 	for _ in 1 2; do
@@ -468,11 +468,6 @@ release_pause() {
 			return 0
 		fi
 	done
-	if [[ ${1:-} == "--quiet" ]]; then
-		echo "container:up: note: if ${paused_guest_id} is unresponsive, run: docker unpause ${paused_guest_id}" >&2
-		paused_guest_id=""
-		return 0
-	fi
 	echo "container:up: WARN could not unpause ${paused_guest_id}; run: docker unpause ${paused_guest_id}" >&2
 	return 1
 }
@@ -528,7 +523,7 @@ require_no_active_sessions() {
 	paused_guest_id="${container_id}"
 	paused_docker=("${dcmd[@]}")
 	"${dcmd[@]}" pause "${container_id}" >/dev/null || {
-		release_pause --quiet
+		release_pause || true
 		echo "container:up: WARN refusing to recreate ${name}: could not pause it, so a session starting now cannot be ruled out." >&2
 		return 1
 	}

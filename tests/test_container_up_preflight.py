@@ -860,3 +860,24 @@ def test_a_failed_unpause_still_records_the_deferral(tmp_path: Path) -> None:
     assert "could not unpause" in result.stderr
     assert _pending(env, "pc").exists()
     assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_pause_that_cannot_be_thawed_keeps_the_guest_tracked_for_the_exit_trap(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "PAUSE_APPLIED_BUT_ERRORS": "true",
+            "UNPAUSE_FAIL": "true",
+        },
+    )
+
+    assert result.returncode != 0
+    assert "run: docker unpause" in result.stderr
+    # Two tries in the failure path and two more in the EXIT trap.
+    assert _verbs(log).count("unpause") >= 4
+    assert not any("rm -f" in args for _, args in _records(log))
