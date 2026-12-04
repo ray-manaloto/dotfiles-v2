@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ STATE = Path(
 LEDGER = STATE / "agent-send"
 RECEIPTS = LEDGER / "receipts.jsonl"
 PENDING = LEDGER / "pending"
-POLL = float(os.environ.get("AGENT_SEND_POLL_SECONDS") or 5)
+POLL = max(0.05, float(os.environ.get("AGENT_SEND_POLL_SECONDS") or 5))
 MAX_TTL = 24 * 3600
 WAIT_SLICE = 10  # seconds per hc wait, which bounds how late a cancel is seen
 TAB = re.compile(r"t[1-9][0-9a-z]*")
@@ -158,13 +159,14 @@ def report(as_json: bool) -> int:
     now_ns = time_ns()
     rows = read_receipts()
     closed = {r.get("id") for r in rows}
-    delivered = {
-        (r.get("target"), r.get("sha256"))
-        for r in rows
-        if r.get("outcome") == "delivered"
-    }
+    # Newest delivery per (target, file digest): only a LATER delivery resolves a failure.
+    delivered = {}
+    for r in rows:
+        if r.get("outcome") == "delivered":
+            key = (r.get("target"), r.get("sha256"))
+            delivered[key] = max(delivered.get(key, 0), int(r.get("time_ns") or 0))
     cancelled = {r.get("id") for r in rows if r.get("outcome") == "cancelled"}
-    entries = []
+    live = []
     for path in sorted(PENDING.glob("*.json")) if PENDING.is_dir() else ():
         try:
             record = json.loads(path.read_bytes())
@@ -173,24 +175,22 @@ def report(as_json: bool) -> int:
         if record.get("id") in closed:
             continue
         status = "stranded" if lock_is_free(path.with_suffix(".lock")) else "pending"
-        entries.append(
+        live.append(
             dict(record, status=status, queued_ns=record.get("queued_ns", now_ns))
         )
+    # Closed failures: keep the newest per (target, digest) with no later delivery.
+    latest = {}
     for row in rows:
         if row.get("outcome") not in UNDELIVERED or row.get("id") in cancelled:
             continue
-        if (row.get("target"), row.get("sha256")) in delivered:
+        key = (row.get("target"), row.get("sha256"))
+        when = int(row.get("time_ns") or 0)
+        if delivered.get(key, -1) > when:
             continue
-        entries.append(
-            dict(row, status=row["outcome"], queued_ns=row.get("time_ns", now_ns))
-        )
-    latest = {}
-    for entry in entries:
-        key = (entry.get("target"), entry.get("sha256"))
-        if key not in latest or entry["queued_ns"] >= latest[key]["queued_ns"]:
-            latest[key] = entry
+        if key not in latest or when >= latest[key]["queued_ns"]:
+            latest[key] = dict(row, status=row["outcome"], queued_ns=when)
     out = []
-    for entry in sorted(latest.values(), key=lambda e: e["queued_ns"]):
+    for entry in sorted(live + list(latest.values()), key=lambda e: e["queued_ns"]):
         out.append(
             dict(
                 id=entry.get("id"),
@@ -211,7 +211,13 @@ def report(as_json: bool) -> int:
         sys.stdout.write("agent-send: nothing pending or undelivered\n")
     for entry in out:
         sys.stdout.write(
-            "{status:<9} {age_seconds:>7}s {target:<6} {id}  {file}\n".format(**entry)
+            "{:<9} {:>7}s {:<6} {}  {}\n".format(
+                entry["status"],
+                entry["age_seconds"],
+                str(entry["target"]),
+                entry["id"],
+                entry["file"],
+            )
         )
     for path in deferred:
         sys.stdout.write(f"deferred  inbox  {path}\n")
@@ -225,17 +231,30 @@ def cancel(send_id: str, reason: str) -> int:
     if any(r.get("outcome") in ("delivered", "cancelled") for r in rows):
         raise ValueError(f"{send_id} is already closed")
     pending = PENDING / (send_id + ".json")
-    if pending.exists() and not lock_is_free(pending.with_suffix(".lock")):
-        marker = PENDING / (send_id + ".cancel")
-        marker.write_text(reason + "\n")
-        sys.stdout.write(
-            f"cancel requested: {send_id} ({reason}); the waiter records it\n"
-        )
-        return 0
-    # A waiter that just finished closes its own receipt before releasing the lock.
+    lock = pending.with_suffix(".lock")
+    marker = pending.with_suffix(".cancel")
+    if pending.exists() and not lock_is_free(lock):
+        with tempfile.NamedTemporaryFile("w", dir=PENDING, delete=False) as tmp:
+            tmp.write(reason + "\n")
+        os.replace(tmp.name, marker)
+        # The waiter sees the marker within one hc wait slice, then releases its lock.
+        deadline = monotonic() + WAIT_SLICE + 5
+        while not lock_is_free(lock) and monotonic() < deadline:
+            sleep(0.1)
+    # A waiter closes its own receipt before releasing the lock; report what it recorded.
     rows = [r for r in read_receipts() if r.get("id") == send_id]
-    if any(r.get("outcome") in ("delivered", "cancelled") for r in rows):
-        raise ValueError(f"{send_id} is already closed")
+    outcomes = {r.get("outcome") for r in rows}
+    if "cancelled" in outcomes:
+        marker.unlink(missing_ok=True)
+        sys.stdout.write(f"cancelled: {send_id} ({reason})\n")
+        return 0
+    if "delivered" in outcomes:
+        marker.unlink(missing_ok=True)
+        raise ValueError(f"{send_id} was already delivered; nothing cancelled")
+    if not lock_is_free(lock):
+        raise ValueError(
+            f"{send_id}: waiter did not confirm; cancel marker left in place"
+        )
     source = {}
     if pending.exists():
         try:
@@ -275,7 +294,7 @@ def main() -> int:
     parser.add_argument(
         "--when-idle",
         action="store_true",
-        help="wait in the foreground until the target is idle (or done), then send",
+        help="wait in the foreground until the target is idle (Codex and Claude Code: or done; Antigravity: idle only), then send",
     )
     parser.add_argument(
         "--ttl", type=parse_ttl, help="--when-idle deadline (default 2h, at most 24h)"
@@ -284,7 +303,7 @@ def main() -> int:
         "--cancel", metavar="ID", help="cancel a pending or undelivered send"
     )
     parser.add_argument(
-        "--reason", default="superseded", help="reason recorded by --cancel"
+        "--reason", help="reason recorded by --cancel (default superseded)"
     )
     parser.add_argument(
         "--report",
@@ -293,12 +312,22 @@ def main() -> int:
     )
     parser.add_argument("--json", action="store_true", help="JSON output for --report")
     args = parser.parse_args()
+    if args.report and args.cancel:
+        parser.error("use --report or --cancel, not both")
     if args.report or args.cancel:
-        if args.tab or args.file or args.when_idle or args.interrupt or args.dry_run:
+        send_opts = (args.tab, args.file, args.when_idle, args.interrupt, args.dry_run)
+        if any(send_opts) or args.ttl is not None:
             parser.error("--report and --cancel take no target or send options")
-        if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,80}", args.reason):
+        if args.json and not args.report:
+            parser.error("--json applies only to --report")
+        if args.reason is not None and not args.cancel:
+            parser.error("--reason applies only to --cancel")
+        reason = args.reason or "superseded"
+        if not re.fullmatch(r"[A-Za-z0-9 ._-]{1,80}", reason):
             parser.error("--reason must be a short plain phrase")
-        return report(args.json) if args.report else cancel(args.cancel, args.reason)
+        return report(args.json) if args.report else cancel(args.cancel, reason)
+    if args.json or args.reason is not None:
+        parser.error("--json and --reason apply only to --report and --cancel")
     if not args.tab or not args.file:
         parser.error("a target tab and --file are required")
     if args.ttl is not None and not args.when_idle:
@@ -473,7 +502,8 @@ def main() -> int:
             return BUSY
         sleep(0.25)
     if dry_run:
-        sys.stdout.write(f"dry-run: {agent} {tab} --if {cond or state}\n")
+        how = f"--if {cond}" if cond else f"unconditional ({state}; no --if done in hc)"
+        sys.stdout.write(f"dry-run: {agent} {tab} {how}\n")
         return 0
     rc = send(state, cond)
     if rc == BUSY:
@@ -548,27 +578,7 @@ def wait_and_send(
             )
         return None
 
-    while True:
-        rc = stop()
-        if rc is not None:
-            return rc
-        try:
-            current_agent, state = recipient()
-        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
-            return close("gone", 1, f"refused: {exc}; nothing typed")
-        if current_agent != agent:
-            return close(
-                "changed", CHANGED, "refused: foreground agent changed while queued"
-            )
-        cond = condition(state)
-        if cond is not None:
-            # Re-check right before typing: hc get can take a moment.
-            rc = stop()
-            if rc is not None:
-                return rc
-            if send(state, cond) == 0:
-                return close("delivered", 0, f"delivered: {send_id}")
-            continue  # status_mismatch or a late blocked dialog: nothing typed
+    def wait_slice(state: str) -> None:
         remaining = expires - monotonic()
         if state == "working":
             subprocess.run(
@@ -588,6 +598,63 @@ def wait_and_send(
             sleep(min(POLL, max(0.0, expires - monotonic()), 1.0))
         else:
             sleep(min(POLL, max(0.0, expires - monotonic())))
+
+    class Terminated(Exception):
+        pass
+
+    def terminate(signum, _frame):
+        raise Terminated(signal.Signals(signum).name)
+
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
+    failures = 0
+    try:
+        while True:
+            rc = stop()
+            if rc is not None:
+                return rc
+            try:
+                current_agent, state = recipient()
+                failures = 0
+            except ValueError as exc:
+                if not isinstance(exc, json.JSONDecodeError):
+                    return close("gone", 1, f"{exc}; nothing typed")
+                failures += 1
+                error = exc
+            except (OSError, subprocess.CalledProcessError) as exc:
+                failures += 1
+                error = exc
+            if failures:
+                # Ride out an hc restart or hiccup; give up after repeated failures.
+                if failures >= 5:
+                    return close(
+                        "gone", 1, f"refused: hc get failed: {error}; nothing typed"
+                    )
+                sleep(min(POLL, max(0.0, expires - monotonic())))
+                continue
+            if current_agent != agent:
+                return close(
+                    "changed", CHANGED, "refused: foreground agent changed while queued"
+                )
+            cond = condition(state)
+            if cond is not None:
+                # Re-check right before typing: hc get can take a moment.
+                rc = stop()
+                if rc is not None:
+                    return rc
+                try:
+                    sent = send(state, cond)
+                except subprocess.CalledProcessError as exc:
+                    return close("gone", 1, f"refused: hc send failed: {exc}")
+                if sent == 0:
+                    return close("delivered", 0, f"delivered: {send_id}")
+                continue  # status_mismatch or a late blocked dialog: nothing typed
+            wait_slice(state)
+    except (Terminated, KeyboardInterrupt) as exc:
+        name = str(exc) or "SIGINT"
+        return close(
+            "cancelled", CANCELLED, f"cancelled: {send_id} ({name})", reason=name
+        )
 
 
 if __name__ == "__main__":
