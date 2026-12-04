@@ -40,7 +40,7 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
   writes for itself. `shadowed_by` accepts a fallback copy while `~/.claude/settings.json`
   renders the key, because the settings file wins.
 - `allowlist`: key paths the harness writes itself, each with a cited reason.
-- `deferred`: key paths a named stacked G32 layer brings under management. They print as notes.
+- `deferred`: key paths a named stacked G32 layer brings under management. They print as `WARN` lines naming the layer, and that layer removes the entry.
 
 Findings name the key path, never the value:
 

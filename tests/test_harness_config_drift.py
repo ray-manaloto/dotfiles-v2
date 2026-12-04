@@ -215,3 +215,33 @@ def test_repo_manifest_targets_order_settings_first():
     for i, target in enumerate(manifest["targets"]):
         if "shadowed_by" in target:
             assert target["shadowed_by"]["file"] in files[:i]
+
+
+def test_deferred_keys_print_as_warn_with_layer(tmp_path, monkeypatch, capsys):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    settings: dict[str, Any] = dict(common, enabledPlugins={"p@m": True}, theme="dark")
+    home, status, manifest, reviewer = _fixture(tmp_path, settings)
+    manifest["deferred"] = [
+        {
+            "file": S,
+            "path": ["theme"],
+            "layer": "G32-2",
+            "reason": "guest onboarding default",
+        }
+    ]
+    paths = {"m": tmp_path / "m.json", "r": tmp_path / "r.json"}
+    paths["m"].write_text(json.dumps(manifest))
+    paths["r"].write_text(json.dumps(reviewer))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(hcd, "dot_status", lambda _home: status)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["x", "--manifest", str(paths["m"]), "--reviewer-plugins", str(paths["r"])],
+    )
+    assert hcd.main() == 0
+    assert (
+        f"harness-config-drift: WARN {S}: theme (deferred to G32-2)"
+        in capsys.readouterr().out
+    )

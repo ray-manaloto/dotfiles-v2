@@ -87,6 +87,24 @@
       "path": ["skillOverrides"],
       "layer": "G32-3",
       "reason": "Ten `off` overrides for hash-suffixed memory-index-curation command skills whose source no longer exists; G32-3 manages or retires skill overrides with the skill set."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["theme"],
+      "layer": "G32-2",
+      "reason": "Hand-set in proj-* guests (proj-cpp-core, proj-knowledge-base-v2) and rendered by no guest fragment; G32-2 renders guest onboarding defaults (theme) and removes this entry."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["agentPushNotifEnabled"],
+      "layer": "G32-2",
+      "reason": "Hand-set in proj-* guests (proj-cpp-core, proj-knowledge-base-v2) and rendered by no guest fragment; G32-2 renders guest onboarding defaults (agentPushNotifEnabled) and removes this entry."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["inputNeededNotifEnabled"],
+      "layer": "G32-2",
+      "reason": "Hand-set in proj-* guests (proj-cpp-core, proj-knowledge-base-v2) and rendered by no guest fragment; G32-2 renders guest onboarding defaults (inputNeededNotifEnabled) and removes this entry."
     }
   ]
 }

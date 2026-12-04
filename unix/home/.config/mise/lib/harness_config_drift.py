@@ -14,7 +14,7 @@ it walks each governed live file in assets/harness-config.json and fails on
   source       a fragment `mise dot status` resolved outside this checkout's config dir, so the
                verdict would describe another checkout
 
-`deferred` entries (a stacked G32 layer brings them under management) print as notes and pass.
+`deferred` entries (a stacked G32 layer brings them under management) print as WARN lines naming their layer and pass.
 Only key paths are printed, never values. Stdlib only; HOME and MISE_CONFIG_DIR select the
 home and config dir, so a scratch HOME exercises the check without touching the live one.
 """
@@ -333,7 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         _err(f"{PREFIX}: FAIL internal error ({type(exc).__name__}: {exc}); no verdict")
         return 1
     for note in notes:
-        _out(f"{PREFIX}: note {note}")
+        level = "WARN" if "(deferred to " in note else "note"
+        _out(f"{PREFIX}: {level} {note}")
     if failures:
         for line in failures:
             _err(f"{PREFIX}: FAIL {line}")
