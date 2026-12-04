@@ -16,9 +16,15 @@ before="$(g rev-parse --verify -q HEAD)" || {
 short() { printf '%.12s' "$1"; }
 
 # The guest image has timeout; a host without it (the tests on macOS) fetches unbounded.
-bound=()
-if command -v timeout >/dev/null; then bound=(timeout 120); fi
-if ! GIT_TERMINAL_PROMPT=0 "${bound[@]}" git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin; then
+fetch() { GIT_TERMINAL_PROMPT=0 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin; }
+if command -v timeout >/dev/null; then
+	fetched=false
+	GIT_TERMINAL_PROMPT=0 timeout 120 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin && fetched=true
+else
+	fetched=false
+	fetch && fetched=true
+fi
+if [[ ${fetched} != true ]]; then
 	say "skipped: fetch origin failed (still at $(short "${before}"))"
 	exit 0
 fi

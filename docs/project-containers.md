@@ -120,7 +120,7 @@ Otherwise it leaves the working tree, branch and local commits untouched (only t
 move, from the fetch, which has a 120 second limit) and prints one `project checkout:` line with the
 reason (`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,
 `skipped: rebase-merge in progress`, `skipped: fetch origin failed`, `skipped: origin/main does not exist`,
-or `git refused the fast-forward: <git's message>`, for example when an ignored local file would be overwritten) or `already current at <sha>`; a
+or `skipped: git refused the fast-forward: <git's message>`, for example when an ignored local file would be overwritten) or `already current at <sha>`; a
 fast-forward prints the before and after sha. A skip never fails the sync.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
