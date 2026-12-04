@@ -36,6 +36,12 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.directories."/etc/gha-runner"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
 [bootstrap.files."/etc/gha-runner/runner.json"]
 os = "linux"
 source = "assets/pc/runner.json"
@@ -95,6 +101,12 @@ mode = "0644"
 [bootstrap.files."/usr/local/sbin/gha-slot"]
 os = "linux"
 source = "assets/pc/gha-slot"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.directories."/etc/cdi"]
+os = "linux"
 owner = "root"
 group = "root"
 mode = "0755"

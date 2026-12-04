@@ -2641,30 +2641,42 @@ def _check_flag_fetch_env(
     return errors
 
 
-# Directories every target already has, so a [bootstrap.files] entry inside one needs no declaration.
+# Directories every target already has (or an installed package owns), so a [bootstrap.files] entry
+# inside one needs no declaration.
 _BOOTSTRAP_STANDARD_PARENTS = frozenset(
     {
-        "/",
         "/etc",
         "/etc/apt/apt.conf.d",
         "/etc/modules-load.d",
         "/etc/profile.d",
         "/etc/sysctl.d",
         "/etc/systemd/system",
-        # Owned by an installed package (sudo, zsh, ufw) or provisioned on pc before mise manages files in it.
-        "/etc/sudoers.d",
-        "/etc/zsh",
-        "/etc/ufw",
-        "/etc/gha-runner",
-        "/etc/cdi",
         "/usr/local/bin",
         "/usr/local/sbin",
-        "/var/lib",
         "~",
         "~/.config",
         "~/.local/bin",
+        # Created by the sudo, zsh and ufw packages, which apply before files.
+        "/etc/sudoers.d",
+        "/etc/zsh",
+        "/etc/ufw",
     }
 )
+
+
+def _bootstrap_scope(entry: object) -> tuple[frozenset[str] | None, str]:
+    """`(os selector or None for every OS, phase)` of a [bootstrap.files|directories] entry."""
+    if not isinstance(entry, dict):
+        return None, ""
+    raw_os = entry.get("os")
+    selector = (
+        frozenset([raw_os])
+        if isinstance(raw_os, str)
+        else frozenset(str(o) for o in raw_os)
+        if isinstance(raw_os, list)
+        else None
+    )
+    return selector, str(entry.get("phase", ""))
 
 
 def _check_bootstrap_file_parents(
@@ -2672,12 +2684,13 @@ def _check_bootstrap_file_parents(
 ) -> list[str]:
     """mise creates no missing parent for a [bootstrap.files] target (apply fails with ENOENT).
 
-    Every file's parent must be a standard directory or be declared in [bootstrap.directories], or be
-    an ancestor of a declared directory (mise creates those like `mkdir -p`). Declarations are pooled
-    across all configs because the container phases and the pc config layer on one another.
+    Every file's parent must be a standard directory or be declared in [bootstrap.directories] (or be an
+    ancestor of a declared directory, which mise creates like `mkdir -p`). A declaration only counts for a
+    file on the same OS and in the same phase. Declarations are pooled across configs because the container
+    phases and the pc config layer on one another.
     """
-    files: dict[str, list[str]] = {}
-    declared: set[str] = set()
+    files: list[tuple[str, str, frozenset[str] | None, str]] = []
+    declared: list[tuple[str, frozenset[str] | None, str]] = []
     for cfg_file in config_paths:
         try:
             data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
@@ -2689,24 +2702,31 @@ def _check_bootstrap_file_parents(
         rel = cfg_file.relative_to(repo_root).as_posix()
         dirs = boot.get("directories")
         if isinstance(dirs, dict):
-            declared.update(str(d).rstrip("/") or "/" for d in dirs)
+            for path, entry in dirs.items():
+                scope_os, phase = _bootstrap_scope(entry)
+                declared.append((str(path).rstrip("/") or "/", scope_os, phase))
         entries = boot.get("files")
         if isinstance(entries, dict):
-            for target in entries:
-                files.setdefault(rel, []).append(str(target))
-    covered = set(_BOOTSTRAP_STANDARD_PARENTS)
-    for directory in declared:
-        covered.add(directory)
-        covered.update(str(p) for p in PurePosixPath(directory).parents)
+            for target, entry in entries.items():
+                scope_os, phase = _bootstrap_scope(entry)
+                files.append((rel, str(target), scope_os, phase))
     errors: list[str] = []
-    for rel, targets in sorted(files.items()):
-        for target in targets:
-            parent = str(PurePosixPath(target).parent)
-            if parent not in covered:
-                errors.append(
-                    f"config-hygiene: {rel}: [bootstrap.files.{target!r}] parent {parent} is neither a "
-                    "standard directory nor declared in [bootstrap.directories]; mise does not create it"
-                )
+    for rel, target, file_os, file_phase in sorted(files):
+        parent = str(PurePosixPath(target).parent)
+        if parent in _BOOTSTRAP_STANDARD_PARENTS:
+            continue
+        covered = any(
+            (parent == path or parent in {str(p) for p in PurePosixPath(path).parents})
+            and phase == file_phase
+            and (dir_os is None or (file_os is not None and file_os <= dir_os))
+            for path, dir_os, phase in declared
+        )
+        if not covered:
+            errors.append(
+                f"config-hygiene: {rel}: [bootstrap.files.{target!r}] parent {parent} is neither a "
+                "standard directory nor declared in [bootstrap.directories] for the same os and phase; "
+                "mise does not create it"
+            )
     return errors
 
 
