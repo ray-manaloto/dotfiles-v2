@@ -5850,6 +5850,101 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+# Keys that exactly one managed Claude settings fragment may set: two merge fragments that
+# set one key leave one of them drifted for good (mise `merge` entries).
+_CLAUDE_SINGLE_OWNER_KEYS = (
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+    "CLAUDE_CODE_PLUGIN_DIRS",
+    "statusLine",
+)
+_WHERE_LINE_MOD = "unix/home/.local/share/claude-mods/where-line"
+
+
+def _expected_subagent_cap(home: Path) -> str:
+    """16 on the Mac host, 20 on every guest and on pc (owner ruling 2026-12-04)."""
+    is_vm = (
+        home / ".config/dotfiles-v2/vm-env.sh"
+    ).is_file() or "vm" in os.environ.get("MISE_ENV", "").split(",")
+    return "16" if sys.platform == "darwin" and not is_vm else "20"
+
+
+def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
+    """One fragment owns the cap, PLUGIN_DIRS and statusLine; the where-line mod is
+    complete; live, every CLAUDE_CODE_PLUGIN_DIRS entry is a mod, statusLine is set and
+    the cap matches the host."""
+    errors: list[str] = []
+    assets = repo_root / "unix/home/.config/mise/assets/claude"
+    owners: dict[str, list[str]] = {k: [] for k in _CLAUDE_SINGLE_OWNER_KEYS}
+    for frag in sorted([*assets.glob("*.json"), *assets.glob("*.json.tera")]):
+        text = frag.read_text(encoding="utf-8")
+        for key in _CLAUDE_SINGLE_OWNER_KEYS:
+            if f'"{key}"' in text:
+                owners[key].append(frag.name)
+    for key, names in owners.items():
+        if len(names) != 1:
+            errors.append(
+                f"claude-where-line: {key} must be set by exactly one fragment under "
+                f"assets/claude, found {names or 'none'}"
+            )
+    for name in owners["CLAUDE_CODE_PLUGIN_DIRS"]:
+        if "/claude-mods/where-line" not in (assets / name).read_text(encoding="utf-8"):
+            errors.append(
+                f"claude-where-line: {name} sets CLAUDE_CODE_PLUGIN_DIRS without the where-line mod"
+            )
+    mod = repo_root / _WHERE_LINE_MOD
+    for rel in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.tsx"):
+        if not (mod / rel).is_file():
+            errors.append(f"claude-where-line: {_WHERE_LINE_MOD}/{rel} is missing")
+    helper = repo_root / "unix/home/.local/bin/claude-where"
+    if not os.access(helper, os.X_OK):
+        errors.append(
+            "claude-where-line: unix/home/.local/bin/claude-where is missing or not executable"
+        )
+    if errors or _live_host_skipped():
+        return errors, (
+            _skip_reason(
+                "managed fragments and the where-line mod verified; live not probed"
+            )
+            if not errors
+            else ""
+        )
+
+    home = Path.home()
+    try:
+        live = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [
+            f"claude-where-line: cannot read ~/.claude/settings.json: {exc}; run `mise dot apply`"
+        ], ""
+    env = live.get("env") if isinstance(live, dict) else None
+    env = env if isinstance(env, dict) else {}
+    entries = [e for e in str(env.get("CLAUDE_CODE_PLUGIN_DIRS", "")).split(":") if e]
+    for entry in entries:
+        if not (Path(entry) / ".claude-plugin/plugin.json").is_file():
+            errors.append(
+                f"claude-where-line: CLAUDE_CODE_PLUGIN_DIRS entry {entry} has no .claude-plugin/plugin.json"
+            )
+    if not any(e.rstrip("/").endswith("/claude-mods/where-line") for e in entries):
+        errors.append(
+            "claude-where-line: CLAUDE_CODE_PLUGIN_DIRS does not load the where-line mod; run `mise dot apply`"
+        )
+    status_line = live.get("statusLine") if isinstance(live, dict) else None
+    if not (isinstance(status_line, dict) and status_line.get("command")):
+        errors.append(
+            "claude-where-line: ~/.claude/settings.json has no statusLine command; run `mise dot apply`"
+        )
+    want = _expected_subagent_cap(home)
+    got = env.get("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS")
+    if got != want:
+        errors.append(
+            f"claude-where-line: CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS={got!r}, expected {want!r} on this host; run `mise dot apply`"
+        )
+    return (
+        errors,
+        f"one owner per key, where-line mod present, live PLUGIN_DIRS resolve, cap {want}",
+    )
+
+
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
 _MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "hermes", "opencode", "zcode"}
 
@@ -6455,22 +6550,25 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
         sys.platform != "darwin"
         or (home / ".config" / "dotfiles-v2" / "vm-env.sh").is_file()
     )
-    live = [
-        f"reviewer-plugins: {e}"
-        for e in lib.check(
-            manifest, home, require_connected=False, plugins_only=plugins_only
-        )
-    ]
+    found = lib.check(
+        manifest, home, require_connected=False, plugins_only=plugins_only
+    )
+    # A degraded remote catalog read (G13) is reported with the pass, never as drift.
+    degraded = "".join(f"; {e}" for e in found if lib.is_advisory(e))
+    live = [f"reviewer-plugins: {e}" for e in found if not lib.is_advisory(e)]
     if live:
+        # Drift fails the check; keep the advisory beside it so the unverified remote plugins show.
+        live += [f"reviewer-plugins: {e}" for e in found if lib.is_advisory(e)]
         live.append(
             "reviewer-plugins: run `mise run bootstrap:reviewer-plugins` to sync plugins"
         )
         return live, ""
     if plugins_only:
-        return [], "applicable harness plugin checks passed"
+        return [], f"applicable harness plugin checks passed{degraded}"
     return (
         [],
-        "applicable harness plugin and Repowise checks passed (Claude MCP sign-in: see reviewer-plugins-auth)",
+        "applicable harness plugin and Repowise checks passed (Claude MCP sign-in: see reviewer-plugins-auth)"
+        + degraded,
     )
 
 
@@ -8262,6 +8360,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
+    sub.add_parser("claude-where-line")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
     sub.add_parser("agents-config-links")
@@ -8616,6 +8715,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.cmd == "post-commit-advisory":
         return post_commit_advisory(repo_root)
+    if args.cmd == "claude-where-line":
+        errs, msg = check_claude_where_line(repo_root)
+        return _report("claude-where-line", errs, msg)
 
     return 1
 
