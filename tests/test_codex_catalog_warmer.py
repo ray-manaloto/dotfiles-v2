@@ -125,7 +125,7 @@ GOOD = """
 program = "/usr/bin/env"
 args = ["mise", "run", "--skip-tools", "codex:catalog-warm"]
 run_at_load = true
-start_interval = 1800
+start_interval = 600
 environment = { HOME = "{{ env.HOME }}", PATH = "/usr/bin:/bin" }
 stdout_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
 stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
@@ -136,7 +136,7 @@ stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
     "agent, needle",
     [
         (None, "not declared"),
-        (GOOD.replace("1800", "21600"), "start_interval"),
+        (GOOD.replace("600", "21600"), "start_interval"),
         (GOOD.replace('"codex:catalog-warm"', '"codex:other"'), "codex:catalog-warm"),
         (
             GOOD.replace('"/usr/bin/env"', '"/bin/bash"').replace(
@@ -189,7 +189,12 @@ def _run_warm(
 def test_warm_runs_the_exact_command_when_cache_is_stale(scratch, tmp_path) -> None:
     _cache(scratch / ".codex", age=timedelta(hours=4))
     argv_log = tmp_path / "argv"
-    _stub_codex(tmp_path / "bin", f'echo "$@" > {argv_log}\n')
+    cache_file = scratch / ".codex/cache/remote_plugin_catalog/d372b85f895ae144.json"
+    fresh = '{"schema_version":1,"fetched_at":"2026-12-04T11:59:00Z","plugins":[]}'
+    _stub_codex(
+        tmp_path / "bin",
+        f"echo \"$@\" > {argv_log}\necho '{fresh}' > {cache_file}\n",
+    )
     proc = _run_warm(scratch, tmp_path / "bin")
     assert proc.returncode == 0, proc.stderr
     assert argv_log.read_text().strip() == "plugin list -m openai-curated-remote"
@@ -198,8 +203,24 @@ def test_warm_runs_the_exact_command_when_cache_is_stale(scratch, tmp_path) -> N
     assert "warmed" in (state / "warm.log").read_text()
 
 
+def test_warm_logs_noop_when_codex_writes_no_newer_cache(scratch, tmp_path) -> None:
+    _cache(scratch / ".codex", age=timedelta(hours=4))
+    _stub_codex(tmp_path / "bin", "exit 0\n")
+    assert _run_warm(scratch, tmp_path / "bin").returncode == 0
+    log = (scratch / ".local/state/dotfiles-v2/codex-catalog-warm/warm.log").read_text()
+    assert "noop" in log and "warmed" not in log
+
+
+def test_warm_refetches_when_fetched_at_is_in_the_future(scratch, tmp_path) -> None:
+    _cache(scratch / ".codex", age=-timedelta(days=30))
+    argv_log = tmp_path / "argv"
+    _stub_codex(tmp_path / "bin", f"echo ran > {argv_log}\n")
+    assert _run_warm(scratch, tmp_path / "bin").returncode == 0
+    assert argv_log.exists()
+
+
 def test_warm_skips_when_cache_is_fresh(scratch, tmp_path) -> None:
-    _cache(scratch / ".codex", age=timedelta(minutes=30))
+    _cache(scratch / ".codex", age=timedelta(minutes=175))
     argv_log = tmp_path / "argv"
     _stub_codex(tmp_path / "bin", f"echo ran > {argv_log}\n")
     proc = _run_warm(scratch, tmp_path / "bin")

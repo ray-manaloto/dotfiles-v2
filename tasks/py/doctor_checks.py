@@ -5323,7 +5323,7 @@ def check_codex_catalog_cache(
 
 CODEX_CATALOG_WARMER_AGENT = "codex-catalog-warmer"
 CODEX_CATALOG_WARMER_TASK = "codex:catalog-warm"
-CODEX_CATALOG_WARMER_INTERVAL_S = (900, 3600)  # inclusive; Codex's TTL is 3 h
+CODEX_CATALOG_WARMER_INTERVAL_S = (300, 1800)  # inclusive; Codex's TTL is 3 h
 
 
 def check_codex_catalog_warmer(repo_root: Path) -> list[str]:

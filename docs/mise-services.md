@@ -104,8 +104,8 @@ moved under mise one group at a time.
 plugin catalog (`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` field) for 3 hours, and
 `codex plugin list -m openai-curated-remote` refetches it synchronously when it is older: about 140 s, longer than the
 lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Codex has no flag to force a refresh, so
-every 30 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
-170 minutes old, takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
+every 10 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
+181 minutes old (just past the TTL; the run then fetches and writes the cache, so the stale window is at most ~13 minutes), takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
 Log, lock and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
 declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only). Apply with
 `mise run host:services` on the Mac and `vm:up` in the VM.

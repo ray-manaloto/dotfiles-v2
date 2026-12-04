@@ -11,6 +11,7 @@ expired; it holds a lock so runs never overlap, and it touches no credentials (C
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import re
@@ -23,7 +24,8 @@ from pathlib import Path
 MARKETPLACE = "openai-curated-remote"
 COMMAND = ["codex", "plugin", "list", "-m", MARKETPLACE]
 # Codex's cache TTL is 3 h; call it only when the cache is this old (a fresh one makes the call a no-op).
-REFRESH_AFTER = timedelta(minutes=170)
+REFRESH_AFTER = timedelta(minutes=181)
+FUTURE_SKEW = timedelta(minutes=5)
 DEFAULT_TIMEOUT_S = 900
 LOG_LIMIT_BYTES = 512 * 1024
 LOG_KEEP_BYTES = 64 * 1024
@@ -32,7 +34,10 @@ _FETCHED_AT = re.compile(rb'"fetched_at"\s*:\s*"([^"]+)"')
 
 def _now() -> datetime:
     raw = os.environ.get("CODEX_CATALOG_WARM_NOW")
-    return datetime.fromisoformat(raw) if raw else datetime.now(timezone.utc)
+    if not raw:
+        return datetime.now(timezone.utc)
+    stamp = datetime.fromisoformat(raw)
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
 def parse_stamp(text: str) -> datetime:
@@ -65,6 +70,11 @@ def newest_fetch(codex_home: Path) -> datetime | None:
         if newest is None or stamp > newest:
             newest = stamp
     return newest
+
+
+def _killpg(pid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pid, sig)
 
 
 def _log(state: Path, message: str) -> None:
@@ -100,6 +110,10 @@ def main() -> int:
     fetched = newest_fetch(codex_home)
     if fetched is not None:
         age = _now() - fetched
+        if age < -FUTURE_SKEW:
+            # A fetched_at in the future never expires: refetch instead of skipping forever.
+            _log(state, "warn: cache fetched_at is in the future; refetching")
+            age = REFRESH_AFTER
         if age < REFRESH_AFTER:
             _log(state, f"skip: cache fresh ({int(age.total_seconds() // 60)} min old)")
             return 0
@@ -127,12 +141,13 @@ def main() -> int:
     try:
         _, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGTERM)
+        _killpg(proc.pid, signal.SIGTERM)
         try:
             proc.communicate(timeout=10)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            _killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=5)
         _log(state, f"failed: timed out after {timeout:.0f}s ({before})")
         return 1
     seconds = (datetime.now(timezone.utc) - started).total_seconds()
@@ -145,7 +160,12 @@ def main() -> int:
             f"failed: exit {proc.returncode} after {seconds:.0f}s ({before}): {tail}",
         )
         return 1
-    _log(state, f"warmed: {seconds:.0f}s ({before})")
+    after = newest_fetch(codex_home)
+    if after is not None and (fetched is None or after > fetched):
+        _log(state, f"warmed: {seconds:.0f}s ({before})")
+    else:
+        # Codex exited 0 but wrote no newer cache: it judged the cache still fresh (TTL not yet reached).
+        _log(state, f"noop: cache not refreshed after {seconds:.0f}s ({before})")
     return 0
 
 
