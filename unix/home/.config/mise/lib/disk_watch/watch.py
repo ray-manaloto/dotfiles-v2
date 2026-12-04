@@ -161,7 +161,9 @@ def alert(
     return record, failed
 
 
-QUIET_NS = 4 * 3600 * 1_000_000_000
+# Below monit's own `repeat every 240 cycles` (4 h): the stamp is taken after mise start-up, which is slow under
+# load, so a 4 h window would swallow monit's next repeat and make the warnings 8 h apart.
+QUIET_NS = 3 * 3600 * 1_000_000_000 + 1800 * 1_000_000_000
 
 
 def probe_slow(

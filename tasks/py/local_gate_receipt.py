@@ -95,23 +95,52 @@ def matches(receipt: Path, head: str) -> bool:
         return False
 
 
-def slotted(command: list[str]) -> list[str]:
-    """Run pytest inside a shared gate:slot lane unless one is already held (or CI).
+SUITE_SLOTTED_ENV = "DOTFILES_SUITE_SLOTTED"
 
-    A bare `uv run pytest -n auto` (a targeted `py:test`, a pre-commit hook) used every core regardless of how many
-    other agents were testing; five concurrent runs took the Mac to a load of 120 on 12 cores. gate_slot caps the
-    lanes and sets PYTEST_XDIST_AUTO_NUM_WORKERS for `-n auto`. DOTFILES_GATE_NO_AUTO_SLOT=1 opts out."""
-    if (
-        os.environ.get("DOTFILES_GATE_HELD")
-        or os.environ.get("CI")
-        or os.environ.get("DOTFILES_GATE_NO_AUTO_SLOT") == "1"
-    ):
+
+def slot_wanted() -> bool:
+    """False on CI and when DOTFILES_GATE_NO_AUTO_SLOT=1 opts out."""
+    return not (
+        os.environ.get("CI") or os.environ.get("DOTFILES_GATE_NO_AUTO_SLOT") == "1"
+    )
+
+
+def slotted(command: list[str]) -> list[str]:
+    """The command run inside a shared gate:slot lane, which caps `-n auto` through PYTEST_XDIST_AUTO_NUM_WORKERS.
+
+    A bare `uv run pytest -n auto` (a targeted `py:test`, a hook) used every core however many other agents were
+    testing: five concurrent runs took the Mac to a load of 120 on 12 cores. Inside a lane that is already held,
+    gate_slot admits a nested call with a cheap exec; a stale marker re-acquires. Unchanged on CI or with
+    DOTFILES_GATE_NO_AUTO_SLOT=1."""
+    if not slot_wanted():
         return command
     gate = Path(__file__).resolve().with_name("gate_slot.py")
     return [sys.executable, "-I", "-B", str(gate), "--label", "py:test", "--", *command]
 
 
+def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
+    """Re-exec `suite` under a lane before the receipt lock is taken, so a queued run never holds that lock.
+    Skipped when the run would only report an existing receipt."""
+    if os.environ.get(SUITE_SLOTTED_ENV) == "1" or not slot_wanted():
+        return
+    if not pytest_args and matches(receipt, clean_head(repo_root)):
+        return
+    os.environ[SUITE_SLOTTED_ENV] = "1"
+    argv = slotted(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).resolve()),
+            "suite",
+            *pytest_args,
+        ]
+    )
+    os.execv(argv[0], argv)
+
+
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
+    enter_slot(receipt, pytest_args, repo_root)
     command = [
         "uv",
         "run",
@@ -139,18 +168,18 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         )
     ):
         return subprocess.run(
-            slotted(command), close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root
         ).returncode
     head = clean_head(repo_root)
     if not head or hidden_input_error(repo_root):
         return subprocess.run(
-            slotted(command), close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root
         ).returncode
     try:
         lock = receipt.with_suffix(".lock").open("a")
     except OSError:
         return subprocess.run(
-            slotted(command), close_fds=False, check=False, cwd=repo_root
+            command, close_fds=False, check=False, cwd=repo_root
         ).returncode
     with lock:
         try:
@@ -161,16 +190,14 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             )
         except OSError:
             return subprocess.run(
-                slotted(command), close_fds=False, check=False, cwd=repo_root
+                command, close_fds=False, check=False, cwd=repo_root
             ).returncode
         if matches(receipt, head) and clean_head(repo_root) == head:
             sys.stdout.write(f"Full pytest already passed for {head}.\n")
             return 0
         env = os.environ.copy()
         env.pop("UV_WORKING_DIR", None)
-        subprocess.run(
-            slotted(command), close_fds=False, check=True, cwd=repo_root, env=env
-        )
+        subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
         if clean_head(repo_root) != head:
             sys.exit(
                 "Worktree or HEAD changed during pytest. Run it on the new clean head."
@@ -391,10 +418,14 @@ if __name__ == "__main__":
     arguments = sys.argv[1:]
     if (
         not arguments
-        or arguments[0] not in ("run", "suite", "check", "push")
-        or (arguments[0] != "suite" and len(arguments) != 1)
+        or arguments[0] not in ("run", "suite", "check", "push", "slot")
+        or (arguments[0] not in ("suite", "slot") and len(arguments) != 1)
+        or (arguments[0] == "slot" and len(arguments) < 2)
     ):
-        sys.exit("usage: local_gate_receipt.py run|suite|check|push")
+        sys.exit("usage: local_gate_receipt.py run|suite|check|push|slot <command>...")
+    if arguments[0] == "slot":
+        wrapped = slotted(arguments[1:])
+        os.execvp(wrapped[0], wrapped)
     try:
         sys.exit(main(arguments[0], arguments[1:]))
     except (OSError, subprocess.CalledProcessError, ElementTree.ParseError) as exc:

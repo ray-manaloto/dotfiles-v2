@@ -153,7 +153,7 @@ check filesystem data with path /System/Volumes/Data
 # The probe runs the task file directly (no `mise run` start-up, the slow part at high load). A real failure of
 # disk:log exits 1 and is a disk alert. A timeout kill (status 9, measured in monit.log on 2026-12-04 at load 120 on
 # 12 cores) or any other status above 1 says the host is overloaded, not that the disk is filling: it goes to
-# monit:probe-slow, a differently titled warning recorded in probe-slow.json and posted at most once per 4 hours.
+# monit:probe-slow, a differently titled warning recorded in probe-slow.json and posted at most once per 3.5 hours.
 check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" with timeout 90 seconds
     if status == 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
         repeat every 240 cycles

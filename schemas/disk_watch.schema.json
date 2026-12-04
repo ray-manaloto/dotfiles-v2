@@ -127,10 +127,11 @@
         },
         "notified": {
           "type": "boolean",
-          "description": "True when this event posted the notification; at most one per quiet window (4 hours)."
+          "description": "True when this event posted the notification; at most one per quiet window (3.5 hours, under monit's 4 hour repeat)."
         },
         "last_notified_unix_ns": {
           "type": ["integer", "null"],
+          "minimum": 0,
           "description": "When the notification last went out; null when none has."
         }
       }

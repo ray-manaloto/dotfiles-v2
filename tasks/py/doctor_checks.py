@@ -7396,13 +7396,18 @@ def _load_top_worktrees(family: str) -> list[str]:
             except ValueError:
                 continue
     totals: dict[str, float] = {}
+    deadline = (
+        time.monotonic() + 20.0
+    )  # lsof is slowest exactly when this runs; stay inside the doctor timeout
     for cpu, pid in sorted(rows, reverse=True)[:HOST_LOAD_TOP]:
+        if time.monotonic() > deadline:
+            break
         try:
             cwd = subprocess.run(
                 ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=4,
                 check=False,
                 stdin=subprocess.DEVNULL,
             ).stdout

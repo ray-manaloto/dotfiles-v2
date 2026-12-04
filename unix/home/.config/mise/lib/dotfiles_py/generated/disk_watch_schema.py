@@ -211,9 +211,9 @@ class ProbeSlow(BaseModel):
     """
     notified: StrictBool
     """
-    True when this event posted the notification; at most one per quiet window (4 hours).
+    True when this event posted the notification; at most one per quiet window (3.5 hours, under monit's 4 hour repeat).
     """
-    last_notified_unix_ns: StrictInt | None
+    last_notified_unix_ns: Annotated[StrictInt | None, Field(ge=0)]
     """
     When the notification last went out; null when none has.
     """
