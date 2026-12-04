@@ -236,6 +236,41 @@ def test_done_antigravity_takes_doorbell(env, when_idle):
     assert [c for c in env.lines("calls.jsonl") if c[0] == "interrupt"] == []
 
 
+def test_interrupt_working_antigravity_then_doorbell(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--interrupt",
+        states=["working", "done"],
+        app="antigravity",
+    )
+    assert result.returncode == 0, result.stderr
+    assert [c for c in env.lines("calls.jsonl") if c[0] == "interrupt"] == [
+        ["interrupt", "t1"]
+    ]
+    (typed,) = env.lines("typed.jsonl")
+    assert "--if" not in typed and typed[-1].startswith("Wake doorbell: read ")
+
+
+@pytest.mark.parametrize(
+    ("state", "plan"),
+    [("done", "would send now"), ("working", "would wait until idle or done")],
+)
+def test_when_idle_dry_run_names_the_plan(env, state, plan):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--dry-run",
+        states=[state],
+        app="antigravity",
+    )
+    assert result.returncode == 0, result.stderr
+    assert plan in result.stdout
+
+
 def test_working_antigravity_stays_queued(env):
     result = env.run(
         "t1", "--file", str(env.message), states=["working"], app="antigravity"

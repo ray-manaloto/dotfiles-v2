@@ -441,9 +441,12 @@ def main() -> int:
     agent, state = recipient()
     if args.when_idle:
         if dry_run:
-            sys.stdout.write(
-                f"dry-run: {agent} {tab} is {state}; would wait until idle\n"
+            plan = (
+                "would send now"
+                if condition(agent, state, True) is not None
+                else "would wait until idle or done"
             )
+            sys.stdout.write(f"dry-run: {agent} {tab} is {state}; {plan}\n")
             return 0
         return wait_and_send(
             tab,
