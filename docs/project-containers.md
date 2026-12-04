@@ -116,9 +116,11 @@ then resumes it and applies bootstrap. Schedule this brief pause with the guest'
 After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin`, then
 `git merge --ff-only origin/main` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
 revert or bisect in progress, has no modified or untracked files, and is 0 ahead and at least 1 behind.
-Otherwise it leaves `/project` untouched and prints one `project checkout:` line with the reason
-(`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,
-`skipped: rebase-merge in progress`, `skipped: fetch origin failed`) or `already current at <sha>`; a
+Otherwise it leaves the working tree, branch and local commits untouched (only the remote-tracking refs
+move, from the fetch, which has a 120 second limit) and prints one `project checkout:` line with the
+reason (`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,
+`skipped: rebase-merge in progress`, `skipped: fetch origin failed`, `skipped: origin/main does not exist`,
+or git's own refusal when an ignored local file would be overwritten) or `already current at <sha>`; a
 fast-forward prints the before and after sha. A skip never fails the sync.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
