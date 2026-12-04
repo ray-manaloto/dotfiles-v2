@@ -2696,6 +2696,7 @@ def test_reviewer_plugins_repo_scope_rejects_drift(
 @pytest.mark.parametrize(
     ("found", "errs_want"),
     [
+        (["DEGRADED: codex remote marketplace r unreachable; not verified: p@r"], []),
         (
             [
                 "DEGRADED: codex remote marketplace r unreachable; not verified: p@r",
