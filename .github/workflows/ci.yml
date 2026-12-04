@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      block_snapshot:
+        description: Hermetic apt proof (G26) - block the Ubuntu archives and skip the layer cache, so apt must use the mirror
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -331,6 +336,23 @@ jobs:
             --max-console-frames 62 \
             </dev/null 2>/dev/null
 
+      # G26 (D87): apt installs from the private, digest-pinned apt mirror. This repository's builds must
+      # pull it; a fork pull request (no package access) falls back to the pinned snapshot with a warning,
+      # never to an unpinned archive.
+      - name: Resolve the apt mirror
+        id: apt-mirror
+        env:
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          policy=require
+          if [[ "${FORK}" == true ]]; then policy=fallback; fi
+          image="$(bash docker/ubuntu/apt-mirror-image.sh --policy "${policy}")"
+          if [[ "${image}" == scratch ]]; then
+            echo "::warning::no access to the private apt mirror (fork pull request); apt installs from the pinned snapshot"
+          fi
+          echo "image=${image}" >> "${GITHUB_OUTPUT}"
+
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
         id: image
@@ -339,6 +361,10 @@ jobs:
           BUILDKIT_PROGRESS: plain
         with:
           context: .
+          build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}
+          # block_snapshot dispatch: cold build with the Ubuntu archives unreachable (the mirror must serve apt).
+          add-hosts: ${{ inputs.block_snapshot && 'snapshot.ubuntu.com:0.0.0.0,archive.ubuntu.com:0.0.0.0,security.ubuntu.com:0.0.0.0,ports.ubuntu.com:0.0.0.0' || '' }}
+          no-cache: ${{ inputs.block_snapshot == true }}
           file: docker/ubuntu/Dockerfile
           platforms: ${{ matrix.platform }}
           push: false

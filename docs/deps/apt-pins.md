@@ -93,6 +93,60 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.
+- **Hermetic apt inputs (G26, [D87](../decisions/decisions-log.md))**: image builds do not read
+  snapshot.ubuntu.com. They install from the private apt mirror
+  `ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:<APT::Snapshot>@sha256:<digest>`, pinned as
+  `ARG APT_MIRROR_IMAGE` in [`docker/ubuntu/Dockerfile`](../../docker/ubuntu/Dockerfile). For each
+  architecture it holds the snapshot's verbatim signed `InRelease` files, the indexes they list, and
+  every `.deb` the build installs, laid out like the snapshot. Each apt `RUN` (llvm-tarball, phase
+  1a-cpp, phase 1a-base) bind-mounts it at `/mirror`.
+  [`apt-sources.sh`](../../unix/home/.config/mise/assets/container/apt-sources.sh) then replaces
+  `ubuntu.sources` with one stanza with `Snapshot: no`. Its base is
+  `file:/mirror/ubuntu/<id>/` (mirror), else `http://HTTPS///snapshot.ubuntu.com/ubuntu/<id>/`
+  (`DOTFILES_APT_CACHE`, pc), else `https://snapshot.ubuntu.com/ubuntu/<id>/`. The script refuses
+  any other apt source, and fails unless `apt-get --print-uris update` lists only that base.
+  Stock sources plus `APT::Snapshot` also fetched the live `archive.ubuntu.com` and
+  `security.ubuntu.com` indexes on every update. Each phase ends with `apt-sources.sh --final`,
+  so the image keeps the pinned https snapshot stanza for `apt-get` at run time. apt still checks
+  the Ubuntu archive signature and every index and `.deb` checksum. A tampered `.deb`, index or
+  `InRelease` in the mirror fails the build. A mirror for another snapshot ID or architecture
+  fails too, and never falls back.
+  - **Who pulls it**: the package is private. CI image builds pull it with `GITHUB_TOKEN`
+    (`packages: read`). [`apt-mirror-image.sh`](../../docker/ubuntu/apt-mirror-image.sh) checks
+    access first. With `--policy require` (this repository's CI) a missing mirror fails the build.
+    With `--policy fallback` (fork pull requests, `container:up` without a ghcr.io login) it prints
+    `scratch` and a warning, and the build installs from the pinned snapshot with the G19
+    preflight and deadline. It never falls back to an unpinned archive.
+  - **Publishing**: the [`apt-mirror`](../../.github/workflows/apt-mirror.yml) workflow (dispatch,
+    or `workflow_call`) is the only reader of the snapshot. Per architecture,
+    `mise run deps:apt-mirror capture --arch <arch> --out <dir>` builds
+    [`docker/apt-mirror/Dockerfile`](../../docker/apt-mirror/Dockerfile). That build runs the
+    image's real phase 1a installs, from the same digests and configs, against the snapshot, and
+    keeps each downloaded `.deb`. `deps:apt-mirror verify` then accepts the tree only if every
+    `InRelease` is signed by the Ubuntu archive key (gpgv), every index matches its `InRelease`
+    checksum and size, and every `.deb` matches its index. Any extra, unlisted or cross-arch file
+    fails it. Next, a cold image build from the tree, with every Ubuntu host blocked, proves the
+    tree is complete. The publish job checks that the package is **private** before the push (a
+    404 fails: a package first pushed by `GITHUB_TOKEN` from this public repository is created
+    public). It pushes the multi-arch index, checks **private** again, and prints the
+    `mise run deps:apt-mirror pin --digest <sha256:...>` line.
+  - **Snapshot errors during a capture**: each downloading step resumes after HTTP 5xx answers,
+    timeouts and connection failures ([`retry.sh`](../../docker/apt-mirror/retry.sh): up to 3
+    retries after 2, 5 and 10 minutes). apt keeps every finished `.deb`, so a retry fetches only
+    the missing ones. Any other failure, or the last attempt's, fails the capture.
+  - **Local seed**: when the workflow cannot reach the snapshot, the owner can publish trees
+    captured elsewhere (`capture` with `DOCKER_CONTEXT` set to a native host of that
+    architecture) with
+    `mise run deps:apt-mirror publish --amd64 <dir> --arm64 <dir>`. It runs the same verification,
+    `Dockerfile.publish` and private-before-and-after checks as the workflow, and logs in to GHCR
+    only inside a throwaway `DOCKER_CONFIG`, using `gh auth token` (it needs `write:packages`).
+    `--dry-run` builds the index into a local OCI tar and prints its digest without pushing.
+  - **Moving the snapshot**: after `deps:apt-pin` moves `APT::Snapshot`, run the apt-mirror
+    workflow on that branch and pin the printed digest in the same pull request. The
+    `apt-mirror-pin` doctor and hk check fails while the mirror tag differs from `APT::Snapshot`,
+    while the digest is a placeholder, or while an apt `RUN` lacks the mount or `apt-sources.sh`.
+    The pc-cuda-only `offload-runtimes` stage inherits llvm-tarball's pinned snapshot source but
+    does not use the mirror yet (G26b).
 - **Snapshot outages fail early and clearly**: snapshot.ubuntu.com sometimes answers
   with 5xx for minutes. The shared `10-retries` apt.conf (and the `-o` flags on the
   Dockerfile's direct `apt-get` lines) sets `Acquire::Retries "8"` with exponential

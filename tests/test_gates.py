@@ -5834,3 +5834,106 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert doc_mod.check_image_build_cache(tmp_path) == [
         "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
     ]
+
+
+_APT_MIRROR_FILES = (
+    "docker/ubuntu/Dockerfile",
+    "docker/apt-mirror/Dockerfile",
+    "unix/home/.config/mise/assets/container/apt-snapshot.conf",
+    "unix/home/.config/mise/assets/container/apt-sources.sh",
+    ".github/workflows/apt-mirror.yml",
+    ".github/workflows/ci.yml",
+)
+
+
+def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
+    """G26/D87: the mirror pin follows APT::Snapshot, every apt RUN uses it, publish checks privacy."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    live = {
+        rel: (repo_root / rel).read_text(encoding="utf-8") for rel in _APT_MIRROR_FILES
+    }
+    snap_match = re.search(r'APT::Snapshot "([^"]+)"', live[_APT_MIRROR_FILES[2]])
+    assert snap_match is not None
+    snap = snap_match.group(1)
+    pinned = f"ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:{snap}@sha256:{'ab' * 32}"
+    live["docker/ubuntu/Dockerfile"] = re.sub(
+        r"^ARG APT_MIRROR_IMAGE=\S+$",
+        f"ARG APT_MIRROR_IMAGE={pinned}",
+        live["docker/ubuntu/Dockerfile"],
+        flags=re.MULTILINE,
+    )
+
+    def errors_for(rel: str = "", old: str = "", new: str = "") -> list[str]:
+        for name, text in live.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if name == rel:
+                assert old in text, old
+                text = text.replace(old, new)
+            path.write_text(text, encoding="utf-8")
+        return doc_mod.check_apt_mirror_pin(tmp_path)
+
+    assert errors_for() == []
+    df = "docker/ubuntu/Dockerfile"
+    # A mirror for another snapshot, a floating tag, or the placeholder digest.
+    assert any(
+        "!= APT::Snapshot" in e
+        for e in errors_for(df, f":{snap}@", ":20200101T000000Z@")
+    )
+    assert any("<64 hex>" in e for e in errors_for(df, f"@sha256:{'ab' * 32}", ""))
+    assert any("placeholder" in e for e in errors_for(df, "ab" * 32, "0" * 64))
+    # An apt RUN without the mirror mount, without apt-sources.sh, or without --final.
+    mount = "RUN --mount=type=bind,from=apt-mirror,target=/mirror \\\n    --mount=type=cache,id=apt-cache-llvm"
+    assert any(
+        "bind-mount" in e
+        for e in errors_for(df, mount, "RUN --mount=type=cache,id=apt-cache-llvm")
+    )
+    assert any(
+        "select the source" in e
+        for e in errors_for(
+            df,
+            "&& bash /tmp/apt/apt-sources.sh /tmp/apt/apt-snapshot.conf /mirror >/dev/null \\\n",
+            "",
+        )
+    )
+    assert any(
+        "--final" in e
+        for e in errors_for(
+            df,
+            "&& bash /tmp/apt/apt-sources.sh --final /tmp/apt/apt-snapshot.conf >/dev/null \\\n",
+            "",
+        )
+    )
+    # The capture must run on the same base image as the build.
+    assert any(
+        "docker/apt-mirror/Dockerfile ubuntu" in e
+        for e in errors_for(
+            "docker/apt-mirror/Dockerfile",
+            "ubuntu:26.10@sha256:29ac",
+            "ubuntu:26.10@sha256:39ac",
+        )
+    )
+    # The publisher checks the package is private before and after the push.
+    wf = ".github/workflows/apt-mirror.yml"
+    after = live[wf].split("push=true", 1)[1]
+    assert "--expect private" in after
+    assert any(
+        "before and after" in e
+        for e in errors_for(
+            wf, after, after.replace("--expect private", "--expect public")
+        )
+    )
+    # apt-sources.sh keeps the single pinned stanza and the --print-uris regression check.
+    src = "unix/home/.config/mise/assets/container/apt-sources.sh"
+    assert any(
+        "Snapshot: no" in e for e in errors_for(src, "Snapshot: no", "Snapshot: yes")
+    )
+    assert any(
+        "ci.yml" in e
+        for e in errors_for(
+            ".github/workflows/ci.yml",
+            "docker/ubuntu/apt-mirror-image.sh --policy",
+            "true",
+        )
+    )
