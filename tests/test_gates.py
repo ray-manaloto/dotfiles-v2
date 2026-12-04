@@ -5793,8 +5793,21 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
         wf.write_text(live.replace(old, new), encoding="utf-8")
         return doc_mod.check_image_build_cache(tmp_path)
 
-    # The pre-fix export (no ignore-error) is the regression this guard exists for.
-    assert any("ignore-error=true" in e for e in errors_for(",ignore-error=true'", "'"))
+    # G17: an export that ignores errors, or that goes straight to the cache tag, is the regression.
+    assert any(
+        "ignore-error" in e
+        for e in errors_for(
+            "oci-mediatypes=true', github.run_id",
+            "oci-mediatypes=true,ignore-error=true', github.run_id",
+        )
+    )
+    assert any(
+        "staging tag" in e
+        for e in errors_for(
+            "dotfiles-v2-buildcache:stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', github.run_id, github.run_attempt, matrix.scope)",
+            "dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true', matrix.scope)",
+        )
+    )
     # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
     assert any(
         "type=gha" in e
@@ -5803,9 +5816,9 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
             "cache-from: type=gha,scope=${{ matrix.scope }}",
         )
     )
-    # A reader that can write, or a second writer.
+    # A reader that can write, or a fourth writer.
     assert any(
-        "exactly once" in e
+        "exactly three" in e
         for e in errors_for(
             "      packages: read  # pull the GHCR layer cache while the package is private\n",
             "      packages: write\n",
@@ -5819,16 +5832,86 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
         )
     )
     assert any(
-        "must run only on" in e
-        for e in errors_for(
-            " && github.ref == 'refs/heads/main' && inputs.cache_export)) }}",
-            " && inputs.cache_export)) }}",
-        )
-    )
-    assert any(
         "mode=max" in e
         for e in errors_for(",mode=max,image-manifest", ",mode=min,image-manifest")
     )
+    # Scan and promote must act on digests, never on a tag.
+    assert any(
+        "STAGE_DIGEST" in e
+        for e in errors_for(
+            'dotfiles-v2-buildcache@${STAGE_DIGEST}"',
+            'dotfiles-v2-buildcache:image-${ARCH}"',
+        )
+    )
+    assert any(
+        "--expect-digest" in e
+        for e in errors_for('--expect-digest "${STAGED_DIGEST}"', "--tag-only")
+    )
+    # Only the scan job reads the private patterns.
+    assert any(
+        "only the scan job" in e
+        for e in errors_for(
+            "          CACHE_TAG: ${{ matrix.scope }}\n",
+            "          CACHE_TAG: ${{ matrix.scope }}\n          IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}\n",
+        )
+    )
+
+
+def _job_if_line(job_id: str) -> str:
+    live = (
+        Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        rf"^  {job_id}:\n(?:    .*\n)*?(    if: .*)\n", live, re.MULTILINE
+    )
+    assert match, job_id
+    return match.group(1)
+
+
+def test_image_build_cache_compares_each_job_level_if_exactly(tmp_path: Path) -> None:
+    """G17 F7: the guard is the parsed job-level `if`, not a substring anywhere in the job."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    live = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+
+    def errors_for(job_id: str, new_if_lines: str) -> list[str]:
+        line = _job_if_line(job_id)
+        assert live.count(line) == 1, line
+        wf.write_text(live.replace(line, new_if_lines), encoding="utf-8")
+        return [
+            e
+            for e in doc_mod.check_image_build_cache(tmp_path)
+            if f"`{job_id}` job-level `if`" in e or f"no `{job_id}`" in e
+        ]
+
+    for job_id in (
+        "image-build-export",
+        "image-cache-leak-scan",
+        "image-cache-promote",
+        "image-cache-stage-cleanup",
+    ):
+        line = _job_if_line(job_id)
+        expr = line.removeprefix("    if: ${{ ").removesuffix(" }}")
+        # Whitespace and a trailing YAML comment are not a change.
+        assert errors_for(job_id, f"    if:   ${{{{   {expr}   }}}}  # reviewed") == []
+        # A commented-out guard leaves the job unguarded.
+        assert errors_for(job_id, f"    # {line.strip()}"), job_id
+        # An `|| true` or extra disjunct, or a dropped conjunct, is a different guard.
+        assert errors_for(job_id, f"    if: ${{{{ {expr} || true }}}}"), job_id
+        assert errors_for(
+            job_id,
+            f"    if: ${{{{ ({expr}) || github.event_name == 'pull_request' }}}}",
+        ), job_id
+        assert errors_for(job_id, f"    if: ${{{{ {expr.split(' && ', 1)[0]} }}}}"), (
+            job_id
+        )
+        # A guard moved to a step is not the job's guard.
+        assert errors_for(job_id, "    # moved\n"), job_id
+    # Two job-level ifs are ambiguous and fail closed.
+    export = _job_if_line("image-build-export")
+    assert errors_for("image-build-export", f"{export}\n{export}")
     # A removed or renamed build step fails closed.
     wf.write_text("jobs: {}\n", encoding="utf-8")
     assert doc_mod.check_image_build_cache(tmp_path) == [

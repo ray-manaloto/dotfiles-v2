@@ -180,7 +180,7 @@ def test_rename_out_of_dockerfile_is_seen(tmp_path, monkeypatch):
 def test_gate_job_requires_changes_and_accepts_skipped():
     gate = WORKFLOW.split("image-build-gate:")[1]
     assert (
-        "needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]"
+        "needs: [changes, image-build, image-build-export, image-cache-leak-scan, image-cache-promote, image-cache-stage-cleanup, compose-config]"
         in gate
     )
     assert '"${r}" == "skipped"' in gate
@@ -418,8 +418,19 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
         ), job_id
     image_skip = "!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
     assert f"if: ${{{{ {image_skip} }}}}" in _job_block("compose-config")
-    for job_id in ("image-build", "image-build-export"):
-        assert f"if: ${{{{ {image_skip} && " in _job_block(job_id), job_id
+    assert f"if: ${{{{ {image_skip} && " in _job_block("image-build")
+    # G17 F4: an explicit cache_export dispatch of main bypasses the image path filter, a push does not.
+    export_if = next(
+        line.strip()
+        for line in _job_block("image-build-export").splitlines()
+        if line.strip().startswith("if:")
+    )
+    assert export_if == (
+        "if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' "
+        "&& !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')) "
+        "|| (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+        "&& inputs.cache_export)) }}"
+    )
 
     gate_script = _workflow_step_run(
         "Require every image build and compose check to pass"
@@ -432,7 +443,12 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
             "READ_BUILD": "success",
             "EXPORT_BUILD": "skipped",
             "LEAK_SCAN": "skipped",
+            "PROMOTE": "skipped",
+            "CLEANUP": "skipped",
             "COMPOSE": "success",
+            "EVENT_NAME": "pull_request",
+            "REF": "refs/pull/1/merge",
+            "CACHE_EXPORT": "",
             **overrides,
         }
         return subprocess.run(
@@ -446,7 +462,14 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
     assert gate() == 0
     assert gate(CHANGES="failure") != 0
     # Exactly one of the reader and exporter builds must run and pass.
-    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success") == 0
+    published = {
+        "READ_BUILD": "skipped",
+        "EXPORT_BUILD": "success",
+        "LEAK_SCAN": "success",
+        "PROMOTE": "success",
+        "CLEANUP": "success",
+    }
+    assert gate(**published) == 0
     assert gate(READ_BUILD="skipped", EXPORT_BUILD="failure") != 0
     assert gate(READ_BUILD="success", EXPORT_BUILD="success") != 0
     assert gate(READ_BUILD="failure") != 0
@@ -460,9 +483,23 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
         )
         == 0
     )
-    # A failed leak scan fails the gate; a skipped one (no cache_export dispatch) passes.
-    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success", LEAK_SCAN="failure") != 0
-    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success", LEAK_SCAN="success") == 0
+    # G17 F1/F3: an export counts only when its digests were scanned, promoted and cleaned up.
+    for step in ("LEAK_SCAN", "PROMOTE", "CLEANUP"):
+        for bad in ("failure", "skipped", "cancelled"):
+            assert gate(**{**published, step: bad}) != 0, (step, bad)
+    # Nothing may have scanned or promoted when no export ran.
+    for step in ("LEAK_SCAN", "PROMOTE", "CLEANUP"):
+        assert gate(**{step: "success"}) != 0, step
+    # G17 F4: an explicit cache_export dispatch of main must export; a skipped exporter fails
+    # even when the classifier says image=false.
+    dispatch = {
+        "EVENT_NAME": "workflow_dispatch",
+        "REF": "refs/heads/main",
+        "CACHE_EXPORT": "true",
+    }
+    assert gate(**dispatch, **published) == 0
+    assert gate(**dispatch, IMAGE="false", READ_BUILD="skipped", COMPOSE="skipped") != 0
+    assert gate(**dispatch) != 0
 
 
 def test_root_markdown_plain_edit_stays_docs_only(tmp_path, monkeypatch):
@@ -620,13 +657,16 @@ def test_image_cache_only_exports_from_the_export_job():
         == 1
     )
     export_condition = "env.IMAGE_CACHE_EXPORT == 'true'"
+    # G17 F1/F3: the export goes to a unique per-run staging tag and must not ignore errors.
     assert [line for line in inputs if line.startswith("cache-to:")] == [
         "cache-to: ${{ "
         + export_condition
         + " && format('type=registry,ref="
         + ref
-        + ":{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}"
+        + ":stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', "
+        + "github.run_id, github.run_attempt, matrix.scope) || '' }}"
     ]
+    assert "ignore-error=true" not in workflow
     history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
     assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history
     assert '--cache-export-configured "${CACHE_EXPORT_CONFIGURED}"' in history

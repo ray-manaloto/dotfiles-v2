@@ -1769,14 +1769,18 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
 _IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
 _IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
 _IMAGE_EXPORT_IF = (
-    "((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
-    "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+    "!cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' "
+    "&& !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')) "
+    "|| (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
     "&& inputs.cache_export))"
 )
-_IMAGE_SCAN_IF = (
-    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
-    "&& inputs.cache_export && needs.image-build-export.result == 'success'"
+_IMAGE_SCAN_IF = "!cancelled() && needs.image-build-export.result == 'success'"
+_IMAGE_PROMOTE_IF = (
+    "!cancelled() && needs.image-build-export.result == 'success' "
+    "&& needs.image-cache-leak-scan.result == 'success'"
 )
+_IMAGE_CLEANUP_IF = "always() && needs.image-build-export.result != 'skipped'"
+_JOB_IF = re.compile(r"^    if:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 
 
 def _workflow_job(text: str, job_id: str) -> str | None:
@@ -1788,14 +1792,53 @@ def _workflow_job(text: str, job_id: str) -> str | None:
     return text[match.end() : match.end() + end.start() if end else len(text)]
 
 
-def check_image_build_cache(repo_root: Path) -> list[str]:
-    """Pin the CI Image Build BuildKit layer cache against the eviction race.
+def _job_if(job: str) -> str | None:
+    """Normalized expression of a job's own ``if:`` key, or None when it has none.
 
-    The gha backend's 10 GB LRU quota evicted blobs main's index still named, so
-    the cache lives in GHCR. Readers get ``packages: read`` and never export; the
-    one export job holds ``packages: write`` and runs only on a main push or a
-    ``cache_export`` dispatch, with ``mode=max`` and ``ignore-error=true``
-    (BuildKit honours ignore-error on cache-to only).
+    Only a real job-level key (four-space indent, not a comment, not a step's) counts, so a
+    commented-out guard or one buried in a step cannot satisfy the pin. Whitespace is
+    collapsed and the ``${{ }}`` wrapper and any trailing YAML comment are removed; the
+    result is compared exactly, so an appended ``|| true`` or extra disjunct differs.
+    """
+    top = job.split("\n    steps:", 1)[0]
+    found = _JOB_IF.findall(top)
+    if len(found) != 1:
+        return None
+    wrapped = re.fullmatch(r"\$\{\{(.*)\}\}(?:\s+#.*)?", found[0])
+    expr = wrapped.group(1) if wrapped else re.sub(r"\s+#.*$", "", found[0])
+    return " ".join(expr.split())
+
+
+def _image_job_guards(text: str, label: str) -> list[str]:
+    errors: list[str] = []
+    for job_id, want in (
+        ("image-build-export", _IMAGE_EXPORT_IF),
+        ("image-cache-leak-scan", _IMAGE_SCAN_IF),
+        ("image-cache-promote", _IMAGE_PROMOTE_IF),
+        ("image-cache-stage-cleanup", _IMAGE_CLEANUP_IF),
+    ):
+        job = _workflow_job(text, job_id)
+        if job is None:
+            errors.append(f"{label}: ci.yml has no `{job_id}` job")
+            continue
+        got = _job_if(job)
+        if got != want:
+            errors.append(
+                f"{label}: job `{job_id}` job-level `if` must be exactly `{want}`, got `{got}`"
+            )
+    return errors
+
+
+def check_image_build_cache(repo_root: Path) -> list[str]:
+    """Pin the CI Image Build BuildKit layer cache: eviction race and scan-before-publish.
+
+    The gha backend's 10 GB LRU quota evicted blobs main's index still named, so the cache
+    lives in GHCR. Readers get ``packages: read``, never export, and import only the
+    promoted ``image-<arch>`` tags. The export job (``packages: write``) writes a per-run
+    staging tag with ``mode=max`` and no ``ignore-error``; the scan job reads the staged
+    manifest by digest; the promote job copies only scanned digests to the cache tag; the
+    cleanup job deletes unpromoted staging versions. Exactly those three jobs hold
+    ``packages: write``, and each job's own ``if`` is compared as a normalized expression.
     """
     label = "image-build-cache"
     workflow = repo_root / ".github" / "workflows" / "ci.yml"
@@ -1834,7 +1877,10 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: cache-to must export only when IMAGE_CACHE_EXPORT is 'true', got `{cache_to}`"
         )
-    match = re.search(r"format\('([^']*)'\s*,\s*matrix\.scope\s*\)", cache_to)
+    match = re.search(
+        r"format\('([^']*)'\s*,\s*github\.run_id\s*,\s*github\.run_attempt\s*,\s*matrix\.scope\s*\)",
+        cache_to,
+    )
     opts = (
         dict(part.split("=", 1) for part in match.group(1).split(",") if "=" in part)
         if match
@@ -1842,27 +1888,34 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
     )
     for key, want in (
         ("type", "registry"),
-        ("ref", f"{_IMAGE_CACHE_REPO}:{{0}}"),
+        ("ref", f"{_IMAGE_CACHE_REPO}:stage-{{0}}-{{1}}-{{2}}"),
         ("mode", "max"),
         ("image-manifest", "true"),
         ("oci-mediatypes", "true"),
-        ("ignore-error", "true"),
     ):
         if opts.get(key) != want:
             errors.append(
-                f"{label}: cache-to needs `{key}={want}`, got `{opts.get(key)}`"
+                f"{label}: cache-to needs `{key}={want}` (a per-run staging tag), got `{opts.get(key)}`"
             )
+    if "ignore-error" in opts:
+        errors.append(
+            f"{label}: cache-to must not set ignore-error (a failed export must fail the build)"
+        )
     code = [line.split("#", 1)[0].strip() for line in lines]
     if any("type=gha" in line for line in code):
         errors.append(
             f"{label}: ci.yml uses a type=gha cache; its 10 GB LRU quota evicts referenced blobs"
         )
-    if code.count("packages: write") != 1:
+    if code.count("packages: write") != 3:
         errors.append(
-            f"{label}: `packages: write` must appear exactly once in ci.yml (the export job)"
+            f"{label}: `packages: write` must appear exactly three times in ci.yml "
+            "(the export, promote and cleanup jobs)"
         )
     reader = _workflow_job(text, "image-build") or ""
     exporter = _workflow_job(text, "image-build-export") or ""
+    scanner = _workflow_job(text, "image-cache-leak-scan") or ""
+    promoter = _workflow_job(text, "image-cache-promote") or ""
+    cleaner = _workflow_job(text, "image-cache-stage-cleanup") or ""
     for job_id, body, perm, export, steps in (
         (
             "image-build",
@@ -1894,23 +1947,49 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: job `image-build` must skip main pushes and cache_export dispatches"
         )
-    if exporter and _IMAGE_EXPORT_IF not in exporter:
-        errors.append(
-            f"{label}: job `image-build-export` must run only on `{_IMAGE_EXPORT_IF}`"
-        )
+    errors.extend(_image_job_guards(text, label))
     if exporter and "name: Image Build (${{ matrix.platform }})" not in exporter:
         errors.append(
             f"{label}: job `image-build-export` must keep the `Image Build (<platform>)` name ci_metrics reads"
         )
-    scanner = _workflow_job(text, "image-cache-leak-scan") or ""
-    for needle in (
-        _IMAGE_SCAN_IF,
-        "environment: image-cache-leak-scan",
-        "packages: read",
-        "tasks/py/ci_cache_leak_scan.py",
+    if exporter and "ignore-error" in exporter:
+        errors.append(
+            f"{label}: job `image-build-export` must not ignore export errors"
+        )
+    for job_id, body, needles in (
+        (
+            "image-cache-leak-scan",
+            scanner,
+            (
+                "environment: image-cache-leak-scan",
+                "packages: read",
+                "tasks/py/ci_cache_leak_scan.py scan",
+                'dotfiles-v2-buildcache@${STAGE_DIGEST}"',
+            ),
+        ),
+        (
+            "image-cache-promote",
+            promoter,
+            (
+                "packages: write",
+                "tasks/py/ci_cache_leak_scan.py promote",
+                'dotfiles-v2-buildcache@${SCANNED_DIGEST}"',
+                '--expect-digest "${STAGED_DIGEST}"',
+            ),
+        ),
+        (
+            "image-cache-stage-cleanup",
+            cleaner,
+            ("packages: write", "tasks/py/ci_cache_leak_scan.py cleanup"),
+        ),
     ):
-        if needle not in scanner:
-            errors.append(f"{label}: job `image-cache-leak-scan` must carry `{needle}`")
+        for needle in needles:
+            if needle not in body:
+                errors.append(f"{label}: job `{job_id}` must carry `{needle}`")
+    if "IMAGE_CACHE_PRIVATE_PATTERNS" in promoter + cleaner + exporter:
+        errors.append(
+            f"{label}: only the scan job may read IMAGE_CACHE_PRIVATE_PATTERNS"
+        )
     _, _, anchored_steps = reader.partition("steps: &image-build-steps")
     if "docker/login-action@" not in anchored_steps:
         errors.append(f"{label}: the anchored image build steps must log in to GHCR")

@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Scan every layer of an exported BuildKit registry cache for secrets and private paths.
+"""Stage, scan and promote the Image Build BuildKit layer cache (GHCR) by immutable digest.
 
-The Image Build layer cache is published to GHCR. Before that package is made public, a
-dispatch with ``cache_export`` runs this scan once per architecture and fails closed:
+No layer reaches the cache ref that PR builds import from (and that the public will read)
+without having been leak-scanned. The flow, driven by ci.yml, is:
 
-* betterleaks (``dir`` mode, redacted) over each extracted layer, one layer at a time so the
-  largest layer fits on a hosted runner;
-* the private patterns from ``IMAGE_CACHE_PRIVATE_PATTERNS`` (one literal per line, held as an
-  Actions secret so the values never enter the repository) over every regular file;
-* a generic report of macOS home paths (``/Users/<name>/``), which third-party binaries carry
-  from their own build hosts: listed for triage, not failed on, unless a private pattern hits.
+1. ``resolve``: confirm the per-run STAGING export exists and print its manifest digest.
+2. ``scan``: scan that exact digest (never a tag) and fail closed:
+
+   * betterleaks (``dir`` mode, redacted) over each extracted layer, one layer at a time so
+     the largest layer fits on a hosted runner;
+   * the private patterns from ``IMAGE_CACHE_PRIVATE_PATTERNS`` (one literal per line, held as
+     an Actions secret so the values never enter the repository) over every regular tar
+     member, including members whose names are unsafe to materialize;
+   * a generic report of macOS home paths (``/Users/<name>/``), which third-party binaries
+     carry from their own build hosts: listed for triage, not failed on.
+
+3. ``promote``: copy only the scanned digest to the cache tag (OCI distribution manifest PUT
+   by digest) and verify the tag now resolves to that digest.
+4. ``cleanup``: delete this run's staging versions that were not promoted.
 
 Only file paths, rule ids and counts are printed. Secret values and matched lines never are.
 """
@@ -51,19 +59,41 @@ class ScanError(RuntimeError):
     pass
 
 
-def parse_ref(ref: str) -> tuple[str, str, str]:
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def parse_digest_ref(ref: str) -> tuple[str, str, str]:
+    """Split ``host/repo@sha256:<hex>``; a tag is mutable and is never scanned."""
+    host, _, rest = ref.partition("/")
+    repo, sep, digest = rest.rpartition("@")
+    if not host or not sep or not repo or DIGEST.fullmatch(digest) is None:
+        raise ScanError(
+            "cache ref must be host/repository@sha256:<64 hex> (a digest, not a tag)"
+        )
+    return host, repo, digest
+
+
+def parse_tag_ref(ref: str) -> tuple[str, str, str]:
     """Split ``host/repo:tag`` into its parts."""
     host, _, rest = ref.partition("/")
     repo, sep, tag = rest.rpartition(":")
-    if not host or not sep or not repo or not tag or "/" in tag:
+    if not host or not sep or not repo or not tag or "/" in tag or "@" in rest:
         raise ScanError(f"cache ref must be host/repository:tag, got {ref!r}")
     return host, repo, tag
 
 
 def private_patterns(raw: str) -> list[bytes]:
-    """Literal patterns, one per line; short values would match ordinary text."""
+    """Literal patterns, one per line; a literal under 8 characters rejects the config."""
     patterns = [line.strip() for line in raw.splitlines() if line.strip()]
-    return [p.encode() for p in patterns if len(p) >= SHORTEST_PATTERN]
+    short = sum(1 for p in patterns if len(p) < SHORTEST_PATTERN)
+    if short:
+        # Dropping a configured literal silently would let its leak through; scanning it would
+        # match ordinary text on every layer. Reject the config so the owner fixes it. Count only.
+        raise ScanError(
+            f"IMAGE_CACHE_PRIVATE_PATTERNS holds {short} literal(s) shorter than "
+            f"{SHORTEST_PATTERN} characters; refusing to scan (values are never printed)"
+        )
+    return [p.encode() for p in patterns]
 
 
 class _SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
@@ -90,8 +120,10 @@ class _SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_SameHostAuthRedirect())
 
 
-def _open(url: str, headers: dict[str, str]) -> Any:
-    request = urllib.request.Request(url, headers=headers)
+def _open(
+    url: str, headers: dict[str, str], method: str = "GET", data: bytes | None = None
+) -> Any:
+    request = urllib.request.Request(url, headers=headers, method=method, data=data)
     return _OPENER.open(request, timeout=120)
 
 
@@ -116,9 +148,11 @@ class _Digesting:
             raise ScanError(f"blob {digest[:19]} failed its digest or size check")
 
 
-def registry_token(host: str, repo: str, secret: str, user: str = "token") -> str:
+def registry_token(
+    host: str, repo: str, secret: str, user: str = "token", actions: str = "pull"
+) -> str:
     query = urllib.parse.urlencode(
-        {"scope": f"repository:{repo}:pull", "service": host}
+        {"scope": f"repository:{repo}:{actions}", "service": host}
     )
     headers = {}
     if secret:
@@ -147,16 +181,24 @@ def layer_descriptors(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return layers
 
 
-def member_path(root: Path, index: int, name: str) -> Path | None:
-    """Unique destination for tar member ``index``, or None for whiteouts and escaping paths.
+UNSAFE_PAYLOAD = "unsafe-member.txt"
+
+
+def member_path(root: Path, index: int, name: str) -> tuple[Path, bool]:
+    """Unique destination for tar member ``index`` and whether it keeps its own name.
 
     Each member gets its own directory, so a later entry at the same path cannot
-    overwrite an earlier one before betterleaks reads it.
+    overwrite an earlier one before betterleaks reads it. A name that is unsafe to
+    materialize (whiteout, ``..``, empty, over-long) still has a readable payload: it is
+    written to a generated filename instead of being skipped.
     """
     parts = [p for p in PurePosixPath(name).parts if p not in ("/", ".")]
+    generated = root / f"{index:07d}" / UNSAFE_PAYLOAD
     if not parts or ".." in parts or parts[-1].startswith(".wh."):
-        return None
-    return root.joinpath(f"{index:07d}", *parts)
+        return generated, False
+    if any(len(p.encode(errors="surrogateescape")) > 200 for p in parts):
+        return generated, False
+    return root.joinpath(f"{index:07d}", *parts), True
 
 
 def safe_label(index: int, name: str, patterns: list[bytes]) -> str:
@@ -165,6 +207,8 @@ def safe_label(index: int, name: str, patterns: list[bytes]) -> str:
     encoded = ("/" + name.lstrip("/")).encode(errors="surrogateescape")
     if any(p in encoded for p in patterns):
         return f"member #{index} (name redacted: holds a private pattern)"
+    if member_path(Path("."), index, name)[1] is False:
+        return f"member #{index} (unsafe name redacted)"
     return name
 
 
@@ -182,21 +226,29 @@ def extract_layer(
     with tarfile.open(fileobj=stream, mode="r|") as tar:
         for index, member in enumerate(tar):
             label = safe_label(index, member.name, patterns)
-            named = label != member.name or any(
+            named = "private pattern" in label or any(
                 p in member.linkname.encode(errors="surrogateescape") for p in patterns
             )
             if named:
                 hits["private"].append(label)
             if not member.isfile():
                 continue
-            dest = member_path(root, index, member.name)
+            dest, _kept = member_path(root, index, member.name)
             source = tar.extractfile(member)
-            if dest is None or source is None:
+            if source is None:
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                out = dest.open("wb")
+            except OSError, ValueError:
+                # A name the filesystem refuses still has a payload to scan.
+                dest = root / f"{index:07d}" / UNSAFE_PAYLOAD
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                out = dest.open("wb")
+                label = f"member #{index} (unsafe name redacted)"
             private = mac = False
             carry = b""
-            with dest.open("wb") as out:
+            with out:
                 while chunk := source.read(CHUNK):
                     out.write(chunk)
                     window = carry + chunk
@@ -219,6 +271,8 @@ def finding_label(root: Path, path: str, patterns: list[bytes]) -> str:
         return "(outside the layer root)"
     index, *parts = rel.parts or ("?",)
     number = int(index) if index.isdigit() else -1
+    if parts == [UNSAFE_PAYLOAD]:
+        return f"member #{number} (unsafe name redacted)"
     return safe_label(number, "/".join(parts), patterns)
 
 
@@ -246,9 +300,38 @@ def _decompressed(response: Any, media_type: str) -> tuple[Any, Any]:
     raise ScanError(f"unsupported layer media type {media_type!r}")
 
 
+def validate_report(text: str) -> list[dict[str, Any]]:
+    """Parse a betterleaks JSON report; any shape but a list of findings is an error.
+
+    betterleaks writes ``[]`` when nothing is found, so an empty file, an object, ``null``
+    or a finding without a string ``RuleID`` and ``File`` is not evidence of zero findings.
+    """
+    if not text.strip():
+        raise ScanError("betterleaks wrote an empty report")
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ScanError("betterleaks report is not valid JSON") from exc
+    if not isinstance(data, list):
+        raise ScanError(f"betterleaks report is a {type(data).__name__}, not a list")
+    for position, item in enumerate(data):
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("RuleID"), str)
+            and item["RuleID"]
+            and isinstance(item.get("File"), str)
+            and item["File"]
+        ):
+            raise ScanError(
+                f"betterleaks report entry {position} has an unexpected shape"
+            )
+    return data
+
+
 def betterleaks_findings(
     binary: str, config: str, root: Path, report: Path
 ) -> list[dict[str, Any]]:
+    report.unlink(missing_ok=True)
     result = subprocess.run(
         [
             binary,
@@ -271,13 +354,46 @@ def betterleaks_findings(
     )
     if result.returncode != 0:
         raise ScanError(f"betterleaks exited {result.returncode}")
-    data = json.loads(report.read_text(encoding="utf-8") or "[]")
-    return data if isinstance(data, list) else []
+    if not report.is_file():
+        raise ScanError("betterleaks wrote no report")
+    return validate_report(report.read_text(encoding="utf-8"))
+
+
+def fetch_manifest(
+    host: str, repo: str, reference: str, auth: dict[str, str]
+) -> tuple[bytes, str, str]:
+    """Raw manifest bytes, their computed digest, and the registry's content type."""
+    try:
+        with _open(
+            f"https://{host}/v2/{repo}/manifests/{reference}",
+            {**auth, "Accept": ACCEPT},
+        ) as response:
+            raw = response.read()
+            headers = getattr(response, "headers", None)
+            media = headers.get("Content-Type", "") if headers is not None else ""
+            claimed = (
+                headers.get("Docker-Content-Digest", "") if headers is not None else ""
+            )
+    except urllib.error.HTTPError as exc:
+        raise ScanError(
+            f"no manifest at {host}/{repo}:{reference[:19]} (HTTP {exc.code})"
+        ) from exc
+    digest = f"sha256:{hashlib.sha256(raw).hexdigest()}"
+    if claimed and claimed != digest:
+        raise ScanError(
+            "the registry's digest header does not match the manifest bytes"
+        )
+    return raw, digest, media
 
 
 def scan(args: argparse.Namespace) -> int:
-    host, repo, tag = parse_ref(args.ref)
+    host, repo, digest = parse_digest_ref(args.ref)
     patterns = private_patterns(os.environ.get("IMAGE_CACHE_PRIVATE_PATTERNS", ""))
+    if not patterns:
+        sys.stderr.write(
+            "cache-leak-scan: IMAGE_CACHE_PRIVATE_PATTERNS is unset; refusing to pass without them\n"
+        )
+        return 1
     token = registry_token(
         host,
         repo,
@@ -285,22 +401,16 @@ def scan(args: argparse.Namespace) -> int:
         os.environ.get("GHCR_USER", ""),
     )
     auth = {"Authorization": f"Bearer {token}"}
-    try:
-        with _open(
-            f"https://{host}/v2/{repo}/manifests/{tag}", {**auth, "Accept": ACCEPT}
-        ) as response:
-            raw_manifest = response.read()
-    except urllib.error.HTTPError as exc:
-        raise ScanError(f"no cache manifest at {args.ref} (HTTP {exc.code})") from exc
+    raw_manifest, manifest_digest, _ = fetch_manifest(host, repo, digest, auth)
+    if manifest_digest != digest:
+        raise ScanError("the manifest bytes do not hash to the requested digest")
     manifest = json.loads(raw_manifest)
-    manifest_digest = f"sha256:{hashlib.sha256(raw_manifest).hexdigest()}"
     layers = layer_descriptors(manifest)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     lines = [
         f"### Cache leak scan: `{args.ref}`",
         "",
-        # Before making the package public, confirm the tag still resolves to this digest.
         f"- manifest digest scanned: `{manifest_digest}`",
         f"- layers: {len(layers)}; private patterns loaded: {len(patterns)}",
     ]
@@ -382,24 +492,183 @@ def scan(args: argparse.Namespace) -> int:
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as summary:
             summary.write(text)
-    if not patterns:
-        sys.stderr.write(
-            "cache-leak-scan: IMAGE_CACHE_PRIVATE_PATTERNS is unset; refusing to pass without them\n"
-        )
+    if failures:
         return 1
-    return 1 if failures else 0
+    # Only a clean scan names the digest it covered; the promote job reads exactly this value.
+    if args.output_name:
+        write_output(args.output_name, manifest_digest)
+    return 0
+
+
+def write_output(name: str, value: str) -> None:
+    """Record ``name=value`` for later jobs (GITHUB_OUTPUT) and echo it to the log."""
+    if (
+        not re.fullmatch(r"[a-z][a-z0-9_]*", name or "")
+        or DIGEST.fullmatch(value) is None
+    ):
+        raise ScanError(
+            "refusing to write an output that is not a name and a sha256 digest"
+        )
+    sys.stdout.write(f"{name}={value}\n")
+    target = os.environ.get("GITHUB_OUTPUT", "")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(f"{name}={value}\n")
+
+
+def _registry_auth(host: str, repo: str, actions: str) -> dict[str, str]:
+    token = registry_token(
+        host,
+        repo,
+        os.environ.get("GHCR_TOKEN", ""),
+        os.environ.get("GHCR_USER", ""),
+        actions,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def resolve(args: argparse.Namespace) -> int:
+    """Confirm a staging export exists (it lists layer blobs) and print its digest."""
+    host, repo, tag = parse_tag_ref(args.ref)
+    if not tag.startswith(STAGE_PREFIX):
+        raise ScanError(
+            f"only {STAGE_PREFIX}* staging tags may be resolved for scanning"
+        )
+    raw, digest, _ = fetch_manifest(host, repo, tag, _registry_auth(host, repo, "pull"))
+    layer_descriptors(json.loads(raw))
+    write_output(args.output_name, digest)
+    return 0
+
+
+TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+STAGE_PREFIX = "stage-"
+PROMOTED_TAGS = frozenset({"image-amd64", "image-arm64"})
+
+
+def promote(args: argparse.Namespace) -> int:
+    """Copy the scanned digest to the cache tag and verify the tag resolves to it."""
+    host, repo, digest = parse_digest_ref(args.ref)
+    if args.expect_digest != digest:
+        raise ScanError("the scanned digest differs from the staged export digest")
+    if TAG.fullmatch(args.tag) is None or args.tag.startswith(STAGE_PREFIX):
+        raise ScanError("the promote target must be a non-staging cache tag")
+    auth = _registry_auth(host, repo, "pull,push")
+    raw, got, media = fetch_manifest(host, repo, digest, auth)
+    if got != digest:
+        raise ScanError("the manifest bytes do not hash to the scanned digest")
+    content_type = str(json.loads(raw).get("mediaType") or media)
+    with _open(
+        f"https://{host}/v2/{repo}/manifests/{args.tag}",
+        {**auth, "Content-Type": content_type},
+        method="PUT",
+        data=raw,
+    ):
+        pass
+    _, promoted, _ = fetch_manifest(host, repo, args.tag, auth)
+    sys.stdout.write(f"scanned digest:  {digest}\npromoted digest: {promoted}\n")
+    if promoted != digest:
+        raise ScanError("the promoted tag does not resolve to the scanned digest")
+    return 0
+
+
+def _api(token: str, url: str, method: str = "GET") -> tuple[int, Any]:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    with _open(url, headers, method=method) as response:
+        body = response.read()
+        status = getattr(response, "status", 200)
+    return status, (json.loads(body) if body else None)
+
+
+def stage_versions(
+    owner: str, package: str, run_id: str, token: str
+) -> list[dict[str, Any]]:
+    """Package versions carrying a staging tag of this run (any attempt)."""
+    found: list[dict[str, Any]] = []
+    for page in range(1, 11):
+        url = (
+            f"https://api.github.com/users/{owner}/packages/container/{package}"
+            f"/versions?per_page=100&page={page}"
+        )
+        _, versions = _api(token, url)
+        if not isinstance(versions, list):
+            raise ScanError("the package versions API returned an unexpected shape")
+        for version in versions:
+            tags = ((version.get("metadata") or {}).get("container") or {}).get(
+                "tags"
+            ) or []
+            if any(str(t).startswith(f"{STAGE_PREFIX}{run_id}-") for t in tags):
+                found.append({"id": version["id"], "tags": [str(t) for t in tags]})
+        if len(versions) < 100:
+            break
+    return found
+
+
+def cleanup(args: argparse.Namespace) -> int:
+    """Delete this run's staging versions unless they were promoted after a clean scan."""
+    _host, repo, _ = parse_tag_ref(f"{args.repo}:x")
+    owner, _, package = repo.partition("/")
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not (owner and package and token and args.run_id.isdigit()):
+        raise ScanError("cleanup needs a repository, a numeric run id and GITHUB_TOKEN")
+    versions = stage_versions(owner, package, args.run_id, token)
+    deleted = kept = 0
+    for version in versions:
+        if args.keep_promoted and PROMOTED_TAGS.intersection(version["tags"]):
+            kept += 1
+            continue
+        status, _ = _api(
+            token,
+            f"https://api.github.com/users/{owner}/packages/container/{package}"
+            f"/versions/{version['id']}",
+            method="DELETE",
+        )
+        if status != 204:
+            raise ScanError(f"deleting a staging version returned HTTP {status}")
+        deleted += 1
+    sys.stdout.write(
+        f"staging versions for run {args.run_id}: deleted {deleted}, kept {kept}\n"
+    )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ref", required=True)
-    parser.add_argument("--workdir", required=True)
-    parser.add_argument("--betterleaks", required=True)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--summary", default="")
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("scan", help="leak-scan one staged manifest digest")
+    one.add_argument("--ref", required=True, help="host/repository@sha256:<digest>")
+    one.add_argument("--workdir", required=True)
+    one.add_argument("--betterleaks", required=True)
+    one.add_argument("--config", required=True)
+    one.add_argument("--summary", default="")
+    one.add_argument("--output-name", default="", help="output written only on PASS")
+    res = sub.add_parser(
+        "resolve", help="confirm a staging export and print its digest"
+    )
+    res.add_argument("--ref", required=True, help="host/repository:stage-<run>-...")
+    res.add_argument("--output-name", required=True)
+    pro = sub.add_parser("promote", help="copy a scanned digest to the cache tag")
+    pro.add_argument("--ref", required=True, help="host/repository@sha256:<scanned>")
+    pro.add_argument(
+        "--expect-digest", required=True, help="digest the export job staged"
+    )
+    pro.add_argument("--tag", required=True)
+    cle = sub.add_parser("cleanup", help="delete unpromoted staging versions of a run")
+    cle.add_argument("--repo", required=True, help="host/owner/package")
+    cle.add_argument("--run-id", required=True)
+    cle.add_argument("--keep-promoted", action="store_true")
     args = parser.parse_args(argv)
+    handlers = {
+        "scan": scan,
+        "resolve": resolve,
+        "promote": promote,
+        "cleanup": cleanup,
+    }
     try:
-        return scan(args)
+        return handlers[args.command](args)
     except (ScanError, urllib.error.URLError, tarfile.TarError, OSError) as exc:
         sys.stderr.write(f"cache-leak-scan: {exc}\n")
         return 1
