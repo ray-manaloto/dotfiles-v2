@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,14 +21,14 @@ SCRIPTS = [
 CALLS = {
     "tasks/pc/sync": 'mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up',
     "tasks/vm/sync": 'mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up',
-    "tasks/container/sync": "mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up",
+    "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"',
     "tasks/hub/up": 'mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up',
 }
 # The first guest mise use that the guard must precede.
 FIRST_MISE = {
     "tasks/pc/sync": 'target="$checkout/',
     "tasks/vm/sync": 'if [[ -e "${HOME}/.config/mise"',
-    "tasks/container/sync": 'MISE_LOCKED=1 /bin/bash -c "$3" bash mise',
+    "tasks/container/sync": 'MISE_LOCKED=1 /bin/bash -c "$3"',
     "tasks/hub/up": 'MISE_YES=1 mise -C "${REMOTE_HOME}" install',
 }
 BLOCK = re.compile(r"# mise-floor-guard:begin\n(.*?)# mise-floor-guard:end", re.S)
@@ -37,10 +38,16 @@ def _function(rel: str) -> str:
     text = (ROOT / rel).read_text(encoding="utf-8")
     match = BLOCK.search(text)
     assert match, f"{rel} lacks the mise-floor-guard block"
-    return "\n".join(
+    body = "\n".join(
         line
         for line in match.group(1).splitlines()
         if not line.lstrip().startswith("mise_floor_guard ")
+    )
+    # The Linux image provides tomllib in system Python. Use the test interpreter on macOS.
+    return (
+        body.replace("/usr/bin/python3", f'"{sys.executable}"')
+        if sys.platform == "darwin"
+        else body
     )
 
 
@@ -97,7 +104,11 @@ def test_missing_config_does_not_exit_silently(
         text=True,
         check=False,
     )
-    assert (res.returncode, res.stdout.strip()) == (0, "passed")
+    if rel == "tasks/container/sync":
+        assert res.returncode != 0
+        assert "cannot read guest mise version floor" in res.stderr
+    else:
+        assert (res.returncode, res.stdout.strip()) == (0, "passed")
 
 
 @pytest.mark.parametrize(("rel", "remedy"), SCRIPTS)

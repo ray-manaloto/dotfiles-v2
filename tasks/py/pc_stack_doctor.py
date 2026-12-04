@@ -19,6 +19,9 @@ DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
 KERNEL = {
     "kernel.kptr_restrict": "0",
+    "kernel.perf_event_paranoid": "-1",
+    "kernel.yama.ptrace_scope": "0",
+    "kernel.io_uring_disabled": "0",
     "kernel.sysrq": "16",
     "kernel.printk": "0\t4\t1\t4",
     "kernel.core_pattern": "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I",
@@ -39,6 +42,7 @@ RUNNER_BUDGET_CHECKER = "/usr/local/sbin/gha-slot"
 PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
     "file:/etc/systemd/system/ghajobs.slice",
+    "file:/etc/gha-runner/runner.json",
     "file:/etc/gha-runner/toolchains-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",
@@ -57,7 +61,12 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:/etc/systemd/system/rr-zen.service",
+    "file:/usr/lib/systemd/system-sleep/rr-zen",
+    "file:/usr/local/lib/rr/zen_workaround.py",
+    "service:rr-zen.service",
     "file:/etc/disk-health.conf",
+    "file:/etc/sysctl.d/90-dotfiles-dev.conf",
     "file:/etc/smartd.conf",
     "file:/usr/local/sbin/smartd-notify",
     "file:/etc/systemd/system/scrutiny.service",
@@ -117,7 +126,7 @@ REVIEWER_CLAUDE_PLUGINS = (
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.
-APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply`"
+APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply` (protected changes require idle slots and --allow-runner-change)"
 UPDATE = re.compile(r"\S+ \S+ -> \S+(?: \[(?:-?\d+[dhm]){1,2}\])?")
 
 
@@ -256,8 +265,27 @@ def kernel_watch() -> str:
     return f"{len(KERNEL)} kernel settings match"
 
 
+def rr_zen() -> str:
+    run("systemctl", "is-enabled", "--quiet", "rr-zen.service")
+    run("systemctl", "is-active", "--quiet", "rr-zen.service")
+    if not os.access("/usr/lib/systemd/system-sleep/rr-zen", os.X_OK):
+        raise ValueError("rr Zen resume hook missing or not executable")
+    return (
+        "rr-zen.service passed its last MSR readback and the resume hook is installed"
+    )
+
+
+# D46: development guests (container:up, project guests and their candidates,
+# cpp:cert throwaways) run --privileged by design; every other container must not.
+DEV_GUEST_NAME = re.compile(
+    r"/(?:dotfiles-v2|dotfiles-v2-cpp-cert-[A-Za-z0-9_.-]+"
+    r"|proj-[a-z0-9][a-z0-9-]*(?:-candidate-[A-Za-z0-9]+)?)"
+)
+
+
 def privileged() -> str:
     ids = run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
+    guests = 0
     if ids:
         values = run(
             "docker",
@@ -265,19 +293,34 @@ def privileged() -> str:
             "--type",
             "container",
             "--format",
-            "{{.HostConfig.Privileged}}",
+            "{{.Name}} {{.HostConfig.Privileged}}",
             *ids,
         )
-        flags = values.stdout.splitlines()
-        if len(flags) != len(ids) or set(flags) - {"true", "false"}:
+        rows = [line.split(" ") for line in values.stdout.splitlines()]
+        if len(rows) != len(ids) or any(
+            len(row) != 2 or row[1] not in {"true", "false"} for row in rows
+        ):
             raise ValueError(
                 "could not determine the --privileged flag for every running container"
             )
-        if "true" in flags:
+        others = [
+            name.lstrip("/")
+            for name, flag in rows
+            if flag == "true" and not DEV_GUEST_NAME.fullmatch(name)
+        ]
+        if others:
             raise ValueError(
-                f"{flags.count('true')} running containers use --privileged"
+                f"{len(others)} running non-guest containers use --privileged: "
+                + ", ".join(sorted(others))
             )
-    return f"{len(ids)} running containers checked for --privileged"
+        guests = sum(
+            flag == "true" and bool(DEV_GUEST_NAME.fullmatch(name))
+            for name, flag in rows
+        )
+    return (
+        f"{len(ids)} running containers checked for --privileged "
+        f"({guests} D46 development guests allowed)"
+    )
 
 
 def gpu_cdi() -> str:
@@ -467,6 +510,65 @@ def fence_drops() -> str:
     return "each of the 3 fence drops is present once"
 
 
+def runner_config() -> str:
+    installed = "/etc/gha-runner/runner.json"
+    declared = Path.home() / ".config/mise/assets/pc/runner.json"
+    rows = ["slot  memory  cpus  state"]
+    problems = []
+    drift = False
+    try:
+        hashes = run("sudo", "-n", "sha256sum", installed, str(declared)).stdout
+        installed_hash, declared_hash = hashes.splitlines()
+        drift = installed_hash.split(" ", 1)[0] != declared_hash.split(" ", 1)[0]
+    except ValueError as error:
+        problems.append(
+            f"cannot compare runner configs ({error}); fix the comparison probe"
+        )
+    try:
+        inventory = run(
+            "sudo",
+            "-n",
+            "jq",
+            "-er",
+            ".defaults as $d | .slots | to_entries[] | "
+            "[.key, (.value.memory // $d.memory), (.value.cpus // $d.cpus)] | @tsv",
+            installed,
+        )
+        if not inventory.stdout.strip():
+            raise ValueError("empty installed slot inventory")
+        for line in inventory.stdout.splitlines():
+            name, memory, cpus = line.split("\t")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", name):
+                raise ValueError("invalid installed slot name")
+            unit = f"gha-slot@{name}.service"
+            state = run(
+                "systemctl", "show", "--property=UnitFileState", "--value", unit
+            ).stdout.strip()
+            active = run(
+                "systemctl", "show", "--property=ActiveState", "--value", unit
+            ).stdout.strip()
+            rows.append(
+                f"{name}  {memory}  {cpus}  {state or 'unknown'}/{active or 'unknown'}"
+            )
+            if state != "enabled" or active != "active":
+                problems.append(
+                    f"{unit} is not enabled/active; inspect the unit and fix or re-qualify the slot"
+                )
+    except ValueError as error:
+        problems.append(
+            f"cannot inspect installed slots ({error}); fix the inventory or service probe and re-check the candidate"
+        )
+    table = "\n" + "\n".join(rows)
+    if drift:
+        message = "installed runner config differs from source"
+        if not problems:
+            message += "; run mise run pc:apply-system --apply --allow-runner-change"
+        problems.insert(0, message)
+    if problems:
+        raise ValueError(", ".join(problems) + table)
+    return table
+
+
 def runner_memory_budget() -> str:
     report = run("sudo", "-n", RUNNER_BUDGET_CHECKER, "budget-check").stdout.strip()
     if not report:
@@ -531,6 +633,7 @@ def main() -> int:
         ("dead-mise-shims", dead_shims),
         ("reviewer-plugins", reviewer_plugins),
         ("kernel-watch", kernel_watch),
+        ("rr-zen", rr_zen),
         ("docker-privileged-flag", privileged),
         ("gpu-cdi", gpu_cdi),
         ("cooling", cooling),
@@ -541,6 +644,7 @@ def main() -> int:
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
         ("runner-memory-budget", runner_memory_budget),
+        ("runner-config", runner_config),
         ("apt-cache-route", apt_cache_route),
     )
     ok = True

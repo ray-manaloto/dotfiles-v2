@@ -36,6 +36,13 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.files."/etc/gha-runner/runner.json"]
+os = "linux"
+source = "assets/pc/runner.json"
+owner = "root"
+group = "root"
+mode = "0600"
+
 [bootstrap.files."/etc/gha-runner/toolchains-admit.sh"]
 os = "linux"
 source = "assets/pc/toolchains-admit.sh"
@@ -227,6 +234,41 @@ state = "running"
 enabled = true
 
 [bootstrap.services."hw-heartbeat.timer"]
+state = "running"
+enabled = true
+
+# D46 development sysctls (perf, ptrace, kptr, io_uring); the pc doctor checks the
+# effective values.
+[bootstrap.files."/etc/sysctl.d/90-dotfiles-dev.conf"]
+os = "linux"
+source = "assets/pc/90-dotfiles-dev.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+# rr 5.9.0, upstream commit aaed29dc0324444e36503a26dcec96731d1942b0.
+[bootstrap.files."/usr/local/lib/rr/zen_workaround.py"]
+os = "linux"
+source = "assets/pc/rr-5.9.0/zen_workaround.upstream"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/usr/lib/systemd/system-sleep/rr-zen"]
+os = "linux"
+source = "assets/pc/rr-zen-resume"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/systemd/system/rr-zen.service"]
+os = "linux"
+source = "assets/pc/rr-zen.service"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.services."rr-zen.service"]
 state = "running"
 enabled = true
 

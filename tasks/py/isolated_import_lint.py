@@ -45,6 +45,7 @@ from pathlib import Path
 ALLOW = re.compile(r"isolated-ok:\s*\w")
 SCAN_PREFIXES = (
     "mise.toml",
+    "mise/",
     "hk.pkl",
     "tasks/",
     "docs/",

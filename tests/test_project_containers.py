@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -22,7 +23,25 @@ CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
 
 
-@pytest.mark.parametrize("start", ["absent", "existing", "same", "detached", "moved"])
+@pytest.mark.parametrize("field", ["guest", "udp", "proxy"])
+def test_guest_port_doctor_rejects_collisions(field: str) -> None:
+    assets = REPO_ROOT / "docker/ubuntu"
+    ledger = json.loads((assets / "guest-ports.json").read_text())
+    ledger[1][field] = ledger[0][field]
+    result = subprocess.run(
+        ["jq", "-e", "--arg", "guest", "", "-f", str(assets / "guest-ports.jq")],
+        input=json.dumps(ledger),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "conflicting Tailscale guest port reservations" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "start", ["absent", "existing", "same", "detached", "moved", "locked", "partial"]
+)
 def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> None:
     script = "\n".join(
         [
@@ -51,6 +70,19 @@ def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> N
             old_head=$(git rev-parse --symbolic-full-name HEAD)
             workspace_sha=$upgrade
             remember_workspace fixture
+            if [[ $1 == partial ]]; then
+                touch partial-file
+                if restore_workspace; then exit 1; fi
+                [[ -f partial-file ]]
+                exit
+            fi
+            if [[ $1 == locked ]]; then
+                touch .git/index.lock
+                if git checkout -q -B release "$upgrade"; then exit 1; fi
+                restore_workspace
+                [[ -f .git/index.lock && $(git rev-parse HEAD) == "$before" ]]
+                exit
+            fi
             git checkout -q -B release "$upgrade"
             if [[ $1 == moved ]]; then
                 git commit -qm unexpected --allow-empty
@@ -86,6 +118,57 @@ def _run_up(env: dict[str, str], **usage: str) -> subprocess.CompletedProcess[st
         capture_output=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize("task", ["up", "sync"])
+def test_failed_branch_lookup_stops_before_docker(tmp_path: Path, task: str) -> None:
+    env, log = _harness(tmp_path)
+    tools = Path(env["PATH"].split(":", 1)[0])
+    _write_executable(
+        tools / "git",
+        '#!/bin/sh\ncase "$*" in *"--abbrev-ref HEAD") echo main; exit 9 ;; esac\n'
+        'exec /usr/bin/git "$@"\n',
+    )
+    env.pop("usage_ref", None)
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "tasks/container" / task)],
+        cwd=REPO_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "could not determine checkout branch" in result.stderr
+    assert not log.exists() or not log.read_text()
+
+
+def test_project_sync_refuses_foreign_guest_before_workspace_access(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    tools = Path(env["PATH"].split(":", 1)[0])
+    _write_executable(
+        tools / "docker",
+        '#!/bin/sh\nprintf "%s\\n" "$*" >>"$DOCKER_LOG"\n'
+        'case "$*" in\n'
+        '  "info --format "*) echo daemon ;;\n'
+        f'  *".State.Status"*) echo "{"1" * 64}|sha256:{"2" * 64}|running" ;;\n'
+        '  *"io.dotfiles-v2.project"*) echo ray-manaloto/other ;;\n'
+        "  *) exit 99 ;;\nesac\n",
+    )
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "tasks/container/sync")],
+        cwd=REPO_ROOT,
+        env={**env, "usage_project": "ray-manaloto/Cpp-Core"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "proj-cpp-core exists but is not labelled" in result.stderr
+    assert "pause " not in log.read_text()
+    assert " exec " not in log.read_text()
 
 
 def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
@@ -157,7 +240,19 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
-    assert "--privileged" not in launch
+    assert "-e DOTFILES_TS_UDP_PORT=41702" in launch
+    assert "-e DOTFILES_TS_PROXY_PORT=10552" in launch
+    # D46: project guests get the same host-equivalent flags as dotfiles-v2 on pc.
+    assert launch.startswith(
+        "create --init -e container=docker --privileged"
+        " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+        " --pid host --ipc host --network host --cgroupns host"
+        " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+        " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+        " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+        " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+        " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly "
+    ), launch
 
     def mount(suffix: str, destination: str) -> str:
         return (
@@ -822,6 +917,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
             ssh() { echo /fixture; }
             snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
+            guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
             require_project_owner() { :; }

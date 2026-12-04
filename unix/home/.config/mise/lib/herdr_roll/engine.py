@@ -717,6 +717,7 @@ def restart_one(
             is_coordinator=term.is_coordinator,
             prompt=None,
             screen_text=screen_text,
+            **({"tab_name": tab.name} if term.kind is HarnessKind.CLAUDE else {}),
         )
     except AdapterSkipError as err:
         return make_outcome(err.code, err.notes)
@@ -1370,6 +1371,7 @@ def cmd_start(
                 is_coordinator=term.is_coordinator,
                 prompt=prompt,
                 screen_text="",
+                **({"tab_name": tab.name} if term.kind is HarnessKind.CLAUDE else {}),
             )
         except AdapterSkipError as err:
             return make_session_outcome(

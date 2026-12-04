@@ -27,6 +27,8 @@ _GENERATED_LIB = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/l
 if str(_GENERATED_LIB) not in sys.path:
     sys.path.insert(0, str(_GENERATED_LIB))
 
+from mise_config_files import global_config_paths  # noqa: E402
+
 
 class MiseInfrastructureError(RuntimeError):
     """A mise resolver process could not complete because its runtime failed."""
@@ -169,7 +171,10 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
             }
         ]
 
-    rows.extend(_bootstrap_observations(config_dir))
+    try:
+        rows.extend(_bootstrap_observations(config_dir))
+    except (OSError, RuntimeError, ValueError) as exc:
+        rows.append(_error_row("", str(exc)))
     for env_name in _environments(config_dir):
         try:
             temp, child_env, scratch_config = _isolated_environment(
@@ -238,18 +243,20 @@ def discover(root: Path, mise_bin: str = "mise") -> list[dict[str, Any]]:
                             )
                         )
                         continue
-                    effective_config = _effective_config_path(
-                        scratch_config, env_name, str(name)
-                    )
-                    relative = str(
-                        CONFIG_RELATIVE
-                        / effective_config.relative_to(scratch_config).as_posix()
-                    )
-                    owner_environment = (
-                        ""
-                        if env_name and effective_config.name == "config.toml"
-                        else env_name
-                    )
+                    try:
+                        effective_config = _effective_config_path(
+                            scratch_config, env_name, str(name)
+                        )
+                        relative = str(
+                            CONFIG_RELATIVE
+                            / effective_config.relative_to(scratch_config).as_posix()
+                        )
+                        owner_environment = _config_environment(
+                            effective_config, scratch_config
+                        )
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        rows.append(_error_row(env_name, str(exc)))
+                        continue
                     requested = _string_value(item.get("requested"))
                     current = _string_value(item.get("current"))
                     latest = _string_value(item.get("latest"))
@@ -350,11 +357,11 @@ def _error_row(env_name: str, reason: str) -> dict[str, Any]:
 def _bootstrap_observations(config_dir: Path) -> list[dict[str, Any]]:
     """Report bootstrap packages that are outside the pinned [tools] inventory."""
     rows: list[dict[str, Any]] = []
-    for config in sorted(config_dir.glob("config*.toml")):
-        match = re.fullmatch(r"config(?:\.([A-Za-z0-9_-]+))?\.toml", config.name)
-        if not match or config.is_symlink() or not config.is_file():
+    for config in _validated_global_config_paths(config_dir, environments=True):
+        if config.is_symlink() or not config.is_file():
             continue
-        env_name = match.group(1) or ""
+        match = re.fullmatch(r"config(?:\.([A-Za-z0-9_-]+))?\.toml", config.name)
+        env_name = match.group(1) or "" if match and config.parent == config_dir else ""
         try:
             document = tomllib.loads(config.read_text(encoding="utf-8"))
         except tomllib.TOMLDecodeError:
@@ -379,7 +386,7 @@ def _bootstrap_observations(config_dir: Path) -> list[dict[str, Any]]:
                     "resolved_version": "",
                     "bump_request": "",
                     "environment": env_name,
-                    "location": str(CONFIG_RELATIVE / config.name),
+                    "location": str(CONFIG_RELATIVE / config.relative_to(config_dir)),
                     "url": "",
                     "status": "observed",
                     "source_status": "observed",
@@ -535,12 +542,69 @@ _CONFIG_FILE = re.compile(r"config(?:\.[A-Za-z0-9_-]+)?\.toml\Z")
 _LOCK_FILE = re.compile(r"mise(?:\.[A-Za-z0-9_-]+)?\.lock\Z")
 
 
+def _validated_global_config_paths(
+    config_dir: Path, *, environments: bool = False
+) -> list[Path]:
+    """Fail closed on malformed supported config paths before using shared discovery."""
+    fragments = config_dir / "conf.d"
+    if fragments.is_symlink():
+        raise ValueError("mise conf.d directory must not be a symlink")
+    if fragments.exists() and not fragments.is_dir():
+        raise ValueError("mise conf.d path must be a directory")
+    if fragments.is_dir():
+        for child in sorted(fragments.iterdir()):
+            if child.name.startswith("."):
+                continue
+            if child.is_symlink():
+                if child.suffix == ".toml" or child.is_dir() or not child.is_file():
+                    raise ValueError(
+                        f"mise conf.d entry must not be a symlink: {child.name}"
+                    )
+                continue
+            if child.is_dir():
+                fragment = child / "mise.toml"
+                if fragment.is_symlink() or (
+                    fragment.exists() and not fragment.is_file()
+                ):
+                    raise ValueError(
+                        f"mise config fragment must be a regular file: {fragment}"
+                    )
+                unsupported = sorted(
+                    path.name
+                    for path in child.iterdir()
+                    if path.name.startswith("mise.")
+                    and path.name != "mise.toml"
+                    and path.suffix == ".toml"
+                )
+                if unsupported:
+                    raise ValueError(
+                        "environment-specific mise fragments are unsupported in "
+                        f"conf.d/{child.name}: {', '.join(unsupported)}"
+                    )
+            elif child.suffix == ".toml" and not child.is_file():
+                raise ValueError(f"mise flat fragment must be a regular file: {child}")
+    for path in config_dir.glob("config*.toml"):
+        if not _CONFIG_FILE.fullmatch(path.name):
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"mise config must be a regular file: {path.name}")
+    return [
+        path
+        for path in global_config_paths(config_dir, environments=environments)
+        if path.parent != config_dir or _CONFIG_FILE.fullmatch(path.name)
+    ]
+
+
 def _managed_config_files(config_dir: Path) -> dict[Path, bytes]:
+    config_paths = set(_validated_global_config_paths(config_dir, environments=True))
+    lock_paths = {
+        path
+        for path in config_dir.iterdir()
+        if path.is_file() and _LOCK_FILE.fullmatch(path.name)
+    }
     return {
         path.relative_to(config_dir): path.read_bytes()
-        for path in config_dir.iterdir()
-        if path.is_file()
-        and (_CONFIG_FILE.fullmatch(path.name) or _LOCK_FILE.fullmatch(path.name))
+        for path in config_paths | lock_paths
     }
 
 
@@ -568,9 +632,37 @@ def _config_relative_for_row(row: dict[str, Any]) -> Path:
         relative = location.relative_to(CONFIG_RELATIVE)
     except ValueError as exc:
         raise ValueError(f"unexpected mise config location: {location}") from exc
-    if not _CONFIG_FILE.fullmatch(relative.name) or relative.parent != Path("."):
+    if not _is_global_config_relative(relative):
         raise ValueError(f"unexpected mise config location: {location}")
     return relative
+
+
+def _is_global_config_relative(relative: Path) -> bool:
+    """Accept only top-level global configs and mise's supported conf.d layouts."""
+    if not relative.parts:
+        return False
+    if relative.parent == Path("."):
+        return bool(_CONFIG_FILE.fullmatch(relative.name))
+    if relative.parts[0] != "conf.d":
+        return False
+    return (
+        len(relative.parts) == 2
+        and not relative.name.startswith(".")
+        and relative.suffix == ".toml"
+    ) or (
+        len(relative.parts) == 3
+        and not relative.parts[1].startswith(".")
+        and relative.parts[-1] == "mise.toml"
+        and relative.parts[1] not in {"", ".", ".."}
+    )
+
+
+def _config_environment(config_path: Path, config_dir: Path) -> str:
+    """Return the environment only for a top-level environment config file."""
+    if config_path.parent != config_dir:
+        return ""
+    match = re.fullmatch(r"config\.([A-Za-z0-9_-]+)\.toml", config_path.name)
+    return match.group(1) if match else ""
 
 
 def _requested_version(config_path: Path, tool: str) -> str:
@@ -771,9 +863,35 @@ def _effective_config_path(config_dir: Path, env_name: str, tool: str) -> Path:
             raise RuntimeError(
                 f"cannot parse mise environment config {env_config.name}"
             ) from exc
-        if tool in env_tools:
+        if isinstance(env_tools, dict) and tool in env_tools:
             return env_config
-    return config_dir / "config.toml"
+    return _effective_global_config_path(
+        config_dir, _validated_global_config_paths(config_dir), tool
+    )
+
+
+def _effective_global_config_path(
+    config_dir: Path, paths: list[Path], tool: str
+) -> Path:
+    """Find the last global config that declares a tool in mise load order."""
+    effective = next(
+        (
+            path
+            for path in paths
+            if path.name == "config.toml" and path.parent == config_dir
+        ),
+        None,
+    )
+    for path in paths:
+        try:
+            tools = tomllib.loads(path.read_text(encoding="utf-8")).get("tools", {})
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            raise RuntimeError(f"cannot inspect mise config {path.name}") from exc
+        if isinstance(tools, dict) and tool in tools:
+            effective = path
+    if effective is None:
+        raise RuntimeError(f"no global mise config found for {tool}")
+    return effective
 
 
 def _lock_owners(config_dir: Path, tool: str) -> set[str]:
@@ -1050,31 +1168,33 @@ def _expected_platforms(config_dir: Path, env_name: str, tool: str) -> set[str] 
     ``None`` means this mise config does not declare lockfile platforms, so the
     lock's platform set cannot be inferred from the plan.
     """
-    base = config_dir / "config.toml"
+    config_paths = _validated_global_config_paths(config_dir)
     env_config = config_dir / f"config.{env_name}.toml" if env_name else None
+    if env_config and env_config.is_file():
+        config_paths.append(env_config)
     platform_value: Any = None
-    for path in (base, env_config):
-        if path is None or not path.is_file():
-            continue
+    for path in config_paths:
         try:
-            document = tomllib.loads(path.read_text(encoding="utf-8"))
+            config_data = tomllib.loads(path.read_text(encoding="utf-8"))
         except OSError as exc:
             raise MiseFilesystemError(
                 f"cannot inspect {path.name} ({type(exc).__name__})"
             ) from exc
         except tomllib.TOMLDecodeError as exc:
             raise RuntimeError(f"cannot parse {path.name}") from exc
-        settings = document.get("settings", {})
+        settings = config_data.get("settings", {})
         if settings is not None and not isinstance(settings, dict):
             raise RuntimeError(f"settings table is malformed in {path.name}")
         if isinstance(settings, dict) and "lockfile_platforms" in settings:
             platform_value = settings["lockfile_platforms"]
+            if not isinstance(platform_value, list) or any(
+                not isinstance(value, str) for value in platform_value
+            ):
+                raise RuntimeError(
+                    f"lockfile_platforms must be an array of platform names in {path.name}"
+                )
     if platform_value is None:
         return None
-    if not isinstance(platform_value, list) or any(
-        not isinstance(value, str) for value in platform_value
-    ):
-        raise RuntimeError("lockfile_platforms must be an array of platform names")
     requested_platforms = {_normalize_platform(value) for value in platform_value}
     config_path = _effective_config_path(config_dir, env_name, tool)
     try:
@@ -1240,7 +1360,7 @@ def _publish_lock_changes(
         relative
         for relative in changed
         if not (
-            _CONFIG_FILE.fullmatch(relative.name) or _LOCK_FILE.fullmatch(relative.name)
+            _is_global_config_relative(relative) or _LOCK_FILE.fullmatch(relative.name)
         )
     ]
     if unexpected:
@@ -1248,7 +1368,7 @@ def _publish_lock_changes(
             "mise lock changed unmanaged files: " + ", ".join(map(str, unexpected))
         )
     for relative, content in changed.items():
-        if _CONFIG_FILE.fullmatch(relative.name):
+        if _is_global_config_relative(relative):
             old_doc = (
                 tomllib.loads(before[relative].decode("utf-8"))
                 if relative in before
@@ -1346,7 +1466,7 @@ def _publish_lock_changes(
                 )
                 new_entries = entry if isinstance(entry, list) else [entry]
                 if old_entries and all(isinstance(item, dict) for item in old_entries):
-                    old_config = _config_for_lock(relative, before)
+                    old_config = _config_for_lock(relative, before, tool)
                     old_request = _request_from_files(before, old_config, tool)
                     if old_request is not None:
                         old_selected_indices = set(
@@ -1622,14 +1742,47 @@ def _config_projection(
     return projected
 
 
-def _config_for_lock(lock_path: Path, files: dict[Path, bytes]) -> Path:
+def _config_for_lock(lock_path: Path, files: dict[Path, bytes], tool: str) -> Path:
     env_name = (
         lock_path.name[len("mise.") : -len(".lock")]
         if lock_path.name.startswith("mise.")
         else ""
     )
-    scoped = Path(f"config.{env_name}.toml") if env_name else Path("config.toml")
-    return scoped if scoped in files else Path("config.toml")
+    env_scoped = Path(f"config.{env_name}.toml") if env_name else None
+    if env_scoped is not None and env_scoped in files:
+        env_tools = tomllib.loads(files[env_scoped].decode("utf-8")).get("tools", {})
+        if isinstance(env_tools, dict) and tool in env_tools:
+            return env_scoped
+    flat_fragments = sorted(
+        path
+        for path in files
+        if path.parts[:1] == ("conf.d",)
+        and len(path.parts) == 2
+        and path.suffix == ".toml"
+    )
+    topic_fragments = sorted(
+        path
+        for path in files
+        if path.parts[:1] == ("conf.d",)
+        and len(path.parts) == 3
+        and path.parts[-1] == "mise.toml"
+    )
+    paths = [
+        *flat_fragments,
+        *topic_fragments,
+        Path("config.toml"),
+    ]
+    effective = Path("config.toml") if Path("config.toml") in files else None
+    for path in paths:
+        content = files.get(path)
+        if content is None:
+            continue
+        tools = tomllib.loads(content.decode("utf-8")).get("tools", {})
+        if isinstance(tools, dict) and tool in tools:
+            effective = path
+    if effective is None:
+        raise RuntimeError(f"cannot identify previous {tool} config")
+    return effective
 
 
 def _request_from_files(
@@ -1663,13 +1816,13 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
     for row in selected_rows:
         name = str(row["name"])
         _, target_request, resolved_version = _request_targets(row)
-        location = Path(str(row.get("location") or CONFIG_RELATIVE / "config.toml"))
-        if location.parent != CONFIG_RELATIVE:
-            raise RuntimeError(f"unexpected mise config location: {location}")
-        match = re.fullmatch(r"config(?:\.([A-Za-z0-9_-]+))?\.toml", location.name)
-        if not match:
-            raise RuntimeError(f"unexpected mise config location: {location}")
-        owner_env = match.group(1)
+        relative_config = _config_relative_for_row(row)
+        match = (
+            re.fullmatch(r"config\.([A-Za-z0-9_-]+)\.toml", relative_config.name)
+            if relative_config.parent == Path(".")
+            else None
+        )
+        owner_env = match.group(1) if match else ""
         owning_envs = {str(row.get("environment") or "")}
         if not owner_env:
             owning_envs.update(_lock_owners(config_dir, name))
@@ -1691,6 +1844,10 @@ def relock(root: Path, rows: list[dict[str, Any]], mise_bin: str = "mise") -> No
                         raise RuntimeError(
                             f"cannot parse mise environment config {override.name}"
                         ) from exc
+                    if not isinstance(overridden_tools, dict):
+                        raise RuntimeError(
+                            f"cannot inspect malformed tools table in {override.name}"
+                        )
                     if name in overridden_tools:
                         continue
             scopes.setdefault((env_name, name), set()).add(
