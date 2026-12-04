@@ -194,6 +194,7 @@ export const register: Register = (on) => {
 
   on("session.start", async ($, e, next) => {
     // Never hold up session start on the helper: the row appears when it answers.
+    failures = 0;
     void refresh($);
     timer?.cancel();
     timer = null;

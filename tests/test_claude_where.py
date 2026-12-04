@@ -205,5 +205,25 @@ def test_failed_lookup_keeps_the_last_good_answer(tmp_path: Path) -> None:
     env = {"CLAUDE_WHERE_TAILSCALE": str(ts), "container": "docker"}
     assert _run(home, tmp_path, **env)["role"] == "ctr-mac"
     (tmp_path / "ts-status.json").unlink()  # the stand-in now fails every call
-    got = _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="0", **env)
+    cache = home / ".cache/claude-where/tailscale.us"
+    old = time.time() - 61  # past one 60 s TTL, well inside ten
+    os.utime(cache, (old, old))
+    got = _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="60", **env)
     assert got["node"] == "dotfiles-v2-mac" and got["role"] == "ctr-mac"
+    # Untouched, so the next call retries rather than trusting the stale answer.
+    assert cache.stat().st_mtime < time.time() - 30
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="tailscale fields need jq")
+def test_failed_lookups_drop_a_stale_answer_after_ten_ttls(tmp_path: Path) -> None:
+    ts, _ = _fake_tailscale(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"CLAUDE_WHERE_TAILSCALE": str(ts), "container": "docker"}
+    _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="60", **env)
+    (tmp_path / "ts-status.json").unlink()
+    cache = home / ".cache/claude-where/tailscale.us"
+    old = time.time() - 60 * 11
+    os.utime(cache, (old, old))
+    got = _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="60", **env)
+    assert got["node"] == "" and got["ip"] == "" and got["role"] == "ctr"

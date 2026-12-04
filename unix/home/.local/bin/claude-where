@@ -115,9 +115,11 @@ if [ "${fresh}" -eq 0 ]; then
 			_ip=$("$@" ip -4 2>/dev/null </dev/null | head -n 1)
 			line=$(printf '%s%s%s' "${us}" "${_ip}" "${us}")
 		fi
-		if [ -z "$(printf '%s' "${line}" | tr -d "${us}")" ] && [ -f "${ts_file}" ]; then
-			# A failed lookup keeps the last good answer for another TTL instead of blanking it.
-			touch "${ts_file}" 2>/dev/null
+		if [ -z "$(printf '%s' "${line}" | tr -d "${us}")" ] && [ -f "${ts_file}" ] &&
+			[ $((now - mtime)) -lt $((ttl * 10)) ]; then
+			# A failed lookup keeps the last good answer, untouched so the next call retries,
+			# for at most ten TTLs; after that the blank answer below replaces it.
+			:
 		elif mkdir -p "${cache_dir}" 2>/dev/null; then
 			printf '%s\n' "${line}" >"${ts_file}.$$" 2>/dev/null && mv -f "${ts_file}.$$" "${ts_file}" 2>/dev/null
 		fi
