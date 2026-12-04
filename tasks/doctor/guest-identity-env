@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Fail when a project guest lacks the owner's git identity or a usable VCPKG_ROOT.
+
+Probes every registered `proj-*` guest on pc with `docker exec` as `dev`, the way agents reach
+it: a non-login shell (docker exec) and a login shell. Prints names and paths only, never a token.
+"""
+
+import re
+import shlex
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+IDENTITY = (
+    "Raymond Manaloto",
+    "1428022+sortakool@users.noreply.github.com",
+)
+TOOLCHAIN = "scripts/buildsystems/vcpkg.cmake"
+
+# Only enumerate registration metadata. Never open the mounted lease.
+INVENTORY = """
+set -eu
+cd "$HOME/.local/state/agent-secrets"
+test -r . && test -x . || exit 1
+for dir in */; do
+    test -d "$dir" || continue
+    test -f "${dir}repo" || continue
+    printf '%s\\n' "${dir%/}"
+done
+"""
+# One line per fact: `<key>=<value>`. The login shell is a second shell, as `docker exec ... bash -lc`.
+PROBE = """
+set -u
+printf 'name=%s\\n' "$(git config --get user.name)"
+printf 'email=%s\\n' "$(git config --get user.email)"
+for mode in nonlogin login; do
+    if test "$mode" = login; then root=$(bash -lc 'printenv VCPKG_ROOT'); else root=$(printenv VCPKG_ROOT); fi
+    ok=missing
+    test -n "$root" && test -f "$root/@TOOLCHAIN@" && ok=ok
+    printf '%s=%s %s\\n' "$mode" "$ok" "$root"
+done
+""".replace("@TOOLCHAIN@", TOOLCHAIN)
+
+
+def output(command: list[str]) -> str:
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=30, check=True
+    ).stdout
+
+
+def judge(report: str) -> list[str]:
+    """Return the problems a probe report shows; an empty list means the guest is ready."""
+    facts = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
+    problems = []
+    for key, want in zip(("name", "email"), IDENTITY, strict=True):
+        if facts.get(key, "").strip() != want:
+            problems.append(
+                f"git user.{key} is {facts.get(key, '').strip()!r}, want {want!r}"
+            )
+    for mode in ("nonlogin", "login"):
+        state, _, root = facts.get(mode, "missing ").partition(" ")
+        if state != "ok":
+            problems.append(
+                f"VCPKG_ROOT in a {mode} shell is {root.strip()!r}: no {TOOLCHAIN}"
+            )
+    return problems
+
+
+def inspect_guest(name: str) -> tuple[str, list[str]]:
+    command = [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
+        shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-c", PROBE]),
+    ]  # fmt: skip
+    try:
+        return name, judge(output(command))
+    except PROBE_ERRORS as error:
+        return name, [f"probe failed: {type(error).__name__}"]
+
+
+def main() -> int:
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    try:
+        names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
+    except PROBE_ERRORS:
+        sys.stdout.write("pc registration inventory unavailable\n")
+        return 1
+    guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    failed = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for name, problems in pool.map(inspect_guest, guests):
+            sys.stdout.write(
+                f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
+            )
+            failed += bool(problems)
+    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

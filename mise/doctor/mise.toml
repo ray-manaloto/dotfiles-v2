@@ -36,3 +36,10 @@ description = "Every registered guest has a verified keyed GitHub lease reader"
 os = "macos"
 run = "mise -C ../.. run doctor:guest-gh-lease-readers"
 timeout = "3m"
+
+[doctor.checks.guest-identity-env]
+description = "Every project guest has the owner's noreply git identity and a usable VCPKG_ROOT in login and non-login shells"
+os = "macos"
+run = "mise -C ../.. run doctor:guest-identity-env"
+timeout = "2m"
+hint = "Move the guest to the fixed ref with `mise run container:sync --project ray-manaloto/<repo> --ref <ref>` (identity, profile.d); `docker exec` shells also need `mise run container:up --project ray-manaloto/<repo>` for the image ENV (lead-coordinated, keeps volumes). Details: `mise run doctor:explain guest-identity-env`."

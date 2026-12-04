@@ -129,6 +129,20 @@ Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, har
 volumes and recreates the container only when its image or runtime settings changed. The fleet
 registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
 
+### Git identity and VCPKG_ROOT in every shell
+
+A guest commits as `Raymond Manaloto <1428022+sortakool@users.noreply.github.com>`: the managed
+`unix/home/.config/git/config` carries both `user.name` and the noreply `user.email`, so no agent
+sets identity variables. `VCPKG_ROOT` points at `/opt/mise/installs/github-microsoft-vcpkg-tool/latest`
+(the symlink mise keeps to the newest install) from two places that must agree: the image `ENV`
+(`docker exec`, any shell) and `/etc/profile.d/dotfiles-v2-env.sh` (Tailscale SSH and login shells, set only
+when that install holds `scripts/buildsystems/vcpkg.cmake`). A project's own `mise.toml` `[env]` still
+selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
+identity (a symlink into its `/workspace`) and the profile.d file when
+`container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace and applies bootstrap; only the image `ENV`
+(`docker exec` shells) needs `container:up --project ray-manaloto/<repo>` to recreate it. Check every project
+guest with `mise run doctor:guest-identity-env` (also `doctor:explain guest-identity-env`).
+
 ## Recording with rr on pc
 
 On the Ryzen 9 5900X workstation, rr requires a CPU setting on every core. The

@@ -77,6 +77,7 @@ ENV container=docker \
     MISE_CACHE_DIR=/opt/mise/cache \
     MISE_ENV=container \
     MISE_YES=1 \
+    VCPKG_ROOT=/opt/mise/installs/github-microsoft-vcpkg-tool/latest \
     MISE_TRUSTED_CONFIG_PATHS=${DOTFILES_V2_ROOT}:/workspace:/home/dev/.config/mise \
     PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
