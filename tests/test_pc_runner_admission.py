@@ -98,7 +98,8 @@ def _wait_for_runner_function() -> str:
         Path(__file__).resolve().parents[1]
         / "unix/home/.config/mise/assets/pc/gha-slot"
     ).read_text()
-    start = launcher.index("wait_for_runner() {")
+    # wait_for_runner() waits through wait_container(), which sits just above it behind the BG_PID declaration.
+    start = launcher.index("\nBG_PID=\n") + 1
     end = launcher.index("\n}\n\nqualification_lock()", start) + 2
     return launcher[start:end]
 
@@ -130,6 +131,7 @@ WAIT_LOG={json.dumps(str(tmp_path / "wait.log"))}
 SLOT=toolchains
 [[ "$MODE" == legacy-timeout ]] && SLOT=dotfiles
 MAXMIN=25
+STATE={json.dumps(str(tmp_path))}
 WAITS=0
 trap 'wc -l < "$WAIT_LOG" | tr -d " " | sed "s/^/WAITS=/"' EXIT
 docker() {{

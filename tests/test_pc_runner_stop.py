@@ -1,0 +1,184 @@
+"""Exercise the gha-slot stop path (run loop and round cleanup) with local stubs."""
+
+import json
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ASSETS = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/assets/pc"
+LAUNCHER = ASSETS / "gha-slot"
+UNIT = ASSETS / "gha-slot@.service"
+
+
+def _slice(start_marker: str, end_marker: str) -> str:
+    source = LAUNCHER.read_text()
+    start = source.index(start_marker)
+    return source[start : source.index(end_marker, start) + len(end_marker)]
+
+
+def _once() -> str:
+    return _slice("once() {", "\n}\n\ntest_run()")[: -len("\n\ntest_run()")]
+
+
+def _wait_for(path: Path, text: str, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists() and text in path.read_text():
+            return
+        time.sleep(0.05)
+    pytest.fail(f"{text!r} never appeared in {path}")
+
+
+def _number(pattern: str, text: str) -> int:
+    match = re.search(pattern, text, re.M)
+    assert match is not None, pattern
+    return int(match.group(1))
+
+
+def test_unit_signals_only_the_run_loop_and_leaves_time_to_drain() -> None:
+    unit = UNIT.read_text()
+    timeout = _number(r"^TimeoutStopSec=(\d+)$", unit)
+    drain = _number(
+        r"^DRAIN_SECONDS=\$\{GHA_SLOT_DRAIN_SECONDS:-(\d+)\}$", LAUNCHER.read_text()
+    )
+
+    assert re.search(r"^KillMode=mixed$", unit, re.M)
+    assert timeout >= drain + 45
+
+
+def test_run_loop_lets_the_round_finish_its_cleanup_after_a_double_sigterm(
+    tmp_path: Path,
+) -> None:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("Bash is required to exercise the run loop")
+    log = tmp_path / "round.log"
+    round_stub = tmp_path / "round"
+    round_stub.write_text(
+        f"""#!{bash}
+echo started >> {log}
+trap 'echo term >> {log}; sleep 1; echo cleaned >> {log}; exit 143' TERM
+while :; do sleep 0.1; done
+"""
+    )
+    round_stub.chmod(0o755)
+    loop = _slice("  run)\n", "    exit 143 ;;\n").removeprefix("  run)\n")
+    loop = loop.removesuffix(" ;;\n") + "\n"
+    script = f"set -euo pipefail\nset -- run demo\nSELF={round_stub}\n{loop}"
+    proc = subprocess.Popen(
+        [bash, "-c", script], stderr=subprocess.PIPE, text=True, cwd=tmp_path
+    )
+    _wait_for(log, "started")
+    proc.terminate()
+    time.sleep(0.2)
+    proc.terminate()  # systemd's second SIGTERM must not cut the round short
+    assert proc.wait(timeout=20) == 143
+    assert log.read_text().splitlines() == ["started", "term", "cleaned"]
+
+
+def _run_round(tmp_path: Path, *, runner_busy: bool) -> list[str]:
+    bash = shutil.which("bash")
+    jq = shutil.which("jq")
+    if bash is None or jq is None:
+        pytest.skip("Bash and jq are required to exercise the round cleanup")
+    hook = tmp_path / "toolchains-admit.sh"
+    hook.write_text("fixture")
+    events = tmp_path / "events.txt"
+    deletes = tmp_path / "deletes"
+    script = f"""\
+set -euo pipefail
+EVENTS={json.dumps(str(events))}
+DELETES={json.dumps(str(deletes))}
+RUNNER_BUSY={1 if runner_busy else 0}
+OWNER=ray-manaloto REPO=toolchains SCOPE=org RUNNERS=/orgs/ray-manaloto/actions/runners
+SLOT=toolchains GROUP_ID=42 LABELS=self-hosted,linux,x64,toolchains-build-v1
+TOOLCHAINS_HOOK={json.dumps(str(hook))}
+TOKEN=fixture IMAGE=fixture SEED=true MAXMIN=25
+DRAIN_SECONDS=7 STOPPING=0 BG_PID= BG_OUT= WARM_NAME=
+exec 7<>/dev/null
+die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
+record() {{ printf '%s\\n' "$*" >> "$EVENTS"; }}
+systemctl() {{ :; }}
+iptables() {{ :; }}
+ip6tables() {{ :; }}
+load_slot() {{ SLOT=$1; }}
+slot_runtime_lock() {{ :; }}
+qualification_lock() {{ :; }}
+require_toolchains_service_disabled() {{ :; }}
+check_toolchains_memory_budget() {{ :; }}
+check_service_fence() {{ :; }}
+maybe_wipe() {{ :; }}
+ensure_volumes() {{ :; }}
+check_toolchains_group() {{ :; }}
+app_token() {{ printf fixture-token; }}
+cfg() {{ printf 'https://api.example.test'; }}
+stat() {{ printf '0:555'; }}
+flock() {{ :; }}
+timeout() {{ shift 2; "$@"; }}
+mapfile() {{ args=(run -d --name runner); }}
+job_args() {{ printf '%s\\n' run -d --name "$1"; }}
+docker() {{
+  case "$1" in
+    run) printf 'cid-123\\n' ;;
+    rm) record "docker-rm $*" ;;
+    wait) record "docker-wait $2" ;;
+    inspect) return 1 ;;
+    *) return 2 ;;
+  esac
+}}
+curl() {{
+  local n
+  n=$(($(cat "$DELETES" 2>/dev/null || echo 0) + 1))
+  echo "$n" > "$DELETES"
+  if (( RUNNER_BUSY && n == 1 )); then record DELETE-422; printf 422
+  elif (( RUNNER_BUSY )); then record DELETE-404; printf 404
+  else record DELETE-204; printf 204; fi
+}}
+api() {{ printf '%s\\n' '{{"runner":{{"id":321}},"encoded_jit_config":"opaque"}}'; }}
+wait_for_runner() {{
+  record waiting
+  sleep 30 &
+  BG_PID=$!
+  wait "$BG_PID"
+}}
+{_once()}
+once toolchains manual
+"""
+    proc = subprocess.Popen(
+        [bash, "-c", script],
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=tmp_path,
+        env={"PATH": f"{Path(jq).parent}:/usr/bin:/bin"},
+    )
+    _wait_for(events, "waiting")
+    proc.terminate()
+    returncode = proc.wait(timeout=20)
+    assert returncode == 143, proc.stderr.read() if proc.stderr else ""
+    return events.read_text().splitlines()
+
+
+def test_stop_deregisters_an_idle_runner_before_removing_its_container(
+    tmp_path: Path,
+) -> None:
+    events = _run_round(tmp_path, runner_busy=False)
+
+    assert events[0] == "waiting"
+    assert events[1:] == ["DELETE-204", "docker-rm rm -f cid-123"]
+
+
+def test_stop_waits_for_a_running_job_before_removing_its_container(
+    tmp_path: Path,
+) -> None:
+    events = _run_round(tmp_path, runner_busy=True)
+
+    assert events[1:] == [
+        "DELETE-422",
+        "docker-wait cid-123",
+        "DELETE-404",
+        "docker-rm rm -f cid-123",
+    ]

@@ -938,3 +938,53 @@ def test_doctor_runner_memory_budget_rejects_empty_checker_report(
     )
     with pytest.raises(ValueError, match="budget check returned no report"):
         pc_stack_doctor.runner_memory_budget()
+
+
+def _orphan_rows(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, rows: str
+):
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **_: subprocess.CompletedProcess(args, 0, stdout=rows),
+    )
+    monkeypatch.setattr(
+        pc_stack_doctor, "_slot_process_alive", lambda pid: pid == "4242"
+    )
+
+
+def test_doctor_runner_orphans_accepts_containers_owned_by_a_live_slot(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _orphan_rows(
+        pc_stack_doctor,
+        monkeypatch,
+        "pc-x86-glaze-20261203201433|running|1796-4242-77\n"
+        "pc-x86-glaze-warm-4242|running|\n",
+    )
+    assert pc_stack_doctor.runner_orphans().startswith("2 pc-x86 container(s)")
+
+
+def test_doctor_runner_orphans_flags_dead_owner_and_exited_containers(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _orphan_rows(
+        pc_stack_doctor,
+        monkeypatch,
+        "pc-x86-glaze-20261203154949|running|1796-9999-77\n"
+        "pc-x86-hft-20261203154950|exited|1796-4242-78\n"
+        "pc-x86-glaze-20261203201433|running|1796-4242-79\n",
+    )
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.runner_orphans()
+    message = str(error.value)
+    assert "pc-x86-glaze-20261203154949 (running)" in message
+    assert "pc-x86-hft-20261203154950 (exited)" in message
+    assert "20261203201433" not in message
+
+
+def test_doctor_registers_the_runner_orphans_check() -> None:
+    source = (
+        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
+    ).read_text()
+    assert '("runner-orphans", runner_orphans)' in source

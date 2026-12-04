@@ -575,6 +575,48 @@ def runner_memory_budget() -> str:
     return report
 
 
+def _slot_process_alive(pid: str) -> bool:
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return any(part.endswith(b"gha-slot") for part in cmdline[:3])
+
+
+def runner_orphans() -> str:
+    """Flag pc-x86-* containers that no live gha-slot process owns."""
+    rows = run(
+        "docker",
+        "ps",
+        "-a",
+        "--filter",
+        "name=^pc-x86-",
+        "--format",
+        '{{.Names}}|{{.State}}|{{index .Labels "gha-slot.round"}}',
+    ).stdout.splitlines()
+    orphans: list[str] = []
+    owned = 0
+    for row in filter(None, rows):
+        name, state, round_label = [*row.split("|", 2), "", ""][:3]
+        if re.fullmatch(r"pc-x86-.+-\d{14}", name):
+            parts = round_label.split("-")
+            pid = parts[1] if len(parts) == 3 and parts[1].isdigit() else ""
+        else:
+            match = re.fullmatch(r"pc-x86-.+-(\d+)", name)
+            pid = match.group(1) if match else ""
+        if state == "running" and pid and _slot_process_alive(pid):
+            owned += 1
+        else:
+            orphans.append(f"{name} ({state})")
+    if orphans:
+        raise ValueError(
+            "pc-x86 containers without a live gha-slot owner: "
+            + ", ".join(orphans)
+            + "; verify the runner is idle and unregistered, then remove each by hand"
+        )
+    return f"{owned} pc-x86 container(s), all owned by a live gha-slot process"
+
+
 def apt_cache_route() -> str:
     destination = run(
         "docker",
@@ -643,6 +685,7 @@ def main() -> int:
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
         ("runner-memory-budget", runner_memory_budget),
+        ("runner-orphans", runner_orphans),
         ("runner-config", runner_config),
         ("apt-cache-route", apt_cache_route),
     )

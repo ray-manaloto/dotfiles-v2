@@ -15,10 +15,16 @@ ExecStartPre=/usr/bin/ip6tables -t mangle -C INPUT -i br-gha ! -p ipv6-icmp -m c
 ExecStart=/usr/local/sbin/gha-slot run %i
 Restart=always
 RestartSec=10
-# Room for the stop path (remove the job container, then mint a token and delete the idle runner at GitHub,
-# each call capped at 15 s, so up to about 30 s plus docker). This host sets DefaultTimeoutStopSec=5s, too
-# short for that. The stop path exits 143 (TERM) or 130 (INT), which systemd must count as a clean stop.
-TimeoutStopSec=45
+# Stop path: systemd signals only the `run` loop (KillMode=mixed); it forwards one SIGTERM to the running round, which
+# deregisters its runner first and then removes the job container. A running job is given GHA_SLOT_DRAIN_SECONDS
+# (default 300) to finish before the container is removed. With the default control-group mode every process (the
+# round's docker and curl children included) got SIGTERM at once and again when the loop exited, which cut the
+# cleanup short and left job containers and registered runners behind. Mixed mode SIGKILLs whatever is left only
+# after the loop exits or TimeoutStopSec passes. TimeoutStopSec covers the drain wait plus the token mint, runner
+# delete and docker rm (each call capped at 15 s); this host sets DefaultTimeoutStopSec=5s, too short for that.
+# The stop path exits 143 (TERM) or 130 (INT), which systemd must count as a clean stop.
+KillMode=mixed
+TimeoutStopSec=360
 SuccessExitStatus=130 143
 SyslogIdentifier=gha-slot-%i
 # The loop only talks to GitHub and the Docker daemon; jobs themselves run inside the containers.
