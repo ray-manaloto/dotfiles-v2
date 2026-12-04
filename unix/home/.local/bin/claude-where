@@ -29,11 +29,13 @@ now=$(date +%s)
 
 # --- kind -------------------------------------------------------------------------
 os=$(uname -s)
+# The VM marker comes first: the Tart VM never has /.dockerenv, while a container (pytest on
+# a pc guest included) always does, so this order is right on every host.
 kind=host
-if [ "${container:-}" = docker ] || [ -f /.dockerenv ]; then
-	kind=ctr
-elif [ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]; then
+if [ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]; then
 	kind=vm
+elif [ "${container:-}" = docker ] || [ -f /.dockerenv ]; then
+	kind=ctr
 else
 	case ",${MISE_ENV:-}," in *,vm,*) kind=vm ;; esac
 fi
@@ -90,6 +92,7 @@ ts_bin() {
 us=$(printf '\037')
 ts_file="${cache_dir}/tailscale.us"
 node='' ip='' tailnet=''
+mtime=0
 fresh=0
 if [ -f "${ts_file}" ]; then
 	mtime=$(date -r "${ts_file}" +%s 2>/dev/null || echo 0)
