@@ -45,7 +45,8 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
             "-f",
             "-i",
             "-c",
-            f"typeset -U path; source {ZSHRC_D}; print -r -- $PATH",
+            # /etc/zshenv (read even with -f) may rewrite PATH on a guest; pin the inherited PATH here.
+            f"typeset -U path; export PATH={env['PATH']}; source {ZSHRC_D}; print -r -- $PATH",
         ],
         capture_output=True,
         text=True,
