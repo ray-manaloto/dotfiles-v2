@@ -202,3 +202,18 @@ test("rows are budgeted by what the terminal shows, wrapped lines included", () 
   // A separator-free line too wide for one row is left as is and counts its wrapped rows.
   expect(fitStatus("x".repeat(25), 10, 2)).toBe("x".repeat(25));
 });
+
+test("wrap counting moves a wide glyph that does not fit the row's last cell", () => {
+  // Five two-cell glyphs at three columns: one per row, so five rows, not ceil(10 / 3).
+  expect(displayRows("\u65e5".repeat(5), 3)).toBe(5);
+  expect(displayRows("a\u65e5\u65e5", 3)).toBe(2);
+  expect(displayRows("x".repeat(6), 3)).toBe(2);
+});
+
+test("control characters from the helper never reach the row", () => {
+  const w = parseWhere(JSON.stringify({ role: "mac", path: "/tmp/a\nb\tc\u001b[31md" }));
+  expect(w?.path).toBe("/tmp/a?b?c?[31md");
+  const rows = packRows(segmentsFor(w as NonNullable<typeof w>), 80, 5);
+  for (const r of rows)
+    for (const s of r) expect(/[\u0000-\u001f\u007f-\u009f]/.test(s.text)).toBe(false);
+});

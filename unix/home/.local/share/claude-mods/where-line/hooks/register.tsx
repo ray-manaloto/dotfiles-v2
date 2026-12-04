@@ -53,6 +53,9 @@ const KEYS: readonly (keyof Where)[] = [
   "style",
 ];
 
+// C0 and C1 controls and DEL; built from an escaped string, like the width tables below.
+const CONTROL = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f]", "gu");
+
 /** Parses one helper line; anything that is not the expected object is null. */
 export function parseWhere(stdout: string): Where | null {
   try {
@@ -60,7 +63,10 @@ export function parseWhere(stdout: string): Where | null {
     if (raw === null || typeof raw !== "object") return null;
     const obj = raw as Record<string, unknown>;
     const out = {} as Where;
-    for (const k of KEYS) out[k] = typeof obj[k] === "string" ? (obj[k] as string) : "";
+    // A control character (a newline in a directory name, an escape) would break the row
+    // budget or the terminal: each becomes "?" before anything measures or draws it.
+    for (const k of KEYS)
+      out[k] = typeof obj[k] === "string" ? (obj[k] as string).replace(CONTROL, "?") : "";
     return out.role ? out : null;
   } catch {
     return null;
@@ -186,12 +192,27 @@ export function visibleWidth(s: string): number {
   return cellWidth(s.replace(ESCAPES, ""));
 }
 
+/** Rows one line takes: a glyph that does not fit the cells left in a row starts the next. */
+function lineRows(line: string, columns: number): number {
+  let rows = 1;
+  let used = 0;
+  for (const ch of line.replace(ESCAPES, "")) {
+    const w = cellWidth(ch);
+    if (w === 0) continue;
+    if (used + w > columns && used > 0) {
+      rows += 1;
+      used = 0;
+    }
+    used += w;
+  }
+  return rows;
+}
+
 /** Terminal rows `text` takes at `columns` cells, counting lines the terminal wraps. */
 export function displayRows(text: string | null, columns: number): number {
   if (!text) return 0;
-  return text
-    .split("\n")
-    .reduce((n, line) => n + Math.max(1, Math.ceil(visibleWidth(line) / Math.max(1, columns))), 0);
+  const cols = Math.max(1, columns);
+  return text.split("\n").reduce((n, line) => n + lineRows(line, cols), 0);
 }
 
 /** Re-flows each line wider than `columns` at statusline.sh's separators. */

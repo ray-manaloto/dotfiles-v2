@@ -5812,10 +5812,11 @@ def test_claude_where_line_single_owner_and_mod(tmp_path, monkeypatch) -> None:
     )
 
 
+@pytest.mark.parametrize("dirs", ["other", "", ":"])
 def test_claude_where_line_live_requires_where_line_entry(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, dirs
 ) -> None:
-    """Live settings whose PLUGIN_DIRS omit where-line fail even when every entry is a valid mod."""
+    """Live PLUGIN_DIRS without where-line fail: another valid mod, an empty value, or only separators."""
     doc_mod = _load_task_module("doctor_checks")
     # CI (and the repo scope) skip live probes; this test drives the live half on purpose.
     monkeypatch.delenv("CI", raising=False)
@@ -5831,7 +5832,7 @@ def test_claude_where_line_live_requires_where_line_entry(
         "statusLine": {"command": "x"},
         "env": {
             "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": cap,
-            "CLAUDE_CODE_PLUGIN_DIRS": str(other),
+            "CLAUDE_CODE_PLUGIN_DIRS": str(other) if dirs == "other" else dirs,
         },
     }
     (tmp_path / ".claude/settings.json").write_text(json.dumps(settings))

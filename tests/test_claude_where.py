@@ -116,7 +116,15 @@ def test_worktree_and_plan_id_from_mise_local(tmp_path: Path) -> None:
         pytest.skip("needs git")
     main = tmp_path / "main"
     main.mkdir()
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    git = [
+        "git",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+    ]
     subprocess.run([*git, "init", "-q", "-b", "main", str(main)], check=True)
     subprocess.run(
         [*git, "-C", str(main), "commit", "-q", "--allow-empty", "-m", "i"], check=True
