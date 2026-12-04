@@ -5804,6 +5804,39 @@ def test_claude_where_line_single_owner_and_mod(tmp_path, monkeypatch) -> None:
     assert "where-line/hooks/register.tsx is missing" in joined
     assert "claude-where is missing or not executable" in joined
 
+    # The one owning fragment must actually load where-line.
+    (assets / "env-mac.json.tera").unlink()
+    errors, _ = doc_mod.check_claude_where_line(tmp_path)
+    assert any(
+        "sets CLAUDE_CODE_PLUGIN_DIRS without the where-line mod" in e for e in errors
+    )
+
+
+def test_claude_where_line_live_requires_where_line_entry(
+    tmp_path, monkeypatch
+) -> None:
+    """Live settings whose PLUGIN_DIRS omit where-line fail even when every entry is a valid mod."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MISE_ENV", raising=False)
+    other = tmp_path / "mods/other"
+    (other / ".claude-plugin").mkdir(parents=True)
+    (other / ".claude-plugin/plugin.json").write_text("{}")
+    (tmp_path / ".claude").mkdir()
+    cap = doc_mod._expected_subagent_cap(tmp_path)
+    settings = {
+        "statusLine": {"command": "x"},
+        "env": {
+            "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": cap,
+            "CLAUDE_CODE_PLUGIN_DIRS": str(other),
+        },
+    }
+    (tmp_path / ".claude/settings.json").write_text(json.dumps(settings))
+    root = Path(__file__).resolve().parents[1]
+    errors, _ = doc_mod.check_claude_where_line(root)
+    assert any("does not load the where-line mod" in e for e in errors)
+
 
 def test_expected_subagent_cap(tmp_path, monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")

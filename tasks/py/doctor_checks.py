@@ -5558,6 +5558,11 @@ def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
                 f"claude-where-line: {key} must be set by exactly one fragment under "
                 f"assets/claude, found {names or 'none'}"
             )
+    for name in owners["CLAUDE_CODE_PLUGIN_DIRS"]:
+        if "/claude-mods/where-line" not in (assets / name).read_text(encoding="utf-8"):
+            errors.append(
+                f"claude-where-line: {name} sets CLAUDE_CODE_PLUGIN_DIRS without the where-line mod"
+            )
     mod = repo_root / _WHERE_LINE_MOD
     for rel in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.tsx"):
         if not (mod / rel).is_file():
@@ -5585,11 +5590,16 @@ def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
         ], ""
     env = live.get("env") if isinstance(live, dict) else None
     env = env if isinstance(env, dict) else {}
-    for entry in filter(None, str(env.get("CLAUDE_CODE_PLUGIN_DIRS", "")).split(":")):
+    entries = [e for e in str(env.get("CLAUDE_CODE_PLUGIN_DIRS", "")).split(":") if e]
+    for entry in entries:
         if not (Path(entry) / ".claude-plugin/plugin.json").is_file():
             errors.append(
                 f"claude-where-line: CLAUDE_CODE_PLUGIN_DIRS entry {entry} has no .claude-plugin/plugin.json"
             )
+    if not any(e.rstrip("/").endswith("/claude-mods/where-line") for e in entries):
+        errors.append(
+            "claude-where-line: CLAUDE_CODE_PLUGIN_DIRS does not load the where-line mod; run `mise dot apply`"
+        )
     status_line = live.get("statusLine") if isinstance(live, dict) else None
     if not (isinstance(status_line, dict) and status_line.get("command")):
         errors.append(

@@ -227,3 +227,15 @@ def test_failed_lookups_drop_a_stale_answer_after_ten_ttls(tmp_path: Path) -> No
     os.utime(cache, (old, old))
     got = _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="60", **env)
     assert got["node"] == "" and got["ip"] == "" and got["role"] == "ctr"
+
+
+def test_missing_tailscale_drops_an_expired_cache(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cache = home / ".cache/claude-where/tailscale.us"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("old-node\x1f100.64.0.1\x1ftailnet-example.ts.net\n")
+    old = time.time() - 60 * 11
+    os.utime(cache, (old, old))
+    env = {"CLAUDE_WHERE_TAILSCALE": str(tmp_path / "absent"), "container": "docker"}
+    got = _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="60", **env)
+    assert got["node"] == "" and got["ip"] == ""

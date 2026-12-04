@@ -128,7 +128,10 @@ if [ "${fresh}" -eq 0 ]; then
 		fi
 	fi
 fi
-if [ -f "${ts_file}" ]; then
+# Read the cache only while it is at most ten TTLs old: with no tailscale binary at all, nothing
+# rewrites it, and an old node and IP must not stay on screen indefinitely.
+if [ -f "${ts_file}" ] &&
+	[ $((now - $(date -r "${ts_file}" +%s 2>/dev/null || echo 0))) -le $((ttl * 10)) ]; then
 	IFS="${us}" read -r node ip tailnet <"${ts_file}" || true
 fi
 node=$(clean "${node:-}")
