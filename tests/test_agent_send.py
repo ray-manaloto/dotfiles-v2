@@ -46,6 +46,13 @@ def status():
     return state
 
 
+hang = plan.get("hang_after", {})
+if argv[0] in hang:
+    seen = plan.setdefault("calls", {})
+    seen[argv[0]] = seen.get(argv[0], 0) + 1
+    save()
+    if seen[argv[0]] > hang[argv[0]]:
+        time.sleep(3600)  # a hung hc: only the caller's own timeout can end this
 if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     plan["get_fail"] -= 1
     save()
@@ -87,7 +94,7 @@ def env(tmp_path):
     message.write_text("Do the thing.\n")
     spawned = []
 
-    def set_plan(states, send_rc=(0,), app="codex", get_fail=0):
+    def set_plan(states, send_rc=(0,), app="codex", get_fail=0, hang_after=None):
         tmp = bindir / "plan.next"
         tmp.write_text(
             json.dumps(
@@ -96,6 +103,7 @@ def env(tmp_path):
                     "send_rc": list(send_rc),
                     "app": app,
                     "get_fail": get_fail,
+                    "hang_after": hang_after or {},
                 }
             )
         )
@@ -107,13 +115,14 @@ def env(tmp_path):
         send_rc=(0,),
         app="codex",
         get_fail=0,
+        hang_after=None,
         extra_env=None,
         background=False,
         ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
-            set_plan(states, send_rc, app, get_fail)
+            set_plan(states, send_rc, app, get_fail, hang_after)
         environment = dict(
             os.environ,
             HOME=str(home),
@@ -609,3 +618,127 @@ def test_inherited_sighup_ignore_is_kept(env):
     env.set_plan(["idle"])
     assert proc.wait(timeout=30) == 0
     assert [r["outcome"] for r in env.receipts()] == ["delivered"]
+
+
+def _tree_hash(root):
+    """Names, modes, mtimes and bytes of everything under root."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        info = path.lstat()
+        digest.update(
+            f"{path.relative_to(root)}|{info.st_mode}|{info.st_mtime_ns}".encode()
+        )
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _stale_scratch(tmp_path):
+    scratch = tmp_path / "scratch-state"
+    pending = scratch / "agent-send/pending"
+    pending.mkdir(parents=True)
+    stale = pending / ".cancel-tmp-x"
+    stale.write_text("old\n")
+    old = time.time() - 3600
+    os.utime(stale, (old, old))
+    return scratch, stale
+
+
+# G4b F1: --report is READ-ONLY, even against a caller-selected state dir.
+def test_report_leaves_state_dir_untouched(env, tmp_path):
+    scratch, stale = _stale_scratch(tmp_path)
+    before = _tree_hash(scratch)
+    result = env.run(
+        "--report", "--json", extra_env={"AGENT_SEND_STATE_DIR": str(scratch)}
+    )
+    assert result.returncode == 0, result.stderr
+    assert stale.exists(), "--report deleted a stale .cancel-tmp-* file"
+    assert _tree_hash(scratch) == before
+
+
+def test_report_source_has_no_mutating_calls():
+    """Static guard: nothing reachable from report() writes, deletes or creates."""
+    import ast
+
+    tree = ast.parse(SCRIPT.read_text())
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    forbidden = {
+        "unlink",
+        "rmdir",
+        "mkdir",
+        "touch",
+        "write_text",
+        "write_bytes",
+        "replace",
+        "rename",
+        "remove",
+        "truncate",
+        "utime",
+        "chmod",
+        "receipt",
+        "append_line",
+        "private_dir",
+        "defer",
+        "reap_cancel_tmp",
+        "NamedTemporaryFile",
+    }
+    seen, todo = set(), ["report"]
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in funcs:
+            continue
+        seen.add(name)
+        for node in ast.walk(funcs[name]):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+            if called == "write" and "stdout" in ast.dump(fn):
+                continue  # the report's own output
+            assert called != "write", f"{name}() writes"
+            assert called not in forbidden, f"{name}() calls {called}"
+            todo.append(called)
+    assert {"report", "read_receipts", "lock_is_free"} <= seen
+
+
+def test_cancel_reaps_stale_cancel_temp_files(env, tmp_path):
+    scratch, stale = _stale_scratch(tmp_path)
+    env.run(
+        "--cancel",
+        "20260101T000000.000000000-t1",
+        extra_env={"AGENT_SEND_STATE_DIR": str(scratch)},
+    )
+    assert not stale.exists()
+
+
+def test_state_dir_must_be_absolute(env):
+    result = env.run("--report", extra_env={"AGENT_SEND_STATE_DIR": "relative/dir"})
+    assert result.returncode != 0 and "absolute" in result.stderr
+
+
+# G4b F2: --when-idle is bounded by its TTL even when hc itself hangs.
+@pytest.mark.parametrize(
+    "hang_after",
+    [{"wait": 0}, {"get": 1}, {"get": 0}],
+    ids=["hc-wait-hangs", "hc-get-hangs-in-loop", "hc-get-hangs-first"],
+)
+def test_when_idle_ttl_bounds_a_hung_hc(env, hang_after):
+    started = time.monotonic()
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "3s",
+        states=["working"],
+        hang_after=hang_after,
+    )
+    elapsed = time.monotonic() - started
+    assert result.returncode == 124, result.stderr
+    assert elapsed < 8, f"returned after {elapsed:.1f}s for a 3s TTL"
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["expired"]
+    assert not list((env.state / "agent-send/pending").glob("*"))

@@ -10,6 +10,7 @@ receipt to the agent-send receipts ledger; --report lists what never arrived.
 """
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -27,11 +28,14 @@ AGENTS = {"codex", "claude-code", "antigravity"}
 STATE = Path(
     os.environ.get("AGENT_SEND_STATE_DIR") or Path.home() / ".local/state/dotfiles-v2"
 )
+if not STATE.is_absolute():
+    sys.exit("AGENT_SEND_STATE_DIR must be an absolute path")
 LEDGER = STATE / "agent-send"
 RECEIPTS = LEDGER / "receipts.jsonl"
 PENDING = LEDGER / "pending"
 POLL = max(0.05, float(os.environ.get("AGENT_SEND_POLL_SECONDS") or 5))
 MAX_TTL = 24 * 3600
+HC_CALL_TIMEOUT = 15  # seconds an hc get or send may take; a hung hc never wedges us
 WAIT_SLICE = 10  # seconds per hc wait, which bounds how late a cancel is seen
 TAB = re.compile(r"t[1-9][0-9a-z]*")
 SEND_ID = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{9}-t[1-9][0-9a-z]*")
@@ -154,6 +158,19 @@ def read_receipts() -> list:
     return rows
 
 
+def reap_cancel_tmp() -> None:
+    """Drop temp files left by a cancel that died before renaming its marker.
+
+    Mutating paths only (--cancel and the waiter): --report must stay read-only.
+    """
+    for tmp in PENDING.glob(".cancel-tmp-*") if PENDING.is_dir() else ():
+        try:
+            if time() - tmp.stat().st_mtime > 300:
+                tmp.unlink()
+        except OSError:
+            pass
+
+
 def report(as_json: bool) -> int:
     """List pending, stranded and undelivered sends with their age."""
     now_ns = time_ns()
@@ -204,13 +221,6 @@ def report(as_json: bool) -> int:
         )
     inbox = STATE / "agent-inbox"
     deferred = sorted(str(p) for p in inbox.glob("*/*.md")) if inbox.is_dir() else []
-    # A cancel that died between writing its marker and renaming it leaves a temp file.
-    for tmp in PENDING.glob(".cancel-tmp-*") if PENDING.is_dir() else ():
-        try:
-            if time() - tmp.stat().st_mtime > 300:
-                tmp.unlink()
-        except OSError:
-            pass
     if as_json:
         sys.stdout.write(json.dumps(dict(entries=out, deferred_inbox=deferred)) + "\n")
         return 0
@@ -234,6 +244,7 @@ def report(as_json: bool) -> int:
 def cancel(send_id: str, reason: str) -> int:
     if not SEND_ID.fullmatch(send_id):
         raise ValueError("expected a send ID from --report")
+    reap_cancel_tmp()
     rows = [r for r in read_receipts() if r.get("id") == send_id]
     if any(r.get("outcome") in ("delivered", "cancelled") for r in rows):
         raise ValueError(f"{send_id} is already closed")
@@ -364,11 +375,14 @@ def main() -> int:
         sender=os.environ.get("HC_TERMINAL_ID") or "local",
     )
 
-    def recipient() -> tuple:
+    def recipient(limit: float = HC_CALL_TIMEOUT) -> tuple:
+        """Look the target up; a hung hc raises TimeoutExpired after `limit` seconds."""
         raw = (
             Path(fixture).read_bytes()
             if fixture
-            else subprocess.check_output([HC, "get", tab, "--json"])
+            else subprocess.check_output(
+                [HC, "get", tab, "--json"], timeout=max(0.1, limit)
+            )
         )
         info = json.loads(raw)
         if not isinstance(info, dict):
@@ -413,7 +427,9 @@ def main() -> int:
             os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
         ) as stream:
             argv = [HC, "send"] + (["--if", cond] if cond else []) + [tab, message]
-            sent = subprocess.run(argv, check=False, stderr=subprocess.PIPE)
+            sent = subprocess.run(
+                argv, check=False, stderr=subprocess.PIPE, timeout=HC_CALL_TIMEOUT
+            )
             kind = hc_error_kind(sent.stderr or b"")
             if sent.returncode == 10 or kind == "status_mismatch":
                 return BUSY
@@ -438,7 +454,16 @@ def main() -> int:
                 sys.exit(f"file reference sent; audit write failed: {exc}")
         return 0
 
-    agent, state = recipient()
+    try:
+        agent, state = recipient(
+            (args.ttl or 7200) if args.when_idle else HC_CALL_TIMEOUT
+        )
+    except subprocess.TimeoutExpired as exc:
+        if args.when_idle and not dry_run:
+            receipt(send_id, "expired", **base)
+            sys.stderr.write(f"expired: {send_id} hc get hung until the TTL\n")
+            return EXPIRED
+        raise ValueError("refused: hc get timed out; nothing typed") from exc
     if args.when_idle:
         if dry_run:
             plan = (
@@ -534,6 +559,7 @@ def wait_and_send(
     """Bounded foreground wait: deliver once the target is idle (or done)."""
     expires = monotonic() + ttl
     private_dir(PENDING)
+    reap_cancel_tmp()
     record_path = PENDING / (send_id + ".json")
     lock_path = record_path.with_suffix(".lock")
     marker = record_path.with_suffix(".cancel")
@@ -598,19 +624,23 @@ def wait_and_send(
     def wait_slice(state: str) -> None:
         remaining = expires - monotonic()
         if state == "working":
-            subprocess.run(
-                [
-                    HC,
-                    "wait",
-                    tab,
-                    "--json",
-                    "--timeout",
-                    str(max(1, min(WAIT_SLICE, int(remaining)))),
-                ],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            # A hung hc is killed at the timeout; stop() then sees cancel, expiry or change.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(
+                    [
+                        HC,
+                        "wait",
+                        tab,
+                        "--json",
+                        "--timeout",
+                        str(max(1, min(WAIT_SLICE, int(remaining)))),
+                    ],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    # hc honours --timeout itself; this bounds a hung hc by the TTL.
+                    timeout=max(0.1, min(WAIT_SLICE + 2, remaining)),
+                )
             # A short pause keeps a failing or instantly returning hc wait from spinning.
             sleep(min(POLL, max(0.0, expires - monotonic()), 1.0))
         else:
@@ -638,8 +668,13 @@ def wait_and_send(
             if rc is not None:
                 return rc
             try:
-                current_agent, state = recipient()
+                current_agent, state = recipient(
+                    min(HC_CALL_TIMEOUT, expires - monotonic())
+                )
                 failures = 0
+            except subprocess.TimeoutExpired as exc:
+                failures += 1
+                error = exc
             except ValueError as exc:
                 if not isinstance(exc, json.JSONDecodeError):
                     return close("gone", 1, f"{exc}; nothing typed")
@@ -669,6 +704,12 @@ def wait_and_send(
                 armed[0] = False  # a signal now waits until the send is settled
                 try:
                     sent = send(state, cond)
+                except subprocess.TimeoutExpired:
+                    return close(
+                        "error",
+                        ERROR_STATE,
+                        "refused: hc send hung; delivery unknown, check the tab",
+                    )
                 except subprocess.CalledProcessError as exc:
                     return close("gone", 1, f"refused: hc send failed: {exc}")
                 if sent == 0:
