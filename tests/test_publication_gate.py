@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -125,3 +126,48 @@ def test_betterleaks_secret_and_private_host(repo, tmp_path):
     refused(gate(repo, pr_body_file=report), "betterleaks finding")
     report.write_text("box." + "fixture.ts" + ".net")
     refused(gate(repo, pr_title_file=report), "hostname")
+
+
+def test_encoded_reports(repo, tmp_path):
+    report = tmp_path / "bundle"
+    report.write_bytes(json.dumps({"outer": [{"unknown": MARKER}]}).encode("utf-16"))
+    refused(gate(repo, pr_body_file=report), "private marker")
+    report.write_text(
+        json.dumps({"outer": [{"unknown": MARKER}]}).replace("P", r"\u0050")
+    )
+    refused(gate(repo, pr_body_file=report), "private marker")
+    with zipfile.ZipFile(report, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("payload", MARKER)
+    refused(gate(repo, pr_body_file=report), "binary")
+    report.write_text(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:"
+        + "a" * 64
+        + "\nsize 64\n"
+    )
+    refused(gate(repo, pr_body_file=report), "external")
+
+
+def test_mise_artifact_arguments(repo, tmp_path):
+    first = tmp_path / "public reports"
+    second = tmp_path / "more reports"
+    first.mkdir()
+    second.mkdir()
+    (second / "report").write_text(MARKER)
+    result = subprocess.run(
+        [
+            "mise",
+            "run",
+            "pub:gate",
+            "--repo",
+            repo,
+            "--artifacts",
+            first,
+            "--artifacts",
+            second,
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    refused(result, "artifact file contains a private marker")

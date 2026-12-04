@@ -1,6 +1,8 @@
 """Inspect the immutable Git graph and local publication inputs before release."""
 
 # ruff: noqa: E402, SIM112 -- isolated imports and mise usage variables
+import codecs
+import json
 import os
 import re
 import shutil
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tasks/py"))
 from privacy_scan import given
 
 from env_inventory import build_privacy_context, validate_no_privacy_leaks
+from env_inventory.collector import default_run_command
 
 MARKER = re.compile(rb"PRIVATE-PROSE\[[^]\r\n]+\]")
 
@@ -131,6 +135,64 @@ def inputs(repo: Path, oid: str) -> Iterator[tuple[str, bytes]]:
         yield from artifacts(Path(directory))
 
 
+def hostname_probe(argv, timeout, env):
+    rc, out, err = default_run_command(argv, timeout, env)
+    # A macOS machine can legitimately have no explicitly set HostName.
+    if rc and not (argv[0] == "scutil" and err.strip() == f"{argv[-1]}: not set"):
+        raise Refusal("private hostname discovery unavailable")
+    if argv[0] == "ssh" and not any(
+        line.startswith("hostname ") for line in out.splitlines()
+    ):
+        raise Refusal("missing SSH hostname configuration")
+    return rc, out, err
+
+
+def publication_text(label: str, data: bytes) -> bytes:
+    """Return inspectable text; refuse payloads whose contents are unavailable."""
+    encoding = "utf-8-sig"
+    for prefix, name in (
+        (codecs.BOM_UTF32_LE, "utf-32"),
+        (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    ):
+        if data.startswith(prefix):
+            encoding = name
+            break
+    try:
+        text = data.decode(encoding)
+    except UnicodeError as exc:
+        raise Refusal(f"{label} has unsupported binary or encoded content") from exc
+    if "\0" in text or (
+        text.startswith("version ")
+        and re.search(r"(?m)^oid sha256:[0-9a-f]{64}$", text)
+    ):
+        raise Refusal(f"{label} has opaque or external content")
+    normalized = text.encode()
+    # Decode escaped JSON strings too, including duplicate keys and unknown fields.
+    if "\\" in text and text.lstrip().startswith(("{", "[", '"')):
+        try:
+            values = [json.loads(text, object_pairs_hook=list)]
+        except json.JSONDecodeError:
+            return normalized  # Other text formats still receive the literal scan.
+        strings = []
+        while values:
+            item = values.pop()
+            if isinstance(item, str):
+                strings.append(item)
+            elif isinstance(item, (list, tuple)):
+                values.extend(item)
+        normalized += b"\n" + "\n".join(strings).encode("utf-8", "surrogatepass")
+    return normalized
+
+
+def check_privacy(label, data, markers, privacy):
+    if MARKER.search(data) or any(marker in data for marker in markers):
+        raise Refusal(f"{label} contains a private marker")
+    if validate_no_privacy_leaks(data.decode("utf-8", "replace"), privacy):
+        raise Refusal(f"{label} contains a private path, hostname or credential")
+
+
 def scan() -> None:
     markers = []
     if path := os.environ.get("usage_markers_file"):
@@ -157,7 +219,7 @@ def scan() -> None:
         scanner = os.fsdecode(resolved.stdout.rstrip(b"\n"))
         if not os.path.isabs(scanner) or not os.access(scanner, os.X_OK):
             raise Refusal("betterleaks executable unavailable")
-    privacy = build_privacy_context()
+    privacy = build_privacy_context(runner=hostname_probe)
     # Publication may legitimately credit the user by name.
     privacy["users"] = ()
     repo = Path(os.environ["usage_repo"])
@@ -168,18 +230,25 @@ def scan() -> None:
         .strip()
     )
     count = 0
-    with tempfile.TemporaryDirectory() as scratch:
-        for label, data in inputs(repo, oid):
-            if MARKER.search(data) or any(marker in data for marker in markers):
-                raise Refusal(f"{label} contains a private marker")
-            if validate_no_privacy_leaks(data.decode("utf-8", "replace"), privacy):
-                raise Refusal(
-                    f"{label} contains a private path, hostname or credential"
-                )
+    source = inputs(repo, oid)
+    while True:
+        with tempfile.TemporaryDirectory() as scratch:
+            batch = 0
+            for label, data in islice(source, 128):
+                check_privacy(label, data, markers, privacy)
+                normalized = publication_text(label, data)
+                if normalized != data:
+                    check_privacy(label, normalized, markers, privacy)
+                # Uniform text filenames prevent repository paths or ignore files
+                # from changing betterleaks' directory scan.
+                Path(scratch, f"input-{batch}.txt").write_bytes(normalized)
+                batch += 1
+            if not batch:
+                break
             result = subprocess.run(
                 [
                     scanner,
-                    "stdin",
+                    "dir",
                     "--ignore-gitleaks-allow",
                     "--redact",
                     "--no-banner",
@@ -187,18 +256,19 @@ def scan() -> None:
                     "warn",
                     "--exit-code",
                     "23",
+                    ".",
                 ],
                 env={"PATH": os.defpath},
                 cwd=scratch,
-                input=data,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 check=False,
             )
             if result.returncode == 23:
-                raise Refusal(f"{label} contains a betterleaks finding")
+                raise Refusal("publication inputs contain a betterleaks finding")
             if result.returncode or result.stderr:
-                raise Refusal(f"betterleaks could not scan {label}")
-            count += 1
+                raise Refusal("betterleaks could not scan publication inputs")
+            count += batch
     sys.stdout.write(f"pub:gate PASS {oid} ({count} inputs)\n")
 
 
@@ -207,7 +277,7 @@ if __name__ == "__main__":
         scan()
     except Refusal as error:
         sys.exit(f"pub:gate REFUSED: {error}")
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, RecursionError) as error:
         sys.exit(
             f"pub:gate REFUSED: input or scanner unavailable ({type(error).__name__})"
         )

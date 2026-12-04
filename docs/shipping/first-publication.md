@@ -20,6 +20,13 @@ annotations, commit identities, messages and diffs. Each input passes through
 the inventory privacy checks and betterleaks. Artifact symlinks and special files
 require a new publication bundle containing the intended regular files.
 
+The gate qualifies text in UTF-8 and BOM-marked UTF-16/32, including escaped
+JSON keys and values. It refuses opaque binary files, compressed archives and
+Git LFS pointers because their underlying contents require separate inspection.
+A pass on unpacked files only qualifies those files. The inventory hostname
+rules cover the scanning host, its configured SSH target `pc`, and tailnet
+names. Include private names known only to other hosts in the phrases file.
+
 For synthetic markers, join the prefix `PRIVATE-PROSE`, an opening square
 bracket, a nonempty label, and a closing square bracket. For private wording,
 supply a file with one literal phrase per line. Matches include unknown nested
