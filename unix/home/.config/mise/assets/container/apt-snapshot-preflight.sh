@@ -108,14 +108,14 @@ probe() {
 
 # Every URL gets its own destination directory (a shared path let a 304 from apt's downloader reuse
 # one suite's InRelease for another), keeping the basename so apt-helper cat-file picks the decompressor.
-seq=0
+dest_n=0
 dest_for() {
-	seq=$((seq + 1))
+	dest_n=$((dest_n + 1))
 	local name="${1##*/}"
 	case "${name}" in "" | . | ..) name="probe.bin" ;; esac
-	mkdir "${tmp}/${seq}"
-	chmod 1777 "${tmp}/${seq}" # the sandbox user _apt writes into it
-	dest="${tmp}/${seq}/${name}"
+	mkdir "${tmp}/${dest_n}"
+	chmod 1777 "${tmp}/${dest_n}" # the sandbox user _apt writes into it
+	dest="${tmp}/${dest_n}/${name}"
 }
 started="${SECONDS}"
 packages=""
