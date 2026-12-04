@@ -1,0 +1,13 @@
+#:schema https://fnox.jdx.dev/schema.json
+
+import = ["../agents.toml"]
+
+[proxy]
+egress = "strict"
+
+[[proxy.rules]]
+lease = "gh-shipkit"
+domain = "api.github.com"
+header = "authorization"
+methods = ["GET", "POST"]
+paths = ["/graphql", "/repos/ray-manaloto/shipkit"]

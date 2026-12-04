@@ -714,6 +714,14 @@ check_mac_host() {
 		# shellcheck disable=SC2016 # literal backticks in the remediation text.
 		fail_row "mac-host" 'reviewer plugins drift; run `mise run bootstrap:reviewer-plugins`'
 	fi
+	local dot_out dot_helper
+	dot_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")/../pr" && pwd)/land-dotfiles"
+	if dot_out="$(bash "${dot_helper}" --check --strict "${co}" </dev/null 2>&1)"; then
+		pass_row "mac-host" "dotfiles: every declared dotfile is applied"
+	else
+		# shellcheck disable=SC2016 # literal backticks in the remediation text.
+		fail_row "mac-host" "dotfiles not verified or drifted ($(printf '%s' "${dot_out}" | tail -n 1)); on the main checkout at main run \`mise -C ~ dot apply\`"
+	fi
 }
 
 check_pc_host() {
@@ -730,6 +738,11 @@ check_pc_host() {
 	else
 		fail_row "pc-host" "pc:doctor failed; last lines follow"
 		printf '%s\n' "${out}" | tail -n 12 | sed 's/^/        /'
+	fi
+	if out="$(ssh "${ssh_opts[@]}" -- "${host}" /bin/bash -s <"$(dirname "${BASH_SOURCE[0]}")/../pc/host-verify" 2>&1)"; then
+		pass_row "pc-host" "dotfiles and global tools: every declared dotfile is applied, no global tool missing"
+	else
+		fail_row "pc-host" "dotfiles or global tools not deployed (${out##*$'\n'}); run \`mise run pc:sync --host ${host}\`"
 	fi
 	# shellcheck disable=SC2016 # expands on the remote host.
 	if ssh "${ssh_opts[@]}" -- "${host}" '/bin/bash -lc '"'"'python3 -I -B "$HOME/.config/mise/lib/reviewer_plugins.py" check --plugins-only'"'"'' </dev/null >/dev/null 2>&1; then

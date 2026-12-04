@@ -5,12 +5,29 @@ is verified, with no manual step. `pr:land` triggers it as its last step (`tasks
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
-  `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
+  when the check cannot run); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
+  `container:up` removes or stops a guest only when it is idle, and closes the check-then-remove race by pausing it first.
+  It counts `docker exec` IDs and Tailscale SSH login processes (`docker top`); when any exist it defers instead: the guest keeps
+  running, `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir
+  (shown by `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next `ctr-pc` / `ctr-mac` run retry
+  the recreate once no session is live. A deferred project guest (`proj-*`) is listed there too, but lock-step does not
+  retry it: re-run `mise run container:up --project <owner>/<repo>`. When the first count is zero the guest is paused
+  (`docker pause`, the cgroup freezer): the daemon rejects `docker exec` on a paused container and the frozen `tailscaled`
+  cannot accept or spawn an SSH login. The sessions are counted again while paused; a session that appeared leads to
+  unpause and defer, and only a still-idle guest is removed (project guests: stopped). Every error path retries the
+  unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
+  refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed).
+  Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
+  `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
+  `container:up` between the pause and the removal leaves the guest paused (`docker unpause <id>`). While paused the
+  guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
+  Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
