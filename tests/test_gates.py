@@ -5817,6 +5817,8 @@ def test_claude_where_line_live_requires_where_line_entry(
 ) -> None:
     """Live settings whose PLUGIN_DIRS omit where-line fail even when every entry is a valid mod."""
     doc_mod = _load_task_module("doctor_checks")
+    # CI (and the repo scope) skip live probes; this test drives the live half on purpose.
+    monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("MISE_ENV", raising=False)
