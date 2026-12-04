@@ -5,12 +5,17 @@ is verified, with no manual step. `pr:land` triggers it as its last step (`tasks
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
-  `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
+  when the check cannot run); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
+  `container:up` never kills a live SSH login or `docker exec` session to recreate a guest. It defers instead: the guest keeps running,
+  `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir (shown by
+  `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next run retry the recreate once no session is live.
+  If the sessions cannot be read it refuses (fail-closed). Pass `--allow-active-sessions` to kill them on purpose.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two

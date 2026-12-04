@@ -284,7 +284,7 @@ def test_delivery(tmp_path, monkeypatch, rc):
     monkeypatch.setattr(
         subprocess,
         "check_output",
-        lambda *_: (
+        lambda *_, **__: (
             b'{"address":"t1","state":"live","status":{"app":"claude-code","state":"idle"}}'
         ),
     )

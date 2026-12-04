@@ -24,7 +24,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
-mac (reviewer plugins sync, `mise dot status`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
@@ -223,6 +223,29 @@ def cmd_hold(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- deferred recreates ------------------------------------------------------------------------------
+# container:up writes pending-recreate-<key>.json instead of killing a guest that has live sessions.
+PENDING_KEYS = {"ctr-pc": "pc", "ctr-mac": "mac"}
+
+
+def pending_recreates() -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted(state_dir().glob("pending-recreate-*.json")):
+        data = read_json(path)
+        if isinstance(data, dict):
+            found[path.stem.removeprefix("pending-recreate-")] = data
+    return found
+
+
+def format_age(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600}h"
+
+
 # --- one target ------------------------------------------------------------------------------------------
 
 
@@ -232,6 +255,9 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         ["--sha", sha] if sha else []
     )  # leaves check out exactly the CI-verified commit
     plugins = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
+    # Dotfiles deploy from the main checkout, so a run launched from a worktree still verifies that one.
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    main_root = Path(common).parent if common else root
     plans: dict[str, dict[str, Any]] = {
         "mac": {
             "up": None,
@@ -241,7 +267,17 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                     "reviewer-plugins",
                     [sys.executable, "-I", "-B", str(plugins), "sync"],
                 ),
-                ("dot-status", ["mise", "-C", str(Path.home()), "dot", "status"]),
+                # Apply (never just report) the declared dotfiles, then fail unless none is missing or drifted.
+                (
+                    "dotfiles",
+                    [
+                        "bash",
+                        str(root / "tasks/pr/land-dotfiles"),
+                        "--apply",
+                        "--strict",
+                        str(main_root),
+                    ],
+                ),
             ],
             "doctor": "mac-host",
         },
@@ -657,8 +693,11 @@ def cmd_target(args: argparse.Namespace) -> int:
             return code
 
         prior = read_json(record_path) or {}
+        # A recreate deferred for live sessions must retry, even when the image inputs are unchanged.
+        has_pending = PENDING_KEYS.get(args.name) in pending_recreates()
         if (
             clean_main
+            and not has_pending
             and not prior.get("up_failed")
             and image_matches(
                 root,
@@ -675,7 +714,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "seconds": 0,
                 }
             )
-        elif (eligible or args.needs_up) and plan["up"]:
+        elif (eligible or args.needs_up or has_pending) and plan["up"]:
             rc = up()
         for label, argv in plan["sync"] if rc == 0 else []:
             rc = step(label, argv)
@@ -1275,6 +1314,25 @@ def warn_lines(root: Path) -> list[str]:
     if (dirty_path().exists() or claimed_path().exists()) and not runner_active():
         lines.append(
             "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
+        )
+    now = time.time()
+    for key, data in pending_recreates().items():
+        try:
+            sessions = int(data.get("exec_sessions") or 0) + int(
+                data.get("ssh_logins") or 0
+            )
+            since = float(data.get("since_unix") or now)
+        except TypeError, ValueError:
+            sessions, since = 0, now
+        retry = (
+            "the next lock-step run retries it"
+            if key in PENDING_KEYS.values()
+            else "the next `mise run container:up --project` retries it"
+        )
+        lines.append(
+            f"recreate deferred: {key} pending {format_age(now - since)} "
+            f"({sessions} live sessions at the last attempt); {retry} "
+            "once no session is live, or `mise run container:up --allow-active-sessions` forces it"
         )
     last = read_json(state / "last.json")
     if last and last.get("status") == "failed":
