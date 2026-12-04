@@ -223,6 +223,16 @@ target = "~/.config/jouet/rules"
 mode = "symlink-each"
 exclude = [".DS_Store"]
 
+# Claude Code mods loaded through CLAUDE_CODE_PLUGIN_DIRS (assets/claude/env-common.json.tera).
+[dotfile_groups.claude-mods]
+root = ".local/share/claude-mods"
+target = "~/.local/share/claude-mods"
+mode = "symlink-each"
+# Tracked files only; Claude Code writes each mod's .claude-plugin/types/ and tsconfig.json
+# into the deployed (real) directories, never into the checkout.
+manifest = "git"
+exclude = [".DS_Store"]
+
 [dotfile_groups.agents-skills]
 root = ".agents/skills"
 target = "~/.agents/skills"
@@ -295,6 +305,10 @@ exclude = ["*"]
 "~/.claude/settings.json/repeat-error-hooks" = { source = "assets/claude/repeat-error-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/prompt-hooks" = { source = "assets/claude/prompt-hooks.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/common" = { source = "assets/claude/settings-common.json", merge = true, permissions = "0600" }
+# The only owner of the subagent cap and CLAUDE_CODE_PLUGIN_DIRS (two merge fragments that set one key
+# leave one drifted for good). Mac host (macOS without the `vm` mise env): cap 16 plus the three legacy
+# Mac-only mods; VM, containers and pc: cap 20 and where-line alone (D86).
+"~/.claude/settings.json/env-common" = { source = "assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
@@ -382,6 +396,7 @@ exclude = ["*"]
 "~/.local/bin/agent-send" = { main_checkout = true }
 "~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
 "~/.local/bin/agy-statusline" = { main_checkout = true }
+"~/.local/bin/claude-where" = { main_checkout = true }
 "~/.local/bin/shipkit-land-gh" = { main_checkout = true }
 "~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
 "~/.local/bin/vb" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }

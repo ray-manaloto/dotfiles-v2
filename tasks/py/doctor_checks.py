@@ -5522,6 +5522,91 @@ def check_claude_model_routing(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+# Keys that exactly one managed Claude settings fragment may set: two merge fragments that
+# set one key leave one of them drifted for good (mise `merge` entries).
+_CLAUDE_SINGLE_OWNER_KEYS = (
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+    "CLAUDE_CODE_PLUGIN_DIRS",
+    "statusLine",
+)
+_WHERE_LINE_MOD = "unix/home/.local/share/claude-mods/where-line"
+
+
+def _expected_subagent_cap(home: Path) -> str:
+    """16 on the Mac host, 20 on every guest and on pc (owner ruling 2026-12-04)."""
+    is_vm = (
+        home / ".config/dotfiles-v2/vm-env.sh"
+    ).is_file() or "vm" in os.environ.get("MISE_ENV", "").split(",")
+    return "16" if sys.platform == "darwin" and not is_vm else "20"
+
+
+def check_claude_where_line(repo_root: Path) -> tuple[list[str], str]:
+    """One fragment owns the cap, PLUGIN_DIRS and statusLine; the where-line mod is
+    complete; live, every CLAUDE_CODE_PLUGIN_DIRS entry is a mod, statusLine is set and
+    the cap matches the host."""
+    errors: list[str] = []
+    assets = repo_root / "unix/home/.config/mise/assets/claude"
+    owners: dict[str, list[str]] = {k: [] for k in _CLAUDE_SINGLE_OWNER_KEYS}
+    for frag in sorted([*assets.glob("*.json"), *assets.glob("*.json.tera")]):
+        text = frag.read_text(encoding="utf-8")
+        for key in _CLAUDE_SINGLE_OWNER_KEYS:
+            if f'"{key}"' in text:
+                owners[key].append(frag.name)
+    for key, names in owners.items():
+        if len(names) != 1:
+            errors.append(
+                f"claude-where-line: {key} must be set by exactly one fragment under "
+                f"assets/claude, found {names or 'none'}"
+            )
+    mod = repo_root / _WHERE_LINE_MOD
+    for rel in (".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.tsx"):
+        if not (mod / rel).is_file():
+            errors.append(f"claude-where-line: {_WHERE_LINE_MOD}/{rel} is missing")
+    helper = repo_root / "unix/home/.local/bin/claude-where"
+    if not os.access(helper, os.X_OK):
+        errors.append(
+            "claude-where-line: unix/home/.local/bin/claude-where is missing or not executable"
+        )
+    if errors or _live_host_skipped():
+        return errors, (
+            _skip_reason(
+                "managed fragments and the where-line mod verified; live not probed"
+            )
+            if not errors
+            else ""
+        )
+
+    home = Path.home()
+    try:
+        live = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [
+            f"claude-where-line: cannot read ~/.claude/settings.json: {exc}; run `mise dot apply`"
+        ], ""
+    env = live.get("env") if isinstance(live, dict) else None
+    env = env if isinstance(env, dict) else {}
+    for entry in filter(None, str(env.get("CLAUDE_CODE_PLUGIN_DIRS", "")).split(":")):
+        if not (Path(entry) / ".claude-plugin/plugin.json").is_file():
+            errors.append(
+                f"claude-where-line: CLAUDE_CODE_PLUGIN_DIRS entry {entry} has no .claude-plugin/plugin.json"
+            )
+    status_line = live.get("statusLine") if isinstance(live, dict) else None
+    if not (isinstance(status_line, dict) and status_line.get("command")):
+        errors.append(
+            "claude-where-line: ~/.claude/settings.json has no statusLine command; run `mise dot apply`"
+        )
+    want = _expected_subagent_cap(home)
+    got = env.get("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS")
+    if got != want:
+        errors.append(
+            f"claude-where-line: CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS={got!r}, expected {want!r} on this host; run `mise dot apply`"
+        )
+    return (
+        errors,
+        f"one owner per key, where-line mod present, live PLUGIN_DIRS resolve, cap {want}",
+    )
+
+
 _MCP_POLICY_PATH = "unix/home/.config/mise/assets/mcp-policy.json"
 _MCP_POLICY_HARNESSES = {"agy", "claude", "codex", "hermes", "opencode", "zcode"}
 
@@ -7745,6 +7830,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("mcp-policy")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
+    sub.add_parser("claude-where-line")
     sub.add_parser("board-pc-only")
     sub.add_parser("agentsview-pc-only")
     sub.add_parser("agents-config-links")
@@ -8015,6 +8101,78 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claude-model-routing":
         errs, msg = check_claude_model_routing(repo_root)
         return _report("claude-model-routing", errs, msg)
+    if args.cmd == "board-pc-only":
+        errs, msg = check_board_pc_only()
+        return _report("board-pc-only", errs, msg)
+    if args.cmd == "codex-daemon-guest":
+        # Warn-only: env:doctor turns each WARN line into a visible WARN row per guest.
+        warnings, msg = check_codex_daemon_guest()
+        for warning in warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        if not warnings:
+            sys.stdout.write(f"codex-daemon-guest: {msg}\n")
+        return 0
+    if args.cmd == "agentsview-pc-only":
+        errs, msg = check_agentsview_pc_only()
+        return _report("agentsview-pc-only", errs, msg)
+    if args.cmd == "agents-config-links":
+        errs, msg = check_agents_config_links()
+        return _report("agents-config-links", errs, msg)
+    if args.cmd == "gate-baseline":
+        version = args.hk_version or _pinned_hk_version(repo_root)
+        if not version:
+            sys.stderr.write("gate-baseline: cannot read pinned [tools].hk\n")
+            return 1
+        steps = [args.step] if args.step else list(GATE_STEPS)
+        fresh: dict[str, dict[str, Any]] = {}
+        try:
+            for name in steps:
+                fresh[name] = regenerate_inert_baseline(version, name)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:  # fmt: skip
+            sys.stderr.write(f"gate-baseline: {exc}\n")
+            return 1
+        if args.check:
+            drifted = [n for n in steps if fresh[n] != GATE_INERT_BASELINE.get(n)]
+            for name in drifted:
+                sys.stderr.write(
+                    f"gate-baseline: GATE_INERT_BASELINE[{name!r}] differs from hk {version} evaluated defaults;"
+                    f" regenerate it with `{GATE_BASELINE_REGEN_CMD}`\n"
+                )
+            if drifted:
+                return 1
+            sys.stdout.write(f"gate-baseline: {', '.join(steps)} match hk {version}\n")
+            return 0
+        sys.stdout.write(f'GATE_INERT_BASELINE_HK = "{version}"\n')
+        if args.step:
+            sys.stdout.write(
+                f"GATE_INERT_BASELINE[{args.step!r}] = {pformat(fresh[args.step], sort_dicts=False)}\n"
+            )
+        else:
+            # Every step as one dict literal; paste it over GATE_INERT_BASELINE (an inlined argv is fine).
+            sys.stdout.write(
+                f"GATE_INERT_BASELINE = {pformat(fresh, sort_dicts=False)}\n"
+            )
+        return 0
+    if args.cmd == "ship-protocol":
+        errs, msg = check_ship_protocol(repo_root)
+        return _report("ship-protocol", errs, msg)
+    if args.cmd == "python-ca-bundle":
+        errs, msg = check_python_ca_bundle()
+        return _report("python-ca-bundle", errs, msg)
+    if args.cmd == "skills-6harness-parity":
+        errs, msg = check_skills_6harness_parity(repo_root)
+        return _report("skills-6harness-parity", errs, msg)
+    if args.cmd == "cpp26-core":
+        return _report(
+            "cpp26-core",
+            check_cpp26_core(repo_root),
+            "container C++26 core config, Dockerfile, and runtime flags valid",
+        )
+    if args.cmd == "post-commit-advisory":
+        return post_commit_advisory(repo_root)
+    if args.cmd == "claude-where-line":
+        errs, msg = check_claude_where_line(repo_root)
+        return _report("claude-where-line", errs, msg)
     if args.cmd == "board-pc-only":
         errs, msg = check_board_pc_only()
         return _report("board-pc-only", errs, msg)

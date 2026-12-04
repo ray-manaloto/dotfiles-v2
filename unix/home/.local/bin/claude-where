@@ -1,0 +1,175 @@
+#!/bin/sh
+# claude-where: one JSON line saying where this Claude Code session runs.
+#
+# Read by the `where-line` Claude Code mod (~/.local/share/claude-mods/where-line), which
+# runs it on a timer (never per render) and draws the result as a powerline row under
+# the statusLine command's output. Prints, on one line:
+#
+#   {"role":"ctr-mac","kind":"ctr","node":"<tailscale host>","ip":"100.x.y.z",
+#    "tailnet":"<magicdns suffix>","worktree":"<slug>","plan":"<PLAN_ID>",
+#    "load":"1.23","mem_free":"87","style":"powerline"}
+#
+# role: mac | vm | pc | ctr-mac | ctr-pc | proj-<repo> (the lock-step target names).
+# Every field is optional: an absent tool (tailscale, jq, git) leaves its fields empty.
+# The tailnet is the MagicDNS suffix, never CurrentTailnet.Name (the account login).
+# Tailscale answers are cached for CLAUDE_WHERE_TS_TTL seconds (default 60) under
+# $XDG_CACHE_HOME/claude-where/; the resolved tailscale binary is cached there too, so a
+# mise shim (~150 ms) is resolved once instead of on every call.
+# CLAUDE_WHERE_STYLE=flat drops the powerline arrow glyphs (no Nerd Font needed).
+set -u
+
+cache_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/claude-where"
+ttl=${CLAUDE_WHERE_TS_TTL:-60}
+case "${ttl}" in '' | *[!0-9]*) ttl=60 ;; esac
+
+# Keep only characters that are safe inside a JSON string and a terminal cell.
+clean() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._:/@+-' | cut -c1-64; }
+
+now=$(date +%s)
+
+# --- kind -------------------------------------------------------------------------
+os=$(uname -s)
+kind=host
+if [ "${container:-}" = docker ] || [ -f /.dockerenv ]; then
+	kind=ctr
+elif [ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]; then
+	kind=vm
+else
+	case ",${MISE_ENV:-}," in *,vm,*) kind=vm ;; esac
+fi
+
+# --- tailscale (cached) -------------------------------------------------------------
+jq_bin=
+for _c in /usr/bin/jq /opt/homebrew/bin/jq; do
+	[ -x "${_c}" ] && {
+		jq_bin=${_c}
+		break
+	}
+done
+[ -n "${jq_bin}" ] || jq_bin=$(command -v jq 2>/dev/null || true)
+
+ts_bin() {
+	if [ -n "${CLAUDE_WHERE_TAILSCALE:-}" ]; then
+		printf '%s' "${CLAUDE_WHERE_TAILSCALE}"
+		return
+	fi
+	_bf="${cache_dir}/tailscale-bin"
+	if [ -f "${_bf}" ]; then
+		IFS= read -r _b <"${_bf}" || _b=
+		[ -n "${_b}" ] && [ -x "${_b}" ] && {
+			printf '%s' "${_b}"
+			return
+		}
+	fi
+	_b=
+	if command -v mise >/dev/null 2>&1; then
+		_b=$(mise which tailscale 2>/dev/null </dev/null || true)
+	fi
+	if [ -z "${_b}" ] || [ ! -x "${_b}" ]; then
+		for _c in /opt/homebrew/opt/tailscale/bin/tailscale /usr/local/bin/tailscale /usr/bin/tailscale; do
+			[ -x "${_c}" ] && {
+				_b=${_c}
+				break
+			}
+		done
+	fi
+	if [ -n "${_b}" ]; then
+		mkdir -p "${cache_dir}" 2>/dev/null && printf '%s\n' "${_b}" >"${_bf}.$$" 2>/dev/null &&
+			mv -f "${_bf}.$$" "${_bf}" 2>/dev/null
+	fi
+	printf '%s' "${_b}"
+}
+
+ts_file="${cache_dir}/tailscale.tsv"
+node='' ip='' tailnet=''
+fresh=0
+if [ -f "${ts_file}" ]; then
+	mtime=$(date -r "${ts_file}" +%s 2>/dev/null || echo 0)
+	[ $((now - mtime)) -lt "${ttl}" ] && fresh=1
+fi
+if [ "${fresh}" -eq 0 ]; then
+	tsb=$(ts_bin)
+	if [ -n "${tsb}" ]; then
+		set -- "${tsb}"
+		sock="${XDG_STATE_HOME:-${HOME}/.local/state}/tailscale/tailscaled.sock"
+		[ "${kind}" = vm ] && [ -S "${sock}" ] && set -- "$@" --socket "${sock}"
+		line=
+		if [ -n "${jq_bin}" ]; then
+			line=$("$@" status --json --peers=false 2>/dev/null </dev/null |
+				"${jq_bin}" -r '[(.Self.HostName // ""), (.Self.TailscaleIPs[0] // ""), (.MagicDNSSuffix // "")] | join("\t")' 2>/dev/null)
+		else
+			_ip=$("$@" ip -4 2>/dev/null </dev/null | head -n 1)
+			line=$(printf '\t%s\t' "${_ip}")
+		fi
+		if mkdir -p "${cache_dir}" 2>/dev/null; then
+			printf '%s\n' "${line}" >"${ts_file}.$$" 2>/dev/null && mv -f "${ts_file}.$$" "${ts_file}" 2>/dev/null
+		fi
+	fi
+fi
+if [ -f "${ts_file}" ]; then
+	tab=$(printf '\t')
+	IFS="${tab}" read -r node ip tailnet <"${ts_file}" || true
+fi
+node=$(clean "${node:-}")
+ip=$(clean "${ip:-}")
+tailnet=$(clean "${tailnet:-}")
+
+# --- role ---------------------------------------------------------------------------
+case "${kind}" in
+ctr)
+	case "${node}" in
+	dotfiles-v2-mac) role=ctr-mac ;;
+	dotfiles-v2-pc) role=ctr-pc ;;
+	proj-*-pc | proj-*-mac) role=${node%-*} ;;
+	proj-*) role=${node} ;;
+	*) role=ctr ;;
+	esac
+	;;
+vm) role=vm ;;
+*)
+	case "${os}" in
+	Darwin) role=mac ;;
+	*)
+		case ",${MISE_ENV:-}," in
+		*,pc,*) role=pc ;;
+		*) role=$(clean "$(hostname -s 2>/dev/null || hostname)") ;;
+		esac
+		;;
+	esac
+	;;
+esac
+
+# --- worktree + PLAN_ID -------------------------------------------------------------
+worktree=
+plan=${PLAN_ID:-}
+if command -v git >/dev/null 2>&1; then
+	top=$(git rev-parse --show-toplevel 2>/dev/null || true)
+	if [ -n "${top}" ]; then
+		gd=$(git rev-parse --absolute-git-dir 2>/dev/null || true)
+		cd_=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+		[ -n "${gd}" ] && [ "${gd}" != "${cd_}" ] && worktree=${top##*/}
+		if [ -z "${plan}" ] && [ -f "${top}/mise.local.toml" ]; then
+			plan=$(sed -n 's/^[[:space:]]*PLAN_ID[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${top}/mise.local.toml" | head -n 1)
+		fi
+	fi
+fi
+worktree=$(clean "${worktree}")
+plan=$(clean "${plan}")
+
+# --- load + free memory -------------------------------------------------------------
+load='' mem_free=''
+if [ -r /proc/loadavg ]; then
+	read -r load _rest </proc/loadavg
+	mem_free=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if (t>0) printf "%d", a*100/t}' /proc/meminfo 2>/dev/null)
+elif [ "${os}" = Darwin ]; then
+	load=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}')
+	mem_free=$(memory_pressure -Q 2>/dev/null | sed -n 's/.*percentage: *\([0-9]*\)%.*/\1/p')
+fi
+load=$(clean "${load}")
+mem_free=$(clean "${mem_free}")
+
+style=powerline
+[ "${CLAUDE_WHERE_STYLE:-}" = flat ] && style=flat
+
+printf '{"role":"%s","kind":"%s","node":"%s","ip":"%s","tailnet":"%s","worktree":"%s","plan":"%s","load":"%s","mem_free":"%s","style":"%s"}\n' \
+	"${role}" "${kind}" "${node}" "${ip}" "${tailnet}" "${worktree}" "${plan}" "${load}" "${mem_free}" "${style}"

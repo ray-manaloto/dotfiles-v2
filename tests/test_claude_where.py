@@ -1,0 +1,172 @@
+"""claude-where: the location line the where-line Claude Code mod draws under the statusline."""
+
+import json
+import os
+import shutil
+import statistics
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "unix/home/.local/bin/claude-where"
+
+# Fake values only: this repository is public.
+TS_STATUS = {
+    "Self": {"HostName": "dotfiles-v2-mac", "TailscaleIPs": ["100.64.0.10", "fd7a::1"]},
+    "MagicDNSSuffix": "tailnet-example.ts.net",
+    "CurrentTailnet": {"Name": "someone" + "@example.invalid"},
+}
+
+
+def _fake_tailscale(tmp: Path, status: dict = TS_STATUS) -> tuple[Path, Path]:
+    """A tailscale stand-in that counts its calls."""
+    calls = tmp / "ts-calls"
+    status_file = tmp / "ts-status.json"
+    status_file.write_text(json.dumps(status))
+    script = tmp / "tailscale"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"echo x >> '{calls}'\n"
+        f"[ \"$1\" = status ] && exec cat '{status_file}'\n"
+        "exit 1\n"
+    )
+    script.chmod(0o755)
+    return script, calls
+
+
+def _run(home: Path, cwd: Path, **env: str) -> dict:
+    base = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+    }
+    out = subprocess.run(
+        ["/bin/sh", str(HELPER)],
+        cwd=cwd,
+        env={**base, **env},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="tailscale fields need jq")
+def test_container_role_tailnet_and_cache(tmp_path: Path) -> None:
+    ts, calls = _fake_tailscale(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"CLAUDE_WHERE_TAILSCALE": str(ts), "container": "docker"}
+    got = _run(home, tmp_path, **env)
+    assert got["role"] == "ctr-mac" and got["kind"] == "ctr"
+    assert got["node"] == "dotfiles-v2-mac"
+    assert got["ip"] == "100.64.0.10"
+    assert got["tailnet"] == "tailnet-example.ts.net"
+    assert "example.invalid" not in json.dumps(got)  # never the tailnet login
+    assert got["style"] == "powerline"
+    # Second call within the TTL reads the cache: tailscale ran once.
+    _run(home, tmp_path, **env)
+    assert calls.read_text().count("x") == 1
+    # TTL 0 refreshes.
+    _run(home, tmp_path, CLAUDE_WHERE_TS_TTL="0", **env)
+    assert calls.read_text().count("x") == 2
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="tailscale fields need jq")
+@pytest.mark.parametrize(
+    ("host", "role"),
+    [
+        ("dotfiles-v2-pc", "ctr-pc"),
+        ("proj-cpp-core-pc", "proj-cpp-core"),
+        ("odd", "ctr"),
+    ],
+)
+def test_container_roles(tmp_path: Path, host: str, role: str) -> None:
+    status = {**TS_STATUS, "Self": {"HostName": host, "TailscaleIPs": ["100.64.0.11"]}}
+    ts, _ = _fake_tailscale(tmp_path, status)
+    home = tmp_path / "home"
+    home.mkdir()
+    got = _run(home, tmp_path, CLAUDE_WHERE_TAILSCALE=str(ts), container="docker")
+    assert got["role"] == role
+
+
+def test_vm_marker_flat_style_and_missing_tailscale(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".config/dotfiles-v2").mkdir(parents=True)
+    (home / ".config/dotfiles-v2/vm-env.sh").write_text("")
+    got = _run(
+        home,
+        tmp_path,
+        CLAUDE_WHERE_TAILSCALE=str(tmp_path / "absent"),
+        CLAUDE_WHERE_STYLE="flat",
+    )
+    assert got["role"] == "vm" and got["kind"] == "vm"
+    assert got["style"] == "flat"
+    assert got["node"] == "" and got["ip"] == ""
+
+
+def test_worktree_and_plan_id_from_mise_local(tmp_path: Path) -> None:
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    main = tmp_path / "main"
+    main.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q", "-b", "main", str(main)], check=True)
+    subprocess.run(
+        [*git, "-C", str(main), "commit", "-q", "--allow-empty", "-m", "i"], check=True
+    )
+    wt = tmp_path / "repo-demo"
+    subprocess.run(
+        [*git, "-C", str(main), "worktree", "add", "-q", "-b", "wt/demo", str(wt)],
+        check=True,
+    )
+    (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "2026-01-01-demo"\n')
+    home = tmp_path / "home"
+    home.mkdir()
+    got = _run(home, wt, CLAUDE_WHERE_TAILSCALE=str(tmp_path / "absent"))
+    assert got["worktree"] == "repo-demo"
+    assert got["plan"] == "2026-01-01-demo"
+    # The main checkout is not a linked worktree; PLAN_ID from the env wins.
+    got = _run(
+        home, main, CLAUDE_WHERE_TAILSCALE=str(tmp_path / "absent"), PLAN_ID="p-env"
+    )
+    assert got["worktree"] == "" and got["plan"] == "p-env"
+
+
+def test_values_are_sanitized(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    got = _run(
+        home,
+        tmp_path,
+        CLAUDE_WHERE_TAILSCALE=str(tmp_path / "absent"),
+        PLAN_ID='bad"\\id\x1b[31m',
+    )
+    assert got["plan"] == "badid31m"
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="tailscale fields need jq")
+def test_cached_run_latency_budget(tmp_path: Path) -> None:
+    """It runs on the mod's 30 s timer, never per render; keep a warm run cheap anyway."""
+    ts, _ = _fake_tailscale(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"CLAUDE_WHERE_TAILSCALE": str(ts)}
+    _run(home, tmp_path, **env)
+    timings = []
+    for _ in range(5):
+        start = time.perf_counter()
+        _run(home, tmp_path, **env)
+        timings.append((time.perf_counter() - start) * 1000)
+    median = statistics.median(timings)
+    load = os.getloadavg()[0] / max(os.cpu_count() or 1, 1)
+    if load > 1.5:
+        pytest.skip(
+            f"host too busy for a timing budget (load/cpu {load:.1f}); median {median:.0f}ms"
+        )
+    assert median < 250, f"warm claude-where median {median:.0f}ms >= 250ms ({timings})"

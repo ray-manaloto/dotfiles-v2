@@ -5777,3 +5777,41 @@ def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
     # A pre-packages file needs a pre-packages directory.
     phased = file_entry + 'phase = "pre-packages"\n'
     assert len(errors(declared + phased)) == 1
+
+
+def test_claude_where_line_single_owner_and_mod(tmp_path, monkeypatch) -> None:
+    """Each managed key has one owning fragment and the where-line mod is complete; the real repo passes."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    root = Path(__file__).resolve().parents[1]
+    errors, msg = doc_mod.check_claude_where_line(root)
+    assert errors == [] and "live not probed" in msg
+
+    assets = tmp_path / "unix/home/.config/mise/assets/claude"
+    assets.mkdir(parents=True)
+    (assets / "settings-common.json").write_text('{"statusLine": {"command": "x"}}')
+    (assets / "env-common.json.tera").write_text(
+        '{"env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "20", "CLAUDE_CODE_PLUGIN_DIRS": "x"}}'
+    )
+    (assets / "env-mac.json.tera").write_text(
+        '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "y"}}'
+    )
+    errors, _ = doc_mod.check_claude_where_line(tmp_path)
+    joined = "\n".join(errors)
+    assert "CLAUDE_CODE_PLUGIN_DIRS must be set by exactly one fragment" in joined
+    assert "env-common.json.tera" in joined and "env-mac.json.tera" in joined
+    assert "MAX_CONCURRENT_SUBAGENTS must" not in joined
+    assert "where-line/hooks/register.tsx is missing" in joined
+    assert "claude-where is missing or not executable" in joined
+
+
+def test_expected_subagent_cap(tmp_path, monkeypatch) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("MISE_ENV", raising=False)
+    monkeypatch.setattr(doc_mod.sys, "platform", "darwin")
+    assert doc_mod._expected_subagent_cap(tmp_path) == "16"
+    monkeypatch.setenv("MISE_ENV", "vm")
+    assert doc_mod._expected_subagent_cap(tmp_path) == "20"
+    monkeypatch.setenv("MISE_ENV", "linux,pc")
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    assert doc_mod._expected_subagent_cap(tmp_path) == "20"
