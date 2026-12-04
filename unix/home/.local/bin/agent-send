@@ -440,7 +440,14 @@ def main() -> int:
     if args.report and args.cancel:
         parser.error("use --report or --cancel, not both")
     if args.report or args.cancel:
-        send_opts = (args.tab, args.file, args.when_idle, args.interrupt, args.dry_run)
+        send_opts = (
+            args.tab,
+            args.file,
+            args.when_idle,
+            args.interrupt,
+            args.dry_run,
+            args.allow_claude_typing,
+        )
         if any(send_opts) or args.ttl is not None:
             parser.error("--report and --cancel take no target or send options")
         if args.json and not args.report:

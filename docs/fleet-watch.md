@@ -49,7 +49,8 @@ defers the file to `agent-inbox/<tab>/`, records a `claude_native` receipt, and
 the shepherd (a Claude session) lists it with `agent-send --report` and relays
 it to the lead with `SendMessage` (target names from `ListAgents`). A Claude
 sender calls `SendMessage` directly. `--allow-claude-typing` overrides, only
-when the target's main thread is known to be focused.
+when the target's main thread is known to be focused. After relaying, clear the
+report row with `agent-send --cancel <id> --reason relayed`.
 
 `--when-idle` also retries a target that is briefly `not_found` (a lock-step
 guest recreate takes about 20 s). It backs off up to 15 s per step and
