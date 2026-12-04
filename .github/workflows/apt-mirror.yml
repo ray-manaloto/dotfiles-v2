@@ -121,11 +121,17 @@ jobs:
           path: ${{ runner.temp }}/mirror/${{ matrix.arch }}
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 3
+          # Public Ubuntu .debs. The package is private to keep it out of the public registry and
+          # never created implicitly, not because the contents are secret; keep the copy short-lived.
+          retention-days: 1
 
   publish:
     name: Publish
     needs: [capture]
+    # One publish at a time across every ref (the workflow-level group is per ref).
+    concurrency:
+      group: apt-mirror-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -181,6 +187,9 @@ jobs:
           set -euo pipefail
           pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' unix/home/.config/mise/assets/container/apt-snapshot.conf)"
           [[ "${pin}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+          # The tag may be republished for the same APT::Snapshot (a package added to the image's
+          # configs needs a new mirror). Builds pin the digest, never the tag, so a republish changes
+          # nothing until a pull request pins its digest; the previous digest stays pullable.
           epoch="$(date -u -d "${pin:0:4}-${pin:4:2}-${pin:6:2}T${pin:9:2}:${pin:11:2}:${pin:13:2}Z" +%s)"
           SOURCE_DATE_EPOCH="${epoch}" docker buildx build --platform linux/amd64,linux/arm64 \
             -f docker/apt-mirror/Dockerfile.publish --provenance=false --sbom=false \

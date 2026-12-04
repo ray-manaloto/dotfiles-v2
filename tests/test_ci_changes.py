@@ -118,6 +118,21 @@ def test_every_dockerfile_copy_source_is_an_image_trigger():
     assert ci.is_image_trigger("docker/ubuntu/Dockerfile")
 
 
+def test_lockstep_accepts_only_binds_of_an_earlier_stage():
+    lockstep = load_module("lockstep_sync")
+    head = (
+        "FROM ghcr.io/x/m@sha256:" + "a" * 64 + " AS apt-mirror\nFROM ubuntu AS base\n"
+    )
+    stage_bind = "RUN --mount=type=bind,from=apt-mirror,target=/mirror true\n"
+    assert lockstep.image_inputs(head + stage_bind, "D") is not None
+    for mount in (
+        "type=bind,target=/src",  # the build context: an unknown input
+        "type=bind,from=elsewhere,target=/x",  # not a stage of this recipe
+        "type=secret,id=t",
+    ):
+        assert lockstep.image_inputs(head + f"RUN --mount={mount} true\n", "D") is None
+
+
 def test_lockstep_covers_each_source_in_the_build_recipe():
     recipe = "docker/ubuntu/Dockerfile"
     lockstep = load_module("lockstep_sync")

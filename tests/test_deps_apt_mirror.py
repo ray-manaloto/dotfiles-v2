@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import shutil
 import subprocess
 import tempfile
@@ -96,6 +97,9 @@ def build_mirror(
     *,
     deb_arch: str = "arm64",
     who: str = "good",
+    suite: str = "stonking",
+    date: str = "Tue, 01 Dec 2026 19:26:57 UTC",
+    release_hash: str = "SHA512",
 ) -> Path:
     """A one-suite, one-package arm64 mirror signed by *who*; returns the snapshot tree."""
     tree = root / "ubuntu" / PIN
@@ -113,9 +117,12 @@ def build_mirror(
     index = tree / "dists/stonking/main/binary-arm64/Packages.gz"
     index.parent.mkdir(parents=True)
     index.write_bytes(gzip.compress(stanza.encode(), mtime=0))
+    algo = {"SHA512": "sha512", "SHA256": "sha256", "SHA1": "sha1", "MD5Sum": "md5"}[
+        release_hash
+    ]
     body = (
-        "Origin: Ubuntu\nSuite: stonking\nDate: Tue, 01 Dec 2026 19:26:57 UTC\nSHA512:\n"
-        f" {hashlib.sha512(index.read_bytes()).hexdigest()} {index.stat().st_size} "
+        f"Origin: Ubuntu\nSuite: {suite}\nCodename: stonking\nDate: {date}\n{release_hash}:\n"
+        f" {hashlib.new(algo, index.read_bytes()).hexdigest()} {index.stat().st_size} "
         "main/binary-arm64/Packages.gz\n"
     )
     (tree / "dists/stonking/InRelease").write_bytes(keys.sign(body, who))
@@ -150,7 +157,7 @@ def _flip(path: Path, offset: int = 3) -> None:
 def test_tampered_deb_is_refused(tmp_path: Path, keys: _Keys) -> None:
     tree = build_mirror(tmp_path, keys)
     _flip(tree / DEB_REL)
-    with pytest.raises(mirror.MirrorError, match="does not match its index"):
+    with pytest.raises(mirror.MirrorError, match="does not match an index"):
         _verify(tmp_path, keys)
     assert (
         mirror.main(["verify", str(tmp_path), "--keyring", str(keys.rings["good"])])
@@ -213,6 +220,101 @@ def test_marker_must_name_snapshot_and_arch(tmp_path: Path, keys: _Keys) -> None
     (tmp_path / mirror.MARKER).write_text("format=1\nsnapshot=latest\narch=arm64\n")
     with pytest.raises(mirror.MirrorError, match="format=1"):
         _verify(tmp_path, keys)
+
+
+@pytest.mark.parametrize(
+    "kind", ["symlink-out", "broken-symlink", "fifo", "dir-link", "empty-dir"]
+)
+def test_links_special_files_and_empty_dirs_are_refused(
+    tmp_path: Path, keys: _Keys, kind: str
+) -> None:
+    root = tmp_path / "m"
+    tree = build_mirror(root, keys)
+    pool = tree / "pool/main"
+    if kind == "symlink-out":
+        outside = tmp_path / "outside.deb"
+        deb = tree / DEB_REL
+        outside.write_bytes(deb.read_bytes())  # same bytes: hashing alone would pass
+        deb.unlink()
+        deb.symlink_to(outside)
+    elif kind == "broken-symlink":
+        (pool / "gone.deb").symlink_to(tmp_path / "missing")
+    elif kind == "fifo":
+        os.mkfifo(pool / "pipe")
+    elif kind == "dir-link":
+        (tree / "pool/link").symlink_to(pool)
+    else:
+        (pool / "empty").mkdir()
+    with pytest.raises(mirror.MirrorError, match=r"regular file|empty directory"):
+        _verify(root, keys)
+
+
+def test_inrelease_must_name_its_directory_suite(tmp_path: Path, keys: _Keys) -> None:
+    build_mirror(tmp_path, keys, suite="stonking-security")
+    with pytest.raises(mirror.MirrorError, match="signed Suite"):
+        _verify(tmp_path, keys)
+
+
+def test_inrelease_dated_after_the_snapshot_is_refused(
+    tmp_path: Path, keys: _Keys
+) -> None:
+    build_mirror(tmp_path, keys, date="Wed, 02 Dec 2026 00:00:00 UTC")
+    with pytest.raises(mirror.MirrorError, match="after the snapshot"):
+        _verify(tmp_path, keys)
+
+
+def test_stale_archive_state_is_refused(tmp_path: Path, keys: _Keys) -> None:
+    # A genuinely signed but months-older InRelease replayed under this snapshot's ID.
+    build_mirror(tmp_path, keys, date="Thu, 15 Oct 2026 12:18:34 UTC")
+    with pytest.raises(mirror.MirrorError, match="stale archive state"):
+        _verify(tmp_path, keys)
+
+
+@pytest.mark.parametrize("weak", ["SHA1", "MD5Sum"])
+def test_weak_release_hashes_are_refused(
+    tmp_path: Path, keys: _Keys, weak: str
+) -> None:
+    build_mirror(tmp_path, keys, release_hash=weak)
+    with pytest.raises(mirror.MirrorError):
+        _verify(tmp_path, keys)
+
+
+def test_sha256_release_hash_is_accepted(tmp_path: Path, keys: _Keys) -> None:
+    build_mirror(tmp_path, keys, release_hash="SHA256")
+    assert any(rel.endswith(".deb") for _, rel in _verify(tmp_path, keys))
+
+
+def test_deb_must_match_every_index_that_lists_it(tmp_path: Path, keys: _Keys) -> None:
+    tree = build_mirror(tmp_path, keys)
+    deb = tree / DEB_REL
+    second = tree / "dists/stonking/universe/binary-arm64/Packages.gz"
+    second.parent.mkdir(parents=True)
+    second.write_bytes(
+        gzip.compress(
+            (
+                "Package: make\nArchitecture: arm64\nVersion: 4.4.1-3\n"
+                f"Filename: {DEB_REL}\nSize: {deb.stat().st_size}\n"
+                f"SHA512: {'0' * 128}\n"
+            ).encode(),
+            mtime=0,
+        )
+    )
+    first = tree / "dists/stonking/main/binary-arm64/Packages.gz"
+    body = (
+        "Origin: Ubuntu\nSuite: stonking\nCodename: stonking\nDate: Tue, 01 Dec 2026 19:26:57 UTC\nSHA512:\n"
+        + "".join(
+            f" {hashlib.sha512(p.read_bytes()).hexdigest()} {p.stat().st_size} {p.relative_to(tree / 'dists/stonking').as_posix()}\n"
+            for p in (first, second)
+        )
+    )
+    (tree / "dists/stonking/InRelease").write_bytes(keys.sign(body, "good"))
+    with pytest.raises(mirror.MirrorError, match="does not match an index"):
+        _verify(tmp_path, keys)
+
+
+def test_pin_refuses_a_conf_without_apt_snapshot(tmp_path: Path) -> None:
+    good = f"ARG APT_MIRROR_IMAGE={mirror.IMAGE_REPO}:{PIN}@{DIGEST}\n"
+    assert "no APT::Snapshot" in mirror.pin_errors(good, "# nothing\n")[0]
 
 
 def _conf(pin: str = PIN) -> str:

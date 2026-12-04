@@ -22,8 +22,10 @@ import hashlib
 import lzma
 import os
 import re
+import stat
 import sys
 import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from deps_apt_pin.direct import (
@@ -127,8 +129,50 @@ def _pool_entries(text: str, where: str, arch: str) -> dict[str, tuple[str, str,
     return entries
 
 
+def _refuse_odd_entries(root: Path) -> None:
+    """Only regular files and non-empty directories: no symlink, FIFO, device or empty dir.
+
+    Hashing follows symlinks and the stray-file walk only sees regular files, so a link (whose
+    target can change after it is hashed) or a special file would otherwise slip through.
+    """
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if not dirnames and not filenames:
+            msg = f"{Path(dirpath).relative_to(root)}: empty directory in the mirror"
+            raise MirrorError(msg)
+        for name in (*dirnames, *filenames):
+            mode = os.lstat(Path(dirpath) / name).st_mode
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                rel = (Path(dirpath) / name).relative_to(root)
+                msg = (
+                    f"{rel}: not a regular file or directory (symlink or special file)"
+                )
+                raise MirrorError(msg)
+
+
+_SNAPSHOT_SKEW = timedelta(days=14)
+
+
+def _check_release_binding(
+    text: bytes, date: datetime, suite: str, snapshot: str, where: str
+) -> str:
+    """The signed Suite must be the directory's and Date no later than the snapshot; return Codename."""
+    fields = dict(
+        (m.group(1), m.group(2).strip())
+        for m in re.finditer(r"^(Suite|Codename):(.*)$", text.decode("utf-8"), re.M)
+    )
+    if fields.get("Suite") != suite:
+        msg = f"{where}: signed Suite {fields.get('Suite')!r} is not the directory's {suite!r}"
+        raise MirrorError(msg)
+    taken = datetime.strptime(snapshot, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    if date > taken:
+        msg = f"{where}: signed Date {date:%Y-%m-%dT%H:%M:%SZ} is after the snapshot {snapshot}"
+        raise MirrorError(msg)
+    return fields.get("Codename", "")
+
+
 def verify_mirror(root: Path, keyring: Path) -> list[tuple[str, str]]:
     """Verify a mirror tree; return sorted `(sha256, relative path)` for every file but SHA256SUMS."""
+    _refuse_odd_entries(root)
     snapshot, arch = read_marker(root)
     tree = root / "ubuntu" / snapshot
     dists = tree / "dists"
@@ -140,7 +184,10 @@ def verify_mirror(root: Path, keyring: Path) -> list[tuple[str, str]]:
         msg = f"{tree}: no dists/<suite>/InRelease"
         raise MirrorError(msg)
     covered: set[Path] = {root / MARKER}
-    pool: dict[str, tuple[str, str, int]] = {}
+    # Every index entry for a Filename: the file must satisfy all of them.
+    pool: dict[str, list[tuple[str, str, int]]] = {}
+    codenames: set[str] = set()
+    newest: datetime | None = None
     with tempfile.TemporaryDirectory(prefix="aptm", dir="/tmp") as work:
         for inrelease in inreleases:
             suite_dir = inrelease.parent
@@ -149,9 +196,13 @@ def verify_mirror(root: Path, keyring: Path) -> list[tuple[str, str]]:
                 text = verify_inrelease(
                     inrelease.read_bytes(), where, keyring, Path(work)
                 )
-                _date, algo, sums = parse_release(text, where)
+                date, algo, sums = parse_release(text, where)
             except AptPinIndexError as exc:
                 raise MirrorError(str(exc)) from exc
+            codenames.add(
+                _check_release_binding(text, date, suite_dir.name, snapshot, where)
+            )
+            newest = date if newest is None or date > newest else newest
             covered.add(inrelease)
             for path in sorted(p for p in suite_dir.rglob("*") if p.is_file()):
                 if path == inrelease:
@@ -178,14 +229,19 @@ def verify_mirror(root: Path, keyring: Path) -> list[tuple[str, str]]:
                     for name, entry in _pool_entries(
                         _packages_text(path), f"dists/{suite_dir.name}/{rel}", arch
                     ).items():
-                        seen = pool.setdefault(name, entry)
-                        if seen[2] != entry[2] or (
-                            seen[0] == entry[0] and seen[1] != entry[1]
-                        ):
-                            msg = (
-                                f"{name}: the indexes disagree on its checksum or size"
-                            )
-                            raise MirrorError(msg)
+                        pool.setdefault(name, []).append(entry)
+    if len(codenames) != 1:
+        msg = (
+            f"{tree}: the InRelease files name different codenames {sorted(codenames)}"
+        )
+        raise MirrorError(msg)
+    taken = datetime.strptime(snapshot, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    if newest is None or taken - newest > _SNAPSHOT_SKEW:
+        msg = (
+            f"{tree}: the newest signed InRelease Date is more than "
+            f"{_SNAPSHOT_SKEW.days} days before the snapshot {snapshot}; a stale archive state?"
+        )
+        raise MirrorError(msg)
     debs = 0
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
         if path in covered or path == root / SUMS:
@@ -194,14 +250,14 @@ def verify_mirror(root: Path, keyring: Path) -> list[tuple[str, str]]:
         if not rel.startswith("pool/"):
             msg = f"{path.relative_to(root)}: not part of an apt mirror"
             raise MirrorError(msg)
-        entry = pool.get(rel)
-        if entry is None:
+        entries = pool.get(rel)
+        if not entries:
             msg = f"{rel} is not listed in any verified index"
             raise MirrorError(msg)
-        algo, want, size = entry
-        if path.stat().st_size != size or _digest(path, algo) != want:
-            msg = f"{rel}: {algo.upper()} or size does not match its index"
-            raise MirrorError(msg)
+        for algo, want, size in entries:
+            if path.stat().st_size != size or _digest(path, algo) != want:
+                msg = f"{rel}: {algo.upper()} or size does not match an index that lists it"
+                raise MirrorError(msg)
         covered.add(path)
         debs += 1
     if debs == 0:
@@ -261,6 +317,8 @@ def pin_errors(dockerfile: str, snapshot_conf: str) -> list[str]:
     except MirrorError as exc:
         return [str(exc)]
     snapshot = read_snapshot_id(snapshot_conf)
+    if snapshot is None:
+        return ["apt-snapshot.conf has no APT::Snapshot line"]
     m = MIRROR_REF_RE.match(ref)
     if m is None:
         return [
@@ -325,7 +383,11 @@ def main(argv: list[str]) -> int:
                 sys.stderr.write("deps:apt-mirror: --digest must be sha256:<64 hex>\n")
                 return 2
             old = pinned_mirror_ref(dockerfile)
-            new = f"{IMAGE_REPO}:{read_snapshot_id(conf)}@{args.digest}"
+            snapshot = read_snapshot_id(conf)
+            if snapshot is None:
+                msg = "apt-snapshot.conf has no APT::Snapshot line"
+                raise MirrorError(msg)
+            new = f"{IMAGE_REPO}:{snapshot}@{args.digest}"
             dockerfile_path.write_text(
                 dockerfile.replace(
                     f"ARG APT_MIRROR_IMAGE={old}\n", f"ARG APT_MIRROR_IMAGE={new}\n"

@@ -35,7 +35,9 @@ capture_retry() {
 	done
 }
 
-# capture_transient <log>: true when the log shows a download error worth retrying.
+# capture_transient <log>: true when the log shows a download error worth retrying. HTTP 5xx only in
+# apt's own error shapes ("E: Failed to fetch <url>  503  Service Unavailable" and the indented
+# status line under "Err:N <url>"), so size lines such as "Need to get 512 MB" never count.
 capture_transient() {
-	grep -Eq '[[:space:]]5[0-9]{2}[[:space:]]+[A-Z]|Temporary failure resolving|Could not connect|Connection (timed out|failed|reset)|Operation too slow|Undetermined Error' "$1"
+	grep -Eq 'Failed to fetch .*[[:space:]]5[0-9]{2}[[:space:]]+[A-Z]|^[[:space:]]+5[0-9]{2}[[:space:]]+[A-Z][a-z]|Temporary failure resolving|Could not connect|Connection (timed out|failed|reset)|Operation too slow|Undetermined Error' "$1"
 }

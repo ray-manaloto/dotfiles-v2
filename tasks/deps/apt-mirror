@@ -134,7 +134,11 @@ publish)
 		echo "dry run: ${package}:${pin}@$(digest_of) (not pushed)"
 		exit 0
 	fi
-	scopes="$(gh auth status --hostname github.com 2>&1 | sed -n "s/.*Token scopes: //p")"
+	if ! auth="$(gh auth status --hostname github.com 2>&1)"; then
+		echo "deps:apt-mirror publish: gh is not logged in to github.com (gh auth status failed)" >&2
+		exit 1
+	fi
+	scopes="$(printf '%s\n' "${auth}" | sed -n "s/.*Token scopes: //p")"
 	[[ ${scopes} == *"'write:packages'"* ]] || {
 		echo "deps:apt-mirror publish: the gh token lacks write:packages; run: gh auth refresh --hostname github.com --scopes write:packages" >&2
 		exit 1
@@ -148,7 +152,7 @@ publish)
 	SOURCE_DATE_EPOCH="${epoch}" "${build[@]}" \
 		--output "type=image,name=${package}:${pin},push=true,rewrite-timestamp=true,oci-mediatypes=true" "${work}" || rc=$?
 	if [[ ${rc} -eq 0 ]]; then
-		digest="$(digest_of)"
+		digest="$(digest_of)" || rc=1
 		[[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || rc=1
 		[[ ${rc} -ne 0 ]] || docker buildx imagetools inspect "${package}:${pin}@${digest}" || rc=$?
 	fi

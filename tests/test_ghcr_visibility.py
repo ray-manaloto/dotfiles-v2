@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.message
+import http.client
 import io
 import urllib.error
 from typing import cast
@@ -51,8 +52,18 @@ def test_unreadable_package_fails(monkeypatch: pytest.MonkeyPatch, code: int) ->
     assert vis.visibility(PKG, "private", TOKEN) == 1
 
 
-def test_network_error_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    _answer(monkeypatch, urllib.error.URLError("down"))
+@pytest.mark.parametrize(
+    "err",
+    [
+        urllib.error.URLError("down"),
+        TimeoutError("slow"),
+        ConnectionResetError("reset"),
+        http.client.RemoteDisconnected("closed"),
+        http.client.IncompleteRead(b"{"),
+    ],
+)
+def test_network_error_fails(monkeypatch: pytest.MonkeyPatch, err: Exception) -> None:
+    _answer(monkeypatch, err)
     assert vis.visibility(PKG, "private", TOKEN) == 1
 
 

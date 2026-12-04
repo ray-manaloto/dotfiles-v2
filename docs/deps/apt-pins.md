@@ -124,9 +124,12 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     image's real phase 1a installs, from the same digests and configs, against the snapshot, and
     keeps each downloaded `.deb`. `deps:apt-mirror verify` then accepts the tree only if every
     `InRelease` is signed by the Ubuntu archive key (gpgv), every index matches its `InRelease`
-    checksum and size, and every `.deb` matches its index. Any extra, unlisted or cross-arch file
-    fails it. Next, a cold image build from the tree, with every Ubuntu host blocked, proves the
-    tree is complete. The publish job checks that the package is **private** before the push (a
+    checksum and size, and every `.deb` matches every index that lists it. Each `InRelease` must
+    name its own directory's suite, be dated no later than the snapshot ID, and the newest must be
+    within 14 days of it, so an older signed archive state cannot be replayed under a new ID. Any
+    extra, unlisted or cross-arch file fails it, and so does any symlink, special file or empty
+    directory. `verify` proves integrity, not completeness. A cold image build from the tree,
+    with every Ubuntu host blocked, proves the tree holds every package the build needs. The publish job checks that the package is **private** before the push (a
     404 fails: a package first pushed by `GITHUB_TOKEN` from this public repository is created
     public). It pushes the multi-arch index, checks **private** again, and prints the
     `mise run deps:apt-mirror pin --digest <sha256:...>` line.
@@ -141,6 +144,12 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
     `Dockerfile.publish` and private-before-and-after checks as the workflow, and logs in to GHCR
     only inside a throwaway `DOCKER_CONFIG`, using `gh auth token` (it needs `write:packages`).
     `--dry-run` builds the index into a local OCI tar and prints its digest without pushing.
+  - **Adding an apt package**: the mirror holds only the packages the image installed when it
+    was captured. After adding a package to a phase config, republish the mirror (the same
+    `APT::Snapshot` tag is replaced; only one publish runs at a time) and pin the new digest in
+    the same pull request. Until then, CI's mirror build fails because it cannot find the
+    package. Builds pin the digest, never the tag, so a republish changes nothing until a pull
+    request pins it.
   - **Moving the snapshot**: after `deps:apt-pin` moves `APT::Snapshot`, run the apt-mirror
     workflow on that branch and pin the printed digest in the same pull request. The
     `apt-mirror-pin` doctor and hk check fails while the mirror tag differs from `APT::Snapshot`,

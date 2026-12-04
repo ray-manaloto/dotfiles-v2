@@ -328,6 +328,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         ".github/workflows/apt-mirror.yml",
         ".github/workflows/ci.yml",
         "tasks/py/doctor_checks.py",
+        "tasks/py/ghcr_visibility.py",
+        "tasks/deps/apt-mirror",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
   }

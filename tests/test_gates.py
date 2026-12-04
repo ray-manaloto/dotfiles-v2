@@ -5914,26 +5914,64 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
             "ubuntu:26.10@sha256:39ac",
         )
     )
-    # The publisher checks the package is private before and after the push.
+    # Any package-manager RUN counts, whatever its options, case or heredoc form.
+    for extra in (
+        "RUN apt-get -o Acquire::Retries=3 install -y make\n",
+        "run apt install make\n",
+        "RUN apt-get dist-upgrade -y\n",
+        "RUN dpkg -i /tmp/x.deb\n",
+        "RUN <<EOF\nset -e\napt-get install -y make\nEOF\n",
+    ):
+        assert any(
+            "stage apt-mirror apt RUN must bind-mount" in e or "bind-mount" in e
+            for e in errors_for(
+                df,
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
+            )
+        ), extra
+    # Mentions of apt that fetch nothing (paths, cache ids, dpkg queries) do not count.
+    assert (
+        errors_for(
+            df,
+            "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+            "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n"
+            "RUN --mount=type=cache,id=apt-x,target=/var/cache/apt "
+            "dpkg --print-architecture && ls /etc/apt/apt.conf.d\n",
+        )
+        == []
+    )
+    # The publisher checks the package is private in a step before and a step after the push.
     wf = ".github/workflows/apt-mirror.yml"
-    after = live[wf].split("push=true", 1)[1]
+    head, after = live[wf].split("push=true", 1)
     assert "--expect private" in after
+    want = "a step before and a step after the push"
     assert any(
-        "before and after" in e
+        want in e
         for e in errors_for(
             wf, after, after.replace("--expect private", "--expect public")
         )
+    )
+    before_run = "run: python3 -I -B tasks/py/ghcr_visibility.py"
+    assert before_run in head
+    assert any(want in e for e in errors_for(wf, before_run, "# " + before_run))
+    # ...the after-check runs with always(), and neither check may be skipped or ignored.
+    always = "if: ${{ always() && steps.push.conclusion != 'skipped' }}"
+    assert any("always()" in e for e in errors_for(wf, always, "if: ${{ success() }}"))
+    assert any(
+        "continue on error" in e
+        for e in errors_for(wf, always, always + "\n        continue-on-error: true")
     )
     # apt-sources.sh keeps the single pinned stanza and the --print-uris regression check.
     src = "unix/home/.config/mise/assets/container/apt-sources.sh"
     assert any(
         "Snapshot: no" in e for e in errors_for(src, "Snapshot: no", "Snapshot: yes")
     )
-    assert any(
-        "ci.yml" in e
-        for e in errors_for(
-            ".github/workflows/ci.yml",
-            "docker/ubuntu/apt-mirror-image.sh --policy",
-            "true",
-        )
-    )
+    # Only fork pull requests may fall back to the snapshot.
+    ci = ".github/workflows/ci.yml"
+    for old, new in (
+        ("policy=require", "policy=fallback"),
+        ("head.repo.full_name != github.repository", "head.repo.full_name != ''"),
+        ('--policy "${policy}"', "--policy fallback"),
+    ):
+        assert any("only forks fall back" in e for e in errors_for(ci, old, new)), old

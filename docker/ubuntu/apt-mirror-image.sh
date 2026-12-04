@@ -34,7 +34,7 @@ if ! [[ ${ref} =~ ^ghcr\.io/ray-manaloto/dotfiles-v2-apt-mirror:[0-9]{8}T[0-9]{6
 	exit 2
 fi
 
-if out="$("${docker_cmd[@]}" buildx imagetools inspect "${ref}" 2>&1 >/dev/null)"; then
+if out="$("${docker_cmd[@]}" buildx imagetools inspect "${ref}" 2>&1 >/dev/null </dev/null)"; then
 	echo "apt-mirror-image: ${ref} is pullable; apt installs from the mirror" >&2
 	printf '%s\n' "${ref}"
 	exit 0

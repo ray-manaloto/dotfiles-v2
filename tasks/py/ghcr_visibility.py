@@ -17,6 +17,7 @@ Stdlib only. Exit 0 when the visibility matches, 1 otherwise, 2 on usage errors.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -70,7 +71,11 @@ def visibility(package: str, expect: str, token: str) -> int:
             f"visibility {expect}; refusing to publish\n"
         )
         return 1
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+    except (
+        OSError,
+        http.client.HTTPException,
+        ValueError,
+    ) as exc:  # URLError and timeouts are OSError
         sys.stderr.write(
             f"package {name} could not be read ({exc}); refusing to publish\n"
         )

@@ -92,6 +92,58 @@ def test_every_attempt_failing_returns_the_command_status(tmp_path: Path) -> Non
     assert result.stderr.count("transient download failure") == 3
 
 
+def _transient(tmp_path: Path, log: str) -> bool:
+    (tmp_path / "log").write_text(log)
+    return (
+        subprocess.run(
+            ["bash", "-c", f'. "{RETRY}"; capture_transient "{tmp_path / "log"}"'],
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def test_transient_matches_only_apt_error_shapes(tmp_path: Path) -> None:
+    assert _transient(
+        tmp_path,
+        "E: Failed to fetch https://snapshot.example/x.deb  503  Service Unavailable [IP: 192.0.2.1 443]\n",
+    )
+    assert _transient(
+        tmp_path,
+        "Err:7 https://snapshot.example/ubuntu stonking/main amd64 make amd64 4.4.1-3\n"
+        "  502  Bad Gateway [IP: 192.0.2.1 443]\n",
+    )
+    assert _transient(tmp_path, "W: Temporary failure resolving 'snapshot.example'\n")
+    # apt's size lines carry a 5xx-looking number before a capital letter; a real failure next to
+    # them (dpkg, held packages) must not be retried.
+    assert not _transient(
+        tmp_path,
+        "Need to get 512 MB of archives.\nAfter this operation, 530 MB of additional disk space\n"
+        "Fetched 530 MB in 20s (26.5 MB/s)\ndpkg: error processing package x (--configure)\n",
+    )
+    assert not _transient(
+        tmp_path, "E: Failed to fetch https://snapshot.example/x.deb  404  Not Found\n"
+    )
+
+
+def test_size_lines_with_a_real_failure_are_not_retried(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -e; . "{RETRY}"; capture_retry x bash -c '
+            '\'echo "Need to get 512 MB of archives."; echo "dpkg: error"; exit 7\'',
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CAPTURE_RETRY_DELAYS": "0 0"},
+        check=False,
+    )
+    assert result.returncode == 7
+    assert result.stdout.count("Need to get 512 MB") == 1
+    assert "transient download failure" not in result.stderr
+
+
 def test_non_transient_failure_is_not_retried(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, "1 b 404  Not Found\n")
     assert result.returncode == 100

@@ -1791,9 +1791,17 @@ def _workflow_job(text: str, job_id: str) -> str | None:
 APT_MIRROR_PACKAGE = "ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror"
 _APT_MIRROR_ARG_RE = re.compile(r"^ARG APT_MIRROR_IMAGE=(\S*)$", re.MULTILINE)
 _APT_MIRROR_MOUNT = "--mount=type=bind,from=apt-mirror,target=/mirror"
+# Any package-manager fetch or install, with any options in between (`-o Key=val` included), and the
+# mise bootstrap phase that installs apt packages. Matched after --mount flags are removed, so cache
+# ids and /etc/apt paths never count.
 _APT_WORK_RE = re.compile(
-    r"\bapt-get\s+(?:-\S+\s+)*(?:update|install)\b|\bbootstrap --only [\w,]*packages"
+    r"\b(?:apt-get|apt|aptitude)\s+(?:[^\s;&|]+\s+)*?"
+    r"(?:update|install|upgrade|dist-upgrade|full-upgrade|build-dep|download|source)\b"
+    r"|\bdpkg\s+(?:[^\s;&|]+\s+)*?(?:-i|--install|--unpack)\b"
+    r"|\bbootstrap\s+--only\s+[\w,]*packages"
 )
+_RUN_RE = re.compile(r"^\s*RUN\b", re.IGNORECASE)
+_MOUNT_FLAG_RE = re.compile(r"--mount=\S+")
 _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
 
 
@@ -1801,13 +1809,83 @@ def _dockerfile_stages(text: str) -> list[tuple[str, str]]:
     """`(stage name, body)` per FROM of a Dockerfile, with backslash continuations joined."""
     joined = re.sub(r"\\\n\s*", " ", text)
     stages: list[tuple[str, str]] = []
-    for chunk in re.split(r"^(?=FROM\s)", joined, flags=re.MULTILINE):
-        if not chunk.startswith("FROM"):
+    for chunk in re.split(r"^(?=FROM\s)", joined, flags=re.MULTILINE | re.IGNORECASE):
+        if chunk[:4].upper() != "FROM":
             continue
         head = chunk.splitlines()[0]
-        m = re.search(r"\sAS\s+(\S+)\s*$", head)
+        m = re.search(r"\sAS\s+(\S+)\s*$", head, re.IGNORECASE)
         stages.append((m.group(1) if m else "", chunk))
     return stages
+
+
+def _run_instructions(body: str) -> list[str]:
+    """Each RUN instruction of a stage body, heredoc bodies (`RUN <<EOF ... EOF`) included."""
+    runs: list[str] = []
+    lines = body.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not _RUN_RE.match(line):
+            continue
+        parts = [line]
+        for m in re.finditer(r"<<-?(['\"]?)([A-Za-z_]\w*)\1", line):
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                parts.append(lines[i])
+                i += 1
+            i += 1  # the delimiter
+        runs.append("\n".join(parts))
+    return runs
+
+
+def _workflow_job_steps(text: str, job: str) -> list[dict[str, str]]:
+    """The steps of one job of a GitHub workflow, comment lines dropped (stdlib-only parse).
+
+    Each step is `{"name", "if", "continue-on-error", "body"}`; `body` is the step's full text.
+    """
+    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    start = next(
+        (
+            i
+            for i, ln in enumerate(lines)
+            if re.fullmatch(rf"  {re.escape(job)}:\s*", ln)
+        ),
+        None,
+    )
+    if start is None:
+        return []
+    end = next(
+        (
+            i
+            for i in range(start + 1, len(lines))
+            if re.match(r"  \S", lines[i]) or re.match(r"\S", lines[i])
+        ),
+        len(lines),
+    )
+    steps: list[dict[str, str]] = []
+    current: list[str] | None = None
+    for ln in lines[start + 1 : end]:
+        if re.match(r"      - ", ln):
+            if current is not None:
+                steps.append(_step_fields(current))
+            current = [ln]
+        elif current is not None and (ln.startswith("        ") or not ln.strip()):
+            current.append(ln)
+        elif current is not None:
+            steps.append(_step_fields(current))
+            current = None
+    if current is not None:
+        steps.append(_step_fields(current))
+    return steps
+
+
+def _step_fields(step: list[str]) -> dict[str, str]:
+    fields = {"body": "\n".join(step)}
+    for ln in step:
+        m = re.match(r"\s*-?\s*(name|if|continue-on-error):\s*(.*)$", ln)
+        if m and m.group(1) not in fields:
+            fields[m.group(1)] = m.group(2).strip()
+    return fields
 
 
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
@@ -1879,8 +1957,8 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     for stage, body in _dockerfile_stages(df):
         if stage == "offload-runtimes":
             continue  # pc-cuda only; inherits llvm-tarball's pinned source (G26b follow-up)
-        for line in body.splitlines():
-            if not line.startswith("RUN") or not _APT_WORK_RE.search(line):
+        for line in _run_instructions(body):
+            if not _APT_WORK_RE.search(_MOUNT_FLAG_RE.sub(" ", line)):
                 continue
             apt_runs += 1
             for needle, why in (
@@ -1928,22 +2006,61 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
                 )
     wf = repo_root / ".github" / "workflows" / "apt-mirror.yml"
     wf_txt = wf.read_text(encoding="utf-8") if wf.is_file() else ""
-    push_at = wf_txt.find("push=true")
-    checks = [m.start() for m in re.finditer(re.escape(_VISIBILITY_RUN), wf_txt)]
-    if f"MIRROR_PACKAGE: {APT_MIRROR_PACKAGE}" not in wf_txt or push_at < 0:
+    steps = _workflow_job_steps(wf_txt, "publish")
+    push = [i for i, s in enumerate(steps) if "push=true" in s["body"]]
+    vis = [i for i, s in enumerate(steps) if _VISIBILITY_RUN in s["body"]]
+    if f"MIRROR_PACKAGE: {APT_MIRROR_PACKAGE}" not in wf_txt or len(push) != 1:
         errors.append(
-            f"{label}: .github/workflows/apt-mirror.yml must push MIRROR_PACKAGE {APT_MIRROR_PACKAGE}"
+            f"{label}: apt-mirror.yml's publish job must push MIRROR_PACKAGE {APT_MIRROR_PACKAGE} in one step"
         )
-    elif not any(c < push_at for c in checks) or not any(c > push_at for c in checks):
-        errors.append(
-            f"{label}: apt-mirror.yml must check the package is private before and after the push "
-            "(a package first pushed by GITHUB_TOKEN from this public repository is created PUBLIC)"
-        )
+    else:
+        before = [i for i in vis if i < push[0]]
+        after = [i for i in vis if i > push[0]]
+        why = "(a package first pushed by GITHUB_TOKEN from this public repository is created PUBLIC)"
+        if not before or not after:
+            errors.append(
+                f"{label}: apt-mirror.yml's publish job must check the package is private in a step "
+                f"before and a step after the push {why}"
+            )
+        else:
+            for i in (before[0], push[0], after[0]):
+                if steps[i].get("continue-on-error", "false") != "false":
+                    errors.append(
+                        f"{label}: publish step {steps[i].get('name', i)!r} must not continue on error"
+                    )
+            if steps[before[0]].get("if"):
+                errors.append(
+                    f"{label}: the before-push visibility check must run unconditionally {why}"
+                )
+            if "always()" not in steps[after[0]].get("if", ""):
+                errors.append(
+                    f"{label}: the after-push visibility check must run with always() {why}"
+                )
     ci = repo_root / ".github" / "workflows" / "ci.yml"
     ci_txt = ci.read_text(encoding="utf-8") if ci.is_file() else ""
-    for needle in ("docker/ubuntu/apt-mirror-image.sh --policy", "APT_MIRROR_IMAGE="):
-        if needle not in ci_txt:
-            errors.append(f"{label}: ci.yml image build missing {needle!r}")
+    resolve = [
+        s
+        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
+        for s in _workflow_job_steps(ci_txt, job)
+        if "docker/ubuntu/apt-mirror-image.sh" in s["body"]
+    ]
+    # Only a pull request from a fork may fall back; every other build requires the mirror.
+    for needle in (
+        "FORK: ${{ github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name != github.repository }}",
+        "policy=require",
+        'if [[ "${FORK}" == true ]]; then policy=fallback; fi',
+        'apt-mirror-image.sh --policy "${policy}"',
+    ):
+        if len(resolve) != 1 or needle not in resolve[0]["body"]:
+            errors.append(
+                f"{label}: ci.yml needs one apt-mirror resolve step with {needle!r} "
+                "(this repository's builds require the mirror; only forks fall back)"
+            )
+    if "APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}" not in ci_txt:
+        errors.append(
+            f"{label}: ci.yml image build must pass APT_MIRROR_IMAGE from the resolve step"
+        )
     return errors
 
 
