@@ -25,6 +25,7 @@ import errno
 import filecmp
 import functools
 import os
+import secrets
 import shutil
 import stat
 import sys
@@ -211,7 +212,9 @@ def _force_rmtree(path: Path) -> None:
         if not isinstance(exc, PermissionError):
             raise exc
         parent = os.path.dirname(target)
-        for fix in (parent, target):
+        # Never widen a directory above the tree being removed.
+        inside = (parent, target) if Path(parent).is_relative_to(path) else (target,)
+        for fix in inside:
             with contextlib.suppress(OSError):
                 os.chmod(fix, os.lstat(fix).st_mode | stat.S_IRWXU)
         func(target)
@@ -249,7 +252,7 @@ def move_or_copy(src: Path, dest: Path, snapshot: Snapshot | None = None) -> Non
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
-    staging = dest.with_name(f".partial.{os.getpid()}.{dest.name}")
+    staging = dest.with_name(f".partial.{secrets.token_hex(6)}.{dest.name}")
     is_dir = src.is_dir() and not src.is_symlink()
     # Claim the staging name exclusively: a FileExistsError means it is not ours to clean up.
     if is_dir:
@@ -283,7 +286,7 @@ def move_or_copy(src: Path, dest: Path, snapshot: Snapshot | None = None) -> Non
     except OSError as exc:
         raise KeptSource(
             f"{src}: copied to {dest} but the source was not fully removed ({exc.strerror});"
-            " re-run on what remains"
+            " the Trash copy may be stale, so re-run on what remains"
         ) from exc
 
 

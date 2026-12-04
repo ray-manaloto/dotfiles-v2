@@ -266,6 +266,10 @@ def _exdev_from(
     monkeypatch.setattr(pc_trash, "move_noreplace", move)
 
 
+def stat_mode(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
 def _scratch(root: Path) -> Path:
     scratch = root / "g9proof"
     (scratch / "sub").mkdir(parents=True)
@@ -389,6 +393,22 @@ def test_tmp_refuses_mount_point_inside_the_tree(
     monkeypatch.setattr(pc_trash.os, "lstat", lstat)
     with pytest.raises(ValueError, match="another filesystem"):
         pc_trash.trash(str(scratch), home, NOW_NS)
+
+
+def test_tmp_removal_never_widens_a_directory_above_the_source(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    parent = tmp_root / "par"
+    (parent / "c").mkdir(parents=True)
+    (parent / "c/f").write_text("x")
+    parent.chmod(0o555)
+    try:
+        with pytest.raises(pc_trash.KeptSource):
+            pc_trash.trash(str(parent / "c"), home, NOW_NS)
+        assert stat_mode(parent) == 0o555
+    finally:
+        parent.chmod(0o755)
 
 
 def test_tmp_refuses_path_owned_by_another_user(
