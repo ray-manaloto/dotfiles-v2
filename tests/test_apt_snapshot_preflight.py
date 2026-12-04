@@ -50,7 +50,13 @@ if [ -n "${FAKE_FAIL_URL:-}" ] && [ "$url" = "$FAKE_FAIL_URL" ]; then
   printf '%s\\n' "$FAKE_FAIL_TEXT" >&2
   exit 100
 fi
-: > "$prev"
+# A downloader that reuses a non-empty destination (apt's 304 handling) leaves it untouched.
+if [ "${FAKE_REUSE_DEST:-0}" = 1 ] && [ -s "$prev" ]; then
+  :
+else
+  printf '%s' "$url" > "$prev"
+fi
+printf '%s\t%s\n' "$prev" "$(cat "$prev")" >> "$FAKE_LOG.dests"
 """
 
 POOL_DEB = (
@@ -111,6 +117,22 @@ def _helper_urls(tmp_path: Path) -> list[str]:
     log = tmp_path / "log.apt-helper"
     lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     return [line.split()[-2] for line in lines]
+
+
+def test_each_probe_url_gets_a_fresh_destination(tmp_path: Path) -> None:
+    # F2 (#526 advisory): every InRelease used one destination, so a 304-style reuse of the
+    # destination let one suite's file stand in for another's. Each URL must land in its own path
+    # and hold its own content, and keep the compression suffix apt-helper cat-file decodes by.
+    proc = _run(tmp_path, env_extra={"FAKE_REUSE_DEST": "1"})
+    assert proc.returncode == 0, proc.stderr
+    rows = [
+        line.split("\t", 1)
+        for line in (tmp_path / "log.dests").read_text(encoding="utf-8").splitlines()
+    ]
+    dests = [dest for dest, _ in rows]
+    assert len(set(dests)) == len(dests) == 4, rows
+    assert [content for _, content in rows] == _helper_urls(tmp_path)
+    assert any(dest.endswith("/Packages.gz") for dest in dests)
 
 
 def test_reachable_snapshot_probes_inrelease_and_base_main_packages(
