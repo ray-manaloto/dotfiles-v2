@@ -166,7 +166,16 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
 
 USER 1000:1000
 
-COPY --chown=1000:1000 unix/home/.config/mise/ /tmp/phase1b/
+# Phase 1b reads only these files: the container/linux config layers, the locks, the two
+# `postinstall` hook tasks (bootstrap:skills, host:harden-bins), `bootstrap:*` and what they source.
+# Keep this list narrow so a merge that touches nothing here does not rebuild the image
+# (tests/test_dockerfile_phase1b_inputs.py guards it). `unix/home/.config/mise/` stays out on purpose.
+COPY --chown=1000:1000 unix/home/.config/mise/config.toml unix/home/.config/mise/config.container.toml unix/home/.config/mise/config.linux.toml unix/home/.config/mise/miserc.toml unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.container.lock /tmp/phase1b/
+COPY --chown=1000:1000 unix/home/.config/mise/locks/ /tmp/phase1b/locks/
+COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py /tmp/phase1b/lib/
+COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/
+COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/
+COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1b/tasks/host/harden-bins
 
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
     --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
