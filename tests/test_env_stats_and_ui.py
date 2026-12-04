@@ -1074,16 +1074,10 @@ def test_herdr_check_overload_policy_and_timeout_handling(
         _cleanup_herdr_check_orphans(500, started_at_ns=100)
 
     uid = os.getuid()
-    assert [
-        "launchctl",
-        "bootout",
-        f"gui/{uid}/dev.herdr.check.500.123",
-    ] in cleanup_calls
-    assert [
-        "launchctl",
-        "bootout",
-        f"gui/{uid}/dev.herdr.check.999.456",
-    ] not in cleanup_calls
+    assert cleanup_calls == [
+        ["launchctl", "list"],
+        ["launchctl", "bootout", f"gui/{uid}/dev.herdr.check.500.123"],
+    ]
 
 
 @pytest.mark.skipif(
