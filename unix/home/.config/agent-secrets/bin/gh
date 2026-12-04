@@ -15,6 +15,7 @@ else
 		_as_file="${_as_dir}/gh-token"
 		if [ -f "${_as_file}" ] && [ ! -L "${_as_file}" ] && [ -r "${_as_file}" ]; then
 			IFS= read -r _as_tok <"${_as_file}" || [ -n "${_as_tok}" ]
+			_as_tok=${_as_tok#GH_TOKEN=}
 		fi
 		if [ -z "${_as_tok}" ]; then
 			echo "gh: guest GitHub lease unavailable (missing or unusable mounted gh-token)" >&2

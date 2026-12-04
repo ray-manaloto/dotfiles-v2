@@ -526,7 +526,9 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     assert FAKE_TOKEN not in seen["argv"]
 
     # The host rotates the file; the next call uses the new token, not a cached one.
-    (secrets / "gh-token").write_text(FAKE_TOKEN + "-rotated", encoding="utf-8")
+    replacement = secrets / "replacement"
+    replacement.write_text(f"GH_TOKEN={FAKE_TOKEN}-rotated\n", encoding="utf-8")
+    replacement.replace(secrets / "gh-token")
     subprocess.run(["gh", "auth", "git-credential", "get"], env=env, check=True)
     assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
 
@@ -594,7 +596,7 @@ def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) 
         }
 
 
-@pytest.mark.parametrize("content", ["", "\n"])
+@pytest.mark.parametrize("content", ["", "\n", "GH_TOKEN=\n"])
 def test_gh_wrapper_rejects_empty_mounted_token(tmp_path: Path, content: str) -> None:
     secrets = tmp_path / "secrets"
     secrets.mkdir()
