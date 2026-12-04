@@ -89,19 +89,27 @@ def test_all_steps_pass_reports_ready(tmp_path: Path) -> None:
         "container:shell",
         "container:shell",
         "container:shell",
+        "container:shell",
     ]
     assert f"--project ray-manaloto/cpp-core --ref main --sha {SHA}" in calls[0]
     assert "--container proj-cpp-core --shipkit" in calls[1]
     assert calls[2].endswith("mise -C /workspace run cpp:reflection")
-    assert calls[3].endswith("hk check --all && mise doctor project")
-    assert calls[4].endswith("mise -C /workspace run cpp:ready --preset gcc16-debug")
+    assert calls[3].endswith("hk check --all")
+    assert calls[4].endswith("mise doctor project")
+    assert calls[5].endswith("mise -C /workspace run cpp:ready --preset gcc16-debug")
 
 
 def test_failed_check_still_runs_the_rest_and_fails(tmp_path: Path) -> None:
     res, calls = _run(tmp_path, fail="cpp:ready")
     assert res.returncode == 1
-    assert len(calls) == 5
-    for line in ("PASS sync", "PASS cert", "PASS reflection", "PASS project"):
+    assert len(calls) == 6
+    for line in (
+        "PASS sync",
+        "PASS cert",
+        "PASS reflection",
+        "PASS project-hk",
+        "PASS project-doctor",
+    ):
         assert f"cpp:guest-accept: {line}\n" in res.stdout
     assert "cpp:guest-accept: FAIL ready (exit 3)" in res.stdout
     assert "proj-cpp-core NOT READY (failed: ready)" in res.stdout
