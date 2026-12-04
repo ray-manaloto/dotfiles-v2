@@ -234,7 +234,9 @@ def cancel(send_id: str, reason: str) -> int:
     lock = pending.with_suffix(".lock")
     marker = pending.with_suffix(".cancel")
     if pending.exists() and not lock_is_free(lock):
-        with tempfile.NamedTemporaryFile("w", dir=PENDING, delete=False) as tmp:
+        with tempfile.NamedTemporaryFile(
+            "w", dir=PENDING, prefix=".cancel-tmp-", delete=False
+        ) as tmp:
             tmp.write(reason + "\n")
         os.replace(tmp.name, marker)
         # The waiter sees the marker within one hc wait slice, then releases its lock.
@@ -543,7 +545,14 @@ def wait_and_send(
         f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
     )
 
+    armed = [True]  # signals raise only while nothing is being typed or closed
+    closed = []
+
     def close(outcome: str, rc: int, message: str, **extra: object) -> int:
+        armed[0] = False
+        if closed:
+            return closed[0]
+        closed.append(rc)
         if outcome != "delivered":
             receipt(send_id, outcome, agent=agent, **dict(base, **extra))
         for item in (record_path, marker, lock_path):
@@ -602,11 +611,15 @@ def wait_and_send(
     class Terminated(Exception):
         pass
 
-    def terminate(signum, _frame):
-        raise Terminated(signal.Signals(signum).name)
+    caught = []
 
-    signal.signal(signal.SIGTERM, terminate)
-    signal.signal(signal.SIGHUP, terminate)
+    def terminate(signum, _frame):
+        caught.append(signal.Signals(signum).name)
+        if armed[0]:
+            raise Terminated(caught[0])
+
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, terminate)
     failures = 0
     try:
         while True:
@@ -642,16 +655,22 @@ def wait_and_send(
                 rc = stop()
                 if rc is not None:
                     return rc
+                armed[0] = False  # a signal now waits until the send is settled
                 try:
                     sent = send(state, cond)
                 except subprocess.CalledProcessError as exc:
                     return close("gone", 1, f"refused: hc send failed: {exc}")
                 if sent == 0:
                     return close("delivered", 0, f"delivered: {send_id}")
-                continue  # status_mismatch or a late blocked dialog: nothing typed
+                if caught:
+                    raise Terminated(caught[0])
+                armed[0] = True
+                # status_mismatch or a late blocked dialog: nothing typed; pause, then recheck.
+                sleep(min(POLL, max(0.0, expires - monotonic())))
+                continue
             wait_slice(state)
-    except (Terminated, KeyboardInterrupt) as exc:
-        name = str(exc) or "SIGINT"
+    except Terminated as exc:
+        name = str(exc)
         return close(
             "cancelled", CANCELLED, f"cancelled: {send_id} ({name})", reason=name
         )

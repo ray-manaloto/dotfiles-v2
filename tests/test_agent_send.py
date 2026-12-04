@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -126,6 +127,7 @@ def env(tmp_path):
                 env=environment,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
         return subprocess.run(
             argv, env=environment, capture_output=True, text=True, timeout=60
@@ -341,7 +343,8 @@ def test_report_lists_stranded_and_undelivered(env):
         background=True,
     )
     env.wait_pending()
-    proc.kill()
+    # Kill the waiter and its in-flight fake hc together, like a closed tab.
+    os.killpg(proc.pid, signal.SIGKILL)
     proc.wait()
     assert (
         env.run(
