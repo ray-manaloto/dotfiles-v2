@@ -1,12 +1,14 @@
 """Drive the agent-send executable against a scripted fake `hc` under a scratch HOME."""
 
 import contextlib
+import importlib.machinery
 import json
 import os
 import signal
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -42,7 +44,7 @@ def status():
     state = states[0]
     if len(states) > 1:
         states.pop(0)
-    save()
+        save()  # never rewrite an unchanged plan: it would clobber a concurrent set_plan
     return state
 
 
@@ -53,6 +55,12 @@ if argv[0] in hang:
     save()
     if seen[argv[0]] > hang[argv[0]]:
         time.sleep(3600)  # a hung hc: only the caller's own timeout can end this
+for key, verb in (("notfound", "get"), ("send_notfound", "send")):
+    if argv[0] == verb and plan.get(key, 0) > 0:
+        plan[key] -= 1
+        save()
+        sys.stderr.write(json.dumps({"error": {"kind": "not_found", "message": "no terminal", "hint": "see hc ls"}}) + "\\n")
+        sys.exit(3)
 if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     plan["get_fail"] -= 1
     save()
@@ -66,8 +74,11 @@ if argv[0] == "get":
     print(json.dumps(body))
 elif argv[0] == "send":
     rcs = plan.get("send_rc", [0])
-    rc = rcs.pop(0) if len(rcs) > 1 else rcs[0]
-    save()
+    if len(rcs) > 1:
+        rc = rcs.pop(0)
+        save()
+    else:
+        rc = rcs[0]
     if rc == 10:
         sys.stderr.write(json.dumps({"error": {"kind": "status_mismatch", "message": "changed", "hint": "nothing was typed"}}) + "\\n")
     elif rc == 9:
@@ -96,7 +107,14 @@ def env(tmp_path):
     spawned = []
 
     def set_plan(
-        states, send_rc=(0,), app="codex", get_fail=0, hang_after=None, get_delay=0
+        states,
+        send_rc=(0,),
+        app="codex",
+        get_fail=0,
+        hang_after=None,
+        get_delay=0,
+        notfound=0,
+        send_notfound=0,
     ):
         tmp = bindir / "plan.next"
         tmp.write_text(
@@ -108,6 +126,8 @@ def env(tmp_path):
                     "get_fail": get_fail,
                     "hang_after": hang_after or {},
                     "get_delay": get_delay,
+                    "notfound": notfound,
+                    "send_notfound": send_notfound,
                 }
             )
         )
@@ -121,13 +141,24 @@ def env(tmp_path):
         get_fail=0,
         hang_after=None,
         get_delay=0,
+        notfound=0,
+        send_notfound=0,
         extra_env=None,
         background=False,
         ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
-            set_plan(states, send_rc, app, get_fail, hang_after, get_delay)
+            set_plan(
+                states,
+                send_rc,
+                app,
+                get_fail,
+                hang_after,
+                get_delay,
+                notfound,
+                send_notfound,
+            )
         environment = dict(
             os.environ,
             HOME=str(home),
@@ -224,7 +255,14 @@ def test_status_mismatch_exits_75_without_typing_or_retry(env):
 # Item 3: a finished (done) Codex or Claude turn takes a plain send without --interrupt.
 @pytest.mark.parametrize("app", ["codex", "claude-code"])
 def test_done_is_deliverable(env, app):
-    result = env.run("t1", "--file", str(env.message), states=["done"], app=app)
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--allow-claude-typing",
+        states=["done"],
+        app=app,
+    )
     assert result.returncode == 0, result.stderr
     typed = env.lines("typed.jsonl")
     assert len(typed) == 1 and "--if" not in typed[0]
@@ -877,3 +915,208 @@ def test_bad_hc_timeout_does_not_break_cancel(env, value):
     )
     assert "Traceback" not in result.stderr
     assert "AGENT_SEND_HC_TIMEOUT" not in result.stderr
+
+
+# G4c Bug A: a Claude Code tab is never typed into (a focused subagent view swallows it).
+def test_claude_tab_refused_with_pointer_alternative(env):
+    result = env.run("t1", "--file", str(env.message), app="claude-code")
+    assert result.returncode == 66
+    assert "SendMessage" in result.stderr and "--allow-claude-typing" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [c for c in env.lines("calls.jsonl") if c[0] == "send"] == []
+    assert [r["outcome"] for r in env.receipts()] == ["claude_native"]
+    assert list((env.state / "agent-inbox/t1").glob("*.md"))
+
+
+def test_claude_tab_refused_under_when_idle_and_dry_run(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "30s",
+        app="claude-code",
+    )
+    assert result.returncode == 66 and env.lines("typed.jsonl") == []
+    dry = env.run("t1", "--file", str(env.message), "--dry-run", app="claude-code")
+    assert dry.returncode == 66 and len(env.receipts()) == 1
+
+
+def test_non_claude_tab_still_typed(env):
+    result = env.run("t1", "--file", str(env.message), app="codex")
+    assert result.returncode == 0 and len(env.lines("typed.jsonl")) == 1
+
+
+# G4c Bug B: a recreate gap (hc get not_found) is retried until the TTL, not counted as gone.
+def test_when_idle_rides_out_recreate_gap(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        notfound=6,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(env.lines("typed.jsonl")) == 1
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert (
+        outcomes[0] == "gap" and "resumed" in outcomes and outcomes[-1] == "delivered"
+    )
+
+
+def test_gap_mid_wait_not_counted_as_gone(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        states=["working"],
+        background=True,
+    )
+    env.wait_pending()
+    env.set_plan(["idle"], notfound=4)
+    assert proc.wait(timeout=60) == 0
+    assert len(env.lines("typed.jsonl")) == 1
+
+
+def test_send_time_not_found_is_retried_and_delivered_once(env):
+    # get answers idle; only the first hc send says not_found (own counter).
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        send_notfound=1,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(env.lines("typed.jsonl")) == 1
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert outcomes.count("delivered") == 1 and "gap" in outcomes
+    assert "gone" not in outcomes
+
+
+def test_gap_past_ttl_expires(env):
+    result = env.run(
+        "t1", "--file", str(env.message), "--when-idle", "--ttl", "2s", notfound=10**6
+    )
+    assert result.returncode == 124
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert outcomes[0] == "gap" and outcomes[-1] == "expired"
+    assert env.lines("typed.jsonl") == []
+
+
+def test_gap_receipts_do_not_close_a_pending_send_in_report(env):
+    env.run(
+        "t1", "--file", str(env.message), "--when-idle", "--ttl", "2s", notfound=10**6
+    )
+    entries = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert [e["status"] for e in entries] == ["expired"]
+
+
+def test_plain_send_to_missing_tab_fails_without_retry(env):
+    result = env.run("t1", "--file", str(env.message), notfound=1)
+    assert result.returncode != 0 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+
+
+def test_report_names_the_relay_for_a_deferred_claude_send(env):
+    env.run("t1", "--file", str(env.message), app="claude-code")
+    (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert entry["status"] == "claude_native"
+    assert "SendMessage" in entry["resend"] and "--when-idle" not in entry["resend"]
+
+
+def test_gap_backoff_never_overflows(monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_SEND_STATE_DIR", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("agent_send_under_test", str(SCRIPT))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    monkeypatch.setattr(module, "receipt", lambda *a, **k: None)
+    gap = module.Gap("id", {"target": "t1"})
+    gap.misses = 5000
+    assert gap.hit(3600) == module.GAP_CAP
+
+
+def test_gap_in_first_lookup_is_pending_and_delivered_carries_gap_seconds(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()  # visible to --cancel/--report while the tab is missing
+    env.set_plan(["idle"], notfound=0)
+    assert proc.wait(timeout=60) == 0
+    delivered = [r for r in env.receipts() if r["outcome"] == "delivered"]
+    assert delivered and delivered[-1].get("gap_seconds") is not None
+
+
+def test_claude_tab_returning_after_a_gap_is_refused_not_typed(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        app="claude-code",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()
+    env.set_plan(["idle"], app="claude-code", notfound=0)
+    assert proc.wait(timeout=60) == 66
+    assert env.lines("typed.jsonl") == []
+    assert env.receipts()[-1]["outcome"] == "claude_native"
+
+
+def test_immediate_send_to_missing_tab_leaves_a_gone_receipt(env):
+    result = env.run("t1", "--file", str(env.message), notfound=1)
+    assert result.returncode == 1 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["gone"]
+    (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert entry["status"] == "gone"
+
+
+def test_dry_run_to_missing_tab_leaves_no_receipt(env):
+    result = env.run("t1", "--file", str(env.message), "--dry-run", notfound=1)
+    assert result.returncode != 0 and env.receipts() == []
+
+
+def test_send_time_not_found_on_an_immediate_send_leaves_a_gone_receipt(env):
+    result = env.run("t1", "--file", str(env.message), send_notfound=1)
+    assert result.returncode == 1 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["gone"]
+
+
+def test_claude_tab_returning_after_a_gap_checks_the_queued_file_first(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        app="claude-code",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()
+    env.message.write_text("edited during the gap\n")
+    env.set_plan(["idle"], app="claude-code", notfound=0)
+    assert proc.wait(timeout=60) == 65
+    assert env.lines("typed.jsonl") == []
+    assert env.receipts()[-1]["outcome"] == "changed"

@@ -98,6 +98,21 @@ missing, so a fresh bootstrap leaves it stopped instead of retrying.
 The remaining hand-installed services (pc's four hub user units and the compose stacks) are being
 moved under mise one group at a time.
 
+## Codex catalog warmer (Mac host and VM)
+
+`dev.mise.codex-catalog-warmer` is declared in `config.macos.toml`. Codex caches the ~120 MB `openai-curated-remote`
+plugin catalog (`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` field) for 3 hours, and
+`codex plugin list -m openai-curated-remote` refetches it synchronously when it is older: about 140 s, longer than the
+lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Codex has no flag to force a refresh, so
+every 10 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
+181 minutes old (just past the TTL; the run then fetches and writes the cache, so the stale window is at most ~13 minutes), takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
+`fetched_at` is read by streaming the top-level keys of the file (read in 1 MiB chunks, never loaded whole), so it is found wherever
+it sits. A failed fetch (error, timeout, no Codex) backs the warmer off: 10, 20, 40 ... minutes, capped at 3 h, kept in
+`backoff.json` and logged as `backoff:`; a fresh cache or a successful run clears it.
+Log, lock, backoff and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
+declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only; names the backoff and its failure count). Apply with
+`mise run host:services` on the Mac and `vm:up` in the VM.
+
 ## Weekly GitHub Actions audit
 
 Pitchfork refreshes the read-only snapshot every Monday at 06:11 using the
