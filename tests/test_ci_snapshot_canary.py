@@ -390,7 +390,7 @@ def test_container_killed_after_the_marker_is_a_canary_error(tmp_path: Path) -> 
 def test_preflight_record_uses_the_marker_not_the_whole_container(
     tmp_path: Path,
 ) -> None:
-    out = "CANARY_PREFLIGHT_DONE 0 0.250\nCANARY_PICK_ERROR cannot fetch Packages index"
+    out = "CANARY_PREFLIGHT_DONE 0 0.250\nCANARY_PICK_ERROR no main Packages uri"
     env = _fake_bin(tmp_path, 3, out, "000 0 0 0")
     rc, record = _probe(tmp_path, env)
     assert (rc, record["verdict"]) == (1, "error")
@@ -429,3 +429,61 @@ def test_alert_job_is_limited_to_the_default_branch_ref() -> None:
     )
     assert "github.ref == format('refs/heads/{0}'" in text
     assert "github.ref_name ==" not in text
+
+
+def test_index_fetch_failure_after_a_passing_preflight_is_an_upstream_fail(
+    tmp_path: Path,
+) -> None:
+    out = "CANARY_PREFLIGHT_DONE 0 0.250\nCANARY_PICK_ERROR cannot fetch Packages index"
+    env = _fake_bin(tmp_path, 4, out, "000 0 0 0")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (1, "fail")
+    assert "Packages index" in record["reasons"][0]
+    assert record["preflight"]["ok"] is True
+
+
+def _alert_with_marker(tmp_path: Path, marker: str, run_id: str, *verdicts: str):
+    issue = {"number": 7, "body": marker}
+    env, log = _fake_gh(tmp_path, [issue])
+    env = {**env, "GITHUB_RUN_ID": run_id, "GITHUB_RUN_ATTEMPT": "1"}
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), "alert", "--records-dir", str(_round(tmp_path, *verdicts)), "--repo", "o/r"],
+        capture_output=True, text=True, env=env, check=False,
+    )  # fmt: skip
+    return proc, log
+
+
+def test_alert_rerun_of_an_older_healthy_run_is_stale(tmp_path: Path) -> None:
+    proc, log = _alert_with_marker(
+        tmp_path, "<!-- ci-health-canary streak=2 run=200 -->", "150", "pass", "pass"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text(encoding="utf-8").count("api ") == 1
+    assert "stale" in proc.stdout
+
+
+def test_alert_rerun_of_an_older_failed_run_does_not_reset_the_streak(
+    tmp_path: Path,
+) -> None:
+    proc, log = _alert_with_marker(
+        tmp_path, "<!-- ci-health-canary streak=2 run=200 -->", "150", "fail", "pass"
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text(encoding="utf-8").count("api ") == 1
+    assert "stale" in proc.stdout
+
+
+def test_probe_missing_config_still_writes_an_error_record(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 1.0 4900000")
+    nested = tmp_path / "x" / "y"
+    nested.mkdir(parents=True)
+    copy = nested / "ci_snapshot_canary.py"
+    copy.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    out = tmp_path / "probe.jsonl"
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(copy), "probe", "--arch", "amd64", "--runner", "r", "--out", str(out)],
+        capture_output=True, text=True, env=env, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 1, proc.stderr
+    record = json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
+    assert record["verdict"] == "error"

@@ -58,7 +58,7 @@ uri="$(apt-get "${o[@]}" --print-uris update 2>/dev/null \
 [ -n "$uri" ] || { echo "CANARY_PICK_ERROR no main Packages uri" >&2; exit 3; }
 tmp="$(mktemp -d)"; chmod 1777 "$tmp"
 /usr/lib/apt/apt-helper "${o[@]}" download-file "$uri" "$tmp/${uri##*/}" >/dev/null 2>&1 \
-  || { echo "CANARY_PICK_ERROR cannot fetch Packages index" >&2; exit 3; }
+  || { echo "CANARY_PICK_ERROR cannot fetch Packages index" >&2; exit 4; }
 pick="$(/usr/lib/apt/apt-helper cat-file "$tmp/${uri##*/}" 2>/dev/null | awk -v lo="$PICK_MIN" -v hi="$PICK_MAX" '
   BEGIN { RS=""; FS="\n" }
   { p=""; s=0; f=""
@@ -103,10 +103,15 @@ def verdict_for(
     warn_bps: int,
     fail_bps: int,
     canary_error: str | None,
+    upstream_error: str | None = None,
 ) -> tuple[str, list[str]]:
     reasons: list[str] = []
     if canary_error:
         return "error", [f"canary error (not an upstream signal): {canary_error}"]
+    if upstream_error:
+        return "fail", [
+            f"snapshot unavailable after a passing pre-flight: {upstream_error}"
+        ]
     if not preflight["ok"]:
         status = preflight["http_status"]
         detail = f"HTTP {status}" if status else preflight["failure_class"]
@@ -203,9 +208,7 @@ def docker(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
 
 
 def probe(args: argparse.Namespace) -> int:
-    conf_text = (ASSET_DIR / "apt-snapshot.conf").read_text(encoding="utf-8")
-    pinned = re.search(r'APT::Snapshot "([^"]+)"', conf_text)
-    pin = args.pin or (pinned.group(1) if pinned else "")
+    pin = args.pin or ""
     stamp, stamp_ns = timestamp_fields()
     preflight = {
         "ok": False,
@@ -217,7 +220,11 @@ def probe(args: argparse.Namespace) -> int:
     throughput: dict[str, Any] | None = None
     canary_error: str | None = None
     tmp = Path(tempfile.mkdtemp(prefix="ci-health-canary-"))
+    upstream_error: str | None = None
     try:
+        conf_text = (ASSET_DIR / "apt-snapshot.conf").read_text(encoding="utf-8")
+        pinned = re.search(r'APT::Snapshot "([^"]+)"', conf_text)
+        pin = args.pin or (pinned.group(1) if pinned else "")
         shutil.copy(
             ASSET_DIR / "apt-snapshot-preflight.sh", tmp / "apt-snapshot-preflight.sh"
         )
@@ -264,7 +271,7 @@ def probe(args: argparse.Namespace) -> int:
         marker = re.search(
             r"^CANARY_PREFLIGHT_DONE (\d+) ([0-9.]+)$", ran.stdout, re.MULTILINE
         )
-        if marker is None or ran.returncode not in (0, 1, 2, 3):
+        if marker is None or ran.returncode not in (0, 1, 2, 3, 4):
             # docker itself failed (daemon, mount, exec): a runner problem, not a pre-flight result
             canary_error = (
                 f"container did not reach the pre-flight (docker exit {ran.returncode})"
@@ -278,6 +285,8 @@ def probe(args: argparse.Namespace) -> int:
             }  # fmt: skip
             if pre_rc in (2, 3):
                 canary_error = f"pre-flight setup error (exit {pre_rc})"
+            elif pre_rc == 0 and ran.returncode == 4:
+                upstream_error = "the snapshot did not serve the Packages index"
             elif pre_rc == 0 and ran.returncode != 0:
                 canary_error = f"package selection failed (exit {ran.returncode})"
             elif pre_rc == 0:
@@ -297,7 +306,7 @@ def probe(args: argparse.Namespace) -> int:
     warn_bps = args.warn_bps if args.warn_bps is not None else WARN_BPS
     fail_bps = args.fail_bps if args.fail_bps is not None else FAIL_BPS
     verdict, reasons = verdict_for(
-        preflight, throughput, warn_bps, fail_bps, canary_error
+        preflight, throughput, warn_bps, fail_bps, canary_error, upstream_error
     )
     run_id, attempt_no = (
         os.environ.get("GITHUB_RUN_ID"),
@@ -497,6 +506,17 @@ def alert(args: argparse.Namespace) -> int:
     previous = int(match.group(1)) if match else 0
     if not failed and run_key and match and match.group(2) == run_key and previous >= 1:
         say(f"run {run_key} already counted (streak {previous}); nothing to update")
+        return 0
+    counted = match.group(2) if match else None
+    if (
+        run_key.isdigit()
+        and counted
+        and counted.isdigit()
+        and int(run_key) < int(counted)
+    ):
+        say(
+            f"run {run_key} is older than the counted run {counted}; stale rerun ignored"
+        )
         return 0
     streak = 0 if failed else previous + 1
     body = render_body(records, streak, failed, now, run_url, run_key)
