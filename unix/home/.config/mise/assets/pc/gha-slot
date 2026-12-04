@@ -996,8 +996,9 @@ case "${1:-}" in
     on_stop() {
       (( stopping )) && return 0
       stopping=1
-      (( child )) && kill -TERM "$child" 2>/dev/null
-      (( sleeper )) && kill -TERM "$sleeper" 2>/dev/null
+      # A child that already exited makes kill fail; that must never trip errexit inside the trap.
+      if (( child )); then kill -TERM "$child" 2>/dev/null || true; fi
+      if (( sleeper )); then kill -TERM "$sleeper" 2>/dev/null || true; fi
       return 0
     }
     trap on_stop TERM INT
