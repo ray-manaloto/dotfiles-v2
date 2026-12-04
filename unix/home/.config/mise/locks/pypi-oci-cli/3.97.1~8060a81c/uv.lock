@@ -3,7 +3,7 @@ revision = 5
 requires-python = "==3.13.*"
 
 [options]
-exclude-newer = "2026-12-03T18:10:31.684816Z"
+exclude-newer = "2026-12-03T20:40:46.939534Z"
 
 [[package]]
 name = "aiohappyeyeballs"

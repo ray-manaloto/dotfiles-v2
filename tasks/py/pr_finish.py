@@ -25,6 +25,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -580,24 +581,119 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     runs = [
         r
         for r in out.get("workflow_runs") or []
-        if r.get("head_sha") == args.sha and run_targets_pr(r, args.pr)
+        if r.get("head_sha") == args.sha
+        and r.get("conclusion") != "skipped"
+        and run_targets_pr(r, args.pr)
     ]
-    if not runs:
-        return {
+    if runs:
+        latest = max(
+            runs, key=lambda r: r.get("run_started_at") or r.get("created_at", "")
+        )
+        if latest["status"] != "completed" and not args.dry_run:
+            return wait_for_review(args, repo, latest["id"])
+        verdict = classify_review_run(args, repo, issue_comments, latest)
+        if verdict["kind"] != "missing":
+            return verdict
+    else:
+        verdict = {
             "kind": "missing",
-            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]} (not started yet, or it never triggered)",
+            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
         }
-    latest = max(runs, key=lambda r: r.get("run_started_at") or r.get("created_at", ""))
-    if latest.get("status") != "completed":
-        return {
-            "kind": "running",
-            "detail": f"run {latest.get('id')} is {latest.get('status')}",
-        }
-    if latest.get("conclusion") != "success":
-        return {
-            "kind": "failed",
-            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
-        }
+
+    # Dispatches execute trusted main, so GitHub's run head_sha is main's
+    # commit. Identify the request by PR and requested head instead.
+    workflow = f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}"
+    title = f"OpenAI review PR {args.pr} head {args.sha}"
+    endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
+    page = 1
+    while True:
+        candidates = gh_json(["api", f"{endpoint}&page={page}"])["workflow_runs"]
+        for candidate in candidates:
+            if candidate.get("head_branch") != "main":
+                continue
+            name = candidate.get("display_title")
+            if (
+                name in {"Manual OpenAI review", "OpenAI PR review"}
+                and candidate.get("conclusion") == "success"
+            ):
+                # Older and ad hoc dispatches omit expected_head from the title.
+                # Only this run's exact PR/head artifact establishes its identity.
+                marks = review_marks(args, repo, candidate)
+                if marks:
+                    return classify_review_run(
+                        args, repo, issue_comments, candidate, marks
+                    )
+            if name == title:
+                if candidate["status"] == "completed" or args.dry_run:
+                    return classify_review_run(args, repo, issue_comments, candidate)
+                return wait_for_review(args, repo, candidate["id"])
+        if len(candidates) < 100:
+            break
+        page += 1
+
+    if args.dry_run or args.skip_openai_review:
+        return verdict
+    # The run list can lag the dispatch response. Concurrent finishers and
+    # retries in this checkout must watch the same run through that window.
+    git_dir = Path(
+        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
+    )
+    marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
+    with marker.open("a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        saved = handle.read().strip()
+        if saved:
+            if not saved.isdecimal():
+                raise Fail("invalid saved OpenAI review run ID")
+            run_id = int(saved)
+        else:
+            response = gh_json(
+                [
+                    "api",
+                    "-X",
+                    "POST",
+                    "-H",
+                    "X-GitHub-Api-Version: 2026-03-10",
+                    f"{workflow}/dispatches",
+                    "-f",
+                    "ref=main",
+                    "-f",
+                    f"inputs[pr_number]={args.pr}",
+                    "-f",
+                    f"inputs[expected_head]={args.sha}",
+                ]
+            )
+            run_id = response.get("workflow_run_id")
+            if type(run_id) is not int or run_id <= 0:
+                raise Fail("dispatch did not return a review run ID")
+            handle.write(str(run_id))
+            handle.flush()
+    return wait_for_review(args, repo, run_id)
+
+
+def wait_for_review(args, repo, run_id):
+    if type(run_id) is not int or run_id <= 0:
+        raise Fail("GitHub returned no valid review run ID")
+    say(f"waiting for OpenAI review run {run_id} of {args.sha[:12]}")
+    run(
+        [
+            "mise",
+            "run",
+            "gh:watch-run",
+            "--repo",
+            repo["name"],
+            "--run-id",
+            str(run_id),
+            "--no-exit-status",
+        ]
+    )
+    latest = gh_json(["api", f"repos/{repo['name']}/actions/runs/{run_id}"])
+    comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
+    return classify_review_run(args, repo, comments, latest)
+
+
+def review_marks(args, repo, latest):
     artifacts = (
         gh_json(
             ["api", f"repos/{repo['name']}/actions/runs/{latest['id']}/artifacts"]
@@ -611,7 +707,22 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         + re.escape(args.sha)
         + r"-(ready|empty|untriaged)$"
     )
-    marks = [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
+    return [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
+
+
+def classify_review_run(args, repo, issue_comments, latest, marks=None):
+    if latest.get("status") != "completed":
+        return {
+            "kind": "running",
+            "detail": f"run {latest.get('id')} is {latest.get('status')}",
+        }
+    if latest.get("conclusion") != "success":
+        return {
+            "kind": "failed",
+            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
+        }
+    if marks is None:
+        marks = review_marks(args, repo, latest)
     advisories = [
         c
         for c in issue_comments
@@ -928,6 +1039,21 @@ def finish(args) -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     if not merged:
+        try:
+            run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(Path(__file__).with_name("pr_ship_receipts.py")),
+                    "--repo",
+                    root,
+                    "--merge-receipt",
+                    args.sha,
+                ]
+            )
+        except Fail as exc:
+            soft_fail(args, str(exc))
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)

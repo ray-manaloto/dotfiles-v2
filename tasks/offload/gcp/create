@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Launch a private one-hour C4A after verifying the project budget"
+#MISE secrets=["TAILSCALE_API_KEY"]
+set -euo pipefail
+exec python3 -I -B "${MISE_PROJECT_ROOT:?}/tools/offload/gce_vm.py" create

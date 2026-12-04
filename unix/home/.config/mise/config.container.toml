@@ -29,6 +29,13 @@ checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_a
 format = "tar.gz"
 strip_components = 1
 
+[env]
+SCCACHE_DIR = { default = "/build/sccache" }
+# Guests run with --network host, so sccache's default 127.0.0.1:4226 daemon (and any abstract
+# socket) would be shared with the Docker host and other guests, whose filesystems differ. A
+# filesystem socket in the guest's own /tmp keeps one server per guest.
+SCCACHE_SERVER_UDS = { default = "/tmp/sccache-dev.sock" }
+
 # `mise activate`, `mise x` and `mise run` put every tool's bin dir at the front of PATH, and the clang-p2996
 # install lists unversioned clang, clang++, clangd and lldb. `env._.path` entries go ahead of tool paths (the
 # macOS config relies on the same order for Homebrew LLVM), so LLVM 23 keeps the unversioned names there too.
@@ -101,6 +108,11 @@ group = "dev"
 mode = "0755"
 
 [bootstrap.directories."/build"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/build/sccache"]
 owner = "dev"
 group = "dev"
 mode = "0755"
