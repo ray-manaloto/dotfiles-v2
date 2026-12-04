@@ -79,7 +79,11 @@ def fragment_keys(path: Path) -> dict:
 
 
 def add_owned(owned: Owned, tree: dict, prefix: tuple[str, ...] = ()) -> None:
-    """Merge a source tree into `owned`; non-object values own their whole subtree."""
+    """Merge a source tree into `owned`.
+
+    A non-object value owns its whole subtree (mise replaces it); an object, even `{}`, owns only
+    the keys it lists, because mise merges objects key by key.
+    """
     node = owned
     for seg in prefix:
         cur = node.get(seg)
@@ -87,7 +91,7 @@ def add_owned(owned: Owned, tree: dict, prefix: tuple[str, ...] = ()) -> None:
             return
         node = node.setdefault(seg, {})
     for key, value in tree.items():
-        if isinstance(value, dict) and value:
+        if isinstance(value, dict):
             if node.get(key) is True:
                 continue
             add_owned(node.setdefault(key, {}), value)
@@ -136,7 +140,9 @@ def walk(
                 visit(child, sub, here)
                 continue
             if isinstance(sub, dict):
-                continue  # type mismatch on an owned key: `mise dot status` reports it
+                # Keys owned through reviewer-plugins.json have no `mise dot status` entry to report this.
+                unowned.append(f"{file}: {'.'.join(here)} (not an object)")
+                continue
             hit = matches(allowlist, file, here)
             if hit is not None:
                 used.add(id(hit))
@@ -196,7 +202,7 @@ def dot_status(home: Path) -> dict:
 
 
 def check(
-    home: Path, status: dict, manifest: dict, reviewer: dict
+    home: Path, status: dict, manifest: dict, reviewer: dict, *, verbose: bool = False
 ) -> tuple[list[str], list[str]]:
     """Return (failures, notes)."""
     failures: list[str] = []
@@ -205,7 +211,10 @@ def check(
     deferred = manifest.get("deferred", [])
     used: set[int] = set()
     config_dir = CONFIG_DIR.resolve()
-    edits = status.get("edits") or []
+    edits = status.get("edits") if isinstance(status, dict) else None
+    if not isinstance(edits, list):
+        raise DriftError("`mise dot status --json` has no `edits` list")
+    edits = [e for e in edits if isinstance(e, dict)]
     rev_tree, markets = reviewer_owned(reviewer)
     owned_by_file: dict[str, Owned] = {}
     for target in manifest["targets"]:
@@ -259,7 +268,10 @@ def check(
         failures += [f"unowned {p}" for p in unowned]
         notes += deferred_notes
         if file == "~/.claude/settings.json":
-            for name, entry in (live.get("extraKnownMarketplaces") or {}).items():
+            live_markets = live.get("extraKnownMarketplaces") or {}
+            if not isinstance(live_markets, dict):
+                live_markets = {}  # reported as `(not an object)` by walk()
+            for name, entry in live_markets.items():
                 want = markets.get(name)
                 if want is None or _marketplace_repo(entry) == want:
                     continue
@@ -275,7 +287,7 @@ def check(
                         f"that reviewer-plugins.json declares; run `claude plugin marketplace remove {name}` "
                         "then `mise run bootstrap:reviewer-plugins`"
                     )
-    for entry in allowlist + deferred:
+    for entry in allowlist + deferred if verbose else ():
         if id(entry) not in used:
             notes.append(
                 f"unused {entry['file']}: {'.'.join(entry['path'])} matches no live key"
@@ -295,6 +307,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--reviewer-plugins", type=Path, default=REVIEWER_PLUGINS)
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="also list allowlist entries no live key uses",
+    )
     args = parser.parse_args(argv)
     if os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
         scope = "CI" if os.environ.get("CI") else "DOTFILES_DOCTOR_SCOPE=repo"
@@ -306,9 +323,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         manifest = _load_json(args.manifest)
         reviewer = _load_json(args.reviewer_plugins)
-        failures, notes = check(home, dot_status(home), manifest, reviewer)
+        failures, notes = check(
+            home, dot_status(home), manifest, reviewer, verbose=args.verbose
+        )
     except DriftError as exc:
         _err(f"{PREFIX}: FAIL {exc}")
+        return 1
+    except Exception as exc:  # any other input shape must still fail closed
+        _err(f"{PREFIX}: FAIL internal error ({type(exc).__name__}: {exc}); no verdict")
         return 1
     for note in notes:
         _out(f"{PREFIX}: note {note}")

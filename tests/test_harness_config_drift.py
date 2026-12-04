@@ -53,13 +53,35 @@ def test_owned_leaf_covers_subtree_and_reports_shallowest_unowned():
         "extra": {"deep": {"x": 1}},
     }
     unowned, notes = _walk(live, owned)
-    # An empty-object source value owns the whole subtree, like any non-object value.
+    # A non-object value owns its subtree; an object, even `{}`, owns only the keys it lists.
     assert sorted(unowned) == [
         f"{S}: env.B",
         f"{S}: extra",
         f"{S}: hooks.SubagentStart",
+        f"{S}: worktree.baseRef",
     ]
     assert notes == []
+
+
+def test_non_object_under_an_owned_object_is_reported():
+    owned = {"extraKnownMarketplaces": {"m": True}}
+    unowned, _ = _walk({"extraKnownMarketplaces": ["m"]}, owned)
+    assert unowned == [f"{S}: extraKnownMarketplaces (not an object)"]
+
+
+def test_check_fails_closed_on_malformed_status_and_live_types(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, dict(common, extraKnownMarketplaces="x")
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [f"unowned {S}: extraKnownMarketplaces (not an object)"]
+    try:
+        hcd.check(home, ["not", "a", "status"], manifest, reviewer)  # type: ignore[arg-type]
+    except hcd.DriftError as exc:
+        assert "edits" in str(exc)
+    else:
+        raise AssertionError("a malformed status must raise DriftError")
 
 
 def test_govern_list_ignores_ungoverned_top_level_state():
