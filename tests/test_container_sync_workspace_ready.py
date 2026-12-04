@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,7 +68,13 @@ FAKE_SLEEP = "#!/bin/sh\nexit 0\n"
 def _script() -> str:
     match = SCRIPT.search(SYNC.read_text(encoding="utf-8"))
     assert match, "container:sync lost its in-container script"
-    return match.group(1)
+    body = match.group(1)
+    # The Linux image provides tomllib in system Python. Use the test interpreter on macOS.
+    return (
+        body.replace("/usr/bin/python3", f'"{sys.executable}"')
+        if sys.platform == "darwin"
+        else body
+    )
 
 
 def _exe(path: Path, body: str) -> None:

@@ -89,7 +89,8 @@ bootstrap_phase2() {
 		# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 		mise_floor_guard() {
 		  local need have
-		  need="$(python3 -I -B -c "import sys, tomllib; print(tomllib.load(sys.stdin.buffer)[\"min_version\"])" < "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
+		  # local-python-ok: runs inside Ubuntu before the guest mise shim can load the selected revision.
+		  need="$(/usr/bin/python3 -I -B -c "import sys, tomllib; print(tomllib.load(sys.stdin.buffer)[\"min_version\"])" < "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
 		  have="$("$1" --version | awk "{print \$1}")"
 		  if ! [[ ${need} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${have} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 		    echo "container:sync: invalid mise version or floor: ${have} / ${need}" >&2
@@ -218,7 +219,10 @@ sync_project() {
 	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
 		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
 	if ((rc)); then
-		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight; use a checkout matching the selected ref when running container:up --ref ${ref}" >&2
+		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight" >&2
+		if ((rc == 5)); then
+			echo "For a rebuild, check out ${workspace_sha} locally and use mise run container:up --host ${host} --project ${project_repo} --ref <published-ref-pointing-at-that-commit>" >&2
+		fi
 		return "${rc}"
 	fi
 	pause_requested=true

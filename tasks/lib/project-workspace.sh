@@ -121,7 +121,7 @@ sync_project_workspace() {
 				dirty="$(g -C /workspace status --porcelain --untracked-files=all)"
 				local_mise="$(g -C /workspace ls-files --others --ignored --exclude-standard -- "*mise.local.toml" "*mise.*.local.toml" "*.mise.local.toml")"
 				if [ -n "${dirty}${local_mise}" ]; then
-					echo "project guest: the guest /workspace has local changes; push or discard them inside the guest, or pass --allow-drift to skip this check (git then keeps edits that do not conflict and stops on ones that do):" >&2
+					echo "project guest: the guest /workspace has local changes; resolve them inside the guest before retrying:" >&2
 					printf "%s\n" "${dirty}" "${local_mise}" | sed "/^$/d" >&2
 					exit 1
 				fi
@@ -144,7 +144,7 @@ sync_project_workspace() {
 					fi
 					ahead="$(g -C /workspace rev-list -n 1 "$target..$r")"
 					if [ -n "$ahead" ]; then
-						echo "project guest: the guest /workspace $r has commits that $target lacks; push them or save them on another branch inside the guest, or pass --allow-drift to move the branch anyway (those commits then survive only in the reflog of the guest)" >&2
+						echo "project guest: the guest /workspace $r has commits that $target lacks; preserve them before moving the branch and retrying" >&2
 						exit 1
 					fi
 				done

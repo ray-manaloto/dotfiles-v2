@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,10 +38,16 @@ def _function(rel: str) -> str:
     text = (ROOT / rel).read_text(encoding="utf-8")
     match = BLOCK.search(text)
     assert match, f"{rel} lacks the mise-floor-guard block"
-    return "\n".join(
+    body = "\n".join(
         line
         for line in match.group(1).splitlines()
         if not line.lstrip().startswith("mise_floor_guard ")
+    )
+    # The Linux image provides tomllib in system Python. Use the test interpreter on macOS.
+    return (
+        body.replace("/usr/bin/python3", f'"{sys.executable}"')
+        if sys.platform == "darwin"
+        else body
     )
 
 
