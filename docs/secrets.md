@@ -24,7 +24,11 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   If a refresh stops between renames, the next run detects the mismatch even when both files
   are fresh. To refresh just GitHub credentials for one guest, run
   `mise run agents:secrets-write --only <guest> --github-only`. New guest readers use
-  `gh-token.env`. The raw writer can retire in a later change once `mise run doctor:guest-gh-lease-readers` reports
+  `gh-token.env`. During owner-coordinated activation, deploy the writer on the owning host first.
+  Run the GitHub-only refresh for each registration and verify that `gh-token.env` is readable
+  and nonempty through the existing guest mount before syncing that guest to the keyed reader.
+  If publication or verification fails, keep that guest on its current revision.
+  The raw writer can retire in a later change once `mise run doctor:guest-gh-lease-readers` reports
   zero raw-only consumers and accounts for every registered guest.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
   the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with

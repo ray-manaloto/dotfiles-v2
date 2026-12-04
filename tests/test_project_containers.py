@@ -478,6 +478,17 @@ esac
         assert "ssh-called" not in res.stderr
 
 
+def _install_test_gh(destination: Path, tmp_path: Path) -> None:
+    # Namespace both default mounts so a guest running pytest cannot supply real credentials.
+    source = GH_WRAPPER.read_text().replace(
+        "/run/agent-secrets", str(tmp_path / "default-run")
+    )
+    source = source.replace(
+        "/Volumes/My Shared Files/agent-secrets", str(tmp_path / "default-vm")
+    )
+    _write_executable(destination, source)
+
+
 def _wrapper_env(tmp_path: Path, secrets: Path | None) -> tuple[dict[str, str], Path]:
     real = tmp_path / "real"
     real.mkdir()
@@ -497,8 +508,7 @@ printf '%s\\n' "{real}/gh"
     )
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()
-    (wrapper_dir / "gh").write_bytes(GH_WRAPPER.read_bytes())
-    (wrapper_dir / "gh").chmod(0o755)
+    _install_test_gh(wrapper_dir / "gh", tmp_path)
     env = {
         "PATH": f"{wrapper_dir}:{wrapper_dir}/.:{real}:{os.defpath}",
         "HOME": str(tmp_path),
@@ -530,11 +540,16 @@ def test_guest_lease_doctor_checks_the_pinned_reader(tmp_path: Path) -> None:
     def inspect() -> str:
         return subprocess.check_output(
             ["sh", "-c", probe, "sh", str(tmp_path)],
-            env={**os.environ, "HOME": str(home)},
+            env={
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{wrapper.parent}:{os.defpath}",
+            },
             text=True,
         ).split()[-1]
 
     for filename, expected in [("gh-token", "raw-only"), ("gh-token.env", "keyed")]:
+        wrapper.touch(mode=0o755)
         wrapper.write_text(f'_as_file="${{_as_dir}}/{filename}"\n')
         subprocess.run(
             ["git", "add", str(wrapper), str(config)], cwd=tmp_path, check=True
@@ -558,6 +573,9 @@ def test_guest_lease_doctor_checks_the_pinned_reader(tmp_path: Path) -> None:
             check=True,
         )
         assert inspect() == expected
+    wrapper.chmod(0o644)
+    assert inspect() == "unknown"
+    wrapper.chmod(0o755)
     wrapper.write_text("different from the pinned wrapper\n")
     assert inspect() == "unknown"
 
@@ -656,6 +674,17 @@ case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
     assert _seen(seen)["token"] == rotated
     subprocess.run(["gh", "api", "user"], env=reader_env, check=True)
     assert _seen(seen)["token"] == FAKE_TOKEN
+    # Kill before the first rename; the next rotation must reclaim the private temp.
+    _write_executable(tmp_path / "mv", '#!/bin/sh\nkill -KILL "$WRITER_PID"\n')
+    result = subprocess.run(
+        ["bash", "-c", 'export WRITER_PID=$$; exec "$1"', "test", str(writer)],
+        env=env,
+        check=False,
+    )
+    assert result.returncode == -signal.SIGKILL
+    assert list(guest.glob(".gh-token.env.??????"))
+    assert lease.read_text() == rotated
+    assert keyed.read_text() == f"GH_TOKEN={FAKE_TOKEN}\n"
     (tmp_path / "mv").unlink()
     repaired = FAKE_TOKEN + "-repaired"
     subprocess.run(
@@ -663,6 +692,7 @@ case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
         env={**env, "usage_force": "false", "FIXTURE_VALUE": repaired},
         check=True,
     )
+    assert not list(guest.glob(".gh-token.env.??????"))
     assert lease.read_text() == repaired
     assert keyed.read_text() == f"GH_TOKEN={repaired}\n"
 
@@ -699,10 +729,6 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     assert _seen(out)["github"] == "<unset>"
 
 
-@pytest.mark.skipif(
-    Path("/run/agent-secrets/gh-token.env").exists(),
-    reason="inside a guest the real token folder is found",
-)
 def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
     env, out = _wrapper_env(tmp_path, None)
     subprocess.run(["gh", "--version"], env=env, check=True)
@@ -718,14 +744,6 @@ def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) 
     secrets.mkdir()
     if has_token:
         (secrets / "gh-token.env").write_text("GH_TOKEN=" + FAKE_TOKEN)
-    elif any(
-        (p / "gh-token.env").exists()
-        for p in (
-            Path("/run/agent-secrets"),
-            Path("/Volumes/My Shared Files/agent-secrets"),
-        )
-    ):
-        pytest.skip("the guest has an actual token mount")
     env, out = _wrapper_env(tmp_path, secrets if has_token else None)
     mise = tmp_path / "real/mise"
     _write_executable(mise, "#!/bin/sh\nexit 1\n")
@@ -768,12 +786,6 @@ def test_vm_missing_mount_requires_explicit_override(
     tmp_path: Path, override: bool
 ) -> None:
     env, out = _wrapper_env(tmp_path, None)
-    wrapper = tmp_path / "wrap/gh"
-    wrapper.write_text(
-        wrapper.read_text()
-        .replace("/run/agent-secrets", str(tmp_path / "missing-run"))
-        .replace("/Volumes/My Shared Files/agent-secrets", str(tmp_path / "missing-vm"))
-    )
     env.update(MISE_ENV="vm", GH_TOKEN="explicit" + "-fixture")
     if override:
         env["DOTFILES_GH_TOKEN_OVERRIDE"] = "1"
@@ -791,8 +803,7 @@ def test_vm_missing_mount_requires_explicit_override(
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()
-    (wrapper_dir / "gh").write_bytes(GH_WRAPPER.read_bytes())
-    (wrapper_dir / "gh").chmod(0o755)
+    _install_test_gh(wrapper_dir / "gh", tmp_path)
     res = subprocess.run(
         [str(wrapper_dir / "gh"), "--version"],
         env={"PATH": f"{wrapper_dir}:/nonexistent", "HOME": str(tmp_path)},

@@ -33,7 +33,7 @@ reader=unknown
 if test "$(git hash-object "$wrapper")" = "$(git rev-parse "$head:$src")"; then
     if grep -Fq '_as_file="${_as_dir}/gh-token"' "$wrapper"; then
         reader=raw-only
-    elif grep -Fq '_as_file="${_as_dir}/gh-token.env"' "$wrapper"; then
+    elif test -x "$wrapper" && test "$wrapper" -ef "$(command -v gh)" && grep -Fq '_as_file="${_as_dir}/gh-token.env"' "$wrapper"; then
         reader=keyed
         if test "$version" != 0.1.3; then
             case "$(uname -s)" in Darwin) platform=vm;; *) platform=linux;; esac
