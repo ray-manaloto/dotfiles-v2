@@ -142,7 +142,7 @@ After merge, `pc:apply-system` installs the files and enables the service throug
 ## GitHub and Claude logins inside a guest
 
 - **gh and git:** the host writes a 1-hour GitHub App installation token, limited to the guest's
-  repository, to `/run/agent-secrets/gh-token` and rewrites it every 30 minutes. The guest's `gh` is a
+  repository, to the raw `gh-token` and keyed `gh-token.env` in the same read-only mount. Both refresh after 30 minutes. The guest's `gh` is a
   wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed

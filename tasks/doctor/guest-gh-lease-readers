@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Report the pinned GitHub lease reader for every registered guest."""
+
+import re
+import shlex
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+
+# Only enumerate registration metadata. Never open the mounted lease.
+INVENTORY = """
+set -eu
+cd "$HOME/.local/state/agent-secrets"
+test -r . && test -x . || exit 1
+for dir in */; do
+    test -d "$dir" || continue
+    test -x "$dir" && test -r "$dir" || exit 1
+    test -f "${dir}repo" || continue
+    printf '%s\\n' "${dir%/}"
+done
+"""
+PROBE = """
+set -eu
+cd "$1"
+head=$(git rev-parse --verify HEAD)
+src=unix/home/.config/agent-secrets/bin/gh
+wrapper=$HOME/.config/agent-secrets/bin/gh
+version=$(git show "$head:unix/home/.config/mise/config.toml" |
+    sed -n 's/^"github:ray-manaloto\\/shipkit" = { version = "\\([^"]*\\)".*/\\1/p')
+reader=unknown
+if test "$(git hash-object "$wrapper")" = "$(git rev-parse "$head:$src")"; then
+    if grep -Fq '_as_file="${_as_dir}/gh-token"' "$wrapper"; then
+        reader=raw-only
+    elif grep -Fq '_as_file="${_as_dir}/gh-token.env"' "$wrapper"; then
+        reader=keyed
+        if test "$version" != 0.1.3; then
+            case "$(uname -s)" in Darwin) platform=vm;; *) platform=linux;; esac
+            profile=.config/fnox/land/guest-$platform.toml
+            if ! test -f "$HOME/$profile" ||
+                ! test "$(git hash-object "$HOME/$profile")" = "$(git rev-parse "$head:unix/home/$profile")" ||
+                ! grep -q '^file = ".*/gh-token.env"$' "$HOME/$profile"; then
+                reader=unknown
+            fi
+        fi
+    fi
+fi
+printf '%s %s %s\\n' "$head" "${version:-unknown}" "$reader"
+"""
+
+
+def output(command: list[str]) -> str:
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=15, check=True
+    ).stdout.strip()
+
+
+def inspect_host(host: str) -> list[tuple[str, str]]:
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    inventory = ["sh", "-c", INVENTORY]
+    rows = []
+    try:
+        names = output(inventory if host == "mac" else [*ssh, shlex.join(inventory)])
+    except PROBE_ERRORS:
+        return [(f"{host} registration inventory unavailable", "unknown")]
+    for name in sorted(names.splitlines()):
+        detail, reader = "dotfiles=unknown shipkit=unknown", "unknown"
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+            if host == "mac" and name == "dotfiles-v2-macos":
+                command = [
+                    "tart",
+                    "exec",
+                    name,
+                    "sh",
+                    "-c",
+                    'cd "$HOME/dev/dotfiles-v2" && ' + PROBE,
+                    "sh",
+                    ".",
+                ]
+            else:
+                docker = (
+                    ["docker", "--context", "desktop-linux"]
+                    if host == "mac"
+                    else ["docker", "--host", "ssh://pc"]
+                )
+                command = [
+                    *docker,
+                    "exec",
+                    "-u",
+                    "dev",
+                    name,
+                    "sh",
+                    "-c",
+                    PROBE,
+                    "sh",
+                    "/workspace",
+                ]
+            try:
+                result = output(command)
+                match = re.fullmatch(
+                    r"([0-9a-f]{40}) ([\w.+-]+) (raw-only|keyed|unknown)", result
+                )
+                if match:
+                    sha, version, detected = match.groups()
+                    detail = f"dotfiles={sha} shipkit={version}"
+                    reader = detected if version != "unknown" else "unknown"
+            except PROBE_ERRORS:
+                pass
+        rows.append((f"{host} {name!s} {detail}", reader))
+    return rows
+
+
+def main() -> int:
+    counts = {"raw-only": 0, "keyed": 0, "unknown": 0}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for rows in pool.map(inspect_host, ("mac", "pc")):
+            for detail, reader in rows:
+                sys.stdout.write(f"{detail} reader={reader}\n")
+                counts[reader] += 1
+    sys.stdout.write(
+        " ".join(f"{reader}={count}" for reader, count in counts.items()) + "\n"
+    )
+    return int(bool(counts["raw-only"] or counts["unknown"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

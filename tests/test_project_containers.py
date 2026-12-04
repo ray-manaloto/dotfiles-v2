@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
+import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -512,6 +515,53 @@ def _seen(out: Path) -> dict[str, str]:
     )
 
 
+def test_guest_lease_doctor_checks_the_pinned_reader(tmp_path: Path) -> None:
+    probe = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))[
+        "PROBE"
+    ]
+    home = tmp_path / "unix/home"
+    wrapper = home / ".config/agent-secrets/bin/gh"
+    wrapper.parent.mkdir(parents=True)
+    config = home / ".config/mise/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('"github:ray-manaloto/shipkit" = { version = "0.1.3" }\n')
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    def inspect() -> str:
+        return subprocess.check_output(
+            ["sh", "-c", probe, "sh", str(tmp_path)],
+            env={**os.environ, "HOME": str(home)},
+            text=True,
+        ).split()[-1]
+
+    for filename, expected in [("gh-token", "raw-only"), ("gh-token.env", "keyed")]:
+        wrapper.write_text(f'_as_file="${{_as_dir}}/{filename}"\n')
+        subprocess.run(
+            ["git", "add", str(wrapper), str(config)], cwd=tmp_path, check=True
+        )
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+            cwd=tmp_path,
+            check=True,
+        )
+        assert inspect() == expected
+    wrapper.write_text("different from the pinned wrapper\n")
+    assert inspect() == "unknown"
+
+
 def test_lease_writer_rollout_and_rotation(tmp_path: Path) -> None:
     state = tmp_path / "state"
     guest = state / "proj-fixture"
@@ -545,58 +595,82 @@ esac
     lease = guest / "gh-token"
     subprocess.run([writer], env=env, check=True)
     assert lease.read_text() == FAKE_TOKEN
-    env["FIXTURE_VALUE"] = FAKE_TOKEN + "-rotated"
-    select = {**env, "usage_only": guest.name, "usage_force": "false"}
-    claude_lease = guest / "claude-oauth-token"
-    claude_lease.write_text("previous-fixture")
+    keyed = guest / "gh-token.env"
+    assert keyed.read_text() == f"GH_TOKEN={FAKE_TOKEN}\n"
+    for path in (lease, keyed):
+        assert path.stat().st_mode & 0o777 == 0o600
+    select = {
+        **env,
+        "usage_only": guest.name,
+        "usage_github_only": "true",
+        "FIXTURE_CLAUDE_STATUS": "1",
+    }
+    rotated = FAKE_TOKEN + "-rotated"
     with lease.open() as original:
-        subprocess.run(
-            [writer],
-            env={**select, "usage_gh_format": "keyed", "FIXTURE_CLAUDE_STATUS": "1"},
-            check=True,
-        )
+        subprocess.run([writer], env={**select, "FIXTURE_VALUE": rotated}, check=True)
         assert original.read() == FAKE_TOKEN
-    assert claude_lease.read_text() == "previous-fixture"
-    expected = f"GH_TOKEN={env['FIXTURE_VALUE']}\n"
-    assert lease.read_text() == expected
-    assert lease.stat().st_mode & 0o777 == 0o600
-
+    assert lease.read_text() == rotated
+    assert keyed.read_text() == f"GH_TOKEN={rotated}\n"
     for value, status in [("", "0"), ("partial", "1")]:
         result = subprocess.run(
             [writer],
-            env={**env, "FIXTURE_VALUE": value, "FIXTURE_STATUS": status},
+            env={**select, "FIXTURE_VALUE": value, "FIXTURE_STATUS": status},
             capture_output=True,
             check=False,
         )
         assert result.returncode != 0
-        assert lease.read_text() == expected
+        assert lease.read_text() == rotated
+        assert keyed.read_text() == f"GH_TOKEN={rotated}\n"
 
-    subprocess.run([writer], env=env, check=True)
-    assert lease.read_text() == expected
-    subprocess.run([writer], env={**select, "usage_gh_format": "raw"}, check=True)
-    assert lease.read_text() == env["FIXTURE_VALUE"]
-    subprocess.run([writer], env={**select, "usage_gh_format": "keyed"}, check=True)
-    subprocess.run(
-        [writer], env={**select, "usage_register": "ray-manaloto/fixture"}, check=True
+    # Terminate the writer immediately after the first real rename.
+    real_mv = shutil.which("mv", path=os.defpath)
+    assert real_mv
+    _write_executable(
+        tmp_path / "mv",
+        f'''#!/bin/sh
+"{real_mv}" "$@" || exit 1
+case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
+''',
     )
-    assert lease.read_text() == expected
-    new_guest = "proj-second"
+    result = subprocess.run(
+        ["bash", "-c", 'export WRITER_PID=$$; exec "$1"', "test", str(writer)],
+        env=env,
+        check=False,
+    )
+    assert result.returncode == -signal.SIGKILL
+    assert lease.read_text() == rotated
+    reader_env, seen = _wrapper_env(tmp_path, guest)
+    # Exercise the legacy reader's no-trailing-newline read, then the real keyed wrapper.
     subprocess.run(
-        [writer],
-        env={
-            **select,
-            "usage_only": new_guest,
-            "usage_register": "ray-manaloto/fixture",
-        },
+        [
+            "sh",
+            "-c",
+            'IFS= read -r GH_TOKEN < "$1" || test -n "$GH_TOKEN"; export GH_TOKEN; exec "$2" api user',
+            "legacy-reader",
+            str(lease),
+            str(tmp_path / "real/gh"),
+        ],
+        env=reader_env,
         check=True,
     )
-    assert (state / new_guest / "gh-token").read_text() == env["FIXTURE_VALUE"]
+    assert _seen(seen)["token"] == rotated
+    subprocess.run(["gh", "api", "user"], env=reader_env, check=True)
+    assert _seen(seen)["token"] == FAKE_TOKEN
+    (tmp_path / "mv").unlink()
+    repaired = FAKE_TOKEN + "-repaired"
+    subprocess.run(
+        [writer],
+        env={**env, "usage_force": "false", "FIXTURE_VALUE": repaired},
+        check=True,
+    )
+    assert lease.read_text() == repaired
+    assert keyed.read_text() == f"GH_TOKEN={repaired}\n"
 
 
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     secrets = tmp_path / "agent-secrets"
     secrets.mkdir()
-    (secrets / "gh-token").write_text(FAKE_TOKEN, encoding="utf-8")
+    (secrets / "gh-token.env").write_text("GH_TOKEN=" + FAKE_TOKEN, encoding="utf-8")
     env, out = _wrapper_env(tmp_path, secrets)
 
     subprocess.run(["gh", "api", "user"], env=env, check=True)
@@ -609,7 +683,7 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     # The host rotates the file; the next call uses the new token, not a cached one.
     replacement = secrets / "replacement"
     replacement.write_text(f"GH_TOKEN={FAKE_TOKEN}-rotated\n", encoding="utf-8")
-    replacement.replace(secrets / "gh-token")
+    replacement.replace(secrets / "gh-token.env")
     subprocess.run(["gh", "auth", "git-credential", "get"], env=env, check=True)
     assert _seen(out)["token"] == FAKE_TOKEN + "-rotated"
 
@@ -626,7 +700,7 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    Path("/run/agent-secrets/gh-token").exists(),
+    Path("/run/agent-secrets/gh-token.env").exists(),
     reason="inside a guest the real token folder is found",
 )
 def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
@@ -643,9 +717,9 @@ def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) 
     secrets = tmp_path / "secrets"
     secrets.mkdir()
     if has_token:
-        (secrets / "gh-token").write_text(FAKE_TOKEN)
+        (secrets / "gh-token.env").write_text("GH_TOKEN=" + FAKE_TOKEN)
     elif any(
-        (p / "gh-token").exists()
+        (p / "gh-token.env").exists()
         for p in (
             Path("/run/agent-secrets"),
             Path("/Volumes/My Shared Files/agent-secrets"),
@@ -677,15 +751,15 @@ def test_gh_wrapper_before_managed_cli_install(tmp_path: Path, has_token: bool) 
         }
 
 
-@pytest.mark.parametrize("content", ["", "\n", "GH_TOKEN=\n"])
+@pytest.mark.parametrize("content", ["", "\n", "GH_TOKEN=\n", "raw-value"])
 def test_gh_wrapper_rejects_empty_mounted_token(tmp_path: Path, content: str) -> None:
     secrets = tmp_path / "secrets"
     secrets.mkdir()
-    (secrets / "gh-token").write_text(content)
+    (secrets / "gh-token.env").write_text(content)
     env, out = _wrapper_env(tmp_path, secrets)
     res = subprocess.run(["gh", "--version"], env=env, capture_output=True, check=False)
     assert res.returncode == 1
-    assert b"mounted gh-token" in res.stderr
+    assert b"mounted gh-token.env" in res.stderr
     assert not out.exists()
 
 
@@ -762,7 +836,7 @@ def test_env_sh_moves_the_wrapper_ahead_of_shims_again(tmp_path: Path) -> None:
     """A nested VM shell re-runs vm-env.sh, which puts the shims first; env.sh must win again."""
     secrets = tmp_path / "secrets"
     secrets.mkdir()
-    (secrets / "gh-token").write_text(FAKE_TOKEN, encoding="utf-8")
+    (secrets / "gh-token.env").write_text("GH_TOKEN=" + FAKE_TOKEN, encoding="utf-8")
     wrapper = tmp_path / ".config/agent-secrets/bin"
     wrapper.mkdir(parents=True)
     (wrapper / "gh").write_bytes(GH_WRAPPER.read_bytes())

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Guest gh (docs/secrets.md "Guest side"). Guests put this folder ahead of the mise shims; hosts never do.
-# The host rewrites gh-token (a 1-hour GitHub App installation token) every 30 minutes, so the token is
+# The host rewrites gh-token.env (a 1-hour GitHub App installation token) every 30 minutes, so the token is
 # read here at each call and handed to the real gh in its environment only: never argv, never an export
 # that a long-lived shell or agent would keep after it expires. git reaches it through the managed
 # `credential.https://github.com.helper = !gh auth git-credential`.
@@ -12,13 +12,16 @@ else
 		if [ "${_as_dir}" != "${AGENT_SECRETS_DIR:-}" ] && [ ! -e "${_as_dir}" ] && [ ! -L "${_as_dir}" ]; then
 			[ "${container:-}" = docker ] && [ "${_as_dir}" = /run/agent-secrets ] || continue
 		fi
-		_as_file="${_as_dir}/gh-token"
+		_as_file="${_as_dir}/gh-token.env"
 		if [ -f "${_as_file}" ] && [ ! -L "${_as_file}" ] && [ -r "${_as_file}" ]; then
 			IFS= read -r _as_tok <"${_as_file}" || [ -n "${_as_tok}" ]
-			_as_tok=${_as_tok#GH_TOKEN=}
+			case "${_as_tok}" in
+			GH_TOKEN=*) _as_tok=${_as_tok#GH_TOKEN=} ;;
+			*) _as_tok="" ;;
+			esac
 		fi
 		if [ -z "${_as_tok}" ]; then
-			echo "gh: guest GitHub lease unavailable (missing or unusable mounted gh-token)" >&2
+			echo "gh: guest GitHub lease unavailable (missing or unusable mounted gh-token.env)" >&2
 			exit 1
 		fi
 		break
