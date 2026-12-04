@@ -526,27 +526,9 @@ def _seen(out: Path) -> dict[str, str]:
     )
 
 
-def test_guest_lease_doctor_uses_the_tart_login_shell(
+def test_guest_lease_doctor_checks_the_pinned_reader(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state = tmp_path / ".local/state/agent-secrets/dotfiles-v2-macos"
-    state.mkdir(parents=True)
-    (state / "repo").touch()
-    _write_executable(
-        tmp_path / "tart",
-        """#!/bin/sh
-test "$1" = exec && test "$2" = dotfiles-v2-macos && test "$3" = /bin/bash && test "$4" = -lc || exit 1
-printf '%040d 0.1.3 keyed\\n' 0
-""",
-    )
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.defpath}")
-    doctor = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))
-    rows = doctor["inspect_host"]("mac")
-    assert [reader for _, reader in rows] == ["keyed"]
-
-
-def test_guest_lease_doctor_checks_the_pinned_reader(tmp_path: Path) -> None:
     probe = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))[
         "PROBE"
     ]
@@ -594,6 +576,38 @@ def test_guest_lease_doctor_checks_the_pinned_reader(tmp_path: Path) -> None:
             check=True,
         )
         assert inspect() == expected
+    # Run the Tart command locally with a disposable HOME and credential files.
+    state = home / ".local/state/agent-secrets/dotfiles-v2-macos"
+    state.mkdir(parents=True)
+    (state / "repo").touch()
+    (home / "dev").mkdir()
+    (home / "dev/dotfiles-v2").symlink_to(tmp_path)
+    creds = home / ".gemini/antigravity-cli"
+    creds.mkdir(parents=True)
+    for name in ("antigravity-oauth-token", ".agy-seed.sha256"):
+        (creds / name).write_text("fixture")
+
+    def snapshot():
+        return {
+            p.name: (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino)
+            for p in creds.iterdir()
+        }
+
+    before = snapshot()
+    _write_executable(
+        tmp_path / "tart",
+        """#!/bin/sh
+test "$1" = exec && test "$2" = dotfiles-v2-macos && test "$3" = /bin/sh && test "$4" = -c || exit 1
+shift 2
+exec "$@"
+""",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", f"{tmp_path}:{wrapper.parent}:{os.defpath}")
+    doctor = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))
+    assert [reader for _, reader in doctor["inspect_host"]("mac")] == ["keyed"]
+    assert snapshot() == before
+
     wrapper.chmod(0o644)
     assert inspect() == "unknown"
     wrapper.chmod(0o755)
@@ -735,6 +749,30 @@ case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
             finally:
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             assert contender.wait(timeout=10) == 0
+    finally:
+        os.close(descriptor)
+
+    later = state / "proj-later"
+    later.mkdir()
+    (later / "repo").write_text("ray-manaloto/fixture\n")
+    descriptor = os.open(guest, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        result = subprocess.run(
+            [writer],
+            env={**env, "FIXTURE_VALUE": rotated},
+            text=True,
+            capture_output=True,
+            timeout=12,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert f"{guest.name}: skipped" in result.stderr
+        assert "1 written, 1 failed" in result.stderr
+        assert lease.read_text() == FAKE_TOKEN
+        assert keyed.read_text() == f"GH_TOKEN={FAKE_TOKEN}\n"
+        assert (later / "gh-token").read_text() == rotated
+        assert (later / "gh-token.env").read_text() == f"GH_TOKEN={rotated}\n"
     finally:
         os.close(descriptor)
 
