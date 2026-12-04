@@ -21,8 +21,8 @@ COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificat
 RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-llvm-${TARGETARCH},target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
-    && apt-get update -o Acquire::Retries=5 \
-    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 ca-certificates curl zstd \
+    && apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates curl zstd \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
         amd64) t="LLVM-${LLVM_VER}-Linux-X64" h="${LLVM_SHA256_AMD64}" ;; \
@@ -62,6 +62,9 @@ FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf439986
 LABEL org.opencontainers.image.base.digest="sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
 
 ARG DOTFILES_APT_CACHE=""
+# Seconds each phase 1a package install may take before apt-snapshot-guard.sh stops it with a
+# clear snapshot message (healthy: 1-3 minutes); raise it for slow local links.
+ARG DOTFILES_APT_DEADLINE=1200
 ARG DOTFILES_V2_ROOT=/workspace
 ARG TARGETARCH
 
@@ -93,6 +96,8 @@ COPY unix/home/.config/mise/config.container-cpp.toml \
     unix/home/.config/mise/config.ubuntu-cache.toml \
     /tmp/phase1-cpp/
 COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf
+COPY unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh
+COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh
 
 RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
@@ -108,8 +113,10 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
       MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1-cpp \
     && mise --version \
     && envs="container-cpp" \
-    && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; fi \
-    && mise -E "${envs}" bootstrap --only packages,files --yes \
+    && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; \
+       else bash /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot.conf; fi \
+    && APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh \
+       /tmp/phase1-cpp/assets/container/apt-snapshot.conf mise -E "${envs}" bootstrap --only packages,files --yes \
     && if [ -x /usr/bin/perf ]; then setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf; fi \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise
@@ -158,8 +165,10 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && mise --version \
     && mise -E container-prune-ubuntu bootstrap --only accounts --yes \
     && envs="container,linux" \
-    && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; fi \
-    && mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
+    && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; \
+       else bash /tmp/phase1/assets/container/apt-snapshot-preflight.sh /tmp/phase1/assets/container/apt-snapshot.conf; fi \
+    && APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1/assets/container/apt-snapshot-guard.sh \
+       /tmp/phase1/assets/container/apt-snapshot.conf mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
     && visudo -cf /etc/sudoers.d/dev \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise
@@ -217,8 +226,8 @@ RUN [ "${TARGETARCH}" = amd64 ] || { echo "offload-runtimes: pc-cuda is amd64-on
 RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-llvm-${TARGETARCH},target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
-    && apt-get update -o Acquire::Retries=5 \
-    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+    && apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \
         cmake ninja-build g++ libc6-dev python3 xz-utils zlib1g-dev libzstd-dev libxml2-dev \
     && rm -rf /var/lib/apt/lists/*
 # hadolint ignore=SC2086

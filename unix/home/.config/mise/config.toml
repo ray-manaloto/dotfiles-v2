@@ -438,6 +438,11 @@ if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && com
 fi
 if [ -L ~/.claude/skills ]; then rm -f ~/.claude/skills; fi
 mkdir -p ~/.agents/skills ~/.claude/skills
+# Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only
+# [dotfiles] entry for it finds its target on a fresh guest; mise applies whole-file entries before the merge
+# edits that would create it, and warns "does not exist; permissions not set" otherwise.
+mkdir -p ~/.gemini/config
+if [ ! -e ~/.gemini/config/mcp_config.json ] && [ ! -L ~/.gemini/config/mcp_config.json ]; then ( umask 077; : > ~/.gemini/config/mcp_config.json ); fi
 # Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
 if [ -L ~/.gemini/GEMINI.md ]; then
   _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"

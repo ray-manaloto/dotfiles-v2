@@ -7580,6 +7580,34 @@ def check_apt_snapshot_age(
     return [], f"APT::Snapshot {m.group(1)} is {age} days old (<= {max_days})"
 
 
+# G19 snapshot-outage resilience: the 10-retries apt.conf lines both container phases
+# write, and the matching -o flags every Dockerfile `apt-get update` must pass.
+APT_RETRY_CONF_LINES = (
+    'Acquire::Retries "8";',
+    'Acquire::Retries::Delay "true";',
+    'Acquire::Retries::Delay::Maximum "60";',
+    'APT::Update::Error-Mode "any";',
+)
+APT_UPDATE_FLAGS = (
+    "-o Acquire::Retries=8",
+    "-o Acquire::Retries::Delay::Maximum=60",
+    "-o APT::Update::Error-Mode=any",
+)
+APT_SNAPSHOT_PREFLIGHT_RUNS = (
+    "else bash /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh "
+    "/tmp/phase1-cpp/assets/container/apt-snapshot.conf; fi",
+    "else bash /tmp/phase1/assets/container/apt-snapshot-preflight.sh "
+    "/tmp/phase1/assets/container/apt-snapshot.conf; fi",
+)
+# Every phase 1a package bootstrap runs under the deadline guard (pool .deb outages, #520).
+APT_GUARD_BOOTSTRAP_RE = re.compile(
+    r"APT_SNAPSHOT_DEADLINE=\"\$\{DOTFILES_APT_DEADLINE\}\" bash \S+/apt-snapshot-guard\.sh"
+    r"\s+\S+/apt-snapshot\.conf\s+"
+    r"mise -E \"\$\{envs\}\" bootstrap --only [\w,]*packages"
+)
+APT_PACKAGES_BOOTSTRAP_RE = re.compile(r"\bmise -E \S+ bootstrap --only [\w,]*packages")
+
+
 def check_cpp26_core(repo_root: Path) -> list[str]:
     """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
     errors: list[str] = []
@@ -7627,6 +7655,18 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                 f"cpp26-core: {cfg_name} 10-retries must keep Acquire::https::CaInfo "
                 "(the later phase overwrites the same file)"
             )
+    # G19: apt's default 5 retries back off only ~31 s in total, and the default
+    # APT::Update::Error-Mode "persistent" turns an index 5xx left after retries
+    # into a warning, so a degraded snapshot surfaced as "Unable to locate package".
+    for cfg_name in ("config.container.toml", "config.container-cpp.toml"):
+        cfg_file = mise_dir / cfg_name
+        cfg_body = cfg_file.read_text(encoding="utf-8") if cfg_file.is_file() else ""
+        for needle in APT_RETRY_CONF_LINES:
+            if needle not in cfg_body:
+                errors.append(
+                    f"cpp26-core: {cfg_name} 10-retries must keep {needle!r} "
+                    "(snapshot outage backoff, G19)"
+                )
 
     if not cpp_cfg_path.is_file():
         errors.append(
@@ -7804,9 +7844,70 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
             "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh",
+            "ARG DOTFILES_APT_DEADLINE=",
+            *APT_SNAPSHOT_PREFLIGHT_RUNS,
         ):
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
+        # G19: every direct apt fetch keeps the long backoff, and every update fails
+        # on a missing index instead of warning (the phase 1a bootstrap paths get the
+        # same options from the 10-retries file checked above).
+        # Join backslash continuations so `apt-get \` + `update` on the next line counts,
+        # and match each flag exactly (`Retries=80` must not satisfy `Retries=8`).
+        joined = re.sub(r"\\\n\s*", " ", df_txt)
+        guarded = len(APT_GUARD_BOOTSTRAP_RE.findall(joined))
+        bootstraps = len(APT_PACKAGES_BOOTSTRAP_RE.findall(joined))
+        if bootstraps == 0 or guarded != bootstraps:
+            errors.append(
+                f"cpp26-core: {bootstraps - guarded} of {bootstraps} Dockerfile package "
+                "bootstraps not wrapped in apt-snapshot-guard.sh (G19 deadline)"
+            )
+        for line in joined.splitlines():
+            # Options may take a separate value (`-o Key=V`, `-c conf`, `-t suite`).
+            for m in re.finditer(
+                r"\bapt-get\s+(?:-[oct]\s+[^-\s]\S*\s+|-\S+\s+)*(update|install)\b",
+                line,
+            ):
+                cmd = re.split(r"&&|;|\|", line[m.start() :], maxsplit=1)[0]
+                flags = (
+                    APT_UPDATE_FLAGS if m.group(1) == "update" else APT_UPDATE_FLAGS[:2]
+                )
+                for flag in flags:
+                    if not re.search(re.escape(flag) + r"(?![\w.:])", cmd):
+                        errors.append(
+                            f"cpp26-core: Dockerfile apt-get line missing {flag!r} "
+                            f"(snapshot outage backoff, G19): {cmd.strip()}"
+                        )
+        preflight = mise_dir / "assets" / "container" / "apt-snapshot-preflight.sh"
+        preflight_txt = (
+            preflight.read_text(encoding="utf-8") if preflight.is_file() else ""
+        )
+        for needle in (
+            "--print-uris update",
+            "download-file",
+            '"${apt_helper}" cat-file',
+            "unavailable (${reason}); retry later",
+        ):
+            if needle not in preflight_txt:
+                errors.append(
+                    "cpp26-core: assets/container/apt-snapshot-preflight.sh "
+                    f"missing {needle!r} (G19 fail-fast snapshot probe)"
+                )
+        guard = mise_dir / "assets" / "container" / "apt-snapshot-guard.sh"
+        guard_txt = guard.read_text(encoding="utf-8") if guard.is_file() else ""
+        for needle in (
+            "timeout -k",
+            "Failed to fetch",
+            "unavailable (too slow",
+            "retry later",
+        ):
+            if needle not in guard_txt:
+                errors.append(
+                    "cpp26-core: assets/container/apt-snapshot-guard.sh "
+                    f"missing {needle!r} (G19 package-install deadline)"
+                )
 
     # D46: development guests are host-equivalent. One flag library feeds every
     # guest launcher; the functional cpp:cert probes prove the privileges work.
