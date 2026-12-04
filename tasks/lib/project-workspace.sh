@@ -39,10 +39,17 @@ fi
 # fails closed. A plain --mount creates an unlabelled volume on a miss.
 project_mount_options="volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
 project_workspace_git() {
+	project_workspace_git_helper run "$@"
+}
+
+project_workspace_git_helper() {
+	local -a launch=("$1")
+	shift
+	if [[ ${launch[0]} == run ]]; then launch+=(--rm); fi
 	# A git-only helper, not a development guest: it keeps Docker's default isolation.
 	# pc-docker.sh selects the endpoint in the caller.
 	# shellcheck disable=SC2154
-	"${pc_docker[@]}" run --rm --init -e container=docker --ipc private \
+	"${pc_docker[@]}" "${launch[@]}" --init -e container=docker --ipc private \
 		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
 		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
 }

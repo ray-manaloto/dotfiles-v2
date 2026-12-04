@@ -170,6 +170,16 @@ bootstrap_default_guest() {
 	floor_only=false bootstrap_phase2 "${head_sha}" "${cid}" "$@"
 }
 
+require_workspace_origin() {
+	local workspace_origin workspace_top
+	workspace_top="$(project_workspace_git rev-parse --show-toplevel)" &&
+		workspace_origin="$(project_workspace_git config --local --get-all remote.origin.url)" &&
+		[[ ${workspace_top} == /workspace && ${workspace_origin%.git} == "${repo_url%.git}" ]] || {
+			echo "container:sync: /workspace must be the dotfiles-v2 checkout with its expected local origin" >&2
+			return 1
+		}
+}
+
 sync_project() {
 	# Project sync has no --allow-drift override.
 	local usage_allow_drift=false
@@ -183,6 +193,7 @@ sync_project() {
 	bootstrap_pending=false
 	workspace_before=""
 	fetch_ref=""
+	checkout_helper=""
 	trap finish_project_sync EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
@@ -202,10 +213,11 @@ sync_project() {
 		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
 	done
 	check_project_checkout "${pc_docker[@]}"
+	require_workspace_origin
 	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
 	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}"
 	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
-	workspace_sha="${sha:-${fetched}}"
+	workspace_sha="$(project_workspace_git rev-parse --verify "${sha:-${fetched}}^{commit}")"
 	if ! project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}"; then
 		echo "container:sync: cannot verify ${workspace_sha} is on ${ref}" >&2
 		return 1
@@ -231,16 +243,23 @@ sync_project() {
 	local workspace_offline
 	# shellcheck disable=SC2034 # consumed by sync_project_workspace
 	workspace_offline=true
-	local workspace_origin workspace_top
-	workspace_top="$(project_workspace_git rev-parse --show-toplevel)" &&
-		workspace_origin="$(project_workspace_git config --local --get-all remote.origin.url)" &&
-		[[ ${workspace_top} == /workspace && ${workspace_origin%.git} == "${repo_url%.git}" ]] || {
-			echo "container:sync: /workspace must be the dotfiles-v2 checkout with its expected local origin" >&2
-			return 1
-		}
+	require_workspace_origin
 	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
 	remember_workspace "${rollback_image}"
-	sync_project_workspace apply "${rollback_image}" "${pc_docker[@]}"
+	# Reserve an immutable helper ID before starting checkout. Removing a helper without
+	# force confirms it cannot still be changing files when rollback or unpause begins.
+	local helper_id checkout_rc
+	helper_id="$(project_workspace_git_helper create checkout --no-overwrite-ignore -q -B "${ref}" "${workspace_sha}")"
+	[[ ${helper_id} =~ ^[0-9a-f]{64}$ ]] || {
+		echo "container:sync: invalid checkout helper ID" >&2; return 1
+	}
+	checkout_helper="${helper_id}"
+	"${pc_docker[@]}" start "${checkout_helper}" >/dev/null
+	checkout_rc="$("${pc_docker[@]}" wait "${checkout_helper}")"
+	if [[ ${checkout_rc} != 0 ]]; then
+		echo "container:sync: project workspace checkout failed (status ${checkout_rc})" >&2
+		return 1
+	fi
 	bootstrap_pending=true
 	workspace_before=""
 	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
@@ -253,6 +272,11 @@ sync_project() {
 
 finish_project_sync() {
 	local rc=$? can_resume=true state
+	if [[ -n ${checkout_helper} ]] && ! "${pc_docker[@]}" rm "${checkout_helper}" >/dev/null; then
+		echo "container:sync: could not confirm checkout helper ${checkout_helper} stopped on ${host}; verify it and /workspace before recovery" >&2
+		can_resume=false
+		rc=1
+	fi
 	if [[ ${pause_requested} == true ]]; then
 		if ! state="$("${pc_docker[@]}" container inspect --format '{{.State.Paused}}' "${guest_id}")" || [[ ${state} != true && ${state} != false ]]; then
 			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and verify /workspace before resuming any processes" >&2
@@ -266,7 +290,7 @@ finish_project_sync() {
 		fi
 	fi
 	if [[ -n ${workspace_before} ]]; then
-		if [[ ${paused} == true ]]; then
+		if [[ ${paused} == true && ${can_resume} == true ]]; then
 			if ! restore_workspace; then
 				echo "container:sync: could not restore /workspace; leaving ${guest_id} paused for recovery" >&2
 				can_resume=false

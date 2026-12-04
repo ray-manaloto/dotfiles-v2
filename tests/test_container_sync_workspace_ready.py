@@ -29,6 +29,46 @@ SCRIPT = re.compile(r"-c '\n(.*?)\n\t' bash ", re.S)
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
+
+@pytest.mark.parametrize("helper_running", [True, False])
+def test_checkout_helper_must_stop_before_rollback(
+    tmp_path: Path, helper_running: bool
+):
+    source = SYNC.read_text().split("finish_project_sync() {", 1)[1].split("\n}", 1)[0]
+    script = (
+        "set -eu\nfinish_project_sync() {"
+        + source
+        + "\n}\n"
+        + """
+        pc_docker=(docker_stub)
+        checkout_helper=helper host=pc guest_id=guest
+        pause_requested=true paused=true workspace_before=old
+        policy_copy_dir=$(mktemp -d) bootstrap_pending=false fetch_ref=
+        docker_stub() {
+            case "$1" in
+                rm) [[ $2 == helper && $HELPER_RUNNING == false ]] ;;
+                container) echo true ;;
+                unpause) echo unpause >>calls ;;
+            esac
+        }
+        restore_workspace() { echo restore >>calls; }
+        release_project_lock() { echo release >>calls; }
+        trap finish_project_sync EXIT
+        exit 1
+    """
+    )
+    result = subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "HELPER_RUNNING": str(helper_running).lower()},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    expected = ["release"] if helper_running else ["restore", "unpause", "release"]
+    assert (tmp_path / "calls").read_text().splitlines() == expected
+
+
 FAKE_GIT = """#!/bin/bash
 # Stale view: the origin lookup fails (silently, exit 1) for the first $STALE_CALLS calls.
 case " $* " in
