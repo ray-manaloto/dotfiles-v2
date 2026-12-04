@@ -318,6 +318,8 @@ require_toolchains_service_disabled() {{ :; }}
 maybe_wipe() {{ :; }}
 ensure_volumes() {{ :; }}
 check_toolchains_group() {{ :; }}
+sleep() {{ :; }}
+owner_args() {{ OWNER_ARGS=(--label gha-slot.owner-pid=1); }}
 app_token() {{ printf 'fixture-token'; }}
 cfg() {{ printf 'https://api.example.test'; }}
 stat() {{ printf '0:555'; }}
@@ -381,9 +383,10 @@ once toolchains manual
     if cleanup_failure == "runner":
         assert events.read_text().splitlines() == [
             "post",
-            "delete",
+            # a transient delete failure is retried three times, in the round and again in the exit cleanup
+            *["delete"] * 3,
             "docker-rm",
-            "delete",
+            *["delete"] * 3,
         ]
     elif cleanup_failure == "container":
         assert events.read_text().splitlines() == [
