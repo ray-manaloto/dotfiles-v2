@@ -197,8 +197,8 @@ def probe_slow(
     if not quiet:
         unsent = notify(
             f"probe slow ({service})",
-            f"{description}; load average {load:.0f} on {cores} cores. The host is overloaded; "
-            "the disk is not filling (see monit-alert.json for real disk alerts).",
+            f"{description}; load average {load:.0f} on {cores} cores. The disk probe failed and took no sample; "
+            "disk status is unknown from this run (the space-usage alert rule still watches it; see monit-alert.json).",
             osascript,
         )
     notified = not quiet and unsent is None

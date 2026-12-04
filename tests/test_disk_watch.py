@@ -143,7 +143,7 @@ def test_probe_slow_warns_once_per_quiet_window_and_is_not_a_disk_alert(
     shown = (tmp_path / "osa.log").read_text().splitlines()
     assert len([line for line in shown if line.startswith("probe slow")]) == 1
     assert (
-        "disk is not filling" in shown[-1]
+        "disk status is unknown" in shown[-1]
         and "load average 120 on 12 cores" in shown[-1]
     )
     assert (state / "probe-slow.json").exists()
