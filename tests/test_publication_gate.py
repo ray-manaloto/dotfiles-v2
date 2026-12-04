@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -161,6 +162,15 @@ def test_encoded_reports(repo, tmp_path):
 
 
 def test_mise_artifact_arguments(repo, tmp_path):
+    scanner = shutil.which("betterleaks")
+    if scanner is None or Path(scanner).parent.name == "shims":
+        pytest.skip(
+            "pinned betterleaks executable is unavailable in the test environment"
+        )
+    # Keep the resolved executable visible when mise reconstructs the task PATH.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "betterleaks").symlink_to(scanner)
     first = tmp_path / "public reports"
     second = tmp_path / "more reports"
     first.mkdir()
@@ -179,6 +189,7 @@ def test_mise_artifact_arguments(repo, tmp_path):
             second,
         ],
         cwd=ROOT,
+        env=dict(os.environ, PATH=os.pathsep.join((str(tools), os.environ["PATH"]))),
         check=False,
         capture_output=True,
         text=True,
