@@ -545,10 +545,10 @@ esac
     lease = guest / "gh-token"
     subprocess.run([writer], env=env, check=True)
     assert lease.read_text() == FAKE_TOKEN
-    (state / ".gh-token-keyed").touch()
     env["FIXTURE_VALUE"] = FAKE_TOKEN + "-rotated"
+    select = {**env, "usage_only": guest.name, "usage_force": "false"}
     with lease.open() as original:
-        subprocess.run([writer], env=env, check=True)
+        subprocess.run([writer], env={**select, "usage_gh_format": "keyed"}, check=True)
         assert original.read() == FAKE_TOKEN
     expected = f"GH_TOKEN={env['FIXTURE_VALUE']}\n"
     assert lease.read_text() == expected
@@ -564,10 +564,14 @@ esac
         assert result.returncode != 0
         assert lease.read_text() == expected
 
-    (state / ".gh-token-keyed").unlink()
-    subprocess.run([writer], env={**env, "usage_force": "false"}, check=True)
-    assert lease.read_text() == expected
     subprocess.run([writer], env=env, check=True)
+    assert lease.read_text() == expected
+    subprocess.run([writer], env={**select, "usage_gh_format": "raw"}, check=True)
+    assert lease.read_text() == env["FIXTURE_VALUE"]
+    subprocess.run([writer], env={**select, "usage_gh_format": "keyed"}, check=True)
+    subprocess.run(
+        [writer], env={**select, "usage_register": "ray-manaloto/fixture"}, check=True
+    )
     assert lease.read_text() == env["FIXTURE_VALUE"]
 
 

@@ -20,16 +20,13 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   and `git-identity` (0600, atomic). It skips a guest whose GitHub token is under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
 - **GitHub lease format rollout:** The guest wrapper reads either the original raw token or a
-  single `GH_TOKEN=<value>` line. During the host-equivalent lock-step rollout, verify the updated
-  wrapper on every guest served by a host. Then create the empty file
-  `~/.local/state/agent-secrets/.gh-token-keyed` on that host and run
-  `mise run agents:secrets-write --force`. The marker selects keyed output for registrations and
-  subsequent timer runs. Older readers require raw output, so leave the marker absent on hosts
-  with any guest still awaiting sync.
-  Before rolling any guest back to an older wrapper, remove the host's marker and run
-  `mise run agents:secrets-write --force` successfully. The forced refresh restores raw files
-  even when the current leases are fresh. Keep all guests on the dual-format reader until the
-  refresh succeeds.
+  single `GH_TOKEN=<value>` line. Registration starts with raw output, including re-registration
+  for a different image or ref. After verifying the dual-format reader on a guest during the
+  host-equivalent lock-step rollout or provisioning, run
+  `mise run agents:secrets-write --only <guest> --gh-format keyed` on its host.
+  The timer preserves each registration's current format. Before rolling a guest back to an
+  older wrapper, run the same command with `--gh-format raw` and require success. Both format
+  changes rotate the file immediately, even when the current lease is fresh.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
   the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
   `pc:sync` and `host:services`.
