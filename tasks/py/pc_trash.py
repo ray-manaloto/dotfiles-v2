@@ -98,6 +98,11 @@ def reserve(files: Path, info: Path, base: str) -> tuple[str, int]:
     raise ValueError(f"no free Trash name for {base}")
 
 
+# Off Linux (a developer laptop running the tests) there is no atomic no-replace rename, so a
+# last-moment existence check stands in. On Linux, the only real target, it fails closed.
+_RACY_FALLBACK_OK = not sys.platform.startswith("linux")
+
+
 def _renameat2():
     """libc `renameat2`, or None where the platform has none (only Linux does)."""
     if not sys.platform.startswith("linux"):
@@ -134,7 +139,13 @@ def move_noreplace(src_fd: int, src_name: str, dst_fd: int, dst_name: str) -> No
             raise FileExistsError(code, os.strerror(code), dst_name)
         if code not in (errno.ENOSYS, errno.EINVAL):
             raise OSError(code, os.strerror(code), src_name)
-        # The filesystem or kernel lacks RENAME_NOREPLACE: fall back to a last-moment check.
+        # The filesystem or kernel lacks RENAME_NOREPLACE.
+    if not _RACY_FALLBACK_OK:
+        raise OSError(
+            errno.ENOTSUP,
+            "no atomic no-replace rename on this system; refusing to risk an overwrite",
+            src_name,
+        )
     try:
         _lstat(dst_name, dst_fd)
     except FileNotFoundError:
@@ -182,6 +193,10 @@ class KeptSource(ValueError):
 
 class IdentityChanged(ValueError):
     """The path now leads to another object than the one that was validated; nothing was moved."""
+
+
+class StrandedInTrash(IdentityChanged):
+    """A swapped-in object reached the Trash and could not be moved back; its `.trashinfo` stays."""
 
 
 def _open_dir(name: str, dir_fd: int | None) -> int:
@@ -357,14 +372,32 @@ def _unchanged(target: Pinned, snapshot: Snapshot) -> bool:
         return False
 
 
-def _rm_tree_at(parent_fd: int, name: str, want: Identity | None) -> None:
+def _rm_tree_at(
+    parent_fd: int,
+    name: str,
+    want: Identity | None,
+    expected: Snapshot | None = None,
+    rel: str = "",
+) -> None:
     """Remove *name* inside *parent_fd* by directory fd, as `rm -r` would not stop at a read-only dir.
 
     Only directories inside the removed tree are made writable; the parent is never touched.
+    With *expected* (the verified snapshot, keyed by path below the tree root) an entry that is
+    not in it, or is a different object than it names, is never deleted: IdentityChanged.
     """
     info = _lstat(name, parent_fd)
     if want is not None and _identity(info) != want:
         raise IdentityChanged(f"{name}: identity changed (target replaced)")
+    if expected is not None:
+        known = expected.get(rel)
+        if known is None or (known[0], known[1], known[2]) != (
+            stat.S_IFMT(info.st_mode),
+            info.st_dev,
+            info.st_ino,
+        ):
+            raise IdentityChanged(
+                f"{name}: not part of the verified copy (added or replaced meanwhile)"
+            )
     if not stat.S_ISDIR(info.st_mode):
         os.unlink(name, dir_fd=parent_fd)
         return
@@ -378,7 +411,7 @@ def _rm_tree_at(parent_fd: int, name: str, want: Identity | None) -> None:
         with os.scandir(fd) as it:
             children = [entry.name for entry in it]
         for child in children:
-            _rm_tree_at(fd, child, None)
+            _rm_tree_at(fd, child, None, expected, os.path.join(rel, child))
     finally:
         os.close(fd)
     os.rmdir(name, dir_fd=parent_fd)
@@ -526,6 +559,8 @@ def move_or_copy(
     info = _lstat(target.name, target.parent_fd)
     if _identity(info) != target.leaf:
         raise IdentityChanged(f"{target.path}: identity changed (target replaced)")
+    # What the removal may delete later: the entries present now, by identity.
+    removal = snapshot if snapshot is not None else _scan(target, None)
     # Claim the staging name exclusively: a FileExistsError means it is not ours to clean up.
     if stat.S_ISDIR(info.st_mode):
         os.mkdir(staging, 0o700, dir_fd=files_fd)
@@ -577,7 +612,7 @@ def move_or_copy(
             raise OSError(
                 errno.ESTALE, "source changed while it was copied", str(target.path)
             )
-        _rm_tree_at(target.parent_fd, target.name, target.leaf)
+        _rm_tree_at(target.parent_fd, target.name, target.leaf, removal)
     except (OSError, IdentityChanged, RecursionError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) else str(exc)
         raise KeptSource(
@@ -599,7 +634,7 @@ def _rename_into_trash(target: Pinned, files_fd: int, name: str) -> None:
     try:
         move_noreplace(files_fd, name, target.parent_fd, target.name)
     except OSError as exc:
-        raise IdentityChanged(
+        raise StrandedInTrash(
             f"{target.path}: identity changed (a different object reached the Trash as {name}"
             f" and could not be moved back: {exc.strerror})"
         ) from exc
@@ -673,6 +708,9 @@ def _trash_pinned(
                 # Someone took the name after reserve() looked; never overwrite, pick another.
                 record.unlink(missing_ok=True)
                 continue
+            except StrandedInTrash:
+                # The object is in Trash/files under this name; keep its record so it stays restorable.
+                raise
             except IdentityChanged:
                 record.unlink(missing_ok=True)
                 raise

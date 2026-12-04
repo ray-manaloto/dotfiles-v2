@@ -190,6 +190,7 @@ def test_trash_rename_failure_cleans_up(
         raise OSError(code, os.strerror(code), src)
 
     monkeypatch.setattr(pc_trash, "_renameat2", lambda: None)
+    monkeypatch.setattr(pc_trash, "_RACY_FALLBACK_OK", True)
     monkeypatch.setattr(pc_trash.os, "rename", fail)
     with pytest.raises(raised):
         pc_trash.trash("~/dev/tmp/probe", home, NOW_NS)
@@ -817,3 +818,62 @@ def test_cross_device_source_swapped_after_copy_is_not_removed(
     assert (scratch / "newcomer.txt").read_text() == "not yours"
     assert (tmp_root / "g25-moved/sub/f.txt").read_text() == "payload"
     assert list((home / ".local/share/Trash/info").iterdir())  # the copy stays recorded
+
+
+def test_cross_device_removal_never_deletes_an_entry_added_after_verification(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    scratch = _scratch(tmp_root)
+    real = pc_trash._unchanged
+
+    def unchanged_then_add(*args: object) -> bool:
+        verdict = real(*args)
+        (scratch / "sub/late.txt").write_text("added meanwhile")
+        return verdict
+
+    monkeypatch.setattr(pc_trash, "_unchanged", unchanged_then_add)
+    with pytest.raises(pc_trash.KeptSource, match="not part of the verified copy"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "sub/late.txt").read_text() == "added meanwhile"
+
+
+def test_without_atomic_noreplace_rename_linux_fails_closed(
+    pc_trash: ModuleType, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pc_trash, "_renameat2", lambda: None)
+    monkeypatch.setattr(pc_trash, "_RACY_FALLBACK_OK", False)
+    with pytest.raises(OSError, match="atomic no-replace"):
+        pc_trash.trash("~/dev/tmp/probe", home, NOW_NS)
+    assert (home / "dev/tmp/probe/out.txt").exists()
+    assert not list((home / ".local/share/Trash/info").iterdir())
+
+
+def test_swapped_object_that_cannot_be_moved_back_keeps_its_trashinfo(
+    pc_trash: ModuleType,
+    arena: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base, home = arena
+    real_verify = pc_trash.Pinned.verify
+    real_move = pc_trash.move_noreplace
+    fired: list[bool] = []
+
+    def verify_then_swap(self: object) -> None:
+        real_verify(self)
+        if not fired:
+            fired.append(True)
+            (base / "outer/victim").rename(base / "outer/victim.moved")
+            (base / "outer/victim").mkdir()
+
+    def move(src_fd: int, src_name: str, dst_fd: int, dst_name: str) -> None:
+        if fired and dst_name == "victim":  # the move back to the original name
+            raise OSError(errno.EIO, os.strerror(errno.EIO), dst_name)
+        real_move(src_fd, src_name, dst_fd, dst_name)
+
+    monkeypatch.setattr(pc_trash.Pinned, "verify", verify_then_swap)
+    monkeypatch.setattr(pc_trash, "move_noreplace", move)
+    with pytest.raises(pc_trash.StrandedInTrash, match="could not be moved back"):
+        pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
+    infos = [p.name for p in (home / ".local/share/Trash/info").iterdir()]
+    assert any(name.startswith("victim.") for name in infos)
