@@ -19,7 +19,7 @@ firebase = "npm:firebase-tools"
 "aqua:owenlamont/ryl" = "0.30.0"
 age = "1.4.0"
 agent-browser = "0.45.0"
-aube = { version = "2.11.2", workflow = [
+aube = { version = "2.11.3", workflow = [
   "release-plz.yml@refs/heads/main",
   "release.yml@refs/heads/main",
 ], minimum_release_age = "0s" }
@@ -59,9 +59,9 @@ fzf = "0.75.0"
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
 "github:openai/openai-cli" = { version = "1.60.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
-"github:ray-manaloto/shipkit" = { version = "0.1.4", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "0.1.5", minimum_release_age = "0s" }
 ghalint = "1.6.0"
-github-cli = "2.106.0"
+github-cli = "2.106.1"
 hadolint = "2.15.1"
 hk = { version = "2.15.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
@@ -73,8 +73,8 @@ lychee = "0.24.2"
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.14.0"
-"npm:@opencode/browse" = { version = "0.1.5", minimum_release_age = "0s" }
-"npm:@vercel/board" = { version = "0.58.1", minimum_release_age = "0s" }
+"npm:@opencode/browse" = { version = "0.3.0", minimum_release_age = "0s" }
+"npm:@vercel/board" = { version = "0.60.0", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.14.0"
 "npm:ctx7" = { version = "0.13.1", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.30.0", minimum_release_age = "0s" }
@@ -84,7 +84,7 @@ node = "26.14.0"
 "npm:renovate" = { version = "45.14.1", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
-"npm:skills" = { version = "1.10.0", minimum_release_age = "0s" }
+"npm:skills" = { version = "1.10.1", minimum_release_age = "0s" }
 "npm:zcode-app-cli" = { version = "4.0.0-51", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
 oxfmt = "0.81.0"
@@ -422,6 +422,11 @@ if [ -z "${CI:-}" ] && [ "${DOTFILES_ALLOW_WORKTREE_DOTFILES:-}" != "1" ] && com
 fi
 if [ -L ~/.claude/skills ]; then rm -f ~/.claude/skills; fi
 mkdir -p ~/.agents/skills ~/.claude/skills
+# Seed agy's MCP file (what agy itself writes on first sign-in: 0-byte) at 0600 so the permissions-only
+# [dotfiles] entry for it finds its target on a fresh guest; mise applies whole-file entries before the merge
+# edits that would create it, and warns "does not exist; permissions not set" otherwise.
+mkdir -p ~/.gemini/config
+if [ ! -e ~/.gemini/config/mcp_config.json ] && [ ! -L ~/.gemini/config/mcp_config.json ]; then ( umask 077; : > ~/.gemini/config/mcp_config.json ); fi
 # Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
 if [ -L ~/.gemini/GEMINI.md ]; then
   _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"
