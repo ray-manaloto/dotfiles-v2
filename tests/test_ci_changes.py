@@ -97,14 +97,12 @@ def test_cache_archives_target_reusable_payloads_and_skip_budget_on_exact_hits()
 
 def test_cache_writes_are_limited_to_main_pushes():
     cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
-    assert WORKFLOW.count("key: buildkit-cache-v5-") == 8
-    assert "buildkit-cache-v4-" not in WORKFLOW
-    assert (
-        WORKFLOW.count(
-            "hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh',"
-        )
-        == 8
-    )
+    assert WORKFLOW.count("key: buildkit-cache-v6-") == 8
+    assert "buildkit-cache-v5-" not in WORKFLOW
+    # One generation per ISO week, never a content hash: hashes would stack ~1 GiB
+    # generations in the shared 10 GB quota several times a day.
+    assert WORKFLOW.count("-${{ steps.week.outputs.week }}") == 8
+    assert 'run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"' in WORKFLOW
     assert WORKFLOW.count(f"uses: actions/cache@{cache_sha}") == 4
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
     assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}") == 4

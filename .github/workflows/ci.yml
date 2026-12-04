@@ -267,15 +267,22 @@ jobs:
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
+      # One cache generation per ISO week per store: content hashes of ci.yml, the Dockerfile and
+      # the mise config change many times a day and would stack ~1 GiB generations in the 10 GB
+      # repo quota. restore-keys seed each new week from the previous one.
+      - name: Compute the mount-cache generation
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"
+
       - name: Cache APT package archives
         if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
         id: cache-apt
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache/archives/*.deb
-          key: buildkit-cache-v5-${{ matrix.arch }}-apt-main-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config.container*.toml', 'unix/home/.config/mise/config.ubuntu-cache.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-main-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-apt-main-
+            buildkit-cache-v6-${{ matrix.arch }}-apt-main-
 
       - name: Restore APT package archives for read-only events
         if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
@@ -283,9 +290,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache/archives/*.deb
-          key: buildkit-cache-v5-${{ matrix.arch }}-apt-main-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config.container*.toml', 'unix/home/.config/mise/config.ubuntu-cache.toml', 'unix/home/.config/mise/assets/container/apt-snapshot.conf') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-main-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-apt-main-
+            buildkit-cache-v6-${{ matrix.arch }}-apt-main-
 
       - name: Cache LLVM APT package archives
         if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
@@ -293,9 +300,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
-          key: buildkit-cache-v5-${{ matrix.arch }}-apt-llvm-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-apt-llvm-
+            buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-
 
       - name: Restore LLVM APT package archives for read-only events
         if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
@@ -303,9 +310,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: buildkit-cache-mount/apt-cache-llvm/archives/*.deb
-          key: buildkit-cache-v5-${{ matrix.arch }}-apt-llvm-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-apt-llvm-
+            buildkit-cache-v6-${{ matrix.arch }}-apt-llvm-
 
       - name: Cache mise downloads
         if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
@@ -316,9 +323,9 @@ jobs:
             buildkit-cache-mount/mise-downloads/downloads-cas/blobs/*
             buildkit-cache-mount/mise-downloads/downloads-cas/pins/*/*.json
             buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json
-          key: buildkit-cache-v5-${{ matrix.arch }}-mise-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-mise-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-mise-
+            buildkit-cache-v6-${{ matrix.arch }}-mise-
 
       - name: Restore mise downloads for read-only events
         if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
@@ -329,9 +336,9 @@ jobs:
             buildkit-cache-mount/mise-downloads/downloads-cas/blobs/*
             buildkit-cache-mount/mise-downloads/downloads-cas/pins/*/*.json
             buildkit-cache-mount/mise-downloads/downloads-cas/urls/*.json
-          key: buildkit-cache-v5-${{ matrix.arch }}-mise-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-mise-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-mise-
+            buildkit-cache-v6-${{ matrix.arch }}-mise-
 
       - name: Cache uv downloads
         if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}
@@ -342,9 +349,9 @@ jobs:
             buildkit-cache-mount/uv-cache/archive-v0/**/*
             buildkit-cache-mount/uv-cache/wheels-v*/**/*.http
             buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev
-          key: buildkit-cache-v5-${{ matrix.arch }}-uv-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-uv-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-uv-
+            buildkit-cache-v6-${{ matrix.arch }}-uv-
 
       - name: Restore uv downloads for read-only events
         if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}
@@ -355,9 +362,9 @@ jobs:
             buildkit-cache-mount/uv-cache/archive-v0/**/*
             buildkit-cache-mount/uv-cache/wheels-v*/**/*.http
             buildkit-cache-mount/uv-cache/wheels-v*/**/*.rev
-          key: buildkit-cache-v5-${{ matrix.arch }}-uv-${{ hashFiles('.github/workflows/ci.yml', '.github/scripts/buildkit-cache-mount-budget.sh', 'docker/ubuntu/Dockerfile', 'unix/home/.config/mise/config*.toml', 'unix/home/.config/mise/mise*.lock', 'unix/home/.config/mise/locks/**') }}
+          key: buildkit-cache-v6-${{ matrix.arch }}-uv-${{ steps.week.outputs.week }}
           restore-keys: |
-            buildkit-cache-v5-${{ matrix.arch }}-uv-
+            buildkit-cache-v6-${{ matrix.arch }}-uv-
 
       # Mount archives are opportunistic. If the layer cache hits a cache-using RUN,
       # BuildKit may leave that mount empty; actions/cache skips a save with no files.

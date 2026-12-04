@@ -58,6 +58,7 @@ if ((before > budget)); then
 	mise | uv)
 		# These cache formats are opaque; discard the whole store rather than
 		# removing individual files that may be part of a logical entry.
+		printf '::warning::cache-mount-budget %s over budget (%s > %s); store discarded\n' "$store" "$before" "$budget" >&2
 		find "$directory" -mindepth 1 -delete
 		;;
 	esac

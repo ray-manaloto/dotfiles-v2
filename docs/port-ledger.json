@@ -1007,7 +1007,7 @@
       "status": "ported",
       "location": ".github/workflows/ci.yml",
       "slug": "build-cache-parity",
-      "notes": "Image Build caches architecture-specific apt archives, completed mise CAS payloads at blobs/<blake3>/<filename> with their indexes, and uv archive-v0 payloads with .http/.rev wheel records alongside its existing BuildKit layer cache. Interrupted mise staging directories and empty/incomplete stores are excluded. Mount archives are opportunistic: layer hits can leave a miss empty, so builds do not disable layer reuse only to force a cache warm-up; actions/cache skips saves with no matching files. Key v5 includes the workflow policy and budget helper.",
+      "notes": "Image Build caches architecture-specific apt archives, completed mise CAS payloads at blobs/<blake3>/<filename> with their indexes, and uv archive-v0 payloads with .http/.rev wheel records alongside its existing BuildKit layer cache. Interrupted mise staging directories and empty/incomplete stores are excluded. Mount archives are opportunistic: layer hits can leave a miss empty, so builds do not disable layer reuse only to force a cache warm-up; actions/cache skips saves with no matching files. Keys (v6) are one generation per ISO week per architecture, so main never stacks more than two generations in the shared Actions quota.",
       "verified": "2026-12-02"
     }
   ]
