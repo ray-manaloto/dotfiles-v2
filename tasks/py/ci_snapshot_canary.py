@@ -263,7 +263,8 @@ def probe(args: argparse.Namespace) -> int:
             "failure_class": klass, "http_status": status,
         }  # fmt: skip
         sys.stderr.write(text[-4000:])
-        if "CANARY_PREFLIGHT_DONE" not in ran.stdout:
+        marker = re.search(r"^CANARY_PREFLIGHT_DONE (\d+)$", ran.stdout, re.MULTILINE)
+        if marker is None or ran.returncode not in (0, 1, 2, 3):
             # docker itself failed (daemon, mount, exec): a runner problem, not a pre-flight result
             canary_error = (
                 f"container did not reach the pre-flight (docker exit {ran.returncode})"
@@ -376,6 +377,7 @@ def normalize_record(raw: Any) -> dict[str, Any]:
         not isinstance(reasons, list)
         or not all(isinstance(x, str) for x in reasons)
         or not (throughput is None or isinstance(throughput, dict))
+        or isinstance(rate, bool)
         or not isinstance(rate, (int, float))
         or not isinstance(preflight, dict)
         or not isinstance(preflight.get("failure_class", "-"), str)
@@ -452,12 +454,7 @@ def alert(args: argparse.Namespace) -> int:
     records = load_round(Path(args.records_dir))
     failed = round_failed(records, args.expected)
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    run_key = ".".join(
-        filter(
-            None,
-            (os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")),
-        )
-    )
+    run_key = os.environ.get("GITHUB_RUN_ID", "")
     run_url = f"https://github.com/{args.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     listing = gh_api(
         [f"repos/{args.repo}/issues?state=open&labels={ISSUE_LABEL}&per_page=10"],
@@ -487,7 +484,7 @@ def alert(args: argparse.Namespace) -> int:
         return 0
     match = STREAK_RE.search(issue.get("body") or "")
     previous = int(match.group(1)) if match else 0
-    if not failed and run_key and match and match.group(2) == run_key:
+    if not failed and run_key and match and match.group(2) == run_key and previous >= 1:
         say(f"run {run_key} already counted (streak {previous}); nothing to update")
         return 0
     streak = 0 if failed else previous + 1

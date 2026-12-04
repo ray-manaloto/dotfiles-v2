@@ -351,9 +351,9 @@ def test_malformed_valid_json_records_fail_the_round(raw: dict) -> None:
 
 
 def test_alert_same_run_is_counted_once(tmp_path: Path) -> None:
-    issue = {"number": 7, "body": "<!-- ci-health-canary streak=1 run=99.1 -->"}
+    issue = {"number": 7, "body": "<!-- ci-health-canary streak=1 run=99 -->"}
     env, log = _fake_gh(tmp_path, [issue])
-    env = {**env, "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"}
+    env = {**env, "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "2"}
     proc = subprocess.run(
         [sys.executable, "-I", "-B", str(SCRIPT), "alert", "--records-dir", str(_round(tmp_path, "pass", "pass")), "--repo", "o/r"],
         capture_output=True, text=True, env=env, check=False,
@@ -361,3 +361,9 @@ def test_alert_same_run_is_counted_once(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr
     assert log.read_text(encoding="utf-8").count("api ") == 1
     assert "already counted" in proc.stdout
+
+
+def test_container_killed_after_the_marker_is_a_canary_error(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 137, "CANARY_PREFLIGHT_DONE 0", "000 0 0 0")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (1, "error")
