@@ -83,11 +83,15 @@ def test_payload_without_rate_limits_leaves_file_untouched(bash, tmp_path):
 @pytest.mark.parametrize("bash", BASHES)
 def test_unchanged_values_are_not_rewritten_within_a_minute(bash, tmp_path):
     path = tmp_path / ".cache/claude-usage.json"
-    _render(bash, tmp_path, _payload())
+    # One payload for both renders: _payload() derives resets_at from the clock,
+    # so building it twice can cross a second boundary and change the values.
+    payload = _payload()
+    _render(bash, tmp_path, payload)
     first = path.read_text(encoding="utf-8")
-    _render(bash, tmp_path, _payload())
+    _render(bash, tmp_path, payload)
     assert path.read_text(encoding="utf-8") == first
-    _render(bash, tmp_path, _payload(five=50))
+    payload["rate_limits"]["five_hour"]["used_percentage"] = 50
+    _render(bash, tmp_path, payload)
     assert json.loads(path.read_text(encoding="utf-8"))["five_hour"] == {
         "used_percentage": 50,
         "resets_at": json.loads(first)["five_hour"]["resets_at"],
