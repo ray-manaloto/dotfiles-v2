@@ -594,6 +594,16 @@ def test_guest_lease_doctor_checks_the_pinned_reader(
         }
 
     before = snapshot()
+    profile_dir = home / ".config/dotfiles-v2"
+    profile_dir.mkdir()
+    profile = profile_dir / "vm-env.sh"
+    shutil.copyfile(REPO_ROOT / "unix/home/.config/mise/assets/vm/vm-env.sh", profile)
+    (home / ".bash_profile").write_text(
+        '[ -r "${HOME}/.config/dotfiles-v2/vm-env.sh" ] && . "${HOME}/.config/dotfiles-v2/vm-env.sh"\n'
+    )
+    (wrapper.parent.parent / "env.sh").write_text(
+        f'echo seeded > "{creds}/antigravity-oauth-token"\n'
+    )
     _write_executable(
         tmp_path / "tart",
         """#!/bin/sh
@@ -603,9 +613,11 @@ exec "$@"
 """,
     )
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", f"{tmp_path}:{wrapper.parent}:{os.defpath}")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.defpath}")
     doctor = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))
     assert [reader for _, reader in doctor["inspect_host"]("mac")] == ["keyed"]
+    profile.write_text("exit 0\n")
+    assert [reader for _, reader in doctor["inspect_host"]("mac")] == ["unknown"]
     assert snapshot() == before
 
     wrapper.chmod(0o644)
