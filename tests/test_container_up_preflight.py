@@ -109,6 +109,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
+        '{{len .ExecIDs}}') [ "${EXECIDS_FAIL:-false}" = true ] && exit 1; printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
@@ -463,6 +464,15 @@ def test_recreate_refuses_a_guest_with_live_sessions(
         assert result.returncode != 0
         assert "live in it and would be killed" in result.stderr
         assert not removed
+
+
+def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "EXECIDS_FAIL": "true"})
+
+    assert result.returncode != 0
+    assert "live sessions cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
