@@ -874,10 +874,16 @@ timeout = "30s"
 hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
 [doctor.checks.mcp-policy]
-description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, always deny direct pushes, and never allow one"
+description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, deny every anchored direct git push form without blocking a read-only command in the claude-permission-corpus (D93) and never allow a push"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in unix/home/.config/mise/assets/mcp-policy.json, Claude permission fixes go in the settings fragment the diagnostic names."
+
+[doctor.checks.claude-permission-drift]
+description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
+hint = "Apply the managed settings on this host with `mise dotfiles apply`; headless proof against the real engine: `python3 -I -B tasks/py/claude_permission_probe.py`."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"

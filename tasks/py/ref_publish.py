@@ -1,0 +1,263 @@
+"""Sanctioned ref publishing for agents: `proof:publish` and `release:tag` (D93).
+
+Agents never run `git push` (the managed Claude permissions deny it). Two narrow tasks replace the cases where
+an agent legitimately needs a ref on origin:
+
+- `publish`: push the committed HEAD of one worktree to a throwaway `*-proof` branch. Hooks stay on (plain
+  `git push`, no HK=0, no --no-verify), the push is never forced, and main, master, the default branch, `wt/*`
+  and protected branches are refused.
+- `tag`: create an annotated tag in a repository named in release-tag-allowlist.json, after proving the commit
+  is on that repository's default branch. The tag is created through the API with a short-lived App token minted
+  by fnox for the allowlisted lease; the token is passed through the environment, never in argv.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ALLOWLIST = REPO_ROOT / "unix/home/.config/mise/assets/release-tag-allowlist.json"
+FNOX_AGENTS = Path.home() / ".config/fnox/agents.toml"
+
+PROOF_BRANCH = re.compile(r"[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*-proof")
+REMOTE_URL = re.compile(
+    r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)(ray-manaloto/[A-Za-z0-9._-]+?)(?:\.git)?/?"
+)
+SHA = re.compile(r"[0-9a-f]{40}")
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+class Refused(Exception):
+    """A request the task will not perform; the message names the rule and the fix."""
+
+
+def _run(
+    cmd: Sequence[str], *, env: dict[str, str] | None = None, check: bool = True
+) -> subprocess.CompletedProcess:
+    proc = subprocess.run(
+        list(cmd),
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    if check and proc.returncode != 0:
+        raise Refused(
+            f"`{' '.join(cmd[:4])} ...` failed ({proc.returncode}): {proc.stderr.strip()[:300]}"
+        )
+    return proc
+
+
+def validate_proof_branch(branch: str, default_branch: str) -> None:
+    if branch in {"main", "master", default_branch}:
+        raise Refused(
+            f"{branch!r} is a default branch; proof:publish only writes throwaway *-proof branches"
+        )
+    if (
+        branch.startswith(("wt/", "refs/"))
+        or ".." in branch
+        or branch.endswith(".lock")
+    ):
+        raise Refused(
+            f"{branch!r} is a wt/* or reserved ref; ship work branches with `mise run pr:ship`"
+        )
+    if not PROOF_BRANCH.fullmatch(branch):
+        raise Refused(
+            f"{branch!r} must match {PROOF_BRANCH.pattern} (lowercase, ending in -proof)"
+        )
+
+
+def repository_of(remote_url: str) -> str:
+    match = REMOTE_URL.fullmatch(remote_url.strip())
+    if not match:
+        raise Refused(
+            "origin is not a github.com/ray-manaloto repository; proof:publish pushes only there"
+        )
+    return match.group(1)
+
+
+def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
+    top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
+    repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)
+    default_branch = run(
+        ["gh", "api", f"repos/{repo}", "--jq", ".default_branch"]
+    ).stdout.strip()
+    validate_proof_branch(branch, default_branch)
+
+    probe = run(
+        ["gh", "api", f"repos/{repo}/branches/{branch}", "--jq", ".protected"],
+        check=False,
+    )
+    if probe.returncode == 0 and probe.stdout.strip() == "true":
+        raise Refused(f"{branch!r} is a protected branch on {repo}")
+    if (
+        probe.returncode != 0
+        and "404" not in probe.stderr
+        and "Not Found" not in probe.stderr
+    ):
+        raise Refused(
+            f"cannot tell whether {branch!r} is protected on {repo} (fail closed): {probe.stderr.strip()[:200]}"
+        )
+
+    head = run(["git", "-C", top, "rev-parse", "HEAD"]).stdout.strip()
+    remote = run(
+        ["git", "-C", top, "ls-remote", "origin", f"refs/heads/{branch}"]
+    ).stdout.split()
+    if remote:
+        run(["git", "-C", top, "fetch", "--quiet", "origin", f"refs/heads/{branch}"])
+        ancestor = run(
+            ["git", "-C", top, "merge-base", "--is-ancestor", remote[0], head],
+            check=False,
+        )
+        if ancestor.returncode != 0:
+            raise Refused(
+                f"{branch!r} exists on {repo} and HEAD does not contain it; proof:publish never forces. Pick a new name"
+            )
+
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("HK_", "HK=")) and k != "HK"
+    }
+    # Hooks stay on: this is the plain push every contributor runs; the agent never runs it directly.
+    run(["git", "-C", top, "push", "origin", f"HEAD:refs/heads/{branch}"], env=env)
+    return f"proof:publish: {repo} {branch} -> {head[:12]}"
+
+
+def load_allowlist(path: Path = ALLOWLIST) -> dict:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    repos = data.get("repos")
+    if not isinstance(repos, dict) or not repos:
+        raise Refused(f"{path.name} has no repos")
+    for name, entry in repos.items():
+        if not (
+            isinstance(entry, dict)
+            and {"repository", "tag_pattern", "lease"} <= entry.keys()
+        ):
+            raise Refused(
+                f"{path.name}: {name!r} needs repository, tag_pattern and lease"
+            )
+    return repos
+
+
+def mint_token(lease: str, *, run: Runner = _run) -> str:
+    out = run(
+        [
+            "fnox",
+            "--non-interactive",
+            "-c",
+            str(FNOX_AGENTS),
+            "-P",
+            "agents",
+            "--no-defaults",
+            "lease",
+            "create",
+            lease,
+            "-f",
+            "env",
+        ]
+    ).stdout
+    for line in out.splitlines():
+        match = re.fullmatch(
+            r"(?:export )?GH_TOKEN=['\"]?([^'\"\s]+)['\"]?", line.strip()
+        )
+        if match:
+            return match.group(1)
+    raise Refused(f"fnox lease {lease!r} returned no GH_TOKEN")
+
+
+def tag(
+    repo_key: str,
+    name: str,
+    sha: str | None,
+    *,
+    run: Runner = _run,
+    token: str | None = None,
+) -> str:
+    repos = load_allowlist()
+    entry = repos.get(repo_key)
+    if entry is None:
+        raise Refused(
+            f"{repo_key!r} is not in release-tag-allowlist.json (allowed: {', '.join(sorted(repos))})"
+        )
+    if not re.fullmatch(entry["tag_pattern"], name):
+        raise Refused(
+            f"tag {name!r} does not match {entry['tag_pattern']!r} for {repo_key}"
+        )
+    repo = entry["repository"]
+    token = token or mint_token(entry["lease"], run=run)
+    env = {**os.environ, "GH_TOKEN": token}
+
+    def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return run(["gh", "api", *args], env=env, check=check)
+
+    default_branch = api(f"repos/{repo}", "--jq", ".default_branch").stdout.strip()
+    if sha is None:
+        sha = api(
+            f"repos/{repo}/commits/{default_branch}", "--jq", ".sha"
+        ).stdout.strip()
+    if not SHA.fullmatch(sha):
+        raise Refused("--sha must be a full 40-hex commit id")
+    status = api(
+        f"repos/{repo}/compare/{default_branch}...{sha}", "--jq", ".status"
+    ).stdout.strip()
+    if status not in {"identical", "behind"}:
+        raise Refused(
+            f"{sha[:12]} is not on {repo} {default_branch} (compare status {status!r}); merge it first"
+        )
+    exists = api(f"repos/{repo}/git/ref/tags/{name}", check=False)
+    if exists.returncode == 0:
+        raise Refused(f"tag {name} already exists in {repo}")
+    obj = api(
+        f"repos/{repo}/git/tags",
+        "-f",
+        f"tag={name}",
+        "-f",
+        f"message=Release {name}",
+        "-f",
+        f"object={sha}",
+        "-f",
+        "type=commit",
+        "--jq",
+        ".sha",
+    ).stdout.strip()
+    api(f"repos/{repo}/git/refs", "-f", f"ref=refs/tags/{name}", "-f", f"sha={obj}")
+    return f"release:tag: {repo} {name} -> {sha[:12]} (on {default_branch})"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    pub = sub.add_parser("publish")
+    pub.add_argument("--worktree", required=True)
+    pub.add_argument("--branch", required=True)
+    tg = sub.add_parser("tag")
+    tg.add_argument("--repo", required=True, help="allowlisted key, e.g. shipkit")
+    tg.add_argument("--tag", required=True)
+    tg.add_argument(
+        "--sha", default=None, help="40-hex commit (default: tip of the default branch)"
+    )
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "publish":
+            message = publish(args.worktree, args.branch)
+        else:
+            message = tag(args.repo, args.tag, args.sha)
+    except Refused as exc:
+        sys.stderr.write(f"{args.cmd}: refused: {exc}\n")
+        return 1
+    sys.stdout.write(message + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

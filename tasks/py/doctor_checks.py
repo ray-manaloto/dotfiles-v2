@@ -5878,7 +5878,6 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
-_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
 # Command lines a direct push can take; an allow rule matching any of them re-opens pushing.
 _CLAUDE_PUSH_SAMPLES = (
     "git push",
@@ -5989,7 +5988,7 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
             if rule.startswith("Bash(") and rule.endswith(":*)") and "*" in rule[:-3]:
                 errors.append(
                     f"mcp-policy: {label}: {where} mixes `*` with the trailing `:*` prefix "
-                    "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
+                    "syntax and is matched literally; use `*` alone (e.g. `Bash(git push *)`); "
                     f"{fix}"
                 )
             if kind == "allow" and (
@@ -6003,16 +6002,32 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
     return errors
 
 
-def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
-    """The canonical settings fragment denies direct pushes with and without arguments."""
+def _load_permission_corpus():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "claude_permission_corpus",
+        Path(__file__).resolve().with_name("claude_permission_corpus.py"),
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("tasks/py/claude_permission_corpus.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _claude_push_policy_errors(repo_root: Path, label: str, data: dict) -> list[str]:
+    """Every direct-push form is denied and no read-only corpus command is blocked (D93)."""
     permissions = data.get("permissions")
-    deny = permissions.get("deny") if isinstance(permissions, dict) else None
-    deny = deny if isinstance(deny, list) else []
+    permissions = permissions if isinstance(permissions, dict) else {}
+    try:
+        lib = _load_permission_corpus()
+        corpus = lib.load_corpus(repo_root)
+    except (OSError, ImportError, ValueError) as exc:
+        return [f"mcp-policy: cannot load the permission corpus: {exc}"]
     return [
-        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; "
-        f"fix with `${{EDITOR:-vi}} {label}`"
-        for rule in _CLAUDE_PUSH_DENIES
-        if rule not in deny
+        *lib.corpus_errors(label, permissions, corpus),
+        *lib.known_gap_errors(label, permissions, corpus),
     ]
 
 
@@ -6089,7 +6104,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
-            errors.extend(_claude_push_policy_errors(label, data))
+            errors.extend(_claude_push_policy_errors(repo_root, label, data))
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
@@ -6189,6 +6204,30 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         if path.exists():
             scan(path, f"~/{rel}", harness, live=True)
     return errors, "MCP policy checked against managed and live configurations"
+
+
+def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
+    """The live ~/.claude/settings.json carries every managed permission rule (D93)."""
+    if _live_host_skipped():
+        return [], _skip_reason("Claude permission drift is a live-host check")
+    live_settings = Path.home() / ".claude/settings.json"
+    if not live_settings.exists():
+        return [], "no live ~/.claude/settings.json on this host"
+    try:
+        lib = _load_permission_corpus()
+        managed_path = (
+            repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+        )
+        managed = json.loads(managed_path.read_text(encoding="utf-8")).get(
+            "permissions", {}
+        )
+        live = json.loads(live_settings.read_text(encoding="utf-8"))
+    except (OSError, ImportError, ValueError, AttributeError) as exc:
+        return [
+            f"claude-permission-drift: cannot compare live Claude permissions: {exc}"
+        ], ""
+    errors = lib.live_drift_errors("~/.claude/settings.json", live, managed)
+    return errors, "live Claude permissions carry every managed rule"
 
 
 def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
@@ -7995,6 +8034,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ADVISORY_CHECKS:
         sub.add_parser(name)
     sub.add_parser("mcp-policy")
+    sub.add_parser("claude-permission-drift")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
     sub.add_parser("board-pc-only")
@@ -8268,6 +8308,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "mcp-policy":
         errs, msg = check_mcp_policy(repo_root)
         return _report("mcp-policy", errs, msg)
+    if args.cmd == "claude-permission-drift":
+        errs, msg = check_claude_permission_drift(repo_root)
+        return _report("claude-permission-drift", errs, msg)
     if args.cmd == "claude-ship-env":
         errs, msg = check_claude_ship_env(repo_root)
         return _report("claude-ship-env", errs, msg)

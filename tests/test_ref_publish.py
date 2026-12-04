@@ -1,0 +1,161 @@
+"""proof:publish and release:tag refuse what they must and make exactly the intended calls (D93)."""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parents[1] / "tasks/py/ref_publish.py"
+_spec = importlib.util.spec_from_file_location("ref_publish", _PATH)
+assert _spec and _spec.loader
+rp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rp)
+
+SHA = "a" * 40
+
+
+class FakeRun:
+    """Answers commands by prefix and records every call."""
+
+    def __init__(self, answers: dict[str, tuple[int, str, str]]) -> None:
+        self.answers = answers
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd, *, env=None, check=True):
+        self.calls.append(list(cmd))
+        text = " ".join(cmd)
+        for prefix, (code, out, err) in self.answers.items():
+            if prefix in text:
+                proc = subprocess.CompletedProcess(cmd, code, out, err)
+                if check and code != 0:
+                    raise rp.Refused(err or "failed")
+                return proc
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+def _publish_answers(**over):
+    base = {
+        "rev-parse --show-toplevel": (0, "/w\n", ""),
+        "remote get-url": (0, "git@github.com:ray-manaloto/dotfiles-v2.git\n", ""),
+        "--jq .default_branch": (0, "main\n", ""),
+        "--jq .protected": (1, "", "gh: Not Found (HTTP 404)"),
+        "rev-parse HEAD": (0, SHA + "\n", ""),
+        "ls-remote": (0, "", ""),
+    }
+    base.update(over)
+    return base
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "main",
+        "master",
+        "wt/x-proof",
+        "refs/heads/x-proof",
+        "Feature",
+        "x-proof.lock",
+        "a..b-proof",
+        "x",
+    ],
+)
+def test_publish_refuses_bad_branches(branch: str) -> None:
+    with pytest.raises(rp.Refused):
+        rp.publish("/w", branch, run=FakeRun(_publish_answers()))
+
+
+def test_publish_pushes_head_to_proof_branch_without_force() -> None:
+    run = FakeRun(_publish_answers())
+    assert "g17-proof" in rp.publish("/w", "g17-proof", run=run)
+    pushes = [c for c in run.calls if "push" in c]
+    assert pushes == [
+        ["git", "-C", "/w", "push", "origin", "HEAD:refs/heads/g17-proof"]
+    ]
+    assert not any(
+        "--force" in " ".join(c) or "--no-verify" in " ".join(c) for c in run.calls
+    )
+
+
+def test_publish_refuses_protected_and_unknown_protection() -> None:
+    with pytest.raises(rp.Refused, match="protected"):
+        rp.publish(
+            "/w",
+            "g17-proof",
+            run=FakeRun(_publish_answers(**{"--jq .protected": (0, "true\n", "")})),
+        )
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish(
+            "/w",
+            "g17-proof",
+            run=FakeRun(_publish_answers(**{"--jq .protected": (1, "", "HTTP 502")})),
+        )
+
+
+def test_publish_refuses_non_fast_forward() -> None:
+    answers = _publish_answers(
+        **{
+            "ls-remote": (0, "b" * 40 + "\trefs/heads/g17-proof\n", ""),
+            "--is-ancestor": (1, "", ""),
+        }
+    )
+    with pytest.raises(rp.Refused, match="never forces"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_foreign_remote() -> None:
+    answers = _publish_answers(
+        **{"remote get-url": (0, "git@github.com:someone/else.git\n", "")}
+    )
+    with pytest.raises(rp.Refused, match="ray-manaloto"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def _tag_answers(**over):
+    base = {
+        "--jq .default_branch": (0, "main\n", ""),
+        "/commits/main": (0, SHA + "\n", ""),
+        "/compare/main": (0, "behind\n", ""),
+        "git/ref/tags/": (1, "", "Not Found"),
+        "git/tags": (0, "c" * 40 + "\n", ""),
+    }
+    base.update(over)
+    return base
+
+
+def test_tag_creates_annotated_tag_via_api() -> None:
+    run = FakeRun(_tag_answers())
+    out = rp.tag("shipkit", "v0.1.6", None, run=run, token="not" + "-a-real-one")
+    assert "v0.1.6" in out
+    assert any(
+        "git/refs" in " ".join(c) and "sha=" + "c" * 40 in " ".join(c)
+        for c in run.calls
+    )
+    assert all("not-a-real-one" not in " ".join(c) for c in run.calls)
+
+
+@pytest.mark.parametrize(
+    ("repo", "name", "answers", "needle"),
+    [
+        ("other", "v0.1.6", {}, "not in release-tag-allowlist"),
+        ("shipkit", "latest", {}, "does not match"),
+        ("shipkit", "v0.1.6", {"/compare/main": (0, "diverged\n", "")}, "not on"),
+        ("shipkit", "v0.1.6", {"git/ref/tags/": (0, "{}", "")}, "already exists"),
+    ],
+)
+def test_tag_refusals(repo: str, name: str, answers: dict, needle: str) -> None:
+    with pytest.raises(rp.Refused, match=needle):
+        rp.tag(repo, name, None, run=FakeRun(_tag_answers(**answers)), token="x" * 8)
+
+
+def test_tag_rejects_short_sha() -> None:
+    with pytest.raises(rp.Refused, match="40-hex"):
+        rp.tag(
+            "shipkit", "v0.1.6", "abc123", run=FakeRun(_tag_answers()), token="x" * 8
+        )
+
+
+def test_real_allowlist_loads() -> None:
+    assert "shipkit" in rp.load_allowlist()
