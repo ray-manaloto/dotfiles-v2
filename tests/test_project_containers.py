@@ -821,6 +821,42 @@ def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     assert _seen(out)["github"] == "<unset>"
 
 
+@pytest.mark.parametrize(
+    "keyed", [None, "", "GH_TOKEN=bad value", "GH_TOKEN=first\nsecond"]
+)
+def test_new_gh_wrapper_falls_back_to_raw_lease(
+    tmp_path: Path, keyed: str | None
+) -> None:
+    secrets = tmp_path / "agent-secrets"
+    secrets.mkdir()
+    if keyed is not None:
+        (secrets / "gh-token.env").write_text(keyed)
+    raw = secrets / "gh-token"
+    raw.write_text(FAKE_TOKEN)
+    env, out = _wrapper_env(tmp_path, secrets)
+    for expected_warnings in (1, 0):
+        result = subprocess.run(
+            ["gh", "api", "user"], env=env, text=True, capture_output=True, check=True
+        )
+        assert (
+            result.stderr.count("using the legacy raw GitHub lease")
+            == expected_warnings
+        )
+        assert FAKE_TOKEN not in result.stderr
+        assert _seen(out)["token"] == FAKE_TOKEN
+    (secrets / "gh-token.env").write_text(f"GH_TOKEN={FAKE_TOKEN}-new\n")
+    subprocess.run(["gh", "api", "user"], env=env, check=True)
+    assert _seen(out)["token"] == FAKE_TOKEN + "-new"
+    (secrets / "gh-token.env").unlink()
+    raw.write_text("GH_TOKEN=malformed")
+    out.unlink()
+    result = subprocess.run(
+        ["gh", "api", "user"], env=env, capture_output=True, check=False
+    )
+    assert result.returncode == 1
+    assert not out.exists()
+
+
 def test_gh_wrapper_without_a_token_file_is_plain_gh(tmp_path: Path) -> None:
     env, out = _wrapper_env(tmp_path, None)
     subprocess.run(["gh", "--version"], env=env, check=True)
