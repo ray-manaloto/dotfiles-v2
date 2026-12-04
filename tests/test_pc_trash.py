@@ -237,6 +237,143 @@ def test_collision_never_overwrites_existing_destination(
     assert infos == {f"{dest.name}.trashinfo"}
 
 
+@pytest.fixture
+def tmp_root(
+    pc_trash: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """A stand-in for /tmp that is outside the fixture home."""
+    root = (tmp_path / "shared-tmp").resolve()
+    root.mkdir()
+    monkeypatch.setattr(pc_trash, "TMP_ROOTS", (root,))
+    return root
+
+
+def _scratch(root: Path) -> Path:
+    scratch = root / "g9proof"
+    (scratch / "sub").mkdir(parents=True)
+    (scratch / "sub/f.txt").write_text("payload")
+    (scratch / "link").symlink_to("sub/f.txt")
+    return scratch
+
+
+def test_tmp_path_is_trashed_with_info(
+    pc_trash: ModuleType, home: Path, tmp_root: Path
+) -> None:
+    scratch = _scratch(tmp_root)
+    dest = pc_trash.trash(str(scratch), home, NOW_NS)
+    assert not scratch.exists()
+    assert dest.parent == home / ".local/share/Trash/files"
+    assert (dest / "sub/f.txt").read_text() == "payload"
+    assert (dest / "link").readlink() == Path("sub/f.txt")
+    record = (home / f".local/share/Trash/info/{dest.name}.trashinfo").read_text()
+    assert f"Path={scratch}\n" in record
+
+
+def test_tmp_cross_device_copies_verifies_then_removes(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def exdev(src: Path, dest: Path) -> None:
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
+
+    monkeypatch.setattr(pc_trash, "move_noreplace", exdev)
+    scratch = _scratch(tmp_root)
+    dest = pc_trash.trash(str(scratch), home, NOW_NS)
+    assert not scratch.exists()
+    assert (dest / "sub/f.txt").read_text() == "payload"
+    assert (dest / "link").is_symlink()
+
+
+def test_tmp_cross_device_failed_verify_keeps_source(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def exdev(src: Path, dest: Path) -> None:
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
+
+    monkeypatch.setattr(pc_trash, "move_noreplace", exdev)
+    monkeypatch.setattr(pc_trash, "_same_tree", lambda a, b: False)
+    scratch = _scratch(tmp_root)
+    with pytest.raises(OSError):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "sub/f.txt").read_text() == "payload"
+    assert not list((home / ".local/share/Trash/info").iterdir())
+    assert [p.name for p in (home / ".local/share/Trash/files").iterdir()] == ["old"]
+
+
+def test_tmp_refuses_path_owned_by_another_user(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = _scratch(tmp_root)
+    # Not the file's real owner: the same effect as a tree that belongs to someone else.
+    monkeypatch.setattr(pc_trash.os, "geteuid", lambda: os.lstat(scratch).st_uid + 1)
+    with pytest.raises(ValueError, match="not owned by the invoking user"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "sub/f.txt").exists()
+
+
+def test_tmp_refuses_foreign_entry_beneath_owned_dir(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = _scratch(tmp_root)
+    real = os.lstat
+    deep = scratch / "sub/f.txt"
+
+    def lstat(path: str | os.PathLike[str]) -> os.stat_result:
+        info = real(path)
+        if Path(path) != deep:
+            return info
+        fields = list(info)
+        fields[4] += 1  # st_uid
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(pc_trash.os, "lstat", lstat)
+    with pytest.raises(ValueError, match="not owned"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert deep.exists()
+
+
+@pytest.mark.parametrize("target", ["/etc/passwd", "../../outside"])
+def test_tmp_refuses_symlink_escaping_the_roots(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, target: str
+) -> None:
+    scratch = _scratch(tmp_root)
+    (tmp_root.parent / "outside").write_text("o")
+    (scratch / "evil").symlink_to(target)
+    with pytest.raises(ValueError, match="symlink escapes"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+    assert (scratch / "evil").is_symlink()
+
+
+def test_tmp_refuses_parent_symlink_into_system_dir(
+    pc_trash: ModuleType, home: Path, tmp_root: Path
+) -> None:
+    (tmp_root / "etc-link").symlink_to("/etc")
+    with pytest.raises(ValueError, match="only paths inside"):
+        pc_trash.trash(str(tmp_root / "etc-link/passwd"), home, NOW_NS)
+
+
+@pytest.mark.parametrize(
+    "raw", ["{root}", "{root}/../elsewhere", "/etc/passwd", "/etc"]
+)
+def test_tmp_refuses_root_dotdot_and_system_paths(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, raw: str
+) -> None:
+    (tmp_root.parent / "elsewhere").mkdir()
+    with pytest.raises(ValueError, match="only paths inside"):
+        pc_trash.trash(raw.format(root=tmp_root), home, NOW_NS)
+    assert tmp_root.exists() and (tmp_root.parent / "elsewhere").exists()
+
+
+def test_tmp_refuses_fifo(pc_trash: ModuleType, home: Path, tmp_root: Path) -> None:
+    scratch = _scratch(tmp_root)
+    os.mkfifo(scratch / "pipe")
+    with pytest.raises(ValueError, match="not a regular file"):
+        pc_trash.trash(str(scratch), home, NOW_NS)
+
+
+def test_real_tmp_roots_are_the_documented_ones(pc_trash: ModuleType) -> None:
+    assert (Path("/tmp"), Path("/var/tmp")) == pc_trash.TMP_ROOTS
+
+
 @pytest.mark.parametrize("bad", ["a\nb", "a\tb", "a\x7fb", "a\x01b"])
 def test_task_rejects_control_characters_before_ssh(
     stub_env: dict[str, str], bad: str

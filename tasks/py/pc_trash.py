@@ -7,14 +7,24 @@ refuses the paths `custom.mise_protect` and AGENTS.md mark critical (PROTECTED),
 inside them, and anything that contains them.
 The item lands in ~/.local/share/Trash/files/<name>.<timestamp> next to a matching
 info/<name>.<timestamp>.trashinfo, so desktop trash tools can list and restore it.
-The move is a rename, so a path on another filesystem than the Trash is refused (EXDEV).
+A home path is moved by rename, so one on another filesystem than the Trash is refused (EXDEV).
+Scratch paths under /tmp and /var/tmp are also accepted when the path and everything beneath
+it belongs to the invoking user. They go to the same home Trash: the freedesktop Trash spec
+(section 2, "The implementation MAY also support trashing files from the rest of the system
+... into the home trash directory") allows that failsafe, and section 8 expects a copy there
+across filesystems. The copy is verified entry by entry before the source is removed, so a
+failed copy never costs the original; /tmp is usually tmpfs, where a per-volume trash would
+vanish on reboot.
 """
 
 from __future__ import annotations
 
 import ctypes
 import errno
+import filecmp
 import os
+import shutil
+import stat
 import sys
 import time
 from datetime import datetime
@@ -34,6 +44,8 @@ PROTECTED = (
     ".local/share/Trash",
     "dev/dotfiles-v2",
 )
+# Shared scratch roots: a path strictly inside one is accepted when the user owns all of it.
+TMP_ROOTS = (Path("/tmp"), Path("/var/tmp"))
 
 
 def stamp(ns: int) -> str:
@@ -125,13 +137,100 @@ def refuse_protected(src: Path, home: Path) -> None:
                 raise ValueError(f"{src}: contains protected ~/{rel}")
 
 
+def _tmp_root(src: Path) -> Path | None:
+    """The shared scratch root that strictly contains *src*, if any (the root itself is no match)."""
+    for root in TMP_ROOTS:
+        guarded = root.resolve()
+        if src != guarded and src.is_relative_to(guarded):
+            return guarded
+    return None
+
+
+def refuse_unowned_tmp(src: Path, uid: int) -> None:
+    """Raise unless *src* and every entry beneath it is the user's own regular file, dir or safe symlink.
+
+    Nothing is followed: a symlink is judged by where it points, and one whose target leaves
+    /tmp and /var/tmp is refused so a trashed tree never carries a link into the system.
+    """
+    roots = tuple(root.resolve() for root in TMP_ROOTS)
+    entries = [src]
+    while entries:
+        entry = entries.pop()
+        info = os.lstat(entry)
+        if info.st_uid != uid:
+            raise ValueError(f"{entry}: not owned by the invoking user (uid {uid})")
+        if stat.S_ISLNK(info.st_mode):
+            target = Path(os.path.realpath(entry))
+            if not any(target.is_relative_to(root) for root in roots):
+                raise ValueError(f"{entry}: symlink escapes /tmp and /var/tmp")
+        elif stat.S_ISDIR(info.st_mode):
+            with os.scandir(entry) as it:
+                entries.extend(Path(child.path) for child in it)
+        elif not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{entry}: not a regular file, directory or symlink")
+
+
+def _same_tree(src: Path, dest: Path) -> bool:
+    """True when *dest* mirrors *src*: same entries, types, symlink targets and file bytes."""
+    a, b = os.lstat(src), os.lstat(dest)
+    if stat.S_IFMT(a.st_mode) != stat.S_IFMT(b.st_mode):
+        return False
+    if stat.S_ISLNK(a.st_mode):
+        return os.readlink(src) == os.readlink(dest)
+    if stat.S_ISREG(a.st_mode):
+        return a.st_size == b.st_size and filecmp.cmp(src, dest, shallow=False)
+    if not stat.S_ISDIR(a.st_mode):
+        return False
+    names = sorted(os.listdir(src))
+    return names == sorted(os.listdir(dest)) and all(
+        _same_tree(src / n, dest / n) for n in names
+    )
+
+
+def move_or_copy(src: Path, dest: Path) -> None:
+    """Rename *src* to *dest*; across filesystems copy, verify, and only then remove *src*."""
+    try:
+        move_noreplace(src, dest)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    try:
+        if src.is_symlink() or not src.is_dir():
+            shutil.copy2(src, dest, follow_symlinks=False)
+        else:
+            shutil.copytree(src, dest, symlinks=True)
+        if not _same_tree(src, dest):
+            raise OSError(errno.EIO, "copy does not match the source", str(src))
+    except BaseException:
+        # Only our own half-written copy goes; the source is untouched.
+        if dest.is_symlink() or not dest.is_dir():
+            dest.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(dest, ignore_errors=True)
+        raise
+    if src.is_symlink() or not src.is_dir():
+        src.unlink()
+    else:
+        shutil.rmtree(src)
+
+
 def trash(raw: str, home: Path, now_ns: int) -> Path:
     """Move *raw* into the home Trash and return its new location."""
     home = home.resolve(strict=True)
     src = resolve(raw, home)
     if not os.path.lexists(src):
         raise ValueError(f"{src}: no such file or directory")
-    refuse_protected(src, home)
+    mover = move_noreplace
+    if src.is_relative_to(home):
+        refuse_protected(src, home)
+    elif _tmp_root(src) is not None:
+        refuse_unowned_tmp(src, os.geteuid())
+        mover = move_or_copy
+    else:
+        raise ValueError(
+            f"{src}: only paths inside {home}, /tmp or /var/tmp can be trashed"
+        )
     trash_dir = home / ".local/share/Trash"
     files, info = trash_dir / "files", trash_dir / "info"
     for folder in (files, info):
@@ -149,7 +248,7 @@ def trash(raw: str, home: Path, now_ns: int) -> Path:
             raise
         dest = files / name
         try:
-            move_noreplace(src, dest)
+            mover(src, dest)
         except FileExistsError:
             # Someone took the name after reserve() looked; never overwrite, pick another.
             record.unlink(missing_ok=True)
