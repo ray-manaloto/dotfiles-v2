@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -47,7 +48,7 @@ def test_mise_activate_does_not_leave_duplicate_path_entries(tmp_path: Path) -> 
             "-c",
             # /etc/zshenv (read even with -f) may rewrite PATH on a guest; pin the inherited PATH here.
             # The precmd line plays mise's hook rewriting PATH as a scalar at a prompt, then runs the precmd hooks.
-            f"typeset -U path; export PATH={env['PATH']}; source {ZSHRC_D}; "
+            f"typeset -U path; export PATH={shlex.quote(env['PATH'])}; source {shlex.quote(os.fspath(ZSHRC_D))}; "
             "print -r -- $PATH; export PATH=/opt/llvm/bin:$PATH:/opt/llvm/bin; "
             'for _f in $precmd_functions; do $_f; done; print -r -- "PRECMD $PATH"',
         ],
