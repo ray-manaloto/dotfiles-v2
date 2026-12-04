@@ -75,6 +75,40 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+@pytest.mark.parametrize(("need", "rc"), [("2026.1.0", 0), ("2099.1.0", 5)])
+def test_candidate_floor_preflight_only_reads_version(
+    tmp_path: Path, need: str, rc: int
+) -> None:
+    _exe(
+        tmp_path / "mise",
+        '#!/bin/sh\n[ "$*" = --version ] || exit 90\necho "2026.2.0 linux"\n',
+    )
+    remedy = "--target pc --host build --project ray-manaloto/cpp-core"
+    result = subprocess.run(
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            _script(),
+            "bash",
+            "",
+            "",
+            "",
+            remedy,
+            "true",
+        ],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        input=f'min_version = "{need}"\n',
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == rc, result.stderr
+    if rc:
+        assert f"mise run container:up {remedy}" in result.stderr
+
+
 def _run(
     tmp_path: Path,
     *,
@@ -158,6 +192,8 @@ def _run(
         "https://example.invalid/r.git",
         head if sha == "HEAD" else (sha or ""),
         (REPO / "tasks/lib/container-mise-rollback.sh").read_text(),
+        "--target pc --host pc --project ray-manaloto/cpp-core",
+        "false",
     ]
     proc = subprocess.run(
         ["/bin/bash", "-euo", "pipefail", "-c", script, "bash", *args],

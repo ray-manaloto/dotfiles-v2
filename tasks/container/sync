@@ -46,7 +46,7 @@ check_runtime() {
 	case "${runtime_match}" in
 	false)
 		# Lockstep handles exit 5 with one guarded container:up and a sync retry.
-		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target}${project_repo:+ --project ${project_repo}}" >&2
+		echo "container:sync: live host-equivalent privilege, namespace, mount or device settings differ; run mise run container:up --target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" >&2
 		return 5
 		;;
 	true) ;;
@@ -61,9 +61,11 @@ bootstrap_phase2() {
 	local expect_sha="$1" cid="$2" rollback
 	shift 2
 	local -a dcmd=("$@")
+	local -a exec_args=(exec)
+	if [[ ${floor_only:-false} == true ]]; then exec_args+=(-i); fi
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
-	"${dcmd[@]}" exec -w /workspace "${cid}" /bin/bash -euo pipefail -c '
+	"${dcmd[@]}" "${exec_args[@]}" -w /workspace "${cid}" /bin/bash -euo pipefail -c '
 		# Docker Desktop bind mounts (virtiofs) keep the old dentry for a few seconds after the host
 		# rewrites a file by lock+rename (git checkout -B rewrites .git/config): ls lists it, cat says
 		# ENOENT and git says "not a git repository". mise bootstrap --from-dir then fails with a
@@ -83,20 +85,24 @@ bootstrap_phase2() {
 		  echo "container:sync: /workspace is a stale bind-mount view (no origin remote, or HEAD != ${1:-any}) after ~30s; rerun container:sync, or check ownership/safe.directory if it persists" >&2
 		  return 1
 		}
-		workspace_ready "${2:-}"
 		# mise-floor-guard:begin
 		# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 		mise_floor_guard() {
 		  local need have
-		  need="$(awk -F\" "/^min_version/ {print \$2; exit}" "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
+		  need="$(awk -F\" "/^min_version/ && !found {print \$2; found=1}" "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
 		  have="$("$1" --version | awk "{print \$1}")"
 		  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
 		    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
 		    exit 5
 		  fi
 		}
-		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"
 		# mise-floor-guard:end
+		if [[ "$5" == true ]]; then
+			mise_floor_guard mise /dev/stdin "container:up $4"
+			exit
+		fi
+		workspace_ready "${2:-}"
+		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
@@ -113,7 +119,7 @@ bootstrap_phase2() {
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps uv
-	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}"
+	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
 }
 
 slug_repo="ray-manaloto/dotfiles-v2"
@@ -156,7 +162,7 @@ bootstrap_default_guest() {
 	shift
 	cid="$("$@" container inspect --format '{{.Id}}' "${name}")" || return 1
 	check_runtime "${cid}" "$@" || return $?
-	bootstrap_phase2 "${head_sha}" "${cid}" "$@"
+	floor_only=false bootstrap_phase2 "${head_sha}" "${cid}" "$@"
 }
 
 sync_project() {
@@ -169,7 +175,10 @@ sync_project() {
 	take_project_lock
 	paused=false
 	workspace_before=""
+	fetch_ref=""
 	trap finish_project_sync EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 	local identity status remote_home volume fetched blob
 	identity="$("${pc_docker[@]}" container inspect --format '{{.Id}}|{{.Image}}|{{.State.Status}}' "${name}")"
 	IFS='|' read -r guest_id rollback_image status <<<"${identity}"
@@ -186,8 +195,9 @@ sync_project() {
 		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
 	done
 	check_project_checkout "${pc_docker[@]}"
-	project_workspace_git fetch -q "${repo_url}" "${ref}"
-	fetched="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')"
+	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
+	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}"
+	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
 	workspace_sha="${sha:-${fetched}}"
 	if ! project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}"; then
 		echo "container:sync: cannot verify ${workspace_sha} is on ${ref}" >&2
@@ -197,42 +207,54 @@ sync_project() {
 	[[ ${blob} == "${policy_blob}" ]] || {
 		echo "container:sync: selected revision has a different runtime policy" >&2; return 1
 	}
-	"${pc_docker[@]}" pause "${guest_id}" >/dev/null
+	# Check the candidate config with the live guest's mise before changing its checkout.
+	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
+		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
 	paused=true
+	"${pc_docker[@]}" pause "${guest_id}" >/dev/null
 	local workspace_offline
 	# shellcheck disable=SC2034 # consumed by sync_project_workspace
 	workspace_offline=true
 	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
 	remember_workspace "${rollback_image}"
 	sync_project_workspace apply "${rollback_image}" "${pc_docker[@]}"
+	workspace_before=""
 	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
 	paused=false
-	workspace_before=""
 	local rc=0
-	bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
+	floor_only=false bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
 	if ((rc)); then
-		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error rerun container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
+		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
 		return "${rc}"
 	fi
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
 }
 
 finish_project_sync() {
-	local rc=$? can_resume=true
+	local rc=$? can_resume=true state
+	if [[ ${paused} == true ]]; then
+		if ! state="$("${pc_docker[@]}" container inspect --format '{{.State.Paused}}' "${guest_id}")" || [[ ${state} != true && ${state} != false ]]; then
+			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and unpause it if paused" >&2
+			paused=false
+			rc=1
+		else
+			paused="${state}"
+		fi
+	fi
 	if [[ -n ${workspace_before} ]]; then
-		if [[ ${paused} == true ]] || "${pc_docker[@]}" pause "${guest_id}" >/dev/null; then
-			paused=true
+		if [[ ${paused} == true ]]; then
 			if ! restore_workspace; then
 				echo "container:sync: could not restore /workspace; leaving ${guest_id} paused for recovery" >&2
 				can_resume=false
 				rc=1
 			fi
 		else
-			echo "could not pause ${name} for workspace rollback" >&2
+			echo "container:sync: cannot confirm ${guest_id} on ${host} is paused; inspect /workspace before retrying" >&2
 			rc=1
 		fi
 	fi
 	if [[ ${paused} == true && ${can_resume} == true ]]; then "${pc_docker[@]}" unpause "${guest_id}" >/dev/null || rc=1; fi
+	if [[ -n ${fetch_ref} ]]; then project_workspace_git update-ref -d "${fetch_ref}" || rc=1; fi
 	release_project_lock || rc=1
 	rm -rf "${policy_copy_dir:?}"
 	exit "${rc}"
