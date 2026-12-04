@@ -1,5 +1,5 @@
 {
-  "description": "Leak scan policy for image cache layers. A finding from a rule in blocking_rule_ids, or a hit on a private pattern, blocks promotion. Every other betterleaks finding (generic, entropy and unlisted rules) and every macOS home path is counted in the step summary and never blocks. Listed rules are formats with a verifiable vendor prefix or a PEM header, so a hit is a credential, not a guess. Every id must exist in .betterleaks.toml's resolved rules; the scanner checks that.",
+  "description": "Leak scan policy for image cache layers. A finding from a rule in blocking_rule_ids, or a hit on a private pattern, blocks promotion. Every other betterleaks finding (generic, entropy and unlisted rules) and every macOS home path is counted in the step summary and never blocks. Listed rules are formats with a verifiable vendor prefix or a PEM header, so a hit is a credential, not a guess. Every id must exist in .betterleaks.toml's resolved rules; the scanner checks that. path_allowlist downgrades one blocking rule to report-only under a layer path prefix; private-pattern hits and every other rule still block there.",
   "blocking_rule_ids": [
     "private-key",
     "github-pat",
@@ -29,5 +29,17 @@
     "sendgrid-api-token",
     "digitalocean-pat",
     "doppler-api-token"
+  ],
+  "path_allowlist": [
+    {
+      "rule_id": "private-key",
+      "path_prefix": "opt/mise/installs/http-gcloud/",
+      "reason": "Google Cloud SDK vendors third-party test fixtures: gsutil and google-auth-library test keys and service-account JSON, requests and urllib3 test certificates, and pyasn1 documentation examples. They are public sample keys, not credentials."
+    },
+    {
+      "rule_id": "private-key",
+      "path_prefix": "opt/mise/installs/rclone/",
+      "reason": "The rclone man page and docs show example PEM headers, not keys."
+    }
   ]
 }

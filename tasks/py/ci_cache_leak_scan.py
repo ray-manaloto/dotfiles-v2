@@ -476,6 +476,53 @@ def load_policy(path: Path) -> frozenset[str]:
     return frozenset(ids)
 
 
+def load_allowlist(path: Path) -> tuple[tuple[str, str], ...]:
+    """(rule id, layer path prefix) pairs that are report-only despite a blocking rule."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ScanError(f"leak scan policy {path.name} is unreadable") from exc
+    entries = data.get("path_allowlist", []) if isinstance(data, dict) else None
+    rules = (
+        set(data.get("blocking_rule_ids") or []) if isinstance(data, dict) else set()
+    )
+    pairs: list[tuple[str, str]] = []
+    for entry in entries if isinstance(entries, list) else [None]:
+        rule = entry.get("rule_id") if isinstance(entry, dict) else None
+        prefix = entry.get("path_prefix") if isinstance(entry, dict) else None
+        reason = entry.get("reason") if isinstance(entry, dict) else None
+        if (
+            not isinstance(rule, str)
+            or rule not in rules
+            or not isinstance(prefix, str)
+            or not prefix.endswith("/")
+            or prefix.startswith("/")
+            or ".." in prefix.split("/")
+            or len(prefix.strip("/").split("/")) < 3
+            or not (isinstance(reason, str) and reason.strip())
+        ):
+            raise ScanError(
+                "leak scan policy path_allowlist entries need a blocking rule_id, "
+                "a relative path_prefix of 3 or more segments ending in /, and a reason"
+            )
+        pairs.append((rule, prefix))
+    return tuple(pairs)
+
+
+def _is_allowlisted(
+    item: dict[str, Any], root: Path | None, allow: tuple[tuple[str, str], ...]
+) -> bool:
+    if root is None or not allow:
+        return False
+    try:
+        parts = Path(str(item["File"])).relative_to(root).parts
+    except ValueError:
+        return False
+    # The first path part is the member index extract_layer prefixes to each file.
+    rel = "/".join(parts[1:])
+    return any(item["RuleID"] == rule and rel.startswith(pre) for rule, pre in allow)
+
+
 def verify_policy_rules(binary: str, config: str, blocking: frozenset[str]) -> None:
     """Every blocking id must be a rule the resolved betterleaks config defines.
 
@@ -499,11 +546,18 @@ def verify_policy_rules(binary: str, config: str, blocking: frozenset[str]) -> N
 
 
 def split_findings(
-    found: list[dict[str, Any]], blocking: frozenset[str]
+    found: list[dict[str, Any]],
+    blocking: frozenset[str],
+    root: Path | None = None,
+    allow: tuple[tuple[str, str], ...] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """(blocking, report-only) findings by rule id."""
-    hard = [item for item in found if item["RuleID"] in blocking]
-    return hard, [item for item in found if item["RuleID"] not in blocking]
+    """(blocking, report-only) findings by rule id; allowlisted paths are report-only."""
+    hard = [
+        item
+        for item in found
+        if item["RuleID"] in blocking and not _is_allowlisted(item, root, allow)
+    ]
+    return hard, [item for item in found if item not in hard]
 
 
 def fetch_manifest(
@@ -562,6 +616,7 @@ def scan(args: argparse.Namespace) -> int:
         f"- layers: {len(layers)}; private patterns loaded: {len(patterns)}",
     ]
     blocking = load_policy(Path(getattr(args, "policy", "") or POLICY_PATH))
+    allow = load_allowlist(Path(getattr(args, "policy", "") or POLICY_PATH))
     verify_policy_rules(args.betterleaks, args.config, blocking)
     reported: dict[str, int] = {}
     failures: list[str] = []
@@ -622,7 +677,7 @@ def scan(args: argparse.Namespace) -> int:
         found_all = betterleaks_findings(
             args.betterleaks, args.config, root, workdir / f"report-{index}.json"
         )
-        found, soft = split_findings(found_all, blocking)
+        found, soft = split_findings(found_all, blocking, root, allow)
         for item in soft:
             reported[item["RuleID"]] = reported.get(item["RuleID"], 0) + 1
         shutil.rmtree(root, ignore_errors=True)

@@ -41,6 +41,11 @@
       "tokeneconomizer@tokeneconomizer",
       "typescript-native-lsp@dotfiles"
     ],
+    "platforms": {
+      "typescript-native-lsp@dotfiles": {
+        "env": ["host", "vm"]
+      }
+    },
     "connected_mcps": [
       "plugin:coderabbit:coderabbit",
       "plugin:graphify:graphify",
