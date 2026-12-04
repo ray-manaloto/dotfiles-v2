@@ -918,3 +918,12 @@ def test_root_markdown_reference_destination_only_edit_runs_lint(tmp_path, monke
     monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
     assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
     assert "docs_only=false" in out_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["ci_changes", "image_inputs"])
+def test_classifier_modules_parse_as_python_39(name):
+    """The Changes job runs the base's copies under the runner's bare python3."""
+    import ast
+
+    path = ROOT / "tasks/py" / f"{name}.py"
+    ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=(3, 9))

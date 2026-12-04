@@ -101,7 +101,7 @@ jobs:
 
           # Run the base's classifier and the Dockerfile parser it imports (a PR cannot weaken its own gate).
           tmp_dir="$(mktemp -d)"
-          trap 'rm -f "${tmp_dir:-}/ci_changes.py" "${tmp_dir:-}/image_inputs.py"; rmdir "${tmp_dir:-}"' EXIT
+          trap 'rm -f "${tmp_dir:-}/ci_changes.py" "${tmp_dir:-}/image_inputs.py"; rmdir "${tmp_dir:-}" || true' EXIT
           for f in ci_changes.py image_inputs.py; do
             if ! git show "${BASE_SHA}:tasks/py/${f}" > "${tmp_dir}/${f}"; then
               write_fail_open "classifier missing on base: running everything"

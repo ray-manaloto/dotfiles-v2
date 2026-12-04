@@ -71,7 +71,7 @@ def image_triggers(root: str | Path = ".") -> tuple[str, ...] | None:
     """
     try:
         recipe = (Path(root) / DOCKERFILE).read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         return None
     sources = copy_sources(recipe)
     if sources is None:
