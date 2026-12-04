@@ -55,6 +55,8 @@ DEGRADED = "DEGRADED: "
 # the env override exists so an operator or a live proof can exercise the degraded path on demand.
 REMOTE_LIST_TIMEOUT_ENV = "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S"
 REMOTE_LIST_TIMEOUT_S = 180
+# An override above a day is a typo, and subprocess rejects timeouts near 10**12 s (OverflowError).
+REMOTE_LIST_TIMEOUT_MAX_S = 86400
 
 
 def remote_list_timeout() -> int:
@@ -65,7 +67,7 @@ def remote_list_timeout() -> int:
         value = int(raw)
     except ValueError:  # beyond Python's int-from-str digit limit
         return REMOTE_LIST_TIMEOUT_S
-    return value if value > 0 else REMOTE_LIST_TIMEOUT_S
+    return value if 0 < value <= REMOTE_LIST_TIMEOUT_MAX_S else REMOTE_LIST_TIMEOUT_S
 
 
 def split_ref(source: str) -> tuple[str, str]:
