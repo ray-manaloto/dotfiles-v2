@@ -1201,12 +1201,15 @@ def test_project_reuse_keeps_rollback_through_setup(
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
+        "stop_paused_guest",
+        "release_pause",
     )
     script = "\n".join(
         [
             "set -euo pipefail",
             *map(_function_source, functions),
             """
+            paused_guest_id=
             name=proj-fixture host=pc project_repo=fixture/project slug_repo=$project_repo
             root=$PWD inventory_state_dir=$PWD profile_tmp_dir=$(mktemp -d)
             previous_id= candidate_id= stopped_guest_id= reused_guest_id= workspace_before=
@@ -1362,7 +1365,111 @@ printf '%s\\n' "$*" >>"$CALLS"
     up = CONTAINER_UP.read_text(encoding="utf-8")
     assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
-        '"${pc_docker[@]}" stop "${old_id}"'
+        'stop_paused_guest "${old_id}"'
     )
     removal = up.index('"${pc_docker[@]}" rm "${old_id}"')
     assert up.index('ensure_project_checkout "${pc_docker[@]}"') < removal
+
+
+def _live_project_guest(
+    env: dict[str, str], tmp_path: Path, **extra: str
+) -> dict[str, str]:
+    """An existing, running, correctly mounted and labelled guest for ray-manaloto/cpp-core."""
+    _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env, "ray-manaloto/cpp-core")
+    mounts = [
+        {
+            "Type": "volume",
+            "Name": f"proj-cpp-core-{suffix}",
+            "RW": True,
+            "Destination": dst,
+        }
+        for suffix, dst in (
+            ("board", "/home/dev/.config/board"),
+            ("build", "/build"),
+            ("claude", "/home/dev/.claude"),
+            ("codex", "/home/dev/.codex"),
+            ("opencode", "/home/dev/.local/share/opencode"),
+            ("zcode", "/home/dev/.zcode"),
+            ("tailscale", "/home/dev/.local/state/tailscale"),
+            ("workspace", "/workspace"),
+            ("project", "/project"),
+            ("agy", "/home/dev/.gemini/antigravity-cli"),
+        )
+    ] + [
+        {
+            "Type": "bind",
+            "Source": env["KEYS"],
+            "Destination": "/run/agent-secrets",
+            "RW": False,
+        }
+    ]
+    return {
+        **env,
+        "SIMULATE_EXISTING": "true",
+        "PROJECT_LABEL": "ray-manaloto/cpp-core",
+        "FIXTURE_MOUNTS": json.dumps(mounts),
+        **extra,
+    }
+
+
+@pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
+def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
+    tmp_path: Path, kind: str
+) -> None:
+    # No helper is stubbed: the real session_gate reads the live guest, writes the pending record
+    # under the project key and returns before the guest is stopped, removed or replaced.
+    env, log = _harness(tmp_path)
+    result = _run_up(
+        _live_project_guest(env, tmp_path, **{kind: "true"}),
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "WARN recreate deferred: " in result.stderr
+    records = [args for _, args in _records(log)]
+    assert not any(
+        a.startswith(("stop ", "rm ", "create ", "pause ")) or "run -d" in a
+        for a in records
+    ), records
+    marker = (
+        Path(env["XDG_STATE_HOME"])
+        / "dotfiles-v2/lockstep/pending-recreate-proj-cpp-core.json"
+    )
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert data["key"] == "proj-cpp-core"
+    assert data["exec_sessions"] + data["ssh_logins"] > 0
+
+
+@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+def test_project_session_appearing_during_the_pause_unpauses_and_defers(
+    tmp_path: Path, kind: str
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run_up(
+        _live_project_guest(env, tmp_path, **{kind: "true"}),
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "WARN recreate deferred: " in result.stderr
+    records = [args for _, args in _records(log)]
+    assert any(a.startswith("pause ") for a in records)
+    assert any(a.startswith("unpause ") for a in records)
+    assert not any(a.startswith(("stop ", "rm ", "create ")) for a in records)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    _run_up(
+        _live_project_guest(env, tmp_path),
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+    verbs = [args.split()[0] for _, args in _records(log) if args.split()]
+    assert "pause" in verbs and "stop" in verbs
+    assert verbs.index("pause") < verbs.index("stop")
+    assert not Path(env["PAUSED_STATE"]).exists()

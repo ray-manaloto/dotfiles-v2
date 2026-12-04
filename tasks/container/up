@@ -53,8 +53,10 @@ fi
 # Private scratch for the ref check and candidate names.
 profile_tmp_dir="$(mktemp -d)"
 meta_tmp=""
+# Every EXIT trap runs this, so it also thaws a guest that session_gate paused (never left frozen).
 cleanup_build_metadata() {
 	[[ -z ${meta_tmp} ]] || rm -f -- "${meta_tmp}"
+	release_pause || true # a failed thaw is warned; errexit in a trap must not skip the rest
 }
 trap 'cleanup_build_metadata; rm -rf "${profile_tmp_dir:-}"' EXIT
 
@@ -295,6 +297,8 @@ restart_stopped_guest() {
 
 finish_project() {
 	local rc=$? recovered=true
+	# A start of the old guest below is refused while it is frozen.
+	release_pause || rc=1
 	if [[ -n ${reused_guest_id} ]]; then
 		"${pc_docker[@]}" stop "${reused_guest_id}" >/dev/null || {
 			echo "could not stop reused guest ${reused_guest_id}; workspace rollback skipped" >&2
@@ -441,14 +445,57 @@ read_build_image_id() {
 # lease check. Guests host long-lived sessions, so live ones DEFER the recreate (status 10, see
 # defer_recreate) and the in-place container:sync that follows applies the ref. Sessions that cannot
 # be read refuse (status 1): never a blind removal. --allow-active-sessions forces the recreate.
+#
+# A count is only a snapshot, so an idle count alone would still lose a session started before the
+# removal. When the first count is zero the guest is therefore PAUSED (cgroup freezer): the daemon
+# refuses `docker exec` on a paused container and tailscaled cannot accept or spawn an SSH login, so
+# nothing new can start. Sessions are counted again while paused (exec IDs and frozen SSH children
+# stay visible) and only a still-idle guest is removed or stopped (both work on a paused container).
+# Anything else unpauses and defers. paused_guest_id is cleared only once the guest is gone or
+# stopped; release_pause runs on every failure return and in the EXIT traps.
 live_execs=0
 live_ssh=0
 pending_key=""
+paused_guest_id=""
+paused_docker=()
+# Thaw the guest (two tries). The id is forgotten only once the unpause worked, so a later call or
+# the EXIT trap tries again.
+release_pause() {
+	[[ -n ${paused_guest_id} ]] || return 0
+	for _ in 1 2; do
+		if "${paused_docker[@]}" unpause "${paused_guest_id}" >/dev/null 2>&1 </dev/null; then
+			paused_guest_id=""
+			return 0
+		fi
+	done
+	echo "container:up: WARN could not unpause ${paused_guest_id}; run: docker unpause ${paused_guest_id}" >&2
+	return 1
+}
+
+# Sets the caller's execs and procs; status 1 when either cannot be read.
+count_sessions() {
+	local container_id="$1" top_out
+	shift
+	local -a dcmd=("$@")
+	execs="$("${dcmd[@]}" container inspect --format '{{len .ExecIDs}}' "${container_id}")" || {
+		echo "container:up: WARN refusing to recreate ${name}: could not list its exec sessions, so live sessions cannot be ruled out." >&2
+		return 1
+	}
+	# docker top rejects a column list without pid ("Couldn't find PID field in ps output").
+	top_out="$("${dcmd[@]}" top "${container_id}" -eo pid,args)" || {
+		echo "container:up: WARN refusing to recreate ${name}: could not list its processes, so live SSH logins cannot be ruled out." >&2
+		return 1
+	}
+	procs="$(grep -c 'tailscaled be-child ssh --login-shell' <<<"${top_out}" || true)"
+	[[ ${execs:-0} =~ ^[0-9]+$ ]] || execs=0
+	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
+}
+
 require_no_active_sessions() {
 	local container_id="$1"
 	shift
 	local -a dcmd=("$@")
-	local running execs top_out procs
+	local running paused execs=0 procs=0
 	[[ ${usage_allow_active_sessions:-false} != "true" ]] || return 0
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_id}")" || {
 		echo "container:up: WARN refusing to recreate ${name}: could not read its state, so live sessions cannot be ruled out." >&2
@@ -456,20 +503,39 @@ require_no_active_sessions() {
 	}
 	# A stopped guest has no sessions to kill.
 	[[ ${running} == "true" ]] || return 0
-	execs="$("${dcmd[@]}" container inspect --format '{{len .ExecIDs}}' "${container_id}")" || {
-		echo "container:up: WARN refusing to recreate ${name}: could not list its exec sessions, so live sessions cannot be ruled out." >&2
+	# A guest an earlier run left frozen (SIGKILL, failed unpause) still reports Running=true.
+	paused="$("${dcmd[@]}" container inspect --format '{{.State.Paused}}' "${container_id}")" || {
+		echo "container:up: WARN refusing to recreate ${name}: could not read whether it is paused, so live sessions cannot be ruled out." >&2
 		return 1
 	}
-	top_out="$("${dcmd[@]}" top "${container_id}" -eo args)" || {
-		echo "container:up: WARN refusing to recreate ${name}: could not list its processes, so live SSH logins cannot be ruled out." >&2
+	if [[ ${paused} == "true" ]]; then
+		echo "container:up: WARN refusing to recreate ${name}: it is already paused (an earlier run was killed?). Run: docker unpause ${container_id}" >&2
 		return 1
-	}
-	procs="$(grep -c 'tailscaled be-child ssh --login-shell' <<<"${top_out}" || true)"
-	[[ ${execs:-0} =~ ^[0-9]+$ ]] || execs=0
-	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
+	fi
+	count_sessions "${container_id}" "${dcmd[@]}" || return 1
 	if ((execs > 0 || procs > 0)); then
 		live_execs="${execs}"
 		live_ssh="${procs}"
+		return 10
+	fi
+	# Idle: block new sessions, then look again before anything is destroyed. Record the pause first:
+	# a failing `docker pause` may still have frozen the guest (dropped ssh, timeout).
+	paused_guest_id="${container_id}"
+	paused_docker=("${dcmd[@]}")
+	"${dcmd[@]}" pause "${container_id}" >/dev/null || {
+		release_pause || true
+		echo "container:up: WARN refusing to recreate ${name}: could not pause it, so a session starting now cannot be ruled out." >&2
+		return 1
+	}
+	count_sessions "${container_id}" "${dcmd[@]}" || {
+		release_pause
+		return 1
+	}
+	if ((execs > 0 || procs > 0)); then
+		live_execs="${execs}"
+		live_ssh="${procs}"
+		# Still frozen if the unpause failed (warned; the EXIT trap retries): the deferral is recorded anyway.
+		release_pause || true
 		return 10
 	fi
 }
@@ -512,6 +578,18 @@ session_gate() {
 	return "${rc}"
 }
 
+# Stop the guest session_gate just paused (docker stop works on a paused container). A failed stop
+# thaws it; a stopped one has nothing to unpause.
+stop_paused_guest() {
+	local id="$1"
+	shift
+	"$@" stop "${id}" >/dev/null || {
+		release_pause
+		return 1
+	}
+	paused_guest_id=""
+}
+
 remove_container_for_recreate() {
 	local expected="$1"
 	shift
@@ -524,15 +602,24 @@ remove_container_for_recreate() {
 	fi
 	container_id="${expected_id}"
 	session_gate "${container_id}" "${dcmd[@]}" || return $?
-	have_codex_volume="$("${dcmd[@]}" container inspect --format "${codex_volume_format}" "${container_id}")" || return 1
+	have_codex_volume="$("${dcmd[@]}" container inspect --format "${codex_volume_format}" "${container_id}")" || {
+		release_pause
+		return 1
+	}
 	if [[ ${have_codex_volume} != "${name}-codex" && ${usage_codex_state_backed_up:-false} != "true" ]]; then
+		release_pause
 		echo "container:up: ${name} does not use the writable ${name}-codex volume. Recreating it could discard Codex state." >&2
 		printf 'Inspect or back up /home/dev/.codex before retrying with --codex-state-backed-up. To copy it to a private directory, use:\n  ' >&2
 		printf '%q ' "${dcmd[@]}" cp "${name}:/home/dev/.codex/." >&2
 		printf '/path/to/private-backup/\n' >&2
 		return 1
 	fi
-	"${dcmd[@]}" rm -f "${container_id}" >/dev/null
+	"${dcmd[@]}" rm -f "${container_id}" >/dev/null || {
+		release_pause
+		return 1
+	}
+	# The guest is gone: nothing is left to unpause.
+	paused_guest_id=""
 }
 
 # The image is built from the local tree (${root}) but Phase 2 bootstraps the
@@ -687,7 +774,7 @@ up_pc() {
 					return 1
 				}
 				stopped_guest_id="${old_id}"
-				"${pc_docker[@]}" stop "${old_id}" >/dev/null || return 1
+				stop_paused_guest "${old_id}" "${pc_docker[@]}" || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
 			fi
 			launch=(create)
@@ -739,7 +826,7 @@ up_pc() {
 					return 1
 				}
 				stopped_guest_id="${guest_id}"
-				"${pc_docker[@]}" stop "${guest_id}" >/dev/null || return 1
+				stop_paused_guest "${guest_id}" "${pc_docker[@]}" || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
 			fi
 			remember_workspace "${want_image}" || return 1
@@ -888,7 +975,7 @@ _tmp_all_dir=""
 run_all_containers() {
 	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
 	_tmp_all_dir="$(mktemp -d)"
-	trap 'rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
+	trap 'release_pause || true; rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
 	log_pc="${_tmp_all_dir}/pc.log"
 	log_mac="${_tmp_all_dir}/mac.log"
 
