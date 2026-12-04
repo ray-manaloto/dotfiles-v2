@@ -411,8 +411,10 @@ def load_round(directory: Path) -> list[dict[str, Any]]:
 def round_failed(records: list[dict[str, Any]], expected: int) -> bool:
     """A round fails when any probe failed or errored, or when probes are missing (a lost job)."""
     arches = {r["arch"] for r in records}
-    return len(arches) < expected or any(
-        r["verdict"] in ("fail", "error") for r in records
+    return (
+        len(arches) < expected
+        or len(records) != len(arches)
+        or any(r["verdict"] in ("fail", "error") for r in records)
     )
 
 

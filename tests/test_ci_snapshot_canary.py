@@ -300,6 +300,19 @@ def test_alert_duplicate_arch_does_not_hide_a_missing_arch(tmp_path: Path) -> No
     assert canary.round_failed(records, 2)
 
 
+def test_alert_duplicate_arch_with_both_arches_present_fails_the_round() -> None:
+    good = {
+        "arch": "amd64",
+        "verdict": "pass",
+        "reasons": [],
+        "throughput": None,
+        "preflight": {},
+    }
+    other = {**good, "arch": "arm64"}
+    assert canary.round_failed([good, other], 2) is False
+    assert canary.round_failed([good, other, dict(good)], 2) is True
+
+
 def test_alert_corrupt_record_fails_the_round_instead_of_crashing(
     tmp_path: Path,
 ) -> None:
