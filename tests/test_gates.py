@@ -6026,6 +6026,12 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
         assert any(
             "changed (normalized sha256" in e for e in errors_for(rel, old, new)
         ), new
+    # Round 7: a block_snapshot proof must not restore mount caches (a cached .deb hides the mirror).
+    dance_if = "        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.block_snapshot) }}\n"
+    assert any(
+        "skipped on a block_snapshot dispatch" in e
+        for e in errors_for(ci, dance_if, "")
+    )
     # Round 3: the whole workflow is pinned (triggers, permissions, env), and so is the CI build step.
     pkg = "  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n"
     for rel, old, new in (

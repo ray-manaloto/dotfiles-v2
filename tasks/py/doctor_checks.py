@@ -2157,6 +2157,22 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: ci.yml's Build docker/ubuntu/Dockerfile step must pass APT_MIRROR_IMAGE from the resolve step"
         )
+    # A block_snapshot proof must start from empty mount caches, or a restored .deb stands in for
+    # the mirror and the proof no longer shows the mirror holds every package.
+    for s in (
+        s
+        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
+        for s in _workflow_job_steps(ci_txt, job)
+        if "buildkit-cache-dance@" in s["body"]
+    ):
+        if (
+            "!(github.event_name == 'workflow_dispatch' && inputs.block_snapshot)"
+            not in s.get("if", "")
+        ):
+            errors.append(
+                f"{label}: ci.yml's {s.get('name', 'buildkit-cache-dance')} step must be skipped on a "
+                "block_snapshot dispatch (restored .debs would stand in for the mirror)"
+            )
     # Allowlist backstop: the whole apt-mirror workflow (triggers, permissions, env, every job) and
     # ci.yml's resolve and build steps are pinned, so no edit (an `|| true`, a new trigger, a job
     # `if:`, a second push, another package, a forced policy or build-arg) slips past the checks above.
