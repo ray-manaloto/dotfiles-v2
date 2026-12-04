@@ -5309,6 +5309,11 @@ def check_codex_catalog_cache(
             f"codex-catalog-cache: no catalog cache with a readable fetched_at ({detail}); {fix}"
         ], ""
     age_h = ((now or datetime.now(UTC)) - newest).total_seconds() / 3600
+    if age_h < -0.1:
+        return [
+            f"codex-catalog-cache: catalog cache fetched_at is {-age_h:.1f}h in the future (clock skew?); "
+            f"the warmer treats it as expired ({fix})"
+        ], ""
     if age_h > CODEX_CATALOG_WARN_HOURS:
         return [
             f"codex-catalog-cache: catalog cache is {age_h:.1f}h old (TTL {CODEX_CATALOG_TTL_HOURS:.0f}h, warn after "
@@ -5323,7 +5328,7 @@ def check_codex_catalog_cache(
 
 CODEX_CATALOG_WARMER_AGENT = "codex-catalog-warmer"
 CODEX_CATALOG_WARMER_TASK = "codex:catalog-warm"
-CODEX_CATALOG_WARMER_INTERVAL_S = (300, 1800)  # inclusive; Codex's TTL is 3 h
+CODEX_CATALOG_WARMER_INTERVAL_S = (300, 1200)  # inclusive; Codex's TTL is 3 h
 
 
 def check_codex_catalog_warmer(repo_root: Path) -> list[str]:

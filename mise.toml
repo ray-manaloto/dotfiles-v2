@@ -861,7 +861,7 @@ timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
 
 [doctor.checks.codex-catalog-warmer]
-description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-30 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
+description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
 timeout = "30s"
 hint = "Restore [bootstrap.macos.launchd.agents.codex-catalog-warmer] in unix/home/.config/mise/config.macos.toml, then `mise run host:services` (Mac) or `mise run vm:up` (VM). Details: `mise run doctor:explain codex-catalog-warmer`."
