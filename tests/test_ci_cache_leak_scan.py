@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import hashlib
 import io
@@ -24,10 +25,15 @@ FAKE_KEY = "ghp_" + "Zq8Lr2Vx9Nc4Tb7Hm1Kd6Wy3Pa5Se0Jf" + "Ug2X"
 PRIVATE = "/home/" + "owner-not-real/"
 
 
-def layer(files: dict[str, bytes], *, extra: tuple[tarfile.TarInfo, ...] = ()) -> bytes:
+def layer(
+    files: dict[str, bytes] | list[tuple[str, bytes]],
+    *,
+    extra: tuple[tarfile.TarInfo, ...] = (),
+) -> bytes:
     raw = io.BytesIO()
+    entries = files.items() if isinstance(files, dict) else files
     with tarfile.open(fileobj=raw, mode="w") as tar:
-        for name, data in files.items():
+        for name, data in entries:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
@@ -86,10 +92,26 @@ def test_extract_layer_flags_private_paths_and_skips_unsafe_members(
     assert hits == {
         "private": ["opt/tool/config"],
         "mac-home": ["usr/lib/vendor.so"],
-        "large": [],
     }
     assert not (tmp_path.parent / "escape").exists()
-    assert not (tmp_path / "etc" / "link").exists()
+    assert not list(tmp_path.glob("*/etc/link"))
+
+
+def test_private_names_and_link_targets_are_flagged_and_redacted(
+    tmp_path: Path,
+) -> None:
+    link = tarfile.TarInfo("etc/home")
+    link.type = tarfile.SYMTYPE
+    link.linkname = PRIVATE + "cfg"
+    data = layer({PRIVATE.lstrip("/") + "notes.txt": b"clean\n"}, extra=(link,))
+    _, hits = scan_mod.extract_layer(
+        gzip.GzipFile(fileobj=io.BytesIO(data)), tmp_path, [PRIVATE.encode()]
+    )
+    assert hits["private"] == [
+        "member #0 (name redacted: holds a private pattern)",
+        "etc/home",
+    ]
+    assert all(PRIVATE not in label for label in hits["private"])
 
 
 def _digest(data: bytes) -> str:
@@ -222,3 +244,46 @@ def test_redirect_to_another_host_drops_the_registry_token() -> None:
         request, None, 307, "Temporary Redirect", {}, "https://ghcr.io/v2/o/r/blobs/x"
     )
     assert same is not None and same.get_header("Authorization") == "Bearer t"
+
+
+def test_duplicate_tar_paths_are_all_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A later entry at the same path must not hide an earlier secret from betterleaks.
+    monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", PRIVATE)
+    shadowed = layer(
+        [
+            ("etc/app.env", f"GITHUB_TOKEN={FAKE_KEY}\n".encode()),
+            ("etc/app.env", b"clean\n"),
+        ]
+    )
+    _fake_registry(monkeypatch, [shadowed])
+    assert scan_mod.scan(_args(tmp_path)) == 1
+    out = capsys.readouterr().out
+    assert "etc/app.env" in out and FAKE_KEY not in out
+    assert "manifest digest scanned: `sha256:" in out
+
+
+def test_non_https_redirect_is_refused() -> None:
+    handler = scan_mod._SameHostAuthRedirect()
+    request = urllib.request.Request(
+        "https://ghcr.io/v2/o/r/blobs/sha256:aa",
+        headers={"Authorization": "Bearer t"},
+    )
+    with pytest.raises(scan_mod.ScanError):
+        handler.redirect_request(
+            request, None, 307, "Temporary Redirect", {}, "http://ghcr.io/v2/o/r/x"
+        )
+
+
+def test_registry_token_sends_the_given_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, str] = {}
+
+    def fake_open(url: str, headers: dict[str, str]) -> Any:
+        seen.update(headers)
+        return io.BytesIO(json.dumps({"token": "t"}).encode())
+
+    monkeypatch.setattr(scan_mod, "_open", fake_open)
+    assert scan_mod.registry_token("ghcr.io", "o/r", "secret", "octo-actor") == "t"
+    sent = base64.b64decode(seen["Authorization"].split()[1]).decode()
+    assert sent == "octo-actor:secret"

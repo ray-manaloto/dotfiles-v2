@@ -584,6 +584,7 @@ jobs:
       - name: Scan every exported cache layer
         env:
           GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
           IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}
           CACHE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
         run: |

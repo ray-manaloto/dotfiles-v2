@@ -45,7 +45,6 @@ ACCEPT = ", ".join(
 MAC_HOME = re.compile(rb"/Users/(?!runner/|Shared/)[A-Za-z0-9._-]+/")
 SHORTEST_PATTERN = 8
 CHUNK = 1 << 20
-BETTERLEAKS_MAX_MB = 100
 
 
 class ScanError(RuntimeError):
@@ -68,17 +67,21 @@ def private_patterns(raw: str) -> list[bytes]:
 
 
 class _SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow redirects, dropping Authorization when the host changes.
+    """Follow https redirects only, keeping Authorization only on the same origin.
 
     GHCR answers blob reads with a redirect to a signed CDN URL; the registry
-    bearer token must not travel there.
+    bearer token must not travel there, nor over plaintext.
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https":
+            raise ScanError(f"refusing a non-https redirect to {target.netloc}")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and (
-            urllib.parse.urlsplit(newurl).netloc
-            != urllib.parse.urlsplit(req.full_url).netloc
+        source = urllib.parse.urlsplit(req.full_url)
+        if new is not None and (target.scheme, target.netloc) != (
+            source.scheme,
+            source.netloc,
         ):
             new.remove_header("Authorization")
         return new
@@ -113,13 +116,13 @@ class _Digesting:
             raise ScanError(f"blob {digest[:19]} failed its digest or size check")
 
 
-def registry_token(host: str, repo: str, secret: str) -> str:
+def registry_token(host: str, repo: str, secret: str, user: str = "token") -> str:
     query = urllib.parse.urlencode(
         {"scope": f"repository:{repo}:pull", "service": host}
     )
     headers = {}
     if secret:
-        basic = base64.b64encode(f"token:{secret}".encode()).decode()
+        basic = base64.b64encode(f"{user or 'token'}:{secret}".encode()).decode()
         headers["Authorization"] = f"Basic {basic}"
     with _open(f"https://{host}/token?{query}", headers) as response:
         token = json.load(response).get("token", "")
@@ -144,30 +147,49 @@ def layer_descriptors(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return layers
 
 
-def member_path(root: Path, name: str) -> Path | None:
-    """Safe destination for a tar member, or None for whiteouts and escaping paths."""
+def member_path(root: Path, index: int, name: str) -> Path | None:
+    """Unique destination for tar member ``index``, or None for whiteouts and escaping paths.
+
+    Each member gets its own directory, so a later entry at the same path cannot
+    overwrite an earlier one before betterleaks reads it.
+    """
     parts = [p for p in PurePosixPath(name).parts if p not in ("/", ".")]
     if not parts or ".." in parts or parts[-1].startswith(".wh."):
         return None
-    return root.joinpath(*parts)
+    return root.joinpath(f"{index:07d}", *parts)
+
+
+def safe_label(index: int, name: str, patterns: list[bytes]) -> str:
+    """A member name fit for logs: redacted when it holds a private pattern."""
+    # Tar names carry no leading slash; absolute patterns must still match them.
+    encoded = ("/" + name.lstrip("/")).encode(errors="surrogateescape")
+    if any(p in encoded for p in patterns):
+        return f"member #{index} (name redacted: holds a private pattern)"
+    return name
 
 
 def extract_layer(
     stream: IO[bytes], root: Path, patterns: list[bytes]
 ) -> tuple[int, dict[str, list[str]]]:
-    """Write regular files under ``root``; return file count and hits.
+    """Write regular files under ``root``; return file count and log-safe hit labels.
 
-    ``private`` and ``mac-home`` list pattern hits; ``large`` lists files betterleaks
-    skips by size (the private patterns still cover them).
+    ``private`` lists members whose content, name or link target holds a private
+    pattern; ``mac-home`` lists files whose content holds a macOS home path.
     """
-    hits: dict[str, list[str]] = {"private": [], "mac-home": [], "large": []}
+    hits: dict[str, list[str]] = {"private": [], "mac-home": []}
     files = 0
     tail = max([len(p) for p in patterns] + [256])
     with tarfile.open(fileobj=stream, mode="r|") as tar:
-        for member in tar:
+        for index, member in enumerate(tar):
+            label = safe_label(index, member.name, patterns)
+            named = label != member.name or any(
+                p in member.linkname.encode(errors="surrogateescape") for p in patterns
+            )
+            if named:
+                hits["private"].append(label)
             if not member.isfile():
                 continue
-            dest = member_path(root, member.name)
+            dest = member_path(root, index, member.name)
             source = tar.extractfile(member)
             if dest is None or source is None:
                 continue
@@ -182,13 +204,22 @@ def extract_layer(
                     mac = mac or MAC_HOME.search(window) is not None
                     carry = window[-tail:]
             files += 1
-            if member.size > BETTERLEAKS_MAX_MB * 1024 * 1024:
-                hits["large"].append(member.name)
-            if private:
-                hits["private"].append(member.name)
+            if private and not named:
+                hits["private"].append(label)
             if mac:
-                hits["mac-home"].append(member.name)
+                hits["mac-home"].append(label)
     return files, hits
+
+
+def finding_label(root: Path, path: str, patterns: list[bytes]) -> str:
+    """Map a betterleaks file path under ``root`` back to a log-safe member label."""
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError:
+        return "(outside the layer root)"
+    index, *parts = rel.parts or ("?",)
+    number = int(index) if index.isdigit() else -1
+    return safe_label(number, "/".join(parts), patterns)
 
 
 def _decompressed(response: Any, media_type: str) -> tuple[Any, Any]:
@@ -229,8 +260,6 @@ def betterleaks_findings(
             "--no-banner",
             "--log-level",
             "error",
-            "--max-target-megabytes",
-            str(BETTERLEAKS_MAX_MB),
             "--report-format",
             "json",
             "--report-path",
@@ -249,26 +278,34 @@ def betterleaks_findings(
 def scan(args: argparse.Namespace) -> int:
     host, repo, tag = parse_ref(args.ref)
     patterns = private_patterns(os.environ.get("IMAGE_CACHE_PRIVATE_PATTERNS", ""))
-    token = registry_token(host, repo, os.environ.get("GHCR_TOKEN", ""))
+    token = registry_token(
+        host,
+        repo,
+        os.environ.get("GHCR_TOKEN", ""),
+        os.environ.get("GHCR_USER", ""),
+    )
     auth = {"Authorization": f"Bearer {token}"}
     try:
         with _open(
             f"https://{host}/v2/{repo}/manifests/{tag}", {**auth, "Accept": ACCEPT}
         ) as response:
-            manifest = json.load(response)
+            raw_manifest = response.read()
     except urllib.error.HTTPError as exc:
         raise ScanError(f"no cache manifest at {args.ref} (HTTP {exc.code})") from exc
+    manifest = json.loads(raw_manifest)
+    manifest_digest = f"sha256:{hashlib.sha256(raw_manifest).hexdigest()}"
     layers = layer_descriptors(manifest)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     lines = [
         f"### Cache leak scan: `{args.ref}`",
         "",
+        # Before making the package public, confirm the tag still resolves to this digest.
+        f"- manifest digest scanned: `{manifest_digest}`",
         f"- layers: {len(layers)}; private patterns loaded: {len(patterns)}",
     ]
     failures: list[str] = []
     mac_home: list[str] = []
-    large: list[str] = []
     config = manifest.get("config") or {}
     if str(config.get("digest", "")).startswith("sha256:"):
         # The cache config names every cached step; scan it like a file.
@@ -280,8 +317,21 @@ def scan(args: argparse.Namespace) -> int:
             blob.verify(config["digest"], int(config.get("size", 0)))
         if any(p in data for p in patterns):
             failures.append(f"private pattern in cache config {config['digest'][:19]}")
+        config_root = workdir / "cache-config"
+        shutil.rmtree(config_root, ignore_errors=True)
+        config_root.mkdir()
+        (config_root / "cacheconfig.json").write_bytes(data)
+        config_found = betterleaks_findings(
+            args.betterleaks, args.config, config_root, workdir / "report-config.json"
+        )
+        shutil.rmtree(config_root, ignore_errors=True)
+        failures.extend(
+            f"betterleaks {item.get('RuleID', '?')} in cache config {config['digest'][:19]}"
+            for item in config_found
+        )
         lines.append(
-            f"- cache config `{config['digest'][:19]}` {len(data)} bytes scanned"
+            f"- cache config `{config['digest'][:19]}` {len(data)} bytes: "
+            f"betterleaks {len(config_found)}"
         )
     for index, layer in enumerate(layers):
         digest = layer["digest"]
@@ -311,27 +361,20 @@ def scan(args: argparse.Namespace) -> int:
             f"betterleaks {len(found)}, private {len(hits['private'])}, mac-home {len(hits['mac-home'])}"
         )
         for item in found:
+            where = finding_label(root, str(item.get("File", "")), patterns)
             failures.append(
-                f"betterleaks {item.get('RuleID', '?')} in {digest[:19]}:{item.get('File', '?')}"
+                f"betterleaks {item.get('RuleID', '?')} in {digest[:19]}:{where}"
             )
         failures.extend(
             f"private pattern in {digest[:19]}:{name}" for name in hits["private"]
         )
         mac_home.extend(f"{digest[:19]}:{name}" for name in hits["mac-home"])
-        large.extend(f"{digest[:19]}:{name}" for name in hits["large"])
     if mac_home:
         lines += [
             "",
             "macOS home paths (triage; third-party build paths are expected):",
         ]
         lines += [f"- {name}" for name in mac_home[:200]]
-    if large:
-        lines += [
-            "",
-            f"Files over {BETTERLEAKS_MAX_MB} MB that betterleaks skipped ({len(large)}; "
-            "the private patterns still covered them):",
-        ]
-        lines += [f"- {name}" for name in large[:200]]
     lines += ["", "FAIL" if failures else "PASS"]
     lines += [f"- {failure}" for failure in failures[:500]]
     text = "\n".join(lines) + "\n"
