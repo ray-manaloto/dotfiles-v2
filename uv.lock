@@ -282,7 +282,7 @@ wheels = [
 
 [[package]]
 name = "cyclopts"
-version = "5.7.1"
+version = "5.7.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -290,14 +290,14 @@ dependencies = [
     { name = "rich" },
     { name = "rich-rst" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/01/d0/502e19099c6683bc8a7e108ab86a4dc1c570ec950c57d2cbf72c0de1b6de/cyclopts-5.7.1.tar.gz", hash = "sha256:2b4e3a6c90488d6eb7509743880e5d4cad8b6d0be873b609da4280f2f12be1ee", size = 260545, upload-time = "2026-12-03T14:47:31.078Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/6e/2e033b492a6cbb9fd7620b527cb9f0f15f99bcc3e013ec723ef84aa4d6ce/cyclopts-5.7.2.tar.gz", hash = "sha256:0713fd18e59e34b2d7fb550a42ab9f663a72ebf2a5d1fa5426d561aa80f055f1", size = 261292, upload-time = "2026-12-03T20:52:02.701Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f2/55/6c488ce5796741ed96e262e8ba9da3b9c682d9bf1d561018e216e7a7befa/cyclopts-5.7.1-py3-none-any.whl", hash = "sha256:7b8f21a5a0c26df0f5c2ed5355133c194025e6e4a22d3d39ed9bb363aaf433f0", size = 303463, upload-time = "2026-12-03T14:47:28.499Z" },
+    { url = "https://files.pythonhosted.org/packages/25/17/2c820ebc51c2322ea115d3f371d59c32ed07b361286eb6e90d033ac54de8/cyclopts-5.7.2-py3-none-any.whl", hash = "sha256:f3718b62aea7d4fd51eaad4381ccc3e8d927a9688f7fcd1b31e4e16b1cc347cb", size = 304244, upload-time = "2026-12-03T20:52:01.13Z" },
 ]
 
 [[package]]
 name = "datamodel-code-generator"
-version = "0.107.0"
+version = "0.108.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -310,9 +310,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cf/bc/5554aa60974ab3afedc74ed6184e3e63c1098472654b1bfd595fe30e4b18/datamodel_code_generator-0.107.0.tar.gz", hash = "sha256:67dc1840b470850984ecdb0bed1f64aaa9c44c47e834904e080553b725104b75", size = 14592698, upload-time = "2026-12-02T08:19:29.841Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/24/871d4232959b097006a0fc074a91910083fedc103eb9fc8535823de2cb8f/datamodel_code_generator-0.108.0.tar.gz", hash = "sha256:48eb358c61bc6f7086e07339797fbcfe4a5eed4c555bf8a4ed2d6cbdf7d7df26", size = 14658133, upload-time = "2026-12-04T02:40:18.803Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4b/e4/cde339a7cba2027141d72b68ebec4062aaafe6e4061fbc38f3af92ad4a53/datamodel_code_generator-0.107.0-py3-none-any.whl", hash = "sha256:3f4db44d66b73d7096f87170b36e99c8587be5344796d73ba6e08fb2baf9bbf8", size = 2697581, upload-time = "2026-12-02T08:19:27.531Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/b2/eae336040667b088a54b4539b140e4cce2d7f31682fe3922acb8a0cbdba7/datamodel_code_generator-0.108.0-py3-none-any.whl", hash = "sha256:853fd1a0c5c94405962d3f954d4b5eacc1cf84e23c11b5695e6135168389748e", size = 2710127, upload-time = "2026-12-04T02:40:16.323Z" },
 ]
 
 [package.optional-dependencies]
@@ -379,7 +379,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cyclopts", specifier = "==5.7.1" },
+    { name = "cyclopts", specifier = "==5.7.2" },
     { name = "filelock", specifier = "==4.3.2" },
     { name = "openai-agents", specifier = "==0.26.2" },
     { name = "orjson", specifier = "==3.13.0" },
@@ -393,7 +393,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.107.0" },
+    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.108.0" },
     { name = "dirty-equals", specifier = "==0.11.0" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-cov", specifier = "==7.1.0" },
@@ -402,7 +402,7 @@ dev = [
     { name = "ty", specifier = "==1.1.0" },
 ]
 lint = [
-    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.107.0" },
+    { name = "datamodel-code-generator", extras = ["ruff"], specifier = "==0.108.0" },
     { name = "ruff", specifier = "==0.17.6" },
     { name = "ty", specifier = "==1.1.0" },
 ]

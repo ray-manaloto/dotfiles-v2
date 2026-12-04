@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -316,6 +317,33 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
         labels = [step["name"] for step in result["steps"]]
         assert "container:sync" in labels
         assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+@pytest.mark.parametrize("target,key", [("ctr-pc", "pc"), ("ctr-mac", "mac")])
+@pytest.mark.parametrize("pending", [False, True])
+def test_a_pending_recreate_forces_up_despite_unchanged_image_inputs(
+    lk: Env, target: str, key: str, pending: bool
+) -> None:
+    lk.record_build()
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", target).returncode == 0
+    assert lk.last()["targets"][target]["up_ran"]
+    # Only README changes: the image inputs are identical, so a plain run skips the build...
+    with (lk.root / "README.md").open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", "README.md")
+    git(lk.root, "commit", "-qm", "docs only")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if pending:
+        # ...unless container:up deferred a recreate for live sessions: it must retry up.
+        record = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps({"key": key, "since_unix": 1}), encoding="utf-8")
+    assert lk.run("run", "--targets", target).returncode == 0
+    result = lk.last()["targets"][target]
+    labels = [step["name"] for step in result["steps"]]
+    assert result["up_ran"] is pending
+    assert any("build skipped" in label for label in labels) is (not pending)
 
 
 def test_classic_image_store_matches_build_config_digest(lk: Env) -> None:
@@ -1152,22 +1180,59 @@ def test_mac_sync_fails_on_a_declared_dotfile_whose_source_is_missing(lk: Env) -
     assert lk.run("run", "--targets", "mac").returncode == 1
 
 
-def test_status_reports_a_deferred_recreate_with_its_age(lk: Env) -> None:
-    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-pc.json"
+# status reads time.time() in the task process, so the age tests call it in-process with a fixed
+# clock: a subprocess run against the real clock drifts across a minute boundary.
+FIXED_NOW = 1_800_000_000
+
+
+def _status_lines(
+    lk: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    age_s: int,
+    exec_sessions: int,
+    ssh_logins: int = 0,
+) -> list[str]:
+    pending = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.write_text(
         json.dumps(
             {
-                "key": "pc",
-                "since_unix": int(time.time()) - 7500,
-                "exec_sessions": 2,
-                "ssh_logins": 1,
+                "key": key,
+                "since_unix": FIXED_NOW - age_s,
+                "exec_sessions": exec_sessions,
+                "ssh_logins": ssh_logins,
             }
         ),
         encoding="utf-8",
     )
-    out = lk.run("doctor").stdout + lk.run("status").stdout
-    assert "recreate deferred: pc pending 2h05m (3 live sessions" in out
+    monkeypatch.setenv("XDG_STATE_HOME", str(lk.state))
+    mod = _load_lockstep()
+    # Only this module sees the fixed clock; the shared time module is left alone.
+    monkeypatch.setattr(
+        mod,
+        "time",
+        types.SimpleNamespace(time=lambda: float(FIXED_NOW), time_ns=time.time_ns),
+    )
+    return [x for x in mod.warn_lines(lk.root) if f"{key} pending" in x]
+
+
+def test_status_reports_a_deferred_recreate_with_its_age(
+    lk: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 2, 1)
+    assert "recreate deferred: pc pending 2h05m (3 live sessions" in line
+
+
+def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(
+    lk: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Lock-step does not retry project guests (accepted), so status must say who does.
+    (line,) = _status_lines(lk, monkeypatch, "proj-cpp-core", 300, 1)
+    assert "recreate deferred: proj-cpp-core pending 5m" in line
+    assert "lock-step does not retry project guests" in line
+    assert "container:up --project <owner>/<repo>" in line
+    assert "lock-step run retries it" not in line
 
 
 def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:

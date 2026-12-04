@@ -1201,12 +1201,15 @@ def test_project_reuse_keeps_rollback_through_setup(
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
+        "stop_paused_guest",
+        "release_pause",
     )
     script = "\n".join(
         [
             "set -euo pipefail",
             *map(_function_source, functions),
             """
+            paused_guest_id=
             name=proj-fixture host=pc project_repo=fixture/project slug_repo=$project_repo
             root=$PWD inventory_state_dir=$PWD profile_tmp_dir=$(mktemp -d)
             previous_id= candidate_id= stopped_guest_id= reused_guest_id= workspace_before=
@@ -1362,7 +1365,238 @@ printf '%s\\n' "$*" >>"$CALLS"
     up = CONTAINER_UP.read_text(encoding="utf-8")
     assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
-        '"${pc_docker[@]}" stop "${old_id}"'
+        'stop_paused_guest "${old_id}"'
     )
     removal = up.index('"${pc_docker[@]}" rm "${old_id}"')
     assert up.index('ensure_project_checkout "${pc_docker[@]}"') < removal
+
+
+def _live_project_guest(
+    env: dict[str, str], tmp_path: Path, **extra: str
+) -> dict[str, str]:
+    """An existing, running, correctly mounted and labelled guest for ray-manaloto/cpp-core."""
+    _with_ssh_log(env, tmp_path)
+    _with_volume_stub(env, "ray-manaloto/cpp-core")
+    mounts = [
+        {
+            "Type": "volume",
+            "Name": f"proj-cpp-core-{suffix}",
+            "RW": True,
+            "Destination": dst,
+        }
+        for suffix, dst in (
+            ("board", "/home/dev/.config/board"),
+            ("build", "/build"),
+            ("claude", "/home/dev/.claude"),
+            ("codex", "/home/dev/.codex"),
+            ("opencode", "/home/dev/.local/share/opencode"),
+            ("zcode", "/home/dev/.zcode"),
+            ("tailscale", "/home/dev/.local/state/tailscale"),
+            ("workspace", "/workspace"),
+            ("project", "/project"),
+            ("agy", "/home/dev/.gemini/antigravity-cli"),
+        )
+    ] + [
+        {
+            "Type": "bind",
+            "Source": env["KEYS"],
+            "Destination": "/run/agent-secrets",
+            "RW": False,
+        }
+    ]
+    return {
+        **env,
+        "SIMULATE_EXISTING": "true",
+        "PROJECT_LABEL": "ray-manaloto/cpp-core",
+        "FIXTURE_MOUNTS": json.dumps(mounts),
+        **extra,
+    }
+
+
+_CANDIDATE_ID = "0" * 63 + "1"
+
+
+def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
+    """Let a project recreate run to the end: `create` yields a candidate that reads back as correct.
+
+    The shared stub fails the replacement on purpose (empty `create`), so a recreate rolls back.
+    `fail` names the one step to break instead: create, start or exec.
+    """
+    tools = Path(env["PATH"].split(":", 1)[0])
+    (tools / "docker").rename(tools / "docker-replacement-base")
+    hostconfig = json.dumps(
+        {
+            "Privileged": True,
+            "Init": True,
+            "SecurityOpt": ["seccomp=unconfined", "apparmor=unconfined"],
+            "PidMode": "host",
+            "IpcMode": "host",
+            "NetworkMode": "host",
+            "CgroupnsMode": "host",
+            "ExtraHosts": ["proj-cpp-core-pc:127.0.1.1"],
+            "Ulimits": [
+                {"Name": "memlock", "Soft": -1, "Hard": -1},
+                {"Name": "nofile", "Soft": 1048576, "Hard": 1048576},
+                {"Name": "core", "Soft": -1, "Hard": -1},
+                {"Name": "rtprio", "Soft": 99, "Hard": 99},
+            ],
+            "Mounts": [
+                {"Type": "bind", "Source": src, "Target": src, "ReadOnly": ro}
+                for src, ro in (
+                    ("/sys/fs/bpf", False),
+                    ("/sys/kernel/btf", True),
+                    ("/sys/kernel/debug", False),
+                    ("/sys/kernel/tracing", False),
+                )
+            ],
+        }
+    )
+    config = json.dumps(
+        {
+            "Hostname": "proj-cpp-core-pc",
+            "Env": [
+                "MISE_ENV=container",
+                "DOTFILES_TS_UDP_PORT=41702",
+                "DOTFILES_TS_PROXY_PORT=10552",
+            ],
+        }
+    )
+    tailscale = json.dumps(
+        {
+            "BackendState": "Running",
+            "Self": {"HostName": "proj-cpp-core-pc", "Tags": ["tag:dev-env"]},
+        }
+    )
+    _write_executable(
+        tools / "docker",
+        f"""#!/bin/sh
+cand={_CANDIDATE_ID}
+fail={fail or "none"}
+log() {{ printf '%s\\t%s\\n' "${{DOCKER_HOST:-desktop}}" "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$DOCKER_LOG"; }}
+case "$1" in
+  create)
+    log "$@"
+    [ "$fail" != create ] || {{ echo "replacement create failed" >&2; exit 1; }}
+    echo "$cand"; exit 0 ;;
+  start)
+    if [ "$2" = "$cand" ]; then
+      log "$@"
+      [ "$fail" != start ] || {{ echo "replacement start failed" >&2; exit 1; }}
+      exit 0
+    fi ;;
+  rm)
+    # The old guest is removed once the replacement runs (the shared stub only knows `rm -f`).
+    if [ "$2" = existing-container-id ]; then log "$@"; exit 0; fi ;;
+  container)
+    if [ "$2" = inspect ] && [ "$5" = "$cand" ]; then
+      log "$@"
+      case "$4" in
+        '{{{{json .Mounts}}}}') printf '%s\\n' "$FIXTURE_MOUNTS" ;;
+        '{{{{.Image}}}}') printf '%s\\n' "$PC_STANDARD_IMAGE_ID" ;;
+        '{{{{json .HostConfig}}}}') printf '%s\\n' '{hostconfig}' ;;
+        '{{{{json .Config}}}}') printf '%s\\n' '{config}' ;;
+        '{{{{.HostConfig.PidMode}}}}') echo private ;;
+        '{{{{.State.Running}}}}') echo true ;;
+        *) exit 1 ;;
+      esac
+      exit 0
+    fi ;;
+  inspect)
+    if [ "$4" = "$cand" ] || [ "$5" = "$cand" ]; then log "$@"; echo true; exit 0; fi ;;
+esac
+case " $* " in
+  # The workspace helper's git reads: a clean checkout on main at one commit.
+  *" git -c core.hooksPath=/dev/null "*)
+    log "$@"
+    case "$*" in
+      *--symbolic-full-name*) echo refs/heads/main ;;
+      *rev-parse*--verify*) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    esac
+    exit 0 ;;
+  *" $cand "*tailscale\\ status*) log "$@"; printf '%s\\n' '{tailscale}'; exit 0 ;;
+  *" $cand "*tailscale\\ debug\\ prefs*) log "$@"; echo '{{"RunSSH": true}}'; exit 0 ;;
+  *" $cand "*) case "$1" in exec)
+    log "$@"
+    [ "$fail" != exec ] || {{ echo "replacement exec failed" >&2; exit 1; }}
+    exit 0 ;; esac ;;
+esac
+exec "${{0%/*}}/docker-replacement-base" "$@"
+""",
+    )
+
+
+@pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
+def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
+    tmp_path: Path, kind: str
+) -> None:
+    # No helper is stubbed: the real session_gate reads the live guest, writes the pending record
+    # under the project key and returns before the guest is stopped, removed or replaced.
+    env, log = _harness(tmp_path)
+    result = _run_up(
+        _live_project_guest(env, tmp_path, **{kind: "true"}),
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "WARN recreate deferred: " in result.stderr
+    records = [args for _, args in _records(log)]
+    assert not any(
+        a.startswith(("stop ", "rm ", "create ", "pause ")) or "run -d" in a
+        for a in records
+    ), records
+    marker = (
+        Path(env["XDG_STATE_HOME"])
+        / "dotfiles-v2/lockstep/pending-recreate-proj-cpp-core.json"
+    )
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert data["key"] == "proj-cpp-core"
+    assert data["exec_sessions"] + data["ssh_logins"] > 0
+
+
+@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+def test_project_session_appearing_during_the_pause_unpauses_and_defers(
+    tmp_path: Path, kind: str
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run_up(
+        _live_project_guest(env, tmp_path, **{kind: "true"}),
+        target="pc",
+        project="ray-manaloto/cpp-core",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "WARN recreate deferred: " in result.stderr
+    records = [args for _, args in _records(log)]
+    assert any(a.startswith("pause ") for a in records)
+    assert any(a.startswith("unpause ") for a in records)
+    assert not any(a.startswith(("stop ", "rm ", "create ")) for a in records)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+@pytest.mark.parametrize("step", ["create", "start", "exec"])
+def test_project_recreate_whose_replacement_fails_is_not_success(
+    tmp_path: Path, step: str
+) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path)
+    _with_replacement_that_starts(guest, step)
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode != 0
+    assert f"replacement {step} failed" in result.stderr
+    records = [args for _, args in _records(log)]
+    # The old guest is restarted and never removed.
+    assert records[-1] == "start existing-container-id", records
+    assert "rm existing-container-id" not in records
+
+
+def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path)
+    _with_replacement_that_starts(guest)
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode == 0, result.stderr
+    verbs = [args.split()[0] for _, args in _records(log) if args.split()]
+    assert "pause" in verbs and "stop" in verbs
+    assert verbs.index("pause") < verbs.index("stop")
+    assert not Path(env["PAUSED_STATE"]).exists()

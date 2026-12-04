@@ -441,7 +441,10 @@ restore it. It resolves `~/` and relative paths against the remote home.
 
 It refuses:
 
-- paths outside the remote home
+- paths outside the remote home, `/tmp` and `/var/tmp`
+- `/tmp` and `/var/tmp` themselves, and any path in them where the path or an
+  entry beneath it belongs to another user, is a special file (socket, FIFO,
+  device), or is a symlink whose target leaves `/tmp` and `/var/tmp`
 - top-level entries of the home, such as `~/dev`
 - `~/.ssh`, `~/.gnupg`, `~/.config/fnox`, `~/.config/mise` and `~/.config/dcg`
 - `~/.local/bin`, `~/.local/share/mise` and the Trash
@@ -452,9 +455,16 @@ It refuses:
 Besides `/`, `$HOME` and its top-level entries, only these paths and the
 dotfiles-v2 checkout are protected.
 
-The move is a rename, so it also refuses a path on a different filesystem
-from `~/.local/share/Trash`, such as a bind mount or tmpfs. Nothing is moved
-in that case, and there is no copy fallback. Quote the path. If your shell expands `~` to the local home, the
+A home path is moved by rename, so it is refused when it sits on a different
+filesystem from `~/.local/share/Trash`, such as a bind mount or tmpfs.
+Scratch under `/tmp` and `/var/tmp` (tmpfs on pc) goes into the same home Trash
+with the same `.trashinfo`, as the failsafe the
+[freedesktop Trash spec](https://specifications.freedesktop.org/trash/1.0/)
+allows (section 2, trashing other partitions "into the home trash directory").
+Across filesystems the script copies the tree, compares every entry and file
+byte, and removes the source only after the copy matches; a failed copy leaves
+the source in place. A per-volume `/tmp/.Trash-$uid` would vanish with the
+tmpfs, so it is not used. Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
 
 Agents use this task because dcg blocks `ssh pc 'mv ... Trash'`. See
