@@ -5,7 +5,8 @@ is verified, with no manual step. `pr:land` triggers it as its last step (`tasks
 blocks and never fails the land. `mise run sync:all` runs the same sync by hand and is idempotent.
 
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
-  `mise -C ~ dot status`; `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
+  when the check cannot run); `pc` is `pc:sync`; `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded

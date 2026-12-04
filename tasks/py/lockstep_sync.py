@@ -232,6 +232,9 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         ["--sha", sha] if sha else []
     )  # leaves check out exactly the CI-verified commit
     plugins = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
+    # Dotfiles deploy from the main checkout, so a run launched from a worktree still verifies that one.
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    main_root = Path(common).parent if common else root
     plans: dict[str, dict[str, Any]] = {
         "mac": {
             "up": None,
@@ -249,7 +252,7 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                         str(root / "tasks/pr/land-dotfiles"),
                         "--apply",
                         "--strict",
-                        str(root),
+                        str(main_root),
                     ],
                 ),
             ],

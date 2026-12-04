@@ -1111,3 +1111,32 @@ def test_mac_sync_fails_when_home_mise_config_is_not_the_main_checkout(
     link.symlink_to(other)
     assert lk.run("run", "--targets", "mac").returncode == 1
     assert not any(" dot apply" in c for c in lk.calls())
+
+
+def test_mac_sync_from_a_worktree_verifies_the_main_checkout(
+    lk: Env, tmp_path: Path
+) -> None:
+    wt = tmp_path / "wt"
+    git(lk.root, "worktree", "add", "-q", "-b", "wt/x", str(wt))
+    _declare_missing_dotfile(lk)
+    env = {**lk.env}
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            "--targets",
+            "mac",
+            "--root",
+            str(wt),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert any(" dot apply" in c for c in lk.calls())
