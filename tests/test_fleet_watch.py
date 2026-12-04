@@ -135,6 +135,7 @@ def test_queue(tmp_path, age, depth, breach):
         ("gh_malformed", None),
         ("gh_truncated", None),
         ("sibling_gitfile", None),
+        ("sibling_denied", None),
         ("green", "MERGEABLE-NOW"),
         ("ambiguous", "MERGEABLE-NOW"),
         ("pending", None),
@@ -162,10 +163,22 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
         "negated": "not merged and landed",
         "wrong_pr": "#2 merged and landed",
         "sibling_gitfile": "Commit abcd1234",
+        "sibling_denied": "Commit abcd1234",
     }.get(mode, screen)
     if mode.startswith("gh_"):
         screen = "#1 merged and landed"
     sibling = tmp_path / "sibling"
+    if mode == "sibling_denied":
+        (sibling / ".git").mkdir(parents=True)
+        path_type = type(tmp_path)
+        real_stat = path_type.stat
+
+        def guarded_stat(path, **kwargs):
+            if path == sibling / ".git/HEAD":
+                raise PermissionError("denied")
+            return real_stat(path, **kwargs)
+
+        monkeypatch.setattr(path_type, "stat", guarded_stat)
     if mode == "sibling_gitfile":
         sibling.mkdir()
         (sibling / "objects").mkdir()
@@ -204,10 +217,10 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
             if "--git-common-dir" in args:
                 if mode == "git_failure" and cwd is None:
                     raise subprocess.TimeoutExpired("git", 30)
-                if mode == "sibling_gitfile":
+                if mode.startswith("sibling_"):
                     return str(tmp_path / "repo/.git")
                 return "/test/repo"
-            if "--verify" in args and cwd != str(sibling):
+            if "--verify" in args and f"--git-dir={sibling}" not in args:
                 raise subprocess.CalledProcessError(1, args)
             return "wt/demo" if "branch" in args else "abc1234"
         if "view" in args:
@@ -244,6 +257,7 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
         "gh_malformed": ["Malformed open PR inventory"],
         "gh_truncated": ["Open PR inventory reached the 1000-row limit"],
         "git_failure": ["Watcher Git repository unavailable"],
+        "sibling_denied": [f"Git directory unavailable for {sibling}: denied"],
         "ambiguous": ["Multiple open PRs for wt/demo at t1"],
     }
     assert [e.message for e in snap.errors] == errors.get(mode, [])

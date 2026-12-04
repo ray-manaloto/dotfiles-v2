@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -56,18 +57,21 @@ def output(*args: str, cwd: str | None = None) -> str:
 def common_git_directory(marker: Path) -> Path | None:
     """Resolve an ordinary Git directory or a linked checkout's gitfile."""
     directory = marker
-    if marker.is_file():
-        prefix = b"gitdir: "
-        pointer = marker.read_bytes().rstrip(b"\r\n")
-        if not pointer.startswith(prefix):
+    with suppress(FileNotFoundError, NotADirectoryError):
+        if stat.S_ISREG(marker.stat().st_mode):
+            prefix = b"gitdir: "
+            pointer = marker.read_bytes().rstrip(b"\r\n")
+            if not pointer.startswith(prefix):
+                return None
+            directory = marker.parent / os.fsdecode(pointer[len(prefix) :])
+        if not stat.S_ISREG((directory / "HEAD").stat().st_mode):
             return None
-        directory = marker.parent / os.fsdecode(pointer[len(prefix) :])
-    if not (directory / "HEAD").is_file():
-        return None
-    common = directory / "commondir"
-    if common.is_file():
-        directory = directory / os.fsdecode(common.read_bytes().rstrip(b"\r\n"))
-    return directory.resolve() if (directory / "objects").is_dir() else None
+        with suppress(FileNotFoundError):
+            common = (directory / "commondir").read_bytes().rstrip(b"\r\n")
+            directory = directory / os.fsdecode(common)
+        if stat.S_ISDIR((directory / "objects").stat().st_mode):
+            return directory.resolve(strict=True)
+    return None
 
 
 def valid_pr_identity(row) -> bool:
@@ -238,7 +242,13 @@ def collect(
         parent = Path(repo).parent.parent
         directories = set()
         complete = True
-        for marker in parent.glob("*/.git"):
+        try:
+            children = list(parent.iterdir())
+        except OSError as exc:
+            error(f"Sibling checkout inventory unavailable: {exc}")
+            return set(), False
+        for child in children:
+            marker = child / ".git"
             try:
                 common = common_git_directory(marker)
             except (OSError, ValueError) as exc:
@@ -254,11 +264,11 @@ def collect(
         try:
             command(
                 "git",
+                f"--git-dir={directory}",
                 "rev-parse",
                 "--verify",
                 "--quiet",
                 value + "^{commit}",
-                cwd=directory,
             )
             return True
         except subprocess.CalledProcessError as exc:
@@ -378,12 +388,10 @@ def collect(
             ):
                 waiters.setdefault(int(number), []).append(address)
 
-        def commit_exists(
-            value: str, cwd=cwd, head=head, local_repo=local_repo
-        ) -> bool | None:
-            if not head:
+        def commit_exists(value: str, head=head, local_repo=local_repo) -> bool | None:
+            if not head or not local_repo:
                 return None
-            local_result = in_repo(value, local_repo or cwd)
+            local_result = in_repo(value, local_repo)
             if local_result is not False:
                 return local_result
             siblings, complete = sibling_repos()
