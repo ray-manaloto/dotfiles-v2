@@ -23,8 +23,10 @@ ancestor swapped for a symlink after validation cannot redirect the move. The (d
 of every ancestor and of the target is recorded at validation and re-checked immediately before
 the rename and before the source is removed after a cross-device copy; a mismatch aborts with
 IdentityChanged. A swap that still lands inside the final rename window is caught by comparing
-what arrived in the Trash with the pinned identity, and that entry is moved back. The copy,
-verify and removal walk the tree by directory fd (`os.scandir(fd)`, recursion).
+what arrived in the Trash with the pinned identity, and that entry is moved back. The copy
+and verify walk the tree with `os.fwalk` and the removal recurses with `os.scandir(fd)`, all by
+directory fd. Known limits: ancestors need read permission (execute-only ones are refused), and a
+cross-device copy keeps mode and times but not xattrs.
 """
 
 from __future__ import annotations
