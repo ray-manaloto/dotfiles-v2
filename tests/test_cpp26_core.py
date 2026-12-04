@@ -197,8 +197,8 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n        -o Acquire::https::CaInfo",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \\\n        -o Acquire::https::CaInfo",
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (
@@ -221,20 +221,20 @@ def test_check_cpp26_core_passes_on_repo() -> None:
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "--no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "--no-install-recommends -o Acquire::Retries=80 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "--no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \\\n        -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt ca-certificates",
+            "--no-install-recommends -o Acquire::Retries=80 -o Acquire::Retries::Delay::Maximum=60 \\\n        -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt ca-certificates",
             "apt-get line missing '-o Acquire::Retries=8'",
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "apt-get \\\n        update \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n        -o Acquire::https::CaInfo",
+            "apt-get \\\n        update \\\n        -o Acquire::https::CaInfo",
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (
             "docker/ubuntu/Dockerfile",
-            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
-            "apt-get -o Acquire::Retries=5 update \\\n    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates",
+            "apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \\\n        -o Acquire::https::CaInfo",
+            "apt-get -o Acquire::Retries=5 update \\\n        -o Acquire::https::CaInfo",
             "apt-get line missing '-o APT::Update::Error-Mode=any'",
         ),
         (

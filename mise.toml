@@ -318,6 +318,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
 
+[doctor.checks.apt-mirror-pin]
+description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
+hint = "After moving APT::Snapshot, run the apt-mirror workflow and `mise run deps:apt-mirror pin --digest <sha256:...>`; keep the /mirror bind mount and apt-sources.sh on every apt RUN. Details: `mise run doctor:explain apt-mirror-pin`."
+
 [doctor.checks.git-index-locks]
 description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has a stale index.lock"
 timeout = "60s"
@@ -762,6 +768,12 @@ description = "Managed and live Claude settings never disable feature-flag fetch
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-ship-env"
 hint = "Remove the flagged env var / override; keep disableClaudeAiConnectors=true unless a connector is really needed; scope telemetry opt-outs to a single command. See docs/shipping/review-and-receipts.md (Preconditions kept by guards). Details: `mise run doctor:explain claude-ship-env`."
+
+[doctor.checks.claude-where-line]
+description = "One managed Claude fragment owns the subagent cap, CLAUDE_CODE_PLUGIN_DIRS and statusLine; the where-line mod is complete; live, every PLUGIN_DIRS entry is a mod and the cap matches the host (Mac host 16, guests and pc 20)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-where-line"
+hint = "Keep each key in one fragment (assets/claude/env-common.json.tera owns the cap and PLUGIN_DIRS, settings-common.json owns statusLine), then `mise dot apply`. Details: `mise run doctor:explain claude-where-line`."
 
 [doctor.checks.claude-model-routing]
 description = "Managed and live Claude settings set the advisor to Fable (advisorModel) and every subagent's default model to Sonnet (env CLAUDE_CODE_SUBAGENT_MODEL)"

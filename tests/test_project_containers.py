@@ -1226,6 +1226,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             session_gate() { :; }
             clear_pending_recreate() { :; }
             require_persistent_mounts() { :; }
+            apt_mirror_image() { echo scratch; }
             needs_recreate() { return 1; }
             read_build_image_id() { echo image; }
             cleanup_build_metadata() { :; }

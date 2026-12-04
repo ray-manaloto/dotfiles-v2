@@ -220,7 +220,7 @@ def test_wrong_shape_claude_state_is_an_error_not_empty_state(
 def test_wrong_shape_codex_state_is_an_error(monkeypatch, payload) -> None:
     lib = _lib()
 
-    def fake(argv):
+    def fake(argv, **_):
         return {"marketplaces": []} if "marketplace" in argv else payload
 
     monkeypatch.setattr(lib, "_json", fake)
@@ -231,7 +231,7 @@ def test_wrong_shape_codex_state_is_an_error(monkeypatch, payload) -> None:
 def test_codex_state_requires_the_installed_key(monkeypatch) -> None:
     lib = _lib()
 
-    def fake(argv):
+    def fake(argv, **_):
         return {"marketplaces": []} if "marketplace" in argv else {}
 
     monkeypatch.setattr(lib, "_json", fake)
@@ -240,7 +240,7 @@ def test_codex_state_requires_the_installed_key(monkeypatch) -> None:
 
 
 def _codex_fake(lib, failures):
-    def fake(argv):
+    def fake(argv, **_):
         if "marketplace" in argv:
             return {"marketplaces": [{"name": "local-mp"}]}
         mp = argv[argv.index("-m") + 1]
@@ -257,7 +257,11 @@ AUTH = "codex plugin list failed: rc=1 Error: chatgpt authentication required"
 def test_codex_state_tolerates_unauthenticated_remote_catalog(monkeypatch) -> None:
     lib = _lib()
     monkeypatch.setattr(lib, "_json", _codex_fake(lib, {"openai-curated-remote": AUTH}))
-    assert lib.codex_state("codex") == (set(), {"local-mp"}, {"openai-curated-remote"})
+    assert lib.codex_state("codex") == (
+        set(),
+        {"local-mp"},
+        {"openai-curated-remote": lib.SIGNIN},
+    )
 
 
 def test_codex_state_keeps_other_remote_failures_fatal(monkeypatch) -> None:
@@ -287,7 +291,7 @@ def _sync_codex_with_add_result(
     monkeypatch.setattr(lib, "_run", lambda argv: (rc, out))
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
-    return lib, lib._sync_codex({"plugins": [pid]}, {}, "codex", (set(), set(), set()))
+    return lib, lib._sync_codex({"plugins": [pid]}, {}, "codex", (set(), set(), {}))
 
 
 def test_sync_codex_skips_remote_install_needing_a_chatgpt_sign_in(
@@ -315,7 +319,7 @@ def test_sync_codex_still_fails_other_install_errors(monkeypatch, pid, out) -> N
     assert lib.sync_failed(log), log
 
 
-def _check_codex(lib, monkeypatch, tmp_path, blocked: set[str]) -> list[str]:
+def _check_codex(lib, monkeypatch, tmp_path, blocked: dict[str, str]) -> list[str]:
     monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
     monkeypatch.setattr(
         lib, "_read_states", lambda bins: {"codex": (set(), set(), blocked)}
@@ -339,7 +343,7 @@ def test_check_does_not_call_a_signin_blocked_remote_plugin_missing(
         raise AssertionError("check must not re-query a catalog per plugin")
 
     monkeypatch.setattr(lib, "_json", no_requery)
-    blocked = {"openai-curated-remote"} if signin else set()
+    blocked = {"openai-curated-remote": lib.SIGNIN} if signin else {}
     errs = _check_codex(lib, monkeypatch, tmp_path, blocked)
     assert any("missing/disabled" in e for e in errs) is (not signin), errs
 
@@ -352,7 +356,7 @@ def test_check_still_reports_a_plugin_from_an_unblocked_marketplace(
     monkeypatch.setattr(
         lib,
         "_read_states",
-        lambda bins: {"codex": (set(), set(), {"openai-curated-remote"})},
+        lambda bins: {"codex": (set(), set(), {"openai-curated-remote": lib.SIGNIN})},
     )
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
@@ -362,6 +366,226 @@ def test_check_still_reports_a_plugin_from_an_unblocked_marketplace(
         plugins_only=True,
     )
     assert errs == ["codex plugin missing/disabled: p@local-mp"], errs
+
+
+REMOTE_PID = "coderabbit@openai-curated-remote"
+
+
+def _timeout_subprocess(lib, calls: list[list[str]], *, timeout_on: str):
+    """subprocess.run fake: `plugin list -m <timeout_on>` times out like the stale-cache VM read."""
+
+    def run(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[1:4] == ["plugin", "marketplace", "list"]:
+            out = json.dumps({"marketplaces": [{"name": "local-mp"}]})
+        elif argv[1:3] == ["plugin", "list"]:
+            if argv[argv.index("-m") + 1] == timeout_on:
+                raise lib.subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+            out = json.dumps({"installed": [{"pluginId": "p@local-mp"}]})
+        else:
+            out = ""
+        return lib.subprocess.CompletedProcess(argv, 0, out, "")
+
+    return run
+
+
+def _codex_only(lib, monkeypatch, plugins: list[str]) -> None:
+    monkeypatch.setattr(lib, "_platform", lambda _: {"os": "macos", "env": "vm"})
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(lib, "load_manifest", lambda: {"codex": {"plugins": plugins}})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+
+
+def test_run_reports_a_timeout_with_its_own_rc(monkeypatch) -> None:
+    lib = _lib()
+
+    def run(argv, **kwargs):
+        raise lib.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    rc, out = lib._run(["codex", "plugin", "list"], timeout=5)
+    assert rc == lib.TIMEOUT_RC
+    assert "timed out after 5 seconds" in out
+    with pytest.raises(lib.StateError) as err:
+        lib._json(["codex", "plugin", "list"])
+    assert err.value.timed_out is True
+    assert err.value.auth_required is False
+
+
+def test_cli_exiting_124_by_itself_is_not_a_timeout(monkeypatch) -> None:
+    lib = _lib()
+
+    def run(argv, **kwargs):
+        return lib.subprocess.CompletedProcess(argv, lib.TIMEOUT_RC, "", "boom")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    with pytest.raises(lib.StateError) as err:
+        lib._json(["codex", "plugin", "list"])
+    assert err.value.timed_out is False
+
+
+def test_codex_state_degrades_a_timed_out_remote_catalog(monkeypatch) -> None:
+    lib = _lib()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        lib.subprocess,
+        "run",
+        _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
+    )
+    assert lib.codex_state("codex") == (
+        {"p@local-mp"},
+        {"local-mp"},
+        {"openai-curated-remote": lib.UNREACHABLE},
+    )
+
+
+TRANSPORT = (
+    "Error: failed to list remote plugins\n"
+    "    0: error sending request for url (https://chatgpt.com/backend-api/ps/plugins/installed)\n"
+    "    1: operation timed out"
+)
+
+
+@pytest.mark.parametrize(
+    ("mp", "degraded"), [("openai-curated-remote", True), ("local-mp", False)]
+)
+def test_codex_transport_error_degrades_only_a_remote_catalog(
+    monkeypatch, mp, degraded
+) -> None:
+    """G13: Codex's own request timeout behind a dead link exits 1, not our timeout rc."""
+    lib = _lib()
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ["plugin", "list"]:
+            if argv[argv.index("-m") + 1] == mp:
+                return lib.subprocess.CompletedProcess(argv, 1, "", TRANSPORT)
+            return lib.subprocess.CompletedProcess(
+                argv, 0, json.dumps({"installed": []}), ""
+            )
+        out = json.dumps({"marketplaces": [{"name": "local-mp"}]})
+        return lib.subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    if degraded:
+        assert lib.codex_state("codex")[2] == {mp: lib.UNREACHABLE}
+    else:
+        with pytest.raises(lib.StateError) as err:
+            lib.codex_state("codex")
+        assert err.value.transport_error is True
+
+
+def test_codex_state_keeps_a_timed_out_local_marketplace_fatal(monkeypatch) -> None:
+    lib = _lib()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        lib.subprocess, "run", _timeout_subprocess(lib, calls, timeout_on="local-mp")
+    )
+    with pytest.raises(lib.StateError) as err:
+        lib.codex_state("codex")
+    assert err.value.timed_out is True
+
+
+@pytest.mark.parametrize(
+    ("env", "remote"),
+    [
+        ("7", 7),
+        ("", 180),
+        ("0", 180),
+        ("x", 180),
+        ("\u00b2", 180),
+        ("9" * 5000, 180),
+        ("86400", 86400),
+        ("86401", 180),
+        ("1000000000000", 180),
+    ],
+)
+def test_remote_catalog_read_uses_its_own_bound(monkeypatch, env, remote) -> None:
+    lib = _lib()
+    seen: dict[str, int] = {}
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ["plugin", "list"]:
+            seen[argv[argv.index("-m") + 1]] = kwargs["timeout"]
+            out = json.dumps({"installed": []})
+        else:
+            out = json.dumps({"marketplaces": [{"name": "local-mp"}]})
+        return lib.subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    monkeypatch.setenv(lib.REMOTE_LIST_TIMEOUT_ENV, env)
+    lib.codex_state("codex")
+    assert seen == {"local-mp": 180, "openai-curated-remote": remote}
+
+
+def test_sync_skips_remote_plugins_when_the_remote_catalog_times_out(
+    monkeypatch, capsys
+) -> None:
+    """G13: the VM's stale-cache catalog refetch outlasts the bound; sync must degrade, not fail."""
+    lib = _lib()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        lib.subprocess,
+        "run",
+        _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
+    )
+    _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID])
+    assert lib.main(["sync", "--plugins-only"]) == 0
+    out = capsys.readouterr().out
+    assert "SKIP: codex remote marketplace openai-curated-remote unreachable" in out
+    assert REMOTE_PID in out
+    assert "FAIL" not in out
+    # `plugin add` of a remote pid would refetch the same catalog and time out again.
+    assert not [c for c in calls if c[1:3] == ["plugin", "add"]], calls
+
+
+def test_sync_still_installs_local_plugins_when_the_remote_catalog_times_out(
+    monkeypatch,
+) -> None:
+    lib = _lib()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        lib.subprocess,
+        "run",
+        _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
+    )
+    _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID])
+    log = lib.sync(lib.load_manifest(), Path("/nonexistent"), plugins_only=True)
+    assert "codex plugin add q@local-mp: rc=0" in log, log
+    assert [c[3] for c in calls if c[1:3] == ["plugin", "add"]] == ["q@local-mp"]
+
+
+def test_check_reports_a_timed_out_remote_catalog_as_degraded_not_drift(
+    monkeypatch, capsys
+) -> None:
+    lib = _lib()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        lib.subprocess,
+        "run",
+        _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
+    )
+    _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID])
+    assert lib.main(["check", "--plugins-only"]) == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and lib.is_advisory(out[0]), out
+    assert REMOTE_PID in out[0]
+
+
+def test_check_still_fails_local_drift_next_to_a_degraded_remote(
+    monkeypatch, capsys
+) -> None:
+    lib = _lib()
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        lib.subprocess,
+        "run",
+        _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
+    )
+    _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID])
+    assert lib.main(["check", "--plugins-only"]) == 1
+    out = capsys.readouterr().out
+    assert "codex plugin missing/disabled: q@local-mp" in out
+    assert "DEGRADED: " in out
 
 
 @pytest.mark.parametrize("payload", [{}, {"marketplaces": None}, {"marketplaces": {}}])
@@ -379,7 +603,7 @@ def test_auth_failure_is_classified_from_the_full_output_not_the_excerpt(
 ) -> None:
     lib = _lib()
     out = "Error: chatgpt authentication required\n" + "x" * 400
-    monkeypatch.setattr(lib, "_run", lambda argv: (1, out))
+    monkeypatch.setattr(lib, "_run_checked", lambda argv, **_: (1, out, False))
     with pytest.raises(lib.StateError) as err:
         lib._json(["codex", "plugin", "list"])
     assert "authentication required" not in str(err.value)
@@ -486,7 +710,7 @@ def test_sync_codex_repoints_pinned_marketplace(
     monkeypatch.setattr(lib, "_run", run)
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {"m": f"o/r@{SHA}"})
     log = lib._sync_codex(
-        {"plugins": []}, {}, "codex", (set(), {"m"}, set()), home=tmp_path
+        {"plugins": []}, {}, "codex", (set(), {"m"}, {}), home=tmp_path
     )
     assert calls == expect_calls
     fails = [line for line in log if line.startswith(lib.FAIL)]

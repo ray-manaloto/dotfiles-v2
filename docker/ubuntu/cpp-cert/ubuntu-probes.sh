@@ -351,6 +351,9 @@ if want B2; then
 	others="$(dpkg-query -W -f '${Package}\n' 'llvm-[0-9]*' 'clang-[0-9]*' 'gcc-15*' 'g++-15*' 2>/dev/null | grep -vE -- '^gcc-15-base$' | tr '\n' ' ')"
 	stray=""
 	nshim=0
+	# A project guest (docs/project-containers.md) also has shims for the tools its /project checkout
+	# pins; they are active there, not stray. CPP_CERT_PROJECT only relocates the checkout for tests.
+	cert_project="${CPP_CERT_PROJECT:-/project}"
 	IFS=: read -r -a pdirs <<<"${PATH}"
 	for d in "${pdirs[@]}"; do
 		[[ ${d} == */mise/shims && -d ${d} ]] || continue
@@ -361,6 +364,12 @@ if want B2; then
 			if mise which "${b}" >/dev/null 2>&1; then
 				continue
 			fi
+			# The GCC and Clang C/C++ drivers never qualify, so a project cannot pin an extra GCC or LLVM driver
+			# past B2 (other toolchains are out of B2's scope).
+			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]] &&
+				[[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
+				continue
+			fi
 			if [[ ${b} =~ ^(python|pip|idle|pydoc)(3\.[0-9]+)(-config)?$ && -x "/opt/mise/installs/python/${BASH_REMATCH[2]}/bin/${b}" ]]; then
 				continue
 			fi
@@ -369,7 +378,8 @@ if want B2; then
 	done
 	[[ -z ${bad} && -z ${others} && -z ${stray} ]] &&
 		res B2 PASS "clean compiler links; no stray LLVM/GCC majors; all ${nshim} mise shims active" ||
-		res B2 FAIL "links:${bad:- ok}; other pkgs: ${others:-none}; stray shims:${stray:- none}"
+		# Stray shims lead: res cuts evidence at 240 characters and the links list can be long.
+		res B2 FAIL "stray shims:${stray:- none}; links:${bad:- ok}; other pkgs: ${others:-none}"
 fi
 
 if want B3; then
