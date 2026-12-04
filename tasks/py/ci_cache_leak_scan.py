@@ -333,18 +333,24 @@ def extract_layer(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 out = dest.open("wb")
                 label = f"member #{index} (unsafe name redacted)"
-            private = mac = False
+            private = 0
+            mac = False
             carry = b""
             with out:
                 while chunk := source.read(CHUNK):
                     out.write(chunk)
                     window = carry + chunk
-                    private = private or any(p in window for p in patterns)
+                    if not private:
+                        private = next(
+                            (i + 1 for i, p in enumerate(patterns) if p in window), 0
+                        )
                     mac = mac or MAC_HOME.search(window) is not None
                     carry = window[-tail:]
             files += 1
             if private and not named:
-                hits["private"].append(label)
+                hits["private"].append(
+                    f"{label} [pattern #{private} of {len(patterns)}]"
+                )
             if mac:
                 hits["mac-home"].append(label)
     return files, hits
@@ -446,6 +452,60 @@ def betterleaks_findings(
     return validate_report(report.read_text(encoding="utf-8"))
 
 
+POLICY_PATH = (
+    Path(__file__).resolve().parents[2] / ".github" / "image-cache-leak-policy.json"
+)
+
+
+def load_policy(path: Path) -> frozenset[str]:
+    """Rule ids whose findings block promotion; anything unlisted is report-only."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ScanError(f"leak scan policy {path.name} is unreadable") from exc
+    ids = data.get("blocking_rule_ids") if isinstance(data, dict) else None
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or not all(isinstance(i, str) and i for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ScanError(
+            "leak scan policy needs a non-empty list of unique blocking_rule_ids"
+        )
+    return frozenset(ids)
+
+
+def verify_policy_rules(binary: str, config: str, blocking: frozenset[str]) -> None:
+    """Every blocking id must be a rule the resolved betterleaks config defines.
+
+    A typo would otherwise silently downgrade a credential format to report-only.
+    """
+    shown = subprocess.run(
+        [binary, "config", "show", "--config", config],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if shown.returncode != 0:
+        raise ScanError(f"betterleaks config show exited {shown.returncode}")
+    known = set(re.findall(r"^id\s*=\s*['\"]([^'\"]+)['\"]", shown.stdout, re.M))
+    missing = sorted(blocking - known)
+    if missing:
+        raise ScanError(
+            "policy names rule ids the betterleaks config does not define: "
+            + ", ".join(missing)
+        )
+
+
+def split_findings(
+    found: list[dict[str, Any]], blocking: frozenset[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(blocking, report-only) findings by rule id."""
+    hard = [item for item in found if item["RuleID"] in blocking]
+    return hard, [item for item in found if item["RuleID"] not in blocking]
+
+
 def fetch_manifest(
     host: str, repo: str, reference: str, auth: dict[str, str]
 ) -> tuple[bytes, str, str]:
@@ -501,7 +561,11 @@ def scan(args: argparse.Namespace) -> int:
         f"- manifest digest scanned: `{manifest_digest}`",
         f"- layers: {len(layers)}; private patterns loaded: {len(patterns)}",
     ]
+    blocking = load_policy(Path(getattr(args, "policy", "") or POLICY_PATH))
+    verify_policy_rules(args.betterleaks, args.config, blocking)
+    reported: dict[str, int] = {}
     failures: list[str] = []
+    private_failures: list[str] = []
     mac_home: list[str] = []
     # The cache config names every cached step; scan it like a file.
     with _open(f"https://{host}/v2/{repo}/blobs/{config['digest']}", auth) as response:
@@ -514,9 +578,12 @@ def scan(args: argparse.Namespace) -> int:
     shutil.rmtree(config_root, ignore_errors=True)
     config_root.mkdir()
     (config_root / "cacheconfig.json").write_bytes(data)
-    config_found = betterleaks_findings(
+    config_all = betterleaks_findings(
         args.betterleaks, args.config, config_root, workdir / "report-config.json"
     )
+    config_found, config_soft = split_findings(config_all, blocking)
+    for item in config_soft:
+        reported[item["RuleID"]] = reported.get(item["RuleID"], 0) + 1
     shutil.rmtree(config_root, ignore_errors=True)
     failures.extend(
         f"betterleaks {item.get('RuleID', '?')} in cache config {config['digest'][:19]}"
@@ -524,7 +591,7 @@ def scan(args: argparse.Namespace) -> int:
     )
     lines.append(
         f"- cache config `{config['digest'][:19]}` {len(data)} bytes: "
-        f"betterleaks {len(config_found)}"
+        f"betterleaks blocking {len(config_found)}, report-only {len(config_soft)}"
     )
     for index, layer in enumerate(layers):
         digest = layer["digest"]
@@ -552,30 +619,46 @@ def scan(args: argparse.Namespace) -> int:
                 if proc.wait() != 0:
                     raise ScanError(f"zstd failed on {digest}")
         spool.unlink()
-        found = betterleaks_findings(
+        found_all = betterleaks_findings(
             args.betterleaks, args.config, root, workdir / f"report-{index}.json"
         )
+        found, soft = split_findings(found_all, blocking)
+        for item in soft:
+            reported[item["RuleID"]] = reported.get(item["RuleID"], 0) + 1
         shutil.rmtree(root, ignore_errors=True)
         size = int(layer.get("size", 0))
         lines.append(
             f"- `{digest[:19]}` {size / 1e9:.2f} GB, {files} files: "
-            f"betterleaks {len(found)}, private {len(hits['private'])}, mac-home {len(hits['mac-home'])}"
+            f"betterleaks blocking {len(found)}, report-only {len(soft)}, "
+            f"private {len(hits['private'])}, mac-home {len(hits['mac-home'])}"
         )
         for item in found:
             where = finding_label(root, str(item.get("File", "")), patterns)
             failures.append(
                 f"betterleaks {item.get('RuleID', '?')} in {digest[:19]}:{where}"
             )
-        failures.extend(
+        private_failures.extend(
             f"private pattern in {digest[:19]}:{name}" for name in hits["private"]
         )
         mac_home.extend(f"{digest[:19]}:{name}" for name in hits["mac-home"])
+    if reported:
+        top = sorted(reported.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
+        lines += [
+            "",
+            f"report-only betterleaks findings (never block): {sum(reported.values())} "
+            + "("
+            + ", ".join(f"{rule} {count}" for rule, count in top)
+            + ")",
+        ]
+    lines += ["", f"macOS home path files (report-only): {len(mac_home)}"]
     if mac_home:
         lines += [
             "",
             "macOS home paths (triage; third-party build paths are expected):",
         ]
         lines += [f"- {name}" for name in mac_home[:200]]
+    # Private-pattern hits first: the listing is capped, and they matter most.
+    failures = private_failures + failures
     lines += ["", "FAIL" if failures else "PASS"]
     lines += [f"- {failure}" for failure in failures[:500]]
     text = "\n".join(lines) + "\n"
@@ -861,6 +944,7 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("--betterleaks", required=True)
     one.add_argument("--config", required=True)
     one.add_argument("--summary", default="")
+    one.add_argument("--policy", default="", help="blocking-rule policy JSON")
     one.add_argument("--output-name", default="", help="output written only on PASS")
     res = sub.add_parser(
         "resolve", help="confirm a staging export and print its digest"

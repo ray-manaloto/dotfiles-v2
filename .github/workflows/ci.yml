@@ -808,8 +808,8 @@ jobs:
           set -euo pipefail
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USER}" --password-stdin
           d="${RUNNER_TEMP}/neg"; mkdir -p "${d}"
-          a="ghp_"; b="Xk3Lm9Qw2Zr8Tn5Vb7Cy4Hd6Jf1Ps0Ga3Ue"
-          printf 'token = "%s%s"\n' "${a}" "${b}" > "${d}/g17-planted.txt"
+          a="ghp_"; b="Zq8Lr2Vx9Nc4Tb7Hm1Kd6Wy3Pa5Se0JfUg2X"
+          printf 'x = "%s%s"\n' "${a}" "${b}" > "${d}/g17-planted.txt"
           printf 'FROM scratch\nCOPY g17-planted.txt /g17-planted.txt\n' > "${d}/Dockerfile"
           docker buildx build "${d}" \
             --cache-to "type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging:stage-${GITHUB_RUN_ID}-negative,mode=max,image-manifest=true,oci-mediatypes=true"
@@ -833,7 +833,7 @@ jobs:
             --output-name scanned_negative >"${RUNNER_TEMP}/neg-scan.txt" 2>&1 || rc=$?
           grep -E '^(FAIL|- .*betterleaks|- .*private)' "${RUNNER_TEMP}/neg-scan.txt" | cut -c1-160 || true
           if grep -q "unset" "${RUNNER_TEMP}/neg-scan.txt"; then echo "INVALID: patterns were not loaded"; exit 1; fi
-          if ! grep -q '^- betterleaks' "${RUNNER_TEMP}/neg-scan.txt"; then echo "INVALID: failure was not a betterleaks finding"; exit 1; fi
+          if ! grep -q "^- betterleaks github-pat " "${RUNNER_TEMP}/neg-scan.txt"; then echo "INVALID: failure was not the blocking github-pat rule"; exit 1; fi
           echo "scan exit code: ${rc}"
           if grep -q '^scanned_negative=' "${GITHUB_OUTPUT}"; then echo "FAIL: scan wrote a scanned output"; exit 1; fi
           if [[ "${rc}" == "0" ]]; then echo "FAIL: the planted secret was not detected"; exit 1; fi
