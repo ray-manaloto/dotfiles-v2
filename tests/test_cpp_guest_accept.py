@@ -12,6 +12,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 TASK = REPO / "tasks" / "cpp" / "guest-accept"
 SHA = "a" * 40
+COMPILER_SHIMS = ("clang++", "gcc-15", "x86_64-linux-gnu-g++-14", "cc")
 
 
 def _fake_mise(tmp_path: Path) -> Path:
@@ -130,7 +131,7 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     (project / ".git").mkdir(parents=True)
     shims = tmp_path / "mise" / "shims"
     shims.mkdir(parents=True)
-    for name in ("projtool", "orphan"):
+    for name in (*COMPILER_SHIMS, "projtool", "orphan"):
         (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
         (shims / name).chmod(0o755)
     bindir = tmp_path / "bin"
@@ -139,11 +140,11 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
         resolved = shutil.which(tool)
         if resolved:
             (bindir / tool).symlink_to(resolved)
-    # `mise which` finds projtool only from the project checkout; nothing else is active.
+    # `mise which` finds every tool but orphan from the project checkout; nothing is active elsewhere.
     fake = bindir / "mise"
     fake.write_text(
         "#!/bin/bash\n"
-        f'[[ "$1" == -C && "$2" == "{project}" && "$3" == which && "$4" == projtool ]] && exit 0\n'
+        f'[[ "$1" == -C && "$2" == "{project}" && "$3" == which && "$4" != orphan ]] && exit 0\n'
         "exit 1\n",
         encoding="utf-8",
     )
@@ -164,7 +165,8 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     )
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
     stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
-    assert stray == ["orphan"], line
+    # Compiler drivers never qualify, even when the project pins them.
+    assert sorted(stray) == sorted((*COMPILER_SHIMS, "orphan")), line
 
     # Without a project checkout the same shim is stray again.
     (project / ".git").rmdir()
@@ -178,7 +180,6 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
         check=False,
     )
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
-    assert sorted(line.split("stray shims:", 1)[1].split(";", 1)[0].split()) == [
-        "orphan",
-        "projtool",
-    ]
+    assert sorted(line.split("stray shims:", 1)[1].split(";", 1)[0].split()) == sorted(
+        (*COMPILER_SHIMS, "orphan", "projtool")
+    )

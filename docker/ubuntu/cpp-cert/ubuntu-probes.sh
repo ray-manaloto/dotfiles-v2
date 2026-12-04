@@ -361,7 +361,9 @@ if want B2; then
 			if mise which "${b}" >/dev/null 2>&1; then
 				continue
 			fi
-			if [[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
+			# Compiler drivers never qualify: B2 still proves no extra GCC or LLVM major is on PATH.
+			if [[ ! ${b} =~ ^(cc|c\+\+|([a-z0-9_]+-)*(gcc|g\+\+|clang|clang\+\+))(-[0-9.]+)?$ ]] &&
+				[[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
 				continue
 			fi
 			if [[ ${b} =~ ^(python|pip|idle|pydoc)(3\.[0-9]+)(-config)?$ && -x "/opt/mise/installs/python/${BASH_REMATCH[2]}/bin/${b}" ]]; then
