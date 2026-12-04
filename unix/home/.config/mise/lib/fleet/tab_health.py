@@ -123,6 +123,9 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
     # Spawn and register atomically with respect to SIGTERM: a TERM landing
     # between exec and the registration would miss this probe's session, which
     # the wrapper's later killpg of the check's own group cannot reach.
+    # Main thread only: the mask and the Python handler are both per main thread.
+    # A pending TERM raising at unmask leaves proc un-waited; harmless, the
+    # handler has SIGKILLed its group and the check is exiting.
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
         proc = subprocess.Popen(
@@ -134,6 +137,8 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
             # A tab screen can hold arbitrary bytes; never let one abort the check.
             errors="replace",
             start_new_session=True,
+            # The blocked mask survives exec; give the probe its normal one.
+            preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, old_mask),
         )
         _ACTIVE_PROBES.add(proc.pid)
     finally:
