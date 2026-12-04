@@ -598,6 +598,11 @@ def main() -> int:
                 receipt(send_id, "gone", **base)
             if not args.when_idle or dry_run:
                 raise
+            if monotonic() >= first_deadline:
+                # The lookup already spent the whole TTL: never start a fresh one.
+                receipt(send_id, "expired", **base)
+                sys.stderr.write(f"expired: {send_id} {tab} not found until the TTL\n")
+                return EXPIRED
             # Hand the gap to wait_and_send: it owns the pending record, cancel
             # marker and signal handling, and adopts the agent once the tab is back.
             gap.hit(0)
