@@ -412,6 +412,18 @@ def test_run_reports_a_timeout_with_its_own_rc(monkeypatch) -> None:
     assert err.value.auth_required is False
 
 
+def test_cli_exiting_124_by_itself_is_not_a_timeout(monkeypatch) -> None:
+    lib = _lib()
+
+    def run(argv, **kwargs):
+        return lib.subprocess.CompletedProcess(argv, lib.TIMEOUT_RC, "", "boom")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    with pytest.raises(lib.StateError) as err:
+        lib._json(["codex", "plugin", "list"])
+    assert err.value.timed_out is False
+
+
 def test_codex_state_degrades_a_timed_out_remote_catalog(monkeypatch) -> None:
     lib = _lib()
     calls: list[list[str]] = []
@@ -591,7 +603,7 @@ def test_auth_failure_is_classified_from_the_full_output_not_the_excerpt(
 ) -> None:
     lib = _lib()
     out = "Error: chatgpt authentication required\n" + "x" * 400
-    monkeypatch.setattr(lib, "_run", lambda argv, **_: (1, out))
+    monkeypatch.setattr(lib, "_run_checked", lambda argv, **_: (1, out, False))
     with pytest.raises(lib.StateError) as err:
         lib._json(["codex", "plugin", "list"])
     assert "authentication required" not in str(err.value)

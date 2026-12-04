@@ -180,7 +180,9 @@ def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     return marketplaces
 
 
-def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
+def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
+    """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
+    that exits 124 by itself is an ordinary failure."""
     try:
         proc = subprocess.run(
             argv,
@@ -191,12 +193,17 @@ def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        return TIMEOUT_RC, str(exc)
+        return TIMEOUT_RC, str(exc), True
     except OSError as exc:
-        return 1, str(exc)
+        return 1, str(exc), False
     if proc.returncode != 0:
-        return proc.returncode, (proc.stderr or proc.stdout).strip()
-    return proc.returncode, proc.stdout
+        return proc.returncode, (proc.stderr or proc.stdout).strip(), False
+    return proc.returncode, proc.stdout, False
+
+
+def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
+    rc, out, _ = _run_checked(argv, timeout=timeout)
+    return rc, out
 
 
 FAIL = "FAIL: "
@@ -237,13 +244,13 @@ class StateError(Exception):
 
 
 def _json(argv: list[str], timeout: int = 180) -> object:
-    rc, out = _run(argv, timeout=timeout)
+    rc, out, timed_out = _run_checked(argv, timeout=timeout)
     label = " ".join(Path(argv[0]).name.split() + argv[1:3])
     if rc != 0:
         raise StateError(
             f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
             auth_required="authentication required" in out,
-            timed_out=rc == TIMEOUT_RC,
+            timed_out=timed_out,
             transport_error=CODEX_TRANSPORT_ERROR in out,
         )
     try:
