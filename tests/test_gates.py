@@ -5942,3 +5942,238 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert doc_mod.check_image_build_cache(tmp_path) == [
         "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
     ]
+
+
+_APT_MIRROR_FILES = (
+    "docker/ubuntu/Dockerfile",
+    "docker/apt-mirror/Dockerfile",
+    "unix/home/.config/mise/assets/container/apt-snapshot.conf",
+    "unix/home/.config/mise/assets/container/apt-sources.sh",
+    ".github/workflows/apt-mirror.yml",
+    ".github/workflows/ci.yml",
+)
+
+
+def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
+    """G26/D87: the mirror pin follows APT::Snapshot, every apt RUN uses it, publish checks privacy."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    live = {
+        rel: (repo_root / rel).read_text(encoding="utf-8") for rel in _APT_MIRROR_FILES
+    }
+    snap_match = re.search(r'APT::Snapshot "([^"]+)"', live[_APT_MIRROR_FILES[2]])
+    assert snap_match is not None
+    snap = snap_match.group(1)
+    pinned = f"ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:{snap}@sha256:{'ab' * 32}"
+    live["docker/ubuntu/Dockerfile"] = re.sub(
+        r"^ARG APT_MIRROR_IMAGE=\S+$",
+        f"ARG APT_MIRROR_IMAGE={pinned}",
+        live["docker/ubuntu/Dockerfile"],
+        flags=re.MULTILINE,
+    )
+
+    def errors_for(rel: str = "", old: str = "", new: str = "") -> list[str]:
+        for name, text in live.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if name == rel:
+                assert old in text, old
+                text = text.replace(old, new)
+            path.write_text(text, encoding="utf-8")
+        return doc_mod.check_apt_mirror_pin(tmp_path)
+
+    assert errors_for() == []
+    df = "docker/ubuntu/Dockerfile"
+    # A mirror for another snapshot, a floating tag, or the placeholder digest.
+    assert any(
+        "!= APT::Snapshot" in e
+        for e in errors_for(df, f":{snap}@", ":20200101T000000Z@")
+    )
+    assert any("<64 hex>" in e for e in errors_for(df, f"@sha256:{'ab' * 32}", ""))
+    assert any("placeholder" in e for e in errors_for(df, "ab" * 32, "0" * 64))
+    # PR #545 bot findings: the mount only as text after the flags, a FROM-looking heredoc line
+    # that would split the stage, and an unpinned base-image FROM.
+    mount = "RUN --mount=type=bind,from=apt-mirror,target=/mirror \\\n    --mount=type=cache,id=apt-cache-llvm"
+    assert any(
+        "as a RUN flag" in e
+        for e in errors_for(
+            df,
+            mount,
+            "RUN --mount=type=cache,id=apt-cache-llvm \\\n    echo --mount=type=bind,from=apt-mirror,target=/mirror; \\\n",
+        )
+    )
+    base = "FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS development"
+    heredoc = base + "\nRUN <<'EOF'\nFROM scratch\napt-get install -y curl\nEOF"
+    assert any("bind-mount" in e for e in errors_for(df, base, heredoc))
+    # Round 5: a here-string or a shift is not a heredoc, so later stages are still split and checked.
+    for opener in (
+        "RUN cat <<<foo",
+        "RUN echo $((1<<n))",
+        "RUN <<-EOF\n\tFROM x\n\tEOF",
+    ):
+        stages = doc_mod._dockerfile_stages(
+            f"FROM a AS x\n{opener}\nFROM b AS y\nRUN apt-get install z\n"
+        )
+        assert [n for n, _ in stages] == ["x", "y"], opener
+    for unpinned in (
+        "FROM ubuntu:26.10 AS development",
+        "FROM --platform=$BUILDPLATFORM ubuntu AS development",
+        "FROM docker.io/library/ubuntu:26.10 AS development",
+    ):
+        assert any("not digest-pinned" in e for e in errors_for(df, base, unpinned)), (
+            unpinned
+        )
+    # An apt RUN without the mirror mount, without apt-sources.sh, or without --final.
+    assert any(
+        "bind-mount" in e
+        for e in errors_for(df, mount, "RUN --mount=type=cache,id=apt-cache-llvm")
+    )
+    assert any(
+        "select the source" in e
+        for e in errors_for(
+            df,
+            "&& bash /tmp/apt/apt-sources.sh /tmp/apt/apt-snapshot.conf /mirror >/dev/null \\\n",
+            "",
+        )
+    )
+    assert any(
+        "--final" in e
+        for e in errors_for(
+            df,
+            "&& bash /tmp/apt/apt-sources.sh --final /tmp/apt/apt-snapshot.conf >/dev/null \\\n",
+            "",
+        )
+    )
+    # The capture must run on the same base image as the build.
+    assert any(
+        "docker/apt-mirror/Dockerfile ubuntu" in e
+        for e in errors_for(
+            "docker/apt-mirror/Dockerfile",
+            "ubuntu:26.10@sha256:29ac",
+            "ubuntu:26.10@sha256:39ac",
+        )
+    )
+    # Any package-manager RUN counts, whatever its options, case or heredoc form.
+    for extra in (
+        "RUN apt-get -o Acquire::Retries=3 install -y make\n",
+        "run apt install make\n",
+        "RUN apt-get dist-upgrade -y\n",
+        "RUN dpkg -i /tmp/x.deb\n",
+        "RUN <<EOF\nset -e\napt-get install -y make\nEOF\n",
+    ):
+        assert any(
+            "stage apt-mirror apt RUN must bind-mount" in e or "bind-mount" in e
+            for e in errors_for(
+                df,
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
+            )
+        ), extra
+    # Mentions of apt that fetch nothing (paths, cache ids, dpkg queries) do not count.
+    assert (
+        errors_for(
+            df,
+            "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+            "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n"
+            "RUN --mount=type=cache,id=apt-x,target=/var/cache/apt "
+            "dpkg --print-architecture && ls /etc/apt/apt.conf.d\n",
+        )
+        == []
+    )
+    # The publisher checks the package is private in a step before and a step after the push.
+    wf = ".github/workflows/apt-mirror.yml"
+    head, after = live[wf].split("push=true", 1)
+    assert "--expect private" in after
+    want = "a step before and a step after the push"
+    assert any(
+        want in e
+        for e in errors_for(
+            wf, after, after.replace("--expect private", "--expect public")
+        )
+    )
+    before_run = "run: python3 -I -B tasks/py/ghcr_visibility.py"
+    assert before_run in head
+    assert any(want in e for e in errors_for(wf, before_run, "# " + before_run))
+    # ...the after-check runs with always(), and neither check may be skipped or ignored.
+    always = "if: ${{ always() && steps.push.conclusion != 'skipped' }}"
+    assert any("always()" in e for e in errors_for(wf, always, "if: ${{ success() }}"))
+    assert any(
+        "continue on error" in e
+        for e in errors_for(wf, always, always + "\n        continue-on-error: true")
+    )
+    # apt-sources.sh keeps the single pinned stanza and the --print-uris regression check.
+    src = "unix/home/.config/mise/assets/container/apt-sources.sh"
+    assert any(
+        "Snapshot: no" in e for e in errors_for(src, "Snapshot: no", "Snapshot: yes")
+    )
+    # Only fork pull requests may fall back to the snapshot.
+    ci = ".github/workflows/ci.yml"
+    for old, new in (
+        ("policy=require", "policy=fallback"),
+        ("head.repo.full_name != github.repository", "head.repo.full_name != ''"),
+        ('--policy "${policy}"', "--policy fallback"),
+    ):
+        assert any("only forks fall back" in e for e in errors_for(ci, old, new)), old
+    # Round-2 bypasses: the publish job and the resolve step are pinned whole (normalized sha256).
+    vis = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
+    for rel, old, new in (
+        (wf, vis + "\n", vis + " || true\n"),  # swallow the before-push check
+        (wf, "    name: Publish\n", "    name: Publish\n    if: false\n"),
+        (
+            wf,
+            "    name: Publish\n",
+            "    name: Publish\n    continue-on-error: true\n",
+        ),
+        (
+            ci,
+            'if [[ "${FORK}" == true ]]; then policy=fallback; fi\n',
+            'if [[ "${FORK}" == true ]]; then policy=fallback; fi\n          policy=fallback\n',
+        ),
+        (ci, '--policy "${policy}")"', '--policy "${policy}" || echo scratch)"'),
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(rel, old, new)
+        ), new
+    # Round 7: a block_snapshot proof must not restore mount caches (a cached .deb hides the mirror).
+    dance_if = "        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.block_snapshot) }}\n"
+    assert any(
+        "skipped on a block_snapshot dispatch" in e
+        for e in errors_for(ci, dance_if, "")
+    )
+    # Round 3: the whole workflow is pinned (triggers, permissions, env), and so is the CI build step.
+    pkg = "  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n"
+    for rel, old, new in (
+        (wf, "on:\n", "on:\n  push:\n"),
+        (wf, "permissions: {}\n", "permissions: write-all\n"),
+        (
+            wf,
+            pkg,
+            "  # MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n  MIRROR_PACKAGE: ghcr.io/x/y\n",
+        ),
+        (
+            ci,
+            "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}\n",
+            "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}\n            APT_MIRROR_IMAGE=scratch\n",
+        ),
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(rel, old, new)
+        ), new
+    # Comments are not part of the pinned text.
+    assert (
+        errors_for(wf, "    name: Publish\n", "    name: Publish\n    # a note\n") == []
+    )
+    # ONBUILD, exec form, and a comment inside a continuation still count as apt RUNs.
+    for extra in (
+        "ONBUILD RUN apt-get install -y make\n",
+        'RUN ["apt-get", "install", "-y", "make"]\n',
+        "RUN echo hi \\\n    # c\n    && apt-get install -y curl\n",
+    ):
+        assert any(
+            "bind-mount" in e
+            for e in errors_for(
+                df,
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
+            )
+        ), extra

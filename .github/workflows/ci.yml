@@ -21,6 +21,11 @@ on:
         required: false
         default: false
         type: boolean
+      block_snapshot:
+        description: Hermetic apt proof (G26) - block the Ubuntu archives and skip the layer cache, so apt must use the mirror
+        required: false
+        default: false
+        type: boolean
       mount_cache_save:
         description: Save the BuildKit mount caches (apt, apt-llvm, apt indexes, uv); one save per ISO week key from this dispatch ref (main pushes always save)
         required: false
@@ -393,7 +398,10 @@ jobs:
       # Mount archives are opportunistic. If the layer cache hits a cache-using RUN,
       # BuildKit may leave that mount empty; actions/cache skips a save with no files.
       # Do not disable layer reuse only to force an expensive cache warm-up (only the cold_image_build dispatch input does).
+      # A block_snapshot proof starts from empty mount caches: a restored .deb would be used without
+      # touching the mirror, so the proof would not show the mirror holds every package (G26).
       - name: Restore BuildKit cache mounts
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.block_snapshot) }}
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723  # v3.4.0
         with:
           builder: ${{ steps.buildx.outputs.name }}
@@ -465,6 +473,23 @@ jobs:
             --max-console-frames 62 \
             </dev/null 2>/dev/null
 
+      # G26 (D87): apt installs from the private, digest-pinned apt mirror. This repository's builds must
+      # pull it; a fork pull request (no package access) falls back to the pinned snapshot with a warning,
+      # never to an unpinned archive.
+      - name: Resolve the apt mirror
+        id: apt-mirror
+        env:
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          policy=require
+          if [[ "${FORK}" == true ]]; then policy=fallback; fi
+          image="$(bash docker/ubuntu/apt-mirror-image.sh --policy "${policy}")"
+          if [[ "${image}" == scratch ]]; then
+            echo "::warning::no access to the private apt mirror (fork pull request); apt installs from the pinned snapshot"
+          fi
+          echo "image=${image}" >> "${GITHUB_OUTPUT}"
+
       # Mirrors tasks/container/up (same Dockerfile, repo-root context, no pc-only DOTFILES_APT_CACHE).
       - name: Build docker/ubuntu/Dockerfile
         id: image
@@ -473,12 +498,15 @@ jobs:
           BUILDKIT_PROGRESS: plain
         with:
           context: .
+          build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}
+          # block_snapshot dispatch: cold build with the Ubuntu archives unreachable (the mirror must serve apt).
+          add-hosts: ${{ inputs.block_snapshot && 'snapshot.ubuntu.com:0.0.0.0,archive.ubuntu.com:0.0.0.0,security.ubuntu.com:0.0.0.0,ports.ubuntu.com:0.0.0.0' || '' }}
+          no-cache: ${{ github.event_name == 'workflow_dispatch' && (inputs.block_snapshot || inputs.cold_image_build) }}
           file: docker/ubuntu/Dockerfile
           platforms: ${{ matrix.platform }}
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
-          no-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.cold_image_build }}
           # ignore-error: a failed export must not fail a built image (BuildKit honours it on cache-to only).
           cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}
 

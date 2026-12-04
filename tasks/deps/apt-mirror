@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+#MISE description="Capture, verify and pin the hermetic apt mirror (G26, D87): the pinned snapshot's signed indexes plus every .deb the image build installs"
+#USAGE arg "<action>" help="capture: build docker/apt-mirror for --arch into --out and verify it; verify: check a captured tree and write SHA256SUMS; publish: verify --amd64 and --arm64 and push them as the multi-arch mirror (the local path; CI uses apt-mirror.yml); pin: set APT_MIRROR_IMAGE to --digest; check: fail unless APT_MIRROR_IMAGE matches APT::Snapshot" {
+#USAGE   choices "capture" "verify" "publish" "pin" "check"
+#USAGE }
+#USAGE flag "--amd64 <dir>" help="publish: the verified amd64 mirror tree"
+#USAGE flag "--arm64 <dir>" help="publish: the verified arm64 mirror tree"
+#USAGE flag "--dry-run" help="publish: build the OCI index into a local tar and print its digest; no login, no visibility check, no push"
+#USAGE flag "--arch <arch>" help="capture: amd64 or arm64" {
+#USAGE   choices "amd64" "arm64"
+#USAGE }
+#USAGE flag "--out <dir>" help="capture/verify: the mirror tree (capture writes <dir>; it must not exist yet)"
+#USAGE flag "--digest <digest>" help="pin: the published multi-arch index digest, sha256:<64 hex>"
+#USAGE flag "--builder <name>" help="capture: docker buildx builder (default: the current one)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+lib_dir="${repo_root}/unix/home/.config/mise/lib"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
+		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "deps:apt-mirror: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+py() {
+	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.mirror import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "$@"
+}
+
+abs() {
+	case "$1" in
+	/*) printf '%s\n' "$1" ;;
+	*) printf '%s\n' "${caller_cwd}/$1" ;;
+	esac
+}
+
+action="${usage_action:?}"
+case "${action}" in
+check) exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.mirror import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" check --repo "${repo_root}" ;;
+pin)
+	[[ -n ${usage_digest:-} ]] || {
+		echo "deps:apt-mirror pin: --digest is required" >&2
+		exit 2
+	}
+	py pin --repo "${repo_root}" --digest "${usage_digest}"
+	;;
+verify)
+	[[ -n ${usage_out:-} ]] || {
+		echo "deps:apt-mirror verify: --out is required" >&2
+		exit 2
+	}
+	py verify "$(abs "${usage_out}")"
+	;;
+capture)
+	[[ -n ${usage_arch:-} && -n ${usage_out:-} ]] || {
+		echo "deps:apt-mirror capture: --arch and --out are required" >&2
+		exit 2
+	}
+	out="$(abs "${usage_out}")"
+	if [[ -e ${out} ]]; then
+		echo "deps:apt-mirror capture: ${out} already exists; capture into a new directory" >&2
+		exit 2
+	fi
+	packages="$(py llvm-packages --repo "${repo_root}")"
+	builder=()
+	[[ -z ${usage_builder:-} ]] || builder=(--builder "${usage_builder}")
+	# The keyring comes from the same digest-pinned base the build trusts (verify needs it on
+	# hosts without ubuntu-keyring, such as macOS).
+	keyring_dir="$(mktemp -d)"
+	trap 'rm -rf "${keyring_dir}"' EXIT
+	docker buildx build ${builder[@]+"${builder[@]}"} -f "${repo_root}/docker/apt-mirror/Dockerfile" \
+		--platform "linux/${usage_arch}" --build-arg "LLVM_STAGE_PACKAGES=${packages}" \
+		--target keyring --output "type=local,dest=${keyring_dir}" "${repo_root}"
+	docker buildx build ${builder[@]+"${builder[@]}"} -f "${repo_root}/docker/apt-mirror/Dockerfile" \
+		--platform "linux/${usage_arch}" --build-arg "LLVM_STAGE_PACKAGES=${packages}" \
+		--target export --output "type=local,dest=${out}" "${repo_root}"
+	DEPS_APT_PIN_KEYRING_UBUNTU="${keyring_dir}/ubuntu-archive-keyring.gpg" py verify "${out}"
+	;;
+publish)
+	# The local twin of apt-mirror.yml's publish job, for a one-time seed pushed by the owner: same
+	# verification, same Dockerfile.publish, same PRIVATE check before and after the push (a 404 or a
+	# public package fails). The registry login lives only in a throwaway DOCKER_CONFIG built from
+	# `gh auth token` (which needs write:packages); no token is printed or stored elsewhere.
+	[[ -n ${usage_amd64:-} && -n ${usage_arm64:-} ]] || {
+		echo "deps:apt-mirror publish: --amd64 and --arm64 are required" >&2
+		exit 2
+	}
+	package="$(py image-repo)"
+	pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' "${repo_root}/unix/home/.config/mise/assets/container/apt-snapshot.conf")"
+	[[ ${pin} =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || {
+		echo "deps:apt-mirror publish: no APT::Snapshot pin" >&2
+		exit 1
+	}
+	work="$(mktemp -d)"
+	trap 'rm -rf "${work}"' EXIT
+	# Build on the current docker context's own daemon (its default docker-driver builder), with a
+	# throwaway DOCKER_CONFIG: the registry login below never touches the owner's credential store.
+	user_config="${DOCKER_CONFIG:-${HOME}/.docker}"
+	# Only the daemon address carries into the throwaway config, so a TLS-authenticated daemon (its
+	# certificates live in the context or in DOCKER_CERT_PATH) is refused instead of half-working.
+	if [[ -n ${DOCKER_TLS_VERIFY:-}${DOCKER_CERT_PATH:-} ]] ||
+		[[ -z ${DOCKER_HOST:-} && "$(docker context inspect --format '{{len .TLSMaterial}}')" != 0 ]]; then
+		echo "deps:apt-mirror publish: TLS-authenticated docker daemons are not supported; use a unix-socket or ssh:// context" >&2
+		exit 1
+	fi
+	DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
+	export DOCKER_HOST DOCKER_CONFIG="${work}/docker-config"
+	unset DOCKER_CONTEXT
+	mkdir -p "${DOCKER_CONFIG}"
+	printf '{"auths":{}}\n' >"${DOCKER_CONFIG}/config.json"
+	[[ ! -d "${user_config}/cli-plugins" ]] || ln -s "${user_config}/cli-plugins" "${DOCKER_CONFIG}/cli-plugins"
+	docker buildx build -f "${repo_root}/docker/apt-mirror/Dockerfile" --build-arg LLVM_STAGE_PACKAGES=unused \
+		--target keyring --output "type=local,dest=${work}/keyring" "${repo_root}"
+	for a in amd64 arm64; do
+		var="usage_${a}"
+		tree="$(abs "${!var}")"
+		if ! grep -qx "snapshot=${pin}" "${tree}/.dotfiles-apt-mirror" 2>/dev/null || ! grep -qx "arch=${a}" "${tree}/.dotfiles-apt-mirror"; then
+			echo "deps:apt-mirror publish: ${tree} is not the ${a} mirror for ${pin}" >&2
+			exit 1
+		fi
+		DEPS_APT_PIN_KEYRING_UBUNTU="${work}/keyring/ubuntu-archive-keyring.gpg" py verify "${tree}"
+		cp -R "${tree}" "${work}/${a}"
+		# Same modes as the CI publish job, whatever the capture host's umask.
+		find "${work}/${a}" -type d -exec chmod 0755 {} + && find "${work}/${a}" -type f -exec chmod 0644 {} +
+	done
+	epoch="$("${venv_py}" -I -B -c 'import datetime,sys; print(int(datetime.datetime.strptime(sys.argv[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()))' "${pin}")"
+	# shellcheck disable=SC2054 # the commas are --platform's list, not array separators
+	build=(docker buildx build --platform linux/amd64,linux/arm64 -f "${repo_root}/docker/apt-mirror/Dockerfile.publish"
+		--provenance=false --sbom=false --metadata-file "${work}/meta.json")
+	digest_of() { "${venv_py}" -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "${work}/meta.json"; }
+	if [[ -n ${usage_dry_run:-} ]]; then
+		SOURCE_DATE_EPOCH="${epoch}" "${build[@]}" \
+			--output "type=oci,dest=${work}/mirror.tar,name=${package}:${pin},rewrite-timestamp=true,oci-mediatypes=true" "${work}"
+		echo "dry run: ${package}:${pin}@$(digest_of) (not pushed)"
+		exit 0
+	fi
+	if ! auth="$(gh auth status --hostname github.com 2>&1)"; then
+		echo "deps:apt-mirror publish: gh is not logged in to github.com (gh auth status failed)" >&2
+		exit 1
+	fi
+	scopes="$(printf '%s\n' "${auth}" | sed -n "s/.*Token scopes: //p")"
+	[[ ${scopes} == *"'write:packages'"* ]] || {
+		echo "deps:apt-mirror publish: the gh token lacks write:packages; run: gh auth refresh --hostname github.com --scopes write:packages" >&2
+		exit 1
+	}
+	user="$(gh api user --jq .login)"
+	vis() { GITHUB_TOKEN="$(gh auth token --hostname github.com)" python3 -I -B "${repo_root}/tasks/py/ghcr_visibility.py" visibility --package "${package}" --expect private; }
+	echo "== visibility before the push"
+	vis
+	gh auth token --hostname github.com | docker login ghcr.io --username "${user}" --password-stdin
+	rc=0
+	SOURCE_DATE_EPOCH="${epoch}" "${build[@]}" \
+		--output "type=image,name=${package}:${pin},push=true,rewrite-timestamp=true,oci-mediatypes=true" "${work}" || rc=$?
+	if [[ ${rc} -eq 0 ]]; then
+		digest="$(digest_of)" || rc=1
+		[[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]] || rc=1
+		[[ ${rc} -ne 0 ]] || docker buildx imagetools inspect "${package}:${pin}@${digest}" || rc=$?
+	fi
+	docker logout ghcr.io >/dev/null 2>&1 || true
+	echo "== visibility after the push"
+	if ! vis; then
+		echo "deps:apt-mirror publish: the package is not private after the push; set it private now" >&2
+		exit 1
+	fi
+	[[ ${rc} -eq 0 ]] || exit "${rc}"
+	echo "published: ${package}:${pin}@${digest}"
+	echo "pin it: mise run deps:apt-mirror pin --digest ${digest}"
+	;;
+esac
