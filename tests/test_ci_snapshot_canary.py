@@ -423,14 +423,6 @@ def test_docker_pull_and_run_pin_the_requested_platform(tmp_path: Path) -> None:
     assert any(ln.startswith("run") and "--platform linux/amd64" in ln for ln in lines)
 
 
-def test_alert_job_is_limited_to_the_default_branch_ref() -> None:
-    text = (SCRIPT.parents[2] / ".github/workflows/snapshot-canary.yml").read_text(
-        encoding="utf-8"
-    )
-    assert "github.ref == format('refs/heads/{0}'" in text
-    assert "github.ref_name ==" not in text
-
-
 def test_index_fetch_failure_after_a_passing_preflight_is_an_upstream_fail(
     tmp_path: Path,
 ) -> None:

@@ -149,6 +149,15 @@ Keep out of committed files: secrets, private hostnames, `/Users` paths. Never p
 env vars or secrets, use `set -x`, mutate mise install dirs (set `MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0` in probes), bypass hooks with
 `--no-verify`, or weaken a safety setting. Commit only; propose live host or settings changes to the lead.
 
+## Reporting to a Claude tab
+
+Never type into a Claude Code tab with `hc send` or `agent-send`: a focused
+background-subagent view swallows the text instead of the main thread, and
+`agent-send` refuses with exit 66. Report by pointer file. Write the report to a
+file, run `agent-send <lead-tab> --file <path>` (it defers the file to
+`agent-inbox` and prints `DELIVERY-DEFERRED`), and the shepherd relays it to the
+lead with `SendMessage`. A Claude sender uses `SendMessage` directly.
+
 ## 10. Report
 
 End with a concise report holding:
