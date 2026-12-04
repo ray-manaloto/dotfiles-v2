@@ -1496,13 +1496,16 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
     assert merged_q["quota"]["gemini-5h"]["remaining_fraction"] == 0.65
 
     # Benchmark latency across 10 invocations:
-    # - Always verify child CPU time (user+sys) < 25ms/call (contention-invariant).
+    # - Always verify the median call's child CPU time (user+sys) < 25ms. Contention (cache and
+    #   TLB misses, SMT sharing, frequency drops) inflates a few calls, which skews a mean but
+    #   not the median, while a regression on most calls raises the median.
     # - In isolated runs (no PYTEST_XDIST_WORKER), strictly require wall-clock median < 25ms.
     # - Under parallel xdist load, allow OS scheduler jitter up to 75ms wall-clock median.
     timings_ms: list[float] = []
+    cpu_ms: list[float] = []
     load_before = os.getloadavg()[0]
-    ru_before = resource.getrusage(resource.RUSAGE_CHILDREN)
     for _ in range(10):
+        ru_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         t0 = time.perf_counter()
         subprocess.run(
             [str(AGY_STATUSLINE)],
@@ -1515,15 +1518,19 @@ def test_agy_statusline_atomic_output_cache_and_sub25ms_latency(tmp_path: Path) 
             check=True,
         )
         timings_ms.append((time.perf_counter() - t0) * 1000.0)
-    ru_after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    cpu_per_call_ms = (
-        (ru_after.ru_utime - ru_before.ru_utime)
-        + (ru_after.ru_stime - ru_before.ru_stime)
-    ) * 100.0
+        ru_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        cpu_ms.append(
+            (
+                (ru_after.ru_utime - ru_before.ru_utime)
+                + (ru_after.ru_stime - ru_before.ru_stime)
+            )
+            * 1000.0
+        )
+    cpu_per_call_ms = sorted(cpu_ms)[len(cpu_ms) // 2]
     timings_ms.sort()
     median_ms = timings_ms[len(timings_ms) // 2]
     assert cpu_per_call_ms < 25.0, (
-        f"agy-statusline child CPU {cpu_per_call_ms:.2f}ms >= 25ms"
+        f"agy-statusline median-call child CPU {cpu_per_call_ms:.2f}ms >= 25ms ({cpu_ms})"
     )
     # The wall-clock median catches blocking latency (sleeps, I/O) that CPU time cannot
     # see, but it only means something on a quiet host. Above 0.7 load per core the
