@@ -234,6 +234,7 @@ one `PASS`/`FAIL` line per step and exits 1 unless all pass (a failed sync stops
 `--no-sync` checks the guest as it is and refuses `--sha`.
 
 ```sh
+MAIN_SHA="$(git -C ~/dev/github/ray-manaloto/dotfiles-v2 rev-parse origin/main)"
 mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset project-preset \
   --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha "$MAIN_SHA"
 ```
