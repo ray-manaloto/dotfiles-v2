@@ -112,6 +112,8 @@ To update a running project guest in place, run
 pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
 and leased checkout at `/project`, pauses the guest while updating its workspace volume,
 then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
+If bootstrap fails, the workspace stays on the selected revision. Correct the reported
+error and retry the pinned sync command in the diagnostic to finish applying that revision.
 
 Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run

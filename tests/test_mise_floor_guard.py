@@ -20,7 +20,7 @@ SCRIPTS = [
 CALLS = {
     "tasks/pc/sync": 'mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up',
     "tasks/vm/sync": 'mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up',
-    "tasks/container/sync": "mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up",
+    "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"',
     "tasks/hub/up": 'mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up',
 }
 # The first guest mise use that the guard must precede.

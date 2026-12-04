@@ -66,8 +66,14 @@ remember_workspace() {
 }
 
 restore_workspace() {
-	local current original target_ref="refs/heads/${ref}"
+	local current original head branch dirty target_ref="refs/heads/${ref}"
 	current="$(workspace_target_tip)" || return 1
+	head="$(project_workspace_git rev-parse --verify HEAD)" || return 1
+	branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
+	if [[ ${head} == "${workspace_before}" && ${branch} == "${workspace_branch}" && ${current} == "${workspace_target_before}" ]]; then
+		dirty="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=no)" || return 1
+		[[ -z ${dirty} ]] && return 0
+	fi
 	if [[ ${current} != "${workspace_target_before}" && ${current} != "${workspace_sha}" ]]; then
 		echo "project guest: ${target_ref} changed unexpectedly; refusing rollback" >&2
 		return 1
@@ -116,7 +122,7 @@ sync_project_workspace() {
 				fi
 			fi
 			# Fetch from the expected repository, never from whatever origin the guest configured.
-			g -C /workspace fetch -q "$1" "$2"
+			if [ "$6" != true ]; then g -C /workspace fetch -q "$1" "$2"; fi
 			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
 			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
 			# lacks (they would survive only in the reflog).
@@ -140,6 +146,9 @@ sync_project_workspace() {
 			fi
 			[ "$5" = check ] && exit 0
 			g -C /workspace checkout --no-overwrite-ignore -q -B "$2" "$target"
+		elif [ "$6" = true ]; then
+			echo "project guest: expected an existing /workspace checkout" >&2
+			exit 1
 		elif [ -n "$(ls -A /workspace)" ]; then
 			echo "project guest: /workspace volume is not empty and not a checkout" >&2
 			exit 1
@@ -149,7 +158,7 @@ sync_project_workspace() {
 			g clone -q -b "$2" "$1" /workspace
 		fi
 		[ -z "$3" ] || g -C /workspace checkout --no-overwrite-ignore -q -B "$2" "$3"
-	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" "${mode}" </dev/null
+	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" "${mode}" "${workspace_offline:-false}" </dev/null
 }
 
 require_project_volume() {

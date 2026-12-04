@@ -95,7 +95,7 @@ bootstrap_phase2() {
 		    exit 5
 		  fi
 		}
-		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml container:up
+		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"
 		# mise-floor-guard:end
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
@@ -113,7 +113,7 @@ bootstrap_phase2() {
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		MISE_YES=1 mise -C /workspace deps uv
-	' bash "${repo_url}" "${expect_sha}" "${rollback}"
+	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}"
 }
 
 slug_repo="ray-manaloto/dotfiles-v2"
@@ -186,8 +186,6 @@ sync_project() {
 		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
 	done
 	check_project_checkout "${pc_docker[@]}"
-	"${pc_docker[@]}" pause "${guest_id}" >/dev/null
-	paused=true
 	project_workspace_git fetch -q "${repo_url}" "${ref}"
 	fetched="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')"
 	workspace_sha="${sha:-${fetched}}"
@@ -199,13 +197,23 @@ sync_project() {
 	[[ ${blob} == "${policy_blob}" ]] || {
 		echo "container:sync: selected revision has a different runtime policy" >&2; return 1
 	}
+	"${pc_docker[@]}" pause "${guest_id}" >/dev/null
+	paused=true
+	local workspace_offline
+	# shellcheck disable=SC2034 # consumed by sync_project_workspace
+	workspace_offline=true
 	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
 	remember_workspace "${rollback_image}"
 	sync_project_workspace apply "${rollback_image}" "${pc_docker[@]}"
 	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
 	paused=false
-	bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
 	workspace_before=""
+	local rc=0
+	bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
+	if ((rc)); then
+		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error rerun container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
+		return "${rc}"
+	fi
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
 }
 

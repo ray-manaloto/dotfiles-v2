@@ -39,7 +39,9 @@ def test_guest_port_doctor_rejects_collisions(field: str) -> None:
     assert "conflicting Tailscale guest port reservations" in result.stderr
 
 
-@pytest.mark.parametrize("start", ["absent", "existing", "same", "detached", "moved"])
+@pytest.mark.parametrize(
+    "start", ["absent", "existing", "same", "detached", "moved", "locked"]
+)
 def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> None:
     script = "\n".join(
         [
@@ -68,6 +70,13 @@ def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> N
             old_head=$(git rev-parse --symbolic-full-name HEAD)
             workspace_sha=$upgrade
             remember_workspace fixture
+            if [[ $1 == locked ]]; then
+                touch .git/index.lock
+                if git checkout -q -B release "$upgrade"; then exit 1; fi
+                restore_workspace
+                [[ -f .git/index.lock && $(git rev-parse HEAD) == "$before" ]]
+                exit
+            fi
             git checkout -q -B release "$upgrade"
             if [[ $1 == moved ]]; then
                 git commit -qm unexpected --allow-empty
