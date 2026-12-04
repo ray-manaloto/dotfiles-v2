@@ -56,7 +56,8 @@ REMOTE_LIST_TIMEOUT_S = 180
 
 def remote_list_timeout() -> int:
     raw = os.environ.get(REMOTE_LIST_TIMEOUT_ENV, "")
-    return int(raw) if raw.isdigit() and int(raw) > 0 else REMOTE_LIST_TIMEOUT_S
+    ok = raw.isascii() and raw.isdigit() and int(raw) > 0
+    return int(raw) if ok else REMOTE_LIST_TIMEOUT_S
 
 
 def split_ref(source: str) -> tuple[str, str]:

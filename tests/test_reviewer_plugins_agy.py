@@ -439,7 +439,7 @@ def test_codex_state_keeps_a_timed_out_local_marketplace_fatal(monkeypatch) -> N
 
 
 @pytest.mark.parametrize(
-    ("env", "remote"), [("7", 7), ("", 180), ("0", 180), ("x", 180)]
+    ("env", "remote"), [("7", 7), ("", 180), ("0", 180), ("x", 180), ("\u00b2", 180)]
 )
 def test_remote_catalog_read_uses_its_own_bound(monkeypatch, env, remote) -> None:
     lib = _lib()
