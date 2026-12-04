@@ -320,6 +320,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List(".dockerignore", "docker/**")
     check = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
   }
+  ["apt-mirror-pin"] = new Step {
+    glob =
+      List(
+        "docker/**",
+        "unix/home/.config/mise/assets/container/**",
+        ".github/workflows/apt-mirror.yml",
+        ".github/workflows/ci.yml",
+        "tasks/py/doctor_checks.py",
+        "tasks/py/ghcr_visibility.py",
+        "tasks/deps/apt-mirror",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
+  }
   ["image-build-cache"] = new Step {
     glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
@@ -805,7 +818,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pytest"] = (pytestStep) {
     stdin = "{{hook_stdin}}"
     check =
-      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || uv run --offline --locked pytest -n auto"
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || python3 -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
   }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
@@ -816,6 +829,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
+  ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]

@@ -319,6 +319,54 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
         assert any("build skipped" in label for label in labels) is (not rebuild)
 
 
+@pytest.mark.parametrize(
+    "mirror_arg,rebuild",
+    [
+        ("pinned", False),  # the recipe's own digest-pinned apt mirror (G26)
+        (
+            "scratch",
+            False,
+        ),  # no package access: the same pinned packages from the snapshot
+        ("ghcr.io/x/other@sha256:" + "c" * 64, True),  # any other mirror is a new input
+    ],
+)
+def test_apt_mirror_build_arg_reuse(lk: Env, mirror_arg: str, rebuild: bool) -> None:
+    pinned = (
+        "ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:"
+        + "b" * 64
+    )
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        f"ARG APT_MIRROR_IMAGE={pinned}\n"
+        + recipe.read_text()
+        + "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n"
+        "FROM mise AS build\n"
+        "RUN --mount=type=bind,from=apt-mirror,target=/mirror true\n"
+    )
+    git(lk.root, "add", "docker/ubuntu/Dockerfile")
+    git(lk.root, "commit", "-qm", "mirror recipe")
+    lk.record_build()
+    for target in ("pc",):
+        path = lk.state / f"dotfiles-v2/inventory/buildx-{target}.metadata.json"
+        meta = json.loads(path.read_text())
+        meta["buildx.build.provenance"]["invocation"]["parameters"]["root"]["request"][
+            "args"
+        ]["build-arg:APT_MIRROR_IMAGE"] = (
+            pinned if mirror_arg == "pinned" else mirror_arg
+        )
+        path.write_text(json.dumps(meta))
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+    with (lk.root / "README.md").open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", "README.md")
+    git(lk.root, "commit", "-qm", "docs only")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"] is rebuild
+
+
 @pytest.mark.parametrize("target,key", [("ctr-pc", "pc"), ("ctr-mac", "mac")])
 @pytest.mark.parametrize("pending", [False, True])
 def test_a_pending_recreate_forces_up_despite_unchanged_image_inputs(

@@ -71,7 +71,7 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. It runs
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
-  can still run independently. CI runs its own checks.
+  run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.
 - Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
   hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.

@@ -11,7 +11,9 @@
 #     1-3 minutes, and one .deb's full retry budget is about 7.5 minutes even with stalled
 #     connections), and
 #   - on failure, prints "snapshot.ubuntu.com <pin> unavailable (...); retry later" only when the
-#     output shows a snapshot fetch failure, or the deadline fired before apt finished downloading.
+#     output shows a snapshot fetch failure, or the deadline really fired (elapsed >= deadline, not a
+#     command that exits 124 by itself) while every pending download was on the snapshot pin.
+#     A deadline with other hosts pending prints "apt deadline exceeded (<hosts>)" and keeps exit 124.
 #     Any other failure (a missing pinned version, a dpkg error) keeps its own message and exit code.
 #
 # Usage: apt-snapshot-guard.sh <apt-snapshot.conf> <command> [args...]
@@ -54,17 +56,36 @@ if [ -n "${failed}" ]; then
 	echo "apt-snapshot-guard:   ${failed#*Failed to fetch }" >&2
 	exit 1
 fi
-# timeout exits 124 when the deadline fired, or 137 when the -k grace kill followed it. A 137 before
-# the deadline is an OOM or external kill, not a deadline hit.
-if [ "${rc}" -eq 124 ] || { [ "${rc}" -eq 137 ] && [ "${elapsed}" -ge "${deadline}" ]; }; then
-	# Blame the snapshot only when apt was still downloading: Get/Ign/Err fetch lines after the last
-	# "Fetched" summary (or anywhere, if none yet). apt-get update prints its own "Fetched" before the
-	# install downloads; "Hit:" (a warm lists cache) is not a download.
+# timeout exits 124 when the deadline fired, or 137 when the -k grace kill followed it. Either counts
+# as a deadline hit only when the time really elapsed: a command that returns 124 by itself, or a
+# 137 from an OOM or external kill before the deadline, keeps its own code and message.
+if { [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; } && [ "${elapsed}" -ge "${deadline}" ]; then
+	# Pending downloads are the Get/Ign/Err fetch lines after the last "Fetched" summary (or anywhere,
+	# if none yet). apt-get update prints its own "Fetched" before the install downloads; "Hit:" (a
+	# warm lists cache) is not a download. Name the snapshot only when every pending fetch is on the
+	# snapshot host under this pin (also in the DOTFILES_APT_CACHE http://HTTPS///host/ form);
+	# otherwise report the real hosts and keep the exit code.
 	last="$(grep -n 'Fetched [0-9]' "${log}" | tail -n 1 | cut -d: -f1)"
-	if grep -qE '(^|[[:space:]])(Get|Ign|Err):[0-9]+ ' < <(tail -n "+$((${last:-0} + 1))" "${log}"); then
-		echo "apt-snapshot-guard: snapshot.ubuntu.com ${pin} unavailable (too slow: apt still downloading after the ${deadline}s deadline); retry later" >&2
-		exit 1
+	pending="$(tail -n "+$((${last:-0} + 1))" "${log}" | sed -nE 's/^(.*[[:space:]])?(Get|Ign|Err):[0-9]+ ([^ ]+).*/\3/p')"
+	if [ -n "${pending}" ]; then
+		# an unreadable pin never claims the snapshot (nothing matches the empty pattern)
+		snap_re="^$"
+		if [[ ${pin} =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+			snap_re="^[a-z]+://(HTTPS///)?snapshot\\.ubuntu\\.com(:[0-9]+)?/([^ ]*/)?${pin}(/|\$)"
+		fi
+		if ! grep -qvE "${snap_re}" <<<"${pending}"; then
+			echo "apt-snapshot-guard: snapshot.ubuntu.com ${pin} unavailable (too slow: apt still downloading after the ${deadline}s deadline); retry later" >&2
+			exit 1
+		fi
+		hosts="$(sed -E 's#^[a-z]+://(HTTPS///)?##; s#[:/].*##' <<<"${pending}" | sort -u | paste -sd, - | sed 's/,/, /g')"
+		if [[ ${hosts} == *snapshot.ubuntu.com* ]]; then
+			verdict="cannot tell which host stalled"
+		else
+			verdict="not a snapshot failure"
+		fi
+		echo "apt-snapshot-guard: apt deadline exceeded (${hosts}) after the ${deadline}s deadline; ${verdict}" >&2
+	else
+		echo "apt-snapshot-guard: command exceeded the ${deadline}s deadline while apt was not downloading; not a snapshot failure" >&2
 	fi
-	echo "apt-snapshot-guard: command exceeded the ${deadline}s deadline while apt was not downloading; not a snapshot failure" >&2
 fi
 exit "${rc}"

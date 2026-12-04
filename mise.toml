@@ -318,6 +318,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
 
+[doctor.checks.apt-mirror-pin]
+description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
+hint = "After moving APT::Snapshot, run the apt-mirror workflow and `mise run deps:apt-mirror pin --digest <sha256:...>`; keep the /mirror bind mount and apt-sources.sh on every apt RUN. Details: `mise run doctor:explain apt-mirror-pin`."
+
 [doctor.checks.git-index-locks]
 description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has a stale index.lock"
 timeout = "60s"
@@ -900,6 +906,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
 timeout = "30s"
 hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
+# Warn-only like host-dns.
+[doctor.checks.host-load]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the 1-minute load average is at most 2x the core count; on failure names the busiest worktrees"
+run = "python3 -I -B tasks/py/doctor_checks.py host-load"
+timeout = "60s"
+hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, always deny direct pushes, and never allow one"
 timeout = "60s"
@@ -911,6 +924,12 @@ description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Cl
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py skills-6harness-parity"
 hint = "Run `mise run bootstrap:skills` and keep canonical skills under unix/home/.agents/skills/. Details: `mise run doctor:explain skills-6harness-parity`."
+
+[doctor.checks.mise-outdated-coverage]
+description = "Every configured tool resolves a latest version, so `mise outdated` never prints \"Could not check\""
+run = "python3 -I -B tasks/py/doctor_checks.py mise-outdated-coverage"
+timeout = "180s"
+hint = "Give the tool a version source: a registry/aqua backend, or for `http:` tools version_list_url plus version_json_path or version_regex. Details: `mise run doctor:explain mise-outdated-coverage`."
 
 [doctor.checks.python-ca-bundle]
 description = "Every python3 on PATH has a CA bundle (probed without SSL_CERT_FILE; a set, non-empty SSL_CERT_FILE passes with a note)"
