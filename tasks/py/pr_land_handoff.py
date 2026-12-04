@@ -40,6 +40,7 @@ def landing_environment():
         "SHIPKIT_LAND_PARENT",
         "SHIPKIT_LAND_WORKTREE",
         "PLAN_ID",
+        "DOTFILES_LOCKSTEP_HOLD",
         "GH_HOST",
         "SSH_AUTH_SOCK",
         "SSL_CERT_FILE",
@@ -103,13 +104,38 @@ def prepare(main, args):
     root = git(".", "rev-parse", "--show-toplevel")
     head = git(root, "rev-parse", "HEAD")
     branch = git(root, "symbolic-ref", "--short", "HEAD")
-    requested = str(number(args[args.index("--pr") + 1])) if "--pr" in args else branch
+    if "--pr" in args:
+        requested = number(args[args.index("--pr") + 1])
+    else:
+        matches = json.loads(
+            output(
+                "shipkit-land-gh",
+                "pr",
+                "list",
+                "--state",
+                "merged",
+                "--head",
+                branch,
+                "--base",
+                "main",
+                "--json",
+                "number,headRefOid",
+                cwd=root,
+            )
+        )
+        numbers = [
+            number(row["number"]) for row in matches if row["headRefOid"] == head
+        ]
+        if len(numbers) != 1:
+            raise ValueError("could not identify one merged PR for this worktree head")
+        requested = numbers[0]
+        args = [*args, "--pr", str(requested)]
     view = json.loads(
         output(
             "shipkit-land-gh",
             "pr",
             "view",
-            requested,
+            str(requested),
             "--json",
             "number,state,headRefName,headRefOid,baseRefName,mergeCommit,commits",
             cwd=root,
@@ -143,6 +169,7 @@ def prepare(main, args):
             "branch": branch,
             "plan": plan,
             "args": args,
+            "lockstep_hold": os.environ.get("DOTFILES_LOCKSTEP_HOLD", ""),
             "status": "prepared",
             "report": True,
             "learn_verified": "--skip-learn-check" not in args,
@@ -160,7 +187,10 @@ def prepare(main, args):
                 for k in ("main", "root", "head", "merge", "branch")
             ):
                 raise ValueError(f"conflicting existing land record {path}")
-            return path
+            if prior["status"] in {"prepared", "running"}:
+                raise ValueError("a handoff already exists; use --resume from main")
+            if prior["status"] == "success":
+                return path
         check_handoff_data(json.dumps(record))
         write_json(path, record)
     return path
@@ -272,6 +302,8 @@ def finish(record, binary, log, path):
 def work(path, binary, report):
     with claim(path):
         record = json.loads(path.read_text())
+        if record.get("lockstep_hold"):
+            os.environ.setdefault("DOTFILES_LOCKSTEP_HOLD", record["lockstep_hold"])
         if record["status"] == "success" and not record.get("notification_error"):
             return 0
         with path.with_suffix(".log").open("a", buffering=1) as log:
@@ -345,6 +377,7 @@ def main(mode, target, binary, *args):
         "XDG_CONFIG_HOME",
         "GH_HOST",
         "SSH_AUTH_SOCK",
+        "DOTFILES_LOCKSTEP_HOLD",
     ):
         if os.environ.get(key):
             env.append(f"{key}={os.environ[key]}")

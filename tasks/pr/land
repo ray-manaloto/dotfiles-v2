@@ -47,7 +47,7 @@ fi
 "${shipkit_bin}" pr land ${args[@]+"${args[@]}"}
 cd "${main_root}"
 clean_env=()
-for key in HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME SSH_AUTH_SOCK MISE_ENV container; do
+for key in HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME SSH_AUTH_SOCK MISE_ENV container DOTFILES_LOCKSTEP_HOLD; do
 	[[ -z ${!key:-} ]] || clean_env+=("${key}=${!key}")
 done
 exec env -i "${clean_env[@]}" bash "${main_root}/tasks/pr/land-after" "${main_root}"

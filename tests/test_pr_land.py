@@ -21,6 +21,8 @@ case "$*" in
     printf '%s\\n' '{{"allow_auto_merge":false}}' ;;
   "api -X GET repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?head_sha={merged}&event=push"*)
     printf '%s\\n' '{{"workflow_runs":[{{"id":9,"head_sha":"{merged}","status":"completed","conclusion":"success"}}]}}' ;;
+  "pr list --state merged --head wt/fixture --base main --json number,headRefOid")
+    printf '%s\\n' '[{{"number":1,"headRefOid":"{merged}"}}]' ;;
   "pr view"*)
     printf '%s\\n' '{{"state":"MERGED","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/1","headRefName":"wt/fixture","baseRefName":"main","headRefOid":"{merged}","mergeCommit":{{"oid":"{merged}"}},"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}' ;;
   *)
@@ -316,6 +318,10 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         reviews.write_text("")
     if self_land:
         env["HC_TERMINAL_ID"] = "t2"
+    if case == "self-land":
+        env.pop("usage_pr")
+    if case in {"self-land", "in-sync"}:
+        env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc"
     if case == "self-credential":
         env.update(
             GH_TOKEN="fixture-secret", HTTPS_PROXY="http://fixture-proxy.invalid"
@@ -352,6 +358,17 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
             assert result.returncode and record["status"] == "failed"
             assert feature.exists() and not stopped.exists()
             assert "exit status 17" in trace
+            for force in ("true", "false"):
+                retry = subprocess.run(
+                    ["bash", str(feature / "tasks/pr/land")],
+                    cwd=feature,
+                    env={**env, "usage_force_live_tabs": force},
+                    capture_output=True,
+                    text=True,
+                )
+                assert retry.returncode and feature.exists() and not stopped.exists()
+                current = json.loads((result_dir / "1.json").read_text())
+                assert ("--force-live-tabs" in current["args"]) == (force == "true")
             return
         if case == "self-launch-fails":
             assert result.returncode == 4 and feature.exists() and not stopped.exists()
@@ -409,6 +426,8 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
+        if case in {"self-land", "in-sync"}:
+            assert receipt["targets"]["ctr-pc"]["status"] == "held"
     if ahead:
         assert not lockstep_state.exists()  # a refused land triggers nothing
         assert result.returncode == 3, result.stdout + result.stderr

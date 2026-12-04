@@ -29,7 +29,7 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
 
 
 def _real_tool_dirs(
-    tools: tuple[str, ...] = ("shipkit", "node", "jq", "usage", "docker"),
+    tools: tuple[str, ...] = ("shipkit", "python3", "node", "jq", "usage", "docker"),
 ) -> list[str]:
     """Real install bin dirs for mise-managed tools the tests run by name.
 
