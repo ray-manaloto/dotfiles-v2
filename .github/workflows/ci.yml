@@ -16,6 +16,11 @@ on:
         description: Expected commit when dispatched by the autofix workflow
         required: false
         type: string
+      cache_export:
+        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only; autofix never sets it)
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -220,15 +225,21 @@ jobs:
             --force-dotfiles --yes
           mise dot status --missing
 
+  # The BuildKit layer cache lives in GHCR (ghcr.io/ray-manaloto/dotfiles-v2-buildcache:image-<arch>),
+  # outside the 10 GB Actions cache, whose LRU eviction deleted blobs main's gha index still named.
+  # Readers (PRs, merge groups, plain dispatches) get packages: read and never export. Only
+  # image-build-export (a push to main, or a cache_export dispatch of main) holds packages: write;
+  # it runs the same anchored steps. Pinned by doctor image-build-cache.
   image-build:
     name: Image Build (${{ matrix.platform }})
     needs: [changes]
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && !(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
-    strategy:
+      packages: read  # pull the GHCR layer cache while the package is private
+    strategy: &image-build-strategy
       fail-fast: false
       matrix:
         include:
@@ -243,7 +254,8 @@ jobs:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
       IMAGE_PLATFORM: ${{ matrix.platform }}
       IMAGE_RUNNER: ${{ matrix.runner }}
-    steps:
+      IMAGE_CACHE_EXPORT: 'false'
+    steps: &image-build-steps
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -251,6 +263,15 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      # Readers need no login once the package is public; a failed reader login only costs the cache.
+      - name: Log in to GHCR for the layer cache
+        continue-on-error: ${{ env.IMAGE_CACHE_EXPORT != 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Record pre-build resource checkpoint
         id: checkpoint-report
@@ -322,9 +343,9 @@ jobs:
           platforms: ${{ matrix.platform }}
           push: false
           tags: dotfiles-v2:ci
-          cache-from: type=gha,scope=${{ matrix.scope }}
-          # PR-ref exports compete with main's indexes for the repository cache quota.
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}
+          cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
+          # ignore-error: a failed export must not fail a built image (BuildKit honours it on cache-to only).
+          cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}
 
       - name: Stop sampling
         cancel: sampler
@@ -438,7 +459,7 @@ jobs:
         timeout-minutes: 1
         env:
           BUILD_REF: ${{ fromJSON(steps.image.outputs.metadata || '{}')['buildx.build.ref'] }}
-          CACHE_EXPORT_CONFIGURED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          CACHE_EXPORT_CONFIGURED: ${{ env.IMAGE_CACHE_EXPORT == 'true' }}
         run: |
           telemetry_dir="${RUNNER_TEMP}/ci-image-telemetry"
           python3 -I -B tasks/py/ci_image_resource_trace.py \
@@ -500,11 +521,85 @@ jobs:
             docker compose -f "${f}" config --quiet
           done
 
+  # The only job with packages: write. Same steps as image-build through the YAML anchors.
+  image-build-export:
+    # Same display name as image-build (only one of them runs per event) so ci_metrics keeps main's builds.
+    name: Image Build (${{ matrix.platform }})
+    needs: [changes]
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write  # export the GHCR layer cache (the only writer)
+    strategy: *image-build-strategy
+    env:
+      DOCKER_BUILD_SUMMARY: 'false'
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      IMAGE_PLATFORM: ${{ matrix.platform }}
+      IMAGE_RUNNER: ${{ matrix.runner }}
+      IMAGE_CACHE_EXPORT: 'true'
+    steps: *image-build-steps
+
+  # Fail closed on secrets or private paths in an exported cache before the package is made public.
+  image-cache-leak-scan:
+    name: Image Cache Leak Scan (${{ matrix.scope }})
+    needs: [image-build-export]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export && needs.image-build-export.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    # The private patterns are an environment secret: only this job can read them.
+    environment: image-cache-leak-scan
+    permissions:
+      contents: read
+      packages: read  # pull the exported cache layers to scan them
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [image-amd64, image-arm64]
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        with:
+          version: 2026.12.2
+          cache: false
+          install: false
+
+      - name: Install locked betterleaks
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 mise -C unix/home/.config/mise install --locked betterleaks
+          mise -C unix/home/.config/mise exec -- betterleaks version
+
+      - name: Scan every exported cache layer
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+          IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}
+          CACHE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
+        run: |
+          python3 -I -B tasks/py/ci_cache_leak_scan.py \
+            --ref "${CACHE_REF}" \
+            --workdir "${RUNNER_TEMP}/cache-leak-scan" \
+            --betterleaks "$(mise -C unix/home/.config/mise which betterleaks)" \
+            --config .betterleaks.toml \
+            --summary "${GITHUB_STEP_SUMMARY}"
+
   # One stable required-check name over the matrix legs and the compose validation.
   image-build-gate:
     name: Image Build
     if: ${{ always() }}
-    needs: [changes, image-build, compose-config]
+    needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -513,11 +608,18 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           IMAGE: ${{ needs.changes.outputs.image }}
-          BUILD: ${{ needs.image-build.result }}
+          READ_BUILD: ${{ needs.image-build.result }}
+          EXPORT_BUILD: ${{ needs.image-build-export.result }}
+          LEAK_SCAN: ${{ needs.image-cache-leak-scan.result }}
           COMPOSE: ${{ needs.compose-config.result }}
         run: |
-          echo "changes=${CHANGES} image=${IMAGE} build=${BUILD} compose=${COMPOSE}"
+          echo "changes=${CHANGES} image=${IMAGE} read=${READ_BUILD} export=${EXPORT_BUILD} leak-scan=${LEAK_SCAN} compose=${COMPOSE}"
           [[ "${CHANGES}" == "success" ]] || exit 1
+          # Exactly one of the reader and exporter builds runs; the other is skipped by its event condition.
+          if [[ "${READ_BUILD}" == "skipped" ]]; then BUILD="${EXPORT_BUILD}";
+          elif [[ "${EXPORT_BUILD}" == "skipped" ]]; then BUILD="${READ_BUILD}";
+          else BUILD=failure; fi
+          [[ "${LEAK_SCAN}" == "success" || "${LEAK_SCAN}" == "skipped" ]] || exit 1
           for r in "${BUILD}" "${COMPOSE}"; do
             # A skip passes only when the classifier explicitly said image=false.
             if [[ "${r}" == "skipped" && "${IMAGE}" == "false" ]]; then continue; fi

@@ -5812,3 +5812,60 @@ def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
     # A pre-packages file needs a pre-packages directory.
     phased = file_entry + 'phase = "pre-packages"\n'
     assert len(errors(declared + phased)) == 1
+
+
+def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    assert doc_mod.check_image_build_cache(repo_root) == []
+
+    live = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+
+    def errors_for(old: str, new: str) -> list[str]:
+        assert old in live, old
+        wf.write_text(live.replace(old, new), encoding="utf-8")
+        return doc_mod.check_image_build_cache(tmp_path)
+
+    # The pre-fix export (no ignore-error) is the regression this guard exists for.
+    assert any("ignore-error=true" in e for e in errors_for(",ignore-error=true'", "'"))
+    # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
+    assert any(
+        "type=gha" in e
+        for e in errors_for(
+            "cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}",
+            "cache-from: type=gha,scope=${{ matrix.scope }}",
+        )
+    )
+    # A reader that can write, or a second writer.
+    assert any(
+        "exactly once" in e
+        for e in errors_for(
+            "      packages: read  # pull the GHCR layer cache while the package is private\n",
+            "      packages: write\n",
+        )
+    )
+    # A reader that exports, or an exporter that runs on PRs.
+    assert any(
+        "IMAGE_CACHE_EXPORT: 'false'" in e
+        for e in errors_for(
+            "      IMAGE_CACHE_EXPORT: 'false'", "      IMAGE_CACHE_EXPORT: 'true'"
+        )
+    )
+    assert any(
+        "must run only on" in e
+        for e in errors_for(
+            " && github.ref == 'refs/heads/main' && inputs.cache_export)) }}",
+            " && inputs.cache_export)) }}",
+        )
+    )
+    assert any(
+        "mode=max" in e
+        for e in errors_for(",mode=max,image-manifest", ",mode=min,image-manifest")
+    )
+    # A removed or renamed build step fails closed.
+    wf.write_text("jobs: {}\n", encoding="utf-8")
+    assert doc_mod.check_image_build_cache(tmp_path) == [
+        "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
+    ]
