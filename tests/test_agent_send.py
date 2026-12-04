@@ -58,6 +58,7 @@ if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     save()
     sys.exit(1)
 if argv[0] == "get":
+    time.sleep(plan.get("get_delay", 0))
     state = status()
     body = {"address": argv[1], "state": "live", "status": {"app": plan.get("app", "codex"), "state": state}}
     if state == "blocked":
@@ -94,7 +95,9 @@ def env(tmp_path):
     message.write_text("Do the thing.\n")
     spawned = []
 
-    def set_plan(states, send_rc=(0,), app="codex", get_fail=0, hang_after=None):
+    def set_plan(
+        states, send_rc=(0,), app="codex", get_fail=0, hang_after=None, get_delay=0
+    ):
         tmp = bindir / "plan.next"
         tmp.write_text(
             json.dumps(
@@ -104,6 +107,7 @@ def env(tmp_path):
                     "app": app,
                     "get_fail": get_fail,
                     "hang_after": hang_after or {},
+                    "get_delay": get_delay,
                 }
             )
         )
@@ -116,13 +120,14 @@ def env(tmp_path):
         app="codex",
         get_fail=0,
         hang_after=None,
+        get_delay=0,
         extra_env=None,
         background=False,
         ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
-            set_plan(states, send_rc, app, get_fail, hang_after)
+            set_plan(states, send_rc, app, get_fail, hang_after, get_delay)
         environment = dict(
             os.environ,
             HOME=str(home),
@@ -776,3 +781,88 @@ def test_hung_send_records_error_receipt(env, extra):
     assert "Traceback" not in result.stderr
     assert [r["outcome"] for r in env.receipts()] == ["error"]
     assert not list((env.state / "agent-send/pending").glob("*"))
+
+
+# G4d F1: the deferred send is capped by what is left of the TTL.
+def test_when_idle_send_is_capped_by_the_ttl(env):
+    started = time.monotonic()
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "3s",
+        states=["idle"],
+        hang_after={"send": 0},
+    )  # default 15 s hc timeout: only the TTL cap ends the hung send in time
+    elapsed = time.monotonic() - started
+    assert result.returncode == 69, result.stderr
+    assert elapsed < 6, f"returned after {elapsed:.1f}s for a 3s TTL"
+    assert "Traceback" not in result.stderr
+    assert "resend" not in result.stderr.lower()
+    assert [r["outcome"] for r in env.receipts()] == ["error"]
+    assert not list((env.state / "agent-send/pending").glob("*"))
+
+
+# G4d F3: one TTL budget covers the first lookup and the wait (the #525 fix).
+def test_first_lookup_spends_the_same_ttl_budget(env):
+    started = time.monotonic()
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "5s",
+        states=["working"],
+        get_delay=2,
+    )
+    elapsed = time.monotonic() - started
+    assert result.returncode == 124, result.stderr
+    assert elapsed < 6.3, f"{elapsed:.1f}s: the first lookup was not charged to the TTL"
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["expired"]
+
+
+# G4d F2: a bad AGENT_SEND_HC_TIMEOUT is a clean usage error, and only on hc paths.
+BAD_TIMEOUTS = ["abc", "0", "-1", "nan", "inf", "1e999"]
+
+
+@pytest.mark.parametrize("value", BAD_TIMEOUTS)
+def test_bad_hc_timeout_is_a_usage_error_for_a_send(env, value):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        extra_env={"AGENT_SEND_HC_TIMEOUT": value},
+    )
+    assert result.returncode == 64, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "AGENT_SEND_HC_TIMEOUT" in result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+    assert env.lines("typed.jsonl") == []
+
+
+@pytest.mark.parametrize("value", BAD_TIMEOUTS)
+def test_bad_hc_timeout_leaves_report_working(env, value):
+    result = env.run("--report", extra_env={"AGENT_SEND_HC_TIMEOUT": value})
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr
+
+
+# G4d F3: a hung `hc interrupt` still leaves a receipt.
+def test_hung_interrupt_records_error_receipt(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--interrupt",
+        states=["working"],
+        hang_after={"interrupt": 0},
+        extra_env=HC_FAST,
+    )
+    assert result.returncode == 69, result.stderr
+    assert "Traceback" not in result.stderr
+    assert [r["outcome"] for r in env.receipts()] == ["error"]
+    assert env.lines("typed.jsonl") == []
