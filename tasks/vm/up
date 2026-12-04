@@ -238,7 +238,7 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout once for agy, Codex and Claude Code (vm:sync does the same).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
-/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps uv
+/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST
 
 # Wait for non-root launchd tailscaled socket (no sudo, no --operator needed).

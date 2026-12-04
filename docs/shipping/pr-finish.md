@@ -78,7 +78,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
    `.venv` stale after a `uv.lock` or `pyproject.toml` change (bounded, warn-only, so `py-deps-fresh` passes on the next
-   hk run), removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
+   hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
    `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
    already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
    on `main`); fix those on `main`. After the roadmap check, it re-applies rendered dotfiles through `tasks/pr/land-dotfiles --apply`: when
@@ -92,7 +92,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    failing `land-post` hook as a warning and exits 0 (verified against `shipkit pr land` in `tests/test_pr_land.py`), so
    `tasks/pr/land` re-runs the same helper read-only (`--check`) after shipkit returns and exits 1 with an ERROR while entries
    still differ. It then closes the finished Herdr agent tabs that worked in the removed worktree
-   (`shipkit herdr tidy --apply --cwd`); a working agent, a plain shell and the terminal running `pr:land` are never closed. Verify the
+   (`shipkit herdr tidy --apply --cwd`). Shipkit refuses removal when another live agent occupies the worktree.
+   `--force-live-tabs` records resume IDs before stopping the named tabs. Self-land hands off to an independent terminal
+   in the main checkout before closing the caller. Its result and log live under `~/.local/state/dotfiles-v2/land/`.
+   Use `mise run pr:land --resume <pr>` from main to finish an interrupted handoff. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
    tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
    Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every

@@ -207,6 +207,7 @@ OWNER=ray-manaloto REPO=toolchains SCOPE=org RUNNERS=/orgs/ray-manaloto/actions/
 SLOT=toolchains GROUP_ID=42 LABELS=self-hosted,linux,x64,toolchains-build-v1
 TOOLCHAINS_HOOK={json.dumps(str(hook))}
 TOKEN=fixture IMAGE=fixture SEED=true MAXMIN=25
+DRAIN_SECONDS=300 STOPPING=0 BG_PID= BG_OUT= WARM_NAME=
 exec 7<>/dev/null
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 record() {{ printf '%s\\n' "$*" >> "$EVENTS"; }}

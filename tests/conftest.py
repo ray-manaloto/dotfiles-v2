@@ -31,6 +31,7 @@ _REAL_CACHE = os.environ.get("MISE_CACHE_DIR") or str(
 def _real_tool_dirs(
     tools: tuple[str, ...] = (
         "shipkit",
+        "python3",
         "node",
         "jq",
         "usage",
@@ -75,6 +76,19 @@ def _real_tool_dirs(
 
 
 _REAL_TOOL_DIRS = _real_tool_dirs()
+
+
+@pytest.fixture
+def empty_herdr_inventory(tmp_path, monkeypatch):
+    """Isolate disposable worktree-removal fixtures from live Herdr sessions."""
+    bin_dir = tmp_path / "herdr-tools"
+    bin_dir.mkdir()
+    hc = bin_dir / "hc"
+    hc.write_text("#!/bin/sh\n[ \"$1 $2\" = 'ls --json' ] || exit 1\necho '[]'\n")
+    hc.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+
+
 # tasks/pr/* resolve shipkit via `mise which`, which cannot work from the throwaway HOME or beside a fake `mise`;
 # DOTFILES_SHIPKIT_BIN is their explicit override.
 _REAL_SHIPKIT = next(

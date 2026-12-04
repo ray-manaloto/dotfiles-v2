@@ -27,6 +27,11 @@ profile = "infra"
 auto = false
 run = "uv sync --locked"
 
+[deps.bun]
+auto = false
+dir = "tasks/doctor/.deps"
+run = "bun install --frozen-lockfile --ignore-scripts"
+
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
 
@@ -125,7 +130,11 @@ timeout = "30s"
 run = '''
 set -eu
 settings=unix/home/.config/mise/assets/claude/settings-common.json
-jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:"))) and
+# Pin the lead ruling on #512: Antigravity doorbells at idle or done, and the
+# tab-less --report and --cancel modes.
+jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:") and
+    contains("Antigravity receives only a Wake doorbell: read line of up to 220 characters, when its tab is idle or done.") and
+    contains("`agent-send --report`") and contains("`agent-send --cancel <send-id> --reason <text>`"))) and
   (.permissions.allow | index("Bash(agent-send *)") != null and
   all(startswith("Bash(mise run agent:send") | not))' "$settings" >/dev/null
 mise tasks info agent:send >/dev/null
@@ -140,15 +149,23 @@ for app in codex antigravity claude-code zsh; do
     test "$app" = zsh
   fi
   if [ "$app" != zsh ]; then
+    # A finished turn (done) takes a plain send, Antigravity's doorbell included.
     jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
-    rc=0
-    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run || rc=$?
-    test "$rc" = 75
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run
     unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt
+    # Never type into a person's dialog (9) or an error state (69), even with --interrupt.
+    for state in blocked:9 error:69; do
+      jq -n --arg app "$app" --arg s "${state%%:*}" '{address:"t1",state:"live",status:{app:$app,state:$s}}' >"$fixture"
+      for flag in "" --interrupt; do
+        rc=0
+        unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $flag 2>/dev/null || rc=$?
+        test "$rc" = "${state#*:}"
+      done
+    done
   fi
 done
 '''
-hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."
+hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
 description = "Claude allow rules for container:sync stay limited to the in-place pc --sha form"
@@ -359,6 +376,12 @@ timeout = "60s"
 # /ship and /steward watch timers), so forbidding all of .claude/ blocked every watch's pre-push.
 run = "test ! -e .agents/skills && test ! -e .claude/skills"
 hint = "Remove .agents/skills/ and .claude/skills/ from the repository root; canonical skills live in unix/home/.agents/skills/. Details: `mise run doctor:explain no-repo-skills`."
+
+[doctor.checks.research-workflows]
+description = "Four named research workflows parse with literal metadata and run against isolated offline mocks"
+timeout = "60s"
+run = "node tasks/doctor/validate-workflows.mjs && node tasks/doctor/smoke-workflows.mjs"
+hint = "Install the locked doctor packages with mise deps bun if absent. Fix the file the check names; run 'node tasks/doctor/validate-workflows.mjs --sync' to re-splice the shared ROUTES block from tasks/doctor/research-routes.block.js. Details: `mise run doctor:explain research-workflows`."
 
 [doctor.checks.pwf-root-mode]
 description = "Committed .mode pins autonomous mode for planning-with-files"

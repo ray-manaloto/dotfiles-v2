@@ -59,7 +59,7 @@ fzf = "0.75.0"
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
 "github:openai/openai-cli" = { version = "1.60.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
-"github:ray-manaloto/shipkit" = { version = "0.1.3", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "0.1.4", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.0"
 hadolint = "2.15.1"
@@ -247,6 +247,7 @@ exclude = ["*"]
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }
 "~/.agents/skills/post-task-learn" = { source = "post-task-learn", mode = "symlink", main_checkout = true }
 "~/.agents/skills/pwf-status" = { source = "pwf-status", mode = "symlink", main_checkout = true }
+"~/.agents/skills/research-sweep" = { source = "research-sweep", mode = "symlink", main_checkout = true }
 "~/.agents/skills/stacked-prs" = { source = "stacked-prs", mode = "symlink", main_checkout = true }
 "~/.agents/skills/task-agent-brief" = { source = "task-agent-brief", mode = "symlink", main_checkout = true }
 "~/.agents/skills/toolchain-update-review" = { source = "toolchain-update-review", mode = "symlink", main_checkout = true }
@@ -266,6 +267,10 @@ exclude = ["*"]
 "~/.config/dcg/packs/mise-protect.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/ship-protocol.yaml" = { main_checkout = true }
 "~/.config/fnox/agents.toml" = { main_checkout = true }
+"~/.config/fnox/land/host-shipkit.toml" = { main_checkout = true }
+"~/.config/fnox/land/host-dotfiles-v2.toml" = { main_checkout = true }
+"~/.config/fnox/land/guest-linux.toml" = { main_checkout = true }
+"~/.config/fnox/land/guest-vm.toml" = { main_checkout = true }
 "~/.config/fnox/api-coding.toml" = { main_checkout = true }
 "~/.config/fnox/api-credit.toml" = { main_checkout = true }
 "~/.config/fnox/api-review.toml" = { main_checkout = true }
@@ -377,6 +382,7 @@ exclude = ["*"]
 "~/.local/bin/agent-send" = { main_checkout = true }
 "~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
 "~/.local/bin/agy-statusline" = { main_checkout = true }
+"~/.local/bin/shipkit-land-gh" = { main_checkout = true }
 "~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
 "~/.local/bin/vb" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
 "~/.zcode/AGENTS.md" = { source = "assets/agents/zcode-AGENTS.md.tera", mode = "template", depends = [
