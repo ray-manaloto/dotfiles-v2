@@ -130,7 +130,11 @@ timeout = "30s"
 run = '''
 set -eu
 settings=unix/home/.config/mise/assets/claude/settings-common.json
-jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:"))) and
+# Pin the lead ruling on #512: Antigravity doorbells at idle or done, and the
+# tab-less --report and --cancel modes.
+jq -e '(.autoMode.allow | any(startswith("Herdr agent coordination:") and
+    contains("Antigravity receives only a Wake doorbell: read line of up to 220 characters, when its tab is idle or done.") and
+    contains("`agent-send --report`") and contains("`agent-send --cancel <send-id> --reason <text>`"))) and
   (.permissions.allow | index("Bash(agent-send *)") != null and
   all(startswith("Bash(mise run agent:send") | not))' "$settings" >/dev/null
 mise tasks info agent:send >/dev/null
@@ -145,15 +149,23 @@ for app in codex antigravity claude-code zsh; do
     test "$app" = zsh
   fi
   if [ "$app" != zsh ]; then
+    # A finished turn (done) takes a plain send, Antigravity's doorbell included.
     jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
-    rc=0
-    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run || rc=$?
-    test "$rc" = 75
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run
     unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt
+    # Never type into a person's dialog (9) or an error state (69), even with --interrupt.
+    for state in blocked:9 error:69; do
+      jq -n --arg app "$app" --arg s "${state%%:*}" '{address:"t1",state:"live",status:{app:$app,state:$s}}' >"$fixture"
+      for flag in "" --interrupt; do
+        rc=0
+        unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $flag 2>/dev/null || rc=$?
+        test "$rc" = "${state#*:}"
+      done
+    done
   fi
 done
 '''
-hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."
+hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
 description = "Claude allow rules for container:sync stay limited to the in-place pc --sha form"
