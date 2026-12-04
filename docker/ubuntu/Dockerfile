@@ -199,6 +199,8 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
 
 WORKDIR /workspace
 ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
+# After the bootstrap layers so this ENV never invalidates their cache; the profile.d file sets the same value.
+ENV VCPKG_ROOT=/opt/mise/installs/github-microsoft-vcpkg-tool/latest
 COPY --chmod=0755 docker/ubuntu/start-tailscaled /usr/local/bin/start-tailscaled
 CMD ["/usr/local/bin/start-tailscaled"]
 
