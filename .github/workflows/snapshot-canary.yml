@@ -92,7 +92,7 @@ jobs:
     needs: probe
     # Manual red-case proofs (any dispatch input set) must not move the production streak.
     if: >-
-      ${{ always() && github.event_name != 'pull_request'
+      ${{ !cancelled() && github.event_name != 'pull_request'
       && !(github.event_name == 'workflow_dispatch'
       && (github.event.inputs.pin != '' || github.event.inputs.warn_bps != '' || github.event.inputs.fail_bps != '')) }}
     runs-on: ubuntu-24.04
