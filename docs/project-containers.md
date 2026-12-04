@@ -213,8 +213,8 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
 the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
-Compiler drivers (`cc`, `c++`, `gcc`, `g++`, `clang`, `clang++`, with any target prefix or version suffix)
-never qualify, so B2 still fails on an extra GCC or LLVM major.
+The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
+target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
 
 ## Starting a new project
 

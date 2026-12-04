@@ -361,8 +361,9 @@ if want B2; then
 			if mise which "${b}" >/dev/null 2>&1; then
 				continue
 			fi
-			# Compiler drivers never qualify: B2 still proves no extra GCC or LLVM major is on PATH.
-			if [[ ! ${b} =~ ^(cc|c\+\+|([a-z0-9_]+-)*(gcc|g\+\+|clang|clang\+\+))(-[0-9.]+)?$ ]] &&
+			# The GCC and Clang C/C++ drivers never qualify, so a project cannot pin an extra GCC or LLVM driver
+			# past B2 (other toolchains are out of B2's scope).
+			if [[ ! ${b} =~ ^(cc|c\+\+|([a-z0-9_]+-)*(gcc|g\+\+|cpp|clang|clang\+\+|clang-cl))(-[0-9.]+)?$ ]] &&
 				[[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
 				continue
 			fi

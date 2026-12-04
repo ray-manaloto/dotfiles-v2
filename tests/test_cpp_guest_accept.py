@@ -12,7 +12,16 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 TASK = REPO / "tasks" / "cpp" / "guest-accept"
 SHA = "a" * 40
-COMPILER_SHIMS = ("clang++", "gcc-15", "x86_64-linux-gnu-g++-14", "cc")
+COMPILER_SHIMS = (
+    "clang++",
+    "gcc-15",
+    "x86_64-linux-gnu-g++-14",
+    "cc",
+    "clang-23",
+    "clang-cpp-18",
+)
+# Compiler-adjacent tools a project may pin: the driver exclusion must not catch them.
+LOOKALIKE_SHIMS = ("clang-format", "clang-tidy", "ccache", "gcc-ar", "cpplint")
 
 
 def _fake_mise(tmp_path: Path) -> Path:
@@ -131,7 +140,7 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     (project / ".git").mkdir(parents=True)
     shims = tmp_path / "mise" / "shims"
     shims.mkdir(parents=True)
-    for name in (*COMPILER_SHIMS, "projtool", "orphan"):
+    for name in (*COMPILER_SHIMS, *LOOKALIKE_SHIMS, "projtool", "orphan"):
         (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
         (shims / name).chmod(0o755)
     bindir = tmp_path / "bin"
@@ -181,5 +190,5 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     )
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
     assert sorted(line.split("stray shims:", 1)[1].split(";", 1)[0].split()) == sorted(
-        (*COMPILER_SHIMS, "orphan", "projtool")
+        (*COMPILER_SHIMS, *LOOKALIKE_SHIMS, "orphan", "projtool")
     )
