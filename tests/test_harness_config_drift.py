@@ -1,0 +1,195 @@
+"""harness-config-drift: the ownership walk behind the D97 fail-closed check.
+
+The doctor check itself runs on the real host (red/green proof on a scratch HOME is in the PR's
+Stage 2); these tests cover the branching logic: ownership merging, govern lists, allowlist,
+deferred entries, fallback shadowing, fragment state and marketplace sources.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = ROOT / "unix/home/.config/mise/lib/harness_config_drift.py"
+S = "~/.claude/settings.json"
+G = "~/.claude.json"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("harness_config_drift", LIB)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+hcd = _load()
+
+
+def _walk(live, owned, govern="all", allowlist=(), deferred=()):
+    return hcd.walk(
+        live,
+        owned,
+        file=S,
+        govern=govern,
+        allowlist=list(allowlist),
+        deferred=list(deferred),
+        used=set(),
+    )
+
+
+def test_owned_leaf_covers_subtree_and_reports_shallowest_unowned():
+    owned: dict = {}
+    hcd.add_owned(
+        owned, {"hooks": {"PostToolUse": [1]}, "env": {"A": "1"}, "worktree": {}}
+    )
+    live = {
+        "hooks": {"PostToolUse": [1, 2], "SubagentStart": [3]},
+        "env": {"A": "1", "B": "2"},
+        "worktree": {"baseRef": "fresh"},
+        "extra": {"deep": {"x": 1}},
+    }
+    unowned, notes = _walk(live, owned)
+    # An empty-object source value owns the whole subtree, like any non-object value.
+    assert sorted(unowned) == [
+        f"{S}: env.B",
+        f"{S}: extra",
+        f"{S}: hooks.SubagentStart",
+    ]
+    assert notes == []
+
+
+def test_govern_list_ignores_ungoverned_top_level_state():
+    unowned, _ = _walk({"numStartups": 9, "theme": "dark"}, {}, govern=["theme"])
+    assert unowned == [f"{S}: theme"]
+
+
+def test_allowlist_glob_and_deferred_note():
+    allow = [{"file": S, "path": ["modelSettings", "claude-*"], "reason": "r"}]
+    defer = [{"file": S, "path": ["pluginConfigs"], "layer": "G32-3", "reason": "r"}]
+    live = {
+        "modelSettings": {"claude-old": {}, "other": {}},
+        "pluginConfigs": {"p": {}},
+    }
+    owned = {"modelSettings": {"claude-new": True}}
+    unowned, notes = _walk(live, owned, allowlist=allow, deferred=defer)
+    assert unowned == [f"{S}: modelSettings.other"]
+    assert notes == [f"{S}: pluginConfigs (deferred to G32-3)"]
+
+
+def test_tera_fragment_keys(tmp_path):
+    frag = tmp_path / "env.json.tera"
+    frag.write_text(
+        '{"env": {"CAP": "{% if os() == \'macos\' %}16{% else %}20{% endif %}"}}'
+    )
+    # Tags go, literal text between them stays: only the key tree matters for ownership.
+    assert hcd.fragment_keys(frag) == {"env": {"CAP": "1620"}}
+
+
+def _fixture(tmp_path, settings, claude_json=None, state="applied", src_dir=None):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude/settings.json").write_text(json.dumps(settings))
+    if claude_json is not None:
+        (home / ".claude.json").write_text(json.dumps(claude_json))
+    src_dir = src_dir or hcd.ASSETS / "claude"
+    status = {
+        "edits": [
+            {
+                "path": S,
+                "edit": "merge:common",
+                "state": state,
+                "origin": {"source": str(src_dir / "settings-common.json")},
+            }
+        ]
+    }
+    manifest = {
+        "targets": [
+            {
+                "harness": "claude",
+                "file": S,
+                "format": "json",
+                "govern": "all",
+                "reason": "r",
+            },
+            {
+                "harness": "claude",
+                "file": G,
+                "format": "json",
+                "govern": ["theme", "verbose"],
+                "reason": "r",
+                "shadowed_by": {"file": S, "keys": ["theme", "verbose"], "reason": "r"},
+            },
+        ],
+        "allowlist": [],
+        "deferred": [],
+    }
+    reviewer = {"claude": {"marketplaces": {"m": "o/r@abc"}, "plugins": ["p@m"]}}
+    return home, status, manifest, reviewer
+
+
+def test_check_green_then_red_on_unmanaged_key(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    settings: dict[str, Any] = dict(common, enabledPlugins={"p@m": True})
+    home, status, manifest, reviewer = _fixture(tmp_path, settings)
+    assert hcd.check(home, status, manifest, reviewer)[0] == []
+    settings["spinnerTipsEnabled"] = False
+    home, status, manifest, reviewer = _fixture(tmp_path / "red", settings)
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [f"unowned {S}: spinnerTipsEnabled"]
+
+
+def test_check_fallback_shadowing(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, common, {"theme": "dark", "verbose": True}
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    # settings-common.json renders neither key, so neither fallback copy is shadowed.
+    assert failures == [f"unowned {G}: theme", f"unowned {G}: verbose"]
+
+
+def test_check_not_applied_and_source_outside(tmp_path):
+    home, status, manifest, reviewer = _fixture(tmp_path, {}, state="differs")
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert any(f.startswith(f"not-applied {S} merge:common") for f in failures)
+    outside = tmp_path / "other"
+    outside.mkdir()
+    (outside / "settings-common.json").write_text("{}")
+    home, status, manifest, reviewer = _fixture(tmp_path / "o", {}, src_dir=outside)
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures and failures[0].startswith(f"source {S} merge:common")
+
+
+def test_check_marketplace_source_value(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    good = {"source": {"source": "github", "repo": "o/r"}}
+    bad = {"source": {"source": "directory", "path": "/somewhere"}}
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, dict(common, extraKnownMarketplaces={"m": good})
+    )
+    assert hcd.check(home, status, manifest, reviewer)[0] == []
+    home, status, manifest, reviewer = _fixture(
+        tmp_path / "b", dict(common, extraKnownMarketplaces={"m": bad})
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert len(failures) == 1 and failures[0].startswith(
+        f"value {S}: extraKnownMarketplaces.m"
+    )
+    manifest["deferred"] = [
+        {"file": S, "path": ["extraKnownMarketplaces"], "layer": "G32-3", "reason": "r"}
+    ]
+    failures, notes = hcd.check(home, status, manifest, reviewer)
+    assert failures == [] and any("deferred to G32-3" in n for n in notes)
+
+
+def test_repo_manifest_targets_order_settings_first():
+    manifest = json.loads((hcd.ASSETS / "harness-config.json").read_text())
+    files = [t["file"] for t in manifest["targets"]]
+    # shadowed_by reads the owned tree of a target walked earlier.
+    for i, target in enumerate(manifest["targets"]):
+        if "shadowed_by" in target:
+            assert target["shadowed_by"]["file"] in files[:i]

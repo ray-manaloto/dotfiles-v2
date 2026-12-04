@@ -1,0 +1,92 @@
+{
+  "$schema": "../../../../../schemas/harness_config.schema.json",
+  "targets": [
+    {
+      "harness": "claude",
+      "file": "~/.claude/settings.json",
+      "format": "json",
+      "govern": "all",
+      "reason": "Claude Code user settings: every key is configuration (https://code.claude.com/docs/en/settings.md), so every live key must come from a repo fragment."
+    },
+    {
+      "harness": "claude",
+      "file": "~/.claude.json",
+      "format": "json",
+      "govern": [
+        "autoConnectIde",
+        "autoInstallIdeExtension",
+        "claudeInChromeDefaultEnabled",
+        "copyFullResponse",
+        "copyOnSelect",
+        "defaultToAgentsView",
+        "diffTool",
+        "externalEditorContext",
+        "leftArrowOpensAgents",
+        "prStatusFooterEnabled",
+        "mcpServers",
+        "agentPushNotifEnabled",
+        "inputNeededNotifEnabled",
+        "preferredNotifChannel",
+        "remoteControlAtStartup",
+        "respectGitignore",
+        "showTurnDuration",
+        "teammateMode",
+        "terminalProgressBarEnabled",
+        "theme",
+        "verbose",
+        "workflowSizeGuideline"
+      ],
+      "reason": "Claude Code writes ~/.claude.json for itself (account, per-project state, caches; https://code.claude.com/docs/en/settings.md). Governed: the documented Global config keys (settings-reference.md#global-config-settings), user-scope mcpServers, and the settings keys it still reads from this file as a fallback (respectGitignore, showTurnDuration, terminalProgressBarEnabled, theme, verbose, workflowSizeGuideline, teammateMode, the notification keys, remoteControlAtStartup).",
+      "shadowed_by": {
+        "file": "~/.claude/settings.json",
+        "keys": [
+          "agentPushNotifEnabled",
+          "inputNeededNotifEnabled",
+          "preferredNotifChannel",
+          "remoteControlAtStartup",
+          "respectGitignore",
+          "showTurnDuration",
+          "teammateMode",
+          "terminalProgressBarEnabled",
+          "theme",
+          "verbose",
+          "workflowSizeGuideline"
+        ],
+        "reason": "settings-reference.md: a ~/.claude.json value of these keys applies only when no settings file sets it, so a copy is inert while ~/.claude/settings.json renders the key."
+      }
+    }
+  ],
+  "allowlist": [
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["modelSettings", "*"],
+      "reason": "Claude Code writes a model's entry when /effort, the /model effort slider or /autocompact saves a level (https://code.claude.com/docs/en/settings-reference.md#modelsettings); settings-common.json owns the current models' entries, which mise enforces."
+    }
+  ],
+  "deferred": [
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["enabledPlugins"],
+      "layer": "G32-3",
+      "reason": "Plugins enabled outside reviewer-plugins.json (anthropic-plugin-directory, @synced, @builtin, LSP plugins); G32-3 declares the plugin set and adds harness-parity."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["extraKnownMarketplaces"],
+      "layer": "G32-3",
+      "reason": "Marketplaces outside reviewer-plugins.json and the directory-sourced `dotfiles` marketplace that points at a sunset clone; G32-3 declares and prunes the marketplace set."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["pluginConfigs"],
+      "layer": "G32-3",
+      "reason": "Per-plugin option blocks (side-notes, you-should-know-forward, next-steps, code-modernization) that belong with the plugin and mod set G32-3 declares."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["skillOverrides"],
+      "layer": "G32-3",
+      "reason": "Ten `off` overrides for hash-suffixed memory-index-curation command skills whose source no longer exists; G32-3 manages or retires skill overrides with the skill set."
+    }
+  ]
+}
