@@ -188,14 +188,20 @@ Guest agents follow the host's PR workflow with the host's privileges (D46). The
 PRs only through the project repo's `ship` mise task, a thin wrapper around shipkit's
 `shipkit pr ship`, the same way the host ships through `mise run pr:ship`. The managed Claude
 settings (`assets/claude/settings-common.json`) allow `mise run ship *` on every target, and a
-raw `git push` stays denied everywhere, so a routine push never needs the owner. The allow rule
-trusts whatever the repo defines as `ship`, as `pr:ship` does on the host; the check below pins
-that boundary by requiring the task to call `shipkit pr ship`.
+raw `git push` stays denied everywhere, so a routine push never needs the owner.
+
+Convention: a non-comment line of the project's `ship` task (its `run` script or task file)
+calls `shipkit pr ship` literally, for example `run = 'shipkit pr ship "$@"'`. The allow rule
+trusts whatever the repo defines as `ship`, as `pr:ship` does on the host. The check below
+detects drift from the convention but is not a security boundary, because the guest agent can
+edit its own repo. The enforced limits are the lease (one repository, `contents` and
+`pull_requests` write, no admin) and branch protection with required review on the default
+branch.
 
 The `guest-ship-route` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails
 for any registered `proj-*` guest (and when none is registered) if:
 
-- `/project` has no `ship` task, or the task does not call `shipkit pr ship`;
+- `/project` has no `ship` task, or no non-comment line of it calls `shipkit pr ship`;
 - under the guest's live Claude settings, the real permission engine
   (`tasks/py/claude_permission_probe.py --match "mise run ship"`) does not allow the sanctioned
   forms or does not deny `mise run ship && git push`;

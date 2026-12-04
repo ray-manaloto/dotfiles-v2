@@ -50,8 +50,8 @@ set -u
 cd /project 2>/dev/null || { echo task=no-project; exit 0; }
 repo=$(git remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\\.git$##')
 printf 'repo=%s\\n' "$repo"
-if body=$(mise tasks info ship --json 2>/dev/null | python3 -I -c "$TASK_BODY"); then
-    case "$body" in *"shipkit pr ship"*) echo task=ok ;; *) echo task=not-shipkit ;; esac
+if verdict=$(mise tasks info ship --json 2>/dev/null | python3 -I -c "$TASK_BODY"); then
+    echo "task=$verdict"
 else
     echo task=missing
 fi
@@ -61,17 +61,19 @@ if covered=$(gh api --paginate installation/repositories --jq '.repositories[].f
 else
     echo lease_repo=lookup-failed
 fi
-if err=$(timeout 300 python3 -I -B /workspace/tasks/py/claude_permission_probe.py --settings "$HOME/.claude/settings.json" --match 'mise run ship' </dev/null 2>&1 >/dev/null); then
+if err=$(timeout 240 python3 -I -B /workspace/tasks/py/claude_permission_probe.py --settings "$HOME/.claude/settings.json" --match 'mise run ship' </dev/null 2>&1 >/dev/null); then
     echo engine=ok
 else
-    echo "engine=fail $? $(printf '%s\\n' "$err" | tail -n 1 | cut -c1-160)"
+    echo "engine=fail $? $(printf '%s\\n' "$err" | tail -n 3 | tr '\\n' ' ' | cut -c1-300)"
 fi
 """
-# Print a task's run script and the file it runs (mise tasks info --json); fails on a missing task.
+# Convention for project `ship` tasks (docs/project-containers.md): a non-comment line of the task's run
+# script or file calls `shipkit pr ship` literally. Prints ok or not-shipkit; fails on a missing task.
 TASK_BODY = (
-    "import json, sys; d = json.load(sys.stdin); f = d.get('file'); "
-    "print(' '.join(map(str, d.get('run') or []))); "
-    "print(open(f, encoding='utf-8').read() if f else '')"
+    "import json, re, sys; d = json.load(sys.stdin); f = d.get('file'); "
+    "text = '\\n'.join(map(str, d.get('run') or [])) + '\\n' + (open(f, encoding='utf-8').read() if f else ''); "
+    "lines = [l for l in text.splitlines() if not l.lstrip().startswith('#')]; "
+    "print('ok' if any(re.search(r'(^|[\\s;&|(])shipkit\\s+pr\\s+ship(\\s|$)', l) for l in lines) else 'not-shipkit')"
 )
 
 
@@ -108,7 +110,9 @@ def judge(report: str, agents: dict) -> list[str]:
             f"no sanctioned ship task in /project ({task}): add a shipkit-based `ship` mise task"
         )
     engine = facts.get("engine", "unknown")
-    if engine.startswith("fail 2"):
+    if engine.startswith("fail 124"):
+        problems.append("the permission probe timed out after 240 s")
+    elif engine.startswith("fail 2 ") or engine == "fail 2":
         problems.append(
             f"the permission probe could not run (stale /workspace checkout or claude not signed in): {engine[7:]}"
         )
@@ -136,7 +140,7 @@ def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
                     f"TASK_BODY={shlex.quote(TASK_BODY)}\n{PROBE}"]),
     ]  # fmt: skip
     try:
-        return name, judge(output(command, timeout=300), agents)
+        return name, judge(output(command, timeout=330), agents)
     except PROBE_ERRORS as error:
         return name, [f"probe failed: {type(error).__name__}"]
 

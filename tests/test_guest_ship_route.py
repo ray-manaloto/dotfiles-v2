@@ -35,7 +35,12 @@ def test_missing_ship_task_and_engine_refusal_are_named() -> None:
     problems = judge(report, AGENTS)
     assert len(problems) == 2
     assert "no sanctioned ship task" in problems[0]
-    assert "does not allow `mise run ship` (fail 1)" in problems[1]
+    assert (
+        "does not give `mise run ship` its sanctioned verdicts (fail 1)" in problems[1]
+    )
+    assert judge(GREEN.replace("engine=ok", "engine=fail 124 "), AGENTS) == [
+        "the permission probe timed out after 240 s"
+    ]
 
 
 def test_lease_must_cover_repo_with_write() -> None:
