@@ -135,13 +135,10 @@ for (const name of [...RESEARCH_WORKFLOWS, ...others]) {
   if (/^\s*(import\s|require\()/m.test(src)) fail("imports are not available in workflow scripts");
   // A dcg block must never be retried through a script file (owner rule); only a different command is allowed.
   // Match the instruction (a sentence naming dcg and `bash <file>`), not an explicit prohibition of it.
+  // dcg is matched per line, `bash <file>` and the prohibition per clause (split on . ; ,).
   for (const line of src.split("\n"))
-    for (const sentence of line.split(/[.;]\s/))
-      if (
-        /dcg/i.test(sentence) &&
-        /bash <file>/.test(sentence) &&
-        !/\b(never|do not|don't|must not|not)\b/i.test(sentence)
-      )
+    for (const clause of /dcg/i.test(line) ? line.split(/[.;,]\s/) : [])
+      if (/bash <file>/i.test(clause) && !/\b(never|do not|don't|must not)\b/i.test(clause))
         fail("tells agents to retry a dcg-blocked command through a script file (bash <file>)");
 
   // research-sweep is the nested child of other workflows; a child may not call workflow().
