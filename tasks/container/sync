@@ -221,6 +221,7 @@ sync_project() {
 	workspace_before=""
 	fetch_ref=""
 	checkout_helper=""
+	checkout_stopped=false
 	trap finish_project_sync EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
@@ -290,6 +291,10 @@ sync_project() {
 	checkout_helper="${helper_id}"
 	"${pc_docker[@]}" start "${checkout_helper}" >/dev/null
 	checkout_rc="$("${pc_docker[@]}" wait "${checkout_helper}")"
+	[[ ${checkout_rc} =~ ^[0-9]+$ ]] || {
+		echo "container:sync: invalid checkout wait status" >&2; return 1
+	}
+	checkout_stopped=true
 	if [[ ${checkout_rc} != 0 ]]; then
 		echo "container:sync: project workspace checkout failed (status ${checkout_rc})" >&2
 		"${pc_docker[@]}" logs "${checkout_helper}" >&2 || echo "container:sync: could not read checkout diagnostics" >&2
@@ -308,17 +313,19 @@ sync_project() {
 finish_project_sync() {
 	local rc=$? can_resume=true state
 	if [[ -n ${checkout_helper} ]] && ! "${pc_docker[@]}" rm "${checkout_helper}" >/dev/null; then
-		echo "container:sync: could not confirm checkout helper ${checkout_helper} stopped on ${host}; verify it and /workspace before recovery" >&2
-		can_resume=false
+		echo "container:sync: could not remove checkout helper ${checkout_helper} on ${host}" >&2
+		if [[ ${checkout_stopped} != true ]]; then can_resume=false; fi
 		rc=1
 	fi
 	if [[ ${pause_requested} == true ]]; then
 		if ! state="$("${pc_docker[@]}" container inspect --format '{{.State.Paused}}' "${guest_id}")" || [[ ${state} != true && ${state} != false ]]; then
 			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and verify /workspace before resuming any processes" >&2
 			paused=false
+			can_resume=false
 			rc=1
 		elif [[ ${state} == true && ${paused} == false ]]; then
 			echo "container:sync: pause ownership is unknown; inspect ${guest_id} on ${host} before resuming it" >&2
+			can_resume=false
 			rc=1
 		else
 			paused="${state}"
@@ -331,17 +338,26 @@ finish_project_sync() {
 				can_resume=false
 				rc=1
 			fi
-		else
+		elif [[ ${paused} != true ]]; then
 			echo "container:sync: cannot confirm ${guest_id} on ${host} is paused; inspect /workspace before retrying" >&2
+			can_resume=false
 			rc=1
 		fi
 	fi
-	if [[ ${paused} == true && ${can_resume} == true ]]; then "${pc_docker[@]}" unpause "${guest_id}" >/dev/null || rc=1; fi
+	if [[ ${paused} == true && ${can_resume} == true ]] && ! "${pc_docker[@]}" unpause "${guest_id}" >/dev/null; then
+		echo "container:sync: verify /workspace and resume ${guest_id} on ${host} before retrying" >&2
+		can_resume=false
+		rc=1
+	fi
 	if [[ ${bootstrap_pending} == true ]]; then
 		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
 	fi
 	if [[ -n ${fetch_ref} ]]; then project_workspace_git update-ref -d "${fetch_ref}" || rc=1; fi
-	release_project_lock || rc=1
+	if [[ ${can_resume} == true ]]; then
+		release_project_lock || rc=1
+	else
+		echo "container:sync: retained ${project_lock_path} on ${host} (owner ${project_lock_owner}); verify helper, workspace and guest state before releasing this lock" >&2
+	fi
 	rm -rf "${policy_copy_dir:?}"
 	exit "${rc}"
 }

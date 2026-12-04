@@ -125,6 +125,11 @@ sync_project_workspace() {
 		if [ -d /workspace/.git ]; then
 			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.
 			if [ "$4" != true ]; then
+				hidden="$(g -C /workspace ls-files -v | awk "/^[[:lower:]S] / {found=1} END {print found+0}")"
+				if [ "${hidden}" != 0 ]; then
+					echo "project guest: clear assume-unchanged and skip-worktree flags before syncing /workspace" >&2
+					exit 1
+				fi
 				dirty="$(g -C /workspace status --porcelain --untracked-files=all)"
 				local_mise="$(g -C /workspace ls-files --others --ignored --exclude-standard -- "*mise.local.toml" "*mise.*.local.toml" "*.mise.local.toml")"
 				if [ -n "${dirty}${local_mise}" ]; then

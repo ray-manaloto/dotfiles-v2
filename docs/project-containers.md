@@ -114,6 +114,10 @@ and leased checkout at `/project`, pauses the guest while updating its workspace
 then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
+If sync retains the project lock, check the reported checkout helper and guest on pc.
+Confirm that the helper has stopped and verify the workspace revision and local changes
+before resuming a paused guest. Release the reported lock only after confirming its
+owner token still matches and recovery is complete.
 
 Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run

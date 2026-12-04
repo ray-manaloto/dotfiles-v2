@@ -41,7 +41,9 @@ def test_checkout_helper_must_stop_before_rollback(
         + "\n}\n"
         + """
         pc_docker=(docker_stub)
-        checkout_helper=helper host=pc guest_id=guest
+        checkout_helper=helper checkout_stopped=false host=pc guest_id=guest
+        project_lock_path=path project_lock_owner=holder
+        touch calls
         pause_requested=true paused=true workspace_before=old
         policy_copy_dir=$(mktemp -d) bootstrap_pending=false fetch_ref=
         docker_stub() {
@@ -65,7 +67,9 @@ def test_checkout_helper_must_stop_before_rollback(
         text=True,
     )
     assert result.returncode == 1
-    expected = ["release"] if helper_running else ["restore", "unpause", "release"]
+    expected = [] if helper_running else ["restore", "unpause", "release"]
+    if helper_running:
+        assert "retained path on pc (owner holder)" in result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == expected
 
 
