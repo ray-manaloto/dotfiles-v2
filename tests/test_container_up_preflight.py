@@ -101,6 +101,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = ls ]; then
   exit 0
 fi
 if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
+  if [ "${ACTIVE_EXECS:-false}" = true ] && [ "${4:-}" = '{{len .ExecIDs}}' ]; then printf '2\\n'; exit 0; fi
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     if [ "$singleton_id" != none ]; then
@@ -444,11 +445,13 @@ def test_successful_preflight_removes_the_simulated_existing_container(
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
 @pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS"])
 def test_recreate_refuses_a_guest_with_live_sessions(
-    tmp_path: Path, target: str, allow: bool
+    tmp_path: Path, target: str, allow: bool, kind: str
 ) -> None:
     env, log = _harness(tmp_path)
-    extra = {"SIMULATE_EXISTING": "true", "ACTIVE_SESSIONS": "true"}
+    # A bare docker exec shows only in .ExecIDs; an SSH login only in docker top.
+    extra = {"SIMULATE_EXISTING": "true", kind: "true"}
     if allow:
         extra["usage_allow_active_sessions"] = "true"
     result = _run(target, {**env, **extra})

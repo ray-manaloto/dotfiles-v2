@@ -622,6 +622,7 @@ up_pc() {
 			IFS='|' read -r old_id old_cuda old_running <<<"${existing_snapshot}"
 			if [[ ${old_id} != none && ${old_running} == true ]]; then
 				require_unchanged_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
+				require_no_active_sessions "${old_id}" "${pc_docker[@]}" || return 1
 				stopped_guest_id="${old_id}"
 				"${pc_docker[@]}" stop "${old_id}" >/dev/null || return 1
 				existing_snapshot="${old_id}|${old_cuda}|false"
@@ -667,6 +668,7 @@ up_pc() {
 			IFS='|' read -r guest_id previous_cuda previous_running <<<"${existing_snapshot}"
 			require_unchanged_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 			if [[ ${previous_running} == true ]]; then
+				require_no_active_sessions "${guest_id}" "${pc_docker[@]}" || return 1
 				stopped_guest_id="${guest_id}"
 				"${pc_docker[@]}" stop "${guest_id}" >/dev/null || return 1
 				existing_snapshot="${guest_id}|${previous_cuda}|false"
