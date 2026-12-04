@@ -167,10 +167,8 @@ def test_ignored_file_in_the_way_is_skipped(fx: Fixture) -> None:
     (fx.project / ".git/info/exclude").write_text("secret.env\n")
     (fx.project / "secret.env").write_text("local")
     out, head = fx.run()
-    assert out == (
-        "project checkout: skipped: git refused the fast-forward "
-        "(an ignored or untracked local file is in the way)"
-    )
+    assert out.startswith("project checkout: skipped: git refused the fast-forward: ")
+    assert "secret.env" in out
     assert head == fx.base
     assert (fx.project / "secret.env").read_text() == "local"
 

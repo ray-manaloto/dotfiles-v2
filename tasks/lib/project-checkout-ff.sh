@@ -15,7 +15,10 @@ before="$(g rev-parse --verify -q HEAD)" || {
 }
 short() { printf '%.12s' "$1"; }
 
-if ! GIT_TERMINAL_PROMPT=0 timeout 120 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin; then
+# The guest image has timeout; a host without it (the tests on macOS) fetches unbounded.
+bound=()
+if command -v timeout >/dev/null; then bound=(timeout 120); fi
+if ! GIT_TERMINAL_PROMPT=0 "${bound[@]}" git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin; then
 	say "skipped: fetch origin failed (still at $(short "${before}"))"
 	exit 0
 fi
@@ -55,8 +58,8 @@ if [[ ${behind} == 0 ]]; then
 fi
 
 # --no-overwrite-ignore makes git itself refuse (atomically) to replace an ignored local file.
-if ! g merge --ff-only --no-overwrite-ignore -q origin/main 2>/dev/null; then
-	say "skipped: git refused the fast-forward (an ignored or untracked local file is in the way)"
+if ! refusal="$(g merge --ff-only --no-overwrite-ignore -q origin/main 2>&1)"; then
+	say "skipped: git refused the fast-forward: $(printf '%s' "${refusal}" | tr '\n' ' ' | cut -c1-200)"
 	exit 0
 fi
 after="$(g rev-parse HEAD)"
