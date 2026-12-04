@@ -11,6 +11,8 @@ export PATH="$PATH:/usr/local/bin:$HOME/.local/bin"
 export MISE_YES=1
 # Same environments the bootstrap leg runs under (tasks/pc/sync), so linux/pc-only dotfiles and tools are checked too.
 export MISE_ENV=linux,pc
+# The bootstrap leg excludes the Omarchy system config; verifying with it loaded would report its tools missing.
+export MISE_SYSTEM_CONFIG_DIR=/nonexistent
 cd "$HOME"
 rc=0
 

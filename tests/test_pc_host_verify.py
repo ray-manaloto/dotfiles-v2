@@ -20,7 +20,7 @@ SYNC = REPO / "tasks/pc/sync"
 
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR dot status --json` and `-C DIR ls --missing` read canned files.
-echo "$MISE_ENV $*" >> "$FAKE_DIR/calls"
+echo "$MISE_ENV $MISE_SYSTEM_CONFIG_DIR $*" >> "$FAKE_DIR/calls"
 case "$3 $4" in
   "dot status") echo "mise WARN missing: x@1" >&2; cat "$FAKE_DIR/dot.json"; exit 0 ;;
   "ls --missing") cat "$FAKE_DIR/missing" 2>/dev/null; exit 0 ;;
@@ -136,4 +136,4 @@ def test_verify_ignores_the_tool_table_header_and_stderr_warnings(
 def test_verify_reads_the_linux_pc_environments(env: dict[str, str]) -> None:
     assert _run(["bash", str(VERIFY)], env).returncode == 0
     calls = Path(env["FAKE_DIR"], "calls").read_text(encoding="utf-8").splitlines()
-    assert calls and all(c.startswith("linux,pc ") for c in calls)
+    assert calls and all(c.startswith("linux,pc /nonexistent ") for c in calls)
