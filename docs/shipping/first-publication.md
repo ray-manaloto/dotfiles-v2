@@ -27,6 +27,11 @@ A pass on unpacked files only qualifies those files. The inventory hostname
 rules cover the scanning host, its configured SSH target `pc`, and tailnet
 names. Include private names known only to other hosts in the phrases file.
 
+If a historical binary causes a refusal, the original ref stays unqualified.
+To publish a text-only source export, create a separate repository from the
+reviewed files, run the gate on that repository and publish only its qualified
+refs. Removing a binary in a later commit leaves its earlier blob reachable.
+
 For synthetic markers, join the prefix `PRIVATE-PROSE`, an opening square
 bracket, a nonempty label, and a closing square bracket. For private wording,
 supply a file with one literal phrase per line. Matches include unknown nested

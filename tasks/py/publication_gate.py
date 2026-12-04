@@ -23,6 +23,7 @@ from env_inventory import build_privacy_context, validate_no_privacy_leaks
 from env_inventory.collector import default_run_command
 
 MARKER = re.compile(rb"PRIVATE-PROSE\[[^]\r\n]+\]")
+JSON_ESCAPES = re.compile(r'(?:\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt]))+')
 
 
 class Refusal(Exception):
@@ -169,20 +170,12 @@ def publication_text(label: str, data: bytes) -> bytes:
     ):
         raise Refusal(f"{label} has opaque or external content")
     normalized = text.encode()
-    # Decode escaped JSON strings too, including duplicate keys and unknown fields.
-    if "\\" in text and text.lstrip().startswith(("{", "[", '"')):
-        try:
-            values = [json.loads(text, object_pairs_hook=list)]
-        except json.JSONDecodeError:
-            return normalized  # Other text formats still receive the literal scan.
-        strings = []
-        while values:
-            item = values.pop()
-            if isinstance(item, str):
-                strings.append(item)
-            elif isinstance(item, (list, tuple)):
-                values.extend(item)
-        normalized += b"\n" + "\n".join(strings).encode("utf-8", "surrogatepass")
+    # Reports may embed JSON in prose, diffs, or a stream of records. Keep both
+    # representations so decoding an escape never masks a literal match.
+    if "\\" in text:
+        decoded = JSON_ESCAPES.sub(lambda match: json.loads('"' + match[0] + '"'), text)
+        if decoded != text:
+            normalized += b"\n" + decoded.encode("utf-8", "surrogatepass")
     return normalized
 
 

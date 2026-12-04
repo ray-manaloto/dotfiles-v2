@@ -74,7 +74,9 @@ def test_clean_and_old_blob(repo):
     git(repo, "commit", "-qm", "original")
     file.write_text("public")
     git(repo, "commit", "-qam", "replace")
-    refused(gate(repo), "blob ")
+    result = gate(repo)
+    refused(result, "blob ")
+    assert "private path" in result.stderr
     result = gate(repo, ref=original)
     assert result.returncode == 0, result.stderr
     assert "PASS" in result.stdout
@@ -136,6 +138,10 @@ def test_encoded_reports(repo, tmp_path):
         json.dumps({"outer": [{"unknown": MARKER}]}).replace("P", r"\u0050")
     )
     refused(gate(repo, pr_body_file=report), "private marker")
+    embedded = report.read_text()
+    for prefix in ('{"public":true}\n', "Markdown report\n"):
+        report.write_text(prefix + embedded)
+        refused(gate(repo, pr_body_file=report), "private marker")
     with zipfile.ZipFile(report, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("payload", MARKER)
     refused(gate(repo, pr_body_file=report), "binary")
@@ -171,3 +177,39 @@ def test_mise_artifact_arguments(repo, tmp_path):
         text=True,
     )
     refused(result, "artifact file contains a private marker")
+
+
+def test_tree_and_tag_markers(repo):
+    git(repo, "tag", "-a", "release", "-m", MARKER)
+    refused(gate(repo, ref="refs/tags/release"), "tag ")
+    (repo / MARKER).write_text("public")
+    git(repo, "add", MARKER)
+    tree = git(repo, "write-tree").decode().strip()
+    refused(gate(repo, ref=tree), "tree ")
+
+
+@pytest.mark.parametrize("role", ["AUTHOR", "COMMITTER"])
+def test_identity_in_second_merge_parent(repo, monkeypatch, role):
+    parent = git(repo, "rev-parse", "HEAD").decode().strip()
+    tree = git(repo, "write-tree").decode().strip()
+    with monkeypatch.context() as identity:
+        identity.setenv(f"GIT_{role}_NAME", MARKER)
+        side = (
+            git(repo, "commit-tree", tree, "-p", parent, "-m", "side").decode().strip()
+        )
+    merge = (
+        git(repo, "commit-tree", tree, "-p", parent, "-p", side, "-m", "merge")
+        .decode()
+        .strip()
+    )
+    refused(gate(repo, ref=merge), f"commit {side[:12]} contains a private marker")
+
+
+def test_shallow_and_artifact_symlink(repo, tmp_path):
+    shallow = tmp_path / "shallow"
+    git(tmp_path, "clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
+    refused(gate(shallow), "shallow history")
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    (reports / "link").symlink_to(repo)
+    refused(gate(repo, artifacts=reports), "not a regular file")
