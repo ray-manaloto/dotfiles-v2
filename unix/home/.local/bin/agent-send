@@ -688,7 +688,12 @@ def main() -> int:
             return ERROR_STATE
     deadline = monotonic() + 10
     while True:
-        current_agent, state = recipient()
+        try:
+            current_agent, state = recipient()
+        except TargetGone:
+            if not dry_run:
+                receipt(send_id, "gone", agent=agent, **base)
+            raise
         if current_agent != agent:
             raise ValueError("refused: foreground agent changed")
         if state in ("blocked", "error"):

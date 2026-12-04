@@ -1080,7 +1080,8 @@ def test_claude_tab_returning_after_a_gap_is_refused_not_typed(env):
 
 def test_immediate_send_to_missing_tab_leaves_a_gone_receipt(env):
     result = env.run("t1", "--file", str(env.message), notfound=1)
-    assert result.returncode != 0 and env.lines("typed.jsonl") == []
+    assert result.returncode == 1 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
     assert [r["outcome"] for r in env.receipts()] == ["gone"]
     (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
     assert entry["status"] == "gone"
@@ -1089,3 +1090,10 @@ def test_immediate_send_to_missing_tab_leaves_a_gone_receipt(env):
 def test_dry_run_to_missing_tab_leaves_no_receipt(env):
     result = env.run("t1", "--file", str(env.message), "--dry-run", notfound=1)
     assert result.returncode != 0 and env.receipts() == []
+
+
+def test_send_time_not_found_on_an_immediate_send_leaves_a_gone_receipt(env):
+    result = env.run("t1", "--file", str(env.message), send_notfound=1)
+    assert result.returncode == 1 and "not found" in result.stderr
+    assert env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["gone"]
