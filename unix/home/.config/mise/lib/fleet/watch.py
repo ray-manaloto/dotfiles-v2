@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -50,6 +51,23 @@ def output(*args: str, cwd: str | None = None) -> str:
         timeout=30,
         check=True,
     ).stdout.strip()
+
+
+def common_git_directory(marker: Path) -> Path | None:
+    """Resolve an ordinary Git directory or a linked checkout's gitfile."""
+    directory = marker
+    if marker.is_file():
+        prefix = b"gitdir: "
+        pointer = marker.read_bytes().rstrip(b"\r\n")
+        if not pointer.startswith(prefix):
+            return None
+        directory = marker.parent / os.fsdecode(pointer[len(prefix) :])
+    if not (directory / "HEAD").is_file():
+        return None
+    common = directory / "commondir"
+    if common.is_file():
+        directory = directory / os.fsdecode(common.read_bytes().rstrip(b"\r\n"))
+    return directory.resolve() if (directory / "objects").is_dir() else None
 
 
 def valid_pr_identity(row) -> bool:
@@ -214,15 +232,22 @@ def collect(
         error("Watcher Git repository unavailable")
 
     @cache
-    def sibling_repos() -> tuple[Path, ...]:
+    def sibling_repos() -> tuple[set[str], bool]:
         if repo is None:
-            return ()
+            return set(), False
         parent = Path(repo).parent.parent
-        return tuple(
-            path.parent
-            for path in parent.glob("*/.git")
-            if path.is_dir() or path.is_file()
-        )
+        directories = set()
+        complete = True
+        for marker in parent.glob("*/.git"):
+            try:
+                common = common_git_directory(marker)
+            except (OSError, ValueError) as exc:
+                error(f"Git directory unavailable for {marker.parent}: {exc}")
+                complete = False
+                continue
+            if common is not None:
+                directories.add(str(common))
+        return directories, complete
 
     @cache
     def in_repo(value: str, directory: str) -> bool | None:
@@ -240,10 +265,10 @@ def collect(
             if exc.returncode == 1 and not exc.stderr:
                 return False
             if "ambiguous" not in (exc.stderr or ""):
-                error(f"Git object lookup failed for {value}")
+                error(f"Git object lookup failed for {value} in {directory}")
             return None
         except OSError, subprocess.TimeoutExpired:
-            error(f"Git object lookup unavailable for {value}")
+            error(f"Git object lookup unavailable for {value} in {directory}")
             return None
 
     reviewers = 0
@@ -276,21 +301,19 @@ def collect(
         age = elapsed_screen(history, key, screen, time.monotonic()) if screen else 0
         since = live.info.get(address, {}).get("status_ms")
         status_age = max(0, now - since / 1000) if since else age
-        head = branch = None
+        head = branch = local_repo = None
         ours = False
         if exists:
             try:
                 head = command("git", "rev-parse", "HEAD", cwd=cwd)
-                ours = (
-                    command(
-                        "git",
-                        "rev-parse",
-                        "--path-format=absolute",
-                        "--git-common-dir",
-                        cwd=cwd,
-                    )
-                    == repo
+                local_repo = command(
+                    "git",
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                    cwd=cwd,
                 )
+                ours = local_repo == repo
                 branch = command("git", "branch", "--show-current", cwd=cwd)
             except subprocess.SubprocessError, OSError:
                 pass
@@ -355,15 +378,18 @@ def collect(
             ):
                 waiters.setdefault(int(number), []).append(address)
 
-        def commit_exists(value: str, cwd=cwd, head=head) -> bool | None:
+        def commit_exists(
+            value: str, cwd=cwd, head=head, local_repo=local_repo
+        ) -> bool | None:
             if not head:
                 return None
-            local_result = in_repo(value, cwd)
+            local_result = in_repo(value, local_repo or cwd)
             if local_result is not False:
                 return local_result
-            uncertain = repo is None
-            for sibling in sibling_repos():
-                result = in_repo(value, str(sibling))
+            siblings, complete = sibling_repos()
+            uncertain = not complete
+            for sibling in siblings:
+                result = in_repo(value, sibling)
                 if result:
                     return True
                 uncertain |= result is None

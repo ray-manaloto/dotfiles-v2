@@ -168,7 +168,23 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
     sibling = tmp_path / "sibling"
     if mode == "sibling_gitfile":
         sibling.mkdir()
-        (sibling / ".git").write_text("gitdir: elsewhere\n")
+        (sibling / "objects").mkdir()
+        (sibling / "HEAD").write_text("ref: refs/heads/demo\n")
+        for name in ("one", "two"):
+            checkout = tmp_path / name
+            checkout.mkdir()
+            metadata = sibling / "worktrees" / name
+            metadata.mkdir(parents=True)
+            (metadata / "HEAD").write_text("ref: refs/heads/demo\n")
+            (metadata / "commondir").write_text("../..\n")
+            (checkout / ".git").write_text(f"gitdir: {metadata}\n")
+        stale = tmp_path / "removed-worktree"
+        stale.mkdir()
+        (stale / ".git").write_text("gitdir: missing\n")
+        assert watch.common_git_directory(stale / ".git") is None
+        assert {
+            watch.common_git_directory(tmp_path / n / ".git") for n in ("one", "two")
+        } == {sibling}
     monkeypatch.setattr(watch, "hc_read", lambda _: screen)
     pr = dict(
         number=1,
