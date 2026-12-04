@@ -113,7 +113,8 @@ def test_candidate_floor_preflight_only_reads_version(
     )
     assert result.returncode == rc, result.stderr
     if rc:
-        assert f"mise run container:up {remedy}" in result.stderr
+        assert f"guest mise 2026.2.0 < {need}" in result.stderr
+        assert "container:up" not in result.stderr
 
 
 def _run(

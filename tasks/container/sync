@@ -97,13 +97,13 @@ bootstrap_phase2() {
 		    exit 1
 		  fi
 		  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
-		    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
+		    echo "guest mise ${have} < ${need}${3:+: run mise run $3 first}" >&2
 		    exit 5
 		  fi
 		}
 		# mise-floor-guard:end
 		if [[ "$5" == true ]]; then
-			mise_floor_guard mise /dev/stdin "container:up $4"
+			mise_floor_guard mise /dev/stdin ""
 			exit
 		fi
 		workspace_ready "${2:-}"
