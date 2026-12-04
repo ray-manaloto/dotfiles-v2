@@ -109,6 +109,7 @@ REVIEWER_CLAUDE_PLUGINS = (
     "egm@egm",
     "eli5@claude-community",
     "fleet-agents@ray-manaloto-skills",
+    "gemini-skills@gemini-skills",
     "graphify@graphify",
     "greptile@claude-plugins-official",
     "html-plan@claude-community",

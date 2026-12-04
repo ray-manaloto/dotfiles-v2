@@ -660,6 +660,22 @@ description = "Host validation of managed config, profiles, and execpolicy rules
 run = "python3 -I -B tasks/py/doctor_checks.py codex-managed-config"
 timeout = "65s"
 
+# Mixed-severity check: fails non-zero on hook failures, disappeared working
+# directories, unreadable live tab screens, or Herdr inventory errors, and exits
+# 0 with `WARN` stdout on context pressure, low weekly quota, or hosts without
+# `hc`. Because `mise doctor project` hides passing check stdout,
+# `mise run doctor:matrix` and `mise run doctor:explain agent-tab-health`
+# display its `WARN` lines. doctor:explain also prints the `QUOTA` table (agy
+# and Codex from env:quota, Claude from the statusline's
+# ~/.cache/claude-usage.json); weekly windows at 10% left or less, and a stale
+# Claude file, WARN. The check keeps a 160s internal budget under this timeout,
+# and doctor:matrix enforces the timeout itself via `run-advisory`.
+[doctor.checks.agent-tab-health]
+description = "Mixed-severity: fails on live Herdr agent hook failures, disappeared directories, unreadable screens, or inventory errors; warns (printed by doctor:matrix and doctor:explain) on context pressure, low weekly quota, or missing hc"
+run = "python3 -I -B tasks/py/doctor_checks.py agent-tab-health"
+timeout = "180s"
+hint = "Close landed tabs and review changed hooks before restarting the affected tab. Run `mise run doctor:explain agent-tab-health` or `mise run doctor:matrix` to inspect WARN lines for context pressure and weekly quota."
+
 [doctor.checks.codex-hook-trust]
 description = "Audit live Codex hook trust, including project hooks visible from the current directory"
 timeout = "60s"

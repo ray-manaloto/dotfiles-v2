@@ -373,6 +373,8 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     mac_preflight = next(args for args in mac if "run --rm" in args)
     pc_launch = next(args for args in pc if "run -d" in args)
     mac_launch = next(args for args in mac if "run -d" in args)
+    assert "-v dotfiles-v2-build:/build" in pc_launch
+    assert "-v dotfiles-v2-build:/build" in mac_launch
     # D46: the exact host-equivalent flag block, kernel-fs binds on pc only.
     for command, image_id, flags in (
         (pc_preflight, PC_IMAGE_ID, PC_GUEST_FLAGS),

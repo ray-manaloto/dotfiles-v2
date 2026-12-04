@@ -1009,6 +1009,12 @@ class ReviewTests(unittest.TestCase):
             review.run(self.env, send)
         self.assertEqual(send.call_count, 2)
 
+    def test_dispatch_rejects_invalid_expected_head_before_fetch(self):
+        send = Mock()
+        with self.assertRaisesRegex(review.ReviewError, "Invalid event revision SHA"):
+            review.run(dict(self.env, EXPECTED_HEAD="invalid"), send)
+        send.assert_not_called()
+
     def test_automatic_revalidates_base_branch_and_head_repository(self):
         initial = pr()
         initial["head"]["repo"] = {"full_name": "example/repo"}
@@ -1084,15 +1090,17 @@ class ReviewTests(unittest.TestCase):
     def test_mismatched_event_keeps_original_head_for_note(self):
         pull = pr()
         pull["head"] = {"sha": "c" * 40, "repo": {"full_name": "example/repo"}}
-        send = Mock(return_value=pull)
-        self.assert_decline(
-            "The PR closed, moved, or does not match the event.",
-            send,
-            GITHUB_EVENT_NAME="pull_request_target",
-            EXPECTED_HEAD="a" * 40,
-            EXPECTED_BASE="b" * 40,
-        )
-        send.assert_called_once()
+        for event in ("pull_request_target", "workflow_dispatch"):
+            with self.subTest(event=event):
+                send = Mock(return_value=pull)
+                self.assert_decline(
+                    "The PR closed, moved, or does not match the event.",
+                    send,
+                    GITHUB_EVENT_NAME=event,
+                    EXPECTED_HEAD="a" * 40,
+                    EXPECTED_BASE="b" * 40,
+                )
+                send.assert_called_once()
 
     def test_genuine_faults_fail_at_the_entry_point(self):
         malformed = item()
@@ -1204,10 +1212,19 @@ class ReviewTests(unittest.TestCase):
 
         # The scanner sees whole patches up to the run budget before any split.
         limit = review.MAX_PATCH_BYTES * review.MAX_REVIEW_CHUNKS
-        line = "@@ -1 +1 @@\n-old\n+" + "a" * (limit - 40)
-        start = time.monotonic()
-        self.assertIsNone(review.SENSITIVE_TEXT.search(line))
-        self.assertLess(time.monotonic() - start, 1.0)
+
+        def scan(size):
+            line = "@@ -1 +1 @@\n-old\n+" + "a" * size
+            start = time.thread_time_ns()
+            self.assertIsNone(review.SENSITIVE_TEXT.search(line))
+            return time.thread_time_ns() - start
+
+        n = (limit - 40) // 4
+        # Exclude scheduling delays. Quadrupling input costs about 4x for a
+        # linear scan and 16x for a quadratic scan.
+        small = min(scan(n) for _ in range(3))
+        large = min(scan(4 * n) for _ in range(3))
+        self.assertLess(large, 9 * small)
 
     def test_oversized_patch_is_rejected_before_content_scan(self):
         big = item(patch="@@ -1 +1 @@\n-old\n+" + "a" * (review.MAX_PATCH_BYTES + 1))

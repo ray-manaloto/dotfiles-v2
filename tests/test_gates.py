@@ -3425,7 +3425,7 @@ case "$*" in
     printf '%s\\n' '[{{"number":7}}]' ;;
   "pr view"*)
     head_oid="$(git rev-parse HEAD)"
-    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
   *actions/workflows*)
     python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
   *rules/branches/main*)
@@ -5750,3 +5750,28 @@ def test_codex_daemon_guest_fails_closed_when_its_own_namespace_is_unreadable(
     warnings, _ = doc.check_codex_daemon_guest(tmp_path)
     assert len(warnings) == 1 and "could not verify" in warnings[0]
     assert "101, 102" in warnings[0] and "kill 10" not in warnings[0]
+
+
+def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
+    tmp_path: Path,
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    cfg = tmp_path / "config.toml"
+
+    def errors(text: str) -> list[str]:
+        cfg.write_text(text, encoding="utf-8")
+        return doc._check_bootstrap_file_parents(tmp_path, [cfg])
+
+    file_entry = '[bootstrap.files."/usr/local/lib/rr/z.py"]\nos = "linux"\n'
+    assert len(errors(file_entry)) == 1
+    declared = '[bootstrap.directories."/usr/local/lib/rr"]\nos = "linux"\n'
+    assert errors(declared + file_entry) == []
+    # An ancestor of a declared directory is created like mkdir -p.
+    deep = '[bootstrap.directories."/usr/local/lib/rr/sub"]\nos = "linux"\n'
+    assert errors(deep + file_entry) == []
+    # A directory for another OS does not exist on this one.
+    other = '[bootstrap.directories."/usr/local/lib/rr"]\nos = "macos"\n'
+    assert len(errors(other + file_entry)) == 1
+    # A pre-packages file needs a pre-packages directory.
+    phased = file_entry + 'phase = "pre-packages"\n'
+    assert len(errors(declared + phased)) == 1
