@@ -35,7 +35,11 @@ def test_openai_review_runs_on_transition_from_draft():
     config = yaml.safe_load(
         (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
     )
-    assert "ready_for_review" in config[True]["pull_request_target"]["types"]
+    assert set(config[True]) == {"pull_request_target", "workflow_dispatch"}
+    assert set(config[True]["pull_request_target"]["types"]) == {
+        "opened",
+        "ready_for_review",
+    }
     assert "!github.event.pull_request.draft" in config["jobs"]["review"]["if"]
 
 
