@@ -43,9 +43,11 @@ VERDICTS = ("pass", "warn", "fail", "error")
 CONTAINER_SCRIPT = r"""
 set -u
 conf=/assets/apt-snapshot.conf
+t0="$(date +%s.%N)"
 bash /assets/apt-snapshot-preflight.sh "$conf"
 rc=$?
-echo "CANARY_PREFLIGHT_DONE $rc"
+t1="$(date +%s.%N)"
+echo "CANARY_PREFLIGHT_DONE $rc $(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b - a }')"
 [ "$rc" -eq 0 ] || exit "$rc"
 pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' "$conf")"
 o=(-c "$conf" -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
@@ -224,10 +226,11 @@ def probe(args: argparse.Namespace) -> int:
             encoding="utf-8",
         )
         base_ref = ubuntu_base_ref()
+        platform = f"linux/{args.arch}"
         for attempt in range(
             3
         ):  # a Docker Hub hiccup is a canary error, not an upstream signal
-            pulled = docker(["pull", "-q", base_ref], 300)
+            pulled = docker(["pull", "-q", "--platform", platform, base_ref], 300)
             if pulled.returncode == 0:
                 break
             time.sleep(5 * (attempt + 1))
@@ -245,6 +248,8 @@ def probe(args: argparse.Namespace) -> int:
         cmd = [
             "run",
             "--rm",
+            "--platform",
+            platform,
             "-v",
             f"{tmp}:/assets:ro",
             "-v",
@@ -253,33 +258,37 @@ def probe(args: argparse.Namespace) -> int:
         for key, val in env.items():
             cmd += ["-e", f"{key}={val}"]
         cmd += [base_ref, "bash", "-c", CONTAINER_SCRIPT]
-        started = time.monotonic()
         ran = docker(cmd, 600)
-        duration = round(time.monotonic() - started, 3)
         text = ran.stdout + "\n" + ran.stderr
-        klass, status = classify_preflight(ran.returncode, text)
-        preflight = {
-            "ok": ran.returncode == 0, "exit_code": ran.returncode, "duration_s": duration,
-            "failure_class": klass, "http_status": status,
-        }  # fmt: skip
         sys.stderr.write(text[-4000:])
-        marker = re.search(r"^CANARY_PREFLIGHT_DONE (\d+)$", ran.stdout, re.MULTILINE)
+        marker = re.search(
+            r"^CANARY_PREFLIGHT_DONE (\d+) ([0-9.]+)$", ran.stdout, re.MULTILINE
+        )
         if marker is None or ran.returncode not in (0, 1, 2, 3):
             # docker itself failed (daemon, mount, exec): a runner problem, not a pre-flight result
             canary_error = (
                 f"container did not reach the pre-flight (docker exit {ran.returncode})"
             )
-        elif ran.returncode in (2, 3):
-            canary_error = f"pre-flight or pick setup error (exit {ran.returncode})"
-        elif ran.returncode == 0:
-            picked = parse_pick(ran.stdout)
-            if picked is None:
-                canary_error = "container printed no CANARY_PICK line"
-            else:
-                path, size, base = picked
-                throughput = run_throughput(
-                    f"{base}/{path}", path, size, args.retry_pause
-                )
+        else:
+            pre_rc = int(marker.group(1))
+            klass, status = classify_preflight(pre_rc, text)
+            preflight = {
+                "ok": pre_rc == 0, "exit_code": pre_rc, "duration_s": float(marker.group(2)),
+                "failure_class": klass, "http_status": status,
+            }  # fmt: skip
+            if pre_rc in (2, 3):
+                canary_error = f"pre-flight setup error (exit {pre_rc})"
+            elif pre_rc == 0 and ran.returncode != 0:
+                canary_error = f"package selection failed (exit {ran.returncode})"
+            elif pre_rc == 0:
+                picked = parse_pick(ran.stdout)
+                if picked is None:
+                    canary_error = "container printed no CANARY_PICK line"
+                else:
+                    path, size, base = picked
+                    throughput = run_throughput(
+                        f"{base}/{path}", path, size, args.retry_pause
+                    )
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         canary_error = str(exc)
     finally:

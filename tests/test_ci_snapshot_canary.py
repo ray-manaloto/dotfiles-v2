@@ -130,7 +130,7 @@ def _probe(tmp_path: Path, env: dict[str, str], *extra: str) -> tuple[int, dict]
     return proc.returncode, json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
 
 
-PICK = "CANARY_PREFLIGHT_DONE 0\nCANARY_PICK pool/main/l/linux/a.deb 4900000\nCANARY_BASE https://snapshot.example/ubuntu/20261201T192657Z"
+PICK = "CANARY_PREFLIGHT_DONE 0 0.100\nCANARY_PICK pool/main/l/linux/a.deb 4900000\nCANARY_BASE https://snapshot.example/ubuntu/20261201T192657Z"
 
 
 def test_probe_green_writes_a_schema_valid_record(tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ def test_probe_threshold_override_forces_red(tmp_path: Path) -> None:
 
 
 def test_probe_bad_pin_reaches_the_container_and_fails_on_5xx(tmp_path: Path) -> None:
-    text = "CANARY_PREFLIGHT_DONE 1\napt-snapshot-preflight: snapshot.ubuntu.com 20200101T000000Z not found (HTTP 404); check APT::Snapshot"
+    text = "CANARY_PREFLIGHT_DONE 1 0.500\napt-snapshot-preflight: snapshot.ubuntu.com 20200101T000000Z not found (HTTP 404); check APT::Snapshot"
     env = _fake_bin(tmp_path, 1, text, "000 0 0 0")
     rc, record = _probe(tmp_path, env, "--pin", "20200101T000000Z")
     assert (rc, record["verdict"], record["pin"]) == (1, "fail", "20200101T000000Z")
@@ -179,7 +179,12 @@ def test_probe_three_5xx_downloads_in_a_row_fail(tmp_path: Path) -> None:
 
 
 def test_probe_container_setup_error_is_error_not_fail(tmp_path: Path) -> None:
-    env = _fake_bin(tmp_path, 3, "CANARY_PICK_ERROR no main Packages uri", "000 0 0 0")
+    env = _fake_bin(
+        tmp_path,
+        3,
+        "CANARY_PREFLIGHT_DONE 0 0.100\nCANARY_PICK_ERROR no main Packages uri",
+        "000 0 0 0",
+    )
     rc, record = _probe(tmp_path, env)
     assert (rc, record["verdict"]) == (1, "error")
 
@@ -364,6 +369,50 @@ def test_alert_same_run_is_counted_once(tmp_path: Path) -> None:
 
 
 def test_container_killed_after_the_marker_is_a_canary_error(tmp_path: Path) -> None:
-    env = _fake_bin(tmp_path, 137, "CANARY_PREFLIGHT_DONE 0", "000 0 0 0")
+    env = _fake_bin(tmp_path, 137, "CANARY_PREFLIGHT_DONE 0 0.100", "000 0 0 0")
     rc, record = _probe(tmp_path, env)
     assert (rc, record["verdict"]) == (1, "error")
+
+
+def test_preflight_record_uses_the_marker_not_the_whole_container(
+    tmp_path: Path,
+) -> None:
+    out = "CANARY_PREFLIGHT_DONE 0 0.250\nCANARY_PICK_ERROR cannot fetch Packages index"
+    env = _fake_bin(tmp_path, 3, out, "000 0 0 0")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (1, "error")
+    assert record["preflight"]["ok"] is True
+    assert record["preflight"]["exit_code"] == 0
+    assert record["preflight"]["duration_s"] == 0.25
+
+
+def test_preflight_duration_comes_from_the_marker(tmp_path: Path) -> None:
+    pick = PICK.replace("0.100", "0.250")
+    env = _fake_bin(tmp_path, 0, pick, "200 4900000 1.020 4803921")
+    _, record = _probe(tmp_path, env)
+    assert record["preflight"]["duration_s"] == 0.25
+
+
+def test_docker_pull_and_run_pin_the_requested_platform(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "docker.log"
+    _write_exe(
+        bin_dir / "docker",
+        f'echo "$*" >> {log}\nif [ "$1" = pull ]; then exit 0; fi\n'
+        f"cat <<'EOF'\n{PICK}\nEOF\nexit 0\n",
+    )
+    _write_exe(bin_dir / "curl", "echo '200 4900000 1.0 4900000'\n")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    _probe(tmp_path, env)
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert any(ln.startswith("pull") and "--platform linux/amd64" in ln for ln in lines)
+    assert any(ln.startswith("run") and "--platform linux/amd64" in ln for ln in lines)
+
+
+def test_alert_job_is_limited_to_the_default_branch_ref() -> None:
+    text = (SCRIPT.parents[2] / ".github/workflows/snapshot-canary.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "github.ref == format('refs/heads/{0}'" in text
+    assert "github.ref_name ==" not in text
