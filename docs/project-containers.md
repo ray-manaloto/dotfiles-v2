@@ -140,10 +140,11 @@ when that install holds `scripts/buildsystems/vcpkg.cmake`, and replacing an inh
 `doctor:guest-identity-env` probes both: a plain `docker exec` shell and a login shell started from a
 scrubbed environment, like an ssh login. A project's own `mise.toml` `[env]` still
 selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
-identity (a symlink into its `/workspace`) and the profile.d file when
-`container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace and applies bootstrap; only the image `ENV`
-(`docker exec` shells) needs `container:up --project ray-manaloto/<repo>` to recreate it. Check every project
-guest with `mise run doctor:guest-identity-env` (also `doctor:explain guest-identity-env`).
+identity (a symlink into its `/workspace`) when
+`container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace. `container:sync` runs bootstrap with
+`--only dotfiles,tools,task`, so it does not reinstall the profile.d file: the profile.d export and the image `ENV`
+both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
+guest with `mise run doctor:guest-identity-env`.
 
 ## Recording with rr on pc
 

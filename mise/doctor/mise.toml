@@ -42,4 +42,4 @@ description = "Every project guest has the owner's noreply git identity and a us
 os = "macos"
 run = "mise -C ../.. run doctor:guest-identity-env"
 timeout = "2m"
-hint = "Move the guest to the fixed ref with `mise run container:sync --project ray-manaloto/<repo> --ref <ref>` (identity, profile.d); `docker exec` shells also need `mise run container:up --project ray-manaloto/<repo>` for the image ENV (lead-coordinated, keeps volumes). Details: `mise run doctor:explain guest-identity-env`."
+hint = "Move the guest to the fixed ref with `mise run container:sync --project ray-manaloto/<repo> --ref <ref>` (git identity), then recreate it with `mise run container:up --project ray-manaloto/<repo>` for the profile.d file and image ENV (lead-coordinated, keeps volumes). Details: docs/project-containers.md."

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import runpy
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -57,7 +58,14 @@ def test_managed_git_config_commits_with_the_noreply_identity(tmp_path: Path) ->
 def _vcpkg_root_after_sourcing(data_dir: Path, **extra: str) -> str:
     # The asset pins MISE_DATA_DIR=/opt/mise; point a copy at the scratch install tree.
     asset = data_dir / "env.sh"
-    asset.write_text(ENV_ASSET.read_text().replace("/opt/mise", str(data_dir)))
+    text = ENV_ASSET.read_text()
+    assert "export MISE_DATA_DIR=/opt/mise\n" in text
+    asset.write_text(
+        text.replace(
+            "export MISE_DATA_DIR=/opt/mise\n",
+            f"export MISE_DATA_DIR={shlex.quote(str(data_dir))}\n",
+        )
+    )
     result = subprocess.run(
         ["sh", "-c", f'. "{asset}"; printf %s "${{VCPKG_ROOT:-}}"'],
         env={**CLEAN_ENV, "HOME": str(data_dir), **extra},
