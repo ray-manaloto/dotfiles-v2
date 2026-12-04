@@ -25,8 +25,8 @@ the rename and before the source is removed after a cross-device copy; a mismatc
 IdentityChanged. A swap that still lands inside the final rename window is caught by comparing
 what arrived in the Trash with the pinned identity, and that entry is moved back. The copy
 and verify walk the tree with `os.fwalk` and the removal recurses with `os.scandir(fd)`, all by
-directory fd. Known limits: ancestors need read permission (execute-only ones are refused), and a
-cross-device copy keeps mode and times but not xattrs.
+directory fd. Known limit: ancestors need read permission (execute-only ones are refused). A
+cross-device copy keeps mode, times and extended attributes.
 """
 
 from __future__ import annotations
@@ -417,6 +417,35 @@ def _rm_tree_at(
     os.rmdir(name, dir_fd=parent_fd)
 
 
+def _copy_xattrs(src_fd: int, dst_fd: int) -> None:
+    """Copy extended attributes between open fds, as `cp -a` does (no-op where unsupported).
+
+    A name that cannot be set is an error for `user.*` (the user's own data); other namespaces
+    (security., system., trusted.) are skipped when the kernel or privileges refuse them.
+    """
+    listxattr = getattr(os, "listxattr", None)
+    getxattr = getattr(os, "getxattr", None)
+    setxattr = getattr(os, "setxattr", None)
+    if listxattr is None or getxattr is None or setxattr is None:
+        return
+    try:
+        names = listxattr(src_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM):
+            return
+        raise
+    for attr in names:
+        try:
+            setxattr(dst_fd, attr, getxattr(src_fd, attr))
+        except OSError as exc:
+            if attr.startswith("user.") or exc.errno not in (
+                errno.ENOTSUP,
+                errno.EPERM,
+                errno.EACCES,
+            ):
+                raise
+
+
 def _copy_file(
     src_fd: int, src_name: str, dst_fd: int, dst_name: str, create: bool
 ) -> tuple[str | int, ...]:
@@ -437,6 +466,7 @@ def _copy_file(
                 view = memoryview(chunk)
                 while view:
                     view = view[os.write(dfd, view) :]
+            _copy_xattrs(sfd, dfd)
             os.fchmod(dfd, stat.S_IMODE(info.st_mode))
             os.utime(dfd, ns=(info.st_atime_ns, info.st_mtime_ns))
         finally:
@@ -510,6 +540,7 @@ def _copy_dir(target: Pinned, files_fd: int, staging: str) -> Manifest:
         for rel, names, dirfd in _walk(top):
             out = _open_dir(rel, root) if rel else os.dup(root)
             try:
+                _copy_xattrs(dirfd, out)
                 for name in names:
                     entry = _lstat(name, dirfd)
                     key = os.path.join(rel, name)

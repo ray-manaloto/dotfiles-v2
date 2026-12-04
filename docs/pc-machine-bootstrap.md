@@ -457,7 +457,7 @@ Scratch under `/tmp` and `/var/tmp` (tmpfs on pc) goes into the same home Trash
 with the same `.trashinfo`, as the failsafe the
 [freedesktop Trash spec](https://specifications.freedesktop.org/trash/1.0/)
 allows (section 2, trashing other partitions "into the home trash directory").
-Across filesystems the script copies the tree, compares every entry and file
+Across filesystems the script copies the tree (mode, times and extended attributes included), compares every entry and file
 byte, and removes the source only after the copy matches; a failed copy leaves
 the source in place. A per-volume `/tmp/.Trash-$uid` would vanish with the
 tmpfs, so it is not used.

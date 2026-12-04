@@ -877,3 +877,45 @@ def test_swapped_object_that_cannot_be_moved_back_keeps_its_trashinfo(
         pc_trash.trash(str(base / "outer/victim"), home, NOW_NS)
     infos = [p.name for p in (home / ".local/share/Trash/info").iterdir()]
     assert any(name.startswith("victim.") for name in infos)
+
+
+def test_cross_device_copy_carries_extended_attributes(
+    pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """File and directory xattrs reach the Trash copy (faked, so it runs on any platform)."""
+    _exdev_from(pc_trash, tmp_root, monkeypatch)
+    store: dict[tuple[int, int], dict[str, bytes]] = {}
+
+    def key(fd: int) -> tuple[int, int]:
+        info = os.fstat(fd)
+        return (info.st_dev, info.st_ino)
+
+    def fake_list(fd: int) -> list[str]:
+        return list(store.get(key(fd), {}))
+
+    def fake_get(fd: int, name: str) -> bytes:
+        return store[key(fd)][name]
+
+    def fake_set(fd: int, name: str, value: bytes) -> None:
+        store.setdefault(key(fd), {})[name] = value
+
+    monkeypatch.setattr(pc_trash.os, "listxattr", fake_list, raising=False)
+    monkeypatch.setattr(pc_trash.os, "getxattr", fake_get, raising=False)
+    monkeypatch.setattr(pc_trash.os, "setxattr", fake_set, raising=False)
+    scratch = _scratch(tmp_root)
+    for path, value in ((scratch, b"dir"), (scratch / "sub/f.txt", b"file")):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fake_set(fd, "user.tag", value)
+        finally:
+            os.close(fd)
+    dest = pc_trash.trash(str(scratch), home, NOW_NS)
+    got = {}
+    for path in (dest, dest / "sub/f.txt"):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            got[path.name] = fake_get(fd, "user.tag")
+        finally:
+            os.close(fd)
+    assert got[dest.name] == b"dir"
+    assert got["f.txt"] == b"file"
