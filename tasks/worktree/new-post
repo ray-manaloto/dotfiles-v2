@@ -12,13 +12,13 @@ sync_worktree_uv() {
 			export UV_CONFIG_FILE=/dev/null
 			export UV_NO_CONFIG=1
 			export UV_PYTHON_DOWNLOADS=never
-			MISE_YES=1 mise deps uv
+			MISE_YES=1 mise deps
 		)
 	else
-		MISE_YES=1 mise deps uv
+		MISE_YES=1 mise deps
 	fi
 }
-sync_worktree_uv || echo "warn: mise deps uv failed in ${worktree_root}; run it there before hk check" >&2
+sync_worktree_uv || echo "warn: mise deps failed in ${worktree_root}; run it there before hk check" >&2
 if [[ ${DOTFILES_SKIP_HOST_TRUST:-0} != "1" ]]; then
 	mise -C "${HOME}" run -q host:trust </dev/null || echo "warn: host:trust failed; run 'mise run host:trust'" >&2
 fi

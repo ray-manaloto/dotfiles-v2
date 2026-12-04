@@ -242,7 +242,7 @@ run_phase2_bootstrap() {
 			echo "container:up: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
-		MISE_YES=1 mise -C /workspace deps uv
+		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${rollback}"
 }
 

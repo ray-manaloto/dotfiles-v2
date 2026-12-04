@@ -305,6 +305,7 @@ OWNER=ray-manaloto REPO=toolchains SCOPE=org RUNNERS=/orgs/ray-manaloto/actions/
 SLOT=toolchains GROUP_ID=42 LABELS=self-hosted,linux,x64,toolchains-build-v1
 TOOLCHAINS_HOOK={json.dumps(str(ROOT / "unix/home/.config/mise/assets/pc/toolchains-admit.sh"))}
 MAXMIN=25 TOKEN=fixture IMAGE=fixture
+DRAIN_SECONDS=300 STOPPING=0 BG_PID= BG_OUT= WARM_NAME=
 SEED='true'
 CLEANUP_FAILURE={json.dumps(cleanup_failure)}
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
@@ -380,19 +381,19 @@ once toolchains manual
     if cleanup_failure == "runner":
         assert events.read_text().splitlines() == [
             "post",
-            "docker-rm",
             "delete",
+            "docker-rm",
             "delete",
         ]
     elif cleanup_failure == "container":
         assert events.read_text().splitlines() == [
             "post",
-            "docker-rm",
             "delete",
+            "docker-rm",
             "docker-rm",
         ]
     else:
-        assert events.read_text().splitlines() == ["post", "docker-rm", "delete"]
+        assert events.read_text().splitlines() == ["post", "delete", "docker-rm"]
 
 
 def test_once_and_run_dispatch_preserve_service_mode(
@@ -414,7 +415,8 @@ set -- once toolchains service
 case once in
 {once_arm}
 esac
-sleep() {{ exit 0; }}
+# The retry sleep runs in the background: stand in for systemctl stop arriving during it.
+sleep() {{ kill -TERM "$$"; }}
 die() {{ exit 1; }}
 set -- run toolchains
 case run in
@@ -428,7 +430,7 @@ esac
         capture_output=True,
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 143, result.stderr
     assert result.stdout.strip() == "toolchains service"
     assert calls.read_text().strip() == "once toolchains service"
 

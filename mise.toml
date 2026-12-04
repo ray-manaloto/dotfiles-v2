@@ -27,6 +27,11 @@ profile = "infra"
 auto = false
 run = "uv sync --locked"
 
+[deps.bun]
+auto = false
+dir = "tasks/doctor/.deps"
+run = "bun install --frozen-lockfile --ignore-scripts"
+
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
 
@@ -371,6 +376,12 @@ timeout = "60s"
 # /ship and /steward watch timers), so forbidding all of .claude/ blocked every watch's pre-push.
 run = "test ! -e .agents/skills && test ! -e .claude/skills"
 hint = "Remove .agents/skills/ and .claude/skills/ from the repository root; canonical skills live in unix/home/.agents/skills/. Details: `mise run doctor:explain no-repo-skills`."
+
+[doctor.checks.research-workflows]
+description = "Four named research workflows parse with literal metadata and run against isolated offline mocks"
+timeout = "60s"
+run = "node tasks/doctor/validate-workflows.mjs && node tasks/doctor/smoke-workflows.mjs"
+hint = "Install the locked doctor packages with mise deps bun if absent. Fix the file the check names; run 'node tasks/doctor/validate-workflows.mjs --sync' to re-splice the shared ROUTES block from tasks/doctor/research-routes.block.js. Details: `mise run doctor:explain research-workflows`."
 
 [doctor.checks.pwf-root-mode]
 description = "Committed .mode pins autonomous mode for planning-with-files"

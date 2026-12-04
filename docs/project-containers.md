@@ -102,8 +102,8 @@ local `mise.local.toml` stays in place.
 The default dotfiles-v2 guest keeps its writable bind of the Docker host's dedicated
 `~/dev/containers/dotfiles-v2` checkout on pc and Mac. Host sync selects the commit there.
 Guest bootstrap uses `--from-dir /workspace`, links the mise configuration into that checkout,
-and runs `host:trust`. Then `mise -C /workspace deps uv` creates or updates the checkout's
-`.venv`. These writes are visible on the Docker host. D46 treats pc as one trust domain.
+and runs `host:trust`. Then `mise -C /workspace deps` creates or updates the checkout's
+`.venv` and its bun packages. These writes are visible on the Docker host. D46 treats pc as one trust domain.
 D39 project guests keep their own workspace volumes so a project's ordinary checkout operations
 cannot accidentally change the host checkout used by dotfiles-v2 sync.
 
