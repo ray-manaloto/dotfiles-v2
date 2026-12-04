@@ -194,6 +194,16 @@ def test_remote_main_deleted_is_not_fast_forwarded_from_a_stale_tracking_ref(
     assert head == fx.base
 
 
+def test_local_ref_named_like_the_tracking_ref_does_not_shadow_it(
+    fx: Fixture,
+) -> None:
+    git(fx.project, "branch", "origin/main", fx.base)
+    git(fx.project, "tag", "origin/main", fx.base)
+    out, head = fx.run()
+    assert out.startswith("project checkout: fast-forwarded main ")
+    assert head == fx.tip
+
+
 def test_sync_runs_the_step_after_bootstrap() -> None:
     sync = (REPO_ROOT / "tasks/container/sync").read_text()
     assert "project-checkout-ff.sh" in sync

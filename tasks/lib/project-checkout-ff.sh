@@ -50,11 +50,13 @@ if [[ ${changed} != 0 ]]; then
 	exit 0
 fi
 
-if ! g rev-parse --verify -q refs/remotes/origin/main >/dev/null; then
+# Pin the commit id of the fetched tracking ref: a local branch or tag named origin/main must not
+# shadow it, and the ancestry check and the merge must use the same commit.
+if ! upstream="$(g rev-parse --verify -q "refs/remotes/origin/main^{commit}")"; then
 	say "skipped: origin/main does not exist"
 	exit 0
 fi
-read -r ahead behind < <(g rev-list --left-right --count HEAD...origin/main)
+read -r ahead behind < <(g rev-list --left-right --count "HEAD...${upstream}")
 if [[ ${ahead} != 0 ]]; then
 	say "skipped: ${ahead} ahead${behind:+, ${behind} behind}"
 	exit 0
@@ -65,7 +67,7 @@ if [[ ${behind} == 0 ]]; then
 fi
 
 # --no-overwrite-ignore makes git itself refuse (atomically) to replace an ignored local file.
-if ! refusal="$(g merge --ff-only --no-overwrite-ignore -q origin/main 2>&1)"; then
+if ! refusal="$(g merge --ff-only --no-overwrite-ignore -q "${upstream}" 2>&1)"; then
 	say "skipped: git refused the fast-forward: $(printf '%s' "${refusal}" | tr '\n' ' ' | cut -c1-200)"
 	exit 0
 fi
