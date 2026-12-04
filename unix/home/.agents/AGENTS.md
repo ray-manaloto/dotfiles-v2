@@ -78,6 +78,7 @@ hosts, Linux containers, and macOS VMs.
   offline repos/docs, session/git history, OpenWiki, Context7, Exa, Firecrawl,
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
+  Use the `research-sweep` skill's route table before proposing builds or asking the owner; run its `.claude/workflows/` Workflows only when authorized (owner request, ultracode, or user-invoked skill).
   Root-cause and fix (or report exact remediation for) every tool, MCP, proxy,
   or permission failure first rather than ignoring or bypassing it. Run every
   research route first, then ask the owner decisions interactively (the harness

@@ -325,13 +325,12 @@ if [ "$1" = bootstrap ]; then
 elif [ "$*" = "-C $HOME run -q host:trust" ]; then
     touch "$HOME/host-trust-ran"
 else
-    test "$#" -eq 4
+    test "$#" -eq 3
     test "$1" = "-C"
     test "$2" = "$HOME/dev/dotfiles-v2"
     test "$3" = "deps"
-    test "$4" = "uv"
     test -L "$HOME/.config/mise"
-    touch "$2/deps-uv-ran"
+    touch "$2/deps-ran"
 fi
 """,
     }.items():
@@ -366,7 +365,7 @@ fi
     assert stat.S_IMODE((tmp_path / ".config/fnox").stat().st_mode) == 0o700
     assert not (tmp_path / ".config/fnox/age.txt").exists()
     assert (tmp_path / ".config/mise").resolve() == target
-    assert (checkout / "deps-uv-ran").is_file()
+    assert (checkout / "deps-ran").is_file()
 
 
 @pytest.fixture

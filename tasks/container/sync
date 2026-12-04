@@ -161,7 +161,7 @@ bootstrap_phase2() {
 			echo "container:sync: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
-		MISE_YES=1 mise -C /workspace deps uv
+		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
 }
 
