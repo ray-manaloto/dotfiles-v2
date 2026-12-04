@@ -87,7 +87,7 @@ any later commit moves HEAD, so return to step 3 and redo steps 4 and 5.
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <committed sha> --review-report <path>`
   and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
   section of `docs/shipping/review-and-receipts.md` define every field; read those, not memory. The `research` array must list
-  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`.
+  all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`. Fill `verification_altitude` per the `verification-altitude` skill.
 - `head` is the exact committed sha under review, so commit before each round.
 - For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
   error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.
