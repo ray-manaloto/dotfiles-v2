@@ -903,6 +903,9 @@ def wait_and_send(
                 agent = current_agent
                 adopt(agent)
                 if agent == "claude-code" and defer_claude:
+                    rc = stop()  # same cancel/expiry/changed-file checks as a send
+                    if rc is not None:
+                        return rc
                     defer_claude()
                     return close(
                         "claude_native",

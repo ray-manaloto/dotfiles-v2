@@ -1097,3 +1097,23 @@ def test_send_time_not_found_on_an_immediate_send_leaves_a_gone_receipt(env):
     assert result.returncode == 1 and "not found" in result.stderr
     assert env.lines("typed.jsonl") == []
     assert [r["outcome"] for r in env.receipts()] == ["gone"]
+
+
+def test_claude_tab_returning_after_a_gap_checks_the_queued_file_first(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        app="claude-code",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()
+    env.message.write_text("edited during the gap\n")
+    env.set_plan(["idle"], app="claude-code", notfound=0)
+    assert proc.wait(timeout=60) == 65
+    assert env.lines("typed.jsonl") == []
+    assert env.receipts()[-1]["outcome"] == "changed"
