@@ -427,6 +427,41 @@ def test_codex_state_degrades_a_timed_out_remote_catalog(monkeypatch) -> None:
     )
 
 
+TRANSPORT = (
+    "Error: failed to list remote plugins\n"
+    "    0: error sending request for url (https://chatgpt.com/backend-api/ps/plugins/installed)\n"
+    "    1: operation timed out"
+)
+
+
+@pytest.mark.parametrize(
+    ("mp", "degraded"), [("openai-curated-remote", True), ("local-mp", False)]
+)
+def test_codex_transport_error_degrades_only_a_remote_catalog(
+    monkeypatch, mp, degraded
+) -> None:
+    """G13: Codex's own request timeout behind a dead link exits 1, not our timeout rc."""
+    lib = _lib()
+
+    def run(argv, **kwargs):
+        if argv[1:3] == ["plugin", "list"]:
+            if argv[argv.index("-m") + 1] == mp:
+                return lib.subprocess.CompletedProcess(argv, 1, "", TRANSPORT)
+            return lib.subprocess.CompletedProcess(
+                argv, 0, json.dumps({"installed": []}), ""
+            )
+        out = json.dumps({"marketplaces": [{"name": "local-mp"}]})
+        return lib.subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(lib.subprocess, "run", run)
+    if degraded:
+        assert lib.codex_state("codex")[2] == {mp: lib.UNREACHABLE}
+    else:
+        with pytest.raises(lib.StateError) as err:
+            lib.codex_state("codex")
+        assert err.value.transport_error is True
+
+
 def test_codex_state_keeps_a_timed_out_local_marketplace_fatal(monkeypatch) -> None:
     lib = _lib()
     calls: list[list[str]] = []
