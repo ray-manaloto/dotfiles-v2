@@ -142,6 +142,13 @@ def test_encoded_reports(repo, tmp_path):
     for prefix in ('{"public":true}\n', "Markdown report\n"):
         report.write_text(prefix + embedded)
         refused(gate(repo, pr_body_file=report), "private marker")
+    report.write_text(json.dumps({"event": embedded}))
+    refused(gate(repo, pr_body_file=report), "private marker")
+    phrases = tmp_path / "phrases"
+    for encoding in ("utf-8-sig", "utf-16"):
+        phrases.write_bytes("project-only phrase\n".encode(encoding))
+        report.write_text("project-only phrase")
+        refused(gate(repo, pr_body_file=report, markers_file=phrases), "private marker")
     with zipfile.ZipFile(report, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("payload", MARKER)
     refused(gate(repo, pr_body_file=report), "binary")

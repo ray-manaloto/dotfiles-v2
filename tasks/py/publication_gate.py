@@ -148,7 +148,7 @@ def hostname_probe(argv, timeout, env):
     return rc, out, err
 
 
-def publication_text(label: str, data: bytes) -> bytes:
+def decode_text(label: str, data: bytes) -> str:
     """Return inspectable text; refuse payloads whose contents are unavailable."""
     encoding = "utf-8-sig"
     for prefix, name in (
@@ -169,14 +169,21 @@ def publication_text(label: str, data: bytes) -> bytes:
         and re.search(r"(?m)^oid sha256:[0-9a-f]{64}$", text)
     ):
         raise Refusal(f"{label} has opaque or external content")
-    normalized = text.encode()
-    # Reports may embed JSON in prose, diffs, or a stream of records. Keep both
-    # representations so decoding an escape never masks a literal match.
-    if "\\" in text:
+    return text
+
+
+def publication_text(label: str, data: bytes) -> bytes:
+    text = decode_text(label, data)
+    layers = [text.encode()]
+    # Nested JSON log events can escape a previously escaped string. Scan each
+    # representation, and refuse excessive nesting before claiming a pass.
+    while JSON_ESCAPES.search(text):
+        if len(layers) > 8:
+            raise Refusal(f"{label} exceeds the escape decoding limit")
         decoded = JSON_ESCAPES.sub(lambda match: json.loads('"' + match[0] + '"'), text)
-        if decoded != text:
-            normalized += b"\n" + decoded.encode("utf-8", "surrogatepass")
-    return normalized
+        layers.append(decoded.encode("utf-8", "surrogatepass"))
+        text = decoded
+    return b"\n".join(layers)
 
 
 def check_privacy(label, data, markers, privacy):
@@ -189,9 +196,8 @@ def check_privacy(label, data, markers, privacy):
 def scan() -> None:
     markers = []
     if path := os.environ.get("usage_markers_file"):
-        markers = [
-            line for line in read_file(Path(path), "markers file").splitlines() if line
-        ]
+        phrases = decode_text("markers file", read_file(Path(path), "markers file"))
+        markers = [line.encode() for line in phrases.splitlines() if line]
         if not markers:
             raise Refusal("markers file is empty")
     scanner = shutil.which("betterleaks")
