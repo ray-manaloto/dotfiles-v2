@@ -6127,22 +6127,23 @@ def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
         sys.platform != "darwin"
         or (home / ".config" / "dotfiles-v2" / "vm-env.sh").is_file()
     )
-    live = [
-        f"reviewer-plugins: {e}"
-        for e in lib.check(
-            manifest, home, require_connected=False, plugins_only=plugins_only
-        )
-    ]
+    found = lib.check(
+        manifest, home, require_connected=False, plugins_only=plugins_only
+    )
+    # A degraded remote catalog read (G13) is reported with the pass, never as drift.
+    degraded = "".join(f"; {e}" for e in found if lib.is_advisory(e))
+    live = [f"reviewer-plugins: {e}" for e in found if not lib.is_advisory(e)]
     if live:
         live.append(
             "reviewer-plugins: run `mise run bootstrap:reviewer-plugins` to sync plugins"
         )
         return live, ""
     if plugins_only:
-        return [], "applicable harness plugin checks passed"
+        return [], f"applicable harness plugin checks passed{degraded}"
     return (
         [],
-        "applicable harness plugin and Repowise checks passed (Claude MCP sign-in: see reviewer-plugins-auth)",
+        "applicable harness plugin and Repowise checks passed (Claude MCP sign-in: see reviewer-plugins-auth)"
+        + degraded,
     )
 
 

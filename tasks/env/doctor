@@ -708,8 +708,13 @@ check_mac_host() {
 		# shellcheck disable=SC2016 # literal backticks in the remediation text.
 		fail_row "mac-host" 'harness trust missing; run `mise run host:trust`'
 	fi
-	if python3 -I -B "${co}/unix/home/.config/mise/lib/reviewer_plugins.py" check --plugins-only </dev/null >/dev/null 2>&1; then
-		pass_row "mac-host" "reviewer plugins: every declared plugin is installed"
+	local plugins_out
+	if plugins_out="$(python3 -I -B "${co}/unix/home/.config/mise/lib/reviewer_plugins.py" check --plugins-only </dev/null 2>&1)"; then
+		if [[ ${plugins_out} == *"DEGRADED: "* ]]; then
+			printf 'WARN  %-6s  %s\n' "mac-host" "reviewer plugins: ${plugins_out#*DEGRADED: }"
+		else
+			pass_row "mac-host" "reviewer plugins: every declared plugin is installed"
+		fi
 	else
 		# shellcheck disable=SC2016 # literal backticks in the remediation text.
 		fail_row "mac-host" 'reviewer plugins drift; run `mise run bootstrap:reviewer-plugins`'
