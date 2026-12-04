@@ -128,6 +128,10 @@ def test_sccache_dir_follows_each_environment(mise_env, tmp_path: Path) -> None:
 
 def test_container_bootstrap_creates_the_cache_directory() -> None:
     container = _toml("config.container.toml")
+    # Host-networked guests must not share sccache's default TCP server.
+    assert container["env"]["SCCACHE_SERVER_UDS"] == {
+        "default": "/tmp/sccache-dev.sock"
+    }
     assert container["bootstrap"]["directories"]["/build/sccache"] == {
         "owner": "dev",
         "group": "dev",
@@ -137,12 +141,18 @@ def test_container_bootstrap_creates_the_cache_directory() -> None:
 
 
 def _cache_task(
-    path: Path | str, *, cwd: Path | None = None, in_container: bool = False
+    path: Path | str,
+    *,
+    cwd: Path | None = None,
+    in_container: bool = False,
+    mountinfo: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if k != "container"}
     env["SCCACHE_DIR"] = str(path)
     if in_container:
         env["container"] = "docker"
+    if mountinfo is not None:
+        env["SCCACHE_CACHE_MOUNTINFO"] = str(mountinfo)
     return subprocess.run(
         ["bash", str(CACHE_TASK)],
         cwd=cwd,
@@ -210,3 +220,45 @@ def test_guest_bootstrap_checks_the_cache_after_trust(task: str) -> None:
     guard = text.index("[ -f /workspace/tasks/container/sccache-cache ]", trust)
     assert trust < guard < check
     assert text.count("container:sccache-cache") == 1
+
+
+def _mountinfo(tmp_path: Path, *mount_points: str) -> Path:
+    path = tmp_path / "mountinfo"
+    path.write_text(
+        "".join(
+            f"{n} 1 0:{n} / {point} rw,relatime - ext4 /dev/x rw\n"
+            for n, point in enumerate(mount_points, start=20)
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.skipif(
+    subprocess.run(["realpath", "-m", "/"], capture_output=True).returncode != 0,
+    reason="needs GNU realpath -m (the guest's coreutils)",
+)
+def test_cache_task_decodes_escaped_nested_mounts(tmp_path: Path) -> None:
+    """A nested mount whose name holds a space appears as \\040 in mountinfo."""
+    mountinfo = _mountinfo(tmp_path, "/", "/build", r"/build/team\040cache")
+    result = _cache_task(
+        "/build/team cache/sccache", in_container=True, mountinfo=mountinfo
+    )
+    assert result.returncode != 0
+    assert "must resolve inside the mounted /build volume" in result.stderr
+
+
+def test_cache_task_in_a_container_needs_the_build_mount(tmp_path: Path) -> None:
+    mountinfo = _mountinfo(tmp_path, "/", r"/build\040old")
+    result = _cache_task("/build/sccache", in_container=True, mountinfo=mountinfo)
+    assert result.returncode != 0
+    assert "/build is not mounted" in result.stderr
+
+
+def test_cache_task_rejects_a_dotdot_path_through_a_file(tmp_path: Path) -> None:
+    """The configured path must itself open, not just its lexically normalized form."""
+    (tmp_path / "artifact").write_text("x", encoding="utf-8")
+    (tmp_path / "sccache").mkdir()
+    result = _cache_task(f"{tmp_path}/artifact/../sccache")
+    assert result.returncode != 0
+    assert "not a searchable writable directory" in result.stderr
