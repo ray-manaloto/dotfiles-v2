@@ -201,6 +201,19 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
 
 A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
 
+`cpp:guest-accept` runs the whole contract in one command from the Mac host: `container:sync` of the
+guest to a pinned dotfiles-v2 commit, then steps 1 to 4. It runs every check even after one fails, prints
+one `PASS`/`FAIL` line per step and exits 1 unless all pass (a failed sync stops before the checks).
+`--no-sync` checks the guest as it is.
+
+```sh
+mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset project-preset \
+  --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha <main sha>
+```
+
+In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
+the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
+
 ## Starting a new project
 
 Owner-only steps, once per repository:

@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#MISE description="Sync a pc project guest and run its D45 C++26 readiness checks (cpp:cert, cpp:reflection, project checks, cpp:ready); fails if any fails"
+#USAGE flag "--project <ray-manaloto/repo>" required=#true help="Project whose guest proj-<repo> runs on pc"
+#USAGE flag "--preset <preset>" required=#true help="Configure preset from /project/CMakePresets.json for cpp:ready"
+#USAGE flag "--shipkit <dir>" required=#true help="Local shipkit checkout for the cpp:cert C++26 acceptance build"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+#USAGE flag "--ref <ref>" default="main" help="dotfiles-v2 ref the guest's /workspace is synced to"
+#USAGE flag "--sha <sha>" help="Pin the sync to this commit (40 hex, on origin/<ref>)"
+#USAGE flag "--no-sync" help="Check the guest as it is, without container:sync first"
+# The guest recipe for release-review slug 0g, reused by the guests of later slugs (H-11).
+# docs/project-containers.md "C++26 readiness (D45)" lists the checks; this runs every one of them,
+# prints one verdict line per step and exits 1 when any step failed (a failed sync stops before the checks).
+set -euo pipefail
+
+project="$(printf '%s' "${usage_project:?}" | tr '[:upper:]' '[:lower:]')"
+preset="${usage_preset:?}"
+shipkit="${usage_shipkit:?}"
+host="${usage_host:-pc}"
+ref="${usage_ref:-main}"
+sha="${usage_sha:-}"
+
+if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+	echo "cpp:guest-accept: --project takes ray-manaloto/<repo> (not dotfiles-v2), got '${project}'" >&2
+	exit 64
+fi
+# The preset is spliced into a guest shell command, so only preset-name characters pass.
+if [[ ! ${preset} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+	echo "cpp:guest-accept: --preset must be a configure preset name, got '${preset}'" >&2
+	exit 64
+fi
+if [[ ! -d ${shipkit} ]]; then
+	echo "cpp:guest-accept: --shipkit ${shipkit} is not a directory" >&2
+	exit 64
+fi
+if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
+	echo "cpp:guest-accept: --sha needs 40 lowercase hex digits" >&2
+	exit 64
+fi
+
+guest="proj-${project#*/}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+failed=()
+verdicts=()
+
+step() {
+	local id="$1" rc=0
+	shift
+	printf '== cpp:guest-accept %s: %s\n' "${id}" "$*" >&2
+	"$@" </dev/null || rc=$?
+	if ((rc == 0)); then
+		verdicts+=("PASS ${id}")
+	else
+		verdicts+=("FAIL ${id} (exit ${rc})")
+		failed+=("${id}")
+	fi
+	return "${rc}"
+}
+
+in_guest() {
+	mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" "$1"
+}
+
+report() {
+	local line
+	for line in "${verdicts[@]}"; do
+		printf 'cpp:guest-accept: %s\n' "${line}"
+	done
+	if ((${#failed[@]})); then
+		printf 'cpp:guest-accept: %s NOT READY (failed: %s)\n' "${guest}" "${failed[*]}"
+		exit 1
+	fi
+	printf 'cpp:guest-accept: %s READY\n' "${guest}"
+}
+
+if [[ -z ${usage_no_sync:-} || ${usage_no_sync} == false ]]; then
+	sync=(mise -C "${root}" run container:sync --target pc --host "${host}" --project "${project}" --ref "${ref}")
+	[[ -z ${sha} ]] || sync+=(--sha "${sha}")
+	step sync "${sync[@]}" || report
+fi
+
+# Every check runs even after another fails, so one run shows the guest's whole state.
+step cert mise -C "${root}" run cpp:cert --target pc --host "${host}" --container "${guest}" --shipkit "${shipkit}" || true
+step reflection in_guest 'mise -C /workspace run cpp:reflection' || true
+step project in_guest 'hk check --all && mise doctor project' || true
+step ready in_guest "mise -C /workspace run cpp:ready --preset ${preset}" || true
+report
