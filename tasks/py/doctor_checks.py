@@ -8009,6 +8009,124 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
     return [], f"{len(exes)} distinct python3 interpreter(s) on PATH have a CA bundle"
 
 
+_OUTDATED_NO_LATEST_RE = re.compile(
+    r"Error getting latest version for (\S+): no latest version found", re.IGNORECASE
+)
+_OUTDATED_UNCHECKED_RE = re.compile(
+    r"Could not check \d+ tools? for updates:\s*(.+)", re.IGNORECASE
+)
+
+
+def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
+    """Split `mise outdated` warnings into (tools with no version source, tools that failed otherwise).
+
+    "no latest version found" is structural (nothing to list versions from); any other
+    "Could not check" tool failed for a transient reason (network, rate limit).
+    """
+    no_source = _OUTDATED_NO_LATEST_RE.findall(stderr)
+    unchecked: list[str] = []
+    for m in _OUTDATED_UNCHECKED_RE.finditer(stderr):
+        unchecked.extend(t.strip() for t in m.group(1).split(",") if t.strip())
+    return no_source, [t for t in unchecked if t not in no_source]
+
+
+# Tracked outside `mise outdated`: Tailscale's release-candidate track has no version listing mise can
+# read; deps:audit and Renovate follow it (docs/deps/renovate.md).
+OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale"})
+
+
+def find_http_tools_without_version_source(config: Mapping[str, Any]) -> list[str]:
+    """`http:` tools in one parsed mise config that cannot list versions (no version_list_url)."""
+    tools = config.get("tools")
+    if not isinstance(tools, Mapping):
+        return []
+    return sorted(
+        name
+        for name, spec in tools.items()
+        if name.startswith("http:")
+        and name not in OUTDATED_UNLISTED_HTTP_TOOLS
+        and not (isinstance(spec, Mapping) and spec.get("version_list_url"))
+    )
+
+
+def check_mise_outdated_coverage(
+    repo_root: Path, *, run: Any = None
+) -> tuple[list[str], str]:
+    """Every configured tool (project and global) must resolve a latest version for `mise outdated`.
+
+    Committed part (fails): every `http:` tool in the repo's mise configs has a version_list_url.
+    Live part (the host's resolved config, which lags a branch until synced): a tool with no
+    latest version, a missing mise, a timeout or transient fetch failures warn; a non-zero exit
+    or unparsable JSON fails.
+    """
+    errors = [
+        f"mise-outdated-coverage: {rel}: {t} has no version_list_url, so `mise outdated` cannot "
+        "check it (add version_list_url + version_json_path/version_regex)"
+        for rel in (
+            "mise.toml",
+            *sorted(
+                str(p.relative_to(repo_root))
+                for p in (repo_root / "unix/home/.config/mise").glob("config*.toml")
+            ),
+        )
+        if (repo_root / rel).is_file()
+        for t in find_http_tools_without_version_source(
+            tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
+        )
+    ]
+    live_errors, msg = _check_mise_outdated_live(repo_root, run=run)
+    return errors + live_errors, msg
+
+
+def _check_mise_outdated_live(
+    repo_root: Path, *, run: Any = None
+) -> tuple[list[str], str]:
+    run = run or subprocess.run
+    env = {
+        **{k: v for k, v in os.environ.items() if k != "MISE_QUIET"},
+        "MISE_AUTO_INSTALL": "0",
+        "MISE_NOT_FOUND_AUTO_INSTALL": "0",
+        "MISE_LOG_LEVEL": "warn",
+    }
+    try:
+        proc = run(
+            ["mise", "outdated", "--bump", "--json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=170,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (
+            [],
+            f"WARNING mise-outdated-coverage: `mise outdated` did not run ({exc})",
+        )
+    if proc.returncode != 0:
+        return [
+            f"mise-outdated-coverage: `mise outdated` exited {proc.returncode}: "
+            f"{(proc.stderr or '').strip()[-300:]}"
+        ], ""
+    try:
+        json.loads(proc.stdout or "")
+    except ValueError:
+        return [
+            "mise-outdated-coverage: `mise outdated --json` printed invalid JSON"
+        ], ""
+    no_source, transient = parse_outdated_stderr(proc.stderr or "")
+    allowed = tuple(f"{t}@" for t in OUTDATED_UNLISTED_HTTP_TOOLS)
+    no_source = [t for t in no_source if not t.startswith(allowed)]
+    transient = [t for t in transient if not t.startswith(allowed)]
+    if no_source or transient:
+        return [], (
+            "WARNING mise-outdated-coverage: `mise outdated` could not check "
+            f"{', '.join(no_source + transient)} on this host (no latest version, or a transient "
+            "fetch failure); sync the host config or add a version source"
+        )
+    return [], "every configured tool resolves a latest version for `mise outdated`"
+
+
 def check_plugin_drift(repo_root: Path) -> tuple[list[str], str]:
     """Warn-only: report tracked plugins whose installed version trails the latest release.
 
@@ -8593,7 +8711,10 @@ ADVISORY_CHECKS = {
 # stdout on advisories (which `mise doctor project` hides on pass).
 # `list-advisories` includes them so `doctor:matrix` replays their WARN lines
 # once while preserving non-zero failure propagation.
-MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
+MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
+    "agent-tab-health",
+    "mise-outdated-coverage",
+)
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
 
@@ -8703,6 +8824,7 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--hk-version", default=None)
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
+    sub.add_parser("mise-outdated-coverage")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
@@ -9031,6 +9153,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ship-protocol":
         errs, msg = check_ship_protocol(repo_root)
         return _report("ship-protocol", errs, msg)
+    if args.cmd == "mise-outdated-coverage":
+        errs, msg = check_mise_outdated_coverage(repo_root)
+        return _report("mise-outdated-coverage", errs, msg)
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)

@@ -4302,6 +4302,56 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
     assert doc_mod.check_python_ca_bundle()[0] == []
 
 
+def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
+    """Known-bad case: the exact `mise outdated` warnings that hid http:gcloud (2026-12-04)."""
+    doc_mod = _load_task_module("doctor_checks")
+    bad = (
+        "mise WARN  Error getting latest version for http:gcloud@594.0.1: no latest version found\n"
+        "mise WARN  Error getting latest version for uv@0.13.12: HTTP 403\n"
+        "mise WARN  Could not check 2 tools for updates: http:gcloud@594.0.1, uv@0.13.12\n"
+    )
+    assert doc_mod.parse_outdated_stderr(bad) == (
+        ["http:gcloud@594.0.1"],
+        ["uv@0.13.12"],
+    )
+    assert doc_mod.parse_outdated_stderr("mise WARN  something else\n") == ([], [])
+
+    def fake(rc: int, out: str, err: str):
+        proc = type("P", (), {"returncode": rc, "stdout": out, "stderr": err})()
+        return lambda *a, **k: proc
+
+    msg = doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", bad))[1]
+    assert "http:gcloud@594.0.1" in msg and "WARNING" in msg
+    assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(2, "", "boom"))[0]
+    assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "x", ""))[0]
+    assert (
+        doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", ""))[0] == []
+    )
+    cfg = {
+        "tools": {
+            "http:gcloud": {"version": "594.0.1"},
+            "http:ok": {"version_list_url": "https://example.test/v.json"},
+            "http:tailscale": {"version": "1.106.3"},
+            "uv": "0.13.12",
+        }
+    }
+    assert doc_mod.find_http_tools_without_version_source(cfg) == ["http:gcloud"]
+
+
+def test_mise_outdated_coverage_fails_on_committed_http_tool_without_source(
+    tmp_path,
+) -> None:
+    """Known-bad committed config: an http: tool with no version_list_url fails the check."""
+    doc_mod = _load_task_module("doctor_checks")
+    cfg_dir = tmp_path / "unix/home/.config/mise"
+    cfg_dir.mkdir(parents=True)
+    (tmp_path / "mise.toml").write_text("[tools]\n")
+    (cfg_dir / "config.toml").write_text('[tools."http:gcloud"]\nversion = "1.0.0"\n')
+    proc = type("P", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
+    errors, _ = doc_mod.check_mise_outdated_coverage(tmp_path, run=lambda *a, **k: proc)
+    assert len(errors) == 1 and "http:gcloud has no version_list_url" in errors[0]
+
+
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     """A remote marketplace never appears in `marketplace list`; its installs still count."""
     doc_mod = _load_task_module("doctor_checks")
