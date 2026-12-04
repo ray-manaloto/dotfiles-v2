@@ -115,6 +115,10 @@ then resumes it and applies bootstrap. Schedule this brief pause with the guest'
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
 error and retry the pinned sync command in the diagnostic to finish applying that revision.
 If sync retains the project lock, check the reported checkout helper and guest on pc.
+After an interrupted bootstrap, use `docker top <guest-id>` on pc to confirm the bootstrap
+and its children have exited. To inspect a paused guest's checkout, mount its existing
+workspace volume read-only in a helper using the same guest image and compare Git's HEAD,
+branch and target ref to the revisions in the diagnostic.
 Confirm that the helper has stopped and verify the workspace revision and local changes
 before resuming a paused guest. Release the reported lock only after confirming its
 owner token still matches and recovery is complete.

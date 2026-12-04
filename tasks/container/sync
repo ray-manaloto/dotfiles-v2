@@ -218,6 +218,7 @@ sync_project() {
 	paused=false
 	pause_requested=false
 	bootstrap_pending=false
+	bootstrap_in_flight=false
 	workspace_before=""
 	fetch_ref=""
 	checkout_helper=""
@@ -305,7 +306,9 @@ sync_project() {
 	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
 	paused=false
 	pause_requested=false
+	bootstrap_in_flight=true
 	floor_only=false bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
+	bootstrap_in_flight=false
 	bootstrap_pending=false
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
 }
@@ -350,12 +353,20 @@ finish_project_sync() {
 		rc=1
 	fi
 	if [[ ${bootstrap_pending} == true ]]; then
-		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
+		if [[ ${bootstrap_in_flight} == true ]]; then
+			# docker exec can return a transport error while its guest command is still running.
+			can_resume=false
+			echo "container:sync: verify the bootstrap processes have exited in ${guest_id} before releasing the project lock" >&2
+		fi
+		echo "container:sync: setup incomplete at ${workspace_sha}; after recovery run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
 	fi
 	if [[ -n ${fetch_ref} ]]; then project_workspace_git update-ref -d "${fetch_ref}" || rc=1; fi
 	if [[ ${can_resume} == true ]]; then
 		release_project_lock || rc=1
 	else
+		if [[ -n ${workspace_before} ]]; then
+			echo "container:sync: original HEAD ${workspace_before} (${workspace_branch}), previous refs/heads/${ref}=${workspace_target_before:-absent}; selected ${workspace_sha}" >&2
+		fi
 		echo "container:sync: retained ${project_lock_path} on ${host} (owner ${project_lock_owner}); verify helper, workspace and guest state before releasing this lock" >&2
 	fi
 	rm -rf "${policy_copy_dir:?}"

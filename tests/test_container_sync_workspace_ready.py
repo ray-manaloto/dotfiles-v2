@@ -30,9 +30,11 @@ SCRIPT = re.compile(r"-c '\n(.*?)\n\t' bash ", re.S)
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
-@pytest.mark.parametrize("helper_running", [True, False])
-def test_checkout_helper_must_stop_before_rollback(
-    tmp_path: Path, helper_running: bool
+@pytest.mark.parametrize(
+    "failure", ["checkout-running", "checkout-stopped", "bootstrap"]
+)
+def test_project_sync_releases_lock_only_after_writes_stop(
+    tmp_path: Path, failure: str
 ):
     source = SYNC.read_text().split("finish_project_sync() {", 1)[1].split("\n}", 1)[0]
     script = (
@@ -45,10 +47,15 @@ def test_checkout_helper_must_stop_before_rollback(
         project_lock_path=path project_lock_owner=holder
         touch calls
         pause_requested=true paused=true workspace_before=old
+        workspace_branch=refs/heads/main workspace_target_before=old workspace_sha=new ref=main
         policy_copy_dir=$(mktemp -d) bootstrap_pending=false fetch_ref=
+        if [[ $FAILURE == bootstrap ]]; then
+            checkout_helper= pause_requested=false paused=false workspace_before=
+            bootstrap_pending=true bootstrap_in_flight=true project_repo=owner/repo
+        fi
         docker_stub() {
             case "$1" in
-                rm) [[ $2 == helper && $HELPER_RUNNING == false ]] ;;
+                rm) [[ $2 == helper && $FAILURE == checkout-stopped ]] ;;
                 container) echo true ;;
                 unpause) echo unpause >>calls ;;
             esac
@@ -62,14 +69,18 @@ def test_checkout_helper_must_stop_before_rollback(
     result = subprocess.run(
         ["bash", "-c", script],
         cwd=tmp_path,
-        env={**os.environ, "HELPER_RUNNING": str(helper_running).lower()},
+        env={**os.environ, "FAILURE": failure},
         capture_output=True,
         text=True,
     )
     assert result.returncode == 1
-    expected = [] if helper_running else ["restore", "unpause", "release"]
-    if helper_running:
+    expected = (
+        ["restore", "unpause", "release"] if failure == "checkout-stopped" else []
+    )
+    if failure != "checkout-stopped":
         assert "retained path on pc (owner holder)" in result.stderr
+    if failure == "bootstrap":
+        assert "verify the bootstrap processes have exited" in result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == expected
 
 
