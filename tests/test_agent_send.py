@@ -742,3 +742,37 @@ def test_when_idle_ttl_bounds_a_hung_hc(env, hang_after):
     assert env.lines("typed.jsonl") == []
     assert [r["outcome"] for r in env.receipts()] == ["expired"]
     assert not list((env.state / "agent-send/pending").glob("*"))
+
+
+HC_FAST = {"AGENT_SEND_HC_TIMEOUT": "1"}
+
+
+def test_immediate_send_hung_get_is_a_clean_refusal(env):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        states=["working"],
+        hang_after={"get": 1},
+        extra_env=HC_FAST,
+    )
+    assert result.returncode != 0 and "Traceback" not in result.stderr
+    assert "did not answer" in result.stderr
+    assert env.lines("typed.jsonl") == []
+
+
+@pytest.mark.parametrize("extra", [[], ["--when-idle", "--ttl", "30s"]])
+def test_hung_send_records_error_receipt(env, extra):
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        *extra,
+        states=["idle"],
+        hang_after={"send": 0},
+        extra_env=HC_FAST,
+    )
+    assert result.returncode == 69, result.stderr
+    assert "Traceback" not in result.stderr
+    assert [r["outcome"] for r in env.receipts()] == ["error"]
+    assert not list((env.state / "agent-send/pending").glob("*"))

@@ -35,7 +35,9 @@ RECEIPTS = LEDGER / "receipts.jsonl"
 PENDING = LEDGER / "pending"
 POLL = max(0.05, float(os.environ.get("AGENT_SEND_POLL_SECONDS") or 5))
 MAX_TTL = 24 * 3600
-HC_CALL_TIMEOUT = 15  # seconds an hc get or send may take; a hung hc never wedges us
+HC_CALL_TIMEOUT = float(
+    os.environ.get("AGENT_SEND_HC_TIMEOUT") or 15
+)  # seconds an hc get or send may take; a hung hc never wedges us
 WAIT_SLICE = 10  # seconds per hc wait, which bounds how late a cancel is seen
 TAB = re.compile(r"t[1-9][0-9a-z]*")
 SEND_ID = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{9}-t[1-9][0-9a-z]*")
@@ -258,7 +260,7 @@ def cancel(send_id: str, reason: str) -> int:
             tmp.write(reason + "\n")
         os.replace(tmp.name, marker)
         # The waiter sees the marker within one hc wait slice, then releases its lock.
-        deadline = monotonic() + WAIT_SLICE + 5
+        deadline = monotonic() + WAIT_SLICE + HC_CALL_TIMEOUT + POLL + 5
         while not lock_is_free(lock) and monotonic() < deadline:
             sleep(0.1)
     # A waiter closes its own receipt before releasing the lock; report what it recorded.
@@ -454,16 +456,22 @@ def main() -> int:
                 sys.exit(f"file reference sent; audit write failed: {exc}")
         return 0
 
-    try:
-        agent, state = recipient(
-            (args.ttl or 7200) if args.when_idle else HC_CALL_TIMEOUT
-        )
-    except subprocess.TimeoutExpired as exc:
-        if args.when_idle and not dry_run:
-            receipt(send_id, "expired", **base)
-            sys.stderr.write(f"expired: {send_id} hc get hung until the TTL\n")
-            return EXPIRED
-        raise ValueError("refused: hc get timed out; nothing typed") from exc
+    first_deadline = monotonic() + (args.ttl or 7200)
+    while True:
+        try:
+            agent, state = recipient(
+                min(HC_CALL_TIMEOUT, first_deadline - monotonic())
+                if args.when_idle
+                else HC_CALL_TIMEOUT
+            )
+            break
+        except subprocess.TimeoutExpired as exc:
+            if not args.when_idle or dry_run:
+                raise ValueError("refused: hc get timed out; nothing typed") from exc
+            if monotonic() >= first_deadline:
+                receipt(send_id, "expired", **base)
+                sys.stderr.write(f"expired: {send_id} hc get hung until the TTL\n")
+                return EXPIRED
     if args.when_idle:
         if dry_run:
             plan = (
@@ -514,7 +522,7 @@ def main() -> int:
         sys.stdout.write(f"dry-run: interrupt {agent} {tab}, then send if idle\n")
         return 0
     if interrupted:
-        subprocess.run([HC, "interrupt", tab], check=True)
+        subprocess.run([HC, "interrupt", tab], check=True, timeout=HC_CALL_TIMEOUT)
     deadline = monotonic() + 10
     while True:
         current_agent, state = recipient()
@@ -540,7 +548,12 @@ def main() -> int:
         how = f"--if {cond}" if cond else f"unconditional ({state}; no --if done in hc)"
         sys.stdout.write(f"dry-run: {agent} {tab} {how}\n")
         return 0
-    rc = send(state, cond)
+    try:
+        rc = send(state, cond)
+    except subprocess.TimeoutExpired:
+        receipt(send_id, "error", agent=agent, **base)
+        sys.stderr.write("refused: hc send hung; delivery unknown, check the tab\n")
+        return ERROR_STATE
     if rc == BUSY:
         receipt(send_id, "mismatch", agent=agent, **base)
         sys.stderr.write(
@@ -672,9 +685,10 @@ def wait_and_send(
                     min(HC_CALL_TIMEOUT, expires - monotonic())
                 )
                 failures = 0
-            except subprocess.TimeoutExpired as exc:
-                failures += 1
-                error = exc
+            except subprocess.TimeoutExpired:
+                # A hung hc is the TTL's to end, not the failure count's.
+                sleep(min(POLL, max(0.0, expires - monotonic())))
+                continue
             except ValueError as exc:
                 if not isinstance(exc, json.JSONDecodeError):
                     return close("gone", 1, f"{exc}; nothing typed")
@@ -731,5 +745,7 @@ def wait_and_send(
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except subprocess.TimeoutExpired:
+        sys.exit("refused: hc did not answer in time; see agent-send --report")
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         sys.exit(str(exc))
