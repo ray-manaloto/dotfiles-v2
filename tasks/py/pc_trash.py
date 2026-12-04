@@ -195,11 +195,19 @@ def move_or_copy(src: Path, dest: Path) -> None:
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+    is_dir = src.is_dir() and not src.is_symlink()
+    # Claim *dest* exclusively first: a FileExistsError here means it is not ours to clean up.
+    if is_dir:
+        dest.mkdir()
+    elif src.is_symlink():
+        dest.symlink_to(os.readlink(src))
+    else:
+        os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     try:
-        if src.is_symlink() or not src.is_dir():
-            shutil.copy2(src, dest, follow_symlinks=False)
-        else:
-            shutil.copytree(src, dest, symlinks=True)
+        if is_dir:
+            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+        elif not src.is_symlink():
+            shutil.copy2(src, dest)
         if not _same_tree(src, dest):
             raise OSError(errno.EIO, "copy does not match the source", str(src))
     except BaseException:
@@ -209,10 +217,10 @@ def move_or_copy(src: Path, dest: Path) -> None:
         else:
             shutil.rmtree(dest, ignore_errors=True)
         raise
-    if src.is_symlink() or not src.is_dir():
-        src.unlink()
-    else:
+    if is_dir:
         shutil.rmtree(src)
+    else:
+        src.unlink()
 
 
 def trash(raw: str, home: Path, now_ns: int) -> Path:

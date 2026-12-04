@@ -299,6 +299,23 @@ def test_tmp_cross_device_failed_verify_keeps_source(
     assert [p.name for p in (home / ".local/share/Trash/files").iterdir()] == ["old"]
 
 
+def test_tmp_copy_never_touches_a_destination_it_did_not_create(
+    pc_trash: ModuleType, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def exdev(src: Path, dest: Path) -> None:
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(src))
+
+    monkeypatch.setattr(pc_trash, "move_noreplace", exdev)
+    scratch = _scratch(tmp_root)
+    taken = tmp_root.parent / "taken"
+    taken.mkdir()
+    (taken / "keep").write_text("k")
+    with pytest.raises(FileExistsError):
+        pc_trash.move_or_copy(scratch, taken)
+    assert (taken / "keep").read_text() == "k"
+    assert (scratch / "sub/f.txt").read_text() == "payload"
+
+
 def test_tmp_refuses_path_owned_by_another_user(
     pc_trash: ModuleType, home: Path, tmp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
