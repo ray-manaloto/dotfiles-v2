@@ -6,6 +6,7 @@
 #USAGE flag "--tag <tag>" help="Docker image tag (default dotfiles-v2:dev; with --project, dotfiles-v2:proj-<repo>)"
 #USAGE flag "--ref <ref>" help="Git branch or ref to check out in container workspace (default: current branch; must match local HEAD)"
 #USAGE flag "--allow-drift" help="Build even if the local tree is dirty or differs from origin/<ref> (image and /workspace may diverge)"
+#USAGE flag "--allow-active-sessions" help="Recreate the guest even when people or agents have live SSH or exec sessions in it (they are killed)"
 #USAGE flag "--codex-state-backed-up" help="Allow replacing a legacy container after backing up or checking its Codex state"
 #USAGE flag "--cuda" help="Include the pinned CUDA 12.9 OpenMP tools and GPU 0 on pc (also with --target all)"
 #USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
@@ -435,6 +436,24 @@ read_build_image_id() {
 	printf '%s' "${image_id}"
 }
 
+# `docker rm -f` kills every process in the guest. Tailscale SSH logins and `docker exec` sessions
+# are not children the operator sees, so a recreate silently ended a running lease check. Count them
+# first and refuse, loudly, unless --allow-active-sessions is given.
+require_no_active_sessions() {
+	local container_id="$1"
+	shift
+	local -a dcmd=("$@")
+	local execs procs
+	[[ ${usage_allow_active_sessions:-false} != "true" ]] || return 0
+	execs="$("${dcmd[@]}" container inspect --format '{{len .ExecIDs}}' "${container_id}" 2>/dev/null || true)"
+	procs="$("${dcmd[@]}" top "${container_id}" -eo args 2>/dev/null | grep -c 'tailscaled be-child ssh --login-shell' || true)"
+	if [[ ${execs:-0} =~ ^[1-9][0-9]*$ || ${procs:-0} =~ ^[1-9][0-9]*$ ]]; then
+		echo "container:up: refusing to recreate ${name}: ${execs:-0} exec session(s) and ${procs:-0} SSH login(s) are live in it and would be killed." >&2
+		echo "container:up: wait for them to finish, or rerun with --allow-active-sessions to kill them on purpose." >&2
+		return 1
+	fi
+}
+
 remove_container_for_recreate() {
 	local expected="$1"
 	shift
@@ -446,6 +465,7 @@ remove_container_for_recreate() {
 		return 0
 	fi
 	container_id="${expected_id}"
+	require_no_active_sessions "${container_id}" "${dcmd[@]}" || return 1
 	have_codex_volume="$("${dcmd[@]}" container inspect --format "${codex_volume_format}" "${container_id}")" || return 1
 	if [[ ${have_codex_volume} != "${name}-codex" && ${usage_codex_state_backed_up:-false} != "true" ]]; then
 		echo "container:up: ${name} does not use the writable ${name}-codex volume. Recreating it could discard Codex state." >&2

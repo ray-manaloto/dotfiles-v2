@@ -121,6 +121,9 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
   fi
   exit 1
 fi
+if [ "${1:-}" = top ] && [ "${ACTIVE_SESSIONS:-false}" = true ]; then
+  printf 'ARGS\\ntailscaled be-child ssh --login-shell=/bin/bash\\n'; exit 0
+fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
   # caller can claim an ID because mkdir is atomic: no lock, sleep or retry.
@@ -437,6 +440,26 @@ def test_successful_preflight_removes_the_simulated_existing_container(
     removal_index = next(i for i, args in enumerate(commands) if "rm -f" in args)
     assert preflight_index < removal_index
     assert "existing-container-id" in commands[removal_index]
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("allow", [False, True])
+def test_recreate_refuses_a_guest_with_live_sessions(
+    tmp_path: Path, target: str, allow: bool
+) -> None:
+    env, log = _harness(tmp_path)
+    extra = {"SIMULATE_EXISTING": "true", "ACTIVE_SESSIONS": "true"}
+    if allow:
+        extra["usage_allow_active_sessions"] = "true"
+    result = _run(target, {**env, **extra})
+
+    removed = any("rm -f" in args for _, args in _records(log))
+    if allow:
+        assert removed
+    else:
+        assert result.returncode != 0
+        assert "live in it and would be killed" in result.stderr
+        assert not removed
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
