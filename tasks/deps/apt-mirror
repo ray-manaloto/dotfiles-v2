@@ -103,6 +103,13 @@ publish)
 	# Build on the current docker context's own daemon (its default docker-driver builder), with a
 	# throwaway DOCKER_CONFIG: the registry login below never touches the owner's credential store.
 	user_config="${DOCKER_CONFIG:-${HOME}/.docker}"
+	# Only the daemon address carries into the throwaway config, so a TLS-authenticated daemon (its
+	# certificates live in the context or in DOCKER_CERT_PATH) is refused instead of half-working.
+	if [[ -n ${DOCKER_TLS_VERIFY:-}${DOCKER_CERT_PATH:-} ]] ||
+		[[ -z ${DOCKER_HOST:-} && "$(docker context inspect --format '{{len .TLSMaterial}}')" != 0 ]]; then
+		echo "deps:apt-mirror publish: TLS-authenticated docker daemons are not supported; use a unix-socket or ssh:// context" >&2
+		exit 1
+	fi
 	DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
 	export DOCKER_HOST DOCKER_CONFIG="${work}/docker-config"
 	unset DOCKER_CONTEXT
