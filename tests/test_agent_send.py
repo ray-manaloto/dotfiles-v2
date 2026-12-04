@@ -1,5 +1,6 @@
 """Drive the agent-send executable against a scripted fake `hc` under a scratch HOME."""
 
+import contextlib
 import json
 import os
 import signal
@@ -84,6 +85,7 @@ def env(tmp_path):
     hc.chmod(0o755)
     message = tmp_path / "brief.md"
     message.write_text("Do the thing.\n")
+    spawned = []
 
     def set_plan(states, send_rc=(0,), app="codex", get_fail=0):
         tmp = bindir / "plan.next"
@@ -123,7 +125,7 @@ def env(tmp_path):
         environment.update(extra_env or {})
         argv = [sys.executable, "-I", str(SCRIPT), *args]
         if background:
-            return subprocess.Popen(
+            proc = subprocess.Popen(
                 argv,
                 env=environment,
                 stdout=subprocess.DEVNULL,
@@ -135,6 +137,8 @@ def env(tmp_path):
                     else None
                 ),
             )
+            spawned.append(proc)
+            return proc
         return subprocess.run(
             argv, env=environment, capture_output=True, text=True, timeout=60
         )
@@ -167,7 +171,7 @@ def env(tmp_path):
             time.sleep(0.05)
         raise AssertionError("waiter never wrote its pending record")
 
-    return SimpleEnv(
+    yield SimpleEnv(
         run=run,
         set_plan=set_plan,
         wait_pending=wait_pending,
@@ -177,6 +181,12 @@ def env(tmp_path):
         state=state,
         plan=bindir / "plan.json",
     )
+    # A test that fails before its wait or cancel must not leave a waiter polling.
+    for proc in spawned:
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
 
 
 class SimpleEnv:

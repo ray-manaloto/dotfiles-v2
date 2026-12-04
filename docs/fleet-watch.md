@@ -37,7 +37,10 @@ whether the dialog was seen before the send or Herdr refused the paste.
 
 Every non-dry-run outcome also appends a receipt to
 `~/.local/state/dotfiles-v2/agent-send/receipts.jsonl`. Each receipt holds the
-send ID, outcome, timestamp, target, file and SHA-256. `agent-send --report`
+send ID, outcome, timestamp, target, file and SHA-256. The SHA-256 covers the
+file as it was when sent. The agent receives only the path and reads the file
+later, so write a new file for changed instructions rather than editing one that
+has already been sent. `agent-send --report`
 lists the following, with each entry's age:
 
 - sends still waiting under `--when-idle`;
