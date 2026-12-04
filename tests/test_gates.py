@@ -4303,6 +4303,20 @@ def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
     assert doc_mod.find_http_tools_without_version_source(cfg) == ["http:gcloud"]
 
 
+def test_mise_outdated_coverage_fails_on_committed_http_tool_without_source(
+    tmp_path,
+) -> None:
+    """Known-bad committed config: an http: tool with no version_list_url fails the check."""
+    doc_mod = _load_task_module("doctor_checks")
+    cfg_dir = tmp_path / "unix/home/.config/mise"
+    cfg_dir.mkdir(parents=True)
+    (tmp_path / "mise.toml").write_text("[tools]\n")
+    (cfg_dir / "config.toml").write_text('[tools."http:gcloud"]\nversion = "1.0.0"\n')
+    proc = type("P", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
+    errors, _ = doc_mod.check_mise_outdated_coverage(tmp_path, run=lambda *a, **k: proc)
+    assert len(errors) == 1 and "http:gcloud has no version_list_url" in errors[0]
+
+
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     """A remote marketplace never appears in `marketplace list`; its installs still count."""
     doc_mod = _load_task_module("doctor_checks")

@@ -7580,6 +7580,9 @@ def _check_mise_outdated_live(
             "mise-outdated-coverage: `mise outdated --json` printed invalid JSON"
         ], ""
     no_source, transient = parse_outdated_stderr(proc.stderr or "")
+    allowed = tuple(f"{t}@" for t in OUTDATED_UNLISTED_HTTP_TOOLS)
+    no_source = [t for t in no_source if not t.startswith(allowed)]
+    transient = [t for t in transient if not t.startswith(allowed)]
     if no_source or transient:
         return [], (
             "WARNING mise-outdated-coverage: `mise outdated` could not check "
@@ -8173,7 +8176,10 @@ ADVISORY_CHECKS = {
 # stdout on advisories (which `mise doctor project` hides on pass).
 # `list-advisories` includes them so `doctor:matrix` replays their WARN lines
 # once while preserving non-zero failure propagation.
-MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
+MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
+    "agent-tab-health",
+    "mise-outdated-coverage",
+)
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
 
