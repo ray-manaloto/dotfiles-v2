@@ -29,8 +29,12 @@ export const meta = {
 //   models: { measure, article, plan, critic } (omit to inherit; plan defaults to "fable"),
 // }
 const A = args || {};
-if (typeof A.reportPath !== "string" || !A.reportPath.startsWith("/"))
-  throw new Error("args.reportPath must be an absolute path");
+if (
+  typeof A.reportPath !== "string" ||
+  !A.reportPath.startsWith("/") ||
+  A.reportPath.split("/").includes("..")
+)
+  throw new Error("args.reportPath must be an absolute path without .. segments");
 const REPO_ROOT = A.repoRoot || "~/dev/github/ray-manaloto/dotfiles-v2";
 const QUESTION =
   A.question ||
@@ -42,6 +46,7 @@ const LINKS = Array.isArray(A.links) ? A.links.filter((u) => typeof u === "strin
 const DECISIONS = Array.isArray(A.decisions) ? A.decisions : [];
 const BUDGET = Number.isFinite(A.budgetPerHour) ? A.budgetPerHour : 300;
 const M = Object.assign({ plan: "fable" }, A.models || {});
+const clip = (t, n) => (t.length > n ? `${t.slice(0, n)}\n[truncated ${t.length - n} chars]` : t);
 const opt = (o, key) => (M[key] ? Object.assign(o, { model: M[key] }) : o);
 
 const RULES = [
@@ -144,7 +149,7 @@ phase("Measure");
 const measurePrompt = `Measure the live shepherd fleet for a tuning pass. Rules:\n- ${RULES}
 
 Repo: ${REPO_ROOT}. Collect, with exact evidence (path:line, command and output excerpt):
-1. Is fleet:watch running? Check \`pitchfork list\` (daemons in unix/home/.config/pitchfork/config.toml), \`pgrep -fl fleet\`, and \`mise run fleet:watch --once --json\` (exit 2 = partial snapshot; record its errors).
+1. Is fleet:watch running? Check \`pitchfork list\` (daemons in unix/home/.config/pitchfork/config.toml), \`pgrep -fl fleet\`, and the watcher's latest output (\`pitchfork logs\`, newest lines only). Do NOT run \`fleet:watch\` yourself: it reconciles against live GitHub and spends the budget being measured.
 2. GitHub budget: \`gh api rate_limit\` (REST core and GraphQL remaining and limit). ${
   A.ledgerPath
     ? `Read the ledger ${A.ledgerPath} with sqlite3 (read-only, \`-readonly\`): calls per hour over the last 24 h, over-budget events, ETag/304 hit rate.`
@@ -191,7 +196,7 @@ try {
       question: QUESTION,
       publicQuery: PUBLIC_QUERY,
       repo: "ray-manaloto/dotfiles-v2",
-      links: LINKS,
+      links: [], // the Articles phase already reads every link; the sweep would read them a second time
       context: sweepContext,
       reportPath: A.reportPath.replace(/\.md$/, "") + "-sweep.md",
     },
@@ -207,8 +212,9 @@ Inputs:
 - Design baseline: ${A.designPath || "(none given)"}. Read it first if given.
 - Owner decisions (never re-ask): ${DECISIONS.length ? DECISIONS.map((d) => `\n  - ${d}`).join("") : "none recorded"}
 - Measurement: ${measured ? JSON.stringify(measured) : "unavailable"}
-- Articles: ${JSON.stringify(articles).slice(0, 12000)}${unread.length ? `\n- Unread articles: ${unread.join("; ")}` : ""}
-- Research sweep report: ${sweep && sweep.report ? String(sweep.report).slice(0, 20000) : "unavailable"}
+- Articles: ${clip(JSON.stringify(articles), 12000)}${unread.length ? `\n- Unread articles: ${unread.join("; ")}` : ""}
+- Research sweep status: ${sweep ? sweep.status : "failed"}
+- Research sweep report: ${sweep && sweep.report ? clip(String(sweep.report), 20000) : "unavailable"}
 - Research checked (sweep): ${sweep && sweep.researchChecked ? sweep.researchChecked : "unavailable"}
 
 Write these sections:
@@ -223,7 +229,7 @@ const plan = await agent(planPrompt, opt({ label: "plan", phase: "Plan" }, "plan
 
 phase("Critic");
 const critic = await agent(
-  `Completeness critic for a shepherd-loop tuning plan. Rules:\n- ${RULES}\n\nPlan:\n${String(plan || "(planner returned nothing)").slice(0, 20000)}\n\nMeasurement gaps: ${JSON.stringify(measured ? measured.gaps : ["measure stage returned nothing"])}\nUnread articles: ${JSON.stringify(unread)}\nList what is missing: an unmeasured metric, a route not run, a claim without a citation, an owner decision contradicted, a PR without a Stage 2 proof. complete=true only if nothing material is missing.`,
+  `Completeness critic for a shepherd-loop tuning plan. Rules:\n- ${RULES}\n\nPlan:\n${clip(String(plan || "(planner returned nothing)"), 20000)}\n\nMeasurement gaps: ${JSON.stringify(measured ? measured.gaps : ["measure stage returned nothing"])}\nUnread articles: ${JSON.stringify(unread)}\nList what is missing: an unmeasured metric, a route not run, a claim without a citation, an owner decision contradicted, a PR without a Stage 2 proof. complete=true only if nothing material is missing.`,
   opt(
     {
       label: "critic",
@@ -236,8 +242,19 @@ const critic = await agent(
   ),
 );
 
+const gaps = [];
+if (!measured) gaps.push("measure stage returned nothing");
+if (!sweep) gaps.push("research-sweep failed or returned nothing");
+else if (sweep.status && sweep.status !== "complete")
+  gaps.push(`research-sweep status: ${sweep.status}`);
+if (!critic) gaps.push("critic returned nothing");
+else if (!critic.complete)
+  gaps.push("critic reports missing material: " + JSON.stringify(critic.missing));
+if (unread.length) gaps.push("unread articles: " + unread.join("; "));
+
 return {
-  status: plan ? "complete" : "plan-missing",
+  status: plan ? (gaps.length ? "partial" : "complete") : "plan-missing",
+  gaps,
   reportPath: A.reportPath,
   publication: "pending-caller",
   plan,
