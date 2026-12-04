@@ -363,7 +363,7 @@ if want B2; then
 			fi
 			# The GCC and Clang C/C++ drivers never qualify, so a project cannot pin an extra GCC or LLVM driver
 			# past B2 (other toolchains are out of B2's scope).
-			if [[ ! ${b} =~ ^([a-z0-9_]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]] &&
+			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]] &&
 				[[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
 				continue
 			fi

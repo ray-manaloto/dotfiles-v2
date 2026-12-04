@@ -23,9 +23,17 @@ COMPILER_SHIMS = (
     "clang-cpp-18",
     "x86_64-linux-gnu-cc",
     "x86_64-linux-gnu-c++",
+    "x86_64-apple-darwin23.5.0-clang++",
 )
 # Compiler-adjacent tools a project may pin: the driver exclusion must not catch them.
-LOOKALIKE_SHIMS = ("clang-format", "clang-tidy", "ccache", "gcc-ar", "cpplint")
+LOOKALIKE_SHIMS = (
+    "clang-format",
+    "clang-tidy",
+    "ccache",
+    "gcc-ar",
+    "cpplint",
+    "x86_64-linux-gnu-gcc-ar",
+)
 
 
 def _fake_mise(tmp_path: Path) -> Path:

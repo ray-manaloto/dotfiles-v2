@@ -218,7 +218,7 @@ one `PASS`/`FAIL` line per step and exits 1 unless all pass (a failed sync stops
 
 ```sh
 mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset project-preset \
-  --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha <main sha>
+  --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha "$MAIN_SHA"
 ```
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
