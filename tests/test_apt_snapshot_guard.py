@@ -178,3 +178,20 @@ def test_deadline_without_apt_activity_is_not_blamed_on_the_snapshot(
     proc = _run(tmp_path, "echo 'creating user dev'\nsleep 30\n", deadline="2")
     assert proc.returncode == 124
     assert "not a snapshot failure" in proc.stderr
+
+
+def test_deadline_after_hit_only_update_is_not_blamed_on_the_snapshot(
+    tmp_path: Path,
+) -> None:
+    # Warm lists cache: update prints only Hit: lines and no "Fetched"; the .debs are cached too.
+    proc = _run(
+        tmp_path,
+        f"echo 'Hit:1 https://snapshot.ubuntu.com/ubuntu/{PIN} stonking InRelease'\n"
+        "echo 'Need to get 0 B/224 MB of archives.'\n"
+        "echo 'Setting up gcc-16'\n"
+        "sleep 30\n",
+        deadline="2",
+    )
+    assert proc.returncode == 124
+    assert "not a snapshot failure" in proc.stderr
+    assert "retry later" not in proc.stderr
