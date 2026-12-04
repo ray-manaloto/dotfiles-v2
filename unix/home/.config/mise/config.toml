@@ -136,6 +136,10 @@ zoxide = "0.11.0"
 [tools."http:gcloud"]
 version = "594.0.1"
 os = ["linux", "macos/arm64"]
+# Google publishes no registry/aqua entry; list versions from the official release metadata so
+# `mise outdated` can resolve a latest (otherwise "no latest version found").
+version_list_url = "https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json"
+version_json_path = ".version"
 
 [tools."http:gcloud".platforms.linux-x64]
 url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-x86_64.tar.gz"

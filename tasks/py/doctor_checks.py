@@ -7474,6 +7474,55 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
     return [], f"{len(exes)} distinct python3 interpreter(s) on PATH have a CA bundle"
 
 
+_OUTDATED_UNCHECKED_RE = re.compile(
+    r"Could not check \d+ tools? for updates:\s*(.+)", re.IGNORECASE
+)
+
+
+def find_unchecked_outdated_tools(stderr: str) -> list[str]:
+    """Tools `mise outdated` could not resolve a latest version for (its "Could not check" warning)."""
+    tools: list[str] = []
+    for m in _OUTDATED_UNCHECKED_RE.finditer(stderr):
+        tools.extend(t.strip() for t in m.group(1).split(",") if t.strip())
+    return tools
+
+
+def check_mise_outdated_coverage(
+    repo_root: Path, *, run: Any = None
+) -> tuple[list[str], str]:
+    """Every configured tool (project and global) must resolve a latest version for `mise outdated`.
+
+    A tool with no version source (typically an `http:` tool without `version_list_url`) is
+    invisible to update checks. Offline or timed-out probes warn instead of failing.
+    """
+    run = run or subprocess.run
+    env = {**os.environ, "MISE_AUTO_INSTALL": "0", "MISE_NOT_FOUND_AUTO_INSTALL": "0"}
+    try:
+        proc = run(
+            ["mise", "outdated", "--bump", "--json"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=170,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return (
+            [],
+            f"WARNING mise-outdated-coverage: `mise outdated` did not run ({exc})",
+        )
+    tools = find_unchecked_outdated_tools(proc.stderr or "")
+    if tools:
+        return [
+            f"mise-outdated-coverage: `mise outdated` cannot check {t} for updates "
+            "(no latest version; add version_list_url + version_json_path/version_regex "
+            "or use a registry backend)"
+            for t in tools
+        ], ""
+    return [], "every configured tool resolves a latest version for `mise outdated`"
+
+
 def check_plugin_drift(repo_root: Path) -> tuple[list[str], str]:
     """Warn-only: report tracked plugins whose installed version trails the latest release.
 
@@ -8167,6 +8216,7 @@ def main(argv: list[str] | None = None) -> int:
     p_base.add_argument("--hk-version", default=None)
     p_base.add_argument("--check", action="store_true")
     sub.add_parser("python-ca-bundle")
+    sub.add_parser("mise-outdated-coverage")
     sub.add_parser("jouet-rules")
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
@@ -8488,6 +8538,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ship-protocol":
         errs, msg = check_ship_protocol(repo_root)
         return _report("ship-protocol", errs, msg)
+    if args.cmd == "mise-outdated-coverage":
+        errs, msg = check_mise_outdated_coverage(repo_root)
+        return _report("mise-outdated-coverage", errs, msg)
     if args.cmd == "python-ca-bundle":
         errs, msg = check_python_ca_bundle()
         return _report("python-ca-bundle", errs, msg)

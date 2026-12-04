@@ -906,6 +906,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py skills-6harness-parity"
 hint = "Run `mise run bootstrap:skills` and keep canonical skills under unix/home/.agents/skills/. Details: `mise run doctor:explain skills-6harness-parity`."
 
+[doctor.checks.mise-outdated-coverage]
+description = "Every configured tool resolves a latest version, so `mise outdated` never prints \"Could not check\""
+run = "python3 -I -B tasks/py/doctor_checks.py mise-outdated-coverage"
+timeout = "180s"
+hint = "Give the tool a version source: a registry/aqua backend, or for `http:` tools version_list_url plus version_json_path or version_regex. Details: `mise run doctor:explain mise-outdated-coverage`."
+
 [doctor.checks.python-ca-bundle]
 description = "Every python3 on PATH has a CA bundle (probed without SSL_CERT_FILE; a set, non-empty SSL_CERT_FILE passes with a note)"
 run = "python3 -I -B tasks/py/doctor_checks.py python-ca-bundle"

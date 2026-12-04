@@ -4267,6 +4267,28 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
     assert doc_mod.check_python_ca_bundle()[0] == []
 
 
+def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
+    """The known-bad case: the exact `mise outdated` warning that hid http:gcloud (2026-12-04)."""
+    doc_mod = _load_task_module("doctor_checks")
+    bad = (
+        "mise WARN  Error getting latest version for http:gcloud@594.0.1: no latest version found\n"
+        "mise WARN  Could not check 2 tools for updates: http:gcloud@594.0.1, uv@0.13.12\n"
+    )
+    assert doc_mod.find_unchecked_outdated_tools(bad) == [
+        "http:gcloud@594.0.1",
+        "uv@0.13.12",
+    ]
+    assert doc_mod.find_unchecked_outdated_tools("mise WARN  something else\n") == []
+
+    class _Proc:
+        stderr = bad
+
+    errors, _ = doc_mod.check_mise_outdated_coverage(
+        Path("."), run=lambda *a, **k: _Proc()
+    )
+    assert len(errors) == 2 and "http:gcloud@594.0.1" in errors[0]
+
+
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     """A remote marketplace never appears in `marketplace list`; its installs still count."""
     doc_mod = _load_task_module("doctor_checks")
