@@ -10,7 +10,9 @@ import { RESEARCH_WORKFLOWS } from "./workflow-names.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
-const dir = join(root, ".claude/workflows");
+const dirFlag = process.argv.indexOf("--dir");
+// --dir <path> checks another workflows directory (a known-bad fixture for red/green proof); never with --sync.
+const dir = dirFlag > 0 ? resolve(process.argv[dirFlag + 1]) : join(root, ".claude/workflows");
 const canonical = readFileSync(join(here, "research-routes.block.js"), "utf8").replace(/\n$/, "");
 const KEYS = [
   "local",
@@ -26,6 +28,7 @@ const KEYS = [
 const BEGIN = "// BEGIN ROUTES";
 const END = "// END ROUTES";
 const sync = process.argv.includes("--sync");
+if (sync && dirFlag > 0) throw Error("--dir cannot be combined with --sync");
 function literal(node) {
   if (node.type === "Literal" && ["string", "number", "boolean"].includes(typeof node.value))
     return node.value;

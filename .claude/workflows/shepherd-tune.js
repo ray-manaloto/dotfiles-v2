@@ -149,7 +149,7 @@ phase("Measure");
 const measurePrompt = `Measure the live shepherd fleet for a tuning pass. Rules:\n- ${RULES}
 
 Repo: ${REPO_ROOT}. Collect, with exact evidence (path:line, command and output excerpt):
-1. Is fleet:watch running? Check \`pitchfork list\` (daemons in unix/home/.config/pitchfork/config.toml), \`pgrep -fl fleet\`, and the watcher's latest output (\`pitchfork logs\`, newest lines only). Do NOT run \`fleet:watch\` yourself: it reconciles against live GitHub and spends the budget being measured.
+1. Is fleet:watch running? Check \`pitchfork list\` (daemons in unix/home/.config/pitchfork/config.toml), \`pgrep -fl fleet\`, and, if the watcher is not under pitchfork on this checkout, one \`mise run fleet:watch --once --json\` (exit 2 = partial snapshot; record its errors). That snapshot reconciles against live GitHub, so run it at most once and count its calls inside your 15-call cap.
 2. GitHub budget: \`gh api rate_limit\` (REST core and GraphQL remaining and limit). ${
   A.ledgerPath
     ? `Read the ledger ${A.ledgerPath} with sqlite3 (read-only, \`-readonly\`): calls per hour over the last 24 h, over-budget events, ETag/304 hit rate.`
@@ -165,18 +165,21 @@ if (!measured) log("measure stage returned nothing; the plan will say the fleet 
 
 phase("Articles");
 if (!LINKS.length) log("no article links passed; skipping the Articles phase");
-const articles = (
-  await pipeline(LINKS, (url) =>
-    agent(
-      `Read this article in full and extract every practice relevant to supervising AI coding agents, waking an idle supervisor, PR and CI follow-up after opening a PR, routines or scheduled agents, review handling, and durable state. Rules:\n- ${RULES}\n\nURL: ${url}\nFetch it with your web fetch tool; if that fails, load the firecrawl skill and use webclaw. If both fail, return fetched=false with the exact error and no practices. For each practice: a short verbatim quote, what in our setup it applies to (the shepherd supervises herdr tabs and PRs; fleet:watch is the watcher on main), and adopt/adapt/skip with the reason.`,
-      opt(
-        { label: `article ${url.slice(0, 60)}`, phase: "Articles", schema: ARTICLE_SCHEMA },
-        "article",
-      ),
+const articleRuns = await pipeline(LINKS, (url) =>
+  agent(
+    `Read this article in full and extract every practice relevant to supervising AI coding agents, waking an idle supervisor, PR and CI follow-up after opening a PR, routines or scheduled agents, review handling, and durable state. Rules:\n- ${RULES}\n\nURL: ${url}\nFetch it with your web fetch tool; if that fails, load the firecrawl skill and use webclaw. If both fail, return fetched=false with the exact error and no practices. For each practice: a short verbatim quote, what in our setup it applies to (the shepherd supervises herdr tabs and PRs; fleet:watch is the watcher on main), and adopt/adapt/skip with the reason.`,
+    opt(
+      { label: `article ${url.slice(0, 60)}`, phase: "Articles", schema: ARTICLE_SCHEMA },
+      "article",
     ),
-  )
-).filter(Boolean);
-const unread = articles.filter((a) => !a.fetched).map((a) => `${a.url}: ${a.error}`);
+  ),
+);
+const articles = articleRuns.filter(Boolean);
+// A reader that died returns null; index-align with LINKS so it still counts as unread.
+const unread = [
+  ...articles.filter((a) => !a.fetched).map((a) => `${a.url}: ${a.error}`),
+  ...LINKS.filter((_, i) => !articleRuns[i]).map((u) => `${u}: reader returned nothing`),
+];
 if (unread.length) log(`articles not read: ${unread.join("; ")}`);
 
 phase("Research");
@@ -196,7 +199,7 @@ try {
       question: QUESTION,
       publicQuery: PUBLIC_QUERY,
       repo: "ray-manaloto/dotfiles-v2",
-      links: [], // the Articles phase already reads every link; the sweep would read them a second time
+      links: LINKS,
       context: sweepContext,
       reportPath: A.reportPath.replace(/\.md$/, "") + "-sweep.md",
     },
