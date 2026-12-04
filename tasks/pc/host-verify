@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash disable=SC2016 # backticks inside single quotes are literal message text
+#MISE description="Verify the Linux host's user-level state after a sync: every declared dotfile applied and every locked global tool installed"
+set -euo pipefail
+
+# Runs on the host itself (pc:sync and `env:doctor --target pc-host` pipe it over `ssh <host> /bin/bash -s`).
+# Read-only: it never applies anything. Exit 1 names each declared dotfile that is missing, differs or has no
+# source, and each global tool that is declared but not installed, so a sync that did not deploy can never read OK.
+# Only stdout is parsed: mise warnings on stderr must not turn a named diagnosis into a parse failure.
+export PATH="$PATH:/usr/local/bin:$HOME/.local/bin"
+export MISE_YES=1
+# Same environments the bootstrap leg runs under (tasks/pc/sync), so linux/pc-only dotfiles and tools are checked too.
+export MISE_ENV=linux,pc
+# The bootstrap leg excludes the Omarchy system config; verifying with it loaded would report its tools missing.
+export MISE_SYSTEM_CONFIG_DIR=/nonexistent
+cd "$HOME"
+rc=0
+
+if ! status="$(mise -C "$HOME" dot status --json </dev/null 2>/dev/null)"; then
+	echo 'host-verify: `mise dot status --json` failed' >&2
+	exit 1
+fi
+bad="$(printf '%s' "${status}" | python3 -I -B -c '
+import json, sys
+d = json.load(sys.stdin)
+for e in [e for k in ("files", "edits") for e in d.get(k) or []]:
+    if e.get("state") in ("missing", "differs", "source_missing"):
+        print("%s=%s" % (e.get("target"), e.get("state")))
+')" || {
+	echo 'host-verify: cannot parse `mise dot status --json`' >&2
+	exit 1
+}
+if [[ -n ${bad} ]]; then
+	while IFS= read -r line; do
+		echo "host-verify: dotfile ${line}" >&2
+	done <<<"${bad}"
+	rc=1
+fi
+
+if ! missing="$(mise -C "$HOME" ls --missing </dev/null 2>/dev/null)"; then
+	echo 'host-verify: `mise ls --missing` failed' >&2
+	exit 1
+fi
+# Same row filter as count_missing_tools in tasks/env/doctor: drop the `Tool ...` header and blank lines.
+missing="$(grep -v -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${missing}" || true)"
+if [[ -n ${missing} ]]; then
+	while IFS= read -r line; do
+		echo "host-verify: tool missing: ${line}" >&2
+	done <<<"${missing}"
+	rc=1
+fi
+
+[[ ${rc} -eq 0 ]] && echo "host-verify: every declared dotfile is applied and every global tool is installed"
+exit "${rc}"
