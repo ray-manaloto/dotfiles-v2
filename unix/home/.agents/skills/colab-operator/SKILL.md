@@ -30,15 +30,20 @@ gcloud auth application-default set-quota-project "$OFFLOAD_GCE_PROJECT"
 
 ## Workflow
 
-- **One-shot offload (preferred):** Create a private scratch directory per workflow and pass `--config "$dir/sessions.json"` to `colab run`. Remove `"$dir"` only when `colab run` succeeds; on failure, keep `"$dir/sessions.json"` to inspect and stop any leaked session:
+- **One-shot offload (preferred):** Create a private scratch directory per workflow and pass `--config "$dir/sessions.json"` to `colab run` with a named session and `--keep`, then stop it explicitly. `colab run`'s own teardown swallows `unassign` errors and can exit zero while the runtime stays allocated; `colab stop` exits non-zero when `unassign` fails. Remove `"$dir"` only after `stop` succeeds:
 
 ```sh
 dir="$(mktemp -d)"
-if colab --auth adc --config "$dir/sessions.json" run script.py; then
+cfg="$dir/sessions.json"
+name="run-$(date +%s)"
+colab --auth adc --config "$cfg" run -s "$name" --keep script.py
+rc=$?
+if colab --auth adc --config "$cfg" stop -s "$name"; then
   rm -rf -- "$dir"
 else
-  echo "Inspect with: colab --auth adc --config \"$dir/sessions.json\" sessions" >&2
+  echo "Stop failed; retry: colab --auth adc --config \"$cfg\" stop -s \"$name\"" >&2
 fi
+exit "$rc"
 ```
 
 - **Persistent session lifecycle:** Create one private scratch directory per workflow, pass `--config "$cfg"` on every lifecycle command (`new`, `exec`, `sessions`, `stop`), name sessions (`-s SESSION_NAME`), and remove `"$dir"` only after `stop` succeeds so compute units (CUs) do not leak. Default working directory on the runtime is `/content`:

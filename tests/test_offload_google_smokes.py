@@ -36,11 +36,11 @@ def test_kaggle_smoke_enforces_monotonic_deadline_and_timeout(
     clock = iter([100.0, 100.0, 105.0, 110.0])
     sleep_calls: list[float] = []
     status_timeouts: list[object] = []
-    statuses = iter(["running", "complete"])
+    statuses = iter(["RUNNING", "COMPLETE"])
 
     def fake_check_output(argv: list[str], **kwargs: object) -> str:
         status_timeouts.append(kwargs.get("timeout"))
-        return next(statuses)
+        return _status_line(argv, next(statuses))
 
     monkeypatch.setattr(module["subprocess"], "run", fake_run)
     monkeypatch.setattr(module["subprocess"], "check_output", fake_check_output)
@@ -91,7 +91,9 @@ def test_kaggle_smoke_enforces_monotonic_deadline_and_timeout(
 
     monkeypatch.setattr(module["subprocess"], "run", run_track_deadline)
     monkeypatch.setattr(
-        module["subprocess"], "check_output", lambda *_a, **_kw: "running"
+        module["subprocess"],
+        "check_output",
+        lambda argv, **_kw: _status_line(argv, "RUNNING"),
     )
     monkeypatch.setattr(module["time"], "sleep", lambda s: sleep_after_expiry.append(s))
     with pytest.raises(TimeoutError):
@@ -147,7 +149,9 @@ def test_kaggle_smoke_cleanup_failure_warns_without_masking_primary_error(
 
     monkeypatch.setattr(module["subprocess"], "run", timeout_delete)
     monkeypatch.setattr(
-        module["subprocess"], "check_output", lambda *_a, **_kw: "complete"
+        module["subprocess"],
+        "check_output",
+        lambda argv, **_kw: _status_line(argv, "COMPLETE"),
     )
     assert module["main"]() == 0
     timeout_err = capsys.readouterr().err
@@ -208,13 +212,13 @@ class _FakeTempDir:
         return None
 
 
-def test_colab_smoke_cleans_up_on_success_and_preserves_config_on_error(
+def test_colab_smoke_stops_named_session_and_fails_closed_on_stop_error(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     module = runpy.run_path(str(COLAB_SMOKE))
-    counter = iter(["ok", "err", "kbd", "missing"])
+    counter = iter(["ok", "runfail", "stopfail", "stoptimeout", "missing"])
     created: dict[str, Path] = {}
 
     def fake_mkdtemp(prefix: str = "") -> str:
@@ -224,56 +228,135 @@ def test_colab_smoke_cleans_up_on_success_and_preserves_config_on_error(
         return str(d)
 
     monkeypatch.setattr(module["tempfile"], "mkdtemp", fake_mkdtemp)
+    probe_json = '{"job": 55, "architecture": "x86_64", "counters": "perf_missing"}\n'
 
-    # Case A: clean completion removes temp dir.
-    def ok_output(argv: list[str], **_kw: object) -> str:
+    def run_ok(argv: list[str], **_kw: object) -> str:
         Path(argv[argv.index("--config") + 1]).write_text("{}", encoding="utf-8")
-        return '{"job": 55, "architecture": "x86_64", "counters": "perf_missing"}\n'
+        return probe_json
 
-    monkeypatch.setattr(module["subprocess"], "check_output", ok_output)
-    assert module["main"]() == 0
-    assert not created["colab-smoke-ok"].exists()
-
-    # Case B1: failure after sessions.json creation preserves file and prints --config recovery.
-    def fail_after_create(argv: list[str], **_kw: object) -> str:
-        Path(argv[argv.index("--config") + 1]).write_text(
-            '{"active": 1}', encoding="utf-8"
-        )
+    def run_fail(argv: list[str], **_kw: object) -> str:
+        Path(argv[argv.index("--config") + 1]).write_text("{}", encoding="utf-8")
         raise subprocess.CalledProcessError(1, argv)
 
-    monkeypatch.setattr(module["subprocess"], "check_output", fail_after_create)
+    stops: list[list[str]] = []
+
+    def stop_rc(rc: int):
+        def fake(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+            stops.append(argv)
+            return subprocess.CompletedProcess(argv, rc)
+
+        return fake
+
+    # Case A: success runs a named --keep session, stops it, removes the temp dir.
+    monkeypatch.setattr(module["subprocess"], "check_output", run_ok)
+    monkeypatch.setattr(module["subprocess"], "run", stop_rc(0))
+    assert module["main"]() == 0
+    assert not created["colab-smoke-ok"].exists()
+    assert len(stops) == 1
+    stop_name = stops[0][stops[0].index("-s") + 1]
+    assert stops[0][5:7] == ["stop", "-s"]
+    assert stop_name.startswith("smoke-")
+
+    # Case B: a failed probe still stops the session and cleans up.
+    stops.clear()
+    monkeypatch.setattr(module["subprocess"], "check_output", run_fail)
     with pytest.raises(subprocess.CalledProcessError):
         module["main"]()
-    saved_err = created["colab-smoke-err"] / "sessions.json"
-    assert saved_err.is_file()
-    err_text = capsys.readouterr().err
-    assert f"--config {saved_err} sessions" in err_text
-    assert f"--config {saved_err} stop -s SESSION_NAME" in err_text
-    assert "replace SESSION_NAME" in err_text
-    assert "<name>" not in err_text
+    assert len(stops) == 1
+    assert not created["colab-smoke-runfail"].exists()
 
-    # Case B2: KeyboardInterrupt also preserves sessions.json and prints recovery.
-    def interrupt_after_create(argv: list[str], **_kw: object) -> str:
-        Path(argv[argv.index("--config") + 1]).write_text(
-            '{"active": 1}', encoding="utf-8"
-        )
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(module["subprocess"], "check_output", interrupt_after_create)
-    with pytest.raises(KeyboardInterrupt):
+    # Case C: a successful probe with a failing stop fails closed and keeps config.
+    capsys.readouterr()
+    monkeypatch.setattr(module["subprocess"], "check_output", run_ok)
+    monkeypatch.setattr(module["subprocess"], "run", stop_rc(1))
+    with pytest.raises(RuntimeError, match="colab stop"):
         module["main"]()
-    saved_kbd = created["colab-smoke-kbd"] / "sessions.json"
-    assert saved_kbd.is_file()
-    assert f"--config {saved_kbd} sessions" in capsys.readouterr().err
+    saved = created["colab-smoke-stopfail"] / "sessions.json"
+    assert saved.is_file()
+    err_text = capsys.readouterr().err
+    assert f"--config {saved} sessions" in err_text
+    assert f"--config {saved} stop -s smoke-" in err_text
 
-    # Case C: failure before sessions.json exists removes empty temp dir.
+    # Case D: a stop timeout also keeps config and fails.
+    def stop_timeout(
+        argv: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(argv, 300.0)
+
+    monkeypatch.setattr(module["subprocess"], "run", stop_timeout)
+    with pytest.raises(subprocess.TimeoutExpired):
+        module["main"]()
+    assert (created["colab-smoke-stoptimeout"] / "sessions.json").is_file()
+
+    # Case E: failure before sessions.json exists skips stop and removes the temp dir.
+    stops.clear()
+    monkeypatch.setattr(module["subprocess"], "run", stop_rc(0))
+
     def fail_before_create(argv: list[str], **_kw: object) -> str:
         raise subprocess.CalledProcessError(1, argv)
 
     monkeypatch.setattr(module["subprocess"], "check_output", fail_before_create)
     with pytest.raises(subprocess.CalledProcessError):
         module["main"]()
+    assert stops == []
     assert not created["colab-smoke-missing"].exists()
+
+
+def _status_line(argv: list[str], state: str) -> str:
+    return f'{argv[3]} has status "KernelWorkerStatus.{state}"\n'
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ('{k} has status "KernelWorkerStatus.COMPLETE"\n', "COMPLETE"),
+        ('{k} has status "RUNNING"\n', "RUNNING"),
+        (
+            '{k} has status "KernelWorkerStatus.ERROR"\nFailure message: "boom"\n',
+            "ERROR",
+        ),
+    ],
+)
+def test_kaggle_kernel_state_parses_exact_status(output: str, expected: str) -> None:
+    module = runpy.run_path(str(KAGGLE_SMOKE))
+    kernel = "complete-user/offload-smoke-abc"
+    assert module["_kernel_state"](output.format(k=kernel), kernel) == expected
+
+
+def test_kaggle_kernel_state_rejects_unreadable_or_foreign_status() -> None:
+    module = runpy.run_path(str(KAGGLE_SMOKE))
+    kernel = "complete-user/offload-smoke-abc"
+    for output in (
+        f"{kernel} is complete",
+        'other/kernel has status "KernelWorkerStatus.COMPLETE"',
+        "",
+    ):
+        with pytest.raises(RuntimeError, match="unreadable Kaggle status"):
+            module["_kernel_state"](output, kernel)
+
+
+def test_kaggle_smoke_running_owner_named_complete_keeps_polling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = runpy.run_path(str(KAGGLE_SMOKE))
+    monkeypatch.setenv("KAGGLE_USERNAME", "complete-user")
+    monkeypatch.setattr(
+        module["tempfile"], "TemporaryDirectory", lambda: _FakeTempDir(tmp_path)
+    )
+    states = iter(["QUEUED", "RUNNING", "ERROR"])
+    monkeypatch.setattr(
+        module["subprocess"],
+        "check_output",
+        lambda argv, **_kw: _status_line(argv, next(states)),
+    )
+    monkeypatch.setattr(
+        module["subprocess"],
+        "run",
+        lambda argv, **_kw: subprocess.CompletedProcess(argv, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(module["time"], "sleep", lambda _s: None)
+    with pytest.raises(RuntimeError, match="ended with ERROR"):
+        module["main"]()
 
 
 def _run_gwscli(home: Path, **extra_env: str) -> subprocess.CompletedProcess[str]:

@@ -134,6 +134,14 @@ def test_ensure_private_network_is_idempotent_and_fails_on_non_404(
             return subprocess.CompletedProcess(
                 argv, 0, stdout='{"privateIpGoogleAccess": true}', stderr=""
             )
+        if "describe" in argv and "firewall-rules" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(GOOD_FIREWALL), stderr=""
+            )
+        if "describe" in argv and "nats" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(GOOD_NAT), stderr=""
+            )
         return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
 
     monkeypatch.setattr(sub, "run", fake_ok)
@@ -150,6 +158,131 @@ def test_ensure_private_network_is_idempotent_and_fails_on_non_404(
     )
     with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
         module["ensure_private_network"]("dotfiles-v2-burst", "us-central1")
+
+
+GOOD_FIREWALL: dict[str, Any] = {
+    "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}],
+    "direction": "INGRESS",
+    "disabled": False,
+    "network": "https://www.googleapis.com/compute/v1/projects/p/global/networks/offload-vpc",
+    "sourceRanges": ["35.235.240.0/20"],
+    "targetTags": ["offload-burst"],
+}
+GOOD_NAT: dict[str, Any] = {
+    "natIpAllocateOption": "AUTO_ONLY",
+    "sourceSubnetworkIpRangesToNat": "LIST_OF_SUBNETWORKS",
+    "subnetworks": [
+        {
+            "name": "https://www.googleapis.com/compute/v1/projects/p/regions/us-central1/subnetworks/offload-us-central1",
+            "sourceIpRangesToNat": ["PRIMARY_IP_RANGE"],
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"disabled": True}, "disabled"),
+        ({"direction": "EGRESS"}, "direction"),
+        ({"network": "projects/p/global/networks/default"}, "network is default"),
+        ({"sourceRanges": ["0.0.0.0/0"]}, "sourceRanges"),
+        ({"targetTags": ["other"]}, "targetTags"),
+        ({"allowed": [{"IPProtocol": "tcp", "ports": ["443"]}]}, "tcp:22"),
+    ],
+)
+def test_existing_firewall_rule_is_validated(
+    change: dict[str, Any], reason: str
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    module["_validate_firewall"](
+        GOOD_FIREWALL, firewall="offload-allow-iap-ssh", network="offload-vpc"
+    )
+    with pytest.raises(RuntimeError, match=reason):
+        module["_validate_firewall"](
+            {**GOOD_FIREWALL, **change},
+            firewall="offload-allow-iap-ssh",
+            network="offload-vpc",
+        )
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"natIpAllocateOption": "MANUAL_ONLY"}, "AUTO_ONLY"),
+        ({"natIps": ["projects/p/regions/r/addresses/a"]}, "reserved natIps"),
+        ({"subnetworks": []}, "do not cover"),
+        (
+            {
+                "subnetworks": [
+                    {
+                        "name": "projects/p/regions/r/subnetworks/other",
+                        "sourceIpRangesToNat": ["ALL_IP_RANGES"],
+                    }
+                ]
+            },
+            "do not cover",
+        ),
+        (
+            {
+                "subnetworks": [
+                    {
+                        "name": "projects/p/regions/r/subnetworks/offload-us-central1",
+                        "sourceIpRangesToNat": ["LIST_OF_SECONDARY_IP_RANGES"],
+                    }
+                ]
+            },
+            "do not cover",
+        ),
+        ({"sourceSubnetworkIpRangesToNat": "BOGUS"}, "BOGUS"),
+    ],
+)
+def test_existing_nat_is_validated(change: dict[str, Any], reason: str) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    module["_validate_nat"](GOOD_NAT, nat="offload-nat", subnet="offload-us-central1")
+    module["_validate_nat"](
+        {
+            "natIpAllocateOption": "AUTO_ONLY",
+            "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
+        },
+        nat="offload-nat",
+        subnet="offload-us-central1",
+    )
+    with pytest.raises(RuntimeError, match=reason):
+        module["_validate_nat"](
+            {**GOOD_NAT, **change}, nat="offload-nat", subnet="offload-us-central1"
+        )
+
+
+def test_ensure_private_network_refuses_unsafe_existing_nat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = runpy.run_path(str(GCE_MODULE))
+    sub = module["subprocess"]
+    calls: list[list[str]] = []
+
+    def fake(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[2:4] == ["networks", "subnets"] and "describe" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout='{"privateIpGoogleAccess": true}', stderr=""
+            )
+        if "describe" in argv and "firewall-rules" in argv:
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(GOOD_FIREWALL), stderr=""
+            )
+        if "describe" in argv and "nats" in argv:
+            bad = {**GOOD_NAT, "natIpAllocateOption": "MANUAL_ONLY"}
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=json.dumps(bad), stderr=""
+            )
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sub, "run", fake)
+    monkeypatch.setattr(sub, "check_output", lambda argv, **_kw: "[]")
+    with pytest.raises(RuntimeError, match="offload-nat is unsafe to reuse"):
+        module["ensure_private_network"]("dotfiles-v2-burst", "us-central1")
+    assert not any("create" in c or "update" in c for c in calls)
 
 
 def test_create_and_join_passes_iap_command_prefix(

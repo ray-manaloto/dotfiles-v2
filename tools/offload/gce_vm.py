@@ -41,6 +41,68 @@ def _describe_json(args: list[str], *, label: str) -> Any | None:
     raise RuntimeError(f"{label} describe failed: {err.strip()}")
 
 
+def _resource_name(url: Any) -> str:
+    return str(url or "").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _validate_firewall(info: dict[str, Any], *, firewall: str, network: str) -> None:
+    """Fail closed when a same-named firewall rule cannot carry IAP SSH to the burst VM."""
+    problems: list[str] = []
+    if info.get("disabled"):
+        problems.append("rule is disabled")
+    if info.get("direction", "INGRESS") != "INGRESS":
+        problems.append(f"direction is {info.get('direction')}")
+    if _resource_name(info.get("network")) != network:
+        problems.append(f"network is {_resource_name(info.get('network')) or 'unset'}")
+    if IAP_SOURCE_RANGE not in (info.get("sourceRanges") or []):
+        problems.append(f"sourceRanges lacks {IAP_SOURCE_RANGE}")
+    if NETWORK_TAG not in (info.get("targetTags") or []):
+        problems.append(f"targetTags lacks {NETWORK_TAG}")
+    if not any(
+        rule.get("IPProtocol") == "tcp" and "22" in (rule.get("ports") or [])
+        for rule in info.get("allowed") or []
+    ):
+        problems.append("allowed lacks tcp:22")
+    if problems:
+        raise RuntimeError(
+            f"existing firewall rule {firewall} cannot carry IAP SSH: "
+            + "; ".join(problems)
+            + "; fix or delete it, then rerun"
+        )
+
+
+def _validate_nat(info: dict[str, Any], *, nat: str, subnet: str) -> None:
+    """Fail closed when a same-named NAT can bill idle IPs or skips the burst subnet."""
+    problems: list[str] = []
+    if info.get("natIpAllocateOption") != "AUTO_ONLY":
+        problems.append(
+            f"natIpAllocateOption is {info.get('natIpAllocateOption')} (need AUTO_ONLY)"
+        )
+    if info.get("natIps"):
+        problems.append("reserved natIps are attached")
+    mode = info.get("sourceSubnetworkIpRangesToNat")
+    if mode == "LIST_OF_SUBNETWORKS":
+        covered = any(
+            _resource_name(entry.get("name")) == subnet
+            and {"ALL_IP_RANGES", "PRIMARY_IP_RANGE"}
+            & set(entry.get("sourceIpRangesToNat") or [])
+            for entry in info.get("subnetworks") or []
+        )
+        if not covered:
+            problems.append(f"subnetworks do not cover the primary range of {subnet}")
+    elif mode not in {
+        "ALL_SUBNETWORKS_ALL_IP_RANGES",
+        "ALL_SUBNETWORKS_ALL_PRIMARY_IP_RANGES",
+    }:
+        problems.append(f"sourceSubnetworkIpRangesToNat is {mode}")
+    if problems:
+        raise RuntimeError(
+            f"existing Cloud NAT {nat} is unsafe to reuse: "
+            + "; ".join(problems)
+            + "; fix or delete it, then rerun"
+        )
+
+
 def _service_account(project: str) -> str:
     return f"offload-burst@{project}.iam.gserviceaccount.com"
 
@@ -213,22 +275,22 @@ def ensure_private_network(
             check=True,
         )
 
-    if (
-        _describe_json(
-            [
-                "gcloud",
-                "compute",
-                "firewall-rules",
-                "describe",
-                firewall,
-                "--project",
-                project,
-                "--format=json",
-            ],
-            label="firewall",
-        )
-        is None
-    ):
+    firewall_info = _describe_json(
+        [
+            "gcloud",
+            "compute",
+            "firewall-rules",
+            "describe",
+            firewall,
+            "--project",
+            project,
+            "--format=json",
+        ],
+        label="firewall",
+    )
+    if firewall_info is not None:
+        _validate_firewall(firewall_info, firewall=firewall, network=network)
+    else:
         subprocess.run(
             [
                 "gcloud",
@@ -286,27 +348,27 @@ def ensure_private_network(
             check=True,
         )
 
-    if (
-        _describe_json(
-            [
-                "gcloud",
-                "compute",
-                "routers",
-                "nats",
-                "describe",
-                nat,
-                "--router",
-                router,
-                "--project",
-                project,
-                "--region",
-                region,
-                "--format=json",
-            ],
-            label="nat",
-        )
-        is None
-    ):
+    nat_info = _describe_json(
+        [
+            "gcloud",
+            "compute",
+            "routers",
+            "nats",
+            "describe",
+            nat,
+            "--router",
+            router,
+            "--project",
+            project,
+            "--region",
+            region,
+            "--format=json",
+        ],
+        label="nat",
+    )
+    if nat_info is not None:
+        _validate_nat(nat_info, nat=nat, subnet=subnet)
+    else:
         subprocess.run(
             [
                 "gcloud",

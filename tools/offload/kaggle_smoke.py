@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -16,6 +17,19 @@ from pathlib import Path
 POLL_TIMEOUT_SECONDS = 900.0
 POLL_INTERVAL_SECONDS = 10.0
 CLI_TIMEOUT_SECONDS = 120.0
+STATUS_RE = re.compile(
+    r'^(?P<kernel>\S+) has status "(?P<status>[^"]+)"$', re.MULTILINE
+)
+PENDING_STATES = frozenset({"QUEUED", "RUNNING", "NEW_SCRIPT"})
+FAILED_STATES = frozenset({"ERROR", "CANCEL_REQUESTED", "CANCEL_ACKNOWLEDGED"})
+
+
+def _kernel_state(output: str, kernel: str) -> str:
+    """Return the exact KernelWorkerStatus name from `kaggle kernels status` output."""
+    for match in STATUS_RE.finditer(output):
+        if match["kernel"] == kernel:
+            return match["status"].rsplit(".", 1)[-1].strip().upper()
+    raise RuntimeError(f"unreadable Kaggle status for {kernel}: {output.strip()!r}")
 
 
 def _build_job_script(source: str) -> str:
@@ -100,17 +114,20 @@ def main() -> int:
                 if remaining <= 0:
                     raise TimeoutError(kernel)
                 try:
-                    status = subprocess.check_output(
+                    output = subprocess.check_output(
                         ["kaggle", "kernels", "status", kernel],
                         text=True,
                         timeout=remaining,
-                    ).lower()
+                    )
                 except subprocess.TimeoutExpired as exc:
                     raise TimeoutError(kernel) from exc
-                if "complete" in status:
+                state = _kernel_state(output, kernel)
+                if state == "COMPLETE":
                     break
-                if any(word in status for word in ("error", "cancel", "failed")):
-                    raise RuntimeError(status)
+                if state in FAILED_STATES:
+                    raise RuntimeError(f"{kernel} ended with {state}: {output.strip()}")
+                if state not in PENDING_STATES:
+                    raise RuntimeError(f"unknown Kaggle status for {kernel}: {state}")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(kernel)

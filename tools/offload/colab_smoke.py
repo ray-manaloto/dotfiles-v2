@@ -8,7 +8,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
+
+STOP_TIMEOUT_SECONDS = 300.0
 
 
 def main() -> int:
@@ -19,29 +22,35 @@ def main() -> int:
         )
     work = Path(tempfile.mkdtemp(prefix="colab-smoke-"))
     session_config = work / "sessions.json"
+    session = f"smoke-{uuid.uuid4().hex[:8]}"
+    base = ["colab", "--auth", "adc", "--config", str(session_config)]
     keep_config = False
     try:
-        output = subprocess.check_output(
-            [
-                "colab",
-                "--auth",
-                "adc",
-                "--config",
-                str(session_config),
-                "run",
-                str(probe_path),
-            ],
-            text=True,
-        )
+        # `colab run` swallows unassign errors during its own teardown, so keep the
+        # session and stop it explicitly: `colab stop` raises when unassign fails.
+        try:
+            output = subprocess.check_output(
+                [*base, "run", "-s", session, "--keep", str(probe_path)],
+                text=True,
+            )
+        finally:
+            if session_config.is_file():
+                keep_config = True
+                stop = subprocess.run(
+                    [*base, "stop", "-s", session],
+                    check=False,
+                    timeout=STOP_TIMEOUT_SECONDS,
+                )
+                if stop.returncode != 0:
+                    raise RuntimeError(f"colab stop -s {session} failed")
+                keep_config = False
     except BaseException:
-        keep_config = session_config.is_file()
         if keep_config:
             quoted = shlex.quote(str(session_config))
             sys.stderr.write(
                 f"colab_smoke: preserved session config at {session_config}\n"
                 f"colab_smoke: inspect with: colab --auth adc --config {quoted} sessions\n"
-                "colab_smoke: stop with (replace SESSION_NAME with the name from sessions): "
-                f"colab --auth adc --config {quoted} stop -s SESSION_NAME\n"
+                f"colab_smoke: stop with: colab --auth adc --config {quoted} stop -s {session}\n"
             )
         raise
     finally:
