@@ -484,6 +484,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
+        "unix/home/.config/mise/lib/codex_catalog_warm.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
@@ -515,6 +516,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/doctor_checks.py",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
+  }
+  ["codex-catalog-warmer"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.macos.toml",
+        "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/tasks/codex/catalog-warm",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
   }
   // Live host (skipped in CI / DOTFILES_DOCTOR_SCOPE=repo): when anything that feeds Codex hooks changes, re-check
   // hook trust and report stale-session pids.
@@ -586,6 +597,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "opencode.jsonc",
         ".opencode/opencode.json*",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
+        "unix/home/.config/mise/lib/codex_catalog_warm.py",
         "unix/home/.config/mise/assets/mcp-policy.json",
         "unix/home/.config/mise/assets/reviewer-plugins.json",
         "unix/home/.config/mise/assets/claude/settings-common.json",
@@ -785,6 +797,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
+  ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
