@@ -36,7 +36,7 @@ def alert_cmd() -> int:
 
 @app.command(name="probe-slow")
 def probe_slow_cmd() -> int:
-    """Warn (at most once per 4 hours) that a monit probe was killed: the host is overloaded, not the disk."""
+    """Warn (at most once per 3.5 hours) that a monit probe was killed: the host is overloaded, not the disk."""
     record, failed = watch.probe_slow(dict(os.environ), watch.state_dir())
     sys.stdout.write(record.model_dump_json() + "\n")
     if failed:
