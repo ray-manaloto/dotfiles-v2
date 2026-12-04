@@ -51,6 +51,9 @@ def follow() -> int:
     history: dict = {}
     previous: set[tuple] = set()
     observers: dict[str, subprocess.Popen] = {}
+    retry_at: dict[str, float] = {}
+    retry_delay: dict[str, float] = {}
+    wanted: set[str] = set()
     dirty: set[str] = set()
     statuses: set[str] = set()
     pending = bytearray()
@@ -126,10 +129,9 @@ def follow() -> int:
                     }
                     for address in observers.keys() - wanted:
                         remove(address)
-                    for address in wanted - observers.keys():
-                        observers[address] = start(
-                            ["hc", "attach", "--observe", address], address
-                        )
+                    for address in (retry_delay.keys() | retry_at.keys()) - wanted:
+                        retry_delay.pop(address, None)
+                        retry_at.pop(address, None)
                 current = {(e.kind, e.subject, e.message) for e in snapshot.events}
                 for event in snapshot.events:
                     if (event.kind, event.subject, event.message) not in previous:
@@ -152,6 +154,18 @@ def follow() -> int:
             deadline = (
                 min(reconcile_at, batch_at) if dirty or statuses else reconcile_at
             )
+            for address in wanted - observers.keys():
+                due = retry_at.get(address, 0)
+                if due > time.monotonic():
+                    deadline = min(deadline, due)
+                    continue
+                observers[address] = start(
+                    ["hc", "attach", "--observe", address], address
+                )
+                if address in retry_at:
+                    del retry_at[address]
+                    dirty.add(address)
+                    deadline = min(deadline, batch_at)
             for key, _mask in selector.select(
                 max(0, deadline - time.monotonic()) if not inventory_changed else 0
             ):
@@ -160,10 +174,19 @@ def follow() -> int:
                 if address is not None:
                     if chunk:
                         dirty.add(address)
+                        retry_delay.pop(address, None)
                     else:
                         remove(address)
+                        delay = min(
+                            2 * retry_delay.get(address, 2.5), RECONCILE_SECONDS
+                        )
+                        retry_delay[address] = delay
+                        retry_at[address] = time.monotonic() + delay
+                        for entry in list(history):
+                            if entry[0] == address:
+                                del history[entry]
                         sys.stderr.write(
-                            f"Frame stream ended for {address}, retrying at reconciliation\n"
+                            f"Frame stream ended for {address}, retrying in {delay:g}s\n"
                         )
                     continue
                 if not chunk:

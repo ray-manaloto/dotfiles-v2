@@ -132,6 +132,7 @@ def test_queue(tmp_path, age, depth, breach):
         ("gone", "CWD-GONE"),
         ("git_failure", None),
         ("green", "MERGEABLE-NOW"),
+        ("ambiguous", "MERGEABLE-NOW"),
         ("pending", None),
     ],
 )
@@ -166,7 +167,9 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
         isDraft=False,
         state="OPEN",
         mergeStateStatus="CLEAN",
-        statusCheckRollup=[{"state": "SUCCESS" if mode == "green" else "PENDING"}],
+        statusCheckRollup=[
+            {"state": "SUCCESS" if mode in {"green", "ambiguous"} else "PENDING"}
+        ],
     )
 
     def output(*args, cwd=None):
@@ -190,13 +193,23 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
             return json.dumps(
                 [pr] if mode in {"landed", "merged", "wrong_pr", "negated"} else []
             )
+        if mode == "ambiguous":
+            return json.dumps([pr, dict(pr, number=2)])
         return json.dumps([pr] if mode in {"pending", "green"} else [])
 
     monkeypatch.setattr(watch, "output", output)
     snap = watch.collect({})
-    assert [e.message for e in snap.errors] == (
-        ["Watcher Git repository unavailable"] if mode == "git_failure" else []
-    )
+    errors = {
+        "git_failure": ["Watcher Git repository unavailable"],
+        "ambiguous": ["Multiple open PRs for wt/demo at t1"],
+    }
+    assert [e.message for e in snap.errors] == errors.get(mode, [])
+    if mode == "ambiguous":
+        assert snap.tabs[0].pr is None
+        assert {e.subject for e in snap.events if e.kind == "MERGEABLE-NOW"} == {
+            "#1",
+            "#2",
+        }
     assert len(snap.tabs) == 1
     assert {e.kind.value for e in snap.events} == {"REVIEW-QUEUE"} | (
         {expected} if expected else set()
@@ -262,12 +275,14 @@ def test_herdr_fact(message, expected):
     assert changed_fact(message) == expected
 
 
-def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch):
+@pytest.mark.parametrize("drop_first", [False, True])
+def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch, drop_first):
     from fleet import watch_stream as stream
 
     facts = '{"channel":1,"seq":0,"terminals":[]}\n'
     children = {}
     calls = []
+    instances = []
 
     class Child:
         def __init__(self, argv, **kwargs):
@@ -276,6 +291,11 @@ def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch):
             self.stdin = None
             self.stopped = False
             children[tuple(argv)] = self
+            instances.append(self)
+            if drop_first and argv[1] == "attach" and len(instances) == 2:
+                os.close(self.writer)
+                self.writer = None
+                return
             data = facts.encode() if argv[1] == "events" else b"paint"
             os.write(self.writer, data)
 
@@ -308,13 +328,21 @@ def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch):
     monkeypatch.setattr(stream, "Sources", lambda: source)
     monkeypatch.setattr(stream, "collect", collect)
     monkeypatch.setattr(stream, "BATCH_SECONDS", 0)
+    if drop_first:
+        from itertools import count
+
+        ticks = count(0, 6)
+        monkeypatch.setattr(
+            stream, "time", SimpleNamespace(monotonic=lambda: next(ticks))
+        )
     assert stream.follow() == 1
     assert calls == [None, {"t2"}]
     assert set(children) == {
         ("hc", "events", "--json"),
         ("hc", "attach", "--observe", "t2"),
     }
-    assert all(p.stopped and p.stdout.closed for p in children.values())
+    assert len(instances) == 2 + drop_first
+    assert all(p.stopped and p.stdout.closed for p in instances)
 
 
 def test_conflicting_queue_claims(tmp_path):

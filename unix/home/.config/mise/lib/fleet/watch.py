@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from contextlib import suppress
 from functools import cache
 from pathlib import Path
@@ -198,7 +199,10 @@ def collect(
         prs = []
     if len(prs) == 1000:
         error("Open PR inventory reached the 1000-row limit")
-    branches = {p["headRefName"]: p for p in prs if not p["isCrossRepository"]}
+    branches = defaultdict(list)
+    for candidate in prs:
+        if not candidate["isCrossRepository"]:
+            branches[candidate["headRefName"]].append(candidate)
     try:
         repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
     except OSError, subprocess.SubprocessError:
@@ -282,8 +286,11 @@ def collect(
                 branch = command("git", "branch", "--show-current", cwd=cwd)
             except subprocess.SubprocessError, OSError:
                 pass
-        pr = branches.get(branch) if ours else None
-        if ours and branch and branch.startswith("wt/") and not pr:
+        candidates = branches.get(branch, []) if ours else []
+        pr = candidates[0] if len(candidates) == 1 else None
+        if len(candidates) > 1:
+            error(f"Multiple open PRs for {branch} at {address}")
+        if ours and branch and branch.startswith("wt/") and not candidates:
             try:
                 previous = json.loads(
                     command(
@@ -384,8 +391,8 @@ def collect(
     for key in history.keys() - active:
         if changed is None or key[0] in changed:
             del history[key]
-    for pr in branches.values() if changed is None else ():
-        if green(pr):
+    for pr in prs if changed is None else ():
+        if not pr["isCrossRepository"] and green(pr):
             owners = [t for t in tabs if t.pr == pr["number"]]
             behind = [t.address for t in owners if t.head != pr["headRefOid"]]
             emit(
