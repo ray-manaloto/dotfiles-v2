@@ -357,6 +357,8 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@example.invalid")
     for path in (
+        "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/apt-mirror-image.sh",
         "docker/ubuntu/guest-ports.jq",
         "docker/ubuntu/guest-ports.json",
         "tasks/lib/guest-run-flags.sh",

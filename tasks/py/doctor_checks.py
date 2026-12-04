@@ -1789,6 +1789,416 @@ def _workflow_job(text: str, job_id: str) -> str | None:
     return text[match.end() : match.end() + end.start() if end else len(text)]
 
 
+APT_MIRROR_PACKAGE = "ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror"
+_APT_MIRROR_ARG_RE = re.compile(r"^ARG APT_MIRROR_IMAGE=(\S*)$", re.MULTILINE)
+_APT_MIRROR_MOUNT = "--mount=type=bind,from=apt-mirror,target=/mirror"
+# Any package-manager fetch or install, with any options in between (`-o Key=val` included), and the
+# mise bootstrap phase that installs apt packages. Matched after --mount flags are removed, so cache
+# ids and /etc/apt paths never count.
+# Word separators include exec-form JSON (`["apt-get", "install", ...]`).
+_APT_SEP = r"""[\s"',\[\]]+"""
+_APT_WORK_RE = re.compile(
+    rf"\b(?:apt-get|apt|aptitude){_APT_SEP}(?:[^\s;&|\"',\[\]]+{_APT_SEP})*?"
+    r"(?:update|install|upgrade|dist-upgrade|full-upgrade|build-dep|download|source)\b"
+    rf"|\bdpkg{_APT_SEP}(?:[^\s;&|\"',\[\]]+{_APT_SEP})*?(?:-i|--install|--unpack)\b"
+    r"|\bbootstrap\s+--only\s+[\w,]*packages"
+)
+_RUN_RE = re.compile(r"^\s*(?:ONBUILD\s+)?RUN\b", re.IGNORECASE)
+_MOUNT_FLAG_RE = re.compile(r"--mount=\S+")
+_VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
+# Reviewed copies (`_normalized_digest`, comments and blank lines ignored) of the whole apt-mirror
+# workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
+# of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
+_APT_MIRROR_WORKFLOW_SHA256 = (
+    "bb34edd9b193c9900ae4dee8c211c112ca0ba927b694e273a19d06c1e671ec43"
+)
+_CI_APT_MIRROR_STEPS_SHA256 = (
+    "d7fc606005ff05a38b5f6ccd6e9877d193d6cf7be8d1ab17736828da34810370"
+)
+
+
+_HEREDOC_RE = re.compile(r"""(?<!<)<<(?!<)-?(['"]?)([A-Za-z_]\w*)\1""")
+
+
+def _heredoc_end(lines: list[str], i: int, line: str) -> int:
+    """Index just past the heredoc bodies that *line* opens, with lines[i] the first body line.
+
+    `<<<word` (a here-string) is not a heredoc. When a terminator is missing (a `$((1<<n))` shift,
+    say), *line* is treated as opening none, so the rest of the file is never swallowed.
+    """
+    j = i
+    for m in _HEREDOC_RE.finditer(line):
+        while j < len(lines) and lines[j].strip() != m.group(2):
+            j += 1
+        if j >= len(lines):
+            return i
+        j += 1  # the delimiter
+    return j
+
+
+def _dockerfile_stages(text: str) -> list[tuple[str, str]]:
+    """`(stage name, body)` per FROM of a Dockerfile, with backslash continuations joined.
+
+    Comment-only lines are dropped first, as Docker drops them even inside a continuation.
+    """
+    uncommented = "\n".join(
+        ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+    )
+    joined = re.sub(r"\\\n\s*", " ", uncommented)
+    # Split at FROM lines outside heredoc bodies: a `FROM ...` line inside `RUN <<EOF` is data.
+    chunks: list[list[str]] = []
+    lines = joined.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if re.match(r"FROM\s", line, re.IGNORECASE):
+            chunks.append([line])
+            continue
+        if chunks:
+            chunks[-1].append(line)
+        end = _heredoc_end(lines, i, line)
+        if chunks:
+            chunks[-1].extend(lines[i:end])
+        i = end
+    stages: list[tuple[str, str]] = []
+    for chunk in chunks:
+        m = re.search(r"\sAS\s+(\S+)\s*$", chunk[0], re.IGNORECASE)
+        stages.append((m.group(1) if m else "", "\n".join(chunk)))
+    return stages
+
+
+def _run_instructions(body: str) -> list[str]:
+    """Each RUN instruction of a stage body, heredoc bodies (`RUN <<EOF ... EOF`) included."""
+    runs: list[str] = []
+    lines = body.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not _RUN_RE.match(line):
+            continue
+        end = _heredoc_end(lines, i, line)
+        runs.append("\n".join([line, *lines[i:end]]))
+        i = end
+    return runs
+
+
+def _normalized_digest(text: str) -> str:
+    """sha256 of *text* without comment-only lines, blank lines and trailing whitespace."""
+    lines = [
+        ln.rstrip()
+        for ln in text.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def _workflow_job_steps(text: str, job: str) -> list[dict[str, str]]:
+    """The steps of one job of a GitHub workflow, comment lines dropped (stdlib-only parse).
+
+    Each step is `{"name", "if", "continue-on-error", "body"}`; `body` is the step's full text.
+    """
+    lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    start = next(
+        (
+            i
+            for i, ln in enumerate(lines)
+            if re.fullmatch(rf"  {re.escape(job)}:\s*", ln)
+        ),
+        None,
+    )
+    if start is None:
+        return []
+    end = next(
+        (
+            i
+            for i in range(start + 1, len(lines))
+            if re.match(r"  \S", lines[i]) or re.match(r"\S", lines[i])
+        ),
+        len(lines),
+    )
+    steps: list[dict[str, str]] = []
+    current: list[str] | None = None
+    for ln in lines[start + 1 : end]:
+        if re.match(r"      - ", ln):
+            if current is not None:
+                steps.append(_step_fields(current))
+            current = [ln]
+        elif current is not None and (ln.startswith("        ") or not ln.strip()):
+            current.append(ln)
+        elif current is not None:
+            steps.append(_step_fields(current))
+            current = None
+    if current is not None:
+        steps.append(_step_fields(current))
+    return steps
+
+
+def _step_fields(step: list[str]) -> dict[str, str]:
+    fields = {"body": "\n".join(step)}
+    for ln in step:
+        m = re.match(r"\s*-?\s*(name|if|continue-on-error):\s*(.*)$", ln)
+        if m and m.group(1) not in fields:
+            fields[m.group(1)] = m.group(2).strip()
+    return fields
+
+
+def check_apt_mirror_pin(repo_root: Path) -> list[str]:
+    """G26/D87: hermetic apt inputs pinned by digest, never an unpinned archive.
+
+    * docker/ubuntu/Dockerfile pins ``ARG APT_MIRROR_IMAGE`` (before the first FROM) to
+      ``dotfiles-v2-apt-mirror:<APT::Snapshot>@sha256:<digest>`` and declares the ``apt-mirror``
+      stage from it;
+    * every RUN that fetches apt packages (except the pc-cuda-only offload-runtimes stage, G26b)
+      bind-mounts that stage at /mirror and selects its source with apt-sources.sh, then writes the
+      runtime source with ``apt-sources.sh --final``;
+    * apt-sources.sh keeps ``Snapshot: no``, the stray-source refusal and the --print-uris check;
+    * docker/apt-mirror/Dockerfile captures from the same mise and ubuntu digests;
+    * the apt-mirror workflow checks the package is private before and after the push, and the CI
+      image build asks apt-mirror-image.sh (forks fall back to the snapshot, this repo requires
+      the mirror).
+    """
+    label = "apt-mirror-pin"
+    errors: list[str] = []
+    df_path = repo_root / "docker" / "ubuntu" / "Dockerfile"
+    conf_path = repo_root / "unix/home/.config/mise/assets/container/apt-snapshot.conf"
+    if not df_path.is_file() or not conf_path.is_file():
+        return [
+            f"{label}: docker/ubuntu/Dockerfile or assets/container/apt-snapshot.conf is missing"
+        ]
+    df = df_path.read_text(encoding="utf-8")
+    snap = re.search(
+        r'^APT::Snapshot "([0-9]{8}T[0-9]{6}Z)";$',
+        conf_path.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    refs = _APT_MIRROR_ARG_RE.findall(df)
+    first_from = re.search(r"^FROM\s", df, re.MULTILINE)
+    if len(refs) != 1:
+        errors.append(
+            f"{label}: expected one `ARG APT_MIRROR_IMAGE=` line in the Dockerfile, found {len(refs)}"
+        )
+    else:
+        arg_at = df.index(f"ARG APT_MIRROR_IMAGE={refs[0]}")
+        if first_from is None or arg_at > first_from.start():
+            errors.append(
+                f"{label}: `ARG APT_MIRROR_IMAGE` must come before the first FROM"
+            )
+        m = re.fullmatch(
+            re.escape(APT_MIRROR_PACKAGE)
+            + r":([0-9]{8}T[0-9]{6}Z)@sha256:([0-9a-f]{64})",
+            refs[0],
+        )
+        if m is None:
+            errors.append(
+                f"{label}: APT_MIRROR_IMAGE must be {APT_MIRROR_PACKAGE}:<snapshot>@sha256:<64 hex>, not {refs[0]!r}"
+            )
+        else:
+            if snap is None or m.group(1) != snap.group(1):
+                errors.append(
+                    f"{label}: APT_MIRROR_IMAGE tag {m.group(1)} != APT::Snapshot "
+                    f"{snap.group(1) if snap else '<missing>'}; run the apt-mirror workflow, then "
+                    "`mise run deps:apt-mirror pin --digest <sha256:...>`"
+                )
+            if set(m.group(2)) == {"0"}:
+                errors.append(
+                    f"{label}: APT_MIRROR_IMAGE still has the placeholder all-zero digest"
+                )
+    if not re.search(r"^FROM \$\{APT_MIRROR_IMAGE\} AS apt-mirror$", df, re.MULTILINE):
+        errors.append(
+            f"{label}: Dockerfile missing `FROM ${{APT_MIRROR_IMAGE}} AS apt-mirror`"
+        )
+    apt_runs = 0
+    for stage, body in _dockerfile_stages(df):
+        if stage == "offload-runtimes":
+            continue  # pc-cuda only; inherits llvm-tarball's pinned source (G26b follow-up)
+        for line in _run_instructions(body):
+            if not _APT_WORK_RE.search(_MOUNT_FLAG_RE.sub(" ", line)):
+                continue
+            apt_runs += 1
+            # The mount must be one of the RUN's own flags, not text later in the command.
+            flags = re.match(
+                r"\s*(?:ONBUILD\s+)?RUN((?:\s+--\S+)*)", line, re.IGNORECASE
+            )
+            if _APT_MIRROR_MOUNT not in (flags.group(1).split() if flags else []):
+                errors.append(
+                    f"{label}: stage {stage or '<unnamed>'} apt RUN must bind-mount the apt-mirror "
+                    "stage at /mirror as a RUN flag"
+                )
+            for needle, why in (
+                ("apt-sources.sh /", "select the source with apt-sources.sh"),
+                (
+                    "apt-sources.sh --final ",
+                    "write the runtime source with apt-sources.sh --final",
+                ),
+            ):
+                if needle not in line:
+                    errors.append(
+                        f"{label}: stage {stage or '<unnamed>'} apt RUN must {why}"
+                    )
+    if apt_runs < 3:
+        errors.append(
+            f"{label}: expected the llvm-tarball, 1a-cpp and 1a-base apt RUNs, found {apt_runs}"
+        )
+    sources = repo_root / "unix/home/.config/mise/assets/container/apt-sources.sh"
+    src_txt = sources.read_text(encoding="utf-8") if sources.is_file() else ""
+    for needle in (
+        "Snapshot: no",
+        "--print-uris update",
+        "apt would fetch outside",
+        "unexpected apt sources",
+        ".dotfiles-apt-mirror",
+    ):
+        if needle not in src_txt:
+            errors.append(
+                f"{label}: assets/container/apt-sources.sh missing {needle!r}"
+            )
+    capture = repo_root / "docker" / "apt-mirror" / "Dockerfile"
+    if not capture.is_file():
+        errors.append(f"{label}: docker/apt-mirror/Dockerfile is missing")
+    else:
+        cap = capture.read_text(encoding="utf-8")
+        for image in ("ghcr.io/jdx/mise", "ubuntu"):
+            plat = r"^FROM(?:\s+--platform=\S+)?\s+"
+            pat = re.compile(
+                rf"{plat}({re.escape(image)}:\S+@sha256:[0-9a-f]{{64}})(?=\s|$)",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            # Every FROM of the image is digest-pinned in both files.
+            every = re.compile(
+                rf"{plat}((?:docker\.io/(?:library/)?)?{re.escape(image)}(?:[:@\s]\S*|$))",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            for name, txt in (
+                ("docker/ubuntu/Dockerfile", df),
+                ("docker/apt-mirror/Dockerfile", cap),
+            ):
+                loose = sorted(
+                    r
+                    for r in every.findall(txt)
+                    if not re.fullmatch(r"\S+:\S+@sha256:[0-9a-f]{64}", r)
+                )
+                if loose:
+                    errors.append(
+                        f"{label}: {name} FROM {image} is not digest-pinned: {loose}"
+                    )
+            want, got = set(pat.findall(df)), set(pat.findall(cap))
+            if not want or got != want:
+                errors.append(
+                    f"{label}: docker/apt-mirror/Dockerfile {image} FROM {sorted(got)} != docker/ubuntu/Dockerfile {sorted(want)}"
+                )
+    wf = repo_root / ".github" / "workflows" / "apt-mirror.yml"
+    wf_txt = wf.read_text(encoding="utf-8") if wf.is_file() else ""
+    steps = _workflow_job_steps(wf_txt, "publish")
+    push = [i for i, s in enumerate(steps) if "push=true" in s["body"]]
+    vis = [i for i, s in enumerate(steps) if _VISIBILITY_RUN in s["body"]]
+    uncommented = "\n".join(
+        ln for ln in wf_txt.splitlines() if not ln.lstrip().startswith("#")
+    )
+    if f"MIRROR_PACKAGE: {APT_MIRROR_PACKAGE}" not in uncommented or len(push) != 1:
+        errors.append(
+            f"{label}: apt-mirror.yml's publish job must push MIRROR_PACKAGE {APT_MIRROR_PACKAGE} in one step"
+        )
+    else:
+        before = [i for i in vis if i < push[0]]
+        after = [i for i in vis if i > push[0]]
+        why = "(a package first pushed by GITHUB_TOKEN from this public repository is created PUBLIC)"
+        if not before or not after:
+            errors.append(
+                f"{label}: apt-mirror.yml's publish job must check the package is private in a step "
+                f"before and a step after the push {why}"
+            )
+        else:
+            for i in (before[0], push[0], after[0]):
+                if steps[i].get("continue-on-error", "false") != "false":
+                    errors.append(
+                        f"{label}: publish step {steps[i].get('name', i)!r} must not continue on error"
+                    )
+            if steps[before[0]].get("if"):
+                errors.append(
+                    f"{label}: the before-push visibility check must run unconditionally {why}"
+                )
+            if "always()" not in steps[after[0]].get("if", ""):
+                errors.append(
+                    f"{label}: the after-push visibility check must run with always() {why}"
+                )
+    ci = repo_root / ".github" / "workflows" / "ci.yml"
+    ci_txt = ci.read_text(encoding="utf-8") if ci.is_file() else ""
+    resolve = [
+        s
+        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
+        for s in _workflow_job_steps(ci_txt, job)
+        if "docker/ubuntu/apt-mirror-image.sh" in s["body"]
+    ]
+    # Only a pull request from a fork may fall back; every other build requires the mirror.
+    for needle in (
+        "FORK: ${{ github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name != github.repository }}",
+        "policy=require",
+        'if [[ "${FORK}" == true ]]; then policy=fallback; fi',
+        'apt-mirror-image.sh --policy "${policy}"',
+    ):
+        if len(resolve) != 1 or needle not in resolve[0]["body"]:
+            errors.append(
+                f"{label}: ci.yml needs one apt-mirror resolve step with {needle!r} "
+                "(this repository's builds require the mirror; only forks fall back)"
+            )
+    build = [
+        s
+        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
+        for s in _workflow_job_steps(ci_txt, job)
+        if s.get("name") == "Build docker/ubuntu/Dockerfile"
+    ]
+    if len(build) != 1 or (
+        "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}"
+        not in build[0]["body"]
+    ):
+        errors.append(
+            f"{label}: ci.yml's Build docker/ubuntu/Dockerfile step must pass APT_MIRROR_IMAGE from the resolve step"
+        )
+    # A block_snapshot proof must start from empty mount caches, or a restored .deb stands in for
+    # the mirror and the proof no longer shows the mirror holds every package.
+    for s in (
+        s
+        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
+        for s in _workflow_job_steps(ci_txt, job)
+        if "buildkit-cache-dance@" in s["body"]
+    ):
+        if (
+            "!(github.event_name == 'workflow_dispatch' && inputs.block_snapshot)"
+            not in s.get("if", "")
+        ):
+            errors.append(
+                f"{label}: ci.yml's {s.get('name', 'buildkit-cache-dance')} step must be skipped on a "
+                "block_snapshot dispatch (restored .debs would stand in for the mirror)"
+            )
+    # Allowlist backstop: the whole apt-mirror workflow (triggers, permissions, env, every job) and
+    # ci.yml's resolve and build steps are pinned, so no edit (an `|| true`, a new trigger, a job
+    # `if:`, a second push, another package, a forced policy or build-arg) slips past the checks above.
+    for what, got, want in (
+        (
+            ".github/workflows/apt-mirror.yml",
+            _normalized_digest(wf_txt) if wf_txt else "",
+            _APT_MIRROR_WORKFLOW_SHA256,
+        ),
+        (
+            "ci.yml's apt-mirror resolve and image build steps",
+            _normalized_digest(resolve[0]["body"] + "\n" + build[0]["body"])
+            if len(resolve) == 1 and len(build) == 1
+            else "",
+            _CI_APT_MIRROR_STEPS_SHA256,
+        ),
+    ):
+        if got != want:
+            errors.append(
+                f"{label}: {what} changed (normalized sha256 {got or '<missing>'}); review that "
+                "the package stays private before and after every push and that only forks fall "
+                "back to the snapshot, then update the pinned digest in tasks/py/doctor_checks.py"
+            )
+    return errors
+
+
 def check_image_build_cache(repo_root: Path) -> list[str]:
     """Pin the CI Image Build BuildKit layer cache against the eviction race.
 
@@ -8298,6 +8708,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
     sub.add_parser("image-build-cache")
+    sub.add_parser("apt-mirror-pin")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -8409,6 +8820,12 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "apt-mirror-pin":
+        return _report(
+            "apt-mirror-pin",
+            check_apt_mirror_pin(repo_root),
+            "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
         )
     if args.cmd == "image-build-cache":
         return _report(
