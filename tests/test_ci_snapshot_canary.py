@@ -130,7 +130,7 @@ def _probe(tmp_path: Path, env: dict[str, str], *extra: str) -> tuple[int, dict]
     return proc.returncode, json.loads(out.read_text(encoding="utf-8").splitlines()[-1])
 
 
-PICK = "CANARY_PICK pool/main/l/linux/a.deb 4900000\nCANARY_BASE https://snapshot.example/ubuntu/20261201T192657Z"
+PICK = "CANARY_PREFLIGHT_DONE 0\nCANARY_PICK pool/main/l/linux/a.deb 4900000\nCANARY_BASE https://snapshot.example/ubuntu/20261201T192657Z"
 
 
 def test_probe_green_writes_a_schema_valid_record(tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ def test_probe_threshold_override_forces_red(tmp_path: Path) -> None:
 
 
 def test_probe_bad_pin_reaches_the_container_and_fails_on_5xx(tmp_path: Path) -> None:
-    text = "apt-snapshot-preflight: snapshot.ubuntu.com 20200101T000000Z not found (HTTP 404); check APT::Snapshot"
+    text = "CANARY_PREFLIGHT_DONE 1\napt-snapshot-preflight: snapshot.ubuntu.com 20200101T000000Z not found (HTTP 404); check APT::Snapshot"
     env = _fake_bin(tmp_path, 1, text, "000 0 0 0")
     rc, record = _probe(tmp_path, env, "--pin", "20200101T000000Z")
     assert (rc, record["verdict"], record["pin"]) == (1, "fail", "20200101T000000Z")
@@ -321,3 +321,43 @@ def test_probe_truncated_download_is_not_a_success(tmp_path: Path) -> None:
     env = _fake_bin(tmp_path, 0, PICK, "200 1000 0.1 10000000")
     rc, record = _probe(tmp_path, env, "--retry-pause", "0")
     assert (rc, record["verdict"]) == (1, "fail")
+
+
+def test_docker_launch_failure_is_a_canary_error_not_an_outage(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 125, "docker: Error response from daemon", "000 0 0 0")
+    rc, record = _probe(tmp_path, env)
+    assert (rc, record["verdict"]) == (1, "error")
+
+
+def test_curl_failure_after_a_200_is_not_a_success(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 1.0 4900000")
+    _write_exe(tmp_path / "bin" / "curl", "echo '200 4900000 1.0 4900000'\nexit 18\n")
+    rc, record = _probe(tmp_path, env, "--retry-pause", "0")
+    assert (rc, record["verdict"]) == (1, "fail")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"arch": ["amd64"], "verdict": "pass"},
+        {"arch": "amd64", "verdict": "great"},
+        {"arch": "amd64", "verdict": "pass", "reasons": "oops"},
+        {"arch": "amd64", "verdict": "pass", "throughput": 5},
+        {"arch": "mips", "verdict": "pass"},
+    ],
+)
+def test_malformed_valid_json_records_fail_the_round(raw: dict) -> None:
+    assert canary.normalize_record(raw)["verdict"] == "error"
+
+
+def test_alert_same_run_is_counted_once(tmp_path: Path) -> None:
+    issue = {"number": 7, "body": "<!-- ci-health-canary streak=1 run=99.1 -->"}
+    env, log = _fake_gh(tmp_path, [issue])
+    env = {**env, "GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1"}
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), "alert", "--records-dir", str(_round(tmp_path, "pass", "pass")), "--repo", "o/r"],
+        capture_output=True, text=True, env=env, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text(encoding="utf-8").count("api ") == 1
+    assert "already counted" in proc.stdout

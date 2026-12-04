@@ -34,7 +34,9 @@ PICK_MIN, PICK_MAX = 4_500_000, 5_500_000
 HEALTHY_ROUNDS = 3  # consecutive non-failing rounds before the tracking issue closes
 ISSUE_LABEL = "ci-health-canary"
 ISSUE_TITLE = "CI health: snapshot.ubuntu.com canary failing (rolling tracking issue)"
-STREAK_RE = re.compile(r"<!-- ci-health-canary streak=(\d+) -->")
+STREAK_RE = re.compile(r"<!-- ci-health-canary streak=(\d+)(?: run=(\S+))? -->")
+ARCHES = ("amd64", "arm64")
+VERDICTS = ("pass", "warn", "fail", "error")
 
 # Runs inside the container: pre-flight, then pick one pool .deb of about 5 MB from the base
 # suite's main Packages index (deterministic for a pin: the first by package name).
@@ -43,6 +45,7 @@ set -u
 conf=/assets/apt-snapshot.conf
 bash /assets/apt-snapshot-preflight.sh "$conf"
 rc=$?
+echo "CANARY_PREFLIGHT_DONE $rc"
 [ "$rc" -eq 0 ] || exit "$rc"
 pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' "$conf")"
 o=(-c "$conf" -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
@@ -155,11 +158,15 @@ def curl_attempt(url: str) -> dict[str, Any]:
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     fields = proc.stdout.split()
     if len(fields) != 4:
-        return {"http_status": 0, "bytes": 0, "seconds": 0.0, "bytes_per_s": 0}
+        return {
+            "http_status": 0, "bytes": 0, "seconds": 0.0, "bytes_per_s": 0,
+            "curl_exit": proc.returncode,
+        }  # fmt: skip
     code, size, secs, speed = fields
     return {
         "http_status": int(code), "bytes": int(size),
         "seconds": round(float(secs), 3), "bytes_per_s": int(float(speed)),
+        "curl_exit": proc.returncode,
     }  # fmt: skip
 
 
@@ -169,7 +176,11 @@ def run_throughput(url: str, path: str, expected: int, pause: float) -> dict[str
     for n in range(ATTEMPTS):
         attempt = curl_attempt(url)
         attempts.append(attempt)
-        if attempt["http_status"] == 200 and attempt["bytes"] >= expected * 0.99:
+        if (
+            attempt["http_status"] == 200
+            and attempt["curl_exit"] == 0
+            and attempt["bytes"] >= expected * 0.99
+        ):
             rate = attempt["bytes_per_s"]
             break
         if n + 1 < ATTEMPTS:
@@ -252,7 +263,12 @@ def probe(args: argparse.Namespace) -> int:
             "failure_class": klass, "http_status": status,
         }  # fmt: skip
         sys.stderr.write(text[-4000:])
-        if ran.returncode in (2, 3):
+        if "CANARY_PREFLIGHT_DONE" not in ran.stdout:
+            # docker itself failed (daemon, mount, exec): a runner problem, not a pre-flight result
+            canary_error = (
+                f"container did not reach the pre-flight (docker exit {ran.returncode})"
+            )
+        elif ran.returncode in (2, 3):
             canary_error = f"pre-flight or pick setup error (exit {ran.returncode})"
         elif ran.returncode == 0:
             picked = parse_pick(ran.stdout)
@@ -342,15 +358,30 @@ def unreadable_record() -> dict[str, Any]:
 
 def normalize_record(raw: Any) -> dict[str, Any]:
     """Fill the fields the issue body reads; anything malformed becomes a failing record."""
-    if not isinstance(raw, dict) or "verdict" not in raw or "arch" not in raw:
+    if (
+        not isinstance(raw, dict)
+        or raw.get("arch") not in ARCHES
+        or raw.get("verdict") not in VERDICTS
+    ):
         return unreadable_record()
-    preflight = raw.get("preflight")
-    return {
-        **raw,
-        "reasons": raw.get("reasons") or [],
-        "throughput": raw.get("throughput"),
-        "preflight": preflight if isinstance(preflight, dict) else {},
-    }
+    reasons, throughput, preflight = (
+        raw.get("reasons") or [],
+        raw.get("throughput"),
+        raw.get("preflight") or {},
+    )
+    rate = (
+        (throughput or {}).get("bytes_per_s", 0) if isinstance(throughput, dict) else 0
+    )
+    if (
+        not isinstance(reasons, list)
+        or not all(isinstance(x, str) for x in reasons)
+        or not (throughput is None or isinstance(throughput, dict))
+        or not isinstance(rate, (int, float))
+        or not isinstance(preflight, dict)
+        or not isinstance(preflight.get("failure_class", "-"), str)
+    ):
+        return unreadable_record()
+    return {**raw, "reasons": reasons, "throughput": throughput, "preflight": preflight}
 
 
 def load_round(directory: Path) -> list[dict[str, Any]]:
@@ -375,7 +406,12 @@ def round_failed(records: list[dict[str, Any]], expected: int) -> bool:
 
 
 def render_body(
-    records: list[dict[str, Any]], streak: int, failed: bool, now: str, run_url: str
+    records: list[dict[str, Any]],
+    streak: int,
+    failed: bool,
+    now: str,
+    run_url: str,
+    run_key: str = "",
 ) -> str:
     rows = ["| arch | verdict | kB/s | pre-flight | detail |", "|---|---|---|---|---|"]
     for r in sorted(records, key=lambda r: r["arch"]):
@@ -389,7 +425,7 @@ def render_body(
         else f"recovering ({streak} of {HEALTHY_ROUNDS} healthy rounds; closes at {HEALTHY_ROUNDS})"
     )
     return (
-        f"<!-- ci-health-canary streak={streak} -->\n"
+        f"<!-- ci-health-canary streak={streak}{f' run={run_key}' if run_key else ''} -->\n"
         "Rolling tracking issue for the hosted snapshot.ubuntu.com canary "
         "(`.github/workflows/snapshot-canary.yml`). It closes itself after "
         f"{HEALTHY_ROUNDS} consecutive rounds without a failure.\n\n"
@@ -416,6 +452,12 @@ def alert(args: argparse.Namespace) -> int:
     records = load_round(Path(args.records_dir))
     failed = round_failed(records, args.expected)
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    run_key = ".".join(
+        filter(
+            None,
+            (os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")),
+        )
+    )
     run_url = f"https://github.com/{args.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     listing = gh_api(
         [f"repos/{args.repo}/issues?state=open&labels={ISSUE_LABEL}&per_page=10"],
@@ -426,7 +468,7 @@ def alert(args: argparse.Namespace) -> int:
         if not failed:
             say("healthy round, no open tracking issue")
             return 0
-        body = render_body(records, 0, True, now, run_url)
+        body = render_body(records, 0, True, now, run_url, run_key)
         gh_api(
             [
                 "-X",
@@ -444,8 +486,12 @@ def alert(args: argparse.Namespace) -> int:
         say("opened the tracking issue")
         return 0
     match = STREAK_RE.search(issue.get("body") or "")
-    streak = 0 if failed else (int(match.group(1)) if match else 0) + 1
-    body = render_body(records, streak, failed, now, run_url)
+    previous = int(match.group(1)) if match else 0
+    if not failed and run_key and match and match.group(2) == run_key:
+        say(f"run {run_key} already counted (streak {previous}); nothing to update")
+        return 0
+    streak = 0 if failed else previous + 1
+    body = render_body(records, streak, failed, now, run_url, run_key)
     patch = [
         "-X",
         "PATCH",
