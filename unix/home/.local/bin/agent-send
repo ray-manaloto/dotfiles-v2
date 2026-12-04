@@ -594,6 +594,8 @@ def main() -> int:
             gap.recovered()
             break
         except TargetGone:
+            if not dry_run and not args.when_idle:
+                receipt(send_id, "gone", **base)
             if not args.when_idle or dry_run:
                 raise
             # Hand the gap to wait_and_send: it owns the pending record, cancel
@@ -711,6 +713,9 @@ def main() -> int:
         return 0
     try:
         rc = send(state, cond)
+    except TargetGone:
+        receipt(send_id, "gone", agent=agent, **base)
+        raise
     except subprocess.TimeoutExpired:
         receipt(send_id, "error", agent=agent, **base)
         sys.stderr.write("refused: hc send hung; delivery unknown, check the tab\n")

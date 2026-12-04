@@ -55,11 +55,12 @@ if argv[0] in hang:
     save()
     if seen[argv[0]] > hang[argv[0]]:
         time.sleep(3600)  # a hung hc: only the caller's own timeout can end this
-if argv[0] in ("get", "send") and plan.get("notfound", 0) > 0:
-    plan["notfound"] -= 1
-    save()
-    sys.stderr.write(json.dumps({"error": {"kind": "not_found", "message": "no terminal", "hint": "see hc ls"}}) + "\\n")
-    sys.exit(3)
+for key, verb in (("notfound", "get"), ("send_notfound", "send")):
+    if argv[0] == verb and plan.get(key, 0) > 0:
+        plan[key] -= 1
+        save()
+        sys.stderr.write(json.dumps({"error": {"kind": "not_found", "message": "no terminal", "hint": "see hc ls"}}) + "\\n")
+        sys.exit(3)
 if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     plan["get_fail"] -= 1
     save()
@@ -110,6 +111,7 @@ def env(tmp_path):
         hang_after=None,
         get_delay=0,
         notfound=0,
+        send_notfound=0,
     ):
         tmp = bindir / "plan.next"
         tmp.write_text(
@@ -122,6 +124,7 @@ def env(tmp_path):
                     "hang_after": hang_after or {},
                     "get_delay": get_delay,
                     "notfound": notfound,
+                    "send_notfound": send_notfound,
                 }
             )
         )
@@ -136,13 +139,23 @@ def env(tmp_path):
         hang_after=None,
         get_delay=0,
         notfound=0,
+        send_notfound=0,
         extra_env=None,
         background=False,
         ignore_hup=False,
     ):
         # --report and --cancel never call hc, so they leave a running waiter's plan alone.
         if not {"--report", "--cancel"} & set(args):
-            set_plan(states, send_rc, app, get_fail, hang_after, get_delay, notfound)
+            set_plan(
+                states,
+                send_rc,
+                app,
+                get_fail,
+                hang_after,
+                get_delay,
+                notfound,
+                send_notfound,
+            )
         environment = dict(
             os.environ,
             HOME=str(home),
@@ -951,7 +964,7 @@ def test_when_idle_rides_out_recreate_gap(env):
     )
 
 
-def test_gap_mid_wait_and_in_send_not_counted_as_gone(env):
+def test_gap_mid_wait_not_counted_as_gone(env):
     proc = env.run(
         "t1",
         "--file",
@@ -966,6 +979,24 @@ def test_gap_mid_wait_and_in_send_not_counted_as_gone(env):
     env.set_plan(["idle"], notfound=4)
     assert proc.wait(timeout=60) == 0
     assert len(env.lines("typed.jsonl")) == 1
+
+
+def test_send_time_not_found_is_retried_and_delivered_once(env):
+    # get answers idle; only the first hc send says not_found (own counter).
+    result = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        send_notfound=1,
+    )
+    assert result.returncode == 0, result.stderr
+    assert len(env.lines("typed.jsonl")) == 1
+    outcomes = [r["outcome"] for r in env.receipts()]
+    assert outcomes.count("delivered") == 1 and "gap" in outcomes
+    assert "gone" not in outcomes
 
 
 def test_gap_past_ttl_expires(env):
@@ -1045,3 +1076,16 @@ def test_claude_tab_returning_after_a_gap_is_refused_not_typed(env):
     assert proc.wait(timeout=60) == 66
     assert env.lines("typed.jsonl") == []
     assert env.receipts()[-1]["outcome"] == "claude_native"
+
+
+def test_immediate_send_to_missing_tab_leaves_a_gone_receipt(env):
+    result = env.run("t1", "--file", str(env.message), notfound=1)
+    assert result.returncode != 0 and env.lines("typed.jsonl") == []
+    assert [r["outcome"] for r in env.receipts()] == ["gone"]
+    (entry,) = json.loads(env.run("--report", "--json").stdout)["entries"]
+    assert entry["status"] == "gone"
+
+
+def test_dry_run_to_missing_tab_leaves_no_receipt(env):
+    result = env.run("t1", "--file", str(env.message), "--dry-run", notfound=1)
+    assert result.returncode != 0 and env.receipts() == []
