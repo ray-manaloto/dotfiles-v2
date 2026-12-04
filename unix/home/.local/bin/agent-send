@@ -15,10 +15,9 @@ HC = Path.home() / ".local/bin/hc"
 AGENTS = {"codex", "claude-code", "antigravity"}
 
 
-def defer(tab: str, source: Path) -> None:
+def defer(tab: str, payload: bytes) -> None:
     inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox" / tab
     inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
-    payload = source.read_bytes()
     ns = time_ns()
     seconds, nanos = divmod(ns, 10**9)
     stamp = strftime("%Y%m%dT%H%M%S", gmtime(seconds)) + f".{nanos:09d}+0000"
@@ -123,9 +122,10 @@ def main() -> int:
     with os.fdopen(
         os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab"
     ) as stream:
+        payload = path.read_bytes()
         sent = subprocess.run([HC, "send", "--if", state, tab, message], check=False)
         if sent.returncode == 9:
-            defer(tab, path)
+            defer(tab, payload)
             return 9
         sent.check_returncode()
         record = dict(

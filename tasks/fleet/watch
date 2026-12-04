@@ -8,6 +8,5 @@ if [[ ${usage_once:-false} == true && ${usage_follow:-false} == true ]]; then
 	echo "--once and --follow are mutually exclusive" >&2
 	exit 2
 fi
-root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-cd "${root}"
+cd "$(dirname "$0")/../.."
 exec .venv/bin/python -I -B -c 'import sys; sys.path.insert(0, "unix/home/.config/mise/lib"); from fleet.watch import main; raise SystemExit(main(sys.argv[1] == "true"))' "${usage_once:-false}"

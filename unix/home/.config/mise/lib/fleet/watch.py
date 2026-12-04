@@ -199,10 +199,16 @@ def collect(
     if len(prs) == 1000:
         error("Open PR inventory reached the 1000-row limit")
     branches = {p["headRefName"]: p for p in prs if not p["isCrossRepository"]}
-    repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    try:
+        repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    except OSError, subprocess.SubprocessError:
+        repo = None
+        error("Watcher Git repository unavailable")
 
     @cache
     def sibling_repos() -> tuple[Path, ...]:
+        if repo is None:
+            return ()
         parent = Path(repo).parent.parent
         return tuple(path.parent for path in parent.glob("*/.git") if path.is_dir())
 
@@ -289,7 +295,7 @@ def collect(
                         "--state",
                         "merged",
                         "--limit",
-                        "1",
+                        "1000",
                         "--json",
                         "number,headRefOid,isCrossRepository",
                     )
@@ -298,22 +304,28 @@ def collect(
                     valid_pr_identity(row) for row in previous
                 ):
                     raise ValueError("Malformed merged PR inventory")
-                if (
-                    previous
-                    and not previous[0]["isCrossRepository"]
-                    and previous[0]["headRefOid"] == head
+                pr = next(
+                    (
+                        p
+                        for p in previous
+                        if not p["isCrossRepository"] and p["headRefOid"] == head
+                    ),
+                    None,
+                )
+                if pr is None and len(previous) == 1000:
+                    error(
+                        f"Merged PR inventory reached the 1000-row limit for {address}"
+                    )
+                if pr and any(
+                    (match := LANDING.fullmatch(line.strip()))
+                    and match[1] in {None, str(pr["number"])}
+                    for line in screen.splitlines()
                 ):
-                    pr = previous[0]
-                    if any(
-                        (match := LANDING.fullmatch(line.strip()))
-                        and match[1] in {None, str(pr["number"])}
-                        for line in screen.splitlines()
-                    ):
-                        emit(
-                            Kind.LANDED,
-                            address,
-                            f"Landing reported for merged #{pr['number']} at the worktree HEAD",
-                        )
+                    emit(
+                        Kind.LANDED,
+                        address,
+                        f"Landing reported for merged #{pr['number']} at the worktree HEAD",
+                    )
             except ValueError, OSError, subprocess.SubprocessError:
                 error(f"Merged PR lookup unavailable for {address}")
         if ours:
@@ -328,7 +340,7 @@ def collect(
             local_result = in_repo(value, cwd)
             if local_result is not False:
                 return local_result
-            uncertain = False
+            uncertain = repo is None
             for sibling in sibling_repos():
                 result = in_repo(value, str(sibling))
                 if result:

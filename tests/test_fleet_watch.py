@@ -130,6 +130,7 @@ def test_queue(tmp_path, age, depth, breach):
         ("negated", None),
         ("wrong_pr", None),
         ("gone", "CWD-GONE"),
+        ("git_failure", None),
         ("green", "MERGEABLE-NOW"),
         ("pending", None),
     ],
@@ -171,11 +172,21 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
     def output(*args, cwd=None):
         if args[0] == "git":
             if "--git-common-dir" in args:
+                if mode == "git_failure" and cwd is None:
+                    raise subprocess.TimeoutExpired("git", 30)
                 return "/test/repo"
             return "wt/demo" if "branch" in args else "abc1234"
         if "view" in args:
             return "MERGED"
         if "merged" in args:
+            if mode == "landed":
+                rows = [
+                    dict(pr, isCrossRepository=True),
+                    dict(pr, headRefOid="abcd1234"),
+                    pr,
+                ]
+                limit = int(args[args.index("--limit") + 1])
+                return json.dumps(rows[:limit])
             return json.dumps(
                 [pr] if mode in {"landed", "merged", "wrong_pr", "negated"} else []
             )
@@ -183,7 +194,10 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
 
     monkeypatch.setattr(watch, "output", output)
     snap = watch.collect({})
-    assert not snap.errors
+    assert [e.message for e in snap.errors] == (
+        ["Watcher Git repository unavailable"] if mode == "git_failure" else []
+    )
+    assert len(snap.tabs) == 1
     assert {e.kind.value for e in snap.events} == {"REVIEW-QUEUE"} | (
         {expected} if expected else set()
     )
@@ -204,9 +218,12 @@ def test_delivery(tmp_path, monkeypatch, rc):
             b'{"address":"t1","state":"live","status":{"app":"claude-code","state":"idle"}}'
         ),
     )
-    monkeypatch.setattr(
-        subprocess, "run", lambda argv, **_: subprocess.CompletedProcess(argv, rc)
-    )
+
+    def send(argv, **_):
+        path.unlink()
+        return subprocess.CompletedProcess(argv, rc)
+
+    monkeypatch.setattr(subprocess, "run", send)
     main = runpy.run_path(
         str(Path(__file__).resolve().parents[1] / "unix/home/.local/bin/agent-send")
     )["main"]
