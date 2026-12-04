@@ -138,6 +138,16 @@ PROBE
 # Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
 # unexpanded `~` entry. An empty probe result, a shell that printed no PATH or timed out, and a
 # guest without `timeout` are each a WARN that names what could not be read.
+# Count missing-tool rows in `mise ls --missing` output: non-empty lines that are not the header.
+# A here-string adds a trailing newline, so empty output must not count as one blank row.
+count_missing_tools() {
+	local out="$1"
+	[[ -z ${out} ]] && {
+		echo 0; return
+	}
+	grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${out}" || true
+}
+
 path_rows() {
 	local label="$1" out="$2" kind st dups tilde
 	if [[ -z ${out} ]]; then
@@ -309,7 +319,7 @@ check_container() {
 		fail_row "${label}" "mise ls --missing failed"
 		return
 	fi
-	missing_cnt="$(grep -vc '^Tool[[:space:]]' <<<"${missing_out}" || true)"
+	missing_cnt="$(count_missing_tools "${missing_out}")"
 	if [[ ${missing_cnt} -ne 0 ]]; then
 		fail_row "${label}" "mise ls --missing reported ${missing_cnt} missing tools"
 		return
@@ -528,7 +538,10 @@ link_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expa
 want_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/opencode/AGENTS.md")"
 test "${link_oc_agents}" = "${want_oc_agents}"
 miss_out="$(mise -C "${HOME}/dev/dotfiles-v2" ls --missing)"
-miss="$(grep -vc '^Tool[[:space:]]' <<<"${miss_out}" || true)"
+miss=0
+if [[ -n ${miss_out} ]]; then
+  miss="$(grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${miss_out}" || true)"
+fi
 test "${miss}" -eq 0
 if ! doctor_out="$(mise -C "${HOME}/dev/dotfiles-v2" doctor project 2>&1)"; then
   printf '%s\n' "${doctor_out}" >&2
