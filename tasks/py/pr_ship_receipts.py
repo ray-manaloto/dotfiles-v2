@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -452,10 +453,11 @@ def draft_receipt_error(
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
     queue = Path.home() / "dev/tmp/agy-review-queue"
-    results = [
-        json.loads(result.read_bytes())
-        for result in queue.glob(f"*-{head[:8]}.result.json")
-    ]
+    records = {}
+    for result in queue.glob(f"*-{head[:8]}.result.json"):
+        raw = result.read_bytes()
+        records[hashlib.sha256(raw).hexdigest()] = json.loads(raw)
+    results = records.values()
     pool = path.name.startswith("agy-stage1-")
     passes = [result for result in results if result.get("verdict") == "PASS"]
     if (
@@ -465,6 +467,12 @@ def draft_receipt_error(
         or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
     ):
         return f"record Stage 1 for {head} before promotion or merge"
+    if "quota_reroute_sha256" in report:
+        bound = records.get(report["quota_reroute_sha256"], {})
+        reviewer = depletion_reviewer(bound, head)
+        if reviewer and reviewer == report.get("engine"):
+            return ""
+        return "the quota reroute bound to Stage 1 is missing, changed or invalid"
     if pool or passes:
         expected = f"agy-stage1-{head}.md"
         if (
@@ -479,14 +487,16 @@ def draft_receipt_error(
         ):
             return ""
         return "agy PASS requires the full commit SHA and its matching full-SHA report path"
-    reroutes = [result for result in results if result.get("verdict") == "REROUTED"]
-    if reroutes:
-        if any(
-            (reviewer := depletion_reviewer(result, head))
-            and reviewer == report.get("engine")
-            for result in reroutes
-        ):
-            return ""
+    if any(result.get("verdict") == "REROUTED" for result in results):
+        for digest, record in records.items():
+            reviewer = depletion_reviewer(record, head)
+            if reviewer and reviewer == report.get("engine"):
+                if not merge:
+                    guard = runpy.run_path(
+                        str(Path(__file__).resolve().parents[2] / GUARD_REL)
+                    )
+                    guard["bind_quota_reroute"](common, head, report, digest)
+                return ""
         return "quota fallback requires exact-head depletion provenance matching the review engine"
     summary = entry.get("summary", "")
     timeout = re.fullmatch(
@@ -495,14 +505,10 @@ def draft_receipt_error(
     )
     if timeout and int(timeout[1]) > 1800:
         return ""
-    # An older named-engine receipt may be a quota fallback recorded before
-    # the requesting harness was persisted. Require proof at merge if ambiguous.
     codex_session = any(
         os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
     )
-    required = report.get(
-        "pool_requested", codex_session or (merge and bool(report.get("engine")))
-    )
+    required = report.get("pool_requested", False)
     if (
         required
         or (not merge and codex_session)
@@ -561,7 +567,14 @@ def main() -> int:
             error = draft_receipt_error(
                 root, Path(common), head, merge=bool(args.merge_receipt)
             )
-        except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        except (
+            OSError,
+            AttributeError,
+            KeyError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             error = f"unreadable draft promotion receipt: {exc}"
         if error:
             sys.stderr.write(f"pr:ship: {error}\n")

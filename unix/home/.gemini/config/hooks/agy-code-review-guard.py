@@ -631,6 +631,17 @@ def _write_receipts(
     return path
 
 
+def bind_quota_reroute(common_dir: Path, head: str, report: dict, digest: str) -> None:
+    """Bind the accepted queue record without overwriting a concurrent Stage 1 or Stage 2."""
+    with _receipt_lock(common_dir):
+        receipts = _load_receipts(common_dir, locked=False)
+        current = receipts.get(head, {}).get("review_report")
+        if current != report:
+            raise ValueError("Stage 1 receipt changed while binding quota provenance")
+        current["quota_reroute_sha256"] = digest
+        _write_receipts(common_dir, head, receipts)
+
+
 def _has_valid_review_receipt(common_dir: Path, commit_sha: str, tree_sha: str) -> bool:
     entry = _load_receipts(common_dir).get(commit_sha)
     if not entry:
@@ -1506,6 +1517,16 @@ def _record_receipt(
     rec_ts, rec_ns = _now_ns_pair()
     with _receipt_lock(common_dir):
         receipts = _load_receipts(common_dir, locked=False)
+        previous_report = receipts.get(commit_sha, {}).get("review_report", {})
+        if (
+            report_info is not None
+            and "quota_reroute_sha256" in previous_report
+            and previous_report.get("sha256") == report_info["sha256"]
+            and previous_report.get("path") == report_info["path"]
+        ):
+            report_info["quota_reroute_sha256"] = previous_report[
+                "quota_reroute_sha256"
+            ]
         # Stage 1 always clears any stale Stage 2 verification so verification must run AFTER review.
         receipts[commit_sha] = {
             "commit_sha": commit_sha,

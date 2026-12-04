@@ -366,6 +366,61 @@ def test_merge_revalidates_fallback_receipt(repo, route, damage):
     assert result.returncode == (0 if damage == "none" else 4), result.stderr
 
 
+@pytest.mark.parametrize("change", ["missing", "changed"])
+def test_merge_requires_quota_record_accepted_at_promotion(repo, change):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', '"reviewer": "codex"')
+    )
+    repo.env.pop("CODEX_THREAD_ID", None)
+    repo.env.pop("CODEX_SESSION_ID", None)
+    repo.guard("--record", "--review-report", report, "--summary", "independent review")
+    queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    reroute = queue / f"demo-{head[:8]}.result.json"
+    reroute.write_text(
+        json.dumps(
+            {
+                "verdict": "REROUTED",
+                "sha": head,
+                "reason": "quota-depleted",
+                "depleted": {"agy": None},
+            }
+        )
+    )
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    if change == "missing":
+        reroute.unlink()
+    else:
+        reroute.write_text(
+            reroute.read_text().replace("null", '"2026-12-08T10:14:03Z"')
+        )
+    assert repo.gate("--merge-receipt", head).returncode == 4
+
+
+def test_legacy_independent_named_engine_receipt_can_promote_and_merge(repo):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', '"reviewer": "claude"')
+    )
+    repo.env.pop("CODEX_THREAD_ID", None)
+    repo.env.pop("CODEX_SESSION_ID", None)
+    repo.guard("--record", "--review-report", report, "--summary", "independent review")
+    ledger = repo.work / ".git/agy-code-review-receipt.json"
+    data = json.loads(ledger.read_text())
+    del data["receipts"][head]["review_report"]["pool_requested"]
+    ledger.write_text(json.dumps(data))
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+
+
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     repo: Repo, tmp_path: Path
 ) -> None:
