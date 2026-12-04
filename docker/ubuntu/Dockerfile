@@ -77,7 +77,6 @@ ENV container=docker \
     MISE_CACHE_DIR=/opt/mise/cache \
     MISE_ENV=container \
     MISE_YES=1 \
-    VCPKG_ROOT=/opt/mise/installs/github-microsoft-vcpkg-tool/latest \
     MISE_TRUSTED_CONFIG_PATHS=${DOTFILES_V2_ROOT}:/workspace:/home/dev/.config/mise \
     PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -182,6 +181,8 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
 
 WORKDIR /workspace
 ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
+# After the bootstrap layers so this ENV never invalidates their cache; the profile.d file sets the same value.
+ENV VCPKG_ROOT=/opt/mise/installs/github-microsoft-vcpkg-tool/latest
 COPY --chmod=0755 docker/ubuntu/start-tailscaled /usr/local/bin/start-tailscaled
 CMD ["/usr/local/bin/start-tailscaled"]
 

@@ -94,7 +94,7 @@ def test_profile_exports_vcpkg_root_only_for_a_real_install(tmp_path: Path) -> N
 
 
 def test_image_env_and_profile_name_the_same_vcpkg_directory() -> None:
-    image = re.search(r"^\s+VCPKG_ROOT=(\S+) \\$", DOCKERFILE.read_text(), re.MULTILINE)
+    image = re.search(r"^ENV VCPKG_ROOT=(\S+)$", DOCKERFILE.read_text(), re.MULTILINE)
     assert image, (
         "docker/ubuntu/Dockerfile must set VCPKG_ROOT in its ENV (docker exec shells)"
     )
