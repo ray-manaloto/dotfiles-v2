@@ -79,7 +79,10 @@ def test_profile_exports_vcpkg_root_only_for_a_real_install(tmp_path: Path) -> N
     )  # red: nothing installed, nothing exported
     latest = _install_vcpkg(tmp_path)
     assert _vcpkg_root_after_sourcing(tmp_path) == str(latest)
-    assert _vcpkg_root_after_sourcing(tmp_path, VCPKG_ROOT="/keep/me") == "/keep/me"
+    kept = _install_vcpkg(tmp_path / "pinned")
+    assert _vcpkg_root_after_sourcing(tmp_path, VCPKG_ROOT=str(kept)) == str(kept)
+    # a dangling inherited value (image ENV without an install) is replaced, not trusted
+    assert _vcpkg_root_after_sourcing(tmp_path, VCPKG_ROOT="/gone") == str(latest)
 
 
 def test_image_env_and_profile_name_the_same_vcpkg_directory() -> None:
@@ -106,7 +109,11 @@ def _probe(tmp_path: Path, *, vcpkg_root: str | None, login_root: str | None) ->
     shim = tmp_path / "bin"
     shim.mkdir()
     fake = shim / "bash"
-    fake.write_text(f"#!/bin/sh\nprintf '%s\\n' '{login_root or ''}'\n")
+    # the probe must call `bash -lc` and must not leak the image-level VCPKG_ROOT into it
+    fake.write_text(
+        '#!/bin/sh\n[ "$1" = -lc ] || exit 9\n[ -z "${VCPKG_ROOT:-}" ] || exit 8\n'
+        f"printf '%s\\n' '{login_root or ''}'\n"
+    )
     fake.chmod(0o755)
     env["PATH"] = f"{shim}:{os.defpath}"
     return subprocess.run(

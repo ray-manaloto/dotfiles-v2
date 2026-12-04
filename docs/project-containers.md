@@ -136,7 +136,9 @@ A guest commits as `Raymond Manaloto <1428022+sortakool@users.noreply.github.com
 sets identity variables. `VCPKG_ROOT` points at `/opt/mise/installs/github-microsoft-vcpkg-tool/latest`
 (the symlink mise keeps to the newest install) from two places that must agree: the image `ENV`
 (`docker exec`, any shell) and `/etc/profile.d/dotfiles-v2-env.sh` (Tailscale SSH and login shells, set only
-when that install holds `scripts/buildsystems/vcpkg.cmake`). A project's own `mise.toml` `[env]` still
+when that install holds `scripts/buildsystems/vcpkg.cmake`, and replacing an inherited value that does not).
+`doctor:guest-identity-env` probes both: a plain `docker exec` shell and a login shell started from a
+scrubbed environment, like an ssh login. A project's own `mise.toml` `[env]` still
 selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
 identity (a symlink into its `/workspace`) and the profile.d file when
 `container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace and applies bootstrap; only the image `ENV`

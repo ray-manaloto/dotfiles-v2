@@ -29,13 +29,13 @@ for dir in */; do
     printf '%s\\n' "${dir%/}"
 done
 """
-# One line per fact: `<key>=<value>`. The login shell is a second shell, as `docker exec ... bash -lc`.
+# One line per fact: `<key>=<value>`. The login shell starts from a scrubbed environment, like an ssh login: it must get VCPKG_ROOT from profile.d, not the image ENV.
 PROBE = """
 set -u
 printf 'name=%s\\n' "$(git config --get user.name)"
 printf 'email=%s\\n' "$(git config --get user.email)"
 for mode in nonlogin login; do
-    if test "$mode" = login; then root=$(bash -lc 'printenv VCPKG_ROOT'); else root=$(printenv VCPKG_ROOT); fi
+    if test "$mode" = login; then root=$(env -i HOME="$HOME" PATH="$PATH" bash -lc 'printenv VCPKG_ROOT'); else root=$(printenv VCPKG_ROOT); fi
     ok=missing
     test -n "$root" && test -f "$root/@TOOLCHAIN@" && ok=ok
     printf '%s=%s %s\\n' "$mode" "$ok" "$root"
