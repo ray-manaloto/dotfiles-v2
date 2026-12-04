@@ -5802,10 +5802,10 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
         )
     )
     assert any(
-        "staging tag" in e
+        "private staging package" in e
         for e in errors_for(
-            "dotfiles-v2-buildcache:stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', github.run_id, github.run_attempt, matrix.scope)",
-            "dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true', matrix.scope)",
+            "dotfiles-v2-buildcache-staging:stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', github.run_id, github.run_attempt, matrix.scope)",
+            "dotfiles-v2-buildcache:image-{0},mode=max,image-manifest=true,oci-mediatypes=true', matrix.scope)",
         )
     )
     # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
@@ -5839,8 +5839,22 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert any(
         "STAGE_DIGEST" in e
         for e in errors_for(
-            'dotfiles-v2-buildcache@${STAGE_DIGEST}"',
-            'dotfiles-v2-buildcache:image-${ARCH}"',
+            'dotfiles-v2-buildcache-staging@${STAGE_DIGEST}"',
+            'dotfiles-v2-buildcache-staging:image-${ARCH}"',
+        )
+    )
+    # Promote must copy into the cache package, and cleanup must stay on the staging package.
+    assert any(
+        "--dest" in e
+        for e in errors_for(
+            "            --dest ghcr.io/ray-manaloto/dotfiles-v2-buildcache \\\n", ""
+        )
+    )
+    assert any(
+        "--repo" in e
+        for e in errors_for(
+            "--repo ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging",
+            "--repo ghcr.io/ray-manaloto/dotfiles-v2-buildcache",
         )
     )
     assert any(

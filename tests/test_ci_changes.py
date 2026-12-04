@@ -663,7 +663,7 @@ def test_image_cache_only_exports_from_the_export_job():
         + export_condition
         + " && format('type=registry,ref="
         + ref
-        + ":stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', "
+        + "-staging:stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', "
         + "github.run_id, github.run_attempt, matrix.scope) || '' }}"
     ]
     assert "ignore-error=true" not in workflow

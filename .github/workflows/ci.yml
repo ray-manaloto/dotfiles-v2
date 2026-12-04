@@ -229,10 +229,12 @@ jobs:
   # outside the 10 GB Actions cache, whose LRU eviction deleted blobs main's gha index still named.
   # Readers (PRs, merge groups, plain dispatches) get packages: read and never export, and import
   # only the promoted image-<arch> tags. Scan before publish: image-build-export (a push to main, or a
-  # cache_export dispatch of main) exports to a private per-run STAGING tag and records its manifest
+  # cache_export dispatch of main) exports to a per-run tag in the always-private STAGING package
+  # (dotfiles-v2-buildcache-staging; GHCR visibility is per package) and records its manifest
   # digest; image-cache-leak-scan scans each digest; image-cache-promote copies only the scanned
-  # digests to image-<arch>; image-cache-stage-cleanup deletes whatever was not promoted. The three
-  # writer jobs hold packages: write. Pinned by doctor image-build-cache.
+  # digests (blobs, then the manifest) into the cache package as image-<arch>;
+  # image-cache-stage-cleanup deletes the staging versions. The three writer jobs hold
+  # packages: write. Pinned by doctor image-build-cache.
   image-build:
     name: Image Build (${{ matrix.platform }})
     needs: [changes]
@@ -351,7 +353,7 @@ jobs:
           cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
           # The export goes to a per-run staging tag, never to the tag readers import. No ignore-error:
           # a failed export fails the build, and the next step confirms the staged manifest exists.
-          cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', github.run_id, github.run_attempt, matrix.scope) || '' }}
+          cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging:stage-{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true', github.run_id, github.run_attempt, matrix.scope) || '' }}
 
       # Confirmed export: the unique staging tag must resolve to a manifest that lists layers; its
       # digest (not the tag) is what the scan and the promotion use.
@@ -361,7 +363,7 @@ jobs:
         env:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
-          STAGE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache:stage-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scope }}
+          STAGE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging:stage-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scope }}
           OUTPUT_NAME: digest_${{ matrix.arch }}
         run: |
           python3 -I -B tasks/py/ci_cache_leak_scan.py resolve \
@@ -627,7 +629,7 @@ jobs:
           # An absent output stays empty and the scanner rejects it: it fails closed.
           if [[ "${ARCH}" == "amd64" ]]; then STAGE_DIGEST="${DIGEST_AMD64}"; else STAGE_DIGEST="${DIGEST_ARM64}"; fi
           python3 -I -B tasks/py/ci_cache_leak_scan.py scan \
-            --ref "ghcr.io/ray-manaloto/dotfiles-v2-buildcache@${STAGE_DIGEST}" \
+            --ref "ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging@${STAGE_DIGEST}" \
             --workdir "${RUNNER_TEMP}/cache-leak-scan" \
             --betterleaks "$(mise -C unix/home/.config/mise which betterleaks)" \
             --config .betterleaks.toml \
@@ -644,7 +646,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      packages: write  # retag the scanned digest (writer 2 of 3)
+      packages: write  # copy the scanned digest into the cache package (writer 2 of 3)
     strategy:
       fail-fast: false
       matrix:
@@ -677,12 +679,13 @@ jobs:
             SCANNED_DIGEST="${SCANNED_ARM64}"; STAGED_DIGEST="${DIGEST_ARM64}"
           fi
           python3 -I -B tasks/py/ci_cache_leak_scan.py promote \
-            --ref "ghcr.io/ray-manaloto/dotfiles-v2-buildcache@${SCANNED_DIGEST}" \
+            --ref "ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging@${SCANNED_DIGEST}" \
+            --dest ghcr.io/ray-manaloto/dotfiles-v2-buildcache \
             --expect-digest "${STAGED_DIGEST}" \
             --tag "${CACHE_TAG}" | tee -a "${GITHUB_STEP_SUMMARY}"
 
-  # The third writer: removes this run's staging versions that were not promoted, so a layer that
-  # failed its scan never stays readable. Runs even after a failure or cancellation.
+  # The third writer: deletes this run's versions (and stale ones) from the private STAGING package,
+  # which holds only unpromoted or already-copied exports. Runs even after a failure or cancellation.
   image-cache-stage-cleanup:
     name: Image Cache Stage Cleanup
     needs: [image-build-export, image-cache-leak-scan, image-cache-promote]
@@ -691,24 +694,21 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      packages: write  # delete unpromoted staging versions (writer 3 of 3)
+      packages: write  # delete staging versions (writer 3 of 3)
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Delete unpromoted staging versions
+      - name: Delete staging versions
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PROMOTED: ${{ needs.image-cache-promote.result == 'success' }}
         run: |
           set -euo pipefail
-          keep=()
-          if [[ "${PROMOTED}" == "true" ]]; then keep=(--keep-promoted); fi
           python3 -I -B tasks/py/ci_cache_leak_scan.py cleanup \
-            --repo ghcr.io/ray-manaloto/dotfiles-v2-buildcache \
-            --run-id "${GITHUB_RUN_ID}" "${keep[@]}"
+            --repo ghcr.io/ray-manaloto/dotfiles-v2-buildcache-staging \
+            --run-id "${GITHUB_RUN_ID}"
 
   # One stable required-check name over the matrix legs and the compose validation.
   image-build-gate:

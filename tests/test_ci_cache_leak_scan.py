@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import gzip
 import hashlib
 import io
 import json
+import re
 import shutil
 import tarfile
+import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -68,19 +74,45 @@ def test_parse_refs_and_patterns() -> None:
     assert scan_mod.private_patterns("\n" + PRIVATE + "\n\n") == [PRIVATE.encode()]
 
 
-def test_layer_descriptors_reads_image_manifests_and_indexes() -> None:
-    blob = {
-        "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
-        "digest": "sha256:aa",
-    }
-    config = {
-        "mediaType": "application/vnd.buildkit.cacheconfig.v0",
-        "digest": "sha256:bb",
-    }
-    assert scan_mod.layer_descriptors({"layers": [blob]}) == [blob]
-    assert scan_mod.layer_descriptors({"manifests": [blob, config]}) == [blob]
-    with pytest.raises(scan_mod.ScanError):
-        scan_mod.layer_descriptors({"manifests": [config]})
+def _desc(media: str, digest: str = "ab" * 32, size: int = 3) -> dict[str, object]:
+    return {"mediaType": media, "digest": f"sha256:{digest}", "size": size}
+
+
+def test_layer_descriptors_reads_image_manifests_and_rejects_anything_unscannable() -> (
+    None
+):
+    blob = _desc("application/vnd.oci.image.layer.v1.tar+gzip")
+    config = _desc("application/vnd.buildkit.cacheconfig.v0", "cd" * 32)
+    assert scan_mod.layer_descriptors({"config": config, "layers": [blob]}) == [blob]
+    # G17 review F5: promotion copies the whole manifest, so every descriptor must be scannable.
+    bad_layer = {**blob, "digest": "sha512:" + "ab" * 64}
+    no_size = {k: v for k, v in blob.items() if k != "size"}
+    for manifest in (
+        {"config": config, "layers": [blob, bad_layer]},
+        {"config": config, "layers": [blob, no_size]},
+        {"config": {**config, "digest": "sha256:aa"}, "layers": [blob]},
+        {"layers": [blob]},
+        {"config": config, "layers": []},
+        {"config": config, "manifests": [blob]},
+        {"config": config, "layers": [blob, "not-a-descriptor"]},
+    ):
+        with pytest.raises(scan_mod.ScanError):
+            scan_mod.layer_descriptors(manifest)
+
+
+def test_scanner_source_parses_on_the_runner_python() -> None:
+    """The resolve, promote and cleanup steps run on the runner's system python3 (3.12).
+
+    PEP 758 (``except A, B:``) is a SyntaxError there, and ruff rewrites parenthesized
+    tuples to it unless the file's target version is pinned (pyproject per-file target).
+    """
+    source = (ROOT / "tasks/py/ci_cache_leak_scan.py").read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ExceptHandler) and isinstance(node.type, ast.Tuple):
+            text = ast.get_source_segment(source, node.type) or ""
+            assert text.startswith("("), f"line {node.lineno}: unparenthesized except"
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"tasks/py/ci_cache_leak_scan.py" = "py312"' in pyproject
 
 
 def test_extract_layer_flags_private_paths_and_skips_unsafe_members(
@@ -134,35 +166,80 @@ def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+SRC_REPO = "o/r-cache"
+DEST_REPO = "o/r-public"
+
+
+class _Response(io.BytesIO):
+    def __init__(
+        self,
+        body: bytes = b"",
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(body)
+        self.status = status
+        self.headers = headers or {}
+
+
 class FakeRegistry:
-    """In-memory registry behind ``_open``: manifests by digest and tag, blobs, PUT records."""
+    """In-memory registry behind ``_open``: per-repo manifests and blobs, PUT records."""
 
     def __init__(self, manifest: bytes, store: dict[str, bytes]) -> None:
         self.manifest = manifest
         self.digest = _digest(manifest)
-        self.store = store
-        self.tags: dict[str, bytes] = {}
+        self.blobs: dict[str, dict[str, bytes]] = {SRC_REPO: store, DEST_REPO: {}}
+        self.tags: dict[tuple[str, str], bytes] = {}
         self.puts: list[tuple[str, str, bytes]] = []
+        self.mount_supported = True
+        self.mounts: list[tuple[str, str]] = []
+        self.uploads: list[str] = []
 
     def open(
         self,
         url: str,
         headers: dict[str, str],
         method: str = "GET",
-        data: bytes | None = None,
+        data: Any = None,
     ) -> Any:
         if "/token?" in url:
-            return io.BytesIO(json.dumps({"token": "t"}).encode())
-        if "/manifests/" in url:
-            ref = url.rsplit("/", 1)[1]
+            return _Response(json.dumps({"token": "t"}).encode())
+        path = urllib.parse.urlsplit(url)
+        match = re.match(r"/v2/(.+?)/(manifests|blobs)/(.*)", path.path)
+        assert match, url
+        repo, kind, ref = match.groups()
+        if kind == "manifests":
             if method == "PUT":
                 assert data is not None
                 self.puts.append((ref, headers.get("Content-Type", ""), data))
-                self.tags[ref] = data
-                return io.BytesIO(b"")
-            body = self.tags.get(ref, self.manifest)
-            return io.BytesIO(body)
-        return io.BytesIO(self.store[url.rsplit("/", 1)[1]])
+                self.tags[(repo, ref)] = data
+                return _Response()
+            body = self.tags.get((repo, ref))
+            if body is None and repo == SRC_REPO:
+                body = self.manifest
+            if body is None:
+                raise urllib.error.HTTPError(url, 404, "nf", Message(), None)
+            return _Response(body)
+        if ref == "uploads/":
+            query = urllib.parse.parse_qs(path.query)
+            digest = query["mount"][0]
+            if self.mount_supported and digest in self.blobs[query["from"][0]]:
+                self.blobs[repo][digest] = self.blobs[query["from"][0]][digest]
+                self.mounts.append((repo, digest))
+                return _Response(status=201)
+            return _Response(
+                status=202, headers={"Location": f"/v2/{repo}/blobs/uploads/u1"}
+            )
+        if ref.startswith("uploads/"):
+            digest = urllib.parse.parse_qs(path.query)["digest"][0]
+            body = data.read()
+            assert _digest(body) == digest, "the target registry rejects a wrong digest"
+            self.blobs[repo][digest] = body
+            self.uploads.append(digest)
+            return _Response(status=201)
+        if ref not in self.blobs[repo]:
+            raise urllib.error.HTTPError(url, 404, "nf", Message(), None)
+        return _Response(self.blobs[repo][ref] if method == "GET" else b"")
 
 
 def _fake_registry(
@@ -478,19 +555,30 @@ def test_g17_resolve_confirms_the_export_and_prints_its_digest(
     }
     registry.manifest = json.dumps(empty).encode()
     assert scan_mod.main(argv) == 1
-    assert "no layer blobs" in capsys.readouterr().err
+    assert "layer blobs" in capsys.readouterr().err
 
 
-def test_g17_promote_copies_the_scanned_digest_and_verifies_the_tag(
+def _promote_argv(registry: FakeRegistry, **over: str) -> list[str]:
+    opts = {
+        "ref": f"ghcr.io/{SRC_REPO}@{registry.digest}",
+        "dest": f"ghcr.io/{DEST_REPO}",
+        "expect-digest": registry.digest,
+        "tag": "image-amd64",
+        **over,
+    }
+    return ["promote", *(f"--{k}={v}" for k, v in opts.items())]
+
+
+def test_g17_promote_mounts_every_blob_then_tags_the_scanned_digest(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     registry = _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
-    base = ["promote", f"--ref=ghcr.io/o/r-cache@{registry.digest}"]
-    argv = [*base, f"--expect-digest={registry.digest}", "--tag=image-amd64"]
-    assert scan_mod.main(argv) == 0
+    assert scan_mod.main(_promote_argv(registry)) == 0
     out = capsys.readouterr().out
     assert f"scanned digest:  {registry.digest}" in out
     assert f"promoted digest: {registry.digest}" in out
+    assert "2 mounted" in out
+    assert registry.uploads == []
     assert registry.puts == [
         (
             "image-amd64",
@@ -498,14 +586,51 @@ def test_g17_promote_copies_the_scanned_digest_and_verifies_the_tag(
             registry.manifest,
         )
     ]
-    # A scanned digest that is not the staged export, or a staging target, is refused.
+    assert set(registry.blobs[DEST_REPO]) == set(registry.blobs[SRC_REPO])
+
+
+def test_g17_promote_copies_blobs_when_the_registry_cannot_mount(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry = _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
+    registry.mount_supported = False
+    assert scan_mod.main(_promote_argv(registry)) == 0
+    assert "2 copied" in capsys.readouterr().out
+    assert sorted(registry.uploads) == sorted(registry.blobs[SRC_REPO])
+    # A second promote finds every blob already present and uploads nothing.
+    registry.uploads.clear()
+    assert scan_mod.main(_promote_argv(registry)) == 0
+    assert "2 present" in capsys.readouterr().out
+    assert registry.uploads == []
+
+
+def test_g17_promote_refuses_unscanned_digests_and_unsafe_targets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry = _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
     other = "sha256:" + "1" * 64
-    assert scan_mod.main([*base, f"--expect-digest={other}", "--tag=image-amd64"]) == 1
-    assert (
-        scan_mod.main([*base, f"--expect-digest={registry.digest}", "--tag=stage-9"])
-        == 1
-    )
-    assert len(registry.puts) == 1
+    for argv in (
+        _promote_argv(registry, **{"expect-digest": other}),
+        _promote_argv(registry, tag="stage-9"),
+        # The cache package is never the staging package: a same-repo retag would publish it.
+        _promote_argv(registry, dest=f"ghcr.io/{SRC_REPO}"),
+        _promote_argv(registry, dest="example.com/o/r-public"),
+    ):
+        assert scan_mod.main(argv) == 1, argv
+    assert registry.puts == [] and registry.blobs[DEST_REPO] == {}
+    capsys.readouterr()
+
+
+def test_g17_promote_aborts_before_tagging_when_a_blob_does_not_match_its_digest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    registry = _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
+    registry.mount_supported = False
+    victim = next(iter(registry.blobs[SRC_REPO]))
+    registry.blobs[SRC_REPO][victim] = b"tampered after the scan"
+    assert scan_mod.main(_promote_argv(registry)) == 1
+    assert "failed its digest or size check" in capsys.readouterr().err
+    assert registry.puts == []
 
 
 def test_g17_promote_fails_when_the_tag_does_not_resolve_to_the_scanned_digest(
@@ -518,59 +643,81 @@ def test_g17_promote_fails_when_the_tag_does_not_resolve_to_the_scanned_digest(
         url: str, headers: dict[str, str], method: str = "GET", data: Any = None
     ) -> Any:
         result = real_open(url, headers, method, data)
-        if method == "PUT":
-            registry.tags[url.rsplit("/", 1)[1]] = b'{"layers": []}'
+        if method == "PUT" and "/manifests/" in url:
+            registry.tags[(DEST_REPO, url.rsplit("/", 1)[1])] = b'{"layers": []}'
         return result
 
     monkeypatch.setattr(scan_mod, "_open", swapping)
-    argv = [
-        "promote",
-        f"--ref=ghcr.io/o/r-cache@{registry.digest}",
-        f"--expect-digest={registry.digest}",
-        "--tag=image-amd64",
-    ]
-    assert scan_mod.main(argv) == 1
+    assert scan_mod.main(_promote_argv(registry)) == 1
     assert "does not resolve to the scanned digest" in capsys.readouterr().err
 
 
-def test_g17_cleanup_deletes_unpromoted_staging_versions_only(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv("GITHUB_TOKEN", "t")
-    versions = [
-        {"id": 1, "metadata": {"container": {"tags": ["stage-77-1-image-amd64"]}}},
-        {
-            "id": 2,
-            "metadata": {
-                "container": {"tags": ["stage-77-1-image-arm64", "image-arm64"]}
-            },
-        },
-        {"id": 3, "metadata": {"container": {"tags": ["stage-78-1-image-amd64"]}}},
-        {"id": 4, "metadata": {"container": {"tags": ["image-amd64"]}}},
-        {"id": 5, "metadata": {"container": {"tags": []}}},
-    ]
+def _version(vid: int, tags: list[str], created: str) -> dict[str, Any]:
+    return {
+        "id": vid,
+        "created_at": created,
+        "metadata": {"container": {"tags": tags}},
+    }
+
+
+def _fake_api(
+    monkeypatch: pytest.MonkeyPatch, versions: list[dict[str, Any]]
+) -> list[tuple[str, str]]:
     calls: list[tuple[str, str]] = []
 
     def fake_open(
         url: str, headers: dict[str, str], method: str = "GET", data: Any = None
     ) -> Any:
         calls.append((method, url))
-        body = json.dumps(versions).encode() if method == "GET" else b""
-
-        class Response(io.BytesIO):
-            status = 204 if method == "DELETE" else 200
-
-            def __enter__(self) -> Response:
-                return self
-
-        return Response(body)
+        if method == "GET":
+            page = int(
+                urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["page"][0]
+            )
+            chunk = versions[(page - 1) * 100 : page * 100]
+            return _Response(json.dumps(chunk).encode())
+        return _Response(status=204)
 
     monkeypatch.setattr(scan_mod, "_open", fake_open)
-    argv = ["cleanup", "--repo=ghcr.io/o/r-cache", "--run-id=77"]
+    return calls
+
+
+def test_g17_cleanup_deletes_this_runs_and_stale_staging_versions_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    fresh = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old = "2020-01-01T00:00:00Z"
+    calls = _fake_api(
+        monkeypatch,
+        [
+            _version(1, ["stage-77-1-image-amd64"], fresh),
+            _version(2, ["stage-77-2-image-arm64"], fresh),
+            _version(3, ["stage-78-1-image-amd64"], fresh),
+            _version(4, ["stage-79-1-image-amd64"], old),
+            _version(5, ["image-amd64"], old),
+            _version(6, [], old),
+        ],
+    )
+    argv = ["cleanup", "--repo=ghcr.io/o/r-staging", "--run-id=77"]
     assert scan_mod.main(argv) == 0
     deleted = [u.rsplit("/", 1)[1] for m, u in calls if m == "DELETE"]
-    assert deleted == ["1", "2"]
-    calls.clear()
-    assert scan_mod.main([*argv, "--keep-promoted"]) == 0
-    assert [u.rsplit("/", 1)[1] for m, u in calls if m == "DELETE"] == ["1"]
-    assert "deleted 1, kept 1" in capsys.readouterr().out
+    # This run's tags (any attempt), a stale staging tag and an old untagged leftover go;
+    # another live run's staging tag and a promoted cache tag stay.
+    assert deleted == ["1", "2", "4", "6"]
+    assert "deleted 4" in capsys.readouterr().out
+    # Cleanup only ever touches a staging package.
+    assert scan_mod.main(["cleanup", "--repo=ghcr.io/o/r-cache", "--run-id=77"]) == 1
+
+
+def test_g17_cleanup_pages_through_every_version_or_fails_loudly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    fresh = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    versions = [_version(i, ["image-amd64"], fresh) for i in range(1, 251)]
+    versions.append(_version(999, ["stage-77-1-image-amd64"], fresh))
+    calls = _fake_api(monkeypatch, versions)
+    assert scan_mod.main(["cleanup", "--repo=ghcr.io/o/r-staging", "--run-id=77"]) == 0
+    assert [u.rsplit("/", 1)[1] for m, u in calls if m == "DELETE"] == ["999"]
+    monkeypatch.setattr(scan_mod, "MAX_PAGES", 2)
+    assert scan_mod.main(["cleanup", "--repo=ghcr.io/o/r-staging", "--run-id=77"]) == 1

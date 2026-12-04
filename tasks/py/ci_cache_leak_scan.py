@@ -15,9 +15,12 @@ without having been leak-scanned. The flow, driven by ci.yml, is:
    * a generic report of macOS home paths (``/Users/<name>/``), which third-party binaries
      carry from their own build hosts: listed for triage, not failed on.
 
-3. ``promote``: copy only the scanned digest to the cache tag (OCI distribution manifest PUT
-   by digest) and verify the tag now resolves to that digest.
-4. ``cleanup``: delete this run's staging versions that were not promoted.
+3. ``promote``: copy only the scanned digest from the private STAGING package into the
+   cache package (every blob by digest, then the manifest PUT to the cache tag) and verify
+   the tag resolves to that digest. Staging lives in its own always-private package because
+   GHCR visibility is per package: a staging tag in the public cache package would be
+   readable before it was scanned.
+4. ``cleanup``: delete this run's staging versions (and stale ones) from the staging package.
 
 Only file paths, rule ids and counts are printed. Secret values and matched lines never are.
 """
@@ -35,10 +38,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import IO, Any
 
@@ -121,7 +126,7 @@ _OPENER = urllib.request.build_opener(_SameHostAuthRedirect())
 
 
 def _open(
-    url: str, headers: dict[str, str], method: str = "GET", data: bytes | None = None
+    url: str, headers: dict[str, str], method: str = "GET", data: Any = None
 ) -> Any:
     request = urllib.request.Request(url, headers=headers, method=method, data=data)
     return _OPENER.open(request, timeout=120)
@@ -149,10 +154,19 @@ class _Digesting:
 
 
 def registry_token(
-    host: str, repo: str, secret: str, user: str = "token", actions: str = "pull"
+    host: str,
+    repo: str,
+    secret: str,
+    user: str = "token",
+    actions: str = "pull",
+    also: tuple[str, ...] = (),
 ) -> str:
+    """Bearer token for ``repo`` (plus extra ``repository:<repo>:<actions>`` scopes)."""
     query = urllib.parse.urlencode(
-        {"scope": f"repository:{repo}:{actions}", "service": host}
+        [
+            *(("scope", scope) for scope in (f"repository:{repo}:{actions}", *also)),
+            ("service", host),
+        ]
     )
     headers = {}
     if secret:
@@ -165,20 +179,41 @@ def registry_token(
     return token
 
 
+def manifest_blobs(
+    manifest: dict[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The config and layer descriptors of a cache image manifest, every one scannable.
+
+    Anything the scan could not read (an index, a non-sha256 digest, a missing size or
+    config) is an error, never a skip: the promotion copies the whole manifest, so every
+    descriptor in it must have been scanned.
+    """
+    layers = manifest.get("layers")
+    config = manifest.get("config")
+    if "manifests" in manifest or not isinstance(layers, list) or not layers:
+        raise ScanError(
+            "the cache manifest is not an image manifest listing layer blobs"
+        )
+    if not isinstance(config, dict):
+        raise ScanError("the cache manifest has no config descriptor")
+    for descriptor in (config, *layers):
+        size = descriptor.get("size") if isinstance(descriptor, dict) else None
+        if (
+            not isinstance(descriptor, dict)
+            or DIGEST.fullmatch(str(descriptor.get("digest", ""))) is None
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size < 0
+        ):
+            raise ScanError(
+                "the cache manifest has a descriptor that cannot be scanned "
+                "(digest not sha256 or size missing)"
+            )
+    return config, layers
+
+
 def layer_descriptors(manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    """Layer blobs of an image-manifest cache (``layers``) or a cache index (``manifests``)."""
-    if "layers" in manifest:
-        items = manifest["layers"]
-    else:
-        items = [
-            m
-            for m in manifest.get("manifests", [])
-            if "layer" in str(m.get("mediaType", ""))
-        ]
-    layers = [m for m in items if str(m.get("digest", "")).startswith("sha256:")]
-    if not layers:
-        raise ScanError("the cache manifest lists no layer blobs")
-    return layers
+    return manifest_blobs(manifest)[1]
 
 
 UNSAFE_PAYLOAD = "unsafe-member.txt"
@@ -240,7 +275,7 @@ def extract_layer(
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 out = dest.open("wb")
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 # A name the filesystem refuses still has a payload to scan.
                 dest = root / f"{index:07d}" / UNSAFE_PAYLOAD
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -405,7 +440,7 @@ def scan(args: argparse.Namespace) -> int:
     if manifest_digest != digest:
         raise ScanError("the manifest bytes do not hash to the requested digest")
     manifest = json.loads(raw_manifest)
-    layers = layer_descriptors(manifest)
+    config, layers = manifest_blobs(manifest)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -416,33 +451,29 @@ def scan(args: argparse.Namespace) -> int:
     ]
     failures: list[str] = []
     mac_home: list[str] = []
-    config = manifest.get("config") or {}
-    if str(config.get("digest", "")).startswith("sha256:"):
-        # The cache config names every cached step; scan it like a file.
-        with _open(
-            f"https://{host}/v2/{repo}/blobs/{config['digest']}", auth
-        ) as response:
-            blob = _Digesting(response)
-            data = blob.read()
-            blob.verify(config["digest"], int(config.get("size", 0)))
-        if any(p in data for p in patterns):
-            failures.append(f"private pattern in cache config {config['digest'][:19]}")
-        config_root = workdir / "cache-config"
-        shutil.rmtree(config_root, ignore_errors=True)
-        config_root.mkdir()
-        (config_root / "cacheconfig.json").write_bytes(data)
-        config_found = betterleaks_findings(
-            args.betterleaks, args.config, config_root, workdir / "report-config.json"
-        )
-        shutil.rmtree(config_root, ignore_errors=True)
-        failures.extend(
-            f"betterleaks {item.get('RuleID', '?')} in cache config {config['digest'][:19]}"
-            for item in config_found
-        )
-        lines.append(
-            f"- cache config `{config['digest'][:19]}` {len(data)} bytes: "
-            f"betterleaks {len(config_found)}"
-        )
+    # The cache config names every cached step; scan it like a file.
+    with _open(f"https://{host}/v2/{repo}/blobs/{config['digest']}", auth) as response:
+        blob = _Digesting(response)
+        data = blob.read()
+        blob.verify(config["digest"], int(config.get("size", 0)))
+    if any(p in data for p in patterns):
+        failures.append(f"private pattern in cache config {config['digest'][:19]}")
+    config_root = workdir / "cache-config"
+    shutil.rmtree(config_root, ignore_errors=True)
+    config_root.mkdir()
+    (config_root / "cacheconfig.json").write_bytes(data)
+    config_found = betterleaks_findings(
+        args.betterleaks, args.config, config_root, workdir / "report-config.json"
+    )
+    shutil.rmtree(config_root, ignore_errors=True)
+    failures.extend(
+        f"betterleaks {item.get('RuleID', '?')} in cache config {config['digest'][:19]}"
+        for item in config_found
+    )
+    lines.append(
+        f"- cache config `{config['digest'][:19]}` {len(data)} bytes: "
+        f"betterleaks {len(config_found)}"
+    )
     for index, layer in enumerate(layers):
         digest = layer["digest"]
         root = workdir / f"layer-{index}"
@@ -516,13 +547,16 @@ def write_output(name: str, value: str) -> None:
             handle.write(f"{name}={value}\n")
 
 
-def _registry_auth(host: str, repo: str, actions: str) -> dict[str, str]:
+def _registry_auth(
+    host: str, repo: str, actions: str, also: tuple[str, ...] = ()
+) -> dict[str, str]:
     token = registry_token(
         host,
         repo,
         os.environ.get("GHCR_TOKEN", ""),
         os.environ.get("GHCR_USER", ""),
         actions,
+        also,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -542,31 +576,111 @@ def resolve(args: argparse.Namespace) -> int:
 
 TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 STAGE_PREFIX = "stage-"
-PROMOTED_TAGS = frozenset({"image-amd64", "image-arm64"})
+
+
+def _blob_exists(host: str, repo: str, digest: str, auth: dict[str, str]) -> bool:
+    try:
+        with _open(f"https://{host}/v2/{repo}/blobs/{digest}", auth, method="HEAD"):
+            return True
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+
+
+def copy_blob(
+    host: str,
+    source: str,
+    target: str,
+    descriptor: dict[str, Any],
+    source_auth: dict[str, str],
+    target_auth: dict[str, str],
+) -> str:
+    """Copy one blob between repositories of a registry by digest: present, mounted or copied."""
+    digest = str(descriptor["digest"])
+    if _blob_exists(host, target, digest, target_auth):
+        return "present"
+    query = urllib.parse.urlencode({"mount": digest, "from": source})
+    with _open(
+        f"https://{host}/v2/{target}/blobs/uploads/?{query}",
+        target_auth,
+        method="POST",
+        data=b"",
+    ) as response:
+        status = getattr(response, "status", 202)
+        location = response.headers.get("Location", "")
+    if status == 201:
+        if not _blob_exists(host, target, digest, target_auth):
+            raise ScanError(f"blob {digest[:19]} did not appear after a mount")
+        return "mounted"
+    upload = urllib.parse.urlsplit(urllib.parse.urljoin(f"https://{host}/", location))
+    if status != 202 or upload.scheme != "https" or upload.netloc != host:
+        raise ScanError("the registry did not offer a same-host upload session")
+    with tempfile.TemporaryFile() as spool:
+        with _open(
+            f"https://{host}/v2/{source}/blobs/{digest}", source_auth
+        ) as response:
+            blob = _Digesting(response)
+            while chunk := blob.read(CHUNK):
+                spool.write(chunk)
+            blob.verify(digest, int(descriptor.get("size", 0)))
+        size = spool.tell()
+        spool.seek(0)
+        target_url = upload.geturl() + ("&" if upload.query else "?")
+        target_url += urllib.parse.urlencode({"digest": digest})
+        with _open(
+            target_url,
+            {
+                **target_auth,
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(size),
+            },
+            method="PUT",
+            data=spool,
+        ):
+            pass
+    return "copied"
 
 
 def promote(args: argparse.Namespace) -> int:
-    """Copy the scanned digest to the cache tag and verify the tag resolves to it."""
-    host, repo, digest = parse_digest_ref(args.ref)
+    """Copy the scanned digest into the cache package and verify the tag resolves to it."""
+    host, source, digest = parse_digest_ref(args.ref)
+    dest_host, target, _ = parse_tag_ref(f"{args.dest}:x")
     if args.expect_digest != digest:
         raise ScanError("the scanned digest differs from the staged export digest")
+    if dest_host != host or target == source:
+        raise ScanError(
+            "the promote target must be another package on the same registry"
+        )
     if TAG.fullmatch(args.tag) is None or args.tag.startswith(STAGE_PREFIX):
         raise ScanError("the promote target must be a non-staging cache tag")
-    auth = _registry_auth(host, repo, "pull,push")
-    raw, got, media = fetch_manifest(host, repo, digest, auth)
+    source_auth = _registry_auth(host, source, "pull")
+    target_auth = _registry_auth(
+        host, target, "pull,push", also=(f"repository:{source}:pull",)
+    )
+    raw, got, media = fetch_manifest(host, source, digest, source_auth)
     if got != digest:
         raise ScanError("the manifest bytes do not hash to the scanned digest")
-    content_type = str(json.loads(raw).get("mediaType") or media)
+    manifest = json.loads(raw)
+    config, layers = manifest_blobs(manifest)
+    counts: dict[str, int] = {}
+    for descriptor in (config, *layers):
+        how = copy_blob(host, source, target, descriptor, source_auth, target_auth)
+        counts[how] = counts.get(how, 0) + 1
+    content_type = str(manifest.get("mediaType") or media)
     with _open(
-        f"https://{host}/v2/{repo}/manifests/{args.tag}",
-        {**auth, "Content-Type": content_type},
+        f"https://{host}/v2/{target}/manifests/{args.tag}",
+        {**target_auth, "Content-Type": content_type},
         method="PUT",
         data=raw,
     ):
         pass
-    _, promoted, _ = fetch_manifest(host, repo, args.tag, auth)
-    sys.stdout.write(f"scanned digest:  {digest}\npromoted digest: {promoted}\n")
-    if promoted != digest:
+    tagged, promoted, _ = fetch_manifest(host, target, args.tag, target_auth)
+    sys.stdout.write(
+        f"blobs: {', '.join(f'{n} {how}' for how, n in sorted(counts.items()))}\n"
+        f"scanned digest:  {digest}\npromoted digest: {promoted}\n"
+    )
+    if promoted != digest or tagged != raw:
         raise ScanError("the promoted tag does not resolve to the scanned digest")
     return 0
 
@@ -583,12 +697,16 @@ def _api(token: str, url: str, method: str = "GET") -> tuple[int, Any]:
     return status, (json.loads(body) if body else None)
 
 
+MAX_PAGES = 50
+
+
 def stage_versions(
-    owner: str, package: str, run_id: str, token: str
+    owner: str, package: str, run_id: str, token: str, max_age_hours: int
 ) -> list[dict[str, Any]]:
-    """Package versions carrying a staging tag of this run (any attempt)."""
+    """Staging versions of this run (any attempt) and any staging version older than the cap."""
+    cutoff = datetime.now(UTC) - timedelta(hours=max_age_hours)
     found: list[dict[str, Any]] = []
-    for page in range(1, 11):
+    for page in range(1, MAX_PAGES + 1):
         url = (
             f"https://api.github.com/users/{owner}/packages/container/{package}"
             f"/versions?per_page=100&page={page}"
@@ -597,29 +715,41 @@ def stage_versions(
         if not isinstance(versions, list):
             raise ScanError("the package versions API returned an unexpected shape")
         for version in versions:
-            tags = ((version.get("metadata") or {}).get("container") or {}).get(
-                "tags"
-            ) or []
-            if any(str(t).startswith(f"{STAGE_PREFIX}{run_id}-") for t in tags):
-                found.append({"id": version["id"], "tags": [str(t) for t in tags]})
+            tags = [
+                str(t)
+                for t in (
+                    ((version.get("metadata") or {}).get("container") or {}).get("tags")
+                    or []
+                )
+            ]
+            created = str(version.get("created_at", ""))
+            try:
+                stale = datetime.fromisoformat(created.replace("Z", "+00:00")) < cutoff
+            except ValueError:
+                stale = False
+            this_run = any(t.startswith(f"{STAGE_PREFIX}{run_id}-") for t in tags)
+            if this_run or (stale and all(t.startswith(STAGE_PREFIX) for t in tags)):
+                found.append({"id": version["id"], "tags": tags})
         if len(versions) < 100:
-            break
-    return found
+            return found
+    raise ScanError(
+        "the staging package has more versions than cleanup will page through"
+    )
 
 
 def cleanup(args: argparse.Namespace) -> int:
-    """Delete this run's staging versions unless they were promoted after a clean scan."""
+    """Delete this run's staging versions, and stale ones, from the staging package."""
     _host, repo, _ = parse_tag_ref(f"{args.repo}:x")
     owner, _, package = repo.partition("/")
     token = os.environ.get("GITHUB_TOKEN", "")
     if not (owner and package and token and args.run_id.isdigit()):
         raise ScanError("cleanup needs a repository, a numeric run id and GITHUB_TOKEN")
-    versions = stage_versions(owner, package, args.run_id, token)
-    deleted = kept = 0
-    for version in versions:
-        if args.keep_promoted and PROMOTED_TAGS.intersection(version["tags"]):
-            kept += 1
-            continue
+    if "staging" not in package:
+        raise ScanError("cleanup only deletes versions of a staging package")
+    deleted = 0
+    for version in stage_versions(
+        owner, package, args.run_id, token, args.max_age_hours
+    ):
         status, _ = _api(
             token,
             f"https://api.github.com/users/{owner}/packages/container/{package}"
@@ -629,9 +759,7 @@ def cleanup(args: argparse.Namespace) -> int:
         if status != 204:
             raise ScanError(f"deleting a staging version returned HTTP {status}")
         deleted += 1
-    sys.stdout.write(
-        f"staging versions for run {args.run_id}: deleted {deleted}, kept {kept}\n"
-    )
+    sys.stdout.write(f"staging versions for run {args.run_id}: deleted {deleted}\n")
     return 0
 
 
@@ -651,15 +779,16 @@ def main(argv: list[str] | None = None) -> int:
     res.add_argument("--ref", required=True, help="host/repository:stage-<run>-...")
     res.add_argument("--output-name", required=True)
     pro = sub.add_parser("promote", help="copy a scanned digest to the cache tag")
-    pro.add_argument("--ref", required=True, help="host/repository@sha256:<scanned>")
+    pro.add_argument("--ref", required=True, help="host/staging-repo@sha256:<scanned>")
+    pro.add_argument("--dest", required=True, help="host/cache-repo")
     pro.add_argument(
         "--expect-digest", required=True, help="digest the export job staged"
     )
     pro.add_argument("--tag", required=True)
-    cle = sub.add_parser("cleanup", help="delete unpromoted staging versions of a run")
-    cle.add_argument("--repo", required=True, help="host/owner/package")
+    cle = sub.add_parser("cleanup", help="delete staging versions of a run")
+    cle.add_argument("--repo", required=True, help="host/owner/staging-package")
     cle.add_argument("--run-id", required=True)
-    cle.add_argument("--keep-promoted", action="store_true")
+    cle.add_argument("--max-age-hours", type=int, default=24)
     args = parser.parse_args(argv)
     handlers = {
         "scan": scan,

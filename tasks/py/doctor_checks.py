@@ -1768,6 +1768,7 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
 
 _IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
 _IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
+_IMAGE_STAGING_REPO = f"{_IMAGE_CACHE_REPO}-staging"
 _IMAGE_EXPORT_IF = (
     "!cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' "
     "&& !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')) "
@@ -1835,9 +1836,9 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
     The gha backend's 10 GB LRU quota evicted blobs main's index still named, so the cache
     lives in GHCR. Readers get ``packages: read``, never export, and import only the
     promoted ``image-<arch>`` tags. The export job (``packages: write``) writes a per-run
-    staging tag with ``mode=max`` and no ``ignore-error``; the scan job reads the staged
+    tag in the private staging package with ``mode=max`` and no ``ignore-error``; the scan job reads the staged
     manifest by digest; the promote job copies only scanned digests to the cache tag; the
-    cleanup job deletes unpromoted staging versions. Exactly those three jobs hold
+    cleanup job deletes the staging versions. Exactly those three jobs hold
     ``packages: write``, and each job's own ``if`` is compared as a normalized expression.
     """
     label = "image-build-cache"
@@ -1888,14 +1889,14 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
     )
     for key, want in (
         ("type", "registry"),
-        ("ref", f"{_IMAGE_CACHE_REPO}:stage-{{0}}-{{1}}-{{2}}"),
+        ("ref", f"{_IMAGE_STAGING_REPO}:stage-{{0}}-{{1}}-{{2}}"),
         ("mode", "max"),
         ("image-manifest", "true"),
         ("oci-mediatypes", "true"),
     ):
         if opts.get(key) != want:
             errors.append(
-                f"{label}: cache-to needs `{key}={want}` (a per-run staging tag), got `{opts.get(key)}`"
+                f"{label}: cache-to needs `{key}={want}` (a per-run tag in the private staging package), got `{opts.get(key)}`"
             )
     if "ignore-error" in opts:
         errors.append(
@@ -1964,7 +1965,7 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
                 "environment: image-cache-leak-scan",
                 "packages: read",
                 "tasks/py/ci_cache_leak_scan.py scan",
-                'dotfiles-v2-buildcache@${STAGE_DIGEST}"',
+                'dotfiles-v2-buildcache-staging@${STAGE_DIGEST}"',
             ),
         ),
         (
@@ -1973,20 +1974,27 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
             (
                 "packages: write",
                 "tasks/py/ci_cache_leak_scan.py promote",
-                'dotfiles-v2-buildcache@${SCANNED_DIGEST}"',
+                'dotfiles-v2-buildcache-staging@${SCANNED_DIGEST}"',
+                f"--dest {_IMAGE_CACHE_REPO}",
                 '--expect-digest "${STAGED_DIGEST}"',
             ),
         ),
         (
             "image-cache-stage-cleanup",
             cleaner,
-            ("packages: write", "tasks/py/ci_cache_leak_scan.py cleanup"),
+            (
+                "packages: write",
+                "tasks/py/ci_cache_leak_scan.py cleanup",
+                f"--repo {_IMAGE_STAGING_REPO}",
+            ),
         ),
     ):
         for needle in needles:
             if needle not in body:
                 errors.append(f"{label}: job `{job_id}` must carry `{needle}`")
-    if "IMAGE_CACHE_PRIVATE_PATTERNS" in promoter + cleaner + exporter:
+    if "keep-promoted" in cleaner or "IMAGE_CACHE_PRIVATE_PATTERNS" in text.replace(
+        scanner, ""
+    ):
         errors.append(
             f"{label}: only the scan job may read IMAGE_CACHE_PRIVATE_PATTERNS"
         )
