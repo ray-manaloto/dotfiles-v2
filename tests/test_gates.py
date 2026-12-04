@@ -5750,3 +5750,28 @@ def test_codex_daemon_guest_fails_closed_when_its_own_namespace_is_unreadable(
     warnings, _ = doc.check_codex_daemon_guest(tmp_path)
     assert len(warnings) == 1 and "could not verify" in warnings[0]
     assert "101, 102" in warnings[0] and "kill 10" not in warnings[0]
+
+
+def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
+    tmp_path: Path,
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    cfg = tmp_path / "config.toml"
+
+    def errors(text: str) -> list[str]:
+        cfg.write_text(text, encoding="utf-8")
+        return doc._check_bootstrap_file_parents(tmp_path, [cfg])
+
+    file_entry = '[bootstrap.files."/usr/local/lib/rr/z.py"]\nos = "linux"\n'
+    assert len(errors(file_entry)) == 1
+    declared = '[bootstrap.directories."/usr/local/lib/rr"]\nos = "linux"\n'
+    assert errors(declared + file_entry) == []
+    # An ancestor of a declared directory is created like mkdir -p.
+    deep = '[bootstrap.directories."/usr/local/lib/rr/sub"]\nos = "linux"\n'
+    assert errors(deep + file_entry) == []
+    # A directory for another OS does not exist on this one.
+    other = '[bootstrap.directories."/usr/local/lib/rr"]\nos = "macos"\n'
+    assert len(errors(other + file_entry)) == 1
+    # A pre-packages file needs a pre-packages directory.
+    phased = file_entry + 'phase = "pre-packages"\n'
+    assert len(errors(declared + phased)) == 1
