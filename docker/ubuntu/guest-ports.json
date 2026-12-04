@@ -4,5 +4,6 @@
   { "guest": "proj-cpp-core", "udp": 41702, "proxy": 10552 },
   { "guest": "proj-knowledge-base-v2", "udp": 41703, "proxy": 10553 },
   { "guest": "proj-shipkit", "udp": 41704, "proxy": 10554 },
-  { "guest": "proj-cpp-standard", "udp": 41705, "proxy": 10555 }
+  { "guest": "proj-cpp-standard", "udp": 41705, "proxy": 10555 },
+  { "guest": "proj-skills", "udp": 41706, "proxy": 10556 }
 ]

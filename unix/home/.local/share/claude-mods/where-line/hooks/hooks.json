@@ -1,0 +1,4 @@
+{
+  "description": "where-line: draws the session's location row under the statusLine command output",
+  "modules": ["./register.tsx"]
+}
