@@ -830,3 +830,9 @@ description = "Container C++26 core packages, llvm-tarball Dockerfile stage, cac
 run = "python3 -I -B tasks/py/doctor_checks.py cpp26-core"
 timeout = "60s"
 hint = "Fix unix/home/.config/mise/config.container-cpp.toml, config.ubuntu-cache.toml, docker/ubuntu/Dockerfile, or tasks/container/up. Details: `mise run doctor:explain cpp26-core`."
+
+[doctor.checks.actions-audit]
+description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene findings"
+run = "mise run -q gh:actions-audit --check"
+timeout = "30s"
+hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."

@@ -128,7 +128,9 @@ Always pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
 `fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run` (or
 `opencode-paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
 Claude tab (`--task` or final `--argv` element), verify delivery with
-`hc read <t>`, close temporary tabs when finished, and always refer to terminals
+`hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
+`ListAgents` shows its delivery name. Use the tab name as the session title
+when the harness supports it. Close temporary tabs when finished and refer to terminals
 as `tab-name (id)`.
 
 ## Environment credentials and Doppler
@@ -152,8 +154,8 @@ select the personal login with `--owner --project dotfiles --config pc`.
 - **Remote Linux host (`pc`) upgrades:** Upgrade `pc` only with owner approval
   via `OMARCHY_PATH=/usr/share/omarchy omarchy update -y` instead of
   `pacman -Syu`.
-- **Sunset repositories:** `ray-manaloto/cpp-standard` and the legacy
-  `ray-manaloto/dotfiles` are read-only. File and fix in `dotfiles-v2`.
+- **Sunset repositories:** `ray-manaloto/cpp-standard` and
+  `ray-manaloto/dotfiles-legacy` are archived. File and fix in `dotfiles-v2`.
 - **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see
   `docs/pc-machine-bootstrap.md`).
 

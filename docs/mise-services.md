@@ -97,3 +97,18 @@ missing, so a fresh bootstrap leaves it stopped instead of retrying.
 
 The remaining hand-installed services (pc's four hub user units and the compose stacks) are being
 moved under mise one group at a time.
+
+## Weekly GitHub Actions audit
+
+Pitchfork refreshes the read-only snapshot every Monday at 06:11 using the
+checkout that provides the installed mise configuration. Run
+`mise run gh:actions-audit --json` for a fresh inventory or add `--check`
+to inspect the saved weekly snapshot.
+
+`mise run gh:actions-audit --prune-closed-pr-caches` deletes merged PR caches
+after checking each PR immediately before deletion. Closed-unmerged caches
+require the additional `--include-closed-unmerged` flag and confirmation in
+an interactive terminal. A closed-unmerged PR can reopen between the check
+and the deletion. The weekly timer only collects data. JSON prune results
+identify deleted, skipped, failed and unattempted cache IDs. Usage totals
+describe the collection before pruning.
