@@ -61,6 +61,7 @@ remember_workspace() {
 		project_workspace_git fetch -q "${repo_url:?}" "${ref}" || return 1
 		workspace_sha="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')" || return 1
 	fi
+	workspace_status_before="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=all)" || return 1
 	workspace_before="$(project_workspace_git rev-parse --verify 'HEAD^{commit}')" || return 1
 	[[ ${workspace_before} =~ ^[0-9a-f]{40}$ ]]
 }
@@ -71,8 +72,8 @@ restore_workspace() {
 	head="$(project_workspace_git rev-parse --verify HEAD)" || return 1
 	branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
 	if [[ ${head} == "${workspace_before}" && ${branch} == "${workspace_branch}" && ${current} == "${workspace_target_before}" ]]; then
-		dirty="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=no)" || return 1
-		[[ -z ${dirty} ]] && return 0
+		dirty="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=all)" || return 1
+		[[ ${dirty} == "${workspace_status_before}" ]] && return 0
 	fi
 	if [[ ${current} != "${workspace_target_before}" && ${current} != "${workspace_sha}" ]]; then
 		echo "project guest: ${target_ref} changed unexpectedly; refusing rollback" >&2
@@ -93,6 +94,10 @@ restore_workspace() {
 	if [[ ${workspace_branch} != HEAD ]]; then
 		project_workspace_git checkout --no-overwrite-ignore --no-guess "${workspace_branch#refs/heads/}" || return 1
 	fi
+	dirty="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=all)" || return 1
+	[[ ${dirty} == "${workspace_status_before}" ]] || {
+		echo "project guest: restored workspace status differs; inspect local changes" >&2; return 1
+	}
 }
 
 # Clone or update the guest's dotfiles-v2 checkout in its workspace volume from a throwaway container of

@@ -40,7 +40,7 @@ def test_guest_port_doctor_rejects_collisions(field: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "start", ["absent", "existing", "same", "detached", "moved", "locked"]
+    "start", ["absent", "existing", "same", "detached", "moved", "locked", "partial"]
 )
 def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> None:
     script = "\n".join(
@@ -70,6 +70,12 @@ def test_failed_upgrade_restores_workspace_refs(tmp_path: Path, start: str) -> N
             old_head=$(git rev-parse --symbolic-full-name HEAD)
             workspace_sha=$upgrade
             remember_workspace fixture
+            if [[ $1 == partial ]]; then
+                touch partial-file
+                if restore_workspace; then exit 1; fi
+                [[ -f partial-file ]]
+                exit
+            fi
             if [[ $1 == locked ]]; then
                 touch .git/index.lock
                 if git checkout -q -B release "$upgrade"; then exit 1; fi

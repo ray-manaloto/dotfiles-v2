@@ -99,7 +99,7 @@ def test_candidate_floor_preflight_only_reads_version(
             "true",
         ],
         env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
-        input=f'min_version = "{need}"\n',
+        input=f"min_version = '{need}'\n",
         capture_output=True,
         text=True,
         check=False,

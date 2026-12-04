@@ -89,8 +89,12 @@ bootstrap_phase2() {
 		# Cheap ungated check: the guest mise must meet the checkout min_version, else fail fast with the remedy.
 		mise_floor_guard() {
 		  local need have
-		  need="$(awk -F\" "/^min_version/ && !found {print \$2; found=1}" "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
+		  need="$(python3 -I -B -c "import sys, tomllib; print(tomllib.load(sys.stdin.buffer)[\"min_version\"])" < "$2")" || { echo "container:sync: cannot read guest mise version floor" >&2; exit 1; }
 		  have="$("$1" --version | awk "{print \$1}")"
+		  if ! [[ ${need} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${have} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		    echo "container:sync: invalid mise version or floor: ${have} / ${need}" >&2
+		    exit 1
+		  fi
 		  if [ -n "${need}" ] && [ "$(printf "%s\n%s\n" "${need}" "${have}" | sort -V | head -n 1)" != "${need}" ]; then
 		    echo "guest mise ${have} < ${need}: run mise run $3 first" >&2
 		    exit 5
@@ -174,6 +178,8 @@ sync_project() {
 	source "${root}/tasks/lib/project-lock.sh"
 	take_project_lock
 	paused=false
+	pause_requested=false
+	bootstrap_pending=false
 	workspace_before=""
 	fetch_ref=""
 	trap finish_project_sync EXIT
@@ -208,34 +214,41 @@ sync_project() {
 		echo "container:sync: selected revision has a different runtime policy" >&2; return 1
 	}
 	# Check the candidate config with the live guest's mise before changing its checkout.
+	local rc=0
 	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
-		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
-	paused=true
+		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
+	if ((rc)); then
+		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight; use a checkout matching the selected ref when running container:up --ref ${ref}" >&2
+		return "${rc}"
+	fi
+	pause_requested=true
 	"${pc_docker[@]}" pause "${guest_id}" >/dev/null
+	paused=true
 	local workspace_offline
 	# shellcheck disable=SC2034 # consumed by sync_project_workspace
 	workspace_offline=true
 	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
 	remember_workspace "${rollback_image}"
 	sync_project_workspace apply "${rollback_image}" "${pc_docker[@]}"
+	bootstrap_pending=true
 	workspace_before=""
 	"${pc_docker[@]}" unpause "${guest_id}" >/dev/null
 	paused=false
-	local rc=0
-	floor_only=false bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
-	if ((rc)); then
-		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
-		return "${rc}"
-	fi
+	pause_requested=false
+	floor_only=false bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}"
+	bootstrap_pending=false
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
 }
 
 finish_project_sync() {
 	local rc=$? can_resume=true state
-	if [[ ${paused} == true ]]; then
+	if [[ ${pause_requested} == true ]]; then
 		if ! state="$("${pc_docker[@]}" container inspect --format '{{.State.Paused}}' "${guest_id}")" || [[ ${state} != true && ${state} != false ]]; then
 			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and unpause it if paused" >&2
 			paused=false
+			rc=1
+		elif [[ ${state} == true && ${paused} == false ]]; then
+			echo "container:sync: pause ownership is unknown; inspect ${guest_id} on ${host} before resuming it" >&2
 			rc=1
 		else
 			paused="${state}"
@@ -254,6 +267,9 @@ finish_project_sync() {
 		fi
 	fi
 	if [[ ${paused} == true && ${can_resume} == true ]]; then "${pc_docker[@]}" unpause "${guest_id}" >/dev/null || rc=1; fi
+	if [[ ${bootstrap_pending} == true ]]; then
+		echo "container:sync: setup incomplete at ${workspace_sha}; after correcting the error run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
+	fi
 	if [[ -n ${fetch_ref} ]]; then project_workspace_git update-ref -d "${fetch_ref}" || rc=1; fi
 	release_project_lock || rc=1
 	rm -rf "${policy_copy_dir:?}"
