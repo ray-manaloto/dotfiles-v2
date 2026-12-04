@@ -7599,18 +7599,20 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
         # G19: every direct apt fetch keeps the long backoff, and every update fails
         # on a missing index instead of warning (the phase 1a bootstrap paths get the
         # same options from the 10-retries file checked above).
-        for line in df_txt.splitlines():
-            if re.search(r"\bapt-get (update|install)\b", line):
+        # Join backslash continuations so `apt-get \` + `update` on the next line counts,
+        # and match each flag exactly (`Retries=80` must not satisfy `Retries=8`).
+        joined = re.sub(r"\\\n\s*", " ", df_txt)
+        for line in joined.splitlines():
+            for m in re.finditer(r"\bapt-get\s+(?:-\S+\s+)*(update|install)\b", line):
+                cmd = re.split(r"&&|;|\|", line[m.start() :], maxsplit=1)[0]
                 flags = (
-                    APT_UPDATE_FLAGS
-                    if re.search(r"\bapt-get update\b", line)
-                    else APT_UPDATE_FLAGS[:2]
+                    APT_UPDATE_FLAGS if m.group(1) == "update" else APT_UPDATE_FLAGS[:2]
                 )
                 for flag in flags:
-                    if flag not in line:
+                    if not re.search(re.escape(flag) + r"(?![\w.:])", cmd):
                         errors.append(
                             f"cpp26-core: Dockerfile apt-get line missing {flag!r} "
-                            f"(snapshot outage backoff, G19): {line.strip()}"
+                            f"(snapshot outage backoff, G19): {cmd.strip()}"
                         )
         preflight = mise_dir / "assets" / "container" / "apt-snapshot-preflight.sh"
         preflight_txt = (

@@ -7,10 +7,12 @@
 # (`apt-get --print-uris update` with the pinned conf, so apt's own Acquire::Snapshots rewrite is
 # used), then downloads every suite's InRelease and the base suite's main/binary-<arch>/Packages.gz
 # with apt's own transport (apt-helper: same TLS, CaInfo and proxy settings; no curl needed).
-# Budget per URL: APT_SNAPSHOT_PREFLIGHT_RETRIES retries (default 5, apt backoff 1+2+4+8+16 s) and an
-# APT_SNAPSHOT_PREFLIGHT_TIMEOUT second timeout (default 20): a flaky snapshot that answers some
-# requests (run 47294620143 saw intermittent 503s for ~7 minutes) still passes, while a hard outage
-# fails within about a minute per URL. It never changes the pin or falls back to another mirror.
+# Budget per URL matches the build's 10-retries (APT_SNAPSHOT_PREFLIGHT_RETRIES default 8, backoff
+# capped at APT_SNAPSHOT_PREFLIGHT_DELAY_MAX default 60 s, about 3 minutes) with an
+# APT_SNAPSHOT_PREFLIGHT_TIMEOUT second timeout (default 20). So it never fails a build the real
+# apt-get update would survive (run 47294620143 saw intermittent 503s for ~7 minutes), and a hard
+# outage still stops about 3 minutes in, at the first dead index, instead of after the whole update.
+# It never changes the pin or falls back to another mirror.
 #
 # Usage: apt-snapshot-preflight.sh <apt-snapshot.conf> [-o Key=Value ...]
 # Exit: 0 reachable, 1 unavailable (clear message on stderr), 2 usage or probe setup error.
@@ -25,7 +27,8 @@ shift
 
 apt_get="${APT_SNAPSHOT_PREFLIGHT_APT_GET:-apt-get}"
 apt_helper="${APT_SNAPSHOT_PREFLIGHT_APT_HELPER:-/usr/lib/apt/apt-helper}"
-retries="${APT_SNAPSHOT_PREFLIGHT_RETRIES:-5}"
+retries="${APT_SNAPSHOT_PREFLIGHT_RETRIES:-8}"
+delay_max="${APT_SNAPSHOT_PREFLIGHT_DELAY_MAX:-60}"
 timeout="${APT_SNAPSHOT_PREFLIGHT_TIMEOUT:-20}"
 
 pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' "${conf}")"
@@ -34,7 +37,8 @@ if ! [[ ${pin} =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
 	exit 2
 fi
 
-opts=(-c "${conf}" -o "Acquire::Retries=${retries}" -o "Acquire::http::Timeout=${timeout}"
+opts=(-c "${conf}" -o "Acquire::Retries=${retries}" -o "Acquire::Retries::Delay::Maximum=${delay_max}"
+	-o "Acquire::http::Timeout=${timeout}"
 	-o "Acquire::https::Timeout=${timeout}")
 if [ -r /etc/ssl/certs/ca-certificates.crt ]; then
 	opts+=(-o "Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt")

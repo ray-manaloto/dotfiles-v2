@@ -112,7 +112,8 @@ def test_reachable_snapshot_probes_inrelease_and_base_main_packages(
     apt_get_args = (tmp_path / "log.apt-get").read_text(encoding="utf-8")
     helper_args = (tmp_path / "log.apt-helper").read_text(encoding="utf-8")
     for args in (apt_get_args, helper_args):
-        assert "-o Acquire::Retries=5" in args
+        assert "-o Acquire::Retries=8" in args
+        assert "-o Acquire::Retries::Delay::Maximum=60" in args
         assert "-o Acquire::https::Timeout=20" in args
         assert "-o Acquire::http::Proxy=http://p:3142" in args
     assert "--print-uris update" in apt_get_args
