@@ -22,7 +22,7 @@ FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR dot status --json` and `-C DIR ls --missing` read canned files.
 echo "$*" >> "$FAKE_DIR/calls"
 case "$3 $4" in
-  "dot status") cat "$FAKE_DIR/dot.json"; exit 0 ;;
+  "dot status") echo "mise WARN missing: x@1" >&2; cat "$FAKE_DIR/dot.json"; exit 0 ;;
   "ls --missing") cat "$FAKE_DIR/missing" 2>/dev/null; exit 0 ;;
 esac
 exit 0
@@ -121,3 +121,13 @@ def test_pc_sync_fails_while_a_global_tool_is_missing(env: dict[str, str]) -> No
         "github:ray-manaloto/shipkit  0.1.4 (missing)\n", encoding="utf-8"
     )
     assert _run(["bash", str(SYNC)], env).returncode == 1
+
+
+def test_verify_ignores_the_tool_table_header_and_stderr_warnings(
+    env: dict[str, str],
+) -> None:
+    Path(env["FAKE_DIR"], "missing").write_text(
+        "Tool  Version  Source\n\n", encoding="utf-8"
+    )
+    res = _run(["bash", str(VERIFY)], env)
+    assert res.returncode == 0, res.stderr
