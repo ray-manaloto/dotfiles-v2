@@ -78,7 +78,7 @@ def test_clean_and_old_blob(repo):
     result = gate(repo)
     refused(result, "blob ")
     assert "private path" in result.stderr
-    result = gate(repo, ref=original)
+    result = gate(repo, ref=original, publish_ref="refs/heads/public")
     assert result.returncode == 0, result.stderr
     assert "PASS" in result.stdout
 
@@ -94,7 +94,9 @@ def test_nested_unknown_field_and_commit_message(repo):
     refused(gate(repo), "commit ")
 
 
-@pytest.mark.parametrize("option", ["pr_title_file", "pr_body_file"])
+@pytest.mark.parametrize(
+    "option", ["pr_title_file", "pr_body_file", "release_title_file"]
+)
 def test_pr_text(repo, tmp_path, option):
     text = tmp_path / "proposal"
     text.write_text(MARKER)
@@ -210,7 +212,41 @@ def test_tree_and_tag_markers(repo):
     (repo / MARKER).write_text("public")
     git(repo, "add", MARKER)
     tree = git(repo, "write-tree").decode().strip()
-    refused(gate(repo, ref=tree), "tree ")
+    refused(gate(repo, ref=tree, publish_ref="refs/tags/snapshot"), "tree ")
+
+
+def test_published_names(repo, tmp_path):
+    phrase = "internal-release-fixture"
+    markers = tmp_path / "phrases"
+    markers.write_text(phrase)
+    git(repo, "checkout", "-qb", phrase)
+    git(repo, "tag", phrase + "-tag")
+    for ref in ("HEAD", "refs/heads/" + phrase, "refs/tags/" + phrase + "-tag"):
+        refused(gate(repo, ref=ref, markers_file=markers), "published ref name")
+    oid = git(repo, "rev-parse", "HEAD").decode().strip()
+    refused(gate(repo, ref=oid), "destination ref")
+    refused(
+        gate(repo, ref=oid, publish_ref="refs/heads/" + phrase, markers_file=markers),
+        "published ref name",
+    )
+    git(repo, "checkout", "--detach", "-q", oid)
+    refused(gate(repo), "destination ref")
+    assert gate(repo, publish_ref="refs/heads/public").returncode == 0
+
+
+def test_published_artifact_paths(repo, tmp_path):
+    phrase = "internal-upload-fixture"
+    markers = tmp_path / "phrases"
+    markers.write_text(phrase)
+    root = tmp_path / phrase
+    root.mkdir()
+    (root / "public.txt").write_text("ready")
+    refused(
+        gate(repo, artifacts=root, markers_file=markers),
+        "artifact root name",
+    )
+    markers.write_text(phrase + "/public.txt")
+    refused(gate(repo, artifacts=root, markers_file=markers), "artifact name")
 
 
 @pytest.mark.parametrize("role", ["AUTHOR", "COMMITTER"])
@@ -227,7 +263,10 @@ def test_identity_in_second_merge_parent(repo, monkeypatch, role):
         .decode()
         .strip()
     )
-    refused(gate(repo, ref=merge), f"commit {side[:12]} contains a private marker")
+    refused(
+        gate(repo, ref=merge, publish_ref="refs/heads/public"),
+        f"commit {side[:12]} contains a private marker",
+    )
 
 
 def test_shallow_and_artifact_symlink(repo, tmp_path):

@@ -3,7 +3,7 @@
 Run `pub:gate` before the first public push, PR, report upload or release,
 and before changing a private repository's visibility to public. Use a complete
 local copy. Qualify each branch and tag that will become visible, including
-older refs when changing visibility. Supply the exact PR text and every directory
+older refs when changing visibility. Supply the exact PR text, release title and every directory
 of generated files that will be published. Keep those inputs fixed through
 publication and rerun the gate if any input changes.
 
@@ -12,8 +12,14 @@ From the dotfiles-v2 checkout, run:
 ```sh
 mise run pub:gate --repo ../release-project --ref refs/heads/main \
   --pr-title-file ./title.txt --pr-body-file ./body.md \
+  --release-title-file ./release-title.txt \
   --artifacts ./dist --artifacts ./reports --markers-file ./private-phrases.txt
 ```
+
+The gate scans the destination branch or tag name. For a rename, detached HEAD
+or raw object ID, pass the full destination with `--publish-ref refs/heads/name`
+or `--publish-ref refs/tags/name`. Stage each artifact directory under its final
+upload name. The gate scans that root name and the paths beneath it.
 
 The gate reads local Git objects, including historical blobs, tree names, tag
 annotations, commit identities, messages and diffs. Each input passes through

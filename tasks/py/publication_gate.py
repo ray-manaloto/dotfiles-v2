@@ -108,32 +108,38 @@ def read_file(path: Path, label: str) -> bytes:
         raise Refusal(f"cannot read {label}") from exc
 
 
-def artifacts(root: Path, relative: Path = Path()) -> Iterator[tuple[str, bytes]]:
-    path = root / relative
+def artifacts(path: Path, published: Path) -> Iterator[tuple[str, bytes]]:
     try:
         if not stat.S_ISDIR(path.lstat().st_mode):
             raise Refusal("artifact directory is unavailable")
         for entry in path.iterdir():
-            name = relative / entry.name
+            name = published / entry.name
             yield "artifact name", os.fsencode(name)
             if stat.S_ISDIR(entry.lstat().st_mode):
-                yield from artifacts(root, name)
+                yield from artifacts(entry, name)
             else:
                 yield "artifact file", read_file(entry, "artifact file")
     except OSError as exc:
         raise Refusal("cannot read artifact directory") from exc
 
 
-def inputs(repo: Path, oid: str) -> Iterator[tuple[str, bytes]]:
+def inputs(repo: Path, oid: str, destination: bytes) -> Iterator[tuple[str, bytes]]:
+    yield "published ref name", destination
     yield from objects(repo, oid)
     for key, label in (
         ("usage_pr_title_file", "PR title"),
         ("usage_pr_body_file", "PR body"),
+        ("usage_release_title_file", "release title"),
     ):
         if path := os.environ.get(key):
             yield label, read_file(Path(path), label)
     for directory in given(os.environ.get("usage_artifacts", "")):
-        yield from artifacts(Path(directory))
+        root = Path(directory)
+        name = root.name if root.name not in ("", "..") else root.resolve().name
+        if not name:
+            raise Refusal("artifact root has no publishable name")
+        yield "artifact root name", os.fsencode(name)
+        yield from artifacts(root, Path(name))
 
 
 def hostname_probe(argv, timeout, env):
@@ -223,13 +229,28 @@ def scan() -> None:
     privacy["users"] = ()
     repo = Path(os.environ["usage_repo"])
     ref = os.environ.get("usage_ref", "HEAD")
+    if publish_ref := os.environ.get("usage_publish_ref"):
+        destination = os.fsencode(publish_ref)
+    else:
+        destination = git(
+            repo,
+            "rev-parse",
+            "--symbolic-full-name",
+            "--verify",
+            "--end-of-options",
+            ref,
+        ).removesuffix(b"\n")
+        ref = os.fsdecode(destination)
+    if not destination.startswith((b"refs/heads/", b"refs/tags/")):
+        raise Refusal("supply an exact destination ref with --publish-ref")
+    git(repo, "check-ref-format", os.fsdecode(destination))
     oid = (
         git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{object}")
         .decode("ascii")
         .strip()
     )
     count = 0
-    source = inputs(repo, oid)
+    source = inputs(repo, oid, destination)
     while True:
         with tempfile.TemporaryDirectory() as scratch:
             batch = 0
