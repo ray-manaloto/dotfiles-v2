@@ -1304,10 +1304,21 @@ def warn_lines(root: Path) -> list[str]:
         )
     now = time.time()
     for key, data in pending_recreates().items():
-        sessions = int(data.get("exec_sessions", 0)) + int(data.get("ssh_logins", 0))
+        try:
+            sessions = int(data.get("exec_sessions") or 0) + int(
+                data.get("ssh_logins") or 0
+            )
+            since = float(data.get("since_unix") or now)
+        except TypeError, ValueError:
+            sessions, since = 0, now
+        retry = (
+            "the next lock-step run retries it"
+            if key in PENDING_KEYS.values()
+            else "the next `mise run container:up --project` retries it"
+        )
         lines.append(
-            f"recreate deferred: {key} pending {format_age(now - float(data.get('since_unix', now)))} "
-            f"({sessions} live sessions at the last attempt); the next lock-step run retries it "
+            f"recreate deferred: {key} pending {format_age(now - since)} "
+            f"({sessions} live sessions at the last attempt); {retry} "
             "once no session is live, or `mise run container:up --allow-active-sessions` forces it"
         )
     last = read_json(state / "last.json")

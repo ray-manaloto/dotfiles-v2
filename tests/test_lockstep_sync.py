@@ -1075,3 +1075,14 @@ def test_status_reports_a_deferred_recreate_with_its_age(lk: Env) -> None:
     )
     out = lk.run("doctor").stdout + lk.run("status").stdout
     assert "recreate deferred: pc pending 2h05m (3 live sessions" in out
+
+
+def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(
+        '{"since_unix": "soon", "exec_sessions": null}', encoding="utf-8"
+    )
+    result = lk.run("doctor")
+    assert result.returncode == 0
+    assert "recreate deferred: mac pending" in result.stdout + lk.run("status").stdout
