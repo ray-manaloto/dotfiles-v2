@@ -4285,13 +4285,22 @@ def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
         proc = type("P", (), {"returncode": rc, "stdout": out, "stderr": err})()
         return lambda *a, **k: proc
 
-    errors, _ = doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", bad))
-    assert len(errors) == 1 and "http:gcloud@594.0.1" in errors[0]
+    msg = doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", bad))[1]
+    assert "http:gcloud@594.0.1" in msg and "WARNING" in msg
     assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(2, "", "boom"))[0]
     assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "x", ""))[0]
     assert (
         doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", ""))[0] == []
     )
+    cfg = {
+        "tools": {
+            "http:gcloud": {"version": "594.0.1"},
+            "http:ok": {"version_list_url": "https://example.test/v.json"},
+            "http:tailscale": {"version": "1.106.3"},
+            "uv": "0.13.12",
+        }
+    }
+    assert doc_mod.find_http_tools_without_version_source(cfg) == ["http:gcloud"]
 
 
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:

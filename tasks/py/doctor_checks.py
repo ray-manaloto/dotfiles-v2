@@ -7495,17 +7495,64 @@ def parse_outdated_stderr(stderr: str) -> tuple[list[str], list[str]]:
     return no_source, [t for t in unchecked if t not in no_source]
 
 
+# Tracked outside `mise outdated`: Tailscale's release-candidate track has no version listing mise can
+# read; deps:audit and Renovate follow it (docs/deps/renovate.md).
+OUTDATED_UNLISTED_HTTP_TOOLS = frozenset({"http:tailscale"})
+
+
+def find_http_tools_without_version_source(config: Mapping[str, Any]) -> list[str]:
+    """`http:` tools in one parsed mise config that cannot list versions (no version_list_url)."""
+    tools = config.get("tools")
+    if not isinstance(tools, Mapping):
+        return []
+    return sorted(
+        name
+        for name, spec in tools.items()
+        if name.startswith("http:")
+        and name not in OUTDATED_UNLISTED_HTTP_TOOLS
+        and not (isinstance(spec, Mapping) and spec.get("version_list_url"))
+    )
+
+
 def check_mise_outdated_coverage(
     repo_root: Path, *, run: Any = None
 ) -> tuple[list[str], str]:
     """Every configured tool (project and global) must resolve a latest version for `mise outdated`.
 
-    A tool with no version source (typically an `http:` tool without `version_list_url`) is
-    invisible to update checks and fails. A missing mise, a timeout or transient fetch
-    failures (network, rate limit) warn; a non-zero exit or unparsable JSON fails.
+    Committed part (fails): every `http:` tool in the repo's mise configs has a version_list_url.
+    Live part (the host's resolved config, which lags a branch until synced): a tool with no
+    latest version, a missing mise, a timeout or transient fetch failures warn; a non-zero exit
+    or unparsable JSON fails.
     """
+    errors = [
+        f"mise-outdated-coverage: {rel}: {t} has no version_list_url, so `mise outdated` cannot "
+        "check it (add version_list_url + version_json_path/version_regex)"
+        for rel in (
+            "mise.toml",
+            *sorted(
+                str(p.relative_to(repo_root))
+                for p in (repo_root / "unix/home/.config/mise").glob("config*.toml")
+            ),
+        )
+        if (repo_root / rel).is_file()
+        for t in find_http_tools_without_version_source(
+            tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
+        )
+    ]
+    live_errors, msg = _check_mise_outdated_live(repo_root, run=run)
+    return errors + live_errors, msg
+
+
+def _check_mise_outdated_live(
+    repo_root: Path, *, run: Any = None
+) -> tuple[list[str], str]:
     run = run or subprocess.run
-    env = {**os.environ, "MISE_AUTO_INSTALL": "0", "MISE_NOT_FOUND_AUTO_INSTALL": "0"}
+    env = {
+        **{k: v for k, v in os.environ.items() if k != "MISE_QUIET"},
+        "MISE_AUTO_INSTALL": "0",
+        "MISE_NOT_FOUND_AUTO_INSTALL": "0",
+        "MISE_LOG_LEVEL": "warn",
+    }
     try:
         proc = run(
             ["mise", "outdated", "--bump", "--json"],
@@ -7516,7 +7563,7 @@ def check_mise_outdated_coverage(
             env=env,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+    except (OSError, subprocess.SubprocessError) as exc:
         return (
             [],
             f"WARNING mise-outdated-coverage: `mise outdated` did not run ({exc})",
@@ -7533,16 +7580,11 @@ def check_mise_outdated_coverage(
             "mise-outdated-coverage: `mise outdated --json` printed invalid JSON"
         ], ""
     no_source, transient = parse_outdated_stderr(proc.stderr or "")
-    if no_source:
-        return [
-            f"mise-outdated-coverage: `mise outdated` finds no latest version for {t} "
-            "(add version_list_url + version_json_path/version_regex or use a registry backend)"
-            for t in no_source
-        ], ""
-    if transient:
+    if no_source or transient:
         return [], (
-            "WARNING mise-outdated-coverage: could not check "
-            f"{', '.join(transient)} (transient fetch failure, not a missing version source)"
+            "WARNING mise-outdated-coverage: `mise outdated` could not check "
+            f"{', '.join(no_source + transient)} on this host (no latest version, or a transient "
+            "fetch failure); sync the host config or add a version source"
         )
     return [], "every configured tool resolves a latest version for `mise outdated`"
 
