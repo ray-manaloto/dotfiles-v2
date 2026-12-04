@@ -111,18 +111,12 @@ def test_cache_writes_are_limited_to_main_pushes():
     assert WORKFLOW.count(f"uses: actions/cache/restore@{cache_sha}") == 4
     assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE == 'true' }}") == 4
     assert WORKFLOW.count("if: ${{ env.MOUNT_CACHE_SAVE != 'true' }}") == 4
+    # The exporting main job always saves; the read-only job saves only on a proof dispatch.
     assert (
-        "MOUNT_CACHE_SAVE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || "
-        "(github.event_name == 'workflow_dispatch' && inputs.mount_cache_save) }}"
-    ) in WORKFLOW
-    assert "cache-from: type=gha,scope=${{ matrix.scope }}" in WORKFLOW
-    cache_to = next(
-        line.strip() for line in WORKFLOW.splitlines() if "cache-to:" in line
+        "MOUNT_CACHE_SAVE: ${{ github.event_name == 'workflow_dispatch' && inputs.mount_cache_save }}"
+        in WORKFLOW
     )
-    assert cache_to == (
-        "cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-        "format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
-    )
+    assert "MOUNT_CACHE_SAVE: 'true'" in WORKFLOW
     assert "merge_group:\n    types: [checks_requested]" in WORKFLOW
 
 
@@ -257,7 +251,10 @@ def test_rename_out_of_dockerfile_is_seen(tmp_path, monkeypatch):
 
 def test_gate_job_requires_changes_and_accepts_skipped():
     gate = WORKFLOW.split("image-build-gate:")[1]
-    assert "needs: [changes, image-build, compose-config]" in gate
+    assert (
+        "needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]"
+        in gate
+    )
     assert '"${r}" == "skipped"' in gate
 
 
@@ -491,30 +488,53 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
             "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}"
             in job
         ), job_id
-    for job_id in ("image-build", "compose-config"):
-        job = _job_block(job_id)
-        assert (
-            "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}"
-            in job
-        ), job_id
+    image_skip = "!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
+    assert f"if: ${{{{ {image_skip} }}}}" in _job_block("compose-config")
+    for job_id in ("image-build", "image-build-export"):
+        assert f"if: ${{{{ {image_skip} && " in _job_block(job_id), job_id
 
     gate_script = _workflow_step_run(
         "Require every image build and compose check to pass"
     )
-    failed_changes = subprocess.run(
-        ["bash", "-c", gate_script],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "CHANGES": "failure",
-            "IMAGE": "",
-            "BUILD": "success",
+
+    def gate(**overrides: str) -> int:
+        env = {
+            "CHANGES": "success",
+            "IMAGE": "true",
+            "READ_BUILD": "success",
+            "EXPORT_BUILD": "skipped",
+            "LEAK_SCAN": "skipped",
             "COMPOSE": "success",
-        },
-        capture_output=True,
-        text=True,
+            **overrides,
+        }
+        return subprocess.run(
+            ["bash", "-c", gate_script],
+            cwd=tmp_path,
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+        ).returncode
+
+    assert gate() == 0
+    assert gate(CHANGES="failure") != 0
+    # Exactly one of the reader and exporter builds must run and pass.
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success") == 0
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="failure") != 0
+    assert gate(READ_BUILD="success", EXPORT_BUILD="success") != 0
+    assert gate(READ_BUILD="failure") != 0
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="skipped") != 0
+    assert (
+        gate(
+            READ_BUILD="skipped",
+            EXPORT_BUILD="skipped",
+            COMPOSE="skipped",
+            IMAGE="false",
+        )
+        == 0
     )
-    assert failed_changes.returncode != 0
+    # A failed leak scan fails the gate; a skipped one (no cache_export dispatch) passes.
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success", LEAK_SCAN="failure") != 0
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success", LEAK_SCAN="success") == 0
 
 
 def test_root_markdown_plain_edit_stays_docs_only(tmp_path, monkeypatch):
@@ -643,32 +663,41 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
     assert ci.classify(many, base="HEAD~1")["docs_only"] is False
 
 
-def test_image_cache_only_exports_on_push_to_main():
+def test_image_cache_only_exports_from_the_export_job():
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert (
         "\n  merge_group:\n    types: [checks_requested]"
         in workflow.split("\njobs:")[0]
     )
     job = workflow.split("\n  image-build:\n", 1)[1].split("\n  compose-config:", 1)[0]
-    matrix, steps = job.split("\n    steps:", 1)
+    matrix, steps = job.split("\n    steps: &image-build-steps", 1)
     rows = matrix.split("          - platform: ")
     assert {
         (row.splitlines()[0], row.split("scope: ", 1)[1].splitlines()[0])
         for row in rows[1:]
     } == {("linux/amd64", "image-amd64"), ("linux/arm64", "image-arm64")}
+    assert "IMAGE_CACHE_EXPORT: 'false'" in matrix
+    exporter = _job_block("image-build-export")
+    assert "steps: *image-build-steps" in exporter
+    assert "strategy: *image-build-strategy" in exporter
+    assert "IMAGE_CACHE_EXPORT: 'true'" in exporter
     build = steps.split("uses: docker/build-push-action@", 1)[1].split("\n      - ", 1)[
         0
     ]
     inputs = [line.strip() for line in build.splitlines()]
-    assert "cache-from: type=gha,scope=${{ matrix.scope }}" in inputs
+    ref = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
+    assert f"cache-from: type=registry,ref={ref}:${{{{ matrix.scope }}}}" in inputs
     assert (
         sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
         == 1
     )
-    export_condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    export_condition = "env.IMAGE_CACHE_EXPORT == 'true'"
     assert [line for line in inputs if line.startswith("cache-to:")] == [
-        "cache-to: ${{ " + export_condition + " "
-        "&& format('type=gha,mode=max,scope={0}', matrix.scope) || '' }}"
+        "cache-to: ${{ "
+        + export_condition
+        + " && format('type=registry,ref="
+        + ref
+        + ":{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}"
     ]
     history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
     assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history

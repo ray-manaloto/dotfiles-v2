@@ -1766,6 +1766,157 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+_IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
+_IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
+_IMAGE_EXPORT_IF = (
+    "((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
+    "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+    "&& inputs.cache_export))"
+)
+_IMAGE_SCAN_IF = (
+    "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+    "&& inputs.cache_export && needs.image-build-export.result == 'success'"
+)
+
+
+def _workflow_job(text: str, job_id: str) -> str | None:
+    """Text of one top-level job (two-space key) in a workflow, or None."""
+    match = re.search(rf"^  {re.escape(job_id)}:\n", text, re.MULTILINE)
+    if match is None:
+        return None
+    end = re.search(r"^  [A-Za-z0-9_-]+:\n", text[match.end() :], re.MULTILINE)
+    return text[match.end() : match.end() + end.start() if end else len(text)]
+
+
+def check_image_build_cache(repo_root: Path) -> list[str]:
+    """Pin the CI Image Build BuildKit layer cache against the eviction race.
+
+    The gha backend's 10 GB LRU quota evicted blobs main's index still named, so
+    the cache lives in GHCR. Readers get ``packages: read`` and never export; the
+    one export job holds ``packages: write`` and runs only on a main push or a
+    ``cache_export`` dispatch, with ``mode=max`` and ``ignore-error=true``
+    (BuildKit honours ignore-error on cache-to only).
+    """
+    label = "image-build-cache"
+    workflow = repo_root / ".github" / "workflows" / "ci.yml"
+    if not workflow.is_file():
+        return [f"{label}: .github/workflows/ci.yml is missing"]
+    text = workflow.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == _IMAGE_BUILD_STEP]
+    if len(starts) != 1:
+        return [
+            f"{label}: expected exactly one `{_IMAGE_BUILD_STEP}` step in ci.yml, found {len(starts)}"
+        ]
+    start = starts[0]
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    step: dict[str, str] = {}
+    for line in lines[start + 1 :]:
+        stripped = line.strip()
+        if stripped and len(line) - len(line.lstrip()) <= indent:
+            break
+        for key in ("cache-from", "cache-to"):
+            if stripped.startswith(f"{key}:"):
+                if key in step:
+                    return [f"{label}: duplicate `{key}` in the image build step"]
+                step[key] = stripped.split(":", 1)[1].strip()
+    errors: list[str] = []
+    want_from = f"type=registry,ref={_IMAGE_CACHE_REPO}:${{{{ matrix.scope }}}}"
+    if step.get("cache-from") != want_from:
+        errors.append(
+            f"{label}: cache-from must read main's per-arch GHCR cache (`{want_from}`), "
+            f"got `{step.get('cache-from')}`"
+        )
+    cache_to = step.get("cache-to", "")
+    if not cache_to.startswith("${{ env.IMAGE_CACHE_EXPORT == 'true' && format(") or (
+        not cache_to.endswith("|| '' }}")
+    ):
+        errors.append(
+            f"{label}: cache-to must export only when IMAGE_CACHE_EXPORT is 'true', got `{cache_to}`"
+        )
+    match = re.search(r"format\('([^']*)'\s*,\s*matrix\.scope\s*\)", cache_to)
+    opts = (
+        dict(part.split("=", 1) for part in match.group(1).split(",") if "=" in part)
+        if match
+        else {}
+    )
+    for key, want in (
+        ("type", "registry"),
+        ("ref", f"{_IMAGE_CACHE_REPO}:{{0}}"),
+        ("mode", "max"),
+        ("image-manifest", "true"),
+        ("oci-mediatypes", "true"),
+        ("ignore-error", "true"),
+    ):
+        if opts.get(key) != want:
+            errors.append(
+                f"{label}: cache-to needs `{key}={want}`, got `{opts.get(key)}`"
+            )
+    code = [line.split("#", 1)[0].strip() for line in lines]
+    if any("type=gha" in line for line in code):
+        errors.append(
+            f"{label}: ci.yml uses a type=gha cache; its 10 GB LRU quota evicts referenced blobs"
+        )
+    if code.count("packages: write") != 1:
+        errors.append(
+            f"{label}: `packages: write` must appear exactly once in ci.yml (the export job)"
+        )
+    reader = _workflow_job(text, "image-build") or ""
+    exporter = _workflow_job(text, "image-build-export") or ""
+    for job_id, body, perm, export, steps in (
+        (
+            "image-build",
+            reader,
+            "packages: read",
+            "'false'",
+            "steps: &image-build-steps",
+        ),
+        (
+            "image-build-export",
+            exporter,
+            "packages: write",
+            "'true'",
+            "steps: *image-build-steps",
+        ),
+    ):
+        if not body:
+            errors.append(f"{label}: ci.yml has no `{job_id}` job")
+            continue
+        for needle in (perm, f"IMAGE_CACHE_EXPORT: {export}", steps):
+            if needle not in body:
+                errors.append(f"{label}: job `{job_id}` must carry `{needle}`")
+    if reader and (
+        "!(github.event_name == 'push' && github.ref == 'refs/heads/main')"
+        not in reader
+        or "!(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)"
+        not in reader
+    ):
+        errors.append(
+            f"{label}: job `image-build` must skip main pushes and cache_export dispatches"
+        )
+    if exporter and _IMAGE_EXPORT_IF not in exporter:
+        errors.append(
+            f"{label}: job `image-build-export` must run only on `{_IMAGE_EXPORT_IF}`"
+        )
+    if exporter and "name: Image Build (${{ matrix.platform }})" not in exporter:
+        errors.append(
+            f"{label}: job `image-build-export` must keep the `Image Build (<platform>)` name ci_metrics reads"
+        )
+    scanner = _workflow_job(text, "image-cache-leak-scan") or ""
+    for needle in (
+        _IMAGE_SCAN_IF,
+        "environment: image-cache-leak-scan",
+        "packages: read",
+        "tasks/py/ci_cache_leak_scan.py",
+    ):
+        if needle not in scanner:
+            errors.append(f"{label}: job `image-cache-leak-scan` must carry `{needle}`")
+    _, _, anchored_steps = reader.partition("steps: &image-build-steps")
+    if "docker/login-action@" not in anchored_steps:
+        errors.append(f"{label}: the anchored image build steps must log in to GHCR")
+    return errors
+
+
 _OPTIONAL_LOCKS_ENV = re.compile(
     r'^env\s*\{[^}]*\["GIT_OPTIONAL_LOCKS"\]\s*=\s*"0"', re.MULTILINE
 )
@@ -7334,6 +7485,34 @@ def check_apt_snapshot_age(
     return [], f"APT::Snapshot {m.group(1)} is {age} days old (<= {max_days})"
 
 
+# G19 snapshot-outage resilience: the 10-retries apt.conf lines both container phases
+# write, and the matching -o flags every Dockerfile `apt-get update` must pass.
+APT_RETRY_CONF_LINES = (
+    'Acquire::Retries "8";',
+    'Acquire::Retries::Delay "true";',
+    'Acquire::Retries::Delay::Maximum "60";',
+    'APT::Update::Error-Mode "any";',
+)
+APT_UPDATE_FLAGS = (
+    "-o Acquire::Retries=8",
+    "-o Acquire::Retries::Delay::Maximum=60",
+    "-o APT::Update::Error-Mode=any",
+)
+APT_SNAPSHOT_PREFLIGHT_RUNS = (
+    "else bash /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh "
+    "/tmp/phase1-cpp/assets/container/apt-snapshot.conf; fi",
+    "else bash /tmp/phase1/assets/container/apt-snapshot-preflight.sh "
+    "/tmp/phase1/assets/container/apt-snapshot.conf; fi",
+)
+# Every phase 1a package bootstrap runs under the deadline guard (pool .deb outages, #520).
+APT_GUARD_BOOTSTRAP_RE = re.compile(
+    r"APT_SNAPSHOT_DEADLINE=\"\$\{DOTFILES_APT_DEADLINE\}\" bash \S+/apt-snapshot-guard\.sh"
+    r"\s+\S+/apt-snapshot\.conf\s+"
+    r"mise -E \"\$\{envs\}\" bootstrap --only [\w,]*packages"
+)
+APT_PACKAGES_BOOTSTRAP_RE = re.compile(r"\bmise -E \S+ bootstrap --only [\w,]*packages")
+
+
 def check_cpp26_core(repo_root: Path) -> list[str]:
     """Verify container C++26 config, Dockerfile layers, cache routing, and runtime flags."""
     errors: list[str] = []
@@ -7381,6 +7560,18 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
                 f"cpp26-core: {cfg_name} 10-retries must keep Acquire::https::CaInfo "
                 "(the later phase overwrites the same file)"
             )
+    # G19: apt's default 5 retries back off only ~31 s in total, and the default
+    # APT::Update::Error-Mode "persistent" turns an index 5xx left after retries
+    # into a warning, so a degraded snapshot surfaced as "Unable to locate package".
+    for cfg_name in ("config.container.toml", "config.container-cpp.toml"):
+        cfg_file = mise_dir / cfg_name
+        cfg_body = cfg_file.read_text(encoding="utf-8") if cfg_file.is_file() else ""
+        for needle in APT_RETRY_CONF_LINES:
+            if needle not in cfg_body:
+                errors.append(
+                    f"cpp26-core: {cfg_name} 10-retries must keep {needle!r} "
+                    "(snapshot outage backoff, G19)"
+                )
 
     if not cpp_cfg_path.is_file():
         errors.append(
@@ -7558,9 +7749,70 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
             "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh",
+            "ARG DOTFILES_APT_DEADLINE=",
+            *APT_SNAPSHOT_PREFLIGHT_RUNS,
         ):
             if needle not in df_txt:
                 errors.append(f"cpp26-core: Dockerfile missing {needle!r}")
+        # G19: every direct apt fetch keeps the long backoff, and every update fails
+        # on a missing index instead of warning (the phase 1a bootstrap paths get the
+        # same options from the 10-retries file checked above).
+        # Join backslash continuations so `apt-get \` + `update` on the next line counts,
+        # and match each flag exactly (`Retries=80` must not satisfy `Retries=8`).
+        joined = re.sub(r"\\\n\s*", " ", df_txt)
+        guarded = len(APT_GUARD_BOOTSTRAP_RE.findall(joined))
+        bootstraps = len(APT_PACKAGES_BOOTSTRAP_RE.findall(joined))
+        if bootstraps == 0 or guarded != bootstraps:
+            errors.append(
+                f"cpp26-core: {bootstraps - guarded} of {bootstraps} Dockerfile package "
+                "bootstraps not wrapped in apt-snapshot-guard.sh (G19 deadline)"
+            )
+        for line in joined.splitlines():
+            # Options may take a separate value (`-o Key=V`, `-c conf`, `-t suite`).
+            for m in re.finditer(
+                r"\bapt-get\s+(?:-[oct]\s+[^-\s]\S*\s+|-\S+\s+)*(update|install)\b",
+                line,
+            ):
+                cmd = re.split(r"&&|;|\|", line[m.start() :], maxsplit=1)[0]
+                flags = (
+                    APT_UPDATE_FLAGS if m.group(1) == "update" else APT_UPDATE_FLAGS[:2]
+                )
+                for flag in flags:
+                    if not re.search(re.escape(flag) + r"(?![\w.:])", cmd):
+                        errors.append(
+                            f"cpp26-core: Dockerfile apt-get line missing {flag!r} "
+                            f"(snapshot outage backoff, G19): {cmd.strip()}"
+                        )
+        preflight = mise_dir / "assets" / "container" / "apt-snapshot-preflight.sh"
+        preflight_txt = (
+            preflight.read_text(encoding="utf-8") if preflight.is_file() else ""
+        )
+        for needle in (
+            "--print-uris update",
+            "download-file",
+            '"${apt_helper}" cat-file',
+            "unavailable (${reason}); retry later",
+        ):
+            if needle not in preflight_txt:
+                errors.append(
+                    "cpp26-core: assets/container/apt-snapshot-preflight.sh "
+                    f"missing {needle!r} (G19 fail-fast snapshot probe)"
+                )
+        guard = mise_dir / "assets" / "container" / "apt-snapshot-guard.sh"
+        guard_txt = guard.read_text(encoding="utf-8") if guard.is_file() else ""
+        for needle in (
+            "timeout -k",
+            "Failed to fetch",
+            "unavailable (too slow",
+            "retry later",
+        ):
+            if needle not in guard_txt:
+                errors.append(
+                    "cpp26-core: assets/container/apt-snapshot-guard.sh "
+                    f"missing {needle!r} (G19 package-install deadline)"
+                )
 
     # D46: development guests are host-equivalent. One flag library feeds every
     # guest launcher; the functional cpp:cert probes prove the privileges work.
@@ -7767,6 +8019,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("image-build-cache")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -7878,6 +8131,12 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "image-build-cache":
+        return _report(
+            "image-build-cache",
+            check_image_build_cache(repo_root),
+            "Image Build reads the per-arch GHCR cache; only image-build-export writes it, with ignore-error",
         )
     if args.cmd == "packslip-mise-pin":
         pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
