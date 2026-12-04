@@ -213,6 +213,6 @@ come from a separate serial rerun of the single test, not from the run above.
    | `herdr-mods` | `mod.json` fields and `herdr-app check` on the committed mod | `doctor_checks.py` subcommand, `[doctor.checks]` only. The `mod.json` part runs everywhere. The `herdr-app check` part skips unless the host is macOS and `herdr-app` is on PATH, as `check_herdr_app_bundle` does. `[doctor.checks]` entries in `mise.toml` use only `description`, `run`, `hint`, `depends` and `timeout`, so the check skips inside the code, not through an OS key |
    | `deps-audit-offline` | `deps:audit --offline` exits 0 on the real repo | `[doctor.checks]` only, `run = "mise run deps:audit --offline"`. AGENTS.md requires `#USAGE` file tasks in `[doctor.checks]` to be called through `mise ... run` |
 
-   AGENTS.md says only to prefer `mise doctor project` and `hk check --all` over
-   unit tests for setup checks. It does not say which of the two surfaces a check
-   belongs to. The surfaces above are suggestions.
+   The `verification-altitude` skill decides doctor check or hk step versus unit
+   test. The surfaces above are suggestions for which of the two check surfaces
+   each replacement uses.

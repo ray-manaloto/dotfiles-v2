@@ -78,9 +78,8 @@ description: >-
 - For headless `zcode-app-cli`, invoke `zcode login --oauth --no-browser`
   without a positional `zai` arg (`classifyZaiOAuthInvocation`) and pass
   `--prompt=...` rather than `-p --model ...`.
-- Skip unit tests for upstream CLI behavior, git hooks, or doctor shell
-  snippets; verify toolchain/config invariants via `mise doctor project` and
-  `hk check` (reserve unit tests for project code).
+- Place toolchain/config verification with the `verification-altitude` skill
+  (`mise doctor project` and `hk check` for facts about repo files).
 
 ## 6. Global Skills Sync, Lockfiles & Tailscale PacketFilter
 

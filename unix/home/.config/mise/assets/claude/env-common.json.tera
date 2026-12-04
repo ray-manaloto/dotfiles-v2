@@ -1,0 +1,6 @@
+{
+  "env": {
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "{% set e = mise_env | default(value=[]) %}{% if os() == 'macos' and not 'vm' in e %}16{% else %}20{% endif %}",
+    "CLAUDE_CODE_PLUGIN_DIRS": "{% set e = mise_env | default(value=[]) %}{{ env.HOME }}/.local/share/claude-mods/where-line{% if os() == 'macos' and not 'vm' in e %}:{{ env.HOME }}/.local/share/claude-mods/you-should-know-forward:{{ env.HOME }}/.local/share/claude-mods/side-notes:{{ env.HOME }}/.local/share/claude-mods/run-skill-auto{% endif %}"
+  }
+}

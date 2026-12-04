@@ -98,6 +98,44 @@
         }
       }
     },
+    "ProbeSlow": {
+      "type": "object",
+      "description": "The last probe-slow warning, as monit:probe-slow records it: a monit program check (disk:log) timed out or was killed, which says the host is overloaded, not that the disk is filling.",
+      "additionalProperties": false,
+      "required": [
+        "timestamp",
+        "timestamp_unix_ns",
+        "service",
+        "description",
+        "load_average_1m",
+        "cores",
+        "occurrences",
+        "notified",
+        "last_notified_unix_ns"
+      ],
+      "properties": {
+        "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "service": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "load_average_1m": { "type": "number", "minimum": 0 },
+        "cores": { "type": "integer", "minimum": 1 },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Probe-slow events since the last notification, this one included."
+        },
+        "notified": {
+          "type": "boolean",
+          "description": "True when this event posted the notification; at most one per quiet window (3.5 hours, under monit's 4 hour repeat)."
+        },
+        "last_notified_unix_ns": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "When the notification last went out; null when none has."
+        }
+      }
+    },
     "DiskCheckName": {
       "type": "string",
       "description": "One host disk check run by disk:check (the global `mise -C ~ doctor project`).",
