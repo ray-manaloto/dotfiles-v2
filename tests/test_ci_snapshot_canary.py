@@ -276,3 +276,48 @@ def test_alert_ignores_pull_requests_in_the_listing(tmp_path: Path) -> None:
         tmp_path, [{"number": 3, "pull_request": {}, "body": ""}], "pass", "fail"
     )
     assert "-X POST" in calls[1]
+
+
+def test_alert_duplicate_arch_does_not_hide_a_missing_arch(tmp_path: Path) -> None:
+    directory = tmp_path / "round"
+    directory.mkdir()
+    line = json.dumps(
+        {
+            "arch": "amd64",
+            "verdict": "pass",
+            "reasons": [],
+            "throughput": None,
+            "preflight": {},
+        }
+    )
+    (directory / "r.jsonl").write_text(line + "\n" + line + "\n", encoding="utf-8")
+    records = canary.load_round(directory)
+    assert canary.round_failed(records, 2)
+
+
+def test_alert_corrupt_record_fails_the_round_instead_of_crashing(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "round"
+    directory.mkdir()
+    good = json.dumps({"arch": "arm64", "verdict": "pass"})
+    (directory / "r.jsonl").write_text(
+        '{"arch": "amd64", "verd\n' + good + "\n", encoding="utf-8"
+    )
+    records = canary.load_round(directory)
+    assert canary.round_failed(records, 2)
+    assert "unreadable" in canary.render_body(records, 0, True, "now", "url")
+
+
+def test_probe_rejects_a_malformed_pin(tmp_path: Path) -> None:
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), "probe", "--arch", "amd64", "--runner", "r", "--out", str(tmp_path / "o"), "--pin", "x\\g<0>"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 2
+
+
+def test_probe_truncated_download_is_not_a_success(tmp_path: Path) -> None:
+    env = _fake_bin(tmp_path, 0, PICK, "200 1000 0.1 10000000")
+    rc, record = _probe(tmp_path, env, "--retry-pause", "0")
+    assert (rc, record["verdict"]) == (1, "fail")

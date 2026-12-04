@@ -169,7 +169,7 @@ def run_throughput(url: str, path: str, expected: int, pause: float) -> dict[str
     for n in range(ATTEMPTS):
         attempt = curl_attempt(url)
         attempts.append(attempt)
-        if attempt["http_status"] == 200 and attempt["bytes"] > 0:
+        if attempt["http_status"] == 200 and attempt["bytes"] >= expected * 0.99:
             rate = attempt["bytes_per_s"]
             break
         if n + 1 < ATTEMPTS:
@@ -330,20 +330,46 @@ def emit_report(record: dict[str, Any]) -> None:
 # --- alert ----------------------------------------------------------------------------------------
 
 
+def unreadable_record() -> dict[str, Any]:
+    return {
+        "arch": "unknown",
+        "verdict": "error",
+        "reasons": ["unreadable probe record"],
+        "throughput": None,
+        "preflight": {"failure_class": "unknown"},
+    }
+
+
+def normalize_record(raw: Any) -> dict[str, Any]:
+    """Fill the fields the issue body reads; anything malformed becomes a failing record."""
+    if not isinstance(raw, dict) or "verdict" not in raw or "arch" not in raw:
+        return unreadable_record()
+    preflight = raw.get("preflight")
+    return {
+        **raw,
+        "reasons": raw.get("reasons") or [],
+        "throughput": raw.get("throughput"),
+        "preflight": preflight if isinstance(preflight, dict) else {},
+    }
+
+
 def load_round(directory: Path) -> list[dict[str, Any]]:
-    records = []
+    records: list[dict[str, Any]] = []
     for path in sorted(directory.rglob("*.jsonl")):
-        records += [
-            json.loads(line)
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                records.append(normalize_record(json.loads(line)))
+            except ValueError:
+                records.append(unreadable_record())
     return records
 
 
 def round_failed(records: list[dict[str, Any]], expected: int) -> bool:
     """A round fails when any probe failed or errored, or when probes are missing (a lost job)."""
-    return len(records) < expected or any(
+    arches = {r["arch"] for r in records}
+    return len(arches) < expected or any(
         r["verdict"] in ("fail", "error") for r in records
     )
 
@@ -355,7 +381,7 @@ def render_body(
     for r in sorted(records, key=lambda r: r["arch"]):
         rate = (r["throughput"] or {}).get("bytes_per_s", 0) / 1000
         rows.append(
-            f"| {r['arch']} | {r['verdict']} | {rate:.0f} | {r['preflight']['failure_class']} | {'; '.join(r['reasons']) or '-'} |"
+            f"| {r['arch']} | {r['verdict']} | {rate:.0f} | {r['preflight'].get('failure_class', '-')} | {'; '.join(r['reasons']) or '-'} |"
         )
     state = (
         "FAILING"
@@ -439,6 +465,12 @@ def alert(args: argparse.Namespace) -> int:
     return 0
 
 
+def pin_arg(value: str) -> str:
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", value):
+        raise argparse.ArgumentTypeError("pin must look like 20261201T192657Z")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -447,7 +479,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--runner", required=True)
     p.add_argument("--source", default="gha-hosted", choices=["gha-hosted", "pc"])
     p.add_argument("--out", required=True)
-    p.add_argument("--pin", help="override the pinned snapshot id (red-case proofs)")
+    p.add_argument(
+        "--pin",
+        type=pin_arg,
+        help="override the pinned snapshot id (red-case proofs)",
+    )
     p.add_argument("--warn-bps", type=int)
     p.add_argument("--fail-bps", type=int)
     p.add_argument(

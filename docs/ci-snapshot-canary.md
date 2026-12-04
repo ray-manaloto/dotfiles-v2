@@ -31,6 +31,16 @@ consecutive healthy rounds. The streak lives in a hidden body marker, and each r
 ## Red-case proofs
 
 Dispatch the workflow with `pin` set to an old snapshot id, or `fail_bps` set above the healthy rate (for
-example `999999999`). Either gives a red probe, and the alert job opens or updates the issue.
+example `999999999`). Either gives a red probe. A dispatch with any override skips the alert job, so a proof never
+moves the production streak; read the red probe record and job summary instead. Run `alert --dry-run` locally to
+see the issue call it would make.
 
 The workflow also runs as a probe-only self-test on pull requests that touch it; those runs never write issues.
+
+## Notes
+
+- A canary-side `error` (docker pull or setup failure) counts as a failed round, because the canary cannot vouch
+  for the snapshot; its record names it as not an upstream signal.
+- A round with a missing, unreadable or duplicate-arch record fails closed.
+- `ubuntu-24.04-arm` is free only for public repositories, and GitHub disables scheduled workflows after 60 days
+  without repository activity.

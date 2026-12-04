@@ -43,7 +43,7 @@ jobs:
   probe:
     name: probe ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
     concurrency:
@@ -84,12 +84,17 @@ jobs:
           name: canary-probe-${{ matrix.arch }}
           path: canary-out/
           if-no-files-found: warn
+          overwrite: true
           retention-days: 30
 
   alert:
     name: tracking issue
     needs: probe
-    if: ${{ always() && github.event_name != 'pull_request' }}
+    # Manual red-case proofs (any dispatch input set) must not move the production streak.
+    if: >-
+      ${{ always() && github.event_name != 'pull_request'
+      && !(github.event_name == 'workflow_dispatch'
+      && (github.event.inputs.pin != '' || github.event.inputs.warn_bps != '' || github.event.inputs.fail_bps != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -104,6 +109,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download the probe records
+        continue-on-error: true  # a lost round must still reach the alert step and count as a failure
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: canary-probe-*
