@@ -16,6 +16,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_DIR = REPO_ROOT / "unix/home/.config/mise"
 CACHE_TASK = REPO_ROOT / "tasks/container/sccache-cache"
 LAUNCHERS = ("CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER")
+# The container branch of the task needs GNU `realpath -m` (the guest's coreutils).
+GNU_REALPATH = (
+    shutil.which("realpath") is not None
+    and subprocess.run(["realpath", "-m", "/"], capture_output=True).returncode == 0
+)
 
 
 def _toml(name: str) -> dict:
@@ -235,7 +240,7 @@ def _mountinfo(tmp_path: Path, *mount_points: str) -> Path:
 
 
 @pytest.mark.skipif(
-    subprocess.run(["realpath", "-m", "/"], capture_output=True).returncode != 0,
+    not GNU_REALPATH,
     reason="needs GNU realpath -m (the guest's coreutils)",
 )
 def test_cache_task_decodes_escaped_nested_mounts(tmp_path: Path) -> None:
@@ -249,7 +254,7 @@ def test_cache_task_decodes_escaped_nested_mounts(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    subprocess.run(["realpath", "-m", "/"], capture_output=True).returncode != 0,
+    not GNU_REALPATH,
     reason="needs GNU realpath -m (the guest's coreutils)",
 )
 def test_cache_task_keeps_backslashes_in_the_configured_path(tmp_path: Path) -> None:
@@ -267,10 +272,25 @@ def test_cache_task_in_a_container_needs_the_build_mount(tmp_path: Path) -> None
     assert "/build is not mounted" in result.stderr
 
 
-def test_cache_task_rejects_a_dotdot_path_through_a_file(tmp_path: Path) -> None:
-    """The configured path must itself open, not just its lexically normalized form."""
-    (tmp_path / "artifact").write_text("x", encoding="utf-8")
-    (tmp_path / "sccache").mkdir()
-    result = _cache_task(f"{tmp_path}/artifact/../sccache")
+@pytest.mark.parametrize("in_container", [False, True])
+def test_cache_task_rejects_dotdot_before_creating_anything(
+    tmp_path: Path, in_container: bool
+) -> None:
+    """`..` is refused up front, so mkdir never runs on a normalized path."""
+    missing = tmp_path / "missing"
+    result = _cache_task(
+        f"{missing}/../sccache",
+        in_container=in_container,
+        mountinfo=_mountinfo(tmp_path, "/", "/build"),
+    )
     assert result.returncode != 0
-    assert "not a searchable writable directory" in result.stderr
+    assert "must not contain '..'" in result.stderr
+    assert not (tmp_path / "sccache").exists()
+    assert not missing.exists()
+
+
+def test_cache_task_accepts_dots_inside_names(tmp_path: Path) -> None:
+    configured = tmp_path / "cache..v2" / "sccache"
+    result = _cache_task(configured)
+    assert result.returncode == 0, result.stderr
+    assert configured.is_dir()

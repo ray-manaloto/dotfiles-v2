@@ -12,6 +12,12 @@ if [[ ${cache_path} != /* ]]; then
 	echo "container:sccache-cache: configured SCCACHE_DIR must be an absolute path: ${SCCACHE_DIR}" >&2
 	exit 1
 fi
+# A `..` component makes the lexically normalized path differ from what sccache opens, and
+# mkdir on the normalized path could create a directory before that mismatch is caught.
+if [[ /${cache_path}/ == */../* ]]; then
+	echo "container:sccache-cache: configured SCCACHE_DIR must not contain '..': ${SCCACHE_DIR}" >&2
+	exit 1
+fi
 while [[ ${cache_path} != / && ${cache_path} == */ ]]; do
 	cache_path="${cache_path%/}"
 done
