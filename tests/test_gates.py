@@ -2622,12 +2622,17 @@ def test_claude_permission_model_matches_observed_engine() -> None:
 
 def test_claude_live_drift_reports_missing_managed_rules() -> None:
     lib = _load_task_module("claude_permission_corpus")
-    managed = {"deny": ["Bash(git push)"], "allow": ["Bash(gh run list *)"], "ask": []}
+    managed = {
+        "deny": ["Bash(git push)"],
+        "allow": ["Bash(gh run list *)", *lib.SANCTIONED_ALLOWS],
+        "ask": [],
+    }
     live = {"permissions": {"deny": ["Bash(* push *)"], "allow": []}}
     errors = lib.live_drift_errors("~/.claude/settings.json", live, managed)
     assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
     assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
     assert any("opens with `*`" in e for e in errors)
+    assert any("lacks sanctioned allow 'Bash(mise run pr:ship *)'" in e for e in errors)
     assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
 
 

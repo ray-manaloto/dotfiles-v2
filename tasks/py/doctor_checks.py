@@ -6389,6 +6389,11 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
         return [], _skip_reason("Claude permission drift is a live-host check")
     live_settings = Path.home() / ".claude/settings.json"
     if not live_settings.exists():
+        if shutil.which("claude"):
+            return [
+                "claude-permission-drift: ~/.claude/settings.json is missing while `claude` is installed; "
+                "apply the managed settings (`mise dotfiles apply`) so the sanctioned publish allows exist"
+            ], ""
         return [], "no live ~/.claude/settings.json on this host"
     try:
         lib = _load_permission_corpus()
