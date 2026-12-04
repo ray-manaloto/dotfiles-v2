@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_watch_snapshot.schema.json",
+  "title": "FleetWatchSnapshot",
+  "$ref": "#/$defs/FleetWatchSnapshot",
+  "$defs": {
+    "WatchTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "name",
+        "agent",
+        "status",
+        "session",
+        "context_percent",
+        "wait_seconds",
+        "cwd",
+        "cwd_exists",
+        "head",
+        "pr",
+        "pr_head"
+      ],
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "status": {
+          "type": ["string", "null"]
+        },
+        "session": {
+          "type": ["string", "null"]
+        },
+        "context_percent": {
+          "type": ["integer", "null"]
+        },
+        "wait_seconds": {
+          "type": ["integer", "null"]
+        },
+        "cwd": {
+          "type": ["string", "null"]
+        },
+        "cwd_exists": {
+          "type": ["boolean", "null"]
+        },
+        "head": {
+          "type": ["string", "null"]
+        },
+        "pr": {
+          "type": ["integer", "null"]
+        },
+        "pr_head": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "FleetWatchSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timestamp", "timestamp_unix_ns", "tabs", "events", "errors", "returns"],
+      "properties": {
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WatchTab"
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "fleet_watch_event.schema.json#/$defs/FleetWatchEvent"
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    }
+  }
+}

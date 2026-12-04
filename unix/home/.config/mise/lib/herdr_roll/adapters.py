@@ -842,10 +842,17 @@ class ClaudeAdapter(BaseAdapter):
         is_coordinator: bool,
         prompt: str | None,
         screen_text: str,
+        tab_name: str | None = None,
     ) -> list[str]:
         del screen_text
         words = unwrap_launchers(term.fg_argv) or unwrap_launchers(term.term_argv)
-        kept = _filter_by_table(words[1:], self.KEEP, self.DROP) if words else []
+        keep, drop = self.KEEP, self.DROP
+        if tab_name:
+            keep = {k: v for k, v in keep.items() if k not in {"--name", "-n"}}
+            drop = {**drop, "--name": 1, "-n": 1}
+        kept = _filter_by_table(words[1:], keep, drop) if words else []
+        if tab_name:
+            kept.extend(["--name", tab_name])
         resume_target = "chief-of-staff" if is_coordinator else session_id
         cmd = ["claude", *kept, "--resume", resume_target]
         if prompt:
