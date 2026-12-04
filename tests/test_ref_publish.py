@@ -176,3 +176,9 @@ def test_publish_refuses_ci_definition_changes() -> None:
     )
     with pytest.raises(rp.Refused, match="CI definitions"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_local_hooks_path() -> None:
+    answers = {"--get core.hooksPath": (0, "/dev/null\n", ""), **_publish_answers()}
+    with pytest.raises(rp.Refused, match="hooksPath"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))

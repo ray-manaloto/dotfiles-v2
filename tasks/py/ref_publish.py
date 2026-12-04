@@ -116,9 +116,17 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         )
 
     head = run(["git", "-C", top, "rev-parse", "HEAD"]).stdout.strip()
+    if run(
+        ["git", "-C", top, "config", "--local", "--get", "core.hooksPath"], check=False
+    ).stdout.strip():
+        raise Refused(
+            "this checkout sets a local core.hooksPath; proof:publish keeps the pre-push hooks on and refuses to run"
+        )
+    run(
+        ["git", "-C", top, "fetch", "--quiet", "origin", f"refs/heads/{default_branch}"]
+    )
     touched = run(
-        ["git", "-C", top, "diff", "--name-only", f"origin/{default_branch}...HEAD"],
-        check=False,
+        ["git", "-C", top, "diff", "--name-only", "FETCH_HEAD...HEAD"]
     ).stdout.split()
     risky = [
         t for t in touched if t.startswith((".github/workflows/", ".github/actions/"))
