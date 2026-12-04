@@ -62,6 +62,9 @@ FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf439986
 LABEL org.opencontainers.image.base.digest="sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
 
 ARG DOTFILES_APT_CACHE=""
+# Seconds each phase 1a package install may take before apt-snapshot-guard.sh stops it with a
+# clear snapshot message (healthy: 1-3 minutes); raise it for slow local links.
+ARG DOTFILES_APT_DEADLINE=1200
 ARG DOTFILES_V2_ROOT=/workspace
 ARG TARGETARCH
 
@@ -94,6 +97,7 @@ COPY unix/home/.config/mise/config.container-cpp.toml \
     /tmp/phase1-cpp/
 COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf
 COPY unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh
+COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh
 
 RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
@@ -111,7 +115,8 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && envs="container-cpp" \
     && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; \
        else bash /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot.conf; fi \
-    && mise -E "${envs}" bootstrap --only packages,files --yes \
+    && APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh \
+       /tmp/phase1-cpp/assets/container/apt-snapshot.conf mise -E "${envs}" bootstrap --only packages,files --yes \
     && if [ -x /usr/bin/perf ]; then setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf; fi \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise
@@ -162,7 +167,8 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && envs="container,linux" \
     && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; \
        else bash /tmp/phase1/assets/container/apt-snapshot-preflight.sh /tmp/phase1/assets/container/apt-snapshot.conf; fi \
-    && mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
+    && APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1/assets/container/apt-snapshot-guard.sh \
+       /tmp/phase1/assets/container/apt-snapshot.conf mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
     && visudo -cf /etc/sudoers.d/dev \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise

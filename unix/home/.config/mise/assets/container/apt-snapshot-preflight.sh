@@ -6,7 +6,9 @@
 # "Unable to locate package gcc-16". This probe asks apt itself which snapshot URLs it would fetch
 # (`apt-get --print-uris update` with the pinned conf, so apt's own Acquire::Snapshots rewrite is
 # used), then downloads every suite's InRelease and the base suite's main/binary-<arch>/Packages index
-# with apt's own transport (apt-helper: same TLS, CaInfo and proxy settings; no curl needed).
+# with apt's own transport (apt-helper: same TLS, CaInfo and proxy settings; no curl needed),
+# then one small pool .deb (base-files) named by that index, since the install phase downloads
+# from pool/ and a pool-only outage would otherwise surface late (#520).
 # Budget per URL matches the build's 10-retries (APT_SNAPSHOT_PREFLIGHT_RETRIES default 8, backoff
 # capped at APT_SNAPSHOT_PREFLIGHT_DELAY_MAX default 60 s, about 3 minutes) with an
 # APT_SNAPSHOT_PREFLIGHT_TIMEOUT second timeout (default 30, the 10-retries value). So it never fails a build the real
@@ -75,13 +77,12 @@ fi
 tmp="$(mktemp -d)"
 chmod 1777 "${tmp}" # apt-helper writes the probe as the sandbox user _apt
 trap 'rm -rf "${tmp}"' EXIT
-started="${SECONDS}"
-for url in "${probes[@]}"; do
-	t0="${SECONDS}"
-	if out="$("${apt_helper}" "${opts[@]}" download-file "${url}" "${tmp}/probe" 2>&1)"; then
-		rm -f "${tmp}/probe"
+# probe <url> <dest>: download with the retry budget; on failure print the clear message, exit 1.
+probe() {
+	local url="$1" dest="$2" t0="${SECONDS}" out code reason
+	if out="$("${apt_helper}" "${opts[@]}" download-file "${url}" "${dest}" 2>&1)"; then
 		echo "apt-snapshot-preflight: ok ($((SECONDS - t0))s) ${url}"
-		continue
+		return 0
 	fi
 	# apt-helper: "E: Failed to fetch <url>  503  Service Unavailable [IP: ...]"
 	code="$(printf '%s\n' "${out}" | sed -n 's/.*Failed to fetch [^ ]*  *\([1-5][0-9][0-9]\) .*/\1/p' | tail -n 1)"
@@ -103,5 +104,30 @@ for url in "${probes[@]}"; do
 	echo "apt-snapshot-preflight:   url: ${url}" >&2
 	printf '%s\n' "${out}" | sed 's/^/apt-snapshot-preflight:   /' >&2
 	exit 1
+}
+
+started="${SECONDS}"
+packages=""
+for url in "${probes[@]}"; do
+	case "${url}" in
+	*/InRelease) probe "${url}" "${tmp}/InRelease" ;;
+	*) # keep the extension: apt-helper cat-file picks the decompressor from it
+		packages="${tmp}/${url##*/}"
+		probe "${url}" "${packages}"
+		base="${url%%/dists/*}"
+		;;
+	esac
 done
-echo "apt-snapshot-preflight: snapshot.ubuntu.com ${pin} reachable (${#probes[@]} indexes, $((SECONDS - started))s)"
+
+# One pool .deb: base-files (small, always in main), else the index's first package.
+if ! index="$("${apt_helper}" cat-file "${packages}" 2>&1)"; then
+	printf 'apt-snapshot-preflight: cannot read %s:\n%s\n' "${packages##*/}" "${index}" >&2
+	exit 2
+fi
+deb="$(awk '/^Package: /{p=$2} /^Filename: /{if(p=="base-files"){print $2; exit} if(!f)f=$2} END{if(f)print f}' <<<"${index}" | head -n 1)"
+if [ -z "${deb}" ]; then
+	echo "apt-snapshot-preflight: no Filename: entry in ${packages##*/}; cannot pick a pool .deb" >&2
+	exit 2
+fi
+probe "${base}/${deb}" "${tmp}/probe.deb"
+echo "apt-snapshot-preflight: snapshot.ubuntu.com ${pin} reachable (${#probes[@]} indexes + 1 pool .deb, $((SECONDS - started))s)"

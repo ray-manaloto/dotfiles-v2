@@ -35,8 +35,14 @@ printf '%s\\n' "$*" >> "$FAKE_LOG.apt-get"
 cat "$FAKE_PRINT_URIS"
 """
 
-# Fails the URL named by $FAKE_FAIL_URL with $FAKE_FAIL_TEXT (apt-helper error format).
+# download-file: fails the URL named by $FAKE_FAIL_URL with $FAKE_FAIL_TEXT (apt-helper error
+# format). cat-file: prints $FAKE_PACKAGES_TEXT (the probed Packages index, decompressed).
 FAKE_APT_HELPER = """#!/bin/sh
+if [ "$1" = cat-file ]; then
+  [ "${FAKE_CAT_RC:-0}" = 0 ] || { echo "E: bad archive" >&2; exit 100; }
+  printf '%s' "$FAKE_PACKAGES_TEXT"
+  exit 0
+fi
 printf '%s\\n' "$*" >> "$FAKE_LOG.apt-helper"
 for a in "$@"; do url_prev="$prev"; prev="$a"; done
 url="$url_prev"
@@ -46,6 +52,16 @@ if [ -n "${FAKE_FAIL_URL:-}" ] && [ "$url" = "$FAKE_FAIL_URL" ]; then
 fi
 : > "$prev"
 """
+
+POOL_DEB = (
+    "https://snapshot.ubuntu.com/ubuntu/"
+    + PIN
+    + "/pool/main/b/base-files/base-files_14_amd64.deb"
+)
+PACKAGES_TEXT = (
+    "Package: adduser\nFilename: pool/main/a/adduser/adduser_3_all.deb\n\n"
+    "Package: base-files\nFilename: pool/main/b/base-files/base-files_14_amd64.deb\n\n"
+)
 
 
 def _run(
@@ -78,6 +94,7 @@ def _run(
         "APT_SNAPSHOT_PREFLIGHT_APT_HELPER": str(bin_dir / "apt-helper"),
         "FAKE_LOG": str(tmp_path / "log"),
         "FAKE_PRINT_URIS": str(uris_file),
+        "FAKE_PACKAGES_TEXT": PACKAGES_TEXT,
         **(env_extra or {}),
     }
     return subprocess.run(
@@ -101,12 +118,15 @@ def test_reachable_snapshot_probes_inrelease_and_base_main_packages(
 ) -> None:
     proc = _run(tmp_path, extra_args=("-o", "Acquire::http::Proxy=http://p:3142"))
     assert proc.returncode == 0, proc.stderr
-    assert f"snapshot.ubuntu.com {PIN} reachable (3 indexes" in proc.stdout
+    assert (
+        f"snapshot.ubuntu.com {PIN} reachable (3 indexes + 1 pool .deb" in proc.stdout
+    )
     assert sorted(_helper_urls(tmp_path)) == sorted(
         [
             f"{SNAP}/stonking/InRelease",
             f"{SNAP}/stonking-updates/InRelease",
             f"{SNAP}/stonking/main/binary-amd64/Packages.gz",
+            POOL_DEB,
         ]
     )
     apt_get_args = (tmp_path / "log.apt-get").read_text(encoding="utf-8")
@@ -138,7 +158,7 @@ def test_pdiff_urls_are_not_probed(tmp_path: Path) -> None:
     proc = _run(tmp_path, uris=f"'{pdiff}' p 0 \n" + PRINT_URIS)
     assert proc.returncode == 0, proc.stderr
     assert pdiff not in _helper_urls(tmp_path)
-    assert "reachable (3 indexes" in proc.stdout
+    assert "reachable (3 indexes + 1 pool .deb" in proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -211,3 +231,58 @@ def test_missing_conf_is_a_usage_error(tmp_path: Path) -> None:
     )
     assert proc.returncode == 2
     assert "usage:" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("fail_text", "expected"),
+    [
+        (
+            f"E: Failed to fetch {POOL_DEB}  503  Service Unavailable [IP: 185.125.189.36 443]",
+            f"snapshot.ubuntu.com {PIN} unavailable (HTTP 503); retry later",
+        ),
+        (
+            f"E: Failed to fetch {POOL_DEB}  502  Bad Gateway [IP: 185.125.189.36 443]",
+            f"snapshot.ubuntu.com {PIN} unavailable (HTTP 502); retry later",
+        ),
+    ],
+)
+def test_pool_only_outage_fails_fast(
+    tmp_path: Path, fail_text: str, expected: str
+) -> None:
+    # #520: dists/ answered while pool/ .debs returned 502/503.
+    proc = _run(
+        tmp_path, env_extra={"FAKE_FAIL_URL": POOL_DEB, "FAKE_FAIL_TEXT": fail_text}
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert expected in proc.stderr
+    assert f"url: {POOL_DEB}" in proc.stderr
+    assert "reachable" not in proc.stdout
+
+
+def test_pool_probe_falls_back_to_first_package(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        env_extra={
+            "FAKE_PACKAGES_TEXT": "Package: zsh\nFilename: pool/main/z/zsh/zsh_5_amd64.deb\n"
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert _helper_urls(tmp_path)[-1].endswith(
+        "/" + PIN + "/pool/main/z/zsh/zsh_5_amd64.deb"
+    )
+
+
+@pytest.mark.parametrize(
+    ("env_extra", "expected"),
+    [
+        ({"FAKE_PACKAGES_TEXT": "Package: zsh\n"}, "no Filename: entry"),
+        ({"FAKE_CAT_RC": "1"}, "cannot read Packages.gz"),
+    ],
+)
+def test_unreadable_index_is_a_setup_error(
+    tmp_path: Path, env_extra: dict, expected: str
+) -> None:
+    proc = _run(tmp_path, env_extra=env_extra)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert expected in proc.stderr
+    assert POOL_DEB not in _helper_urls(tmp_path)

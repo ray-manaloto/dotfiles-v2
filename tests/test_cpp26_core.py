@@ -44,6 +44,7 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
         "unix/home/.config/mise/config.container.toml",
         "unix/home/.config/mise/config.ubuntu-cache.toml",
         "unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh",
+        "unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
         "docker/ubuntu/Dockerfile",
         "tasks/lib/guest-run-flags.sh",
         "tasks/container/up",
@@ -241,6 +242,30 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "unavailable (${reason}); retry later",
             "failed",
             "apt-snapshot-preflight.sh missing",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            'APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1/assets/container/apt-snapshot-guard.sh \\\n       /tmp/phase1/assets/container/apt-snapshot.conf mise',
+            "mise",
+            "1 of 2 Dockerfile package bootstraps not wrapped in apt-snapshot-guard.sh",
+        ),
+        (
+            "docker/ubuntu/Dockerfile",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh /tmp/phase1-cpp/",
+            "COPY unix/home/.config/mise/assets/container/apt-snapshot-gaurd.sh /tmp/phase1-cpp/",
+            "Dockerfile missing 'COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
+        ),
+        (
+            "unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
+            "timeout -k 30",
+            "",
+            "apt-snapshot-guard.sh missing 'timeout -k'",
+        ),
+        (
+            "unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh",
+            '"${apt_helper}" cat-file',
+            '"${apt_helper}" show-file',
+            "apt-snapshot-preflight.sh missing '\"${apt_helper}\" cat-file'",
         ),
     ],
 )

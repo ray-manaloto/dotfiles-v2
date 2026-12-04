@@ -102,10 +102,18 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `Unable to locate package`. Before each image phase's `mise bootstrap`,
   [`apt-snapshot-preflight.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh)
   probes the pinned suites' `InRelease` and the base suite's
-  `main/binary-<arch>/Packages` index with the same retry budget and stops with
+  `main/binary-<arch>/Packages` index, then one small pool `.deb` named by that
+  index, with the same retry budget, and stops with
   `snapshot.ubuntu.com <id> unavailable (HTTP NNN); retry later`. It never changes
   the pin or falls back to another mirror. It is skipped with `DOTFILES_APT_CACHE`,
-  because the cache may still serve the files. `10-retries` stays in the image, so
+  because the cache may still serve the files. The retries also cover each `.deb`
+  download, so a degradation that starts mid-install (502/503 on `pool/`) is retried
+  per package. Each phase 1a package bootstrap then runs under
+  [`apt-snapshot-guard.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-guard.sh),
+  a deadline (`DOTFILES_APT_DEADLINE`, default 1200 s; a healthy phase takes 1 to 3
+  minutes) that turns a slow-but-up snapshot crawl or an exhausted `.deb` retry into
+  `snapshot.ubuntu.com <id> unavailable (...); retry later`, and leaves any other
+  install failure with its own message. `10-retries` stays in the image, so
   an `apt-get update` inside a running container also retries for minutes and then
   fails on any missing index instead of warning. The `cpp26-core` doctor check pins
   all of this.
