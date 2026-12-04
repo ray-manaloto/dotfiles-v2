@@ -73,6 +73,23 @@ def git(cwd: Path, *cmd: str) -> str:
     ).stdout.strip()
 
 
+def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
+    report = wt / ".planning/PID/stage1.md"
+    report.write_text("independent Stage 1 review")
+    receipt = {
+        "commit_sha": sha,
+        "tree_sha": git(wt, "rev-parse", "HEAD^{tree}"),
+        "summary": "review:stage1 fallback: agy request unclaimed for 1801 seconds",
+        "review_report": {
+            "path": str(report.relative_to(wt)),
+            "sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+        },
+    }
+    (main / ".git/agy-code-review-receipt.json").write_text(
+        json.dumps({"receipts": {sha: receipt}})
+    )
+
+
 def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir(parents=True)
@@ -91,6 +108,7 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
         plan + ("| boom | fixed |\n" if plan_errors else "")
     )
     sha = git(wt, "rev-parse", "HEAD")
+    seed_review_receipt(main, wt, sha)
     fx = tmp_path / "fx"
     fx.mkdir()
     (tmp_path / "state").mkdir()
@@ -469,6 +487,7 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
     git(f.wt, "add", ".shipkit.toml")
     git(f.wt, "commit", "-qm", "declare CI")
     f.sha = git(f.wt, "rev-parse", "HEAD")
+    seed_review_receipt(f.main, f.wt, f.sha)
     view = json.loads((f.fx / "view.json").read_text())
     view.update(baseRefName=parent, headRefOid=f.sha)
     f.put("view.json", view)

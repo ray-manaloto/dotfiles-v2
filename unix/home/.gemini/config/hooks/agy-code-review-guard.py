@@ -1515,6 +1515,13 @@ def _record_receipt(
             "summary": summary.strip(),
         }
         if report_info is not None:
+            # The reviewer can record the receipt outside the requesting Codex session.
+            queue = Path.home() / "dev/tmp/agy-review-queue"
+            report_info["pool_requested"] = bool(
+                os.environ.get("CODEX_THREAD_ID")
+                or os.environ.get("CODEX_SESSION_ID")
+                or any(queue.glob(f"*-{commit_sha[:8]}.result.json"))
+            )
             receipts[commit_sha]["review_report"] = report_info
         path = _write_receipts(common_dir, commit_sha, receipts)
     return {

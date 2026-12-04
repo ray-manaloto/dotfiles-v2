@@ -183,6 +183,8 @@ def repo(tmp_path: Path) -> Repo:
 def test_ship_creates_draft_and_promotes_only_reviewed_head(
     repo, tmp_path, source, elapsed, ready
 ):
+    repo.env["CODEX_THREAD_ID"] = "" if source in {"claude", "shell"} else "test-codex"
+    repo.env["CODEX_SESSION_ID"] = ""
     head = repo.commit("README.md", "reviewed content")
     repo.plan(EMPTY_TABLE)
     if source != "missing":
@@ -263,8 +265,6 @@ echo READY
         env={
             **repo.env,
             "CLAUDECODE": "1" if source == "claude" else "",
-            "CODEX_THREAD_ID": "" if source in {"claude", "shell"} else "test-codex",
-            "CODEX_SESSION_ID": "",
             "PATH": f"{tmp_path}:{repo.env['PATH']}",
             "DOTFILES_SHIPKIT_BIN": str(shipkit),
         },
@@ -318,6 +318,52 @@ def test_promotion_checks_depletion_record_and_review_engine(
     repo.env["CODEX_THREAD_ID"] = "test-codex"
     result = repo.gate("--draft-receipt")
     assert result.returncode == (0 if accepted else 4), result.stderr
+
+
+@pytest.mark.parametrize("route", ["timeout", "quota"])
+@pytest.mark.parametrize("damage", ["none", "digest", "missing", "provenance"])
+def test_merge_revalidates_fallback_receipt(repo, route, damage):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', '"reviewer": "codex"')
+    )
+    repo.env["CODEX_THREAD_ID"] = "requester"
+    summary = "independent review"
+    if route == "timeout":
+        elapsed = 1800 if damage == "provenance" else 1801
+        summary = f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
+    else:
+        # A fallback reviewer can record the verdict from a separate shell.
+        repo.env.pop("CODEX_THREAD_ID")
+        repo.env.pop("CODEX_SESSION_ID", None)
+        queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+        queue.mkdir(parents=True)
+        reroute = queue / f"demo-{head[:8]}.result.json"
+        reroute.write_text(
+            json.dumps(
+                {
+                    "sha": head,
+                    "verdict": "REROUTED",
+                    "reason": "quota-depleted",
+                    "depleted": {"agy": None},
+                }
+            )
+        )
+    repo.guard("--record", "--review-report", report, "--summary", summary)
+    if damage == "digest":
+        path.write_text(path.read_text() + "changed after recording")
+    elif damage == "missing":
+        path.unlink()
+    # The merger can be running outside the requesting harness.
+    elif route == "quota" and damage == "provenance":
+        reroute.unlink()
+    repo.env.pop("CODEX_THREAD_ID", None)
+    repo.env.pop("CODEX_SESSION_ID", None)
+    result = repo.gate("--merge-receipt", head)
+    assert result.returncode == (0 if damage == "none" else 4), result.stderr
 
 
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(

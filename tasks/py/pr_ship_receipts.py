@@ -447,7 +447,7 @@ def depletion_reviewer(record: dict[str, Any], head: str) -> str | None:
 def draft_receipt_error(
     root: Path, common: Path, head: str, *, merge: bool = False
 ) -> str:
-    """Verify Stage 1 at promotion and recheck pool PASS provenance at merge."""
+    """Verify the Stage 1 report and its review route at promotion and merge."""
     entry = load_receipts(common).get(head, {})
     report = entry.get("review_report") or {}
     path = root / (report.get("path") or "")
@@ -458,15 +458,13 @@ def draft_receipt_error(
     ]
     pool = path.name.startswith("agy-stage1-")
     passes = [result for result in results if result.get("verdict") == "PASS"]
-    if merge and not (pool or passes):
-        return ""
     if (
         entry.get("commit_sha") != head
         or entry.get("tree_sha") != _git(root, "rev-parse", "HEAD^{tree}")[1]
         or not path.is_file()
         or hashlib.sha256(path.read_bytes()).hexdigest() != report.get("sha256")
     ):
-        return f"record Stage 1 for {head} before marking the draft ready"
+        return f"record Stage 1 for {head} before promotion or merge"
     if pool or passes:
         expected = f"agy-stage1-{head}.md"
         if (
@@ -481,19 +479,37 @@ def draft_receipt_error(
         ):
             return ""
         return "agy PASS requires the full commit SHA and its matching full-SHA report path"
-    if not any(os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")):
-        return ""
-    for verdict in results:
-        fallback = depletion_reviewer(verdict, head)
-        if fallback and report.get("engine") == fallback:
+    reroutes = [result for result in results if result.get("verdict") == "REROUTED"]
+    if reroutes:
+        if any(
+            (reviewer := depletion_reviewer(result, head))
+            and reviewer == report.get("engine")
+            for result in reroutes
+        ):
             return ""
+        return "quota fallback requires exact-head depletion provenance matching the review engine"
+    summary = entry.get("summary", "")
     timeout = re.fullmatch(
         r"review:stage1 fallback: agy request unclaimed for ([0-9]{1,12}) seconds",
-        entry.get("summary", ""),
+        summary,
     )
     if timeout and int(timeout[1]) > 1800:
         return ""
-    return "draft promotion requires an exact-head agy PASS, an unclaimed timeout, or the recorded quota fallback engine"
+    # An older named-engine receipt may be a quota fallback recorded before
+    # the requesting harness was persisted. Require proof at merge if ambiguous.
+    codex_session = any(
+        os.environ.get(k) for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID")
+    )
+    required = report.get(
+        "pool_requested", codex_session or (merge and bool(report.get("engine")))
+    )
+    if (
+        required
+        or (not merge and codex_session)
+        or summary.startswith("review:stage1 fallback:")
+    ):
+        return "review requires an exact-head agy PASS, an unclaimed timeout, or the recorded quota fallback engine"
+    return ""
 
 
 def main() -> int:
