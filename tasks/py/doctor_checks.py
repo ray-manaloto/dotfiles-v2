@@ -7567,6 +7567,7 @@ ADVISORY_CHECKS = {
 # once while preserving non-zero failure propagation.
 MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
 ADVISORY_TIMEOUT_EXIT = 124
+ADVISORY_KILL_GRACE_SECONDS = 5
 
 
 def _doctor_timeout_seconds(repo_root: Path, name: str) -> float:
@@ -7602,10 +7603,17 @@ def _run_advisory(repo_root: Path, name: str) -> int:
         try:
             return proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            # The check's own probes run in this new session; end them all.
+            # SIGTERM first: agent-tab-health then kills its own probe sessions
+            # (each probe runs in a new session, outside this group). SIGKILL
+            # the group if the check does not exit within the grace period.
             with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=ADVISORY_KILL_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
     sys.stderr.write(f"run-advisory: {name} exceeded its {timeout:g}s doctor timeout\n")
     return ADVISORY_TIMEOUT_EXIT
 

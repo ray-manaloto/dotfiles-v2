@@ -100,6 +100,21 @@ def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], lis
     return errors, warnings
 
 
+# Process groups of in-flight probes, so a SIGTERM to the check reaps them too.
+_ACTIVE_PROBES: set[int] = set()
+
+
+def _kill_group(pgid: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+
+
+def _on_sigterm(signum: int, _frame: object) -> None:
+    for pgid in list(_ACTIVE_PROBES):
+        _kill_group(pgid)
+    raise SystemExit(128 + signum)
+
+
 def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
     """Run a probe in its own session so a timeout also kills its descendants."""
     if timeout <= 0:
@@ -112,13 +127,15 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
         text=True,
         start_new_session=True,
     ) as proc:
+        _ACTIVE_PROBES.add(proc.pid)
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+            _kill_group(proc.pid)
             proc.communicate()
             raise
+        finally:
+            _ACTIVE_PROBES.discard(proc.pid)
     if proc.returncode:
         raise subprocess.CalledProcessError(proc.returncode, args)
     return out
@@ -133,7 +150,10 @@ def _percent(value: object) -> float | None:
 def _when(epoch: object) -> str:
     if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
         return "unknown"
-    return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
+    try:
+        return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
+    except OverflowError, OSError, ValueError:
+        return "unknown"
 
 
 def _iso_epoch(value: object) -> float | None:
@@ -260,7 +280,11 @@ def claude_quota(now: float | None = None) -> tuple[list[str], list[str]]:
         warnings.append(
             "claude quota unreadable: ~/.cache/claude-usage.json has no windows"
         )
-    elif stale:
+    elif not any(row.split()[1] == "Weekly" for row in rows):
+        warnings.append(
+            "claude weekly quota unavailable; the last statusline payload had no seven_day window"
+        )
+    if rows and stale:
         warnings.append(
             f"claude quota stale (written {int(age // 60)}m ago or a window has reset); "
             "values may be outdated until a Claude session refreshes its statusline"
@@ -294,6 +318,7 @@ def _tab(row: object) -> tuple[str, str, str, str | None] | None:
 def check() -> tuple[list[str], list[str], list[str], str]:
     """Return (errors, warnings, quota table rows, summary)."""
     deadline = Deadline(CHECK_BUDGET_SECONDS)
+    signal.signal(signal.SIGTERM, _on_sigterm)
     if not shutil.which("hc"):
         rows, warnings = quota(deadline)
         return (

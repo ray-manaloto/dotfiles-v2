@@ -249,6 +249,26 @@ def test_claude_quota_stale_when_window_reset_passed(monkeypatch, tmp_path) -> N
     assert any("claude quota stale" in warning for warning in warnings), warnings
 
 
+def test_claude_quota_out_of_range_reset_and_missing_weekly(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache" / "claude-usage.json").write_text(
+        json.dumps(
+            {
+                "five_hour": {"used_percentage": 50, "resets_at": 1e30},
+                "seven_day": None,
+                "written_at_unix_ns": time.time_ns(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    rows, warnings = tab_health.claude_quota()
+    assert rows and rows[0].endswith("resets unknown")
+    assert any("claude weekly quota unavailable" in w for w in warnings), warnings
+
+
 def test_claude_quota_malformed_file(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".cache").mkdir()
@@ -294,6 +314,31 @@ def test_run_advisory_enforces_configured_timeout(tmp_path: Path) -> None:
     assert time.monotonic() - started < 30
     assert result.returncode == 124, result.stdout + result.stderr
     assert "exceeded its 2s doctor timeout" in result.stderr
+
+
+def test_run_advisory_timeout_reaps_in_flight_probe(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "unix").symlink_to(ROOT / "unix")
+    (repo / "mise.toml").write_text(
+        '[doctor.checks.agent-tab-health]\nrun = "x"\ntimeout = "2s"\n',
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "probe.pid"
+    # `hc ls` runs in its own session; its pid is the probe's process group.
+    result = _run_doctor(
+        bin_dir,
+        hc_script=f'#!/bin/sh\necho $$ > "{marker}"\nexec /bin/sleep 60\n',
+        cmd=("run-advisory", "agent-tab-health"),
+        cwd=repo,
+    )
+    assert result.returncode == 124, result.stdout + result.stderr
+    pid = int(marker.read_text())
+    time.sleep(0.3)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 def test_run_advisory_rejects_unknown_check(tmp_path: Path) -> None:
