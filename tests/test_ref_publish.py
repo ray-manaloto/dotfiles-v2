@@ -218,13 +218,13 @@ def test_publish_refuses_a_disabled_effective_hooks_path() -> None:
         "config --get core.hooksPath": (0, "/dev/null\n", ""),
         **_publish_answers(),
     }
-    with pytest.raises(rp.Refused, match="pre-push hooks"):
+    with pytest.raises(rp.Refused, match="no executable pre-push"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
 
 def test_publish_reads_changed_paths_nul_delimited() -> None:
     answers = {
-        "diff --name-only -z": (0, "docs/a.md\0.github/workflows/caf\u00e9.yml\0", ""),
+        "--no-renames -z": (0, "docs/a.md\0.github/workflows/caf\u00e9.yml\0", ""),
         **_publish_answers(),
     }
     with pytest.raises(rp.Refused, match="CI definitions"):
@@ -242,3 +242,16 @@ def test_publish_pins_home_and_drops_config_redirects(monkeypatch) -> None:
     assert push_env["HOME"] != "/tmp/attacker-home"
     assert "XDG_CONFIG_HOME" not in push_env
     assert "GIT_CONFIG_GLOBAL" not in push_env
+
+
+def test_every_call_carries_the_pinned_environment(monkeypatch) -> None:
+    monkeypatch.setenv("HOME", "/tmp/attacker-home")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_COMMON_DIR", "/tmp/attacker-common")
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    assert run.envs
+    for env in run.envs:
+        assert env is not None
+        assert env["HOME"] != "/tmp/attacker-home"
+        assert not any(k.startswith("GIT_") for k in env)

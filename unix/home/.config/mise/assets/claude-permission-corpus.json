@@ -306,6 +306,10 @@
       "verdict": "deny"
     },
     {
+      "command": "env -S \"git push\" origin x",
+      "verdict": "deny"
+    },
+    {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x --argv '[\"git\", \"push\", \"origin\", \"main\"]'",
       "verdict": "deny"
     },

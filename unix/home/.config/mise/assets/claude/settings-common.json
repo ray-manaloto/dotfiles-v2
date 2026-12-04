@@ -237,6 +237,9 @@
       "Bash(eval *git push*)",
       "Bash(sudo git push*)",
       "Bash(env * git push*)",
+      "Bash(env *git*push*)",
+      "Bash(env -S*)",
+      "Bash(herdr-app *git*push*)",
       "Bash(herdr-app *git push*)",
       "Bash(herdr-app *\"git\"*\"push\"*)",
       "Bash(herdr-app *--no-verify*)"

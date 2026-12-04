@@ -86,7 +86,29 @@ def repository_of(remote_url: str) -> str:
     return match.group(1)
 
 
+def _sanitized_env() -> dict[str, str]:
+    """Environment for every git/gh call: no GIT_* or HK* redirects, no XDG config, HOME pinned to the account."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GIT_", "HK_", "HK="))
+        and k not in {"HK", "XDG_CONFIG_HOME"}
+    }
+    try:
+        env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError as exc:
+        raise Refused("cannot resolve the account home directory") from exc
+    return env
+
+
 def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
+    env = _sanitized_env()
+    runner = run
+
+    def run(cmd: Sequence[str], **kw):
+        kw.setdefault("env", env)
+        return runner(cmd, **kw)
+
     top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
     repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)
     push_urls = [
@@ -149,7 +171,16 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     touched = [
         t
         for t in run(
-            ["git", "-C", top, "diff", "--name-only", "-z", f"FETCH_HEAD...{head}"]
+            [
+                "git",
+                "-C",
+                top,
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                f"FETCH_HEAD...{head}",
+            ]
         ).stdout.split("\0")
         if t
     ]
@@ -175,21 +206,17 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 f"{branch!r} exists on {repo} and HEAD does not contain it; proof:publish never forces. Pick a new name"
             )
 
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("HK_", "HK=", "GIT_CONFIG"))
-        and k not in {"HK", "GIT_DIR", "GIT_SSH_COMMAND", "XDG_CONFIG_HOME"}
-    }
-    # Pin HOME to the account's real home so a caller-supplied HOME cannot swap in a git config without the hooks.
-    env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     effective = run(
-        ["git", "-C", top, "config", "--get", "core.hooksPath"], check=False, env=env
+        ["git", "-C", top, "config", "--get", "core.hooksPath"], check=False
     ).stdout.strip()
-    if effective == "/dev/null":
-        raise Refused(
-            "core.hooksPath is /dev/null in the effective git config, which disables the pre-push hooks"
-        )
+    if effective:
+        hooks = Path(effective).expanduser()
+        if not hooks.is_absolute():
+            hooks = Path(top) / hooks
+        if not os.access(hooks / "pre-push", os.X_OK):
+            raise Refused(
+                f"effective core.hooksPath {effective!r} has no executable pre-push hook; proof:publish keeps the hooks on"
+            )
     # Hooks stay on: this is the plain push every contributor runs; the agent never runs it directly.
     # --no-follow-tags keeps push.followTags from publishing tags outside release:tag.
     run(
@@ -202,7 +229,6 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
             "origin",
             f"{head}:refs/heads/{branch}",
         ],
-        env=env,
     )
     return f"proof:publish: {repo} {branch} -> {head[:12]}"
 
