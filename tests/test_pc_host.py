@@ -1060,3 +1060,54 @@ def test_doctor_uses_ssh_off_the_pc_host(tmp_path: Path, mise_env: str | None) -
         "-o BatchMode=yes -- pc /usr/bin/python3 -I -B -",
         "-o BatchMode=yes -- pc /bin/bash -euo pipefail",
     ]
+
+
+def _pc_run(tmp_path: Path, mise_env: str, host: str, *argv: str, stdin: str = ""):
+    env = {
+        **os.environ,
+        "MISE_ENV": mise_env,
+        "MISE_DATA_DIR": "/leak",
+        "HOME": str(tmp_path),
+    }
+    script = f'. "{ROOT}/tasks/lib/pc-host.sh"; pc_run "{host}" "$@"'
+    return subprocess.run(
+        ["bash", "-c", script, "x", *argv],
+        env=env,
+        input=stdin,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_pc_run_local_keeps_stdin_cwd_exit_code_and_scrubs_mise_env(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path.resolve()
+    result = _pc_run(
+        tmp_path,
+        "linux,pc",
+        "pc",
+        "/bin/sh",
+        "-c",
+        'cat; pwd; echo "leak=${MISE_DATA_DIR-unset}"; exit 3',
+        stdin="piped\n",
+    )
+    assert result.returncode == 3
+    assert result.stdout.splitlines() == ["piped", str(home), "leak=unset"]
+
+
+def test_pc_run_uses_ssh_for_a_non_default_host_even_on_pc(tmp_path: Path) -> None:
+    ssh = tmp_path / "ssh"
+    ssh.write_text('#!/bin/sh\necho "ssh $*"\n')
+    ssh.chmod(0o755)
+    env_path = f"{tmp_path}:{os.environ['PATH']}"
+    script = f'. "{ROOT}/tasks/lib/pc-host.sh"; pc_run other true'
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env={**os.environ, "PATH": env_path, "MISE_ENV": "linux,pc"},
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert result.stdout == "ssh -o BatchMode=yes -- other true\n"
