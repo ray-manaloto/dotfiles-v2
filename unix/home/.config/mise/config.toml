@@ -442,7 +442,9 @@ mkdir -p ~/.agents/skills ~/.claude/skills
 # [dotfiles] entry for it finds its target on a fresh guest; mise applies whole-file entries before the merge
 # edits that would create it, and warns "does not exist; permissions not set" otherwise.
 mkdir -p ~/.gemini/config
-if [ ! -e ~/.gemini/config/mcp_config.json ] && [ ! -L ~/.gemini/config/mcp_config.json ]; then ( umask 077; : > ~/.gemini/config/mcp_config.json ); fi
+# One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
+# symlink agy wrote in the meantime untouched.
+( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
 # Retire legacy ~/.gemini/GEMINI.md symlinks (only recognized legacy links; never delete user regular files).
 if [ -L ~/.gemini/GEMINI.md ]; then
   _gem_md_raw="$(readlink ~/.gemini/GEMINI.md 2>/dev/null || true)"

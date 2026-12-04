@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from functools import cmp_to_key
 from pathlib import Path, PurePosixPath
 from pprint import pformat
@@ -5396,6 +5397,155 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
     return warnings, ""
 
 
+CODEX_CATALOG_TTL_HOURS = 3.0
+# TTL plus two warmer cycles: Codex only refetches once the cache is older than its TTL, so a healthy warmer
+# leaves it up to ~3.1 h old; older than this means the warmer is not running or its fetch keeps failing.
+CODEX_CATALOG_WARN_HOURS = 3.5
+_CODEX_FETCHED_AT = re.compile(rb'"fetched_at"\s*:\s*"([^"]+)"')
+
+
+def _codex_catalog_newest_fetch(cache_dir: Path) -> tuple[datetime | None, list[str]]:
+    """Newest `fetched_at` in the catalog cache files (head read only: the files are ~120 MB) and any unreadable ones."""
+    newest: datetime | None = None
+    bad: list[str] = []
+    for path in sorted(cache_dir.glob("*.json")):
+        try:
+            with path.open("rb") as handle:
+                head = handle.read(8192)
+        except OSError as exc:
+            bad.append(f"{path.name}: {exc}")
+            continue
+        match = _CODEX_FETCHED_AT.search(head)
+        if not match:
+            bad.append(f"{path.name}: no fetched_at field")
+            continue
+        raw = re.sub(r"(\.\d{6})\d+", r"\1", match.group(1).decode("ascii", "replace"))
+        try:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            bad.append(f"{path.name}: unparsable fetched_at")
+            continue
+        stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+        if newest is None or stamp > newest:
+            newest = stamp
+    return newest, bad
+
+
+def check_codex_catalog_cache(
+    repo_root: Path | None = None,
+    home: Path | None = None,
+    now: datetime | None = None,
+) -> tuple[list[str], str]:
+    """Warn-only: the Codex remote plugin catalog cache is missing or older than its TTL plus slack.
+
+    A stale cache makes `codex plugin list -m openai-curated-remote` refetch ~120 MB synchronously (~140 s on the
+    Mac and VM), longer than the lock-step `bootstrap:reviewer-plugins` bound. The `codex-catalog-warmer` LaunchAgent
+    keeps it fresh in the background (docs/mise-services.md)."""
+    if platform.system() != "Darwin":
+        return [], "not applicable (the warmer runs on the Mac host and the Tart VM)"
+    if _live_host_skipped():
+        return [], _skip_reason("live Codex cache not read")
+    home = home or Path.home()
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    cache_dir = codex_home / "cache" / "remote_plugin_catalog"
+    fix = "check `~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log` and `mise run host:services`"
+    if not cache_dir.is_dir():
+        return [
+            f"codex-catalog-cache: no catalog cache under {cache_dir.name}; codex-catalog-warmer has not fetched it ({fix})"
+        ], ""
+    newest, bad = _codex_catalog_newest_fetch(cache_dir)
+    if newest is None:
+        detail = "; ".join(bad) or "no cache files"
+        return [
+            f"codex-catalog-cache: no catalog cache with a readable fetched_at ({detail}); {fix}"
+        ], ""
+    age_h = ((now or datetime.now(UTC)) - newest).total_seconds() / 3600
+    if age_h < -0.1:
+        return [
+            f"codex-catalog-cache: catalog cache fetched_at is {-age_h:.1f}h in the future (clock skew?); "
+            f"the warmer treats it as expired ({fix})"
+        ], ""
+    if age_h > CODEX_CATALOG_WARN_HOURS:
+        return [
+            f"codex-catalog-cache: catalog cache is {age_h:.1f}h old (TTL {CODEX_CATALOG_TTL_HOURS:.0f}h, warn after "
+            f"{CODEX_CATALOG_WARN_HOURS}h); the next `codex plugin list -m openai-curated-remote` refetches it for ~140 s. "
+            f"codex-catalog-warmer is not keeping it fresh ({fix})"
+        ], ""
+    return (
+        [],
+        f"catalog cache is {age_h:.1f}h old (warn after {CODEX_CATALOG_WARN_HOURS}h)",
+    )
+
+
+CODEX_CATALOG_WARMER_AGENT = "codex-catalog-warmer"
+CODEX_CATALOG_WARMER_TASK = "codex:catalog-warm"
+CODEX_CATALOG_WARMER_INTERVAL_S = (300, 1200)  # inclusive; Codex's TTL is 3 h
+
+
+def check_codex_catalog_warmer(repo_root: Path) -> list[str]:
+    """The catalog warmer LaunchAgent is declared in config.macos.toml (applied on the Mac host and the Tart VM)."""
+    label = "codex-catalog-warmer"
+    path = repo_root / "unix/home/.config/mise/config.macos.toml"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{label}: cannot read {path.name}: {exc}"]
+    agents = (
+        data.get("bootstrap", {}).get("macos", {}).get("launchd", {}).get("agents", {})
+    )
+    agent = agents.get(CODEX_CATALOG_WARMER_AGENT) if isinstance(agents, dict) else None
+    if not isinstance(agent, dict):
+        return [
+            f"{label}: [bootstrap.macos.launchd.agents.{CODEX_CATALOG_WARMER_AGENT}] not declared in "
+            f"{path.name}; the Codex catalog cache goes stale and lock-step sync pays a ~140 s refetch"
+        ]
+    errors: list[str] = []
+    args = agent.get("args")
+    argv = [str(a) for a in args] if isinstance(args, list) else []
+    program = str(agent.get("program", ""))
+    if CODEX_CATALOG_WARMER_TASK not in argv or "run" not in argv:
+        errors.append(
+            f"{label}: args must run `mise run ... {CODEX_CATALOG_WARMER_TASK}`, got {argv}"
+        )
+    if any(a in ("-l", "-lc", "-il", "--login") for a in argv) or program.endswith(
+        ("bash", "zsh")
+    ):
+        errors.append(
+            f"{label}: must not start a login shell (program {program!r}, args {argv})"
+        )
+    interval = agent.get("start_interval")
+    low, high = CODEX_CATALOG_WARMER_INTERVAL_S
+    if (
+        not isinstance(interval, int)
+        or isinstance(interval, bool)
+        or not low <= interval <= high
+    ):
+        errors.append(
+            f"{label}: start_interval must be an integer in {low}..{high} seconds, got {interval!r}"
+        )
+    if agent.get("keep_alive") or agent.get("keep_alive_on_failure"):
+        errors.append(
+            f"{label}: keep_alive* would respawn a long fetch; use start_interval only"
+        )
+    env = agent.get("environment")
+    env = env if isinstance(env, dict) else {}
+    secretish = [
+        k
+        for k in env
+        if re.search(r"KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL", str(k), re.I)
+    ]
+    if secretish:
+        errors.append(
+            f"{label}: environment must carry no credentials (found credential-like keys {sorted(secretish)})"
+        )
+    for stream in ("stdout_path", "stderr_path"):
+        if "dotfiles-v2/codex-catalog-warm" not in str(agent.get(stream, "")):
+            errors.append(
+                f"{label}: {stream} must log under ~/.local/state/dotfiles-v2/codex-catalog-warm/"
+            )
+    return errors
+
+
 def check_agentsview_pc_only() -> tuple[list[str], str]:
     """AgentsView is served only by the pc hub: no local server on a Mac, and clients never auto-start one."""
     if platform.system() != "Darwin":
@@ -7996,6 +8146,7 @@ ADVISORY_CHECKS = {
     "landed-plan-open-phases": check_landed_plan_open_phases,
     "host-dns": check_host_dns,
     "stale-workaround": check_stale_workaround,
+    "codex-catalog-cache": check_codex_catalog_cache,
 }
 
 # Mixed-severity checks: fail non-zero on hard errors and exit 0 with WARN
@@ -8097,6 +8248,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agentsview-pc-only")
     sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
+    sub.add_parser("codex-catalog-warmer")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
         "gate-baseline",
@@ -8381,6 +8533,13 @@ def main(argv: list[str] | None = None) -> int:
         if not warnings:
             sys.stdout.write(f"codex-daemon-guest: {msg}\n")
         return 0
+    if args.cmd == "codex-catalog-warmer":
+        return _report(
+            "codex-catalog-warmer",
+            check_codex_catalog_warmer(repo_root),
+            "LaunchAgent declared in config.macos.toml (Mac host and Tart VM): every "
+            f"{CODEX_CATALOG_WARMER_INTERVAL_S[0]}-{CODEX_CATALOG_WARMER_INTERVAL_S[1]}s, no login shell, no credentials",
+        )
     if args.cmd == "agentsview-pc-only":
         errs, msg = check_agentsview_pc_only()
         return _report("agentsview-pc-only", errs, msg)

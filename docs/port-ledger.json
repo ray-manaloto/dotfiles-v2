@@ -995,6 +995,20 @@
       "slug": "mac-disk-guard",
       "notes": "Ported after the 2026-12-02 disk-full incident (the sunset monit was stopped on 2026-11-23 and never ported). Thresholds follow fleet-registry.json (85/95%) with the 150/100 GiB floors kept; code in unix/home/.config/mise/lib/disk_watch, docs/disk-watch.md. The sunset nightly-passed and spotlight-spike checks were not carried over (their tasks are not in dotfiles-v2). This row does not settle port-ledger-followups (retire groups 2, 7, 11).",
       "verified": "2026-12-02"
+    },
+    {
+      "id": "ci-buildkit-cache-mounts",
+      "feature": "Hosted Image Build cache mount persistence",
+      "source": {
+        "repo": "other",
+        "path": "reproducible-containers/buildkit-cache-dance/README.md",
+        "sha": "5422eac"
+      },
+      "status": "ported",
+      "location": ".github/workflows/ci.yml",
+      "slug": "build-cache-parity",
+      "notes": "Image Build caches architecture-specific apt archives, apt package indexes (keyed on the apt snapshot pin), and uv archive-v0 payloads with .http/.rev wheel records alongside its existing BuildKit layer cache. mise downloads measured about 2.3 GB per architecture and are not persisted. Empty/incomplete stores are excluded. Mount archives are opportunistic: layer hits can leave a miss empty, so builds do not disable layer reuse only to force a cache warm-up; actions/cache skips saves with no matching files. Keys (v6) are one generation per ISO week per architecture, so the workflow creates at most one entry per store and architecture per week and older weeks age out through GitHub's 7-day eviction.",
+      "verified": "2026-12-04"
     }
   ]
 }

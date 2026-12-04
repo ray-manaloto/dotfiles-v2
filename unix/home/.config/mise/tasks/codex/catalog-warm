@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Refresh Codex's remote plugin catalog cache in the background so lock-step sync never pays the ~140 s refetch"
+set -euo pipefail
+
+# Run by the dev.mise.codex-catalog-warmer LaunchAgent (config.macos.toml) every 10 minutes on the Mac host and the
+# Tart VM. The lib skips while the cache is fresh, holds a lock so runs never overlap, and bounds Codex at 15 minutes
+# (CODEX_CATALOG_WARM_TIMEOUT). State and log: ~/.local/state/dotfiles-v2/codex-catalog-warm/.
+lib="$(cd "$(dirname "$0")/../.." && pwd)/lib/codex_catalog_warm.py"
+exec python3 -I -B "${lib}"
