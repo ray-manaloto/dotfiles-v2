@@ -51,7 +51,8 @@ if [[ ${changed} != 0 ]]; then
 fi
 
 # status hides edits to files flagged assume-unchanged (lowercase) or skip-worktree (S).
-hidden="$(g ls-files -v | grep -c '^[a-zS] ' || true)"
+flags="$(g ls-files -v)"
+hidden="$(printf '%s\n' "${flags}" | grep -c '^[a-zS] ' || true)"
 if [[ ${hidden} != 0 ]]; then
 	say "skipped: ${hidden} files hidden from status (assume-unchanged or skip-worktree)"
 	exit 0

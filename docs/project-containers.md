@@ -119,7 +119,7 @@ revert or bisect in progress, has no modified or untracked files (including edit
 Otherwise it leaves the working tree, branch and local commits untouched (only the remote-tracking refs
 move, from the fetch, which has a 120 second limit) and prints one `project checkout:` line with the
 reason (`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,
-`skipped: rebase-merge in progress`, `skipped: fetch origin failed`, `skipped: origin/main does not exist`,
+`skipped: rebase-merge in progress`, `skipped: 1 files hidden from status (assume-unchanged or skip-worktree)` (any such file skips, so a sparse checkout is never fast-forwarded), `skipped: fetch origin failed`, `skipped: origin/main does not exist`,
 or `skipped: git refused the fast-forward: <git's message>`, for example when an ignored local file would be overwritten) or `already current at <sha>`; a
 fast-forward prints the before and after sha. A skip never fails the sync.
 If bootstrap fails, the workspace stays on the selected revision. Correct the reported
