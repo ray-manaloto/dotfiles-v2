@@ -564,6 +564,12 @@ esac
         assert result.returncode != 0
         assert lease.read_text() == expected
 
+    (state / ".gh-token-keyed").unlink()
+    subprocess.run([writer], env={**env, "usage_force": "false"}, check=True)
+    assert lease.read_text() == expected
+    subprocess.run([writer], env=env, check=True)
+    assert lease.read_text() == env["FIXTURE_VALUE"]
+
 
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     secrets = tmp_path / "agent-secrets"
