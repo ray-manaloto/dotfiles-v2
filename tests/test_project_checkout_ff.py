@@ -117,6 +117,42 @@ def test_edits_hidden_by_index_flags_are_skipped(fx: Fixture, flag: str) -> None
     assert (fx.project / "base").read_text() == "local edit"
 
 
+def test_dirty_submodule_hidden_by_ignore_all_is_skipped(
+    fx: Fixture, tmp_path: Path
+) -> None:
+    sub = tmp_path / "sub"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(sub)], env=ENV, check=True)
+    commit(sub, "s")
+    git(
+        fx.project,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(sub),
+        "vendor",
+    )
+    git(fx.project, "commit", "-qm", "add submodule")
+    git(fx.project, "config", "-f", ".gitmodules", "submodule.vendor.ignore", "all")
+    git(fx.project, "commit", "-qam", "ignore submodule changes")
+    base = git(fx.project, "rev-parse", "HEAD")
+    # Make origin contain the project's commits, so the project is behind and not ahead.
+    git(fx.origin, "pull", "-q", "--no-rebase", "--no-edit", str(fx.project), "main")
+    (fx.project / "vendor/s").write_text("local edit in the submodule")
+    out, head = fx.run()
+    assert out == "project checkout: skipped: dirty (1 files)"
+    assert head == base
+    assert (fx.project / "vendor/s").read_text() == "local edit in the submodule"
+
+
+def test_fetch_does_not_create_tags_or_prune(fx: Fixture) -> None:
+    git(fx.origin, "tag", "v1", fx.tip)
+    out, _ = fx.run()
+    assert out.startswith("project checkout: fast-forwarded main ")
+    assert git(fx.project, "tag", "--list") == ""
+
+
 def test_ahead_is_skipped(fx: Fixture) -> None:
     git(fx.project, "pull", "-q", "--ff-only")
     mine = commit(fx.project, "mine")

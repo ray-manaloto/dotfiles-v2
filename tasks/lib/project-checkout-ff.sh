@@ -17,10 +17,10 @@ short() { printf '%.12s' "$1"; }
 
 # Fetch main by name (never a cached tracking ref): if the remote lost main, this fails.
 # The guest image has timeout; a host without it (the tests on macOS) fetches unbounded.
-fetch() { GIT_TERMINAL_PROMPT=0 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/main:refs/remotes/origin/main"; }
+fetch() { GIT_TERMINAL_PROMPT=0 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q --no-tags --no-prune --no-prune-tags origin "+refs/heads/main:refs/remotes/origin/main"; }
 if command -v timeout >/dev/null; then
 	fetched=false
-	GIT_TERMINAL_PROMPT=0 timeout 120 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/main:refs/remotes/origin/main" && fetched=true
+	GIT_TERMINAL_PROMPT=0 timeout 120 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q --no-tags --no-prune --no-prune-tags origin "+refs/heads/main:refs/remotes/origin/main" && fetched=true
 else
 	fetched=false
 	fetch && fetched=true
@@ -44,7 +44,7 @@ for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply B
 	fi
 done
 
-changed="$(g status --porcelain --untracked-files=all | wc -l | tr -d ' ')"
+changed="$(g status --porcelain --untracked-files=all --ignore-submodules=none | wc -l | tr -d ' ')"
 if [[ ${changed} != 0 ]]; then
 	say "skipped: dirty (${changed} files)"
 	exit 0
