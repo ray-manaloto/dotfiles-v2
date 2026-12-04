@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+#MISE description="Serve a development guest to the Claude app with Claude Code Remote Control (one git worktree per session)"
+#USAGE flag "--target <target>" default="pc" help="Target container: pc or mac"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
+#USAGE flag "-p --project <project>" default="dotfiles-v2" help="dotfiles-v2, or ray-manaloto/<repo> for its project guest proj-<repo> (pc)"
+#USAGE flag "--capacity <n>" default="4" help="Most sessions the server runs at once (1-32)"
+#USAGE flag "--status" help="Report whether the guest's Remote Control server is running, with the end of its log"
+#USAGE flag "--stop" help="Stop the guest's Remote Control server"
+# Runs `claude remote-control --spawn worktree` inside the guest as dev, detached from this
+# shell, so sessions started from the Claude app or claude.ai/code run in the dotfiles-v2
+# image with the guest's tools and privileges (on pc, perf with the host's hardware counters).
+# The server lives as long as the guest; run this again after container:up or container:sync
+# recreates it.
+#
+# Remote Control needs a full claude.ai login: the long-lived CLAUDE_CODE_OAUTH_TOKEN that the
+# guest's `claude` wrapper (agent-secrets/bin/claude) injects cannot open Remote Control sessions.
+# So the server runs the native binary with that token, ANTHROPIC_API_KEY and
+# ANTHROPIC_AUTH_TOKEN removed from its environment, and its sessions inherit that. One-time
+# setup per guest, in an interactive `mise run container:shell` (the server has no terminal, so
+# it cannot show the login or workspace-trust prompts and exits instead):
+#   env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login
+#   env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude remote-control   # answer y to trust, then Ctrl-C
+# The login lives in the guest's *-claude volume, so it survives recreation.
+set -euo pipefail
+
+target="${usage_target:-pc}"
+host="${usage_host:-pc}"
+project="${usage_project:-dotfiles-v2}"
+capacity="${usage_capacity:-4}"
+mode=start
+[[ ${usage_status:-false} == true ]] && mode=status
+if [[ ${usage_stop:-false} == true ]]; then
+	[[ ${mode} == start ]] || {
+		echo "container:rc: --status and --stop are mutually exclusive" >&2
+		exit 1
+	}
+	mode=stop
+fi
+
+case "${project}" in
+dotfiles-v2) rc_name="dotfiles-v2-${target}" ;;
+*/*) rc_name="proj-$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')-${target}" ;;
+*)
+	echo "container:rc: expected dotfiles-v2 or ray-manaloto/<repo>, got '${project}'" >&2
+	exit 1
+	;;
+esac
+if [[ ! ${capacity} =~ ^[1-9][0-9]?$ ]] || ((capacity > 32)); then
+	echo "container:rc: --capacity must be 1-32, got '${capacity}'" >&2
+	exit 1
+fi
+
+# Runs in the guest after container:shell has changed into the project checkout.
+# shellcheck disable=SC2016
+state='d="${HOME}/.local/state/claude-rc"; log="${d}/server.log"; pidf="${d}/server.pid"; mkdir -p "${d}"
+running() { [ -s "${pidf}" ] && kill -0 "$(cat "${pidf}")" 2>/dev/null; }'
+case "${mode}" in
+status)
+	# shellcheck disable=SC2016
+	inner="${state}"'
+if running; then echo "Remote Control server running (pid $(cat "${pidf}"))"; else echo "Remote Control server not running"; fi
+[ -f "${log}" ] && tail -n 20 "${log}"
+running'
+	;;
+stop)
+	# shellcheck disable=SC2016
+	inner="${state}"'
+if running; then kill "$(cat "${pidf}")"; rm -f "${pidf}"; echo "Remote Control server stopped"; else rm -f "${pidf}"; echo "Remote Control server was not running"; fi'
+	;;
+start)
+	# shellcheck disable=SC2016
+	inner="${state}"'
+if running; then echo "Remote Control server already running (pid $(cat "${pidf}"))"; exit 0; fi
+bin="${HOME}/.local/bin/claude"
+[ -x "${bin}" ] || { echo "container:rc: ${bin} is missing in the guest; run mise run bootstrap:claude there" >&2; exit 1; }
+setsid nohup env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN "${bin}" remote-control --name '"'${rc_name}'"' --spawn worktree --capacity '"${capacity}"' </dev/null >"${log}" 2>&1 &
+echo $! >"${pidf}"
+sleep 10
+if running; then echo "Remote Control server running as '"'${rc_name}'"' (pid $(cat "${pidf}")); start sessions from the Claude app or claude.ai/code"; exit 0; fi
+echo "container:rc: the Remote Control server exited; its log follows" >&2
+tail -n 20 "${log}" >&2
+echo "If it needs a login or workspace trust, do the one-time setup in this task'"'"'s header (tasks/container/rc)" >&2
+rm -f "${pidf}"
+exit 1'
+	;;
+esac
+
+exec mise run -q container:shell --target "${target}" --host "${host}" -p "${project}" "${inner}"
