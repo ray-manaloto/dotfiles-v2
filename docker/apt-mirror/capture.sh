@@ -85,8 +85,9 @@ fetch_once() {
 		printf 'capture: apt-helper ran unsandboxed:\n%s\n' "${log}" >&2
 		return 1
 	fi
-	install -D -m 0644 "${stage}/file" "$2"
-	rm -f "${stage}/file"
+	# capture_retry runs this with errexit off, so every step's status is checked by hand.
+	install -D -m 0644 "${stage}/file" "$2" || return 1
+	rm -f "${stage}/file" || return 1
 }
 while IFS= read -r url; do
 	case "${url}" in "${base}"dists/*/InRelease) fetch "${url}" "${root}/${url#"${base}"}" ;; esac

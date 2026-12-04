@@ -1825,13 +1825,30 @@ def _dockerfile_stages(text: str) -> list[tuple[str, str]]:
         ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
     )
     joined = re.sub(r"\\\n\s*", " ", uncommented)
-    stages: list[tuple[str, str]] = []
-    for chunk in re.split(r"^(?=FROM\s)", joined, flags=re.MULTILINE | re.IGNORECASE):
-        if chunk[:4].upper() != "FROM":
+    # Split at FROM lines outside heredoc bodies: a `FROM ...` line inside `RUN <<EOF` is data.
+    chunks: list[list[str]] = []
+    lines = joined.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if re.match(r"FROM\s", line, re.IGNORECASE):
+            chunks.append([line])
             continue
-        head = chunk.splitlines()[0]
-        m = re.search(r"\sAS\s+(\S+)\s*$", head, re.IGNORECASE)
-        stages.append((m.group(1) if m else "", chunk))
+        if chunks:
+            chunks[-1].append(line)
+        for m in re.finditer(r"<<-?(['\"]?)([A-Za-z_]\w*)\1", line):
+            while i < len(lines) and lines[i].strip() != m.group(2):
+                if chunks:
+                    chunks[-1].append(lines[i])
+                i += 1
+            if i < len(lines) and chunks:
+                chunks[-1].append(lines[i])
+            i += 1  # the delimiter
+    stages: list[tuple[str, str]] = []
+    for chunk in chunks:
+        m = re.search(r"\sAS\s+(\S+)\s*$", chunk[0], re.IGNORECASE)
+        stages.append((m.group(1) if m else "", "\n".join(chunk)))
     return stages
 
 
@@ -1988,8 +2005,16 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
             if not _APT_WORK_RE.search(_MOUNT_FLAG_RE.sub(" ", line)):
                 continue
             apt_runs += 1
+            # The mount must be one of the RUN's own flags, not text later in the command.
+            flags = re.match(
+                r"\s*(?:ONBUILD\s+)?RUN((?:\s+--\S+)*)", line, re.IGNORECASE
+            )
+            if _APT_MIRROR_MOUNT not in (flags.group(1).split() if flags else []):
+                errors.append(
+                    f"{label}: stage {stage or '<unnamed>'} apt RUN must bind-mount the apt-mirror "
+                    "stage at /mirror as a RUN flag"
+                )
             for needle, why in (
-                (_APT_MIRROR_MOUNT, "bind-mount the apt-mirror stage at /mirror"),
                 ("apt-sources.sh /", "select the source with apt-sources.sh"),
                 (
                     "apt-sources.sh --final ",
@@ -2023,9 +2048,29 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     else:
         cap = capture.read_text(encoding="utf-8")
         for image in ("ghcr.io/jdx/mise", "ubuntu"):
+            plat = r"^FROM(?:\s+--platform=\S+)?\s+"
             pat = re.compile(
-                rf"^FROM ({re.escape(image)}:\S+@sha256:[0-9a-f]{{64}})\b", re.MULTILINE
+                rf"{plat}({re.escape(image)}:\S+@sha256:[0-9a-f]{{64}})(?=\s|$)",
+                re.MULTILINE | re.IGNORECASE,
             )
+            # Every FROM of the image is digest-pinned in both files.
+            every = re.compile(
+                rf"{plat}({re.escape(image)}[:@\s]\S*|{re.escape(image)}$)",
+                re.MULTILINE | re.IGNORECASE,
+            )
+            for name, txt in (
+                ("docker/ubuntu/Dockerfile", df),
+                ("docker/apt-mirror/Dockerfile", cap),
+            ):
+                loose = sorted(
+                    r
+                    for r in every.findall(txt)
+                    if not re.fullmatch(r"\S+:\S+@sha256:[0-9a-f]{64}", r)
+                )
+                if loose:
+                    errors.append(
+                        f"{label}: {name} FROM {image} is not digest-pinned: {loose}"
+                    )
             want, got = set(pat.findall(df)), set(pat.findall(cap))
             if not want or got != want:
                 errors.append(

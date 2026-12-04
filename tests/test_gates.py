@@ -5883,8 +5883,28 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
     )
     assert any("<64 hex>" in e for e in errors_for(df, f"@sha256:{'ab' * 32}", ""))
     assert any("placeholder" in e for e in errors_for(df, "ab" * 32, "0" * 64))
-    # An apt RUN without the mirror mount, without apt-sources.sh, or without --final.
+    # PR #545 bot findings: the mount only as text after the flags, a FROM-looking heredoc line
+    # that would split the stage, and an unpinned base-image FROM.
     mount = "RUN --mount=type=bind,from=apt-mirror,target=/mirror \\\n    --mount=type=cache,id=apt-cache-llvm"
+    assert any(
+        "as a RUN flag" in e
+        for e in errors_for(
+            df,
+            mount,
+            "RUN --mount=type=cache,id=apt-cache-llvm \\\n    echo --mount=type=bind,from=apt-mirror,target=/mirror; \\\n",
+        )
+    )
+    base = "FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS development"
+    heredoc = base + "\nRUN <<'EOF'\nFROM scratch\napt-get install -y curl\nEOF"
+    assert any("bind-mount" in e for e in errors_for(df, base, heredoc))
+    for unpinned in (
+        "FROM ubuntu:26.10 AS development",
+        "FROM --platform=$BUILDPLATFORM ubuntu AS development",
+    ):
+        assert any("not digest-pinned" in e for e in errors_for(df, base, unpinned)), (
+            unpinned
+        )
+    # An apt RUN without the mirror mount, without apt-sources.sh, or without --final.
     assert any(
         "bind-mount" in e
         for e in errors_for(df, mount, "RUN --mount=type=cache,id=apt-cache-llvm")
