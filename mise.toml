@@ -894,6 +894,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py host-dns"
 timeout = "30s"
 hint = "Check `uptime` and the Tailscale network extension CPU; restart Tailscale if pegged. Details: `mise run doctor:explain host-dns`."
 
+# Warn-only like host-dns.
+[doctor.checks.host-load]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the 1-minute load average is at most 2x the core count; on failure names the busiest worktrees"
+run = "python3 -I -B tasks/py/doctor_checks.py host-load"
+timeout = "60s"
+hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, always deny direct pushes, and never allow one"
 timeout = "60s"

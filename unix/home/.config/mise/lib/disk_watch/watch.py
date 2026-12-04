@@ -37,6 +37,7 @@ from dotfiles_py.generated.disk_watch_schema import (
     DiskSnapshot,
     DiskWriter,
     MonitAlert,
+    ProbeSlow,
 )
 from dotfiles_py.time_ns import now_ns_pair
 
@@ -156,6 +157,63 @@ def alert(
     )
     failed = [f"notification: {unsent}"] * bool(unsent) + [
         f"monit-alert.json: {unwritten}"
+    ] * bool(unwritten)
+    return record, failed
+
+
+QUIET_NS = 4 * 3600 * 1_000_000_000
+
+
+def probe_slow(
+    env: dict[str, str],
+    folder: Path,
+    osascript: str = OSASCRIPT,
+    *,
+    load: float | None = None,
+    cores: int | None = None,
+) -> tuple[ProbeSlow, list[str]]:
+    """A monit program check (disk:log) timed out or was killed: the host is overloaded, the disk is not filling.
+    Records probe-slow.json every time, but posts the (differently titled) notification at most once per QUIET_NS,
+    so a sustained overload gives one warning, not one per minute. Returns the record and failures."""
+    service = env.get("MONIT_SERVICE") or "monit"
+    description = env.get("MONIT_DESCRIPTION") or "a probe was killed or timed out"
+    if load is None:
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            load = 0.0
+    cores = cores or os.cpu_count() or 1
+    ts, ns = now_ns_pair()
+    target = folder / "probe-slow.json"
+    previous: ProbeSlow | None = None
+    with contextlib.suppress(OSError, ValueError):
+        previous = ProbeSlow.model_validate_json(target.read_text())
+    last = previous.last_notified_unix_ns if previous else None
+    occurrences = (previous.occurrences if previous else 0) + 1
+    quiet = last is not None and 0 <= ns - last < QUIET_NS
+    unsent: str | None = None
+    if not quiet:
+        unsent = notify(
+            f"probe slow ({service})",
+            f"{description}; load average {load:.0f} on {cores} cores. The host is overloaded; "
+            "the disk is not filling (see monit-alert.json for real disk alerts).",
+            osascript,
+        )
+    notified = not quiet and unsent is None
+    record = ProbeSlow(
+        timestamp=ts,
+        timestamp_unix_ns=ns,
+        service=service,
+        description=description,
+        load_average_1m=load,
+        cores=cores,
+        occurrences=1 if notified else occurrences,
+        notified=notified,
+        last_notified_unix_ns=ns if notified else last,
+    )
+    unwritten = write_atomic(target, record.model_dump_json() + "\n")
+    failed = [f"notification: {unsent}"] * bool(unsent) + [
+        f"probe-slow.json: {unwritten}"
     ] * bool(unwritten)
     return record, failed
 

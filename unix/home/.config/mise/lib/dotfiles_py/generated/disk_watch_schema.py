@@ -3,7 +3,15 @@
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+)
 
 from .common import envelope_schema
 
@@ -164,6 +172,50 @@ class MonitAlert(BaseModel):
     notified: StrictBool
     """
     True when the macOS notification was posted.
+    """
+
+
+class ProbeSlow(BaseModel):
+    """
+    The last probe-slow warning, as monit:probe-slow records it: a monit program check (disk:log) timed out or was killed, which says the host is overloaded, not that the disk is filling.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    timestamp: Annotated[
+        StrictStr,
+        Field(
+            examples=["20261123T154500.000123456-0600"],
+            pattern="^[0-9]{8}T[0-9]{6}\\.[0-9]{9}(?:Z|[+-][0-9]{4})$",
+        ),
+    ]
+    """
+    Zero-padded 9-decimal-place local/UTC nanosecond timestamp (YYYYmmddTHHMMSS.NNNNNNNNN±HHMM).
+
+    Example: '20261123T154500.000123456-0600'
+    """
+    timestamp_unix_ns: Annotated[StrictInt, Field(ge=0)]
+    """
+    Epoch nanoseconds from time.time_ns().
+    """
+    service: Annotated[StrictStr, Field(min_length=1)]
+    description: Annotated[StrictStr, Field(min_length=1)]
+    load_average_1m: Annotated[StrictFloat, Field(ge=0.0)]
+    cores: Annotated[StrictInt, Field(ge=1)]
+    occurrences: Annotated[StrictInt, Field(ge=1)]
+    """
+    Probe-slow events since the last notification, this one included.
+    """
+    notified: StrictBool
+    """
+    True when this event posted the notification; at most one per quiet window (4 hours).
+    """
+    last_notified_unix_ns: StrictInt | None
+    """
+    When the notification last went out; null when none has.
     """
 
 

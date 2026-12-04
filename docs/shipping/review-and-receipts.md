@@ -44,7 +44,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
-      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently.
+      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
       receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.

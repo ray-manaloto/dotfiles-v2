@@ -34,6 +34,17 @@ def alert_cmd() -> int:
     return 0
 
 
+@app.command(name="probe-slow")
+def probe_slow_cmd() -> int:
+    """Warn (at most once per 4 hours) that a monit probe was killed: the host is overloaded, not the disk."""
+    record, failed = watch.probe_slow(dict(os.environ), watch.state_dir())
+    sys.stdout.write(record.model_dump_json() + "\n")
+    if failed:
+        sys.stderr.write("monit:probe-slow: " + "; ".join(failed) + "\n")
+        return 1
+    return 0
+
+
 @app.command(name="log")
 def log_cmd() -> int:
     """Append one sample of free space and the biggest writers to samples.jsonl."""

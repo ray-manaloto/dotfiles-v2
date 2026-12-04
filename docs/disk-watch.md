@@ -27,8 +27,10 @@ The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB 
 | `space usage >= 85 %` | `monit:alert` | every 240 cycles (4 h) |
 | `space usage >= 95 %` | `monit:alert`, `disk:snapshot` | every 60 and 30 cycles |
 | `space free < 150 GB`, `< 100 GB` | `monit:alert` (and `disk:snapshot` under 100) | every 240 (and 30) cycles |
-| `check program disk-log` | `disk:log` every cycle; `monit:alert` if it fails | every 240 cycles |
+| `check program disk-log` | `disk:log` every cycle (task file run directly, 90 s timeout); `monit:alert` if it exits 1; `monit:probe-slow` (status above 1, which includes the timeout kill, status 9) | every 240 cycles |
 | `swap usage > 25% for 5 cycles` | `monit:alert` (swap lives on the data volume; it held 40 GB on 2026-12-02) | every 240 cycles |
+
+A timeout or kill of `disk:log` means the host is overloaded, not that the disk is filling (2026-12-04: seven kills at load 120 on 12 cores raised seven disk alerts at 81% used). `monit:probe-slow` posts a differently titled warning at most once per 4 hours and records `probe-slow.json` (load average, cores, events since the last warning); the doctor's `host-load` check warns when the 1-minute load exceeds twice the cores and names the busiest worktrees. `py:test`, the hk pytest steps and the pre-push pytest run inside a shared `gate:slot` lane (`DOTFILES_GATE_NO_AUTO_SLOT=1` opts out), so concurrent agents cannot each start a full-core `-n auto`.
 
 monit's `GB` is 1024^3 bytes. Its `space free` is `f_bavail`, the space a normal user can write
 (`src/device/sysdep_DARWIN.c`). Its percent can differ from `df`'s `used/(used+avail)` by the volume's reserved blocks.

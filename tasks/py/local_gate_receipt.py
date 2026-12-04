@@ -95,6 +95,22 @@ def matches(receipt: Path, head: str) -> bool:
         return False
 
 
+def slotted(command: list[str]) -> list[str]:
+    """Run pytest inside a shared gate:slot lane unless one is already held (or CI).
+
+    A bare `uv run pytest -n auto` (a targeted `py:test`, a pre-commit hook) used every core regardless of how many
+    other agents were testing; five concurrent runs took the Mac to a load of 120 on 12 cores. gate_slot caps the
+    lanes and sets PYTEST_XDIST_AUTO_NUM_WORKERS for `-n auto`. DOTFILES_GATE_NO_AUTO_SLOT=1 opts out."""
+    if (
+        os.environ.get("DOTFILES_GATE_HELD")
+        or os.environ.get("CI")
+        or os.environ.get("DOTFILES_GATE_NO_AUTO_SLOT") == "1"
+    ):
+        return command
+    gate = Path(__file__).resolve().with_name("gate_slot.py")
+    return [sys.executable, "-I", "-B", str(gate), "--label", "py:test", "--", *command]
+
+
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
     command = [
         "uv",
@@ -123,18 +139,18 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         )
     ):
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            slotted(command), close_fds=False, check=False, cwd=repo_root
         ).returncode
     head = clean_head(repo_root)
     if not head or hidden_input_error(repo_root):
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            slotted(command), close_fds=False, check=False, cwd=repo_root
         ).returncode
     try:
         lock = receipt.with_suffix(".lock").open("a")
     except OSError:
         return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
+            slotted(command), close_fds=False, check=False, cwd=repo_root
         ).returncode
     with lock:
         try:
@@ -145,14 +161,16 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             )
         except OSError:
             return subprocess.run(
-                command, close_fds=False, check=False, cwd=repo_root
+                slotted(command), close_fds=False, check=False, cwd=repo_root
             ).returncode
         if matches(receipt, head) and clean_head(repo_root) == head:
             sys.stdout.write(f"Full pytest already passed for {head}.\n")
             return 0
         env = os.environ.copy()
         env.pop("UV_WORKING_DIR", None)
-        subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
+        subprocess.run(
+            slotted(command), close_fds=False, check=True, cwd=repo_root, env=env
+        )
         if clean_head(repo_root) != head:
             sys.exit(
                 "Worktree or HEAD changed during pytest. Run it on the new clean head."
