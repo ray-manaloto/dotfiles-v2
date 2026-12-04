@@ -457,10 +457,30 @@ Scratch under `/tmp` and `/var/tmp` (tmpfs on pc) goes into the same home Trash
 with the same `.trashinfo`, as the failsafe the
 [freedesktop Trash spec](https://specifications.freedesktop.org/trash/1.0/)
 allows (section 2, trashing other partitions "into the home trash directory").
-Across filesystems the script copies the tree, compares every entry and file
+Across filesystems the script copies the tree (mode, times and extended attributes included), compares every entry and file
 byte, and removes the source only after the copy matches; a failed copy leaves
 the source in place. A per-volume `/tmp/.Trash-$uid` would vanish with the
-tmpfs, so it is not used. Quote the path. If your shell expands `~` to the local home, the
+tmpfs, so it is not used.
+
+The script holds the target by directory file descriptors rather than by path. It
+opens each component from the allowed root (`$HOME`, `/tmp` or `/var/tmp`) with
+`O_DIRECTORY|O_NOFOLLOW` and does every stat, rename, read and unlink with `dir_fd=`
+(`os.fwalk` for the copy and the verify, `os.scandir(fd)` for the removal). It records the device and inode of each
+ancestor and of the target, and re-checks them immediately before the rename and
+before it removes the source after a cross-device copy. If an ancestor or the
+target was swapped in between, it aborts with `identity changed`. The by-name rename is
+itself followed by a check that the arrival in the Trash is the pinned object; if not, it is
+moved back; if that move back fails, the object stays in the Trash with its `.trashinfo` and
+the error names it.
+The rename never overwrites: on Linux it uses `renameat2(RENAME_NOREPLACE)` and fails closed
+where that is unavailable (only non-Linux development machines fall back to a check). A
+cross-device source that changes after the verified copy stays in place and the copy stays in
+the Trash. The removal deletes only entries (by device and inode) that were present when the
+copy started; anything added or replaced afterwards is left and reported as `not part of the
+verified copy`. A concurrent writer can still race the single unlink of an entry between its
+check and its removal; the source tree is not isolated during the copy.
+
+Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
 
 Agents use this task because dcg blocks `ssh pc 'mv ... Trash'`. See
