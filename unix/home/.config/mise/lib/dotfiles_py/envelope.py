@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.common.envelope_schema import (
     CommonErrorCode,
     CommonReturnCode,
     EnvelopeMetadata,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Verify live state, checkout drift from origin/main, isolation, symlinks, tools, Claude Code, OpenCode, ZCode, Tailscale SSH, and project doctor across pc, mac, and vm"
+#MISE description="Verify live state, checkout drift from origin/main, runtime settings, symlinks, tools, Claude Code, OpenCode, ZCode, Tailscale SSH, and project doctor across pc, mac, and vm"
 #USAGE flag "--target <target>" default="all" help="Environment to check: mac-host, pc-host, mac-ctr, pc-ctr, vm, or all (pc and mac alias the containers)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--smoke" help="Run live Claude Code, OpenCode, and ZCode prompt tests across requested targets plus the host quota-gated 6-harness smoke (`mise run env:smoke`)"
@@ -138,6 +138,16 @@ PROBE
 # Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
 # unexpanded `~` entry. An empty probe result, a shell that printed no PATH or timed out, and a
 # guest without `timeout` are each a WARN that names what could not be read.
+# Count missing-tool rows in `mise ls --missing` output: non-empty lines that are not the header.
+# A here-string adds a trailing newline, so empty output must not count as one blank row.
+count_missing_tools() {
+	local out="$1"
+	[[ -z ${out} ]] && {
+		echo 0; return
+	}
+	grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${out}" || true
+}
+
 path_rows() {
 	local label="$1" out="$2" kind st dups tilde
 	if [[ -z ${out} ]]; then
@@ -229,18 +239,14 @@ check_container() {
 	check_drift "${label}" "mise run container:sync --target ${label} --ref main" \
 		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
 
-	local profile_dir
-	profile_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
-	if ! python3 -I -B "${profile_dir}/../../tasks/py/debugger_profile.py" --validate "${profile_dir}/seccomp.json"; then
-		fail_row "${label}" "cannot verify the reference debugger policy in this checkout"
+	local policy_dir
+	policy_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
+	if ! "${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}},"Hostname":{{json .Config.Hostname}}}}' "${name}" |
+		jq -L "${policy_dir}" -e --arg target "${label}" 'include "host-equivalent"; matches_development_container($target == "pc")' >/dev/null; then
+		fail_row "${label}" "cannot verify host-equivalent privilege, namespace, mount or device settings; coordinate recreation with mise run container:up --target ${label}"
 		return
 	fi
-	if ! "${dcmd[@]}" container inspect --format '{"HostConfig":{{json .HostConfig}},"Config":{"Labels":{{json .Config.Labels}}}}' "${name}" |
-		jq -L "${profile_dir}" -e --arg target "${label}" --slurpfile profile "${profile_dir}/seccomp.json" 'include "debugger-profile"; matches_development_container($profile; $target == "pc")' >/dev/null; then
-		fail_row "${label}" "cannot verify debugger, namespace or device settings; coordinate recreation with mise run container:up --target ${label}"
-		return
-	fi
-	pass_row "${label}" "pinned debugger profile, SYS_PTRACE, PERFMON, namespaces and device settings verified"
+	pass_row "${label}" "privileged, unconfined seccomp/AppArmor, host pid/ipc/net/cgroup, kernel-fs binds, hostname entry and device settings verified"
 
 	init_enabled="$("${dcmd[@]}" container inspect --format '{{.HostConfig.Init}}' "${name}")"
 	if [[ ${init_enabled} != "true" ]]; then
@@ -298,8 +304,8 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	if ! version_ge "${mise_ver}" "2026.12.0"; then
-		fail_row "${label}" "mise=${mise_ver} (< 2026.12.0)"
+	if ! version_ge "${mise_ver}" "2026.12.2"; then
+		fail_row "${label}" "mise=${mise_ver} (< 2026.12.2)"
 		return
 	fi
 
@@ -309,7 +315,11 @@ check_container() {
 		return
 	fi
 
-	missing_cnt="$("${dcmd[@]}" exec -w /workspace "${name}" mise ls --missing | grep -vc '^Tool[[:space:]]' || true)"
+	if ! missing_out="$("${dcmd[@]}" exec -w /workspace "${name}" mise ls --missing)"; then
+		fail_row "${label}" "mise ls --missing failed"
+		return
+	fi
+	missing_cnt="$(count_missing_tools "${missing_out}")"
 	if [[ ${missing_cnt} -ne 0 ]]; then
 		fail_row "${label}" "mise ls --missing reported ${missing_cnt} missing tools"
 		return
@@ -339,7 +349,7 @@ check_container() {
 test -s /run/agent-secrets/claude-oauth-token
 test -n "${CLAUDE_CODE_OAUTH_TOKEN:-}"
 cpath="$(command -v claude)"
-test "${cpath}" = "/home/dev/.local/bin/claude"
+test "${cpath}" = "/home/dev/.config/agent-secrets/bin/claude"
 cver="$(claude --version </dev/null | awk '{print $1}')"
 claude doctor </dev/null 2>&1 | grep -Fq "Running: native"
 test -w /home/dev/.local/share/opencode
@@ -386,7 +396,7 @@ for _sk in agy-session-ops aube communique flint fnox herdr-roll hk-configure hk
 	test -f "/home/dev/.agents/skills/${_sk}/SKILL.md"
 	test -f "/home/dev/.claude/skills/${_sk}/SKILL.md"
 done
-mise -C ~ doctor --json | python3 -c 'import json, sys; d = json.load(sys.stdin); assert not d.get("errors") and not d.get("warnings"), d'
+mise -C ~ doctor --json | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
 vb_status="unconfigured"
 if [ -r /home/dev/.config/board/env.sh ]; then
 	/home/dev/.local/bin/vb whoami </dev/null >/dev/null
@@ -440,7 +450,7 @@ CONTAINER
 		return
 	fi
 
-	pass_row "${label}" "${arch}, Privileged=false, container=docker, mise=${mise_ver}, ${hk_ver}, ${claude_out}, tailscale-ssh=OK, 0 missing tools"
+	pass_row "${label}" "${arch}, Privileged=true, container=docker, mise=${mise_ver}, ${hk_ver}, ${claude_out}, tailscale-ssh=OK, 0 missing tools"
 }
 
 check_vm() {
@@ -453,6 +463,8 @@ check_vm() {
 		fail_row "vm" "Tart VM ${vm_name} is not running"
 		return
 	fi
+
+	printf 'N/A   %-6s  unsupported-on-target: Linux hardware perf, rr and eBPF on macOS Tart\n' vm
 
 	# shellcheck disable=SC2016
 	check_drift "vm" "mise run vm:sync --ref main" \
@@ -514,7 +526,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.0" "${mv}" | sort -V | head -n 1)" = "2026.12.0"
+test "$(printf '%s\n%s\n' "2026.12.2" "${mv}" | sort -V | head -n 1)" = "2026.12.2"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
@@ -525,18 +537,22 @@ test "${link_oc}" = "${want_oc}"
 link_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/opencode/AGENTS.md")"
 want_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/opencode/AGENTS.md")"
 test "${link_oc_agents}" = "${want_oc_agents}"
-miss="$(mise -C "${HOME}/dev/dotfiles-v2" ls --missing | grep -vc '^Tool[[:space:]]' || true)"
+miss_out="$(mise -C "${HOME}/dev/dotfiles-v2" ls --missing)"
+miss=0
+if [[ -n ${miss_out} ]]; then
+  miss="$(grep -v -c -e '^Tool[[:space:]]' -e '^[[:space:]]*$' <<<"${miss_out}" || true)"
+fi
 test "${miss}" -eq 0
 if ! doctor_out="$(mise -C "${HOME}/dev/dotfiles-v2" doctor project 2>&1)"; then
   printf '%s\n' "${doctor_out}" >&2
   exit 1
 fi
-/bin/bash -lc 'mise -C ~ doctor --json' | python3 -c 'import json, sys; d = json.load(sys.stdin); assert not d.get("errors") and not d.get("warnings"), d'
-/bin/zsh -lc 'mise -C ~ doctor --json' | python3 -c 'import json, sys; d = json.load(sys.stdin); assert not d.get("errors") and not d.get("warnings"), d'
+/bin/bash -lc 'mise -C ~ doctor --json' | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
+/bin/zsh -lc 'mise -C ~ doctor --json' | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
 hv="$(hk --version)"
 test -s "/Volumes/My Shared Files/agent-secrets/claude-oauth-token"
 cpath="$(/bin/bash -lc 'command -v claude')"
-test "${cpath}" = "${HOME}/.local/bin/claude"
+test "${cpath}" = "${HOME}/.config/agent-secrets/bin/claude"
 cver="$(/bin/bash -lc 'claude --version </dev/null' | awk '{print $1}')"
 /bin/bash -lc 'claude doctor </dev/null' 2>&1 | grep -Fq 'Running: native'
 /bin/bash -lc 'test -n "${CLAUDE_CODE_OAUTH_TOKEN:-}"'

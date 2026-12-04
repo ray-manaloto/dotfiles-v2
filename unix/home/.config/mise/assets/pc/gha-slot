@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # gha-slot: one-job GitHub Actions runner slots in fresh containers on the PC.
-# Installed at /usr/local/sbin/gha-slot; source of truth cpp-standard docs/standard/gha-runner/gha-slot.
+# Installed at /usr/local/sbin/gha-slot from the dotfiles-v2 pc bootstrap assets.
 #
-#   gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-verified]
+#   gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-id N | --group-verified]
 #                                  add a slot to the config (backup first, atomic replace), then dry-run it;
 #                                  enabling it stays separate: systemctl enable --now gha-slot@<name>.service;
 #                                  removing a slot is a manual step (README: "Retire a slot")
@@ -13,9 +13,11 @@
 #                                  checkout dir for testing) into the slot's tools volume
 #   gha-slot wipe <slot>           delete the slot's tools and sccache volumes (rebuilt on the next job)
 #   gha-slot dry-run <slot>        print the docker command a job would use (no GitHub, nothing started)
-#   gha-slot compiler-once <run-id> <sha> --group-verified  one protected-main CPP compiler qualification
-#   gha-slot once <slot>           warm, then register one single-use (JIT) runner, run one job, clean up
+#   gha-slot once <slot>           register one single-use (JIT) runner, run one job, clean up
+#                                  (warms legacy slots; toolchains must be warmed and qualified separately)
 #   gha-slot run <slot>            loop `once` forever (what gha-slot@<slot>.service runs)
+#   gha-slot budget-check [--memory-cap SIZE]
+#                                  project configured and live runner memory against the current or planned slice cap
 #
 # Config: /etc/gha-runner/runner.json (override with GHA_RUNNER_CONFIG). Auth: a GitHub App JWT -> a 1-hour
 # installation token -> a single-use JIT runner config; nothing is written to disk and no token is printed.
@@ -39,6 +41,8 @@ SELF="$(realpath "$0")" # for the fresh-process dry-run of a candidate config
 DIR="$(dirname "$CONF")"
 STATE=/var/lib/gha-runner
 NET=gha-jobs NET_SUBNET=172.30.0.0/24
+TOOLCHAINS_WORKFLOW='ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main'
+TOOLCHAINS_HOOK=/etc/gha-runner/toolchains-admit.sh
 # The host resolves through the router and Tailscale (both blocked for jobs), so jobs use public resolvers.
 DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
 
@@ -48,19 +52,40 @@ cfg() { jq -er "$1" "$CONF"; }
 slotval() { jq -r --arg s "$SLOT" --arg k "$1" '(.slots[$s][$k] // .defaults[$k]) // empty' "$CONF"; }
 
 load_slot() {
+  local has_group
   SLOT="${1:?slot name}"
   [ -r "$CONF" ] || die "cannot read $CONF"
-  jq -e . "$CONF" >/dev/null 2>&1 || die "$CONF does not parse; fix it or restore a runner.json.bak-* first"
+  jq -se 'length == 1 and (.[0] | type == "object")' "$CONF" >/dev/null 2>&1 ||
+    die "$CONF must contain one configuration object; fix it or restore a runner.json.bak-* first"
   jq -e --arg s "$SLOT" '.slots[$s]' "$CONF" >/dev/null || die "no slot '$SLOT' in $CONF"
   OWNER=$(cfg .github.owner)
   REPO=$(jq -er --arg s "$SLOT" '.slots[$s].repo' "$CONF")
+  has_group=$(jq -r --arg s "$SLOT" '.slots[$s] | has("group_id")' "$CONF") || die "cannot inspect slot group policy"
   IMAGE=$(cfg .image)
   CPUS=$(slotval cpus); MEM=$(slotval memory); PIDS=$(slotval pids_limit); SHM=$(slotval shm_size)
   MAXMIN=$(slotval max_job_minutes); SCSIZE=$(slotval sccache_size); SCSIZE=${SCSIZE:-20G}
   MAXAGE=$(slotval cache_max_age_days); MAXAGE=${MAXAGE:-7}
   SCOPE=$(slotval scope); SCOPE=${SCOPE:-org}
   APP=$(slotval app); APP=${APP:-main}
-  LABELS=$(jq -er --arg s "$SLOT" '((.defaults.labels // []) + (.slots[$s].labels_extra // [])) | unique | join(",")' "$CONF")
+  LABELS=$(jq -er --arg s "$SLOT" --arg r "$REPO" '
+    ((.defaults.labels // []) + (.slots[$s].labels_extra // [])) as $labels
+    | if ($r | ascii_downcase) == "toolchains" then
+        ($labels | map(select(ascii_downcase != "toolchains-build-v1")) | unique + ["toolchains-build-v1"])
+      else $labels | unique
+      end
+    | join(",")
+  ' "$CONF") || die "cannot compute runner labels"
+  GROUP_ID=1
+  # A dedicated-group marker is valid only with the matching repository and scope.
+  # Include the canonical slot name so a corrupted repo/group field cannot fall back
+  # to the shared default group. Never inherit a shared group for marked slots.
+  if [[ "${SLOT,,}" == toolchains || "${REPO,,}" == toolchains || "$has_group" == true ]]; then
+    [[ "$SLOT" == toolchains && "$OWNER/$REPO" == ray-manaloto/toolchains && "$SCOPE" == org ]] || die "toolchains requires its dedicated organization runner group"
+    [[ "$MAXMIN" =~ ^[1-9][0-9]{0,4}$ ]] || die "toolchains requires a positive runner timeout in minutes"
+    GROUP_ID=$(jq -er --arg s "$SLOT" '.slots[$s].group_id | numbers | select(. == floor and . > 1)' "$CONF") || die "toolchains requires --group-id for its dedicated group"
+  elif [[ ",${LABELS,,}," == *,toolchains-build-v1,* ]]; then
+    die "toolchains-build-v1 is reserved for the toolchains repository"
+  fi
   TOOLS="gha-tools-$SLOT"; SCC="gha-sccache-$SLOT"
   # Optional pinned CPU list (e.g. "0-9"): then nproc inside the job reports the real count.
   CPUSET=$(slotval cpuset)
@@ -76,10 +101,14 @@ load_slot() {
 
 limits() { # resource and security limits shared by job, warm and test containers
   # USER: docker sets HOME but not USER, and repo configs may read it (dotfiles' mise.toml uses {{ env.USER }}).
-  printf '%s\n' --cpus "$CPUS" --memory "$MEM" --memory-swap "$MEM" --pids-limit "$PIDS" --shm-size "$SHM" \
+  printf '%s\n' --cgroup-parent ghajobs.slice --cpus "$CPUS" --memory "$MEM" --memory-swap "$MEM" --pids-limit "$PIDS" --shm-size "$SHM" \
     --cap-drop ALL --security-opt no-new-privileges -u 1001:1001 -e USER=runner
   [ -n "$CPUSET" ] && printf '%s\n' --cpuset-cpus "$CPUSET"
   return 0
+}
+
+volume_helper_limits() { # ownership helpers only chown or stat two volume roots
+  printf '%s\n' --cpus 1 --memory 512m --memory-swap 512m --pids-limit 64 --shm-size 64m
 }
 
 job_args() {
@@ -92,6 +121,9 @@ job_args() {
     -e CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" -e CTEST_PARALLEL_LEVEL="$JOBS" -e MAKEFLAGS="-j$JOBS" \
     -e SCCACHE_CACHE_SIZE="$SCSIZE" -e CMAKE_C_COMPILER_LAUNCHER=sccache -e CMAKE_CXX_COMPILER_LAUNCHER=sccache
   limits
+  if [[ "$REPO" == toolchains ]]; then
+    printf '%s\n' --mount "type=bind,src=$TOOLCHAINS_HOOK,dst=$TOOLCHAINS_HOOK,readonly" -e "ACTIONS_RUNNER_HOOK_JOB_STARTED=$TOOLCHAINS_HOOK"
+  fi
 }
 
 netguard() { # fail closed: no job or warm container starts unless the jobs network is fenced off
@@ -100,28 +132,92 @@ netguard() { # fail closed: no job or warm container starts unless the jobs netw
   iptables -t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP 2>/dev/null \
     || iptables -t mangle -I FORWARD 1 -i br-gha -o tailscale0 -j DROP \
     || die "cannot install the br-gha tailnet block"
-  [ "$(docker network inspect -f '{{index .Options "com.docker.network.bridge.name"}}' "$NET" 2>/dev/null)" = br-gha ] \
-    || die "network $NET is not on bridge br-gha; remove it (docker network rm $NET) and retry"
-  [ "$(iptables -S DOCKER-USER 2>/dev/null | grep -c -- '-i br-gha .*ufw-docker-logging-deny')" -ge 6 ] \
-    || die "ufw's 6 br-gha drops are missing from DOCKER-USER (see ufw-gha-jobs.rules); refusing to start jobs"
-  iptables -S ufw-before-input 2>/dev/null | grep -q -- '-i br-gha .*-j DROP' \
+  local network_rules
+  network_rules=$(docker network inspect "$NET" 2>/dev/null) || die "cannot inspect network $NET"
+  printf '%s\n' "$network_rules" | jq -e --arg n "$NET" --arg subnet "$NET_SUBNET" '
+    length == 1 and .[0].Name == $n and .[0].Driver == "bridge" and
+    .[0].Internal == false and .[0].EnableIPv6 == false and
+    .[0].Options["com.docker.network.bridge.name"] == "br-gha" and
+    ([.[0].IPAM.Config[]?.Subnet] == [$subnet])
+  ' >/dev/null 2>&1 || die "network $NET has unexpected bridge, subnet, or IPv6 settings"
+
+  # Check every declared private, shared, link-local, and multicast destination rule as an exact
+  # DOCKER-USER entry. A count can be fooled by a duplicate hiding one missing destination.
+  local docker_user_rules last_return
+  docker_user_rules=$(iptables -S DOCKER-USER 2>/dev/null) || die "cannot inspect DOCKER-USER"
+  last_return=$(printf '%s\n' "$docker_user_rules" | grep -nFx -- '-A DOCKER-USER -j RETURN' | head -n 1 | cut -d: -f1)
+  [[ "$last_return" =~ ^[0-9]+$ ]] || die "DOCKER-USER lacks its terminal RETURN"
+  for destination in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4; do
+    iptables -C DOCKER-USER -i br-gha -m conntrack --ctstate NEW -d "$destination" -j ufw-docker-logging-deny 2>/dev/null \
+      || die "ufw forward rule is missing from DOCKER-USER for $destination"
+    local rule_line
+    rule_line=$(printf '%s\n' "$docker_user_rules" | awk -v destination="$destination" '
+      $1 == "-A" && $2 == "DOCKER-USER" {
+        if ($0 == "-A DOCKER-USER -j RETURN" && !terminal) terminal = NR
+        iface = module = state = dest = target = 0
+        for (i = 3; i < NF; i++) {
+          if ($i == "-i" && $(i + 1) == "br-gha") iface = 1
+          if ($i == "-m" && $(i + 1) == "conntrack") module = 1
+          if ($i == "--ctstate" && $(i + 1) == "NEW") state = 1
+          if ($i == "-d" && $(i + 1) == destination) dest = 1
+          if ($i == "-j" && $(i + 1) == "ufw-docker-logging-deny") target = 1
+        }
+        if (iface && module && state && dest && target) foundline = NR
+      }
+      END { if (foundline && terminal && foundline < terminal) print "effective" }
+    ')
+    [[ "$rule_line" == effective ]] || die "ufw forward rule for $destination is not effective before DOCKER-USER returns"
+  done
+  iptables -C ufw-before-input -i br-gha -m conntrack --ctstate NEW -j DROP 2>/dev/null \
     || die "ufw's br-gha host-input drop is missing (see ufw-gha-jobs.rules); refusing to start jobs"
 }
 
+check_service_fence() { # mirror gha-slot@.service's ExecStartPre checks; direct once must fail closed too
+  /usr/bin/systemctl is-active --quiet gha-fence.service \
+    || die "gha-fence.service is not active; refusing to register a runner"
+  /usr/bin/iptables -t mangle -C INPUT -i br-gha -m conntrack --ctstate NEW -j DROP 2>/dev/null \
+    || die "IPv4 br-gha host-input fence is missing; refusing to register a runner"
+  /usr/bin/iptables -t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP 2>/dev/null \
+    || die "IPv4 br-gha tailnet fence is missing; refusing to register a runner"
+  /usr/bin/ip6tables -t mangle -C INPUT -i br-gha ! -p ipv6-icmp -m conntrack --ctstate NEW -j DROP 2>/dev/null \
+    || die "IPv6 br-gha host-input fence is missing; refusing to register a runner"
+}
+
 ensure_volumes() {
-  local v
+  local v quota period memory budget=/sys/fs/cgroup/ghajobs.slice
+  local -a helper_limits=()
+  mapfile -t helper_limits < <(volume_helper_limits)
+  # A missing slice file can otherwise yield an unlimited implicit slice. Check the kernel's
+  # actual limits, including on manual warm/exec runs outside gha-slot@.service.
+  [[ $(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}') == 'systemd 2' ]] || die "runner budget requires Docker with systemd cgroup v2"
+  systemctl start ghajobs.slice || die "cannot activate the runner budget"
+  read -r quota period < "$budget/cpu.max" || die "cannot read the CPU quota"
+  read -r memory < "$budget/memory.max" || die "cannot read the memory budget"
+  [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ && $memory =~ ^[0-9]+$ ]] &&
+    (( period > 0 && quota > 0 && quota <= 12 * period && memory > 0 && memory <= 32 * 1024**3 )) &&
+    [[ $(<"$budget/memory.swap.max") == 0 ]] || die "runner budget exceeds 12 CPUs, 32 GiB RAM or zero swap"
   # Jobs and warm run on their own bridge (br-gha). The PC's ufw rules (/etc/ufw/after.rules, before.rules) drop
   # its new connections to LAN, tailnet, link-local and multicast ranges and to the host itself: internet only.
   docker network inspect "$NET" >/dev/null 2>&1 || docker network create --driver bridge --subnet "$NET_SUBNET" \
     -o com.docker.network.bridge.name=br-gha "$NET" >/dev/null
   netguard
   for v in "$TOOLS" "$SCC"; do
-    docker volume inspect "$v" >/dev/null 2>&1 && continue
-    docker volume create "$v" >/dev/null
-    docker run --rm -e container=docker --network none -u 0 -v "$v:/v" --entrypoint sh "$IMAGE" -c 'chown 1001:1001 /v'
+    local created=0 owner
+    if ! docker volume inspect "$v" >/dev/null 2>&1; then
+      docker volume create "$v" >/dev/null || die "cannot create runner volume $v"
+      created=1
+    fi
+    if (( created )); then
+      if ! docker run --rm -e container=docker --cgroup-parent ghajobs.slice "${helper_limits[@]}" --network none -u 0 -v "$v:/v" --entrypoint sh "$IMAGE" -c 'chown 1001:1001 /v'; then
+        docker volume rm -f "$v" >/dev/null 2>&1 || echo "gha-slot: failed to remove incompletely initialized volume $v" >&2
+        die "cannot initialize runner volume $v ownership"
+      fi
+    fi
+    owner=$(docker run --rm -e container=docker --cgroup-parent ghajobs.slice "${helper_limits[@]}" --network none -u 0 -v "$v:/v:ro" --entrypoint sh "$IMAGE" -c 'stat -c %u:%g /v') || die "cannot verify runner volume $v ownership"
+    [[ "$owner" == 1001:1001 ]] || die "runner volume $v has owner $owner, expected 1001:1001"
   done
-  install -d -m 700 "$STATE"
-  [ -e "$STATE/$SLOT.created" ] || date +%s > "$STATE/$SLOT.created"
+  install -d -m 700 "$STATE" || die "cannot initialize runner state directory"
+  [ -e "$STATE/$SLOT.created" ] || date +%s > "$STATE/$SLOT.created" || die "cannot record runner volume age"
 }
 
 wipe() {
@@ -165,6 +261,28 @@ api() { # method path [json]
     -H "X-GitHub-Api-Version: 2022-11-28" ${3:+-d "$3"} "$(cfg .github.api)$2" <<<"Authorization: Bearer $TOKEN"
 }
 
+# Check immediately before registration. A group id, name or label alone is
+# insufficient. The App needs read access to both policy endpoints.
+check_toolchains_group() {
+  local path="/orgs/$OWNER/actions/runner-groups/$GROUP_ID" group repos runners
+  group=$(api GET "$path") || die "cannot read the dedicated runner group"
+  jq -s -e --argjson id "$GROUP_ID" --arg workflow "$TOOLCHAINS_WORKFLOW" '
+    length == 1 and (.[0] | type == "object") and
+    (.[0] | .id == $id and .name == "toolchains-ci" and .default == false and
+    .visibility == "selected" and .allows_public_repositories == true and
+    .restricted_to_workflows == true and .selected_workflows == [$workflow])
+  ' <<<"$group" >/dev/null || die "toolchains runner group or workflow policy differs"
+  repos=$(api GET "$path/repositories") || die "cannot read selected repositories"
+  jq -s -e '
+    length == 1 and (.[0] | type == "object") and
+    (.[0] | .total_count == 1 and (.repositories | type == "array") and [.repositories[].id] == [1479802645])
+  ' <<<"$repos" >/dev/null || die "toolchains must be the only selected repository"
+  # The dedicated group may contain only runners launched under this policy.
+  runners=$(api GET "$path/runners?per_page=100") || die "cannot inspect dedicated runner-group membership"
+  jq -s -e 'length == 1 and (.[0] | type == "object" and .total_count == 0 and .runners == [])' \
+    <<<"$runners" >/dev/null || die "toolchains-ci must be empty; reconcile every existing member before qualification or production routing"
+}
+
 # Trusted step: shallow-clone the default branch (or use a local dir) and `mise install` its tools into the
 # tools volume, writable only here. The token reaches git through GIT_CONFIG_* env, never a command line: docker
 # gets `-e NAME` with no value and copies it from its own environment, so it is not in docker's argv either.
@@ -174,6 +292,9 @@ warm() {
   if [ -n "$src" ]; then
     mounts=(-v "$(realpath "$src"):/src:ro")
     envs=(-e WARM_SRC=/src)
+  elif [[ "$REPO" == toolchains ]]; then
+    # The checkout is public. Keep the runner-management credential on the host.
+    envs=(-e WARM_URL="https://github.com/$OWNER/$REPO.git")
   else
     [ -n "${TOKEN:-}" ] || TOKEN=$(app_token)
     local GIT_CONFIG_VALUE_0
@@ -198,39 +319,370 @@ warm() {
       else echo "warm: the repo has no mise config; nothing to install"; fi'
 }
 
+wait_for_runner() {
+  local cid=$1 rc=0 result
+  result=$(timeout --kill-after=5s "$((MAXMIN * 60))" docker wait "$cid") || rc=$?
+  case "$rc" in
+    0)
+      [[ "$result" =~ ^[0-9]+$ ]] || die "docker wait returned an invalid container exit status for $SLOT"
+      [[ "$result" == 0 ]] || die "runner container for $SLOT exited with status $result"
+      return ;;
+    124) ;;
+    137) die "runner wait for $SLOT exceeded its deadline after forced termination" ;;
+    *) die "docker wait failed for $SLOT (exit $rc)" ;;
+  esac
+  if [[ "$SLOT" != toolchains ]]; then
+    die "runner for $SLOT did not receive a job within ${MAXMIN} minutes"
+  fi
+  if docker exec "$cid" mkdir /home/runner/.toolchains-job-admitted; then
+    die "toolchains runner remained idle for ${MAXMIN} minutes; no qualification job ran"
+  fi
+  if ! docker exec "$cid" test -d /home/runner/.toolchains-job-admitted; then
+    local state
+    state=$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$cid" 2>/dev/null) ||
+      die "cannot inspect the timed-out toolchains runner"
+    if [[ "$state" == false\ * ]]; then
+      local exit_status=${state#false }
+      [[ "$exit_status" =~ ^[0-9]+$ ]] || die "cannot read the timed-out toolchains container exit status"
+      [[ "$exit_status" == 0 ]] || die "toolchains runner exited with status $exit_status before job admission"
+      die "toolchains runner stopped before job admission"
+    fi
+    die "cannot determine whether the timed-out toolchains runner admitted a job"
+  fi
+  # The idle deadline starts when the JIT runner starts listening. An admitted
+  # toolchains build gets a separate bounded MAXMIN window to finish.
+  rc=0
+  result=$(timeout --kill-after=5s "$((MAXMIN * 60))" docker wait "$cid") || rc=$?
+  case "$rc" in
+    0)
+      [[ "$result" =~ ^[0-9]+$ ]] || die "docker wait returned an invalid container exit status for admitted toolchains job"
+      [[ "$result" == 0 ]] || die "admitted toolchains job exited with status $result" ;;
+    124|137) die "admitted toolchains job exceeded ${MAXMIN} minutes" ;;
+    *) die "docker wait failed for admitted job in $SLOT (exit $rc)" ;;
+  esac
+}
+
+qualification_lock() {
+  local caller=${SUDO_USER:-} home lock state_dir
+  [[ $EUID == 0 && -n $caller && $caller != root ]] || die "run the one-shot as the pc operator through pc:qualify-once"
+  home=$(getent passwd "$caller" | cut -d: -f6) || die "cannot resolve the pc operator's home"
+  state_dir=${XDG_STATE_HOME:-$home/.local/state}
+  [[ $home == /* && $state_dir == /* ]] || die "invalid pc operator state directory"
+  lock="$state_dir/dotfiles-v2/pc-sync.lock"
+  [[ ${PC_SYNC_LOCK:-} == "$lock" && -f $lock && ! -L $lock ]] || die "run pc:qualify-once with the existing pc maintenance lock"
+  [[ $(stat -c %u "$lock") == "$(id -u "$caller")" ]] || die "pc maintenance lock owner differs from the pc operator"
+  exec 8<"$lock" || die "cannot open the pc maintenance lock"
+  flock --shared --nonblock 8 || die "pc maintenance is in progress"
+}
+
+require_toolchains_service_disabled() {
+  local unit=gha-slot@toolchains.service state rc=0
+  state=$(/usr/bin/systemctl is-enabled "$unit" 2>/dev/null) || rc=$?
+  [[ "$rc:$state" == 1:disabled ]] || die "$unit must be disabled before manual qualification"
+  rc=0
+  state=$(/usr/bin/systemctl is-active "$unit" 2>/dev/null) || rc=$?
+  [[ "$rc:$state" == 3:inactive ]] || die "$unit must be inactive before manual qualification"
+}
+
+slot_runtime_lock() {
+  local lock="$STATE/$SLOT.lock"
+  install -d -m 700 "$STATE" || die "cannot prepare runner state directory"
+  [[ -d "$STATE" && ! -L "$STATE" && $(stat -c '%u:%a' "$STATE") == 0:700 ]] ||
+    die "runner state directory must be root-owned mode 0700"
+  [[ ! -L "$lock" ]] || die "runner slot lock must not be a symlink"
+  (umask 077; : >>"$lock") || die "cannot create runner slot lock"
+  [[ -f "$lock" && ! -L "$lock" && $(stat -c '%u:%a' "$lock") == 0:600 ]] ||
+    die "runner slot lock must be root-owned mode 0600"
+  exec 7<"$lock" || die "cannot open runner slot lock"
+  flock --nonblock 7 || die "gha-slot $SLOT already has a runner round in progress"
+}
+
+memory_bytes() {
+  python3 -I -B - "$1" <<'PY'
+import re
+import sys
+from decimal import Decimal, localcontext
+
+memory = sys.argv[1].strip().lower()
+match = re.fullmatch(
+    r"([0-9]+(?:\.[0-9]+)?) ?([kmgtp]?)i?b?", memory
+)
+if match is None:
+    print("")
+else:
+    suffix = match[2]
+    exponent = "kmgtp".find(suffix) + 1 if suffix else 0
+    with localcontext() as context:
+        context.prec = 64
+        value = int(Decimal(match[1]) * 1024**exponent)
+    print(value if 0 < value <= 9223372036854775807 else "")
+PY
+}
+
+check_toolchains_memory_budget() {
+  local require_candidate=${1:-0} planned_memory_cap=${2:-}
+  local limit slot memory bytes total=0 unit active_rc enabled_rc enabled_state reserve slots_raw candidate_present=0
+  local slice_rc container_ids cid detail cname parent allocation running matched_slot managed_slot round_id
+  local untracked_total=0 budget_description
+  local -a configured_slots=()
+  local -A reservations=() live_round_allocations=() live_manual_allocations=()
+  jq -se 'length == 1 and (.[0] | type == "object" and (.slots | type == "object") and ((.defaults // {}) | type == "object") and all(.slots[]; type == "object"))' "$CONF" >/dev/null 2>&1 ||
+    die "runner configuration has an invalid slots shape"
+  if [[ "$require_candidate" == 1 ]]; then
+    jq -e '.slots.toolchains | type == "object"' "$CONF" >/dev/null 2>&1 ||
+      die "toolchains qualification slot is not provisioned"
+  fi
+  # `--memory-cap` projects a planned value for pre-deployment. It does not
+  # change systemd state, and still inspects the current config and containers.
+  # Without an override, the read-only doctor path projects the inactive unit's
+  # effective MemoryMax without starting the slice.
+  if [[ -n "$planned_memory_cap" ]]; then
+    limit=$(memory_bytes "$planned_memory_cap") || die "cannot parse the planned runner memory cap"
+    budget_description="planned MemoryMax $planned_memory_cap"
+  elif /usr/bin/systemctl is-active --quiet ghajobs.slice; then
+    if [[ -r /sys/fs/cgroup/ghajobs.slice/memory.max ]]; then
+      limit=$(</sys/fs/cgroup/ghajobs.slice/memory.max)
+      budget_description="live ghajobs.slice memory.max"
+    else
+      die "cannot read the live runner memory budget"
+    fi
+  else
+    slice_rc=$?
+    if [[ "$slice_rc" == 3 ]]; then
+      limit=$(/usr/bin/systemctl show --property=MemoryMax --value ghajobs.slice) ||
+        die "cannot read the configured runner memory budget"
+      budget_description="configured ghajobs.slice MemoryMax"
+    else
+      die "cannot determine whether ghajobs.slice is active"
+    fi
+  fi
+  [[ "$limit" =~ ^[0-9]{1,19}$ ]] || die "runner memory budget is not finite or representable"
+  (( limit <= 9223372036854775807 )) || die "runner memory budget is not representable"
+  slots_raw=$(jq -r '.slots | keys[]' "$CONF") || die "cannot read configured runner slots"
+  if [[ -n "$slots_raw" ]]; then
+    while IFS= read -r slot; do
+      [[ -n "$slot" ]] || die "cannot parse configured runner slot name"
+      configured_slots+=("$slot")
+      live_round_allocations["$slot"]=0
+      live_manual_allocations["$slot"]=0
+    done <<<"$slots_raw"
+  fi
+  for slot in "${configured_slots[@]}"; do
+    reserve=0
+    if [[ "$slot" == toolchains ]]; then
+      candidate_present=1
+      reserve=1
+    else
+      unit="gha-slot@$slot.service"
+      if /usr/bin/systemctl is-active "$unit" >/dev/null 2>&1; then
+        active_rc=0
+      else
+        active_rc=$?
+      fi
+      case "$active_rc" in
+        0) reserve=1 ;;
+        3)
+          if enabled_state=$(/usr/bin/systemctl is-enabled "$unit" 2>/dev/null); then
+            enabled_rc=0
+          else
+            enabled_rc=$?
+          fi
+          case "$enabled_rc:$enabled_state" in
+            0:enabled|0:enabled-runtime|0:static|0:indirect|0:linked|0:linked-runtime|0:alias|0:generated|0:transient) reserve=1 ;;
+            1:disabled) ;;
+            *) die "cannot determine the enabled or active state of $unit" ;;
+          esac
+          ;;
+        *) die "cannot determine the enabled or active state of $unit" ;;
+      esac
+    fi
+    memory=$(jq -er --arg s "$slot" '(.slots[$s].memory // .defaults.memory) | strings | select(length > 0)' "$CONF") ||
+      die "slot $slot has no memory limit"
+    bytes=$(memory_bytes "$memory") || die "cannot parse slot $slot memory limit"
+    [[ "$bytes" =~ ^[0-9]+$ ]] || die "slot $slot has an invalid memory limit"
+    [[ "$reserve" == 1 ]] && reservations["$slot"]=$bytes
+  done
+
+  # Count every running container assigned to this slice. A managed service's
+  # reservation already covers one allocation; max(reservation, live sum)
+  # accounts for extra manual containers without double-counting that one.
+  container_ids=$(docker ps --format '{{.ID}}') || die "cannot list live containers for the runner budget"
+  while IFS= read -r cid; do
+    [[ -n "$cid" ]] || continue
+    detail=$(docker inspect --format '{{.Name}}|{{.HostConfig.CgroupParent}}|{{.HostConfig.Memory}}|{{.State.Running}}|{{index .Config.Labels "gha-slot.service-slot"}}|{{index .Config.Labels "gha-slot.round"}}' "$cid") ||
+      die "cannot inspect a live container for the runner budget"
+    IFS='|' read -r cname parent allocation running managed_slot round_id <<<"$detail"
+    case "$parent" in
+      ghajobs.slice|/ghajobs.slice|ghajobs.slice/*|/ghajobs.slice/*) ;;
+      *) continue ;;
+    esac
+    [[ "$running" == true ]] || die "cannot determine whether a runner-slice container is running"
+    [[ "$allocation" =~ ^[1-9][0-9]{0,18}$ ]] && (( allocation <= 9223372036854775807 )) ||
+      die "runner-slice container has no finite memory limit"
+    cname=${cname#/}
+    matched_slot=
+    for slot in "${configured_slots[@]}"; do
+      if [[ "$managed_slot" == "$slot" || "$cname" == "pc-x86-$slot-"* ]] && (( ${#slot} > ${#matched_slot} )); then
+        matched_slot=$slot
+      fi
+    done
+    if [[ -n "$matched_slot" ]]; then
+      # Only service rounds carry the provenance label. The exclusive
+      # toolchains qualification round is also covered by its candidate
+      # reservation; legacy foreground JIT rounds stay additional allocations.
+      # Exec/warm containers with familiar names always add on top.
+      if [[ "$managed_slot" == "$matched_slot" || ( "$matched_slot" == toolchains && -n "$round_id" ) ]]; then
+        (( allocation <= 9223372036854775807 - live_round_allocations["$matched_slot"] )) ||
+          die "live runner round allocations overflow the budget calculation"
+        live_round_allocations["$matched_slot"]=$((live_round_allocations["$matched_slot"] + allocation))
+      else
+        (( allocation <= 9223372036854775807 - live_manual_allocations["$matched_slot"] )) ||
+          die "live manual runner allocations overflow the budget calculation"
+        live_manual_allocations["$matched_slot"]=$((live_manual_allocations["$matched_slot"] + allocation))
+      fi
+    else
+      (( allocation <= 9223372036854775807 - untracked_total )) ||
+        die "unattributed runner allocations overflow the budget calculation"
+      untracked_total=$((untracked_total + allocation))
+    fi
+  done <<<"$container_ids"
+
+  for slot in "${configured_slots[@]}"; do
+    reserve=${reservations["$slot"]:-0}
+    bytes=${live_round_allocations["$slot"]:-0}
+    if (( bytes > reserve )); then reserve=$bytes; fi
+    (( reserve <= 9223372036854775807 - total )) || die "configured runner memory limits overflow the budget calculation"
+    total=$((total + reserve))
+    bytes=${live_manual_allocations["$slot"]:-0}
+    (( bytes <= 9223372036854775807 - total )) || die "manual runner allocations overflow the budget calculation"
+    total=$((total + bytes))
+  done
+  (( untracked_total <= 9223372036854775807 - total )) || die "unattributed runner allocations overflow the budget calculation"
+  total=$((total + untracked_total))
+  (( total <= limit )) || die "configured runner slots exceed ghajobs.slice memory.max"
+  if [[ "$candidate_present" == 1 ]]; then
+    echo "gha-slot: configured runner slots including the toolchains candidate fit $budget_description"
+  else
+    echo "gha-slot: configured runner slots fit $budget_description (toolchains candidate not provisioned)"
+  fi
+}
+
 once() {
   load_slot "$1"
+  slot_runtime_lock
+  local managed_service_round=0
+  if [[ "$2" == service ]]; then
+    # Only proven systemd rounds get the service provenance label. Preserve
+    # legacy foreground use as an additional manual allocation; toolchains
+    # cannot qualify or run outside the managed unit unless explicitly manual.
+    if [[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]]; then
+      managed_service_round=1
+    elif [[ "$REPO" == toolchains ]]; then
+      die "start the managed gha-slot@$SLOT.service unit"
+    fi
+  elif [[ "$REPO" == toolchains ]]; then
+    qualification_lock
+    require_toolchains_service_disabled
+  fi
+  if [[ "$REPO" == toolchains ]]; then
+    check_toolchains_memory_budget 1
+  fi
+  check_service_fence
   maybe_wipe
   ensure_volumes
-  local name body resp jit rid cid rc=0
+  if [[ "$REPO" == toolchains ]]; then
+    # Re-read memory.max after ensure_volumes starts/verifies the slice; the
+    # first check gates all network and volume preparation on a cold host.
+    check_toolchains_memory_budget 1
+  fi
+  local name body resp jit rid cid round_id
+  round_id="$(date +%s)-$$-$RANDOM"
   name="pc-x86-$SLOT-$(date +%Y%m%d%H%M%S)"
-  cleanup() { # safe to run twice, and before the container or runner exists
-    # By name, so a container created just before a signal (cid not yet assigned) is removed too.
-    docker rm -f "$name" >/dev/null 2>&1 || true
+  ROUND_CLEANUP_NAME=$name
+  ROUND_CLEANUP_ID=$round_id
+  ROUND_CLEANUP_CID=
+  ROUND_CLEANUP_RID=
+  ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+  cleanup() { # safe to run twice, and scoped to this round's container and JIT runner
+    local failed=0 label code
+    if [[ -n "$ROUND_CLEANUP_CID" ]]; then
+      if docker rm -f "$ROUND_CLEANUP_CID" >/dev/null 2>&1; then
+        ROUND_CLEANUP_CID=
+        ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+      else
+        echo "gha-slot $SLOT: failed to remove container $ROUND_CLEANUP_CID" >&2
+        failed=1
+      fi
+    elif [[ "$ROUND_CLEANUP_LAUNCH_ATTEMPTED" == 1 ]]; then
+      label=$(docker inspect -f '{{index .Config.Labels "gha-slot.round"}}' "$ROUND_CLEANUP_NAME" 2>/dev/null) || {
+        echo "gha-slot $SLOT: could not verify cleanup of round container $ROUND_CLEANUP_NAME" >&2
+        failed=1
+        label=
+      }
+      if [[ "$label" == "$ROUND_CLEANUP_ID" ]]; then
+        if docker rm -f "$ROUND_CLEANUP_NAME" >/dev/null 2>&1; then
+          ROUND_CLEANUP_LAUNCH_ATTEMPTED=0
+        else
+          echo "gha-slot $SLOT: failed to remove round container $ROUND_CLEANUP_NAME" >&2
+          failed=1
+        fi
+      elif [[ -n "$label" ]]; then
+        echo "gha-slot $SLOT: refusing to remove container $ROUND_CLEANUP_NAME with a different round label" >&2
+        failed=1
+      fi
+    fi
     # A JIT runner deletes itself after its job; this only removes one that never got a job. A fresh token,
     # because an installation token lasts one hour and a runner can wait for a job much longer than that.
     # 204 or 404 means it is gone (GitHub answers 204 even for an id that no longer exists), so only other
     # failures are logged.
-    if [ -n "${rid:-}" ]; then
+    if [ -n "$ROUND_CLEANUP_RID" ]; then
       local code
-      code=$( { TOKEN=$(app_token) && curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X DELETE \
+      if ! code=$( { TOKEN=$(app_token) && curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X DELETE \
         -H @- -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
-        "$(cfg .github.api)$RUNNERS/$rid" <<<"Authorization: Bearer $TOKEN"; } 2>/dev/null ) || true
-      case "$code" in 204|404) ;; *) echo "gha-slot $SLOT: could not delete runner $rid (HTTP ${code:-none}); remove it by hand" >&2 ;; esac
+        "$(cfg .github.api)$RUNNERS/$ROUND_CLEANUP_RID" <<<"Authorization: Bearer $TOKEN"; } 2>/dev/null ); then
+        echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID; remove it by hand" >&2
+        failed=1
+      else
+        case "$code" in
+          204|404) ROUND_CLEANUP_RID= ;;
+          *) echo "gha-slot $SLOT: could not delete runner $ROUND_CLEANUP_RID (HTTP ${code:-none}); remove it by hand" >&2; failed=1 ;;
+        esac
+      fi
     fi
+    return "$failed"
+  }
+  finish() {
+    local status=$?
+    trap - EXIT
+    cleanup || status=1
+    exit "$status"
   }
   # On SIGTERM/SIGINT (systemctl stop or restart) clean up and leave. A trap that only cleaned up let the run
   # loop register one more runner before systemd's SIGKILL, which left an orphan container and runner. Set
   # before the runner is registered, so a signal at any point of the round removes what it made.
-  trap cleanup EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
-  TOKEN=$(app_token)
-  # A failed warm must not block the job: it still runs and fails visibly in GitHub if a tool is missing.
-  warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
-  body=$(jq -nc --arg n "$name" --arg l "$LABELS" '{name:$n, runner_group_id:1, labels:($l|split(",")), work_folder:"_work"}')
-  resp=$(api POST "$RUNNERS/generate-jitconfig" "$body")
-  jit=$(jq -er .encoded_jit_config <<<"$resp"); rid=$(jq -er .runner.id <<<"$resp")
+  trap finish EXIT; trap 'exit 130' INT; trap 'exit 143' TERM
+  TOKEN=$(app_token) || die "cannot get the runner registration token"
+  if [[ "$REPO" == toolchains ]]; then
+    [[ -f "$TOOLCHAINS_HOOK" && ! -L "$TOOLCHAINS_HOOK" && $(stat -c '%u:%a' "$TOOLCHAINS_HOOK") == 0:555 ]] ||
+      die "missing root-owned toolchains admission hook"
+    check_toolchains_group
+  else
+    warm || echo "gha-slot $SLOT: warm step failed; the job runs with the tools already in the volume" >&2
+  fi
+  check_service_fence
+  body=$(jq -nc --arg n "$name" --arg l "$LABELS" --argjson g "$GROUP_ID" '{name:$n, runner_group_id:$g, labels:($l|split(",")), work_folder:"_work"}') || die "bad JIT registration parameters"
+  resp=$(api POST "$RUNNERS/generate-jitconfig" "$body") || die "JIT registration failed"
+  rid=$(jq -er '.runner.id | numbers | select(. > 0)' <<<"$resp") || die "GitHub returned no runner id"
+  ROUND_CLEANUP_RID=$rid
+  jit=$(jq -er '.encoded_jit_config | strings | select(length > 0)' <<<"$resp") || die "GitHub returned no JIT configuration"
   echo "gha-slot $SLOT: runner $name (id $rid, $SCOPE scope) waiting for one job for $OWNER/$REPO (labels [$LABELS])"
   mapfile -t args < <(job_args "$name")
+  if [[ "$managed_service_round" == 1 ]]; then
+    # Budget projection uses this marker to offset only an actual managed
+    # service round while adding manual containers independently.
+    args+=(--label "gha-slot.service-slot=$SLOT")
+  fi
+  args+=(--label "gha-slot.round=$round_id")
   # The runner reads its single-use config from ACTIONS_RUNNER_INPUT_JITCONFIG, so the config is in no process's
   # argv (ps), on the host or in the container. The listener removes the variable from its environment when it
   # reads its settings at startup (actions/runner CommandSettings.cs), before it starts any job (upstream code, not
@@ -238,14 +690,17 @@ once() {
   # read the runner's .credentials files in /home/runner), and in the container's settings, so root and the docker
   # group see it with docker inspect and in docker exec shells. -e NAME without a value: docker copies it from this
   # command's environment, so it is not in docker's argv either.
+  ROUND_CLEANUP_LAUNCH_ATTEMPTED=1
   cid=$(ACTIONS_RUNNER_INPUT_JITCONFIG="$jit" docker "${args[@]}" -e ACTIONS_RUNNER_INPUT_JITCONFIG \
     --entrypoint bash "$IMAGE" -c "$SEED"' exec ./run.sh')
+  ROUND_CLEANUP_CID=$cid
   unset jit
-  timeout "$((MAXMIN * 60))" docker wait "$cid" || rc=$?
-  # MAXMIN bounds the whole round, the wait for a job included, so an idle runner is also recycled here.
-  [ "$rc" = 124 ] && echo "gha-slot $SLOT: runner container passed ${MAXMIN} min (idle or a long job), killed" >&2
-  cleanup; trap - EXIT INT TERM
+  wait_for_runner "$cid"
+  cleanup || die "runner/container cleanup was incomplete; inspect the round and remove leftovers before retrying"
+  trap - EXIT INT TERM
   TOKEN=""
+  flock -u 7
+  exec 7<&-
 }
 
 test_run() { # $1 = name suffix, rest = bash script; a job-shaped container without GitHub
@@ -260,7 +715,7 @@ dry_run() {
   load_slot "$1"
   mapfile -t args < <(job_args "pc-x86-$SLOT-DRYRUN")
   printf 'ACTIONS_RUNNER_INPUT_JITCONFIG=<single-use config> docker'; printf ' %q' "${args[@]}" -e ACTIONS_RUNNER_INPUT_JITCONFIG --entrypoint bash "$IMAGE" -c "$SEED"' exec ./run.sh'; echo
-  echo "labels: $LABELS   repo: $OWNER/$REPO   scope: $SCOPE   app: $APP   max ${MAXMIN} min"
+  echo "labels: $LABELS   repo: $OWNER/$REPO   scope: $SCOPE   group: $GROUP_ID   app: $APP   max ${MAXMIN} min"
 }
 
 # Config edits (slot add) follow one rule: take the lock first, run every check under it, then the
@@ -355,8 +810,8 @@ check_runner_group() {
 }
 
 slot_add() {
-  local repo="${1:-}" name="" cpus="" mem="" scope="" verified="" labels=() l extra
-  [ -n "$repo" ] && [ "${repo#-}" = "$repo" ] || die "usage: gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-verified]"
+  local repo="${1:-}" name="" cpus="" mem="" scope="" group_id="" verified="" labels=() l extra
+  [ -n "$repo" ] && [ "${repo#-}" = "$repo" ] || die "usage: gha-slot slot add <repo> [--name N] [--cpus N] [--memory SIZE] [--scope org|repo] [--label L]... [--group-id N | --group-verified]"
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -364,7 +819,7 @@ slot_add() {
     esac
     [ $# -ge 2 ] || die "option $1 needs a value"
     case "$1" in
-      --name) name="$2" ;; --cpus) cpus="$2" ;; --memory) mem="$2" ;; --scope) scope="$2" ;; --label) labels+=("$2") ;;
+      --name) name="$2" ;; --cpus) cpus="$2" ;; --memory) mem="$2" ;; --scope) scope="$2" ;; --label) labels+=("$2") ;; --group-id) group_id="$2" ;;
       *) die "unknown option $1" ;;
     esac
     shift 2
@@ -383,7 +838,16 @@ slot_add() {
   ! jq -e --arg n "$name" '.slots | has($n)' "$CONF" >/dev/null || die "slot '$name' already exists in $CONF"
   check_no_volumes "$name"
   OWNER=$(cfg .github.owner)
-  if [ "$scope" = org ]; then
+  if [[ "${repo,,}" == toolchains ]]; then
+    [[ "$repo" == toolchains && "$name" == toolchains && "$OWNER/$repo" == ray-manaloto/toolchains && "$scope" == org && -z "$verified" && "$group_id" =~ ^[1-9][0-9]*$ && "$group_id" != 1 ]] || die "toolchains needs its dedicated slot name, --group-id and org scope"
+    GROUP_ID=$group_id
+    APP=$(jq -r '.defaults.app // "main"' "$CONF")
+    TOKEN=$(app_token) || die "cannot verify the dedicated group"
+    check_toolchains_group
+    TOKEN=""
+  elif [[ -n "$group_id" ]]; then
+    die "--group-id is reserved for the restricted toolchains group"
+  elif [ "$scope" = org ]; then
     echo "gha-slot: slot $name registers org-scope runners in $OWNER's Default runner group; only repositories that group allows can use it"
     if [ -n "$verified" ]; then
       echo "gha-slot: --group-verified: the operator checked the Default runner group by hand; no GitHub check"
@@ -394,14 +858,28 @@ slot_add() {
   check_no_volumes "$name" # again, after the GitHub requests
   extra=$(printf '%s\n' "$name" "${labels[@]}" | jq -Rnc '[inputs | select(length > 0)] | unique')
   commit_conf 'if .slots | has($n) then error("slot exists") else .slots[$n] = ({repo: $r, labels_extra: $l, scope: $s}
+      + (if $g == "" then {} else {group_id: ($g | tonumber)} end)
       + (if $c == "" then {} else {cpus: ($c | tonumber)} end)
       + (if $m == "" then {} else {memory: $m} end)) end' \
     '(.slots | type == "object") and .slots[$n].repo == $r and .slots[$n].scope == $s' "$name" \
-    --arg n "$name" --arg r "$repo" --arg c "$cpus" --arg m "$mem" --arg s "$scope" --argjson l "$extra"
-  echo "gha-slot: next, run the repo's CI test commands in it (gha-slot exec $name '...'), then warm, then systemctl enable --now gha-slot@$name.service"
+    --arg n "$name" --arg r "$repo" --arg c "$cpus" --arg m "$mem" --arg s "$scope" --arg g "$group_id" --argjson l "$extra"
+  if [[ "$repo" == toolchains ]]; then
+    echo "gha-slot: next, warm the cache (gha-slot warm toolchains), then run mise run pc:qualify-once toolchains for the warm- and cold-cache qualification steps in docs/pc-machine-bootstrap.md before enabling gha-slot@$name.service"
+  else
+    echo "gha-slot: next, run the repo's CI test commands in it (gha-slot exec $name '...'), then warm, then systemctl enable --now gha-slot@$name.service"
+  fi
 }
 
 case "${1:-}" in
+  budget-check)
+    if [[ $# == 1 ]]; then
+      check_toolchains_memory_budget
+    elif [[ $# == 3 && "$2" == --memory-cap && -n "$3" ]]; then
+      check_toolchains_memory_budget 0 "$3"
+    else
+      die "usage: gha-slot budget-check [--memory-cap SIZE]"
+    fi
+    ;;
   slot)
     case "${2:-}" in
       add) shift 2; slot_add "$@" ;;
@@ -440,8 +918,19 @@ case "${1:-}" in
     shift
     compiler_once "$@"
     ;;
-  once) once "${2:-}" ;;
+  once) once "${2:-}" "${3:-manual}" ;;
   run)
-    while true; do once "${2:-}" || { echo "gha-slot ${2:-}: round failed, retry in 30 s" >&2; sleep 30; }; done ;;
+    slot=${2:-}
+    while true; do
+      # Each round runs in a fresh Bash process, so `once` sees errexit enabled
+      # even though the loop must catch its status to retry after a transient failure.
+      if "$SELF" once "$slot" service; then
+        :
+      else
+        rc=$?
+        echo "gha-slot $slot: round failed with status $rc; retry in 30 s" >&2
+        sleep 30 || die "service retry delay was interrupted"
+      fi
+    done ;;
   *) sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d'; exit 2 ;;
 esac

@@ -1,0 +1,88 @@
+[
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-build",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-build/_data",
+    "Destination": "/build",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  },
+  {
+    "Type": "bind",
+    "Source": "/host_mnt/fixture/home/dev/containers/dotfiles-v2",
+    "Destination": "/workspace",
+    "Mode": "",
+    "RW": true,
+    "Propagation": "rprivate"
+  },
+  {
+    "Type": "bind",
+    "Source": "/host_mnt/fixture/home/.local/state/agent-secrets/dotfiles-v2",
+    "Destination": "/run/agent-secrets",
+    "Mode": "ro",
+    "RW": false,
+    "Propagation": "rprivate"
+  },
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-claude",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-claude/_data",
+    "Destination": "/home/dev/.claude",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  },
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-codex",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-codex/_data",
+    "Destination": "/home/dev/.codex",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  },
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-zcode",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-zcode/_data",
+    "Destination": "/home/dev/.zcode",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  },
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-board",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-board/_data",
+    "Destination": "/home/dev/.config/board",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  },
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-opencode",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-opencode/_data",
+    "Destination": "/home/dev/.local/share/opencode",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  },
+  {
+    "Type": "volume",
+    "Name": "dotfiles-v2-tailscale",
+    "Source": "/var/lib/docker/volumes/dotfiles-v2-tailscale/_data",
+    "Destination": "/home/dev/.local/state/tailscale",
+    "Driver": "local",
+    "Mode": "z",
+    "RW": true,
+    "Propagation": ""
+  }
+]

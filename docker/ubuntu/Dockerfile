@@ -1,4 +1,4 @@
-FROM ghcr.io/jdx/mise:2026.12.0@sha256:ba22384217d0fd1272aa780aa2b227fb5d08478b1cdf3e9bc4a6558cd4fc3263 AS mise
+FROM ghcr.io/jdx/mise:2026.12.2@sha256:a10cf4151d6a109c4a13279bc05b5008c0b507966bd15c8997ce37bf96649d79 AS mise
 
 # Install the LLVM 23 toolchain from the checksum-pinned official release tarball (llvm/llvm-project
 # GitHub release asset digests), not apt.llvm.org: that suite keeps only the newest build, so exact apt
@@ -78,7 +78,7 @@ ENV container=docker \
     MISE_ENV=container \
     MISE_YES=1 \
     MISE_TRUSTED_CONFIG_PATHS=${DOTFILES_V2_ROOT}:/workspace:/home/dev/.config/mise \
-    PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/lib/llvm-23/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -160,6 +160,7 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     && envs="container,linux" \
     && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; fi \
     && mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
+    && visudo -cf /etc/sudoers.d/dev \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise
 
@@ -179,7 +180,9 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
     && rm -rf /tmp/phase1b
 
 WORKDIR /workspace
-CMD ["tailscaled", "--tun=userspace-networking", "--statedir=/home/dev/.local/state/tailscale", "--socket=/var/run/tailscale/tailscaled.sock", "--socks5-server=localhost:1055", "--outbound-http-proxy-listen=localhost:1055"]
+ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055
+COPY --chmod=0755 docker/ubuntu/start-tailscaled /usr/local/bin/start-tailscaled
+CMD ["/usr/local/bin/start-tailscaled"]
 
 # Only --target pc-cuda resolves these linux-x64 archives. Copy out the tools
 # clang invokes and their inputs so the final image does not carry two SDKs.
@@ -252,7 +255,11 @@ COPY --from=offload-runtimes --chown=0:0 /offload-out/ /
 USER 0:0
 RUN ldconfig \
     && d=/usr/lib/llvm-23 \
-    && for f in "${d}/bin/clang-linker-wrapper" "${d}/bin/clang-nvlink-wrapper" "${d}"/lib/x86_64-unknown-linux-gnu/{libomp.so,libomptarget.so.23.1,libLLVMOffload.so.23.1,libompd.so,libarcher.so}; do \
+    && for f in "${d}/bin/clang-linker-wrapper" "${d}/bin/clang-nvlink-wrapper" "${d}/lib/x86_64-unknown-linux-gnu/libomp.so" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libomptarget.so.23.1" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libLLVMOffload.so.23.1" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libompd.so" \
+        "${d}/lib/x86_64-unknown-linux-gnu/libarcher.so"; do \
         out="$(ldd "${f}" 2>&1)" || { echo "ldd failed on ${f}: ${out}" >&2; exit 1; }; \
         case "${out}" in *'not found'*) echo "unresolved shared libraries in the offload runtimes:" >&2; echo "${f}: ${out}" >&2; exit 1 ;; esac; \
     done

@@ -87,8 +87,20 @@ def default_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
         )
     except FileNotFoundError:
         return 127, "", f"command not found: {argv[0]}"
-    except subprocess.TimeoutExpired:
-        return 124, "", f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
+    except subprocess.TimeoutExpired as expired:
+        # Keep what the command printed before it stalled; the timeout line goes last on stderr.
+        def text(raw: str | bytes | None) -> str:
+            return (
+                raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw or ""
+            )
+
+        err = text(expired.stderr)
+        note = f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
+        return (
+            124,
+            text(expired.stdout),
+            f"{err.rstrip()}\n{note}" if err.strip() else note,
+        )
     except OSError as exc:
         return 1, "", str(exc)
     return proc.returncode, proc.stdout or "", proc.stderr or ""
@@ -151,7 +163,7 @@ def detect_local_host(
     """Return the fleet host this machine provably is, else None (never guess).
 
     The Mac is bare metal (`kern.hv_vmm_present` 0). The VM and pc must also carry the marker
-    their bootstrap provisions, so another macOS guest (cs-guest) or Linux box never qualifies.
+    their bootstrap provisions, so any other macOS guest or Linux box never qualifies.
     """
     plat = platform or sys.platform
     base = home if home is not None else Path.home()
@@ -319,15 +331,48 @@ def disk_level(used_percent: int, retention: FleetRetention) -> FleetDiskLevel:
 def _reading(
     path: str, total: int, used: int, free: int, retention: FleetRetention
 ) -> FleetDiskReading:
-    """Use% the way df reports it: used / (used + available), rounded up."""
+    """Use% the way df reports it: used / (used + available), rounded up. A volume with no usable capacity
+    (used + available is zero) reads as 100%: full, never a healthy 0%."""
     used = max(used, 0)
-    percent = math.ceil(100 * used / (used + free)) if used + free else 0
+    percent = math.ceil(100 * used / (used + free)) if used + free > 0 else 100
     return FleetDiskReading(
         path=path,
         total_bytes=total,
         free_bytes=free,
         used_percent=min(percent, 100),
         level=disk_level(percent, retention),
+    )
+
+
+def disk_full_refusal(
+    registry: FleetRegistry | None = None,
+    usage: Callable[[str], Any] = shutil.disk_usage,
+    platform: str | None = None,
+) -> str | None:
+    """A refusal message when this machine's data volume is at or above the fail threshold, else None.
+
+    Launchers that start agents (`roll:start --apply`) call this so a full disk refuses before anything
+    writes; `gate:slot` applies the same rule in stdlib-only code (tasks/py/gate_slot.py).
+    """
+    registry = registry or load_registry()
+    plat = platform or sys.platform
+    host = FleetHost.MAC if plat == "darwin" else FleetHost.PC
+    reading = read_disk(
+        Target(host, [], local=True), _no_runner, registry.retention, usage
+    )
+    if reading.level is not FleetDiskLevel.FAIL:
+        return None
+    return (
+        f"{reading.path} is {reading.used_percent}% used ({reading.free_bytes / 1024**3:.1f} GiB free), "
+        f"at or above the fleet fail threshold {registry.retention.disk_fail_percent}%. Nothing was started. "
+        "Remediation: preview `mise run host:reclaim`, then `mise run host:reclaim --apply`, then retry "
+        "(docs/fleet-registry.md)."
+    )
+
+
+def _no_runner(argv: Sequence[str], timeout: float) -> tuple[int, str, str]:
+    raise RuntimeError(
+        f"local disk read must not run commands: {list(argv)} ({timeout}s)"
     )
 
 

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+#MISE description="Launch an eight-role, read-only Codex EGM deep review"
+#MISE dir="{{cwd}}"
+#USAGE arg "[prompt]" help="Review request; include the artifact path and ask for all eight deep roles"
+#USAGE flag "--batch" help="Run codex exec instead of the interactive reviewer"
+set -euo pipefail
+unset CDPATH
+
+assets="$(cd "$(dirname "$0")/../../assets/codex" && pwd -P)"
+codex_dir="$(cd "${CODEX_HOME:-${HOME}/.codex}" && pwd -P)"
+export CODEX_HOME="$codex_dir"
+require_synced() {
+	if [[ ! -f $2 || -L $2 ]] || ! cmp -s "$1" "$2"; then
+		echo "Missing or stale $2; sync the managed Codex dotfiles before launching." >&2
+		exit 1
+	fi
+}
+require_synced "${assets}/profiles/egm-deep.config.toml" "${codex_dir}/egm-deep.config.toml"
+
+# Session flags take precedence over a trusted project's .codex/config.toml.
+args=(--no-daemon --profile egm-deep -s read-only -c approval_policy=never -m gpt-6.2-sol
+	-c model_reasoning_effort=medium
+	-c features.multi_agent_v2.enabled=true
+	-c features.multi_agent_v2.max_concurrent_threads_per_session=9
+	-c features.multi_agent_v2.disable_native_tools=false
+	-c features.multi_agent_v2.wait_agent_enabled=true
+	-c agents.default_subagent_model=gpt-6.2-astra
+	-c agents.default_subagent_reasoning_effort=xhigh)
+session_roles="$(mktemp -d)"
+trap 'rm -f -- "$session_roles"/egm-*.toml; rmdir "$session_roles"' EXIT
+for suffix in codebase-details comprehension design implementation-readiness inventive-catalyst structural style zoom-out; do
+	file="egm-deep/egm-${suffix}.toml"
+	snapshot="${session_roles}/egm-${suffix}.toml"
+	cp "${assets}/${file}" "$snapshot"
+	require_synced "$snapshot" "${codex_dir}/${file}"
+	quoted_path="$(jq -Rn --arg path "$snapshot" '$path')"
+	args+=(-c "agents.egm-deep-${suffix}.config_file=${quoted_path}")
+done
+if [[ ${usage_batch:-false} == true ]]; then
+	args+=(exec)
+fi
+if [[ -n ${usage_prompt:-} ]]; then
+	args+=(-- "${usage_prompt}")
+fi
+codex "${args[@]}"

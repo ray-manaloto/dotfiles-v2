@@ -24,7 +24,7 @@ Run Apify Actors via the `apify` CLI instead of stdio/remote MCP servers.
   Keep `APIFY_TOKEN` off guests. Route through the `pc` gateway URL when configured, or pass Tailscale proxy explicitly without `ALL_PROXY`:
 
   ```sh
-  env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:1055 NODE_USE_ENV_PROXY=1 \
+  env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1 \
     apify datasets get-items "$DATASET_ID" --format json
   ```
 

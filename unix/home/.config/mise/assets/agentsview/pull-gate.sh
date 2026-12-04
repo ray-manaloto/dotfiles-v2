@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Forced command (`command="..."` in authorized_keys) for the pc hub's AgentsView pull key (#218).
 # sshd runs this for every login of that key and puts the client's command line in
-# SSH_ORIGINAL_COMMAND. Only the fixed scripts AgentsView 0.48.0's ssh transport sends are run:
+# SSH_ORIGINAL_COMMAND. Only the fixed scripts AgentsView 0.49.1's ssh transport sends are run:
 #   probe  sh -c '<probe script for N binary identities>'   (internal/sshremote/provision.go probeScript)
 #   serve  sh -c '<serve script for one op>'                (internal/sshremote/source.go serveScript)
 # Each is rebuilt here from the upstream template and compared for exact equality, so the only

@@ -28,7 +28,7 @@ from agy_learn import (
 from agy_learn.cli import main as agy_learn_cli_main
 from agy_learn.ledger import apply_proposals, count_plan_error_rows, migrate_reviews
 from dotfiles_py import NANOSECOND_TIMESTAMP_RE
-from dotfiles_py.generated import (
+from dotfiles_py.generated.agy_learn_schema import (
     EnforcementTier,
     HealFindingKind,
     HealSeverity,

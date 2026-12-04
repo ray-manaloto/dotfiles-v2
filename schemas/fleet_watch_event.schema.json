@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_watch_event.schema.json",
+  "title": "FleetWatchEvent",
+  "$ref": "#/$defs/FleetWatchEvent",
+  "$defs": {
+    "WatchEventKind": {
+      "type": "string",
+      "enum": [
+        "LANDED",
+        "CWD-GONE",
+        "HOOK-FAILED-ERR2",
+        "STALL",
+        "WAITING-ON-DECISION",
+        "CONTEXT-HIGH",
+        "FABRICATED-INPUT",
+        "UNKNOWN-SHA",
+        "FALSE-CLAIM",
+        "MERGEABLE-NOW",
+        "NEW-REVIEW-REQUEST",
+        "REVIEW-QUEUE",
+        "REVIEW-QUEUE-SLO-BREACH",
+        "DELIVERY-DEFERRED"
+      ]
+    },
+    "FleetWatchEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timestamp", "kind", "subject", "message"],
+      "properties": {
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "kind": {
+          "$ref": "#/$defs/WatchEventKind"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

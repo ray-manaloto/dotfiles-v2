@@ -1,9 +1,9 @@
 [Unit]
 Description=GitHub Actions one-job runner slot %i (fresh container per job)
 Documentation=file:///etc/gha-runner/README.md
-After=network-online.target docker.service gha-fence.service
+After=network-online.target docker.service gha-fence.service ghajobs.slice
 Wants=network-online.target gha-fence.service
-Requires=docker.service
+Requires=docker.service ghajobs.slice
 
 [Service]
 Type=simple

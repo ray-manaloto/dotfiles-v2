@@ -4,6 +4,22 @@
   "title": "CodexTrustModels",
   "description": "Schema-first models, enums, hook findings, surface diffs, and typed responses for codex_trust.",
   "$defs": {
+    "RestartStatus": {
+      "type": "string",
+      "enum": ["restarted", "pending", "skipped", "failed"]
+    },
+    "RestartTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "name", "status", "reason"],
+      "properties": {
+        "address": { "type": "string" },
+        "name": { "type": "string" },
+        "status": { "$ref": "#/$defs/RestartStatus" },
+        "reason": { "type": "string" },
+        "replacement": { "type": ["string", "null"], "default": null }
+      }
+    },
     "CodexTrustCommand": {
       "type": "string",
       "description": "Supported codex_trust CLI commands.",
@@ -34,7 +50,8 @@
         "ERR_UNMIGRATED_STATE",
         "ERR_ORPHANED_STATE",
         "ERR_LEGACY_BASELINE_DRIFT",
-        "ERR_IO_FAILURE"
+        "ERR_IO_FAILURE",
+        "ERR_RESTART_FAILED"
       ]
     },
     "CodexTrustReturnCode": {
@@ -47,7 +64,8 @@
         "RET_DRY_RUN",
         "RET_CONFIRMATION_REQUIRED",
         "RET_NO_CHANGES",
-        "RET_FAILED"
+        "RET_FAILED",
+        "RET_RESTART_SESSIONS"
       ]
     },
     "CodexTrustErrorEntry": {
@@ -140,6 +158,35 @@
         "trusted_content_hash": {
           "type": ["string", "null"],
           "default": null
+        }
+      }
+    },
+    "CodexSessionKind": {
+      "type": "string",
+      "description": "Kind of a running Codex process that holds hook trust in memory.",
+      "enum": ["tui", "exec", "app-server"]
+    },
+    "CodexStaleSession": {
+      "type": "object",
+      "description": "A running Codex process that started before the latest recorded hook-trust change and still holds the old trust state.",
+      "additionalProperties": false,
+      "required": ["pid", "kind", "started_at", "command"],
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/CodexSessionKind"
+        },
+        "started_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Process start time as an ISO-8601 local timestamp."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -280,6 +327,25 @@
             "type": "string"
           },
           "default": []
+        },
+        "stale_sessions": {
+          "type": "array",
+          "description": "Running Codex processes that started before trust_changed_at and must be restarted.",
+          "items": {
+            "$ref": "#/$defs/CodexStaleSession"
+          },
+          "default": []
+        },
+        "restart_tabs": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/RestartTab" },
+          "description": "Tab outcomes from automatic restart, null when unavailable or not requested.",
+          "default": null
+        },
+        "trust_changed_at": {
+          "type": ["string", "null"],
+          "description": "ISO-8601 local timestamp of the last recorded hook-trust change, or null when none is recorded.",
+          "default": null
         },
         "pwf_synced": {
           "type": "boolean",
