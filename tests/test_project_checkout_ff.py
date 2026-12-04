@@ -160,6 +160,18 @@ def test_in_progress_operation_is_skipped(fx: Fixture, marker: str) -> None:
     assert head == fx.base
 
 
+def test_ignored_file_in_the_way_is_skipped(fx: Fixture) -> None:
+    (fx.origin / "secret.env").write_text("tracked upstream")
+    git(fx.origin, "add", "secret.env")
+    git(fx.origin, "commit", "-qm", "track secret.env")
+    (fx.project / ".git/info/exclude").write_text("secret.env\n")
+    (fx.project / "secret.env").write_text("local")
+    out, head = fx.run()
+    assert out == "project checkout: skipped: 1 ignored files would be overwritten"
+    assert head == fx.base
+    assert (fx.project / "secret.env").read_text() == "local"
+
+
 def test_fetch_failure_is_reported_not_fatal(fx: Fixture) -> None:
     git(fx.project, "remote", "set-url", "origin", str(fx.origin) + "-gone")
     out, head = fx.run()

@@ -54,6 +54,13 @@ if [[ ${behind} == 0 ]]; then
 	exit 0
 fi
 
+# merge overwrites an ignored file that the incoming commits track; that file is local state, so keep it.
+clash="$(comm -12 <(g diff --name-only HEAD origin/main | sort) <(g ls-files --others --ignored --exclude-standard | sort) | wc -l | tr -d ' ')"
+if [[ ${clash} != 0 ]]; then
+	say "skipped: ${clash} ignored files would be overwritten"
+	exit 0
+fi
+
 g merge --ff-only -q origin/main
 after="$(g rev-parse HEAD)"
 say "fast-forwarded main $(short "${before}") -> $(short "${after}") (${behind} commits)"

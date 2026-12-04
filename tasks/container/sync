@@ -343,7 +343,9 @@ sync_project() {
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
 	# Best effort and last: /project stays a plain checkout the agents own, so a stale one is only
 	# fast-forwarded when that cannot lose work; every skip prints its reason (docs/project-containers.md).
-	"${pc_docker[@]}" exec -i -w /project "${guest_id}" /bin/bash -s -- /project <"${root}/tasks/lib/project-checkout-ff.sh" ||
+	# The script travels as a -c argument, not stdin, so no git child can consume it.
+	ff_script="$(cat "${root}/tasks/lib/project-checkout-ff.sh")"
+	"${pc_docker[@]}" exec -w /project "${guest_id}" /bin/bash -c "${ff_script}" project-checkout-ff /project </dev/null ||
 		echo "container:sync: could not refresh /project (sync itself succeeded)" >&2
 }
 
