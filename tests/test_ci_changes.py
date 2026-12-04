@@ -235,7 +235,7 @@ def test_every_extra_image_trigger_names_a_real_path():
         assert (ROOT / t).exists(), t
 
 
-def test_dockerignore_allowlist_is_a_superset_of_the_derived_read_set():
+def test_dockerignore_allowlist_entries_are_triggers_except_the_mise_context_glob():
     """.dockerignore admits the whole mise dir to the context; only the COPY sources are read."""
     entries = [
         ln[1:].strip()
@@ -570,6 +570,25 @@ def test_changes_step_fails_open_when_classifier_missing_on_base(tmp_path):
     )
     git("add", "-A")
     git("commit", "-qm", "add classifier")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "false"
+    assert out["image"] == "true"
+
+
+def test_changes_step_fails_open_when_parser_missing_on_base(tmp_path):
+    """The first PR after this lands has a base classifier but no image_inputs.py."""
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base with classifier only")
+    base_sha = git("rev-parse", "HEAD")
+
+    (tmp_path / "tasks/py/image_inputs.py").write_text(IMAGE_INPUTS, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "add parser")
 
     out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
     assert out["docs_only"] == "false"
