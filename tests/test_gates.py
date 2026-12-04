@@ -5783,36 +5783,49 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     assert doc_mod.check_image_build_cache(repo_root) == []
 
     live = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    good_to = "format('type=gha,mode=max,ignore-error=true,scope={0}', matrix.scope)"
-    assert good_to in live
     wf = tmp_path / ".github" / "workflows" / "ci.yml"
     wf.parent.mkdir(parents=True)
 
-    def errors_for(text: str) -> list[str]:
-        wf.write_text(text, encoding="utf-8")
+    def errors_for(old: str, new: str) -> list[str]:
+        assert old in live, old
+        wf.write_text(live.replace(old, new), encoding="utf-8")
         return doc_mod.check_image_build_cache(tmp_path)
 
     # The pre-fix export (no ignore-error) is the regression this guard exists for.
-    no_ignore = live.replace(
-        good_to, "format('type=gha,mode=max,scope={0}', matrix.scope)"
+    assert any("ignore-error=true" in e for e in errors_for(",ignore-error=true'", "'"))
+    # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
+    assert any(
+        "type=gha" in e
+        for e in errors_for(
+            "cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}",
+            "cache-from: type=gha,scope=${{ matrix.scope }}",
+        )
     )
-    assert any("ignore-error=true" in e for e in errors_for(no_ignore))
-
-    # A per-ref read scope or an export on every ref multiplies quota churn.
-    per_ref = live.replace(
-        "cache-from: type=gha,scope=${{ matrix.scope }}",
-        "cache-from: type=gha,scope=${{ matrix.scope }}-${{ github.ref_name }}",
+    # A reader that can write, or a second writer.
+    assert any(
+        "exactly once" in e
+        for e in errors_for(
+            "      packages: read  # pull the GHCR layer cache while the package is private\n",
+            "      packages: write\n",
+        )
     )
-    assert any("cache-from must read" in e for e in errors_for(per_ref))
-    pr_export = live.replace(
-        "github.event_name == 'push' && github.ref == 'refs/heads/main' && format(",
-        "format(",
+    # A reader that exports, or an exporter that runs on PRs.
+    assert any(
+        "IMAGE_CACHE_EXPORT: 'false'" in e
+        for e in errors_for(
+            "      IMAGE_CACHE_EXPORT: 'false'", "      IMAGE_CACHE_EXPORT: 'true'"
+        )
     )
-    assert any("only on a push to main" in e for e in errors_for(pr_export))
-    min_mode = live.replace(good_to, good_to.replace("mode=max", "mode=min"))
-    assert any("mode=max" in e for e in errors_for(min_mode))
-
+    assert any(
+        "must run only on" in e
+        for e in errors_for(" && inputs.cache_export)) }}", " || true)) }}")
+    )
+    assert any(
+        "mode=max" in e
+        for e in errors_for(",mode=max,image-manifest", ",mode=min,image-manifest")
+    )
     # A removed or renamed build step fails closed.
-    assert errors_for("jobs: {}\n") == [
+    wf.write_text("jobs: {}\n", encoding="utf-8")
+    assert doc_mod.check_image_build_cache(tmp_path) == [
         "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
     ]

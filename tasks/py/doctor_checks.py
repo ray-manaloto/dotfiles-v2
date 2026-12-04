@@ -1767,25 +1767,37 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
 
 
 _IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
-_IMAGE_CACHE_MAIN_PUSH = (
-    "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+_IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
+_IMAGE_EXPORT_IF = (
+    "((github.event_name == 'push' && github.ref == 'refs/heads/main') || "
+    "(github.event_name == 'workflow_dispatch' && inputs.cache_export))"
 )
 
 
-def check_image_build_cache(repo_root: Path) -> list[str]:
-    """Pin the CI Image Build BuildKit cache settings against the eviction race.
+def _workflow_job(text: str, job_id: str) -> str | None:
+    """Text of one top-level job (two-space key) in a workflow, or None."""
+    match = re.search(rf"^  {re.escape(job_id)}:\n", text, re.MULTILINE)
+    if match is None:
+        return None
+    end = re.search(r"^  [A-Za-z0-9_-]+:\n", text[match.end() :], re.MULTILINE)
+    return text[match.end() : match.end() + end.start() if end else len(text)]
 
-    The gha backend shares one 10 GB LRU quota per repository. Each extra
-    exporter (a PR or per-ref scope) evicts blobs main's index still names, and
-    a failed export must not fail an image that built. So: read main's
-    per-arch scope, export only on a main push with ``mode=max``, and set
-    ``ignore-error=true`` on the export (BuildKit honours it on cache-to only).
+
+def check_image_build_cache(repo_root: Path) -> list[str]:
+    """Pin the CI Image Build BuildKit layer cache against the eviction race.
+
+    The gha backend's 10 GB LRU quota evicted blobs main's index still named, so
+    the cache lives in GHCR. Readers get ``packages: read`` and never export; the
+    one export job holds ``packages: write`` and runs only on a main push or a
+    ``cache_export`` dispatch, with ``mode=max`` and ``ignore-error=true``
+    (BuildKit honours ignore-error on cache-to only).
     """
     label = "image-build-cache"
     workflow = repo_root / ".github" / "workflows" / "ci.yml"
     if not workflow.is_file():
         return [f"{label}: .github/workflows/ci.yml is missing"]
-    lines = workflow.read_text(encoding="utf-8").splitlines()
+    text = workflow.read_text(encoding="utf-8")
+    lines = text.splitlines()
     starts = [i for i, line in enumerate(lines) if line.strip() == _IMAGE_BUILD_STEP]
     if len(starts) != 1:
         return [
@@ -1804,40 +1816,83 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
                     return [f"{label}: duplicate `{key}` in the image build step"]
                 step[key] = stripped.split(":", 1)[1].strip()
     errors: list[str] = []
-    cache_from = step.get("cache-from")
-    cache_to = step.get("cache-to")
-    if cache_from is None:
-        errors.append(f"{label}: image build step has no cache-from")
-    elif cache_from != "type=gha,scope=${{ matrix.scope }}":
+    want_from = f"type=registry,ref={_IMAGE_CACHE_REPO}:${{{{ matrix.scope }}}}"
+    if step.get("cache-from") != want_from:
         errors.append(
-            f"{label}: cache-from must read main's per-arch scope "
-            f"(`type=gha,scope=${{{{ matrix.scope }}}}`), got `{cache_from}`"
+            f"{label}: cache-from must read main's per-arch GHCR cache (`{want_from}`), "
+            f"got `{step.get('cache-from')}`"
         )
-    if cache_to is None:
-        errors.append(f"{label}: image build step has no cache-to")
-        return errors
-    if _IMAGE_CACHE_MAIN_PUSH not in cache_to or not cache_to.endswith("|| '' }}"):
+    cache_to = step.get("cache-to", "")
+    if not cache_to.startswith("${{ env.IMAGE_CACHE_EXPORT == 'true' && format(") or (
+        not cache_to.endswith("|| '' }}")
+    ):
         errors.append(
-            f"{label}: cache-to must export only on a push to main "
-            f"(`{_IMAGE_CACHE_MAIN_PUSH}... || ''`), got `{cache_to}`"
+            f"{label}: cache-to must export only when IMAGE_CACHE_EXPORT is 'true', got `{cache_to}`"
         )
     match = re.search(r"format\('([^']*)'\s*,\s*matrix\.scope\s*\)", cache_to)
-    if match is None:
-        errors.append(
-            f"{label}: cache-to must format its scope from matrix.scope, got `{cache_to}`"
-        )
-        return errors
-    opts = dict(part.split("=", 1) for part in match.group(1).split(",") if "=" in part)
+    opts = (
+        dict(part.split("=", 1) for part in match.group(1).split(",") if "=" in part)
+        if match
+        else {}
+    )
     for key, want in (
-        ("type", "gha"),
+        ("type", "registry"),
+        ("ref", f"{_IMAGE_CACHE_REPO}:{{0}}"),
         ("mode", "max"),
+        ("image-manifest", "true"),
+        ("oci-mediatypes", "true"),
         ("ignore-error", "true"),
-        ("scope", "{0}"),
     ):
         if opts.get(key) != want:
             errors.append(
                 f"{label}: cache-to needs `{key}={want}`, got `{opts.get(key)}`"
             )
+    code = [line.split("#", 1)[0].strip() for line in lines]
+    if any("type=gha" in line for line in code):
+        errors.append(
+            f"{label}: ci.yml uses a type=gha cache; its 10 GB LRU quota evicts referenced blobs"
+        )
+    if code.count("packages: write") != 1:
+        errors.append(
+            f"{label}: `packages: write` must appear exactly once in ci.yml (the export job)"
+        )
+    reader = _workflow_job(text, "image-build") or ""
+    exporter = _workflow_job(text, "image-build-export") or ""
+    for job_id, body, perm, export, steps in (
+        (
+            "image-build",
+            reader,
+            "packages: read",
+            "'false'",
+            "steps: &image-build-steps",
+        ),
+        (
+            "image-build-export",
+            exporter,
+            "packages: write",
+            "'true'",
+            "steps: *image-build-steps",
+        ),
+    ):
+        if not body:
+            errors.append(f"{label}: ci.yml has no `{job_id}` job")
+            continue
+        for needle in (perm, f"IMAGE_CACHE_EXPORT: {export}", steps):
+            if needle not in body:
+                errors.append(f"{label}: job `{job_id}` must carry `{needle}`")
+    if reader and (
+        "!(github.event_name == 'push' && github.ref == 'refs/heads/main')"
+        not in reader
+        or "!(github.event_name == 'workflow_dispatch' && inputs.cache_export)"
+        not in reader
+    ):
+        errors.append(
+            f"{label}: job `image-build` must skip main pushes and cache_export dispatches"
+        )
+    if exporter and _IMAGE_EXPORT_IF not in exporter:
+        errors.append(
+            f"{label}: job `image-build-export` must run only on `{_IMAGE_EXPORT_IF}`"
+        )
     return errors
 
 
@@ -7959,7 +8014,7 @@ def main(argv: list[str] | None = None) -> int:
         return _report(
             "image-build-cache",
             check_image_build_cache(repo_root),
-            "Image Build reads main's per-arch cache and exports on main only, with ignore-error",
+            "Image Build reads the per-arch GHCR cache; only image-build-export writes it, with ignore-error",
         )
     if args.cmd == "packslip-mise-pin":
         pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
