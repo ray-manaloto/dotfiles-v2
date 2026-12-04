@@ -1,5 +1,6 @@
-// Validate the four published research entry points. With --sync, splice their canonical route block.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// Validate the published research entry points (parse, meta literal, shared ROUTES block) and every other
+// .claude/workflows/*.js script (parse, meta literal, phases, runtime-forbidden APIs). With --sync, splice the route block.
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const { parse } = await import(
@@ -43,7 +44,13 @@ function literal(node) {
   throw Error("expected an object, array or scalar literal");
 }
 const problems = [];
-for (const name of RESEARCH_WORKFLOWS) {
+const others = readdirSync(dir)
+  .filter((f) => f.endsWith(".js"))
+  .map((f) => f.slice(0, -3))
+  .filter((n) => !RESEARCH_WORKFLOWS.includes(n))
+  .sort();
+for (const name of [...RESEARCH_WORKFLOWS, ...others]) {
+  const research = RESEARCH_WORKFLOWS.includes(name);
   const f = name + ".js";
   const path = join(dir, f);
   if (!existsSync(path)) {
@@ -53,7 +60,7 @@ for (const name of RESEARCH_WORKFLOWS) {
   let src = readFileSync(path, "utf8");
   const fail = (m) => problems.push(`${f}: ${m}`);
 
-  if (sync) {
+  if (sync && research) {
     const placeholder = "//@@ROUTES@@";
     const b = src.indexOf(BEGIN);
     const e = src.indexOf(END);
@@ -111,6 +118,11 @@ for (const name of RESEARCH_WORKFLOWS) {
     fail("uses Date.now/Math.random/argless new Date (they throw in the Workflow runtime)");
   if (/^\s*(import\s|require\()/m.test(src)) fail("imports are not available in workflow scripts");
 
+  // research-sweep is the nested child of other workflows; a child may not call workflow().
+  if (name === "research-sweep" && /\bworkflow\(/.test(src.replace(/\/\/.*$/gm, "")))
+    fail("research-sweep is run nested and must not call workflow()");
+  if (!research) continue;
+
   // 3. shared ROUTES block
   const b = src.indexOf(BEGIN);
   const e = src.indexOf(END);
@@ -132,5 +144,5 @@ if (problems.length) {
   process.exit(1);
 }
 console.log(
-  `ok: ${RESEARCH_WORKFLOWS.length} workflows parse, meta literal, ROUTES block identical`,
+  `ok: ${RESEARCH_WORKFLOWS.length} research workflows (ROUTES block identical) and ${others.length} other workflows parse with literal meta`,
 );
