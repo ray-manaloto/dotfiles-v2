@@ -16,6 +16,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from stage1_research import ALTITUDE as ALTITUDE_
 from stage1_research import ROUTES as ROUTES_
 from stage1_research import research as stage1_research
 
@@ -896,6 +897,7 @@ def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, A
         "head": head,
         "reviewer": "independent",
         "research": _research(),
+        "verification_altitude": dict(ALTITUDE_),
         "rounds": [
             {"round": idx, "findings": findings}
             for idx, findings in enumerate(rounds, 1)
@@ -1295,6 +1297,7 @@ def test_stage1_the_migration_command_writes_a_report_that_records(repo: Path) -
     end = text.index("\n" + FENCE, start)
     data = json.loads(text[start:end])
     data["research"] = _research()
+    data["verification_altitude"] = dict(ALTITUDE_)
     report.write_text(text[:start] + json.dumps(data) + text[end:], encoding="utf-8")
     recorded = _cli(
         repo, "--record", "--review-report", printed.group(2), "--summary", "s"
@@ -1319,6 +1322,8 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     assert [e["route"] for e in data["research"]] == list(guard.STAGE1_RESEARCH_ROUTES)
     assert all(e["result"] == "TODO" for e in data["research"])
     data["research"] = _research()
+    assert data["verification_altitude"] == {"result": "TODO", "note": "TODO"}
+    data["verification_altitude"] = dict(ALTITUDE_)
     assert guard._check_findings_block("t.md", json.dumps(data), head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
 
@@ -1329,6 +1334,33 @@ def test_stage1_research_is_required_with_a_migration_message(repo: Path) -> Non
     del data["research"]
     with pytest.raises(RuntimeError, match=r"\$\.research: required.*--print-template"):
         _record(guard, repo, _report(data))
+
+
+@pytest.mark.parametrize(
+    ("altitude", "match"),
+    [
+        (None, r"\$\.verification_altitude: required.*--print-template"),
+        (
+            {"result": "TODO", "note": "TODO"},
+            r"verification_altitude: result, note still the TODO",
+        ),
+        (
+            {"result": "unit-tests-banned", "note": "x"},
+            r"verification_altitude\.result",
+        ),
+        ({"result": "checks-only", "note": ""}, r"verification_altitude\.note"),
+    ],
+)
+def test_stage1_verification_altitude_is_required_and_checked(
+    repo: Path, altitude: Any, match: str
+) -> None:
+    data = _block(_head(repo), [])
+    if altitude is None:
+        del data["verification_altitude"]
+    else:
+        data["verification_altitude"] = altitude
+    with pytest.raises(RuntimeError, match=match):
+        _record(_load_guard(), repo, _report(data))
 
 
 def _research_fails(repo: Path, research: Any, match: str) -> None:

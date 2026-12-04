@@ -5,7 +5,7 @@
   "description": "The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "head", "reviewer", "research", "rounds"],
+  "required": ["schema", "head", "reviewer", "research", "verification_altitude", "rounds"],
   "properties": {
     "schema": {
       "const": "dotfiles-v2/stage1-findings/1"
@@ -29,6 +29,9 @@
         "$ref": "#/$defs/ResearchEntry"
       }
     },
+    "verification_altitude": {
+      "$ref": "#/$defs/VerificationAltitude"
+    },
     "rounds": {
       "type": "array",
       "description": "One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.",
@@ -40,6 +43,30 @@
     }
   },
   "$defs": {
+    "VerificationAltitude": {
+      "type": "object",
+      "description": "The machine-checked form of the `Verification altitude:` line (skill verification-altitude): which altitude verified this change. `note` says what verified it, or why nothing at this layer changed; `TODO` placeholders are refused.",
+      "additionalProperties": false,
+      "required": ["result", "note"],
+      "properties": {
+        "result": {
+          "type": "string",
+          "description": "checks-only: facts about repo files are verified by a doctor check or hk step, no test added. project-code-tests: the added or changed tests exercise logic in our own code. both: each. reduction-step: a step of the planned reduction series (test-reduction-plan), replacement proven first. no-verification-change: nothing at this layer changed (docs, prose).",
+          "enum": [
+            "checks-only",
+            "project-code-tests",
+            "both",
+            "reduction-step",
+            "no-verification-change"
+          ]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
     "ResearchEntry": {
       "type": "object",
       "additionalProperties": false,

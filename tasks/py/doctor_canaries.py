@@ -1,0 +1,122 @@
+"""Canary run: every doctor check with a known-bad fixture must fail on it (skill: verification-altitude).
+
+A check that cannot fail proves nothing. Each directory under `tests/fixtures/doctor-canaries/`
+is named after a registered `[doctor.checks.<name>]` and holds:
+
+- `tree/`: a minimal repo that violates the check (the check runs with this as its cwd),
+- `expect.txt`: a substring the failure output must contain.
+
+The runner executes the check's registered `run` command against `tree/` (paths beginning with
+`tasks/` resolve to the real repo scripts) and requires a non-zero exit plus the substring.
+
+`uncovered.txt` is a ratchet: it lists registered checks with no canary yet. A registered check
+that is neither covered nor listed fails (a new check enters with its canary), and so does a
+listed name that is unregistered or already covered (delete the stale line).
+"""
+
+from __future__ import annotations
+
+import shlex
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+FIXTURES = Path("tests/fixtures/doctor-canaries")
+UNCOVERED = FIXTURES / "uncovered.txt"
+TIMEOUT_SECONDS = 60
+
+
+def registered_checks(repo: Path) -> dict[str, str]:
+    data = tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8"))
+    checks = data.get("doctor", {}).get("checks", {})
+    return {
+        name: spec["run"]
+        for name, spec in checks.items()
+        if isinstance(spec, dict) and isinstance(spec.get("run"), str)
+    }
+
+
+def uncovered_names(repo: Path) -> set[str]:
+    path = repo / UNCOVERED
+    if not path.is_file():
+        return set()
+    names = set()
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            names.add(line)
+    return names
+
+
+def run_canary(repo: Path, name: str, run: str, case: Path) -> str | None:
+    """Return a problem string, or None when the check fails on its known-bad tree as required."""
+    expect_file = case / "expect.txt"
+    tree = case / "tree"
+    if not tree.is_dir() or not expect_file.is_file():
+        return f"{name}: canary needs tree/ and expect.txt"
+    expect = expect_file.read_text(encoding="utf-8").strip()
+    if not expect:
+        return f"{name}: expect.txt is empty"
+    argv = [
+        str((repo / tok).resolve()) if tok.startswith("tasks/") else tok
+        for tok in shlex.split(run)
+    ]
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=tree,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"{name}: could not run `{run}` ({exc})"
+    output = proc.stdout + proc.stderr
+    if proc.returncode == 0:
+        return f"{name}: the check PASSED on its known-bad fixture, so it cannot fail (output: {output.strip()[:200]!r})"
+    if expect not in output:
+        return f"{name}: failed without the expected text {expect!r} (output: {output.strip()[:200]!r})"
+    return None
+
+
+def main() -> int:
+    repo = Path.cwd().resolve()
+    checks = registered_checks(repo)
+    cases = sorted(p for p in (repo / FIXTURES).iterdir() if p.is_dir())
+    listed = uncovered_names(repo)
+    covered = {p.name for p in cases}
+    problems: list[str] = []
+    for case in cases:
+        if case.name not in checks:
+            problems.append(
+                f"{case.name}: canary directory names no registered doctor check"
+            )
+            continue
+        problem = run_canary(repo, case.name, checks[case.name], case)
+        if problem:
+            problems.append(problem)
+    for name in sorted(set(checks) - covered - listed):
+        problems.append(
+            f"{name}: registered check has no canary; add tests/fixtures/doctor-canaries/{name}/ "
+            f"(tree/ + expect.txt) instead of listing it in {UNCOVERED}"
+        )
+    for name in sorted(listed & covered):
+        problems.append(f"{name}: has a canary now; remove it from {UNCOVERED}")
+    for name in sorted(listed - set(checks)):
+        problems.append(
+            f"{name}: listed in {UNCOVERED} but no such registered check; remove the line"
+        )
+    if problems:
+        sys.stderr.write("\n".join(f"doctor-canaries: {p}" for p in problems) + "\n")
+        return 1
+    sys.stdout.write(
+        f"doctor-canaries: {len(cases)} checks fail on their known-bad fixture; "
+        f"{len(listed)} still uncovered (ratchet in {UNCOVERED})\n"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

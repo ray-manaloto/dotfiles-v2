@@ -122,6 +122,11 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
         `research` is refused with a migration message pointing at `--print-template`. The guard checks the
         report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
+      **Verification altitude (`verification_altitude`, required).** The block carries a top-level
+        `verification_altitude: {"result", "note"}` object, filled per the `verification-altitude` skill. `result` is one of
+        `checks-only`, `project-code-tests`, `both`, `reduction-step` or `no-verification-change`; `note` names the check or
+        test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO` and a
+        report with no `verification_altitude` (migration message pointing at `--print-template`).
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
