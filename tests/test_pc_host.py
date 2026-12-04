@@ -338,12 +338,9 @@ fi
         stub.write_text(f"#!/bin/sh\n{body}\n")
         stub.chmod(0o755)
     # Exercise the SSH payload locally with a disposable standalone mise.
-    script = (
-        (TASKS / "sync")
-        .read_text()
-        .split("<<'REMOTE'\n", 1)[1]
-        .removesuffix("REMOTE\n")
-    )
+    script = (TASKS / "sync").read_text().split("<<'REMOTE'\n", 1)[1].split(
+        "\nREMOTE\n", 1
+    )[0] + "\n"
     script = script.replace("/usr/local/bin", '"$HOME"')
     result = subprocess.run(
         ["bash", "-euo", "pipefail"],
