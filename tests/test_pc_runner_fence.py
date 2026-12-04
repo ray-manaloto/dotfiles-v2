@@ -257,6 +257,7 @@ check_toolchains_memory_budget() {{ :; }}
 maybe_wipe() {{ :; }}
 ensure_volumes() {{ record volumes; }}
 check_toolchains_group() {{ record group; }}
+owner_args() {{ OWNER_ARGS=(--label gha-slot.owner-pid=1); }}
 app_token() {{ printf fixture-token; }}
 cfg() {{ printf 'https://api.example.test'; }}
 stat() {{ printf '0:555'; }}
