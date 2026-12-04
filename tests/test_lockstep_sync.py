@@ -1179,41 +1179,45 @@ def test_mac_sync_fails_on_a_declared_dotfile_whose_source_is_missing(lk: Env) -
     assert lk.run("run", "--targets", "mac").returncode == 1
 
 
-def test_status_reports_a_deferred_recreate_with_its_age(lk: Env) -> None:
-    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-pc.json"
+# status reads time.time() in the task process, so the age tests call it in-process with a fixed
+# clock: a subprocess run against the real clock drifts across a minute boundary.
+FIXED_NOW = 1_800_000_000
+
+
+def _status_lines(
+    lk: Env, monkeypatch: pytest.MonkeyPatch, key: str, age_s: int, sessions: int
+) -> list[str]:
+    pending = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.write_text(
         json.dumps(
             {
-                "key": "pc",
-                "since_unix": int(time.time()) - 7500,
-                "exec_sessions": 2,
-                "ssh_logins": 1,
-            }
-        ),
-        encoding="utf-8",
-    )
-    out = lk.run("doctor").stdout + lk.run("status").stdout
-    assert "recreate deferred: pc pending 2h05m (3 live sessions" in out
-
-
-def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(lk: Env) -> None:
-    # Lock-step does not retry project guests (accepted), so status must say who does.
-    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-proj-cpp-core.json"
-    pending.parent.mkdir(parents=True, exist_ok=True)
-    pending.write_text(
-        json.dumps(
-            {
-                "key": "proj-cpp-core",
-                "since_unix": int(time.time()) - 300,
-                "exec_sessions": 1,
+                "key": key,
+                "since_unix": FIXED_NOW - age_s,
+                "exec_sessions": sessions,
                 "ssh_logins": 0,
             }
         ),
         encoding="utf-8",
     )
-    out = lk.run("status").stdout
-    line = next(x for x in out.splitlines() if "proj-cpp-core pending" in x)
+    monkeypatch.setenv("XDG_STATE_HOME", str(lk.state))
+    mod = _load_lockstep()
+    monkeypatch.setattr(mod.time, "time", lambda: float(FIXED_NOW))
+    return [x for x in mod.warn_lines(lk.root) if f"{key} pending" in x]
+
+
+def test_status_reports_a_deferred_recreate_with_its_age(
+    lk: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 3)
+    assert "recreate deferred: pc pending 2h05m (3 live sessions" in line
+
+
+def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(
+    lk: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Lock-step does not retry project guests (accepted), so status must say who does.
+    (line,) = _status_lines(lk, monkeypatch, "proj-cpp-core", 300, 1)
     assert "recreate deferred: proj-cpp-core pending 5m" in line
     assert "lock-step does not retry project guests" in line
     assert "container:up --project <owner>/<repo>" in line

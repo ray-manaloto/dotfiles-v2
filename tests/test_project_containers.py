@@ -1413,6 +1413,118 @@ def _live_project_guest(
     }
 
 
+_CANDIDATE_ID = "0" * 63 + "1"
+
+
+def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
+    """Let a project recreate run to the end: `create` yields a candidate that reads back as correct.
+
+    The shared stub fails the replacement on purpose (empty `create`), so a recreate rolls back.
+    `fail` names the one step to break instead: create, start or exec.
+    """
+    tools = Path(env["PATH"].split(":", 1)[0])
+    (tools / "docker").rename(tools / "docker-replacement-base")
+    hostconfig = json.dumps(
+        {
+            "Privileged": True,
+            "Init": True,
+            "SecurityOpt": ["seccomp=unconfined", "apparmor=unconfined"],
+            "PidMode": "host",
+            "IpcMode": "host",
+            "NetworkMode": "host",
+            "CgroupnsMode": "host",
+            "ExtraHosts": ["proj-cpp-core-pc:127.0.1.1"],
+            "Ulimits": [
+                {"Name": "memlock", "Soft": -1, "Hard": -1},
+                {"Name": "nofile", "Soft": 1048576, "Hard": 1048576},
+                {"Name": "core", "Soft": -1, "Hard": -1},
+                {"Name": "rtprio", "Soft": 99, "Hard": 99},
+            ],
+            "Mounts": [
+                {"Type": "bind", "Source": src, "Target": src, "ReadOnly": ro}
+                for src, ro in (
+                    ("/sys/fs/bpf", False),
+                    ("/sys/kernel/btf", True),
+                    ("/sys/kernel/debug", False),
+                    ("/sys/kernel/tracing", False),
+                )
+            ],
+        }
+    )
+    config = json.dumps(
+        {
+            "Hostname": "proj-cpp-core-pc",
+            "Env": [
+                "MISE_ENV=container",
+                "DOTFILES_TS_UDP_PORT=41702",
+                "DOTFILES_TS_PROXY_PORT=10552",
+            ],
+        }
+    )
+    tailscale = json.dumps(
+        {
+            "BackendState": "Running",
+            "Self": {"HostName": "proj-cpp-core-pc", "Tags": ["tag:dev-env"]},
+        }
+    )
+    _write_executable(
+        tools / "docker",
+        f"""#!/bin/sh
+cand={_CANDIDATE_ID}
+fail={fail or "none"}
+log() {{ printf '%s\\t%s\\n' "${{DOCKER_HOST:-desktop}}" "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$DOCKER_LOG"; }}
+case "$1" in
+  create)
+    log "$@"
+    [ "$fail" != create ] || {{ echo "replacement create failed" >&2; exit 1; }}
+    echo "$cand"; exit 0 ;;
+  start)
+    if [ "$2" = "$cand" ]; then
+      log "$@"
+      [ "$fail" != start ] || {{ echo "replacement start failed" >&2; exit 1; }}
+      exit 0
+    fi ;;
+  rm)
+    # The old guest is removed once the replacement runs (the shared stub only knows `rm -f`).
+    if [ "$2" = existing-container-id ]; then log "$@"; exit 0; fi ;;
+  container)
+    if [ "$2" = inspect ] && [ "$5" = "$cand" ]; then
+      log "$@"
+      case "$4" in
+        '{{{{json .Mounts}}}}') printf '%s\\n' "$FIXTURE_MOUNTS" ;;
+        '{{{{.Image}}}}') printf '%s\\n' "$PC_STANDARD_IMAGE_ID" ;;
+        '{{{{json .HostConfig}}}}') printf '%s\\n' '{hostconfig}' ;;
+        '{{{{json .Config}}}}') printf '%s\\n' '{config}' ;;
+        '{{{{.HostConfig.PidMode}}}}') echo private ;;
+        '{{{{.State.Running}}}}') echo true ;;
+        *) exit 1 ;;
+      esac
+      exit 0
+    fi ;;
+  inspect)
+    if [ "$4" = "$cand" ] || [ "$5" = "$cand" ]; then log "$@"; echo true; exit 0; fi ;;
+esac
+case " $* " in
+  # The workspace helper's git reads: a clean checkout on main at one commit.
+  *" git -c core.hooksPath=/dev/null "*)
+    log "$@"
+    case "$*" in
+      *--symbolic-full-name*) echo refs/heads/main ;;
+      *rev-parse*--verify*) printf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    esac
+    exit 0 ;;
+  *" $cand "*tailscale\\ status*) log "$@"; printf '%s\\n' '{tailscale}'; exit 0 ;;
+  *" $cand "*tailscale\\ debug\\ prefs*) log "$@"; echo '{{"RunSSH": true}}'; exit 0 ;;
+  *" $cand "*) case "$1" in exec)
+    log "$@"
+    [ "$fail" != exec ] || {{ echo "replacement exec failed" >&2; exit 1; }}
+    exit 0 ;; esac ;;
+esac
+exec "${{0%/*}}/docker-replacement-base" "$@"
+""",
+    )
+
+
 @pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
 def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
     tmp_path: Path, kind: str
@@ -1464,11 +1576,10 @@ def test_project_session_appearing_during_the_pause_unpauses_and_defers(
 
 def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> None:
     env, log = _harness(tmp_path)
-    _run_up(
-        _live_project_guest(env, tmp_path),
-        target="pc",
-        project="ray-manaloto/cpp-core",
-    )
+    guest = _live_project_guest(env, tmp_path)
+    _with_replacement_that_starts(guest)
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode == 0, result.stderr
     verbs = [args.split()[0] for _, args in _records(log) if args.split()]
     assert "pause" in verbs and "stop" in verbs
     assert verbs.index("pause") < verbs.index("stop")
