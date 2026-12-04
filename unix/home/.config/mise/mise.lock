@@ -106,25 +106,25 @@ url_api = "https://api.github.com/repos/owenlamont/ryl/releases/assets/757823626
 provenance = "github-attestations"
 
 [[tools.aube]]
-version = "2.11.2"
+version = "2.11.3"
 backend = "packslip:github.com/aubepkg/aube"
-specifiers = ["2.11.2"]
+specifiers = ["2.11.3"]
 
 [tools.aube."platforms.linux-arm64"]
-checksum = "sha256:d0dad2cef13deba11847fc16c756c2367b7b297cc326cee2efd936301097f544"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.2/aube-v2.11.2-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:493e191bf8b75f94e39ecd215d99a03819692d766b08b528650a3045586d35b1"
+url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 repository_ids = { repository = "1214542327" }
 
 [tools.aube."platforms.linux-x64"]
-checksum = "sha256:18e976e3b93ea867b6bf90cf0b7f165414aae1a53535a5ff8a550a9ffa5250a3"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.2/aube-v2.11.2-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:b80a5bffd0a53805705832b274745b07c5d073a981f29d0c0f3118166afc559e"
+url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 repository_ids = { repository = "1214542327" }
 
 [tools.aube."platforms.macos-arm64"]
-checksum = "sha256:56a9483bfc7797b829218afd45e438410ca777124f49e9ab271af954c514ce70"
-url = "https://github.com/aubepkg/aube/releases/download/v2.11.2/aube-v2.11.2-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:bfac496c07ade00cf22aa08276ceaf38d7e02ab6038807fe8516ec7149e4c691"
+url = "https://github.com/aubepkg/aube/releases/download/v2.11.3/aube-v2.11.3-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/aubepkg/aube/.github/workflows/release.yml"
 repository_ids = { repository = "1214542327" }
 
@@ -504,26 +504,26 @@ url_api = "https://api.github.com/repos/suzuki-shunsuke/ghalint/releases/assets/
 provenance = "cosign"
 
 [[tools.github-cli]]
-version = "2.106.0"
+version = "2.106.1"
 backend = "aqua:cli/cli"
-specifiers = ["2.106.0"]
+specifiers = ["2.106.1"]
 
 [tools.github-cli."platforms.linux-arm64"]
-checksum = "sha256:5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67"
-url = "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/cli/cli/releases/assets/793444867"
+checksum = "sha256:b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024"
+url = "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/cli/cli/releases/assets/829690890"
 provenance = "github-attestations"
 
 [tools.github-cli."platforms.linux-x64"]
-checksum = "sha256:a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"
-url = "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/cli/cli/releases/assets/793444853"
+checksum = "sha256:1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d"
+url = "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/cli/cli/releases/assets/829690864"
 provenance = "github-attestations"
 
 [tools.github-cli."platforms.macos-arm64"]
-checksum = "sha256:22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6"
-url = "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip"
-url_api = "https://api.github.com/repos/cli/cli/releases/assets/793444946"
+checksum = "sha256:629e8b6ea3d0e915091e65ef6477515c839885eba7c188383dc8773702c746d1"
+url = "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_macOS_arm64.zip"
+url_api = "https://api.github.com/repos/cli/cli/releases/assets/829690947"
 provenance = "github-attestations"
 
 [[tools."github:0xMassi/webclaw"]]
@@ -869,26 +869,26 @@ url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/826599
 provenance = "github-attestations"
 
 [[tools."github:ray-manaloto/shipkit"]]
-version = "0.1.4"
+version = "0.1.5"
 backend = "github:ray-manaloto/shipkit"
-specifiers = ["0.1.4"]
+specifiers = ["0.1.5"]
 
 [tools."github:ray-manaloto/shipkit"."platforms.linux-arm64"]
-checksum = "sha256:4dbc82f3b946e09a25d57857159b2adadb02be6b17799eb09a53e4a225d0a5ed"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.4/shipkit-0.1.4-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/830316418"
+checksum = "sha256:641d40722f6cc08d45036697256e830c73f0ef55975d0f3ddaf7d7d65b3fe6b9"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.5/shipkit-0.1.5-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/831314286"
 provenance = "github-attestations"
 
 [tools."github:ray-manaloto/shipkit"."platforms.linux-x64"]
-checksum = "sha256:fe81cd807846eb9a377c1dd31541acd8a47ca05cce4b0923cc6710dc47ea9244"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.4/shipkit-0.1.4-linux-x64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/830316421"
+checksum = "sha256:9bde69f7408412ab25e9a93a8b935a5130baa328a9b53db0e04690ade3853781"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.5/shipkit-0.1.5-linux-x64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/831314287"
 provenance = "github-attestations"
 
 [tools."github:ray-manaloto/shipkit"."platforms.macos-arm64"]
-checksum = "sha256:ffce1b39e51263899de4600f2e756ce7edc8c607ffb5a752cea6cd486f151e8a"
-url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.4/shipkit-0.1.4-macos-arm64.tar.gz"
-url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/830316420"
+checksum = "sha256:0ca2c3322ad8df6b748b66ad474bf0db587813db672bece14633826af86ba579"
+url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.5/shipkit-0.1.5-macos-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/831314282"
 provenance = "github-attestations"
 
 [[tools.hadolint]]
@@ -1154,16 +1154,16 @@ checksum = "sha256:1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a
 url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz"
 
 [[tools."npm:@opencode/browse"]]
-version = "0.1.5"
-aube = { path = "locks/npm-opencode-browse/0.1.5", digest = "sha256:d4f6dab8d6dc937e0a02392e69a6ce7efdd28294e16ae01092da88c0b071cda5" }
+version = "0.3.0"
+aube = { path = "locks/npm-opencode-browse/0.3.0", digest = "sha256:1436e29c291e3e2c2d24d54f4aaf8d9b191d08be5f4ce2c4e007ab6abb8b396c" }
 backend = "npm:@opencode/browse"
-specifiers = ["0.1.5"]
+specifiers = ["0.3.0"]
 
 [[tools."npm:@vercel/board"]]
-version = "0.58.1"
-aube = { path = "locks/npm-vercel-board/0.58.1", digest = "sha256:72aa8983d1b81dc938a3a50c0bdc2ed672b61008fca337222fd5dea771ed3e95" }
+version = "0.60.0"
+aube = { path = "locks/npm-vercel-board/0.60.0", digest = "sha256:3171fe2aae4de204c22b2a26688c78feac9d70f7b3b8dfb02813be50f4af22ac" }
 backend = "npm:@vercel/board"
-specifiers = ["0.58.1"]
+specifiers = ["0.60.0"]
 
 [[tools."npm:apify-cli"]]
 version = "1.14.0"
@@ -1205,10 +1205,10 @@ specifiers = ["45.14.1"]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
 
 [[tools."npm:skills"]]
-version = "1.10.0"
-aube = { path = "locks/npm-skills/1.10.0", digest = "sha256:e016e2b95e97cfa50cc4acb418faca71ccf8764fce60d6295541132208c73549" }
+version = "1.10.1"
+aube = { path = "locks/npm-skills/1.10.1", digest = "sha256:ba1c271c03579543a79a5f4fe306496018ea6b198ac9827d11584331f124c272" }
 backend = "npm:skills"
-specifiers = ["1.10.0"]
+specifiers = ["1.10.1"]
 
 [[tools."npm:zcode-app-cli"]]
 version = "4.0.0-51"

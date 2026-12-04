@@ -307,7 +307,7 @@ if [[ ${av_actual} != ${av_expected} ]] ||
 fi
 # Ollama (loopback embeddings server for AgentsView semantic search). The release tarball
 # ships lib/ollama/cuda_* beside bin/ollama, so link the binary in place rather than copying it.
-ollama_ver="0.40.19"
+ollama_ver="0.40.21"
 if [[ $(readlink "${REMOTE_HOME}/.local/bin/ollama" 2>/dev/null) != */ollama/${ollama_ver}/bin/ollama ]]; then
 	MISE_YES=1 mise -C "${REMOTE_HOME}" install "ollama@${ollama_ver}" >/dev/null
 	ollama_dir="$(mise -C "${REMOTE_HOME}" where "ollama@${ollama_ver}")"
@@ -321,9 +321,9 @@ mkdir -p "${REMOTE_HOME}/.local/share/pc-hub/ollama/models"
 board_prefix="${REMOTE_HOME}/.local/share/pc-hub/board"
 vb_bin="${board_prefix}/node_modules/.bin/vb"
 board_pkg="${board_prefix}/node_modules/@vercel/board/package.json"
-if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.58.1"' "${board_pkg}" 2>/dev/null; then
+if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.60.0"' "${board_pkg}" 2>/dev/null; then
 	mkdir -p "${board_prefix}"
-	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.58.1" >/dev/null
+	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.60.0" >/dev/null
 fi
 ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"
 
