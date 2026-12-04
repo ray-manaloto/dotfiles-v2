@@ -29,6 +29,18 @@ const BEGIN = "// BEGIN ROUTES";
 const END = "// END ROUTES";
 const sync = process.argv.includes("--sync");
 if (sync && dirFlag > 0) throw Error("--dir cannot be combined with --sync");
+function callsIdentifier(node, id) {
+  if (!node || typeof node.type !== "string") return false;
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === id
+  )
+    return true;
+  for (const v of Object.values(node))
+    for (const c of Array.isArray(v) ? v : [v]) if (c && callsIdentifier(c, id)) return true;
+  return false;
+}
 function literal(node) {
   if (node.type === "Literal" && ["string", "number", "boolean"].includes(typeof node.value))
     return node.value;
@@ -77,8 +89,9 @@ for (const name of [...RESEARCH_WORKFLOWS, ...others]) {
   }
 
   let meta;
+  let ast;
   try {
-    const ast = parse(src, {
+    ast = parse(src, {
       ecmaVersion: "latest",
       sourceType: "module",
       allowReturnOutsideFunction: true,
@@ -121,15 +134,19 @@ for (const name of [...RESEARCH_WORKFLOWS, ...others]) {
     fail("uses Date.now/Math.random/argless new Date (they throw in the Workflow runtime)");
   if (/^\s*(import\s|require\()/m.test(src)) fail("imports are not available in workflow scripts");
   // A dcg block must never be retried through a script file (owner rule); only a different command is allowed.
+  // Match the instruction (a sentence naming dcg and `bash <file>`), not an explicit prohibition of it.
   for (const line of src.split("\n"))
-    if (
-      /dcg/i.test(line) &&
-      /(write a script|script file|script with)[^\n]*bash <file>|bash <file>[^\n]*dcg/i.test(line)
-    )
-      fail("tells agents to retry a dcg-blocked command through a script file (bash <file>)");
+    for (const sentence of line.split(/[.;]\s/))
+      if (
+        /dcg/i.test(sentence) &&
+        /bash <file>/.test(sentence) &&
+        !/\b(never|do not|don't|must not|not)\b/i.test(sentence)
+      )
+        fail("tells agents to retry a dcg-blocked command through a script file (bash <file>)");
 
   // research-sweep is the nested child of other workflows; a child may not call workflow().
-  if (name === "research-sweep" && /\bworkflow\(/.test(src.replace(/\/\/.*$/gm, "")))
+  // Walk the AST: a regex misses `workflow ()` and `workflow /* c */ (`, and trips on strings and comments.
+  if (name === "research-sweep" && ast && callsIdentifier(ast, "workflow"))
     fail("research-sweep is run nested and must not call workflow()");
   if (!research) continue;
 
