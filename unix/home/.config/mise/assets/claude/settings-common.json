@@ -125,6 +125,7 @@
       "Bash(*container:sync*--target mac*)",
       "Bash(*container:sync*--target=*)",
       "Bash(*container:sync*--host*)",
+      "Bash(*container:sync*--project*)",
       "Bash(*container:sync*--ref*)",
       "Bash(*container:sync* ::: *)",
       "Bash(*container:sync*container:up*)",

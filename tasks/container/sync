@@ -9,7 +9,7 @@ set -euo pipefail
 unset DOCKER_CONTEXT BUILDX_BUILDER
 
 # Fail closed on a repeated single-value flag so a trailing flag cannot override --target.
-for flag in --target --host --ref --sha; do
+for flag in --target --host --ref --sha --project; do
 	count=0
 	for arg in "$@"; do
 		[[ ${arg} == "${flag}" || ${arg} == "${flag}="* ]] && count=$((count + 1))
@@ -21,6 +21,10 @@ for flag in --target --host --ref --sha; do
 done
 
 for arg in "$@"; do
+	if [[ ${arg} == --project || ${arg} == --project= ]] && [[ -z ${usage_project:-} ]]; then
+		echo "container:sync: --project needs a repository" >&2
+		exit 64
+	fi
 	if [[ ${arg} == --sha && -z ${usage_sha:-} ]] || [[ ${arg} == --sha= && -z ${usage_sha:-} ]]; then
 		echo "container:sync: --sha needs a 40-hex value" >&2
 		exit 64
@@ -197,7 +201,7 @@ require_workspace_origin() {
 	local workspace_origin workspace_top
 	workspace_top="$(project_workspace_git rev-parse --show-toplevel)" &&
 		workspace_origin="$(project_workspace_git config --local --get-all remote.origin.url)" &&
-		[[ ${workspace_top} == /workspace && ${workspace_origin%.git} == "${repo_url%.git}" ]] || {
+		[[ ${workspace_top} == /workspace && ${workspace_origin} == "${repo_url}" ]] || {
 			echo "container:sync: /workspace must be the dotfiles-v2 checkout with its expected local origin" >&2
 			return 1
 		}
@@ -236,6 +240,13 @@ sync_project() {
 		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
 	done
 	check_project_checkout "${pc_docker[@]}"
+	# mise bootstrap compares git config --get in the guest with --from literally.
+	local bootstrap_origin
+	bootstrap_origin="$("${pc_docker[@]}" exec -w /workspace "${guest_id}" git config --get remote.origin.url)" &&
+		[[ ${bootstrap_origin} == "${repo_url}" ]] || {
+			echo "container:sync: guest /workspace origin differs from the bootstrap URL or could not be read" >&2
+			return 1
+		}
 	require_workspace_origin
 	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
 	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}"
@@ -281,6 +292,7 @@ sync_project() {
 	checkout_rc="$("${pc_docker[@]}" wait "${checkout_helper}")"
 	if [[ ${checkout_rc} != 0 ]]; then
 		echo "container:sync: project workspace checkout failed (status ${checkout_rc})" >&2
+		"${pc_docker[@]}" logs "${checkout_helper}" >&2 || echo "container:sync: could not read checkout diagnostics" >&2
 		return 1
 	fi
 	bootstrap_pending=true
