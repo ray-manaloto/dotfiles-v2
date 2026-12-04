@@ -739,6 +739,11 @@ check_pc_host() {
 		fail_row "pc-host" "pc:doctor failed; last lines follow"
 		printf '%s\n' "${out}" | tail -n 12 | sed 's/^/        /'
 	fi
+	if out="$(ssh "${ssh_opts[@]}" -- "${host}" /bin/bash -s <"$(dirname "${BASH_SOURCE[0]}")/../pc/host-verify" 2>&1)"; then
+		pass_row "pc-host" "dotfiles and global tools: every declared dotfile is applied, no global tool missing"
+	else
+		fail_row "pc-host" "dotfiles or global tools not deployed (${out##*$'\n'}); run \`mise run pc:sync --host ${host}\`"
+	fi
 	# shellcheck disable=SC2016 # expands on the remote host.
 	if ssh "${ssh_opts[@]}" -- "${host}" '/bin/bash -lc '"'"'python3 -I -B "$HOME/.config/mise/lib/reviewer_plugins.py" check --plugins-only'"'"'' </dev/null >/dev/null 2>&1; then
 		pass_row "pc-host" "reviewer plugins: every declared plugin is installed"
