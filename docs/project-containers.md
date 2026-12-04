@@ -208,6 +208,16 @@ for any registered `proj-*` guest (and when none is registered) if:
 - `gh auth status` fails, or the GitHub lease does not cover the guest's repository with
   `contents` and `pull_requests` write in `unix/home/.config/fnox/agents.toml`.
 
+The check proves only that a guest can take a PR to READY. It never tests a merge.
+
+### Merging a guest's PR
+
+Guests stop at READY. The merge runs on the host under the owner identity through the
+`pr:finish` route: `gh pr merge --match-head-commit <READY sha>` with the owner's noreply
+`--author-email`. No user-scoped credential ever enters a guest. A guest's GitHub App
+installation token cannot author a merge as the owner: GitHub rejects it with
+`GraphQL: Invalid email address (mergePullRequest)`.
+
 ## Entering a project guest
 
 From the Mac host (or any machine with the repo and Docker over SSH to pc):

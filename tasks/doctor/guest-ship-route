@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when a project guest cannot ship through the sanctioned PR-workflow task like the host (D46).
+"""Fail when a project guest cannot take a PR to READY through the sanctioned ship task like the host (D46).
 
 Guest agents get the host's privileges and the host's PR workflow (D46): they push and open PRs only
 through the project repo's `mise run ship` task (shipkit `pr ship`), which the managed Claude allow
@@ -17,6 +17,7 @@ registered `proj-*` guest on pc this check, run as `dev` through `docker exec`, 
   lease   unix/home/.config/fnox/agents.toml grants that repository's lease contents and
           pull_requests write
 
+Merges are host-side (docs/project-containers.md, "Merging a guest's PR"); this check never tests one.
 Prints names, repositories and verdicts only, never a token.
 """
 
@@ -96,7 +97,7 @@ def lease_write(repo: str, agents: dict) -> bool:
 
 
 def judge(report: str, agents: dict) -> list[str]:
-    """Return the problems a probe report shows; an empty list means the guest can ship."""
+    """Return the problems a probe report shows; an empty list means the guest can reach READY."""
     facts = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
     repo = facts.get("repo", "").strip()
     problems = []
