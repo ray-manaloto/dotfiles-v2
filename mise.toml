@@ -142,8 +142,16 @@ fixture=$(mktemp)
 trap 'rm -f "$fixture"' EXIT
 export AGENT_SEND_DRY_RUN_FIXTURE="$fixture"
 for app in codex antigravity claude-code zsh; do
+  # A Claude Code tab is never typed into (exit 66); the override keeps the state checks covered.
+  allow=""
+  if [ "$app" = claude-code ]; then allow=--allow-claude-typing; fi
   jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"idle"}}' >"$fixture"
-  if unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run; then
+  if [ "$app" = claude-code ]; then
+    rc=0
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run 2>/dev/null || rc=$?
+    test "$rc" = 66
+  fi
+  if unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $allow; then
     test "$app" != zsh
   else
     test "$app" = zsh
@@ -151,14 +159,14 @@ for app in codex antigravity claude-code zsh; do
   if [ "$app" != zsh ]; then
     # A finished turn (done) takes a plain send, Antigravity's doorbell included.
     jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
-    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run
-    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $allow
+    unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt $allow
     # Never type into a person's dialog (9) or an error state (69), even with --interrupt.
     for state in blocked:9 error:69; do
       jq -n --arg app "$app" --arg s "${state%%:*}" '{address:"t1",state:"live",status:{app:$app,state:$s}}' >"$fixture"
       for flag in "" --interrupt; do
         rc=0
-        unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $flag 2>/dev/null || rc=$?
+        unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $flag $allow 2>/dev/null || rc=$?
         test "$rc" = "${state#*:}"
       done
     done
@@ -866,6 +874,19 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
+
+[doctor.checks.codex-catalog-warmer]
+description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
+timeout = "30s"
+hint = "Restore [bootstrap.macos.launchd.agents.codex-catalog-warmer] in unix/home/.config/mise/config.macos.toml, then `mise run host:services` (Mac) or `mise run vm:up` (VM). Details: `mise run doctor:explain codex-catalog-warmer`."
+
+# Warn-only like main-checkout-plan-pin.
+[doctor.checks.codex-catalog-cache]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the Codex remote plugin catalog cache exists and is under 3.5h old (TTL 3h), so lock-step sync never pays the ~140 s refetch"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-cache"
+timeout = "30s"
+hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the warmer with `mise run host:services` (Mac) or `mise run vm:up` (VM), or run `mise run codex:catalog-warm` once. Details: `mise run doctor:explain codex-catalog-cache`."
 
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]
