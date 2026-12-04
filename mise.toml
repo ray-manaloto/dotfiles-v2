@@ -140,15 +140,25 @@ for app in codex antigravity claude-code zsh; do
     test "$app" = zsh
   fi
   if [ "$app" != zsh ]; then
+    # A finished turn (done) takes a plain send; Antigravity stays idle-only (exit 75).
     jq -n --arg app "$app" '{address:"t1",state:"live",status:{app:$app,state:"done"}}' >"$fixture"
     rc=0
     unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run || rc=$?
-    test "$rc" = 75
+    if [ "$app" = antigravity ]; then test "$rc" = 75; else test "$rc" = 0; fi
     unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run --interrupt
+    # Never type into a person's dialog (9) or an error state (69), even with --interrupt.
+    for state in blocked:9 error:69; do
+      jq -n --arg app "$app" --arg s "${state%%:*}" '{address:"t1",state:"live",status:{app:$app,state:$s}}' >"$fixture"
+      for flag in "" --interrupt; do
+        rc=0
+        unix/home/.local/bin/agent-send t1 --file "$settings" --dry-run $flag 2>/dev/null || rc=$?
+        test "$rc" = "${state#*:}"
+      done
+    done
   fi
 done
 '''
-hint = "Check the agent:send usage spec, dry-run recipient checks and managed Claude coordination rule."
+hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
 description = "Claude allow rules for container:sync stay limited to the in-place pc --sha form"
