@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Provision or verify private VPC, IAP SSH firewall, and zero-idle Cloud NAT for GCE offload"
+set -euo pipefail
+exec python3 -I -B "${MISE_PROJECT_ROOT:?}/tools/offload/gce_vm.py" network
