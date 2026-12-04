@@ -17,7 +17,10 @@ the same Claude Code status line and a host-specific concurrent subagent cap fro
   free memory. The mod also re-flows a Claude row wider than the terminal at statusline.sh's
   ` │ ` separators. Everything stays within the rows the render site allows (at most five): the
   where-segments wrap onto further rows while rows are spare, and whole trailing rows are left
-  out when they are not; a Claude row whose wrap would not fit is passed on unchanged.
+  out when they are not; a Claude row whose wrap would not fit is passed on unchanged. Widths
+  are counted in terminal cells (wide characters take two), a Claude line the terminal still
+  wraps counts every row it takes, and a segment wider than a whole row (a long path) keeps its
+  tail behind a leading `…`.
 - The mod reads `~/.local/bin/claude-where` at session start and every 30 seconds, never per
   render. The helper caches Tailscale answers for 60 seconds (`CLAUDE_WHERE_TS_TTL`) and the
   resolved `tailscale` binary, since a mise shim costs about 150 ms against about 10 ms for the

@@ -46,7 +46,7 @@ def _run(home: Path, cwd: Path, **env: str) -> dict:
         "XDG_STATE_HOME": str(home / ".local/state"),
     }
     out = subprocess.run(
-        ["/bin/sh", str(HELPER)],
+        [str(HELPER)],  # direct: exercises the shebang and executable bit
         cwd=cwd,
         env={**base, **env},
         capture_output=True,

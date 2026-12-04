@@ -100,14 +100,45 @@ export function segmentsFor(w: Where): Segment[] {
   return all;
 }
 
+// Combining marks take no cell; East Asian wide and fullwidth characters and emoji take two.
+const ZERO_WIDTH = /^[\p{M}​-‏⁠﻿]$/u;
+const WIDE =
+  /^[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿ꀀ-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}]$/u;
+
+/** Terminal cells a plain string takes (no escapes). */
+export function cellWidth(s: string): number {
+  let n = 0;
+  for (const ch of s) n += ZERO_WIDTH.test(ch) ? 0 : WIDE.test(ch) ? 2 : 1;
+  return n;
+}
+
+/** The last `cells` cells of `s`, led by an ellipsis when cut. */
+export function clipStart(s: string, cells: number): string {
+  if (cellWidth(s) <= cells) return s;
+  if (cells <= 0) return "";
+  const chars = [...s];
+  let out = "";
+  let used = 1; // the ellipsis
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const w = cellWidth(chars[i] as string);
+    if (used + w > cells) break;
+    out = chars[i] + out;
+    used += w;
+  }
+  return `…${out}`;
+}
+
 /** Packs segments into rows of at most `columns` cells, at most `maxRows` rows. */
 export function packRows(segs: Segment[], columns: number, maxRows: number): Segment[][] {
   // Each segment takes its text, one space either side, and a separator cell.
-  const cost = (s: Segment) => [...s.text].length + 3;
+  const cost = (s: Segment) => cellWidth(s.text) + 3;
   const rows: Segment[][] = [];
   let row: Segment[] = [];
   let used = 0;
-  for (const s of segs) {
+  for (const seg of segs) {
+    // A segment wider than a whole row keeps its tail (the useful end of a path).
+    const s = cost(seg) > columns ? { ...seg, text: clipStart(seg.text, columns - 3) } : seg;
+    if (!s.text) continue;
     if (row.length > 0 && used + cost(s) > columns) {
       rows.push(row);
       row = [];
@@ -126,7 +157,15 @@ const ESCAPES = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u
 
 /** Terminal cells a line takes once its SGR and OSC 8 escapes are left out. */
 export function visibleWidth(s: string): number {
-  return [...s.replace(ESCAPES, "")].length;
+  return cellWidth(s.replace(ESCAPES, ""));
+}
+
+/** Terminal rows `text` takes at `columns` cells, counting lines the terminal wraps. */
+export function displayRows(text: string | null, columns: number): number {
+  if (!text) return 0;
+  return text
+    .split("\n")
+    .reduce((n, line) => n + Math.max(1, Math.ceil(visibleWidth(line) / Math.max(1, columns))), 0);
 }
 
 /** Re-flows each line wider than `columns` at statusline.sh's separators. */
@@ -159,7 +198,7 @@ export function wrapStatus(text: string, columns: number): string {
 export function fitStatus(text: string | null, columns: number, maxRows: number): string | null {
   if (!text) return text;
   const wrapped = wrapStatus(text, columns);
-  return wrapped.split("\n").length <= maxRows ? wrapped : text;
+  return displayRows(wrapped, columns) <= maxRows ? wrapped : text;
 }
 
 // After this many failed refreshes in a row the row is cleared rather than left stale.
@@ -216,7 +255,8 @@ export const register: Register = (on) => {
     const width = Math.max(1, e.props.columns - 2);
     const text = fitStatus(e.props.text, width, e.props.maxRows);
     const wrapped = { ...e, props: { ...e.props, text } };
-    const baseRows = text ? text.split("\n").length : 0;
+    // A line fitStatus could not re-flow still wraps on screen: count the rows it really takes.
+    const baseRows = displayRows(text, width);
 
     const w = await read($, where);
     if (!w) return next(wrapped);

@@ -1,6 +1,16 @@
 import { expect, test } from "claude-code/testing";
 
-import { fitStatus, packRows, parseWhere, segmentsFor, visibleWidth, wrapStatus } from "./register";
+import {
+  cellWidth,
+  clipStart,
+  displayRows,
+  fitStatus,
+  packRows,
+  parseWhere,
+  segmentsFor,
+  visibleWidth,
+  wrapStatus,
+} from "./register";
 
 // Fake values only: this repository is public.
 const WHERE = {
@@ -153,4 +163,31 @@ test("fitStatus keeps a line without separators and a leading empty segment", ()
   expect(fitStatus(`${SEP}abc${SEP}def`, 7, 5)?.split("\n").join(SEP)).toBe(`${SEP}abc${SEP}def`);
   expect(fitStatus(null, 10, 5)).toBe(null);
   expect(fitStatus(WIDE, 34, 0)).toBe(WIDE);
+});
+
+test("width counts terminal cells: wide characters take two, combining marks none", () => {
+  expect(cellWidth("abc")).toBe(3);
+  expect(cellWidth("日本")).toBe(4);
+  expect(cellWidth("é")).toBe(1);
+  expect(visibleWidth("\u001b[38;5;245m日\u001b[0m")).toBe(2);
+});
+
+test("a segment wider than the row keeps the tail of its text and fits", () => {
+  const long = { key: "tree", text: `/${"deep/".repeat(40)}checkout`, bg: "blue" };
+  const rows = packRows([long], 30, 5);
+  expect(rows.length).toBe(1);
+  const text = rows[0]?.[0]?.text ?? "";
+  expect(text.startsWith("…")).toBe(true);
+  expect(text.endsWith("checkout")).toBe(true);
+  expect(cellWidth(text) + 3).toBeLessThanOrEqual(30);
+  expect(clipStart("日本語", 4)).toBe("…語");
+  expect(packRows([long], 3, 5)).toEqual([]);
+});
+
+test("rows are budgeted by what the terminal shows, wrapped lines included", () => {
+  expect(displayRows(null, 10)).toBe(0);
+  expect(displayRows("short\n", 10)).toBe(2);
+  expect(displayRows("x".repeat(25), 10)).toBe(3);
+  // A separator-free line too wide for one row is left as is and counts its wrapped rows.
+  expect(fitStatus("x".repeat(25), 10, 2)).toBe("x".repeat(25));
 });
