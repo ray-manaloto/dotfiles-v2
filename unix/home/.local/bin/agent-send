@@ -303,7 +303,7 @@ def main() -> int:
     parser.add_argument(
         "--when-idle",
         action="store_true",
-        help="wait in the foreground until the target is idle (Codex and Claude Code: or done; Antigravity: idle only), then send",
+        help="wait in the foreground until the target is idle or done, then send",
     )
     parser.add_argument(
         "--ttl", type=parse_ttl, help="--when-idle deadline (default 2h, at most 24h)"
@@ -387,17 +387,17 @@ def main() -> int:
     def condition(agent: str, state: str, when_idle: bool):
         """The `hc send --if` value to use, "" for an unconditional send, None to hold.
 
-        A finished turn (done) is deliverable to Codex and Claude Code. Herdr has
-        no `--if done` condition (herdr-core #154), so that send is unconditional;
-        hc still refuses a blocked target itself. Antigravity takes only an idle
-        doorbell.
+        A finished turn (done) is deliverable to every agent, Antigravity
+        included (its Wake doorbell goes at idle or done). Herdr has no
+        `--if done` condition (herdr-core #154), so that send is unconditional;
+        hc still refuses a blocked target itself.
         """
         if state == "idle":
             return "idle"
-        if agent == "antigravity" or when_idle:
-            return "" if state == "done" and agent != "antigravity" else None
         if state == "done":
             return ""
+        if agent == "antigravity" or when_idle:
+            return None
         if state == "working" and not args.interrupt:
             return "working"
         return None
@@ -481,9 +481,7 @@ def main() -> int:
 
     if state in ("blocked", "error"):
         return refuse(state)
-    interrupted = args.interrupt and (
-        state == "working" or (state == "done" and agent == "antigravity")
-    )
+    interrupted = args.interrupt and state == "working"
     if interrupted and dry_run:
         sys.stdout.write(f"dry-run: interrupt {agent} {tab}, then send if idle\n")
         return 0

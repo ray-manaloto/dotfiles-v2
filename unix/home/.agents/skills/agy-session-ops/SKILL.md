@@ -77,7 +77,8 @@ description: >-
 Use `agent-send <tab-id> --file <path>`. Codex and Claude Code take a send when
 idle, working or done (a finished turn; Herdr has no `--if done` condition,
 [herdr-core #154](https://github.com/herdrdev/herdr-core/issues/154), so that
-send is unconditional). Antigravity takes only an idle doorbell. Exit codes:
+send is unconditional). Antigravity takes only a Wake doorbell, at idle or
+done (also an unconditional send at done). Exit codes:
 75 busy or the state changed before the paste (status_mismatch; nothing typed,
 the file stays pending with the caller); 9 blocked on a person (nothing typed,
 copied to `agent-inbox`); 69 error state (nothing typed). `--interrupt` stops a

@@ -217,9 +217,28 @@ def test_done_is_deliverable(env, app):
     assert [r["outcome"] for r in env.receipts()] == ["delivered"]
 
 
-def test_done_antigravity_stays_queued(env):
+@pytest.mark.parametrize("when_idle", [False, True])
+def test_done_antigravity_takes_doorbell(env, when_idle):
+    """Antigravity takes a Wake doorbell at idle or done (lead ruling, #512)."""
+    flags = ["--when-idle", "--ttl", "30s"] if when_idle else []
     result = env.run(
-        "t1", "--file", str(env.message), states=["done"], app="antigravity"
+        "t1",
+        "--file",
+        str(env.message),
+        *flags,
+        states=["working", "done"] if when_idle else ["done"],
+        app="antigravity",
+    )
+    assert result.returncode == 0, result.stderr
+    (typed,) = env.lines("typed.jsonl")
+    assert "--if" not in typed
+    assert typed[-1].startswith("Wake doorbell: read ")
+    assert [c for c in env.lines("calls.jsonl") if c[0] == "interrupt"] == []
+
+
+def test_working_antigravity_stays_queued(env):
+    result = env.run(
+        "t1", "--file", str(env.message), states=["working"], app="antigravity"
     )
     assert result.returncode == 75
     assert env.lines("typed.jsonl") == []
