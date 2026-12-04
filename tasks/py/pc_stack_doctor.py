@@ -661,7 +661,10 @@ def _owner_kind(container: dict) -> str:
     recorded_start = labels.get("gha-slot.owner-start", "")
     # Legacy matching only when ALL owner-label keys are absent: a container with any of them is
     # labelled, and a partial set (e.g. only owner-pid) can never pass as one.
-    if "gha-slot.owner-pid" in labels or recorded_boot or recorded_start:
+    if any(
+        key in labels
+        for key in ("gha-slot.owner-pid", "gha-slot.boot-id", "gha-slot.owner-start")
+    ):
         matches = recorded_boot == boot_id and recorded_start == str(ticks)
         return "labelled" if matches else ""
     created = _created_epoch(str(container.get("Created", "")))
