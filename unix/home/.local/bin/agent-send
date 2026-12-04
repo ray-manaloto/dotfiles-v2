@@ -101,8 +101,7 @@ class Gap:
             self.base["gap_seconds"] = seconds
             receipt(self.send_id, "resumed", **self.base)
             sys.stderr.write(f"resumed: {self.base['target']} found after {seconds}s\n")
-            self.since = 0.0
-            self.misses = 0
+            self.since = 0.0  # misses stay: a flapping target keeps backing off
 
 
 class UsageError(ValueError):
@@ -590,11 +589,11 @@ def main() -> int:
         except TargetGone:
             if not args.when_idle or dry_run:
                 raise
-            if monotonic() >= first_deadline:
-                receipt(send_id, "expired", **base)
-                sys.stderr.write(f"expired: {send_id} {tab} not found until the TTL\n")
-                return EXPIRED
-            sleep(gap.hit(first_deadline - monotonic()))
+            # Hand the gap to wait_and_send: it owns the pending record, cancel
+            # marker and signal handling, and adopts the agent once the tab is back.
+            gap.hit(0)
+            agent, state = None, ""
+            break
         except subprocess.TimeoutExpired as exc:
             if not args.when_idle or dry_run:
                 raise ValueError("refused: hc get timed out; nothing typed") from exc
@@ -606,8 +605,16 @@ def main() -> int:
         if not dry_run:
             defer(tab, payload)
             receipt(send_id, "claude_native", agent=agent, **base)
-        sys.stderr.write(CLAUDE_REFUSAL.format(tab=tab, path=path))
+        sys.stderr.write(
+            ("dry run: nothing deferred or recorded.\n" if dry_run else "")
+            + CLAUDE_REFUSAL.format(tab=tab, path=path)
+        )
         return CLAUDE_NATIVE
+
+    def adopt(found: str) -> None:
+        nonlocal agent
+        agent = found
+
     if args.when_idle:
         if dry_run:
             plan = (
@@ -631,6 +638,8 @@ def main() -> int:
             lambda current: condition(agent, current, True),
             send,
             gap,
+            adopt,
+            None if args.allow_claude_typing else (lambda: defer(tab, payload)),
         )
 
     def refuse(state: str) -> int:
@@ -724,6 +733,8 @@ def wait_and_send(
     condition,
     send,
     gap,
+    adopt,
+    defer_claude,
 ) -> int:
     """Bounded foreground wait: deliver once the target is idle (or done)."""
     expires = monotonic() + ttl
@@ -841,6 +852,7 @@ def wait_and_send(
                     min(hc_timeout(), expires - monotonic())
                 )
                 failures = 0
+                gap.recovered()
             except TargetGone:
                 # A recreate gap is the TTL's to end, not the failure count's.
                 sleep(gap.hit(expires - monotonic()))
@@ -865,6 +877,16 @@ def wait_and_send(
                     )
                 sleep(min(POLL, max(0.0, expires - monotonic())))
                 continue
+            if agent is None:  # the first lookup rode out a gap; adopt what came back
+                agent = current_agent
+                adopt(agent)
+                if agent == "claude-code" and defer_claude:
+                    defer_claude()
+                    return close(
+                        "claude_native",
+                        CLAUDE_NATIVE,
+                        CLAUDE_REFUSAL.format(tab=tab, path=path),
+                    )
             if current_agent != agent:
                 return close(
                     "changed", CHANGED, "refused: foreground agent changed while queued"
@@ -899,7 +921,6 @@ def wait_and_send(
                 except subprocess.CalledProcessError as exc:
                     return close("gone", 1, f"refused: hc send failed: {exc}")
                 if sent == 0:
-                    gap.recovered()
                     return close("delivered", 0, f"delivered: {send_id}")
                 if caught:
                     raise Terminated(caught[0])

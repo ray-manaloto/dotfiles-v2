@@ -1008,3 +1008,40 @@ def test_gap_backoff_never_overflows(monkeypatch, tmp_path):
     gap = module.Gap("id", {"target": "t1"})
     gap.misses = 5000
     assert gap.hit(3600) == module.GAP_CAP
+
+
+def test_gap_in_first_lookup_is_pending_and_delivered_carries_gap_seconds(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()  # visible to --cancel/--report while the tab is missing
+    env.set_plan(["idle"], notfound=0)
+    assert proc.wait(timeout=60) == 0
+    delivered = [r for r in env.receipts() if r["outcome"] == "delivered"]
+    assert delivered and delivered[-1].get("gap_seconds") is not None
+
+
+def test_claude_tab_returning_after_a_gap_is_refused_not_typed(env):
+    proc = env.run(
+        "t1",
+        "--file",
+        str(env.message),
+        "--when-idle",
+        "--ttl",
+        "60s",
+        app="claude-code",
+        notfound=10**6,
+        background=True,
+    )
+    env.wait_pending()
+    env.set_plan(["idle"], app="claude-code", notfound=0)
+    assert proc.wait(timeout=60) == 66
+    assert env.lines("typed.jsonl") == []
+    assert env.receipts()[-1]["outcome"] == "claude_native"
