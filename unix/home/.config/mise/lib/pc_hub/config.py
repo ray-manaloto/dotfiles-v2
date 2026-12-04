@@ -232,7 +232,7 @@ PC_HUB_SERVICES = frozenset(
 TELEMETRY_SERVICE_SHA256 = {
     "telemetry-guard": "8b8438060cb32b2166d4a976aa5081efe340f51372a3bd26d55aa378d986d4e7",
     "otelcol": "3a11b7743ccf8611a4619ba207027d893ee9e0424c68bebf47dc6294fd3fe1bf",
-    "lgtm": "4e8d1bc67b4b00a24e1c94254667dbc9a2e09416f9f1ed9582eebbd4f0fb7b0e",
+    "lgtm": "8d80ca8c0022f2093663f110f06bf2715181792c6978c161bb2103162e77d06f",
     "telemetry-gate": "3cd640a06f00f972acb39275fbf6a43f46f68f26eee6653dd19cfa5fba8b6861",
 }
 TELEMETRY_NETWORK_SHA256 = {
