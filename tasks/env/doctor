@@ -177,11 +177,6 @@ path_rows() {
 	return 0
 }
 
-want_main_sha=""
-# Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
-# freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
-# Drift is otherwise silent (the pc container once ran a days-old commit with no failing check).
-# `have` is "<branch> <sha> <dirty-path-count>" from the guest checkout.
 # reviewer_plugins_row <target> <rc> <output> <fail text>: a `reviewer_plugins.py check` result.
 # A DEGRADED line (a remote Codex catalog that could not be read in time) is a WARN, never a PASS.
 reviewer_plugins_row() {
@@ -201,6 +196,11 @@ reviewer_plugins_row() {
 	fi
 }
 
+want_main_sha=""
+# Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
+# freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
+# Drift is otherwise silent (the pc container once ran a days-old commit with no failing check).
+# `have` is "<branch> <sha> <dirty-path-count>" from the guest checkout.
 check_drift() {
 	local label="$1" sync_cmd="$2" have="$3"
 	local have_branch have_sha have_dirty
