@@ -51,8 +51,8 @@ disk incident). Phase 1b now copies an explicit list (config layers, `mise*.lock
 `lib/retry-on-download-mismatch.sh`, `lib/reviewer_plugins.py`, `assets/reviewer-plugins.json`,
 `tasks/bootstrap/`, and the `host:harden-bins` postinstall task), so a merge that touches none
 of them is a lock-step skip. `tests/test_dockerfile_phase1b_inputs.py` is the guard the earlier
-note asked for: it checks the list against the postinstall hooks, the `bootstrap` depends and
-the files those tasks source.
+note asked for: it checks the list against the `config.toml` postinstall hooks, the `bootstrap` depends,
+their `#MISE depends`, and the `lib/` and `assets/` files the bootstrap tasks and `reviewer_plugins.py` name. A hook added in another config layer is not covered.
 
 Measured on the Mac (`desktop-linux`, arm64, 79% used, 395 GiB free, same flags as
 `tasks/container/up`): build A with the narrowed COPY list took 595 s and added about 38 GiB

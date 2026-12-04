@@ -113,3 +113,29 @@ def test_phase1b_tasks_only_source_copied_or_stdlib_files() -> None:
             assert ref in copied, (
                 f"{task.name} reads {ref}, which phase 1b does not copy"
             )
+
+
+def test_phase1b_sources_are_files_or_known_subdirs() -> None:
+    allowed_dirs = {"locks/", "tasks/bootstrap/"}
+    for sources, _ in _phase1b_copies():
+        for src in sources:
+            rel = src.removeprefix(MISE + "/")
+            assert not (ROOT / MISE / rel).is_dir() or rel in allowed_dirs, src
+
+
+def test_phase1b_copied_tasks_depend_only_on_copied_tasks() -> None:
+    copied = _copied_files()
+    for rel in sorted(f for f in copied if f.startswith("tasks/")):
+        text = (ROOT / MISE / rel).read_text(encoding="utf-8")
+        for dep_line in re.findall(r"^#MISE\s+depends\s*=\s*(\[.*\])", text, re.M):
+            for dep in re.findall(r'"([\w:-]+)"', dep_line):
+                assert "tasks/" + dep.replace(":", "/") in copied, (
+                    f"{rel} depends on {dep}, which phase 1b does not copy"
+                )
+
+
+def test_phase1b_reviewer_plugins_assets_are_copied() -> None:
+    copied = _copied_files()
+    src = (ROOT / MISE / "lib/reviewer_plugins.py").read_text(encoding="utf-8")
+    for ref in re.findall(r'"assets"\s*/\s*"([\w.-]+)"', src):
+        assert f"assets/{ref}" in copied, ref
