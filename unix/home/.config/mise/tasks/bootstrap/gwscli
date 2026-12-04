@@ -69,6 +69,14 @@ file_sha256() {
 	fi
 }
 
+assert_not_directory() {
+	if [[ -d ${gwscli} ]]; then
+		echo "bootstrap:gwscli: destination is a directory (or symlink to one): ${gwscli}" >&2
+		exit 1
+	fi
+}
+
+assert_not_directory
 platform="$(detect_platform)"
 expected_sha="$(pinned_sha256 "${platform}")"
 current_sha=""
@@ -129,6 +137,7 @@ if [[ ${action} != "keep" ]]; then
 		xattr -d com.apple.quarantine "${tmp_file}" 2>/dev/null || true
 	fi
 	"${tmp_file}" version </dev/null >/dev/null
+	assert_not_directory
 	mv "${tmp_file}" "${gwscli}"
 fi
 "${gwscli}" version </dev/null

@@ -4,16 +4,55 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
 POLL_TIMEOUT_SECONDS = 900.0
 POLL_INTERVAL_SECONDS = 10.0
 CLI_TIMEOUT_SECONDS = 120.0
+
+
+def _build_job_script(source: str) -> str:
+    return (
+        "import json\n"
+        f"PROBE_SOURCE = {source!r}\n"
+        'namespace = {"__name__": "offload_probe"}\n'
+        'exec(compile(PROBE_SOURCE, "probe.py", "exec"), namespace)\n'
+        'with open("result.json", "w", encoding="utf-8") as output:\n'
+        '    json.dump(namespace["probe"](), output)\n'
+    )
+
+
+def _cleanup_remote_kernel(kernel: str) -> None:
+    try:
+        proc = subprocess.run(
+            ["kaggle", "kernels", "delete", "-y", kernel],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=CLI_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = str(exc)
+    else:
+        if proc.returncode == 0:
+            return
+        detail = (
+            proc.stderr or proc.stdout
+        ).strip() or f"exit status {proc.returncode}"
+    quoted = shlex.quote(kernel)
+    url_path = urllib.parse.quote(kernel, safe="/")
+    sys.stderr.write(
+        f"kaggle_smoke: failed to delete remote kernel {kernel} ({detail})\n"
+        f"kaggle_smoke: delete manually with: kaggle kernels delete -y {quoted}\n"
+        f"kaggle_smoke: or inspect in browser: https://www.kaggle.com/code/{url_path}\n"
+    )
 
 
 def main() -> int:
@@ -27,12 +66,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         source = probe_path.read_text(encoding="utf-8")
-        (root / "job.py").write_text(
-            "__name__ = 'offload_probe'\n"
-            + source
-            + '\nwith open("result.json", "w", encoding="utf-8") as output: json.dump(probe(), output)\n',
-            encoding="utf-8",
-        )
+        (root / "job.py").write_text(_build_job_script(source), encoding="utf-8")
         (root / "kernel-metadata.json").write_text(
             json.dumps(
                 {
@@ -48,38 +82,48 @@ def main() -> int:
             ),
             encoding="utf-8",
         )
-        subprocess.run(
-            ["kaggle", "kernels", "push", "-p", directory],
-            check=True,
-            timeout=CLI_TIMEOUT_SECONDS,
-        )
-        deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(kernel)
+        pushed = False
+        try:
             try:
-                status = subprocess.check_output(
-                    ["kaggle", "kernels", "status", kernel],
-                    text=True,
-                    timeout=remaining,
-                ).lower()
-            except subprocess.TimeoutExpired as exc:
-                raise TimeoutError(kernel) from exc
-            if "complete" in status:
-                break
-            if any(word in status for word in ("error", "cancel", "failed")):
-                raise RuntimeError(status)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(kernel)
-            time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
-        subprocess.run(
-            ["kaggle", "kernels", "output", kernel, "-p", directory],
-            check=True,
-            timeout=CLI_TIMEOUT_SECONDS,
-        )
-        result = json.loads((root / "result.json").read_text(encoding="utf-8"))
+                subprocess.run(
+                    ["kaggle", "kernels", "push", "-p", directory],
+                    check=True,
+                    timeout=CLI_TIMEOUT_SECONDS,
+                )
+                pushed = True
+            except subprocess.TimeoutExpired, KeyboardInterrupt:
+                pushed = True
+                raise
+            deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(kernel)
+                try:
+                    status = subprocess.check_output(
+                        ["kaggle", "kernels", "status", kernel],
+                        text=True,
+                        timeout=remaining,
+                    ).lower()
+                except subprocess.TimeoutExpired as exc:
+                    raise TimeoutError(kernel) from exc
+                if "complete" in status:
+                    break
+                if any(word in status for word in ("error", "cancel", "failed")):
+                    raise RuntimeError(status)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(kernel)
+                time.sleep(min(POLL_INTERVAL_SECONDS, remaining))
+            subprocess.run(
+                ["kaggle", "kernels", "output", kernel, "-p", directory],
+                check=True,
+                timeout=CLI_TIMEOUT_SECONDS,
+            )
+            result = json.loads((root / "result.json").read_text(encoding="utf-8"))
+        finally:
+            if pushed:
+                _cleanup_remote_kernel(kernel)
     if result["job"] != 55:
         raise ValueError("unexpected remote result")
     sys.stdout.write(json.dumps(result) + "\n")

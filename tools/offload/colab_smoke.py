@@ -40,7 +40,8 @@ def main() -> int:
             sys.stderr.write(
                 f"colab_smoke: preserved session config at {session_config}\n"
                 f"colab_smoke: inspect with: colab --auth adc --config {quoted} sessions\n"
-                f"colab_smoke: stop with:    colab --auth adc --config {quoted} stop -s <name>\n"
+                "colab_smoke: stop with (replace SESSION_NAME with the name from sessions): "
+                f"colab --auth adc --config {quoted} stop -s SESSION_NAME\n"
             )
         raise
     finally:

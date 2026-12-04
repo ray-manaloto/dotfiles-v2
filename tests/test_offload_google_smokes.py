@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,27 +48,48 @@ def test_kaggle_smoke_enforces_monotonic_deadline_and_timeout(
     monkeypatch.setattr(module["time"], "sleep", lambda s: sleep_calls.append(s))
 
     assert module["main"]() == 0
-    assert run_timeouts == [120.0, 120.0]
+    assert run_timeouts == [120.0, 120.0, 120.0]
     assert status_timeouts == [900.0, 890.0]
     assert sleep_calls == [10.0]
 
-    # TimeoutExpired during status polling raises TimeoutError rather than looping.
+    # TimeoutExpired during status polling raises TimeoutError and runs remote delete.
     clock_timeout = iter([0.0, 0.0])
+    delete_on_timeout: list[list[str]] = []
     monkeypatch.setattr(module["time"], "monotonic", lambda: next(clock_timeout))
+
+    def run_track_timeout(
+        argv: list[str], **_kw: object
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["kernels", "delete"]:
+            delete_on_timeout.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
 
     def raise_timeout(argv: list[str], **kwargs: object) -> str:
         raw = kwargs.get("timeout")
         timeout = float(raw) if isinstance(raw, (int, float)) else 0.0
         raise subprocess.TimeoutExpired(argv, timeout)
 
+    monkeypatch.setattr(module["subprocess"], "run", run_track_timeout)
     monkeypatch.setattr(module["subprocess"], "check_output", raise_timeout)
     with pytest.raises(TimeoutError):
         module["main"]()
+    assert len(delete_on_timeout) == 1
+    assert delete_on_timeout[0][:4] == ["kaggle", "kernels", "delete", "-y"]
 
-    # Exceeding the 900s deadline raises TimeoutError immediately without sleeping past deadline.
+    # Exceeding the 900s deadline raises TimeoutError immediately and runs remote delete.
     clock_expired = iter([0.0, 0.0, 905.0])
     sleep_after_expiry: list[float] = []
+    delete_on_deadline: list[list[str]] = []
     monkeypatch.setattr(module["time"], "monotonic", lambda: next(clock_expired))
+
+    def run_track_deadline(
+        argv: list[str], **_kw: object
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["kernels", "delete"]:
+            delete_on_deadline.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module["subprocess"], "run", run_track_deadline)
     monkeypatch.setattr(
         module["subprocess"], "check_output", lambda *_a, **_kw: "running"
     )
@@ -75,6 +97,104 @@ def test_kaggle_smoke_enforces_monotonic_deadline_and_timeout(
     with pytest.raises(TimeoutError):
         module["main"]()
     assert sleep_after_expiry == []
+    assert len(delete_on_deadline) == 1
+    assert delete_on_deadline[0][:4] == ["kaggle", "kernels", "delete", "-y"]
+
+
+def test_kaggle_smoke_cleanup_failure_warns_without_masking_primary_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = runpy.run_path(str(KAGGLE_SMOKE))
+    monkeypatch.setenv("KAGGLE_USERNAME", "test-user")
+    monkeypatch.setattr(
+        module["tempfile"], "TemporaryDirectory", lambda: _FakeTempDir(tmp_path)
+    )
+    monkeypatch.setattr(module["time"], "monotonic", lambda: 0.0)
+
+    # Case 1: remote error + delete failure preserves RuntimeError and prints manual command.
+    def fail_delete(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["kernels", "delete"]:
+            return subprocess.CompletedProcess(
+                argv, 1, stdout="", stderr="kernel still running"
+            )
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module["subprocess"], "run", fail_delete)
+    monkeypatch.setattr(
+        module["subprocess"], "check_output", lambda *_a, **_kw: "error"
+    )
+    with pytest.raises(RuntimeError, match="error"):
+        module["main"]()
+    err_text = capsys.readouterr().err
+    assert "test-user/offload-smoke-" in err_text
+    assert "kaggle kernels delete -y test-user/offload-smoke-" in err_text
+    assert "kernel still running" in err_text
+
+    # Case 2: delete TimeoutExpired after clean execution warns without raising.
+    def timeout_delete(
+        argv: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[1:3] == ["kernels", "output"]:
+            (tmp_path / "result.json").write_text('{"job": 55}', encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0)
+        if argv[1:3] == ["kernels", "delete"]:
+            raw = kwargs.get("timeout")
+            timeout = float(raw) if isinstance(raw, (int, float)) else 0.0
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(module["subprocess"], "run", timeout_delete)
+    monkeypatch.setattr(
+        module["subprocess"], "check_output", lambda *_a, **_kw: "complete"
+    )
+    assert module["main"]() == 0
+    timeout_err = capsys.readouterr().err
+    assert "kaggle kernels delete -y test-user/offload-smoke-" in timeout_err
+
+    # Case 3: push CalledProcessError does not invoke kernels delete.
+    called_commands: list[list[str]] = []
+
+    def fail_push(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        called_commands.append(argv)
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(module["subprocess"], "run", fail_push)
+    with pytest.raises(subprocess.CalledProcessError):
+        module["main"]()
+    assert len(called_commands) == 1
+    assert called_commands[0][1:3] == ["kernels", "push"]
+
+
+def test_kaggle_smoke_generated_job_executes_probe_with_future_import(
+    tmp_path: Path,
+) -> None:
+    module = runpy.run_path(str(KAGGLE_SMOKE))
+    build_job = module["_build_job_script"]
+
+    future_dir = tmp_path / "future"
+    future_dir.mkdir()
+    future_probe = (
+        '"""Synthetic probe using future annotations."""\n'
+        "from __future__ import annotations\n\n"
+        "def probe() -> dict[str, int]:\n"
+        '    return {"job": 55}\n\n'
+        'if __name__ == "__main__":\n'
+        '    raise AssertionError("probe should not run as __main__")\n'
+    )
+    future_job = future_dir / "job.py"
+    future_job.write_text(build_job(future_probe), encoding="utf-8")
+    subprocess.run([sys.executable, str(future_job)], cwd=future_dir, check=True)
+    assert (future_dir / "result.json").read_text(encoding="utf-8") == '{"job": 55}'
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real_probe = (ROOT / "tools/offload/probe.py").read_text(encoding="utf-8")
+    real_job = real_dir / "job.py"
+    real_job.write_text(build_job(real_probe), encoding="utf-8")
+    subprocess.run([sys.executable, str(real_job)], cwd=real_dir, check=True)
+    assert '"job": 55' in (real_dir / "result.json").read_text(encoding="utf-8")
 
 
 class _FakeTempDir:
@@ -128,7 +248,9 @@ def test_colab_smoke_cleans_up_on_success_and_preserves_config_on_error(
     assert saved_err.is_file()
     err_text = capsys.readouterr().err
     assert f"--config {saved_err} sessions" in err_text
-    assert f"--config {saved_err} stop -s <name>" in err_text
+    assert f"--config {saved_err} stop -s SESSION_NAME" in err_text
+    assert "replace SESSION_NAME" in err_text
+    assert "<name>" not in err_text
 
     # Case B2: KeyboardInterrupt also preserves sessions.json and prints recovery.
     def interrupt_after_create(argv: list[str], **_kw: object) -> str:
@@ -211,3 +333,30 @@ def test_bootstrap_gwscli_fails_closed_offline_and_on_mismatch(tmp_path: Path) -
     dry_install = _run_gwscli(empty_home, usage_dry_run="true")
     assert dry_install.returncode == 0
     assert "would install" in dry_install.stdout
+
+
+def test_bootstrap_gwscli_rejects_directory_destination(tmp_path: Path) -> None:
+    real_dir_home = tmp_path / "real_dir_home"
+    real_dir_dest = real_dir_home / ".local/bin/gwscli"
+    real_dir_dest.mkdir(parents=True)
+
+    symlink_home = tmp_path / "symlink_home"
+    target_dir = symlink_home / "target_dir"
+    target_dir.mkdir(parents=True)
+    symlink_dest = symlink_home / ".local/bin/gwscli"
+    symlink_dest.parent.mkdir(parents=True)
+    symlink_dest.symlink_to(target_dir)
+
+    for home, dest, extra in (
+        (real_dir_home, real_dir_dest, {}),
+        (real_dir_home, real_dir_dest, {"usage_dry_run": "true"}),
+        (real_dir_home, real_dir_dest, {"MISE_OFFLINE": "1"}),
+        (symlink_home, symlink_dest, {}),
+        (symlink_home, symlink_dest, {"usage_dry_run": "true"}),
+        (symlink_home, symlink_dest, {"MISE_OFFLINE": "1"}),
+    ):
+        proc = _run_gwscli(home, **extra)
+        assert proc.returncode != 0
+        assert str(dest) in proc.stderr
+        assert "directory" in proc.stderr
+        assert list(dest.iterdir()) == []

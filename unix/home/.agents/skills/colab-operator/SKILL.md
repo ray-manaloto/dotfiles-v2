@@ -15,7 +15,7 @@ Operate Google Colab runtimes with the `mise`-pinned `colab` CLI (`pypi:google-c
 - Always prefer `--auth adc` before the subcommand so agents run non-interactively without keyring/browser OAuth prompts:
 
 ```sh
-colab --auth adc --config /tmp/colab-sessions.json sessions
+colab --auth adc usage
 ```
 
 - Colab backends require four scopes plus quota project setup (automated by `mise run offload:gcp:auth` and `mise run offload:gcp:identity`):
@@ -26,18 +26,32 @@ gcloud auth application-default login \
 gcloud auth application-default set-quota-project "$OFFLOAD_GCE_PROJECT"
 ```
 
-- Check active identity/scopes in one call with `colab --auth adc whoami` or `colab --auth adc sessions`. Never confuse CLI ADC auth with in-VM `colab auth`.
+- Check active identity, scopes, and compute-unit balance with `colab --auth adc usage`, or inspect an isolated session file with `colab --auth adc --config "$cfg" sessions`. Never confuse CLI ADC auth with in-VM `colab auth`.
 
 ## Workflow
 
-- **One-shot offload (preferred):** `colab run` creates an isolated runtime, executes a script, and stops it cleanly even on failure:
+- **One-shot offload (preferred):** Create a private scratch directory per workflow and pass `--config "$dir/sessions.json"` to `colab run`. Remove `"$dir"` only when `colab run` succeeds; on failure, keep `"$dir/sessions.json"` to inspect and stop any leaked session:
 
 ```sh
-colab --auth adc --config /tmp/colab-sessions.json run script.py
+dir="$(mktemp -d)"
+if colab --auth adc --config "$dir/sessions.json" run script.py; then
+  rm -rf -- "$dir"
+else
+  echo "Inspect with: colab --auth adc --config \"$dir/sessions.json\" sessions" >&2
+fi
 ```
 
-- **Persistent session lifecycle:** Always name sessions (`-s <name>`) and tear down when finished (`colab --auth adc stop -s <name>`) so compute units (CUs) do not leak. Default working directory on the runtime is `/content`.
-- **Isolate local state:** Always pass `--config <scratch-path>` for automated or parallel runs instead of mutating `~/.config/colab-cli/sessions.json`.
+- **Persistent session lifecycle:** Create one private scratch directory per workflow, pass `--config "$cfg"` on every lifecycle command (`new`, `exec`, `sessions`, `stop`), name sessions (`-s SESSION_NAME`), and remove `"$dir"` only after `stop` succeeds so compute units (CUs) do not leak. Default working directory on the runtime is `/content`:
+
+```sh
+dir="$(mktemp -d)"
+cfg="$dir/sessions.json"
+colab --auth adc --config "$cfg" new -s SESSION_NAME
+colab --auth adc --config "$cfg" exec -s SESSION_NAME -f script.py
+colab --auth adc --config "$cfg" stop -s SESSION_NAME && rm -rf -- "$dir"
+```
+
+- **Isolate local state:** Never share a fixed `/tmp/colab-sessions.json` path across parallel runs or mutate `~/.config/colab-cli/sessions.json`; keep a per-workflow `mktemp -d` directory and pass its `--config "$cfg"` to every command until teardown succeeds.
 - **Non-interactive rule:** Never run interactive `colab repl`, bare `colab ssh`, `colab auth`, or `colab drivemount` from unattended agent scripts.
 
 ## Known Caveats & Guardrails
