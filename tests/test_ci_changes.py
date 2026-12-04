@@ -125,7 +125,7 @@ def test_cache_writes_are_limited_to_main_pushes():
 def test_empty_mount_misses_do_not_force_a_cold_image_build():
     assert "Mount archives are opportunistic." in WORKFLOW
     assert (
-        "Do not disable layer reuse only to force an expensive cache warm-up."
+        "Do not disable layer reuse only to force an expensive cache warm-up"
         in WORKFLOW
     )
     assert "no-cache: true" not in WORKFLOW
