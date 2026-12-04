@@ -131,6 +131,10 @@ def test_queue(tmp_path, age, depth, breach):
         ("wrong_pr", None),
         ("gone", "CWD-GONE"),
         ("git_failure", None),
+        ("gh_unavailable", None),
+        ("gh_malformed", None),
+        ("gh_truncated", None),
+        ("sibling_gitfile", None),
         ("green", "MERGEABLE-NOW"),
         ("ambiguous", "MERGEABLE-NOW"),
         ("pending", None),
@@ -157,7 +161,14 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
     screen = {
         "negated": "not merged and landed",
         "wrong_pr": "#2 merged and landed",
+        "sibling_gitfile": "Commit abcd1234",
     }.get(mode, screen)
+    if mode.startswith("gh_"):
+        screen = "#1 merged and landed"
+    sibling = tmp_path / "sibling"
+    if mode == "sibling_gitfile":
+        sibling.mkdir()
+        (sibling / ".git").write_text("gitdir: elsewhere\n")
     monkeypatch.setattr(watch, "hc_read", lambda _: screen)
     pr = dict(
         number=1,
@@ -177,11 +188,18 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
             if "--git-common-dir" in args:
                 if mode == "git_failure" and cwd is None:
                     raise subprocess.TimeoutExpired("git", 30)
+                if mode == "sibling_gitfile":
+                    return str(tmp_path / "repo/.git")
                 return "/test/repo"
+            if "--verify" in args and cwd != str(sibling):
+                raise subprocess.CalledProcessError(1, args)
             return "wt/demo" if "branch" in args else "abc1234"
         if "view" in args:
             return "MERGED"
         if "merged" in args:
+            assert not mode.startswith("gh_"), (
+                "incomplete inventory cannot authorize LANDED"
+            )
             if mode == "landed":
                 rows = [
                     dict(pr, isCrossRepository=True),
@@ -195,11 +213,20 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
             )
         if mode == "ambiguous":
             return json.dumps([pr, dict(pr, number=2)])
+        if mode == "gh_unavailable":
+            raise subprocess.TimeoutExpired("gh", 30)
+        if mode == "gh_malformed":
+            return "{}"
+        if mode == "gh_truncated":
+            return json.dumps([dict(pr, headRefName="wt/other")] * 1000)
         return json.dumps([pr] if mode in {"pending", "green"} else [])
 
     monkeypatch.setattr(watch, "output", output)
     snap = watch.collect({})
     errors = {
+        "gh_unavailable": ["Open PR inventory unavailable"],
+        "gh_malformed": ["Malformed open PR inventory"],
+        "gh_truncated": ["Open PR inventory reached the 1000-row limit"],
         "git_failure": ["Watcher Git repository unavailable"],
         "ambiguous": ["Multiple open PRs for wt/demo at t1"],
     }

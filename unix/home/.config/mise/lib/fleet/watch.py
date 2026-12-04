@@ -166,6 +166,7 @@ def collect(
     if not live.listed or not live.inventory_valid:
         error("hc ls unavailable or malformed")
         return snapshot()
+    open_prs_complete = True
     try:
         prs = json.loads(
             command(
@@ -182,6 +183,7 @@ def collect(
         )
     except OSError, ValueError, subprocess.SubprocessError:
         error("Open PR inventory unavailable")
+        open_prs_complete = False
         prs = []
     required = set(PR_FIELDS.split(","))
     if not isinstance(prs, list) or not all(
@@ -196,9 +198,11 @@ def collect(
         for pr in prs
     ):
         error("Malformed open PR inventory")
+        open_prs_complete = False
         prs = []
     if len(prs) == 1000:
         error("Open PR inventory reached the 1000-row limit")
+        open_prs_complete = False
     branches = defaultdict(list)
     for candidate in prs:
         if not candidate["isCrossRepository"]:
@@ -214,7 +218,11 @@ def collect(
         if repo is None:
             return ()
         parent = Path(repo).parent.parent
-        return tuple(path.parent for path in parent.glob("*/.git") if path.is_dir())
+        return tuple(
+            path.parent
+            for path in parent.glob("*/.git")
+            if path.is_dir() or path.is_file()
+        )
 
     @cache
     def in_repo(value: str, directory: str) -> bool | None:
@@ -290,7 +298,13 @@ def collect(
         pr = candidates[0] if len(candidates) == 1 else None
         if len(candidates) > 1:
             error(f"Multiple open PRs for {branch} at {address}")
-        if ours and branch and branch.startswith("wt/") and not candidates:
+        if (
+            open_prs_complete
+            and ours
+            and branch
+            and branch.startswith("wt/")
+            and not candidates
+        ):
             try:
                 previous = json.loads(
                     command(
