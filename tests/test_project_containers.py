@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import runpy
@@ -525,6 +526,26 @@ def _seen(out: Path) -> dict[str, str]:
     )
 
 
+def test_guest_lease_doctor_uses_the_tart_login_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / ".local/state/agent-secrets/dotfiles-v2-macos"
+    state.mkdir(parents=True)
+    (state / "repo").touch()
+    _write_executable(
+        tmp_path / "tart",
+        """#!/bin/sh
+test "$1" = exec && test "$2" = dotfiles-v2-macos && test "$3" = /bin/bash && test "$4" = -lc || exit 1
+printf '%040d 0.1.3 keyed\\n' 0
+""",
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.defpath}")
+    doctor = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))
+    rows = doctor["inspect_host"]("mac")
+    assert [reader for _, reader in rows] == ["keyed"]
+
+
 def test_guest_lease_doctor_checks_the_pinned_reader(tmp_path: Path) -> None:
     probe = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-gh-lease-readers"))[
         "PROBE"
@@ -695,6 +716,27 @@ case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
     assert not list(guest.glob(".gh-token.env.??????"))
     assert lease.read_text() == repaired
     assert keyed.read_text() == f"GH_TOKEN={repaired}\n"
+
+    # A different state root writing to the same output must respect its lock.
+    second = tmp_path / "second-state" / guest.name
+    second.mkdir(parents=True)
+    (second / "repo").write_text("ray-manaloto/fixture\n")
+    descriptor = os.open(guest, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        with subprocess.Popen(
+            [writer],
+            env={**select, "usage_state": str(second.parent), "usage_out": str(state)},
+        ) as contender:
+            try:
+                with pytest.raises(subprocess.TimeoutExpired):
+                    contender.wait(timeout=0.5)
+                assert lease.read_text() == repaired
+            finally:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            assert contender.wait(timeout=10) == 0
+    finally:
+        os.close(descriptor)
 
 
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
