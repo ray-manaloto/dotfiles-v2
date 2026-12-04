@@ -1,0 +1,127 @@
+"""Drive the publication gate against real Git objects and a real betterleaks scan."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+MARKER = "PRIVATE-" + "PROSE[fixture]"
+HOME_PATH = "/" + "Users/" + "old-author/fixture"
+
+
+def git(repo, *args):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return subprocess.run(
+        [
+            "git",
+            "-C",
+            repo,
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.org",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+        env=env,
+    ).stdout
+
+
+@pytest.fixture
+def repo(tmp_path):
+    repo = tmp_path / "release"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "commit", "--allow-empty", "-qm", "public release")
+    return repo
+
+
+def gate(repo, **flags):
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("usage_")
+    }
+    env.update({f"usage_{key}": str(value) for key, value in flags.items()})
+    env["usage_repo"] = str(repo)
+    return subprocess.run(
+        [sys.executable, "-I", "-B", ROOT / "tasks/py/publication_gate.py"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+def refused(result, reason):
+    assert result.returncode != 0
+    assert "pub:gate REFUSED" in result.stderr
+    assert reason in result.stderr
+    assert MARKER not in result.stderr
+    assert HOME_PATH not in result.stderr
+
+
+def test_clean_and_old_blob(repo):
+    original = git(repo, "rev-parse", "HEAD").decode().strip()
+    file = repo / "note"
+    # A binary patch does not reveal the old bytes. Only a historical blob scan finds them.
+    file.write_bytes(b"\0" + HOME_PATH.encode())
+    git(repo, "add", "note")
+    git(repo, "commit", "-qm", "original")
+    file.write_text("public")
+    git(repo, "commit", "-qam", "replace")
+    refused(gate(repo), "blob ")
+    result = gate(repo, ref=original)
+    assert result.returncode == 0, result.stderr
+    assert "PASS" in result.stdout
+
+
+def test_nested_unknown_field_and_commit_message(repo):
+    (repo / "allowed.json").write_text(
+        json.dumps({"allowed": {"extra": [{"unknown": MARKER}]}})
+    )
+    git(repo, "add", "allowed.json")
+    git(repo, "commit", "-qm", "add config")
+    refused(gate(repo), "private marker")
+    git(repo, "commit", "--allow-empty", "-qm", MARKER)
+    refused(gate(repo), "commit ")
+
+
+@pytest.mark.parametrize("option", ["pr_title_file", "pr_body_file"])
+def test_pr_text(repo, tmp_path, option):
+    text = tmp_path / "proposal"
+    text.write_text(MARKER)
+    refused(gate(repo, **{option: text}), "private marker")
+
+
+def test_artifact_inputs(repo, tmp_path):
+    target = tmp_path / "reports"
+    refused(gate(repo, artifacts=target), "artifact directory")
+    target.mkdir()
+    report = target / ".report"
+    report.write_text("private wording")
+    markers = tmp_path / "markers"
+    markers.write_text("private wording\n")
+    refused(
+        gate(repo, artifacts=target, markers_file=markers),
+        "artifact file contains a private marker",
+    )
+    target.chmod(0)
+    try:
+        if os.geteuid() != 0:
+            refused(gate(repo, artifacts=target), "cannot read artifact directory")
+    finally:
+        target.chmod(0o700)
+
+
+def test_betterleaks_secret_and_private_host(repo, tmp_path):
+    report = tmp_path / "report"
+    report.write_text("token = " + "AKIA" + "IOSFODNN7EXAMPLE")
+    # Use a candidate outside betterleaks' published example-value exclusions.
+    report.write_text(report.read_text().replace("EXAMPLE", "J3K7LMQ"))
+    refused(gate(repo, pr_body_file=report), "betterleaks finding")
+    report.write_text("box." + "fixture.ts" + ".net")
+    refused(gate(repo, pr_title_file=report), "hostname")
