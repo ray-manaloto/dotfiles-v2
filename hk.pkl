@@ -447,8 +447,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "tests/fixtures/doctor-canaries/**",
-        "tasks/py/doctor_canaries.py",
-        "tasks/py/doctor_checks.py",
+        "tasks/py/**",
+        "mise/doctor/**",
         "mise.toml",
         ".github/workflows/ci.yml",
         ".dockerignore",

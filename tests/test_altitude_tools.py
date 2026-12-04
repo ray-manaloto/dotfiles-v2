@@ -74,3 +74,8 @@ def test_altitude_lint_flags_added_config_reader_only() -> None:
     out = lint.findings("t.py", src, None)
     assert len(out) == 1 and "t.py:2" in out[0] and "test_reads" in out[0]
     assert lint.findings("t.py", src, {99}) == []
+
+
+def test_baseline_names_parse_and_missing_baseline(tmp_path: Path) -> None:
+    assert canaries.parse_names("# c\nfoo # t\n\nbar\n") == {"foo", "bar"}
+    assert canaries.baseline_names(tmp_path) is None

@@ -37,16 +37,32 @@ def registered_checks(repo: Path) -> dict[str, str]:
     }
 
 
-def uncovered_names(repo: Path) -> set[str]:
-    path = repo / UNCOVERED
-    if not path.is_file():
-        return set()
+def parse_names(text: str) -> set[str]:
     names = set()
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if line:
             names.add(line)
     return names
+
+
+def uncovered_names(repo: Path) -> set[str]:
+    path = repo / UNCOVERED
+    if not path.is_file():
+        return set()
+    return parse_names(path.read_text(encoding="utf-8"))
+
+
+def baseline_names(repo: Path) -> set[str] | None:
+    """Names listed on origin/main, or None when there is no baseline to compare with."""
+    proc = subprocess.run(
+        ["git", "show", f"origin/main:{UNCOVERED}"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return parse_names(proc.stdout) if proc.returncode == 0 else None
 
 
 def run_canary(repo: Path, name: str, run: str, case: Path) -> str | None:
@@ -102,6 +118,13 @@ def main() -> int:
             f"{name}: registered check has no canary; add tests/fixtures/doctor-canaries/{name}/ "
             f"(tree/ + expect.txt) instead of listing it in {UNCOVERED}"
         )
+    base = baseline_names(repo)
+    if base is not None:
+        for name in sorted(listed - base):
+            problems.append(
+                f"{name}: added to {UNCOVERED} since origin/main; the baseline only shrinks, "
+                "so give the new check a canary instead"
+            )
     for name in sorted(listed & covered):
         problems.append(f"{name}: has a canary now; remove it from {UNCOVERED}")
     for name in sorted(listed - set(checks)):

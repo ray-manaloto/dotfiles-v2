@@ -32,12 +32,13 @@ Done when each new claim has exactly one home from the table.
 
 A check proves itself by failing. Keep one compact known-bad fixture per doctor check
 or hk step under `tests/fixtures/doctor-canaries/<check-name>/`: `tree/` is a minimal
-repo that violates the check, `canary.toml` names the substring the failure must
+repo that violates the check, `expect.txt` names the substring the failure must
 print. The hk step `check-canaries` runs the registered check against each fixture and
 requires a non-zero exit with that substring. Any registered check missing a canary is
-listed in `uncovered.txt`; a new check enters with its canary, never in the list.
+listed in `uncovered.txt`; a new check enters with its canary, and the step refuses a name
+added to the list since `origin/main`. The runner takes a simple argv `run` command.
 
-Done when `hk run check-canaries` is green and your check has a canary (or an entry in
+Done when `mise exec -- hk check --all --step check-canaries` is green and your check has a canary (or an entry in
 `uncovered.txt` that an existing reduction step already owns).
 
 ## 3. Reduce tests through the plan only
