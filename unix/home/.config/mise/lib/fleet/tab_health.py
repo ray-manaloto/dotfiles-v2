@@ -120,17 +120,26 @@ def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
     """Run a probe in its own session so a timeout also kills its descendants."""
     if timeout <= 0:
         raise subprocess.TimeoutExpired(args, 0)
-    with subprocess.Popen(
-        args,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        # A tab screen can hold arbitrary bytes; never let one abort the check.
-        errors="replace",
-        start_new_session=True,
-    ) as proc:
+    # Spawn and register atomically with respect to SIGTERM: a TERM landing
+    # between exec and the registration would miss this probe's session, which
+    # the wrapper's later killpg of the check's own group cannot reach.
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            # A tab screen can hold arbitrary bytes; never let one abort the check.
+            errors="replace",
+            start_new_session=True,
+        )
         _ACTIVE_PROBES.add(proc.pid)
+    finally:
+        # A pending SIGTERM is delivered here, with the probe already registered.
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+    with proc:
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
