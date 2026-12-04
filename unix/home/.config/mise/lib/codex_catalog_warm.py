@@ -108,12 +108,14 @@ def main() -> int:
         return 0
 
     fetched = newest_fetch(codex_home)
+    baseline = fetched
     if fetched is not None:
         age = _now() - fetched
         if age < -FUTURE_SKEW:
             # A fetched_at in the future never expires: refetch instead of skipping forever.
             _log(state, "warn: cache fetched_at is in the future; refetching")
             age = REFRESH_AFTER
+            baseline = None  # any sane stamp written by this run counts as a refresh
         if age < REFRESH_AFTER:
             _log(state, f"skip: cache fresh ({int(age.total_seconds() // 60)} min old)")
             return 0
@@ -161,7 +163,11 @@ def main() -> int:
         )
         return 1
     after = newest_fetch(codex_home)
-    if after is not None and (fetched is None or after > fetched):
+    if (
+        after is not None
+        and after <= _now() + FUTURE_SKEW
+        and (baseline is None or after > baseline)
+    ):
         _log(state, f"warmed: {seconds:.0f}s ({before})")
     else:
         # Codex exited 0 but wrote no newer cache: it judged the cache still fresh (TTL not yet reached).

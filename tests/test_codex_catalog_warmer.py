@@ -267,3 +267,21 @@ def test_task_file_is_executable_wrapper() -> None:
     assert os.access(task, os.X_OK)
     text = task.read_text(encoding="utf-8")
     assert "codex_catalog_warm.py" in text and "bash -l" not in text
+
+
+def test_cache_future_fetched_at_warns(scratch) -> None:
+    _cache(scratch / ".codex", age=-timedelta(hours=1))
+    warnings, _ = _doctor().check_codex_catalog_cache(REPO, home=scratch, now=NOW)
+    assert len(warnings) == 1 and "future" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "interval, ok",
+    [("299", False), ("300", True), ("1200", True), ("1201", False)],
+)
+def test_warmer_interval_bounds(tmp_path, interval, ok) -> None:
+    tree = _tree(
+        tmp_path, GOOD.replace("start_interval = 600", f"start_interval = {interval}")
+    )
+    errors = _doctor().check_codex_catalog_warmer(tree)
+    assert (errors == []) is ok, errors
