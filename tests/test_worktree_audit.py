@@ -17,7 +17,9 @@ DAY = 86400
 
 
 @pytest.fixture
-def git_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, str]:
+def git_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, empty_herdr_inventory
+) -> dict[str, str]:
     for key in list(os.environ):
         if key.startswith("GIT_"):
             monkeypatch.delenv(key)

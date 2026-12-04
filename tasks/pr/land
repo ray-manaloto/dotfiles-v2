@@ -2,7 +2,10 @@
 #MISE description="Land a merged wt/* PR per docs/pr-shipping-protocol.md: verify the merge and the learn review, fast-forward main, remove the worktree"
 #USAGE flag "--pr <number>" help="PR number (default: the PR whose head is this worktree's branch)"
 #USAGE flag "--skip-learn-check" help="Land without a recorded post-task-learn review (prints a warning)"
+#USAGE flag "--force-live-tabs" help="Record resume IDs and stop occupied Herdr tabs before removal"
+#USAGE flag "--resume <pr>" help="Complete a previously started land from the main checkout"
 set -euo pipefail
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 
 # Resolve through mise, never the bare PATH: a long-lived session inherits a stale PATH that can put an older shipkit first.
 # DOTFILES_SHIPKIT_BIN is an explicit override (tests only).
@@ -20,7 +23,13 @@ fi
 	exit 1
 }
 
+if [[ -n ${usage_resume:-} ]]; then
+	exec python3 -I -B "${script_dir}/../py/pr_land_handoff.py" resume "${usage_resume}" "${shipkit_bin}"
+fi
 args=()
+if [[ ${usage_force_live_tabs:-false} == true || ${usage_force_live_tabs:-} == 1 ]]; then
+	args+=(--force-live-tabs)
+fi
 [[ -n ${usage_pr:-} ]] && args+=(--pr "${usage_pr}")
 if [[ ${usage_skip_learn_check:-false} == "true" || ${usage_skip_learn_check:-} == "1" ]]; then
 	args+=(--skip-learn-check)
@@ -29,20 +38,16 @@ fi
 # The main checkout, found before shipkit removes this worktree.
 main_root="$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)"
 
-"${shipkit_bin}" pr land ${args[@]+"${args[@]}"}
-(cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
-	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
-
-# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
-# serialised under the gate slot; it never blocks or fails the land. Receipt and status: `mise run sync:all --status`.
-lockstep="${main_root}/tasks/py/lockstep_sync.py"
-if [[ -f ${lockstep} ]]; then
-	python3 -I -B "${lockstep}" trigger --root "${main_root}" --ref main \
-		--sha "$(git -C "${main_root}" rev-parse HEAD)" </dev/null ||
-		echo "pr:land: WARNING: could not trigger the lock-step sync; run 'mise run sync:all'" >&2
-else
-	echo "pr:land: WARNING: ${lockstep} is missing; run 'mise run sync:all' by hand" >&2
+if [[ -n ${HC_TERMINAL_ID:-${HERDR_TERMINAL:-}} ]]; then
+	self_tab="$("${shipkit_bin}" pr land --print-self-tab)"
+	if [[ -n ${self_tab} ]]; then
+		exec python3 -I -B "${script_dir}/../py/pr_land_handoff.py" start "${main_root}" "${shipkit_bin}" ${args[@]+"${args[@]}"}
+	fi
 fi
-
-# shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
-bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+"${shipkit_bin}" pr land ${args[@]+"${args[@]}"}
+cd "${main_root}"
+clean_env=()
+for key in HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_CONFIG_HOME XDG_STATE_HOME XDG_RUNTIME_DIR XDG_DATA_HOME SSH_AUTH_SOCK MISE_ENV container DOTFILES_LOCKSTEP_HOLD; do
+	[[ -z ${!key:-} ]] || clean_env+=("${key}=${!key}")
+done
+exec env -i "${clean_env[@]}" bash "${main_root}/tasks/pr/land-after" "${main_root}"

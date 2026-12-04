@@ -133,7 +133,6 @@ def test_pr_land_marks_landed_plan_phases_complete(tmp_path):
         GIT_CONFIG_GLOBAL=os.devnull,
         XDG_STATE_HOME=str(tmp_path / "state"),
         PLAN_ID=PLAN_ID,
-        PWF_SCRIPTS_DIR=str(scripts),
         usage_pr="1",
     )
     for key in ("usage_skip_learn_check", "FAKE_SYNC_FAIL", "PWF_PLAN_ROOT"):
@@ -181,8 +180,11 @@ def test_pr_land_marks_landed_plan_phases_complete(tmp_path):
     )
     mise.chmod(0o755)
     hc = bin_dir / "hc"
-    hc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hc.write_text("#!/bin/sh\necho '[]'\n", encoding="utf-8")
     hc.chmod(0o755)
+    fixture_scripts = Path(env["HOME"]) / ".agents/skills/planning-with-files/scripts"
+    fixture_scripts.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(scripts, fixture_scripts)
 
     # The worktree's plan has open phases; an unrelated plan already sits in main.
     _make_plan(feature, PLAN_ID, PLAN)

@@ -1019,7 +1019,9 @@ def test_doctor_online_uv_audit_nested_adverse_and_zcode_failures() -> None:
         assert "FAIL  zcode-doctor" in proc.stderr
 
 
-def test_worktree_rm_common_dir_and_dcg_hardening(monkeypatch) -> None:
+def test_worktree_rm_common_dir_and_dcg_hardening(
+    monkeypatch, empty_herdr_inventory
+) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     worktree_rm = repo_root / "tasks" / "worktree" / "rm"
     harden_task = (
