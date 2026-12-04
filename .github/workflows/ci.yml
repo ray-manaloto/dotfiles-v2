@@ -767,6 +767,7 @@ jobs:
   image-negative-proof:
     name: Proof Negative Scan
     if: ${{ inputs.negative_proof }}
+    environment: image-cache-leak-scan
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -778,6 +779,7 @@ jobs:
       GHCR_TOKEN: ${{ github.token }}
       GHCR_USER: ${{ github.actor }}
       GITHUB_TOKEN: ${{ github.token }}
+      IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -828,7 +830,10 @@ jobs:
             --workdir "${RUNNER_TEMP}/cache-leak-scan" \
             --betterleaks "$(mise -C unix/home/.config/mise which betterleaks)" \
             --config .betterleaks.toml \
-            --output-name scanned_negative || rc=$?
+            --output-name scanned_negative >"${RUNNER_TEMP}/neg-scan.txt" 2>&1 || rc=$?
+          grep -E '^(FAIL|- .*betterleaks|- .*private)' "${RUNNER_TEMP}/neg-scan.txt" | cut -c1-160 || true
+          if grep -q "unset" "${RUNNER_TEMP}/neg-scan.txt"; then echo "INVALID: patterns were not loaded"; exit 1; fi
+          if ! grep -q '^- betterleaks' "${RUNNER_TEMP}/neg-scan.txt"; then echo "INVALID: failure was not a betterleaks finding"; exit 1; fi
           echo "scan exit code: ${rc}"
           if grep -q '^scanned_negative=' "${GITHUB_OUTPUT}"; then echo "FAIL: scan wrote a scanned output"; exit 1; fi
           if [[ "${rc}" == "0" ]]; then echo "FAIL: the planted secret was not detected"; exit 1; fi
