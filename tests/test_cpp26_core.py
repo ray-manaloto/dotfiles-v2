@@ -256,6 +256,12 @@ def test_check_cpp26_core_passes_on_repo() -> None:
             "Dockerfile missing 'COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
         ),
         (
+            "docker/ubuntu/Dockerfile",
+            'APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1-cpp/',
+            "bash /tmp/phase1-cpp/",
+            "1 of 2 Dockerfile package bootstraps not wrapped in apt-snapshot-guard.sh",
+        ),
+        (
             "unix/home/.config/mise/assets/container/apt-snapshot-guard.sh",
             "timeout -k 30",
             "",

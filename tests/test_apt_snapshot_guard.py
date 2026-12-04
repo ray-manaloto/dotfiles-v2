@@ -97,8 +97,10 @@ def test_deadline_while_downloading_is_a_snapshot_failure(tmp_path: Path) -> Non
     assert "2s deadline" in proc.stderr
 
 
-def test_deadline_before_any_fetch_is_a_snapshot_failure(tmp_path: Path) -> None:
-    proc = _run(tmp_path, "sleep 30\n", deadline="2")
+def test_deadline_before_any_fetch_completes_is_a_snapshot_failure(
+    tmp_path: Path,
+) -> None:
+    proc = _run(tmp_path, f"echo 'Ign:1 {POOL}'\nsleep 30\n", deadline="2")
     assert proc.returncode == 1
     assert "unavailable (too slow" in proc.stderr
 
@@ -133,3 +135,46 @@ def test_usage_errors_exit_2(
     proc = _run(tmp_path, "exit 0\n", deadline=deadline, conf=argv_conf)
     assert proc.returncode == 2
     assert expected in proc.stderr
+
+
+def test_early_sigkill_is_not_a_deadline_hit(tmp_path: Path) -> None:
+    # An OOM or external SIGKILL (137) before the deadline keeps its own exit code.
+    proc = _run(
+        tmp_path, f"echo 'Get:1 {POOL} [52.1 kB]'\nkill -9 $$\n", deadline="100"
+    )
+    assert proc.returncode == 137
+    assert "retry later" not in proc.stderr
+
+
+def test_warning_fetch_line_does_not_mask_the_real_error(tmp_path: Path) -> None:
+    diff = f"https://snapshot.ubuntu.com/ubuntu/{PIN}/dists/stonking/main/binary-arm64/Packages.diff/Index"
+    proc = _run(
+        tmp_path,
+        f"echo 'W: Failed to fetch {diff}  404  Not Found [IP: 185.125.189.36 443]'\n"
+        "echo 'E: dpkg: error processing archive gcc-16'\n"
+        "exit 100\n",
+    )
+    assert proc.returncode == 100
+    assert "dpkg: error processing archive" in proc.stdout
+    assert "apt-snapshot-guard" not in proc.stderr
+
+
+def test_pool_404_points_at_the_pin(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        f"echo 'E: Failed to fetch {POOL}  404  Not Found [IP: 185.125.189.36 443]'\nexit 100\n",
+    )
+    assert proc.returncode == 1
+    assert (
+        f"snapshot.ubuntu.com {PIN} not found (HTTP 404 during apt fetch); check APT::Snapshot"
+        in proc.stderr
+    )
+    assert "retry later" not in proc.stderr
+
+
+def test_deadline_without_apt_activity_is_not_blamed_on_the_snapshot(
+    tmp_path: Path,
+) -> None:
+    proc = _run(tmp_path, "echo 'creating user dev'\nsleep 30\n", deadline="2")
+    assert proc.returncode == 124
+    assert "not a snapshot failure" in proc.stderr

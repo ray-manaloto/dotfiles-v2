@@ -7355,7 +7355,8 @@ APT_SNAPSHOT_PREFLIGHT_RUNS = (
 )
 # Every phase 1a package bootstrap runs under the deadline guard (pool .deb outages, #520).
 APT_GUARD_BOOTSTRAP_RE = re.compile(
-    r"apt-snapshot-guard\.sh\s+\S+/apt-snapshot\.conf\s+"
+    r"APT_SNAPSHOT_DEADLINE=\"\$\{DOTFILES_APT_DEADLINE\}\" bash \S+/apt-snapshot-guard\.sh"
+    r"\s+\S+/apt-snapshot\.conf\s+"
     r"mise -E \"\$\{envs\}\" bootstrap --only [\w,]*packages"
 )
 APT_PACKAGES_BOOTSTRAP_RE = re.compile(r"\bmise -E \S+ bootstrap --only [\w,]*packages")

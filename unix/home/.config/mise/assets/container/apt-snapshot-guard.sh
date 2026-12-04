@@ -40,23 +40,32 @@ rc="${PIPESTATUS[0]}"
 [ "${rc}" -eq 0 ] && exit 0
 elapsed="$((SECONDS - started))"
 
-# apt: "E: Failed to fetch <url>  503  Service Unavailable [IP: ...]". With DOTFILES_APT_CACHE the
-# URL is rewritten to http://HTTPS///snapshot.ubuntu.com/..., which this also matches.
-failed="$(grep -E "Failed to fetch [^ ]*snapshot\.ubuntu\.com[:/][^ ]*/${pin}/" "${log}" | tail -n 1)"
+# apt's fatal line: "E: Failed to fetch <url>  503  Service Unavailable [IP: ...]" (a "W: Failed to
+# fetch" is a non-fatal warning and never decides the verdict). With DOTFILES_APT_CACHE the URL is
+# rewritten to http://HTTPS///snapshot.ubuntu.com/..., which this also matches.
+failed="$(grep -E "^E: Failed to fetch [^ ]*snapshot\.ubuntu\.com[:/][^ ]*/${pin}/" "${log}" | tail -n 1)"
 if [ -n "${failed}" ]; then
 	code="$(sed -n 's/.*Failed to fetch [^ ]*  *\([1-5][0-9][0-9]\) .*/\1/p' <<<"${failed}")"
-	echo "apt-snapshot-guard: snapshot.ubuntu.com ${pin} unavailable (${code:+HTTP ${code} }during apt fetch, after ${elapsed}s); retry later" >&2
+	if [ "${code}" = "404" ]; then
+		echo "apt-snapshot-guard: snapshot.ubuntu.com ${pin} not found (HTTP 404 during apt fetch); check APT::Snapshot in ${conf}" >&2
+	else
+		echo "apt-snapshot-guard: snapshot.ubuntu.com ${pin} unavailable (${code:+HTTP ${code} }during apt fetch, after ${elapsed}s); retry later" >&2
+	fi
 	echo "apt-snapshot-guard:   ${failed#*Failed to fetch }" >&2
 	exit 1
 fi
-if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then
-	# Still downloading when the deadline fired: no "Fetched" line yet, or apt fetch lines after the
-	# last one (apt-get update prints its own "Fetched" before the install starts downloading).
+# timeout exits 124 when the deadline fired, or 137 when the -k grace kill followed it. A 137 before
+# the deadline is an OOM or external kill, not a deadline hit.
+if [ "${rc}" -eq 124 ] || { [ "${rc}" -eq 137 ] && [ "${elapsed}" -ge "${deadline}" ]; }; then
+	# Blame the snapshot only when apt was downloading: it printed fetch lines, and either no
+	# "Fetched" summary yet or fetch lines after the last one (apt-get update prints its own
+	# "Fetched" before the install starts downloading).
 	last="$(grep -n 'Fetched [0-9]' "${log}" | tail -n 1 | cut -d: -f1)"
-	if [ -z "${last}" ] || grep -qE '(Get|Ign|Err):[0-9]+ ' < <(tail -n "+$((last + 1))" "${log}"); then
+	if grep -qE '^(Get|Ign|Err|Hit):[0-9]+ ' "${log}" &&
+		{ [ -z "${last}" ] || grep -qE '^(Get|Ign|Err):[0-9]+ ' < <(tail -n "+$((last + 1))" "${log}"); }; then
 		echo "apt-snapshot-guard: snapshot.ubuntu.com ${pin} unavailable (too slow: apt still downloading after the ${deadline}s deadline); retry later" >&2
 		exit 1
 	fi
-	echo "apt-snapshot-guard: command exceeded the ${deadline}s deadline after apt finished downloading; not a snapshot failure" >&2
+	echo "apt-snapshot-guard: command exceeded the ${deadline}s deadline while apt was not downloading; not a snapshot failure" >&2
 fi
 exit "${rc}"
