@@ -24,7 +24,14 @@ LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
 echo "$*" >> "$FAKE_DIR/calls"
-[ "$3" = dot ] && exit 0
+if [ "$3" = dot ]; then
+  if [ "$4" = apply ]; then
+    [ -e "$FAKE_DIR/dot-apply-noop" ] || rm -f "$FAKE_DIR/dot-status.json"
+    exit 0
+  fi
+  cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[],"edits":[]}'
+  exit 0
+fi
 task="$4"; shift 4
 if [ "$task" = gate:slot ]; then
   printf '%s\\n' "$@" > "$FAKE_DIR/gate_argv"
@@ -131,6 +138,12 @@ class Env:
             encoding="utf-8",
         )
         (self.root / "docker/ubuntu").mkdir(parents=True)
+        # The mac leaf runs the real land-dotfiles helper against a scratch HOME linked into this fake main.
+        helper = self.root / "tasks/pr/land-dotfiles"
+        helper.parent.mkdir(parents=True)
+        helper.write_bytes((REPO / "tasks/pr/land-dotfiles").read_bytes())
+        (self.home / ".config").mkdir()
+        (self.home / ".config/mise").symlink_to(self.root / "unix/home/.config/mise")
         self.set_pin("2026.12.0")
         self.env = {
             **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
@@ -418,6 +431,34 @@ def test_one_failed_target_fails_closed_but_the_rest_finish(lk: Env) -> None:
     doctor = lk.run("doctor")
     assert doctor.returncode == 0  # warn-only
     assert f"for sha {receipt['sha'][:12]} failed on vm" in doctor.stdout
+
+
+def _declare_missing_dotfile(lk: Env) -> None:
+    status = {
+        "files": [
+            {"target": "~/.local/bin/shipkit-land-gh", "state": "missing"},
+            {"target": "~/.config/fnox/land/guest-vm.toml", "state": "differs"},
+        ],
+        "edits": [],
+    }
+    (lk.fake / "dot-status.json").write_text(json.dumps(status), encoding="utf-8")
+
+
+def test_mac_sync_applies_newly_declared_dotfiles(lk: Env) -> None:
+    _declare_missing_dotfile(lk)
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert any(" dot apply" in c for c in lk.calls())
+    assert not (lk.fake / "dot-status.json").exists()
+    assert lk.last()["targets"]["mac"]["status"] == "ok"
+
+
+def test_mac_sync_fails_while_a_declared_dotfile_is_still_missing(lk: Env) -> None:
+    _declare_missing_dotfile(lk)
+    (lk.fake / "dot-apply-noop").touch()
+    proc = lk.run("run", "--targets", "mac")
+    assert proc.returncode == 1
+    result = lk.last()["targets"]["mac"]
+    assert result["status"] != "ok" and result["rc"] != 0
 
 
 def test_lost_leaf_is_a_failure(lk: Env) -> None:
@@ -1057,3 +1098,16 @@ def test_a_malformed_sha_is_rejected_before_any_remote_call(tmp_path: Path) -> N
             task,
             res.stderr,
         )
+
+
+def test_mac_sync_fails_when_home_mise_config_is_not_the_main_checkout(
+    lk: Env, tmp_path: Path
+) -> None:
+    """A strict leaf never reads a skipped dotfile check as in sync."""
+    other = tmp_path / "other-config"
+    other.mkdir()
+    link = lk.home / ".config/mise"
+    link.unlink()
+    link.symlink_to(other)
+    assert lk.run("run", "--targets", "mac").returncode == 1
+    assert not any(" dot apply" in c for c in lk.calls())

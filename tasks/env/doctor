@@ -714,6 +714,13 @@ check_mac_host() {
 		# shellcheck disable=SC2016 # literal backticks in the remediation text.
 		fail_row "mac-host" 'reviewer plugins drift; run `mise run bootstrap:reviewer-plugins`'
 	fi
+	local dot_out
+	if dot_out="$(bash "${co}/tasks/pr/land-dotfiles" --check --strict "${co}" </dev/null 2>&1)"; then
+		pass_row "mac-host" "dotfiles: every declared dotfile is applied"
+	else
+		# shellcheck disable=SC2016 # literal backticks in the remediation text.
+		fail_row "mac-host" "dotfiles missing or drifted ($(printf '%s' "${dot_out}" | tail -n 1)); run \`mise -C ~ dot apply\`"
+	fi
 }
 
 check_pc_host() {

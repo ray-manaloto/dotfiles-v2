@@ -24,7 +24,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
-mac (reviewer plugins sync, `mise dot status`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
@@ -241,7 +241,17 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
                     "reviewer-plugins",
                     [sys.executable, "-I", "-B", str(plugins), "sync"],
                 ),
-                ("dot-status", ["mise", "-C", str(Path.home()), "dot", "status"]),
+                # Apply (never just report) the declared dotfiles, then fail unless none is missing or drifted.
+                (
+                    "dotfiles",
+                    [
+                        "bash",
+                        str(root / "tasks/pr/land-dotfiles"),
+                        "--apply",
+                        "--strict",
+                        str(root),
+                    ],
+                ),
             ],
             "doctor": "mac-host",
         },
