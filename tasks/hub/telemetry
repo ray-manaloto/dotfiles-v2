@@ -32,7 +32,7 @@ if [[ ${dry_run} == "true" ]]; then
 	if [[ ${mode} == "b2" ]]; then
 		printf '  Upgrading from the shared-token B2 release: quiesce producers, run hub:telemetry --mode b1 to drain the old collector, then confirm hub:doctor --expect b1 before staging the new release.\n'
 		printf '  1. Read distinct ingest and hop tokens and Grafana admin and Viewer passwords from Doppler (config pc) via fnox on %s into 0400 files; refused if any is missing, a placeholder, default or < 32 chars\n' "${host}"
-		printf '  2. docker compose up -d lgtm (otel-lgtm 0.41.2) and wait until Grafana health answers\n'
+		printf '  2. docker compose up -d lgtm (otel-lgtm 0.42.0) and wait until Grafana health answers\n'
 		printf '  3. docker compose up -d otelcol telemetry-gate (otelcol-contrib 0.166.0) and wait until the ingest gate answers 401 without a token\n'
 		printf '  4. Swap the active Caddyfile to the B2 variant, restart ONLY pc-hub-caddy, and verify the active routes; any failure restores B1 automatically\n'
 	else
