@@ -56,7 +56,7 @@ meta_tmp=""
 # Every EXIT trap runs this, so it also thaws a guest that session_gate paused (never left frozen).
 cleanup_build_metadata() {
 	[[ -z ${meta_tmp} ]] || rm -f -- "${meta_tmp}"
-	release_pause
+	release_pause || true # a failed thaw is warned; errexit in a trap must not skip the rest
 }
 trap 'cleanup_build_metadata; rm -rf "${profile_tmp_dir:-}"' EXIT
 
@@ -469,6 +469,7 @@ release_pause() {
 		fi
 	done
 	if [[ ${1:-} == "--quiet" ]]; then
+		echo "container:up: note: if ${paused_guest_id} is unresponsive, run: docker unpause ${paused_guest_id}" >&2
 		paused_guest_id=""
 		return 0
 	fi
@@ -979,7 +980,7 @@ _tmp_all_dir=""
 run_all_containers() {
 	local log_pc log_mac pid_pc pid_mac rc_pc=0 rc_mac=0
 	_tmp_all_dir="$(mktemp -d)"
-	trap 'release_pause; rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
+	trap 'release_pause || true; rm -rf "${_tmp_all_dir:-}" "${profile_tmp_dir:-}"' EXIT
 	log_pc="${_tmp_all_dir}/pc.log"
 	log_mac="${_tmp_all_dir}/mac.log"
 
