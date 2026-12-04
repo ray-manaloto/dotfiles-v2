@@ -644,7 +644,11 @@ timeout = "65s"
 # 0 with `WARN` stdout on context pressure, low weekly quota, or hosts without
 # `hc`. Because `mise doctor project` hides passing check stdout,
 # `mise run doctor:matrix` and `mise run doctor:explain agent-tab-health`
-# display its `WARN` lines.
+# display its `WARN` lines. doctor:explain also prints the `QUOTA` table (agy
+# and Codex from env:quota, Claude from the statusline's
+# ~/.cache/claude-usage.json); weekly windows at 10% left or less, and a stale
+# Claude file, WARN. The check keeps a 160s internal budget under this timeout,
+# and doctor:matrix enforces the timeout itself via `run-advisory`.
 [doctor.checks.agent-tab-health]
 description = "Mixed-severity: fails on live Herdr agent hook failures, disappeared directories, unreadable screens, or inventory errors; warns (printed by doctor:matrix and doctor:explain) on context pressure, low weekly quota, or missing hc"
 run = "python3 -I -B tasks/py/doctor_checks.py agent-tab-health"

@@ -48,8 +48,10 @@ def matrix_env(tmp_path: Path) -> dict[str, str]:
         '  printf "%b" "${MATRIX_ADVISORY_OUTPUT-advisory-one\\n}"\n'
         "  exit 0\n"
         "fi\n"
+        # doctor:matrix replays each advisory as `run-advisory <name>`.
+        'name="${4:-}"; [ "${name}" = "run-advisory" ] && name="${5:-}"\n'
         'if [ -n "${MATRIX_FAIL_ADVISORY:-}" ] && '
-        '[ "${4:-}" = "${MATRIX_FAIL_ADVISORY}" ]; then\n'
+        '[ "${name}" = "${MATRIX_FAIL_ADVISORY}" ]; then\n'
         '  echo "synthetic advisory failure" >&2\n'
         "  exit 17\n"
         "fi\n"
@@ -161,7 +163,7 @@ def _build_agent_health_matrix_env(
                             "windows": [
                                 {
                                     "label": "Weekly",
-                                    "remaining_percent": 24
+                                    "remaining_percent": 9
                                     if harness == "codex"
                                     else 80,
                                 }
@@ -236,7 +238,7 @@ def test_matrix_replays_agent_tab_health_advisories_on_pass(tmp_path: Path) -> N
     assert (
         "WARN agent-tab-health: reviewer (t1): Codex context 15% left" in result.stderr
     )
-    assert "WARN agent-tab-health: codex Weekly quota 24.0% left" in result.stderr
+    assert "WARN agent-tab-health: codex Weekly quota 9.0% left" in result.stderr
     assert "doctor:matrix: 1 of 4 shells ran and passed" in result.stdout
 
 

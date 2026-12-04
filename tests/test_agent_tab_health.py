@@ -4,11 +4,95 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "unix/home/.config/mise/lib"))
+
+from tasks_py_loader import load_module  # noqa: E402
+
+from fleet import tab_health  # noqa: E402
+
+
+def _quota(windows: dict[str, list[dict]]) -> dict:
+    return {
+        "readings": [
+            {"harness": name, "quota": {"probe_ok": True, "windows": rows}}
+            for name, rows in windows.items()
+        ]
+    }
+
+
+def _claude_usage(home: Path, *, weekly_used: float = 20, age: float = 0) -> None:
+    now = time.time()
+    (home / ".cache").mkdir(parents=True, exist_ok=True)
+    (home / ".cache" / "claude-usage.json").write_text(
+        json.dumps(
+            {
+                "five_hour": {"used_percentage": 5, "resets_at": int(now + 3600)},
+                "seven_day": {
+                    "used_percentage": weekly_used,
+                    "resets_at": int(now + 86400),
+                },
+                "written_at": "20261203T120000.000000000+0000",
+                "written_at_unix_ns": int((now - age) * 1e9),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _run_doctor(
+    tmp_path: Path,
+    *,
+    terminals: list | None = None,
+    screen: str = "",
+    quota: dict | None = None,
+    with_hc: bool = True,
+    hc_script: str = '#!/bin/sh\ncd "$FIXTURE" && /bin/cat "$1"\n',
+    cmd: tuple[str, ...] = ("agent-tab-health",),
+    cwd: Path = ROOT,
+) -> subprocess.CompletedProcess[str]:
+    (tmp_path / "ls").write_text(json.dumps({"terminals": terminals or []}))
+    (tmp_path / "read").write_text(screen)
+    (tmp_path / "quota").write_text(json.dumps(quota or _quota({})))
+    stubs = {"mise": '#!/bin/sh\ncd "$FIXTURE" && /bin/cat quota\n'}
+    if with_hc:
+        stubs["hc"] = hc_script
+    for name, body in stubs.items():
+        binary = tmp_path / name
+        binary.write_text(body)
+        binary.chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH=str(tmp_path),
+        FIXTURE=str(tmp_path),
+        HOME=str(tmp_path),
+        CI="",
+        DOTFILES_DOCTOR_SCOPE="",
+    )
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(ROOT / "tasks/py/doctor_checks.py"), *cmd],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def _row(tmp_path: Path, agent: str = "codex", cwd_exists: bool = True) -> dict:
+    return {
+        "state": "live",
+        "agent": agent,
+        "address": "t1",
+        "where": "space / reviewer",
+        "cwd": str(tmp_path if cwd_exists else tmp_path / "landed"),
+    }
 
 
 @pytest.mark.parametrize(
@@ -43,136 +127,187 @@ ROOT = Path(__file__).resolve().parents[1]
     ],
 )
 def test_doctor_tab(tmp_path, agent, screen, cwd_exists, rc, finding):
-    harness = {"codex": "codex", "antigravity": "agy", "claude-code": "claude"}[agent]
-    quota = {
-        "probe_ok": True,
-        "windows": [{"label": "Weekly", "remaining_percent": 24}],
-    }
-    row = {
-        "state": "live",
-        "agent": agent,
-        "address": "t1",
-        "where": "space / reviewer",
-        "cwd": str(tmp_path if cwd_exists else tmp_path / "landed"),
-    }
-    (tmp_path / "ls").write_text(json.dumps({"terminals": [row]}))
-    (tmp_path / "read").write_text(screen)
-    (tmp_path / "quota").write_text(
-        json.dumps({"readings": [{"harness": harness, "quota": quota}]})
+    _claude_usage(tmp_path)
+    quota = _quota(
+        {
+            "agy": [{"label": "Gemini · Weekly", "remaining_percent": 50}],
+            "codex": [{"label": "codex · Weekly", "remaining_percent": 9}],
+        }
     )
-    for name, file in (("hc", '"$1"'), ("mise", "quota")):
-        binary = tmp_path / name
-        binary.write_text(f'#!/bin/sh\ncd "$FIXTURE" && /bin/cat {file}\n')
-        binary.chmod(0o755)
-    env = dict(
-        os.environ,
-        PATH=str(tmp_path),
-        FIXTURE=str(tmp_path),
-        CI="",
-        DOTFILES_DOCTOR_SCOPE="",
-    )
-    result = subprocess.run(
-        [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "agent-tab-health"],
-        env=env,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_doctor(
+        tmp_path,
+        terminals=[_row(tmp_path, agent, cwd_exists)],
+        screen=screen,
+        quota=quota,
     )
     output = result.stdout + result.stderr
     assert result.returncode == rc, output
-    assert f"{harness} Weekly quota 24.0% left" in output
+    assert "WARN agent-tab-health: codex codex · Weekly quota 9.0% left" in output
     if finding:
         assert "reviewer (t1)" in output and finding in output
     else:
         assert "reviewer (t1)" not in output
 
 
-def test_doctor_tab_missing_hc(tmp_path: Path) -> None:
-    env = dict(
-        os.environ,
-        PATH=str(tmp_path),
-        CI="",
-        DOTFILES_DOCTOR_SCOPE="",
-    )
-    result = subprocess.run(
-        [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "agent-tab-health"],
-        env=env,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def test_doctor_tab_missing_hc_still_reports_quota(tmp_path: Path) -> None:
+    _claude_usage(tmp_path, weekly_used=95)
+    quota = _quota({"codex": [{"label": "codex · Weekly", "remaining_percent": 4}]})
+    result = _run_doctor(tmp_path, quota=quota, with_hc=False)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert "WARN agent-tab-health: Herdr hc unavailable" in output
     assert "Herdr hc unavailable; skipped live tab inspection" in output
+    assert "WARN agent-tab-health: codex codex · Weekly quota 4.0% left" in output
+    assert "WARN agent-tab-health: claude Weekly quota 5.0% left" in output
+
+
+def test_malformed_terminal_row_does_not_hide_later_tabs(tmp_path: Path) -> None:
+    _claude_usage(tmp_path)
+    terminals = [
+        "junk",
+        {"state": "live", "agent": "codex", "address": 7, "where": "x"},
+        _row(tmp_path, cwd_exists=False),
+    ]
+    result = _run_doctor(tmp_path, terminals=terminals, screen="ready")
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "terminal 0: terminal entry is not an object" in output
+    assert "terminal 1: invalid terminal address" in output
+    assert "reviewer (t1): working directory disappeared" in output
+    assert "inspected 1 live agent tabs" not in output  # errors go to stderr only
 
 
 def test_weekly_quota_skips_malformed_remaining_percent(tmp_path: Path) -> None:
-    (tmp_path / "ls").write_text(json.dumps({"terminals": []}), encoding="utf-8")
-    (tmp_path / "quota").write_text(
-        json.dumps(
-            {
-                "readings": [
-                    {
-                        "harness": "codex",
-                        "quota": {
-                            "probe_ok": True,
-                            "windows": [
-                                {"label": "Weekly", "remaining_percent": None},
-                            ],
-                        },
-                    },
-                    {
-                        "harness": "agy",
-                        "quota": {
-                            "probe_ok": True,
-                            "windows": [
-                                {"label": "Weekly", "remaining_percent": 12},
-                            ],
-                        },
-                    },
-                    {
-                        "harness": "claude",
-                        "quota": {
-                            "probe_ok": True,
-                            "windows": [
-                                {"label": "Weekly", "remaining_percent": 80},
-                            ],
-                        },
-                    },
-                ]
-            }
-        ),
-        encoding="utf-8",
+    _claude_usage(tmp_path)
+    quota = _quota(
+        {
+            "codex": [{"label": "Weekly", "remaining_percent": None}],
+            "agy": [
+                {"label": "Gemini · Weekly", "remaining_percent": 8},
+                {"label": "Gemini · 5-hour", "remaining_percent": 2},
+            ],
+        }
     )
-    for name, file in (("hc", '"$1"'), ("mise", "quota")):
-        binary = tmp_path / name
-        binary.write_text(f'#!/bin/sh\ncd "$FIXTURE" && /bin/cat {file}\n')
-        binary.chmod(0o755)
-    env = dict(
-        os.environ,
-        PATH=str(tmp_path),
-        FIXTURE=str(tmp_path),
-        CI="",
-        DOTFILES_DOCTOR_SCOPE="",
-    )
-    result = subprocess.run(
-        [sys.executable, "-I", "-B", "tasks/py/doctor_checks.py", "agent-tab-health"],
-        env=env,
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_doctor(tmp_path, quota=quota)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert (
         "WARN agent-tab-health: codex Weekly quota unavailable; inspect env:quota"
         in output
     )
-    assert "WARN agent-tab-health: agy Weekly quota 12.0% left" in output
+    assert "WARN agent-tab-health: agy Gemini · Weekly quota 8.0% left" in output
+    # 5-hour windows are shown in the table but never warn.
+    assert "QUOTA agent-tab-health: agy    Gemini · 5-hour" in output
+    assert "5-hour quota" not in output
+
+
+def test_quota_table_covers_all_three_harnesses(tmp_path: Path) -> None:
+    _claude_usage(tmp_path)
+    quota = _quota(
+        {
+            "agy": [{"label": "Gemini · Weekly", "remaining_percent": 60}],
+            "codex": [{"label": "codex · Weekly", "remaining_percent": 70}],
+        }
+    )
+    result = _run_doctor(tmp_path, quota=quota)
+    assert result.returncode == 0, result.stderr
+    table = [line for line in result.stdout.splitlines() if line.startswith("QUOTA ")]
+    assert [line.split()[2] for line in table[1:]] == [
+        "agy",
+        "codex",
+        "claude",
+        "claude",
+    ]
+    assert "WARN" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [
+        (lambda _home: None, "claude-usage.json missing"),
+        (lambda home: _claude_usage(home, age=16 * 60), "claude quota stale"),
+        (lambda home: _claude_usage(home, weekly_used=90), "claude Weekly quota 10.0%"),
+        (lambda home: _claude_usage(home, weekly_used=89), None),
+    ],
+)
+def test_claude_quota_file(monkeypatch, tmp_path, setup, expected) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    setup(tmp_path)
+    rows, warnings = tab_health.claude_quota()
+    if expected is None:
+        assert warnings == []
+        assert len(rows) == 2
+    else:
+        assert any(expected in warning for warning in warnings), warnings
+
+
+def test_claude_quota_stale_when_window_reset_passed(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _claude_usage(tmp_path)
+    future = time.time() + 2 * 86400
+    _, warnings = tab_health.claude_quota(now=future)
+    assert any("claude quota stale" in warning for warning in warnings), warnings
+
+
+def test_claude_quota_malformed_file(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache" / "claude-usage.json").write_text("[1]", encoding="utf-8")
+    assert tab_health.claude_quota() == (
+        [],
+        ["claude quota unreadable: ~/.cache/claude-usage.json is malformed"],
+    )
+
+
+def test_read_kills_probe_process_group_on_timeout(tmp_path: Path) -> None:
+    marker = tmp_path / "grandchild.pid"
+    script = tmp_path / "probe.sh"
+    script.write_text(f'#!/bin/sh\nsleep 30 &\necho $! > "{marker}"\nwait\n')
+    script.chmod(0o755)
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        tab_health._read(str(script), timeout=1)
+    assert time.monotonic() - started < 10
+    pid = int(marker.read_text())
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_run_advisory_enforces_configured_timeout(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "unix").symlink_to(ROOT / "unix")
+    (repo / "mise.toml").write_text(
+        '[doctor.checks.agent-tab-health]\nrun = "x"\ntimeout = "2s"\n',
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    started = time.monotonic()
+    result = _run_doctor(
+        bin_dir,
+        hc_script="#!/bin/sh\nexec /bin/sleep 60\n",
+        cmd=("run-advisory", "agent-tab-health"),
+        cwd=repo,
+    )
+    assert time.monotonic() - started < 30
+    assert result.returncode == 124, result.stdout + result.stderr
+    assert "exceeded its 2s doctor timeout" in result.stderr
+
+
+def test_run_advisory_rejects_unknown_check(tmp_path: Path) -> None:
+    result = _run_doctor(tmp_path, cmd=("run-advisory", "codex-hook-trust"))
+    assert result.returncode == 2
+    assert "is not an advisory check" in result.stderr
+
+
+def test_doctor_timeout_covers_the_check_budget() -> None:
+    doctor_checks = load_module("doctor_checks")
+    configured = doctor_checks._doctor_timeout_seconds(ROOT, "agent-tab-health")
+    assert configured > tab_health.CHECK_BUDGET_SECONDS + 10
+    for name in (*doctor_checks.ADVISORY_CHECKS, *doctor_checks.MIXED_ADVISORY_CHECKS):
+        assert doctor_checks._doctor_timeout_seconds(ROOT, name) > 0
 
 
 @pytest.mark.parametrize(
@@ -182,7 +317,7 @@ def test_weekly_quota_skips_malformed_remaining_percent(tmp_path: Path) -> None:
 def test_doctor_tab_skips_under_ci_and_repo_scope(
     tmp_path: Path, env_var: str, value: str
 ) -> None:
-    env = dict(os.environ, PATH=str(tmp_path))
+    env = dict(os.environ, PATH=str(tmp_path), HOME=str(tmp_path))
     env.pop("CI", None)
     env.pop("DOTFILES_DOCTOR_SCOPE", None)
     env[env_var] = value

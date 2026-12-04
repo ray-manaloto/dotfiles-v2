@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import fnmatch
 import hashlib
@@ -15,6 +16,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -7564,6 +7566,48 @@ ADVISORY_CHECKS = {
 # `list-advisories` includes them so `doctor:matrix` replays their WARN lines
 # once while preserving non-zero failure propagation.
 MIXED_ADVISORY_CHECKS: tuple[str, ...] = ("agent-tab-health",)
+ADVISORY_TIMEOUT_EXIT = 124
+
+
+def _doctor_timeout_seconds(repo_root: Path, name: str) -> float:
+    """Return the `[doctor.checks.<name>].timeout` from the repo mise.toml."""
+    data = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    spec = data.get("doctor", {}).get("checks", {}).get(name)
+    raw = spec.get("timeout") if isinstance(spec, dict) else None
+    match = (
+        re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|m)", raw) if isinstance(raw, str) else None
+    )
+    if not match:
+        raise ValueError(f"[doctor.checks.{name}] needs a timeout such as '60s'")
+    value, unit = float(match[1]), match[2]
+    return value / 1000 if unit == "ms" else value * 60 if unit == "m" else value
+
+
+def _run_advisory(repo_root: Path, name: str) -> int:
+    """Replay one advisory check for doctor:matrix under its mise doctor timeout."""
+    if name not in (*ADVISORY_CHECKS, *MIXED_ADVISORY_CHECKS):
+        sys.stderr.write(f"run-advisory: {name!r} is not an advisory check\n")
+        return 2
+    try:
+        timeout = _doctor_timeout_seconds(repo_root, name)
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        sys.stderr.write(f"run-advisory: {exc}\n")
+        return 2
+    with subprocess.Popen(
+        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), name],
+        cwd=repo_root,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as proc:
+        try:
+            return proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # The check's own probes run in this new session; end them all.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    sys.stderr.write(f"run-advisory: {name} exceeded its {timeout:g}s doctor timeout\n")
+    return ADVISORY_TIMEOUT_EXIT
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -7621,6 +7665,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-marketplaces")
     sub.add_parser("codex-hook-trust")
     sub.add_parser("agent-tab-health")
+    run_advisory = sub.add_parser("run-advisory")
+    run_advisory.add_argument("name")
     sub.add_parser("codex-hook-guard")
     sub.add_parser("mise-binary-integrity")
     sub.add_parser("plugin-drift")
@@ -7796,14 +7842,19 @@ def main(argv: list[str] | None = None) -> int:
             return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))
         sys.path.insert(0, str(repo_root / "unix/home/.config/mise/lib"))
         try:
-            errors, warnings, message = importlib.import_module(
+            errors, warnings, quota_rows, message = importlib.import_module(
                 "fleet.tab_health"
             ).check()
         finally:
             sys.path.pop(0)
+        if quota_rows:
+            sys.stdout.write(f"QUOTA {args.cmd}: harness window left reset\n")
+            sys.stdout.writelines(f"QUOTA {args.cmd}: {row}\n" for row in quota_rows)
         for warning in warnings:
             sys.stdout.write(f"WARN {args.cmd}: {warning}\n")
         return _report(args.cmd, errors, message)
+    if args.cmd == "run-advisory":
+        return _run_advisory(repo_root, args.name)
     if args.cmd in {"codex-hook-trust", "codex-hook-guard"}:
         errs, msg = check_codex_hook_trust(repo_root)
         if errs and msg:

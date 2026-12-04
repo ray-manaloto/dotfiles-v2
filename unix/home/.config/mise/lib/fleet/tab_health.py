@@ -1,32 +1,58 @@
-"""Read live agent health for project doctor."""
+"""Read live agent health and per-harness quota for project doctor."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 # Shared threshold contract with fleet-watch (to be extracted into one shared
 # module once fleet-watch merges): watcher alerts early at 85% agy context
 # used, while doctor warns at 90% used for imminent exhaustion; both use 15%
-# Codex context left and 25% weekly quota left.
+# Codex context left. Weekly quota warns at 10% left for every harness (lead
+# ruling 2026-12-04), the point where the shepherd moves work to the next one.
 AGY_WATCHER_CONTEXT_USED = 85
 AGY_DOCTOR_CONTEXT_USED = 90
 CODEX_CONTEXT_LEFT = 15
-LOW_WEEKLY_LEFT = 25
+LOW_WEEKLY_LEFT = 10
+# ~/.claude/statusline.sh refreshes this file at least once a minute while a
+# Claude session renders; older than this means no live session is reporting.
+CLAUDE_USAGE_STALE_SECONDS = 15 * 60
+CLAUDE_WINDOWS = (("five_hour", "5-hour"), ("seven_day", "Weekly"))
+# mise.toml gives agent-tab-health 180s; finish inside it so a slow Herdr or
+# quota probe degrades to a warning instead of a killed check.
+CHECK_BUDGET_SECONDS = 160
+QUOTA_TIMEOUT_SECONDS = 60
+READ_TIMEOUT_SECONDS = 10
 HARNESSES = {
     "antigravity": "agy",
     "codex": "codex",
     "claude-code": "claude",
     "claude": "claude",
 }
+# agy and Codex come from env:quota (zero-token `agy usage --json` and the Codex
+# app-server rate limits); Claude comes from the statusline cache file.
+PROBED_HARNESSES = ("agy", "codex")
 HOOK_FAILURE = re.compile(
     r"^[ \t]*(?:[•●⚠⎿└][ \t]*)*(?:Hook failed\b|(?:PreToolUse|PostToolUse|SessionStart|Stop)"
     r"\b[^\n]{0,160}\bhook (?:error|failed|timed out)\b)",
     re.I | re.M,
 )
+
+
+class Deadline:
+    def __init__(self, seconds: float) -> None:
+        self.end = time.monotonic() + seconds
+
+    def left(self, cap: float) -> float:
+        return min(cap, self.end - time.monotonic())
 
 
 def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], list[str]]:
@@ -74,20 +100,55 @@ def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], lis
     return errors, warnings
 
 
-def _read(*args: str, timeout: int = 10) -> str:
-    return subprocess.run(
+def _read(*args: str, timeout: float = READ_TIMEOUT_SECONDS) -> str:
+    """Run a probe in its own session so a timeout also kills its descendants."""
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(args, 0)
+    with subprocess.Popen(
         args,
-        check=True,
-        capture_output=True,
-        text=True,
         stdin=subprocess.DEVNULL,
-        timeout=timeout,
-    ).stdout
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    ) as proc:
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, args)
+    return out
 
 
-def weekly_quota() -> list[str]:
-    harnesses = sorted(set(HARNESSES.values()))
-    warnings = []
+def _percent(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if 0 <= value <= 100 else None
+
+
+def _when(epoch: object) -> str:
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
+        return "unknown"
+    return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _iso_epoch(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def probed_quota(deadline: Deadline) -> tuple[list[str], list[str]]:
+    """Return (table rows, warnings) for agy and Codex from env:quota."""
+    rows: list[str] = []
+    warnings: list[str] = []
     try:
         payload = json.loads(
             _read(
@@ -95,9 +156,9 @@ def weekly_quota() -> list[str]:
                 "run",
                 "env:quota",
                 "--harness",
-                ",".join(harnesses),
+                ",".join(PROBED_HARNESSES),
                 "--json",
-                timeout=90,
+                timeout=deadline.left(QUOTA_TIMEOUT_SECONDS),
             )
         )
         if not isinstance(payload, dict) or not isinstance(
@@ -111,42 +172,134 @@ def weekly_quota() -> list[str]:
             and isinstance(row.get("harness"), str)
             and isinstance(row.get("quota"), dict)
         }
-        for name in harnesses:
-            quota = readings.get(name, {})
-            raw_windows = quota.get("windows", [])
-            if not isinstance(raw_windows, list):
-                raw_windows = []
-            windows = [
-                w
-                for w in raw_windows
-                if isinstance(w, dict)
-                and isinstance(w.get("label"), str)
-                and "Weekly" in w["label"].split(" · ")
-            ]
-            if not quota.get("probe_ok") or not windows:
-                warnings.append(f"{name} weekly quota unavailable; inspect env:quota")
-                continue
-            for window in windows:
-                left = window.get("remaining_percent")
-                if isinstance(left, bool) or not isinstance(left, (int, float)):
-                    warnings.append(
-                        f"{name} {window['label']} quota unavailable; inspect env:quota"
-                    )
-                    continue
-                if left <= LOW_WEEKLY_LEFT:
-                    warnings.append(
-                        f"{name} {window['label']} quota {left:.1f}% left; check capacity before assigning reviews"
-                    )
     except OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError:
-        warnings.append("weekly quota unavailable; inspect mise run env:quota --json")
-    return warnings
+        return [], [
+            "agy and codex quota unavailable; inspect mise run env:quota --json"
+        ]
+    for name in PROBED_HARNESSES:
+        quota = readings.get(name, {})
+        raw_windows = quota.get("windows", [])
+        windows = [
+            w
+            for w in (raw_windows if isinstance(raw_windows, list) else [])
+            if isinstance(w, dict) and isinstance(w.get("label"), str)
+        ]
+        weekly = [w for w in windows if "Weekly" in w["label"].split(" · ")]
+        if not quota.get("probe_ok") or not weekly:
+            warnings.append(f"{name} weekly quota unavailable; inspect env:quota")
+        for window in windows:
+            label = window["label"]
+            left = _percent(window.get("remaining_percent"))
+            if left is None:
+                rows.append(f"{name:<6} {label:<34} unknown")
+                if window in weekly:
+                    warnings.append(
+                        f"{name} {label} quota unavailable; inspect env:quota"
+                    )
+                continue
+            reset = window.get("reset")
+            rows.append(
+                f"{name:<6} {label:<34} {left:5.1f}% left  resets {_when(_iso_epoch(reset))}"
+            )
+            if window in weekly and left <= LOW_WEEKLY_LEFT:
+                warnings.append(
+                    f"{name} {label} quota {left:.1f}% left; check capacity before assigning reviews"
+                )
+    return rows, warnings
 
 
-def check() -> tuple[list[str], list[str], str]:
+def claude_usage_path() -> Path:
+    return Path.home() / ".cache" / "claude-usage.json"
+
+
+def claude_quota(now: float | None = None) -> tuple[list[str], list[str]]:
+    """Return (table rows, warnings) from the statusline's claude-usage.json."""
+    now = time.time() if now is None else now
+    path = claude_usage_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise TypeError("expected an object")
+        written_ns = data.get("written_at_unix_ns")
+        if isinstance(written_ns, bool) or not isinstance(written_ns, int):
+            raise TypeError("written_at_unix_ns missing")
+    except FileNotFoundError:
+        return [], [
+            "claude quota unknown: ~/.cache/claude-usage.json missing; "
+            "open a subscriber Claude session with the managed statusline"
+        ]
+    except OSError, ValueError, TypeError:
+        return [], ["claude quota unreadable: ~/.cache/claude-usage.json is malformed"]
+    rows: list[str] = []
+    warnings: list[str] = []
+    age = now - written_ns / 1e9
+    stale = age > CLAUDE_USAGE_STALE_SECONDS
+    for key, label in CLAUDE_WINDOWS:
+        window = data.get(key)
+        if not isinstance(window, dict):
+            continue
+        used = _percent(window.get("used_percentage"))
+        resets_at = window.get("resets_at")
+        if used is None:
+            continue
+        left = 100 - used
+        reset_passed = (
+            isinstance(resets_at, (int, float))
+            and not isinstance(resets_at, bool)
+            and resets_at <= now
+        )
+        stale = stale or reset_passed
+        rows.append(
+            f"{'claude':<6} {label:<34} {left:5.1f}% left  resets {_when(resets_at)}"
+        )
+        if label == "Weekly" and left <= LOW_WEEKLY_LEFT:
+            warnings.append(
+                f"claude {label} quota {left:.1f}% left; check capacity before assigning reviews"
+            )
+    if not rows:
+        warnings.append(
+            "claude quota unreadable: ~/.cache/claude-usage.json has no windows"
+        )
+    elif stale:
+        warnings.append(
+            f"claude quota stale (written {int(age // 60)}m ago or a window has reset); "
+            "values may be outdated until a Claude session refreshes its statusline"
+        )
+    return rows, warnings
+
+
+def quota(deadline: Deadline) -> tuple[list[str], list[str]]:
+    rows, warnings = probed_quota(deadline)
+    claude_rows, claude_warnings = claude_quota()
+    return rows + claude_rows, warnings + claude_warnings
+
+
+def _tab(row: object) -> tuple[str, str, str, str | None] | None:
+    """Validate one `hc ls --json` terminal; None when it is not a live agent tab."""
+    if not isinstance(row, dict):
+        raise ValueError("terminal entry is not an object")
+    agent = row.get("agent")
+    if row.get("state") != "live" or agent not in HARNESSES:
+        return None
+    address = row.get("address")
+    where = row.get("where")
+    cwd = row.get("cwd")
+    if not isinstance(address, str) or not address or address.startswith("-"):
+        raise ValueError("invalid terminal address")
+    if not isinstance(where, str) or (cwd is not None and not isinstance(cwd, str)):
+        raise ValueError(f"terminal {address} has a malformed where or cwd")
+    return agent, address, where.rsplit(" / ", 1)[-1], cwd
+
+
+def check() -> tuple[list[str], list[str], list[str], str]:
+    """Return (errors, warnings, quota table rows, summary)."""
+    deadline = Deadline(CHECK_BUDGET_SECONDS)
     if not shutil.which("hc"):
+        rows, warnings = quota(deadline)
         return (
             [],
-            ["Herdr hc unavailable; live tabs could not be inspected"],
+            ["Herdr hc unavailable; live tabs could not be inspected", *warnings],
+            rows,
             "Herdr hc unavailable; skipped live tab inspection",
         )
     errors: list[str] = []
@@ -156,36 +309,49 @@ def check() -> tuple[list[str], list[str], str]:
         rows = json.loads(_read("hc", "ls", "--json"))["terminals"]
         if not isinstance(rows, list):
             raise ValueError("expected terminal list")
-        for row in rows:
-            agent = row.get("agent")
-            if row["state"] != "live" or agent not in HARNESSES:
-                continue
-            address = row["address"]
-            if not isinstance(address, str) or not address or address.startswith("-"):
-                raise ValueError("invalid terminal address")
-            name = row["where"].rsplit(" / ", 1)[-1]
-            label = f"{name} ({address})"
-            local = "/" not in address
-            count += 1
-            try:
-                screen = _read("hc", "read", address)
-            except OSError, subprocess.SubprocessError:
-                screen = ""
-            if not screen.strip():
-                errors.append(f"{label}: screen unavailable; inspect hc read")
-            failed, advisory = tab_health(
-                agent, row.get("cwd") if local else None, screen
-            )
-            errors.extend(f"{label}: {message}" for message in failed)
-            warnings.extend(f"{label}: {message}" for message in advisory)
     except (
         OSError,
-        AttributeError,
         KeyError,
         TypeError,
         ValueError,
         subprocess.SubprocessError,
     ):
+        rows = []
         errors.append("could not inspect Herdr terminal inventory; check hc ls --json")
-    warnings.extend(weekly_quota())
-    return errors, warnings, f"inspected {count} live agent tabs"
+    # Reserve time for the quota probe so the tab loop cannot starve it.
+    tabs_deadline = Deadline(CHECK_BUDGET_SECONDS - QUOTA_TIMEOUT_SECONDS)
+    skipped: list[str] = []
+    for index, row in enumerate(rows):
+        try:
+            tab = _tab(row)
+        except ValueError as exc:
+            errors.append(f"hc ls --json terminal {index}: {exc}; check hc ls --json")
+            continue
+        if tab is None:
+            continue
+        agent, address, name, cwd = tab
+        label = f"{name} ({address})"
+        timeout = tabs_deadline.left(READ_TIMEOUT_SECONDS)
+        if timeout <= 0:
+            skipped.append(label)
+            continue
+        count += 1
+        try:
+            screen = _read("hc", "read", address, timeout=timeout)
+        except OSError, subprocess.SubprocessError:
+            screen = ""
+        if not screen.strip():
+            errors.append(f"{label}: screen unavailable; inspect hc read")
+        # A remote address (host/tab) has a cwd on another machine.
+        failed, advisory = tab_health(
+            agent, cwd if "/" not in address else None, screen
+        )
+        errors.extend(f"{label}: {message}" for message in failed)
+        warnings.extend(f"{label}: {message}" for message in advisory)
+    if skipped:
+        warnings.append(
+            f"time budget spent; not inspected: {', '.join(skipped)}; rerun doctor:explain agent-tab-health"
+        )
+    quota_rows, quota_warnings = quota(deadline)
+    warnings.extend(quota_warnings)
+    return errors, warnings, quota_rows, f"inspected {count} live agent tabs"

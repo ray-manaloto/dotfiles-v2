@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Claude Code statusline — reads ONLY the JSON payload on stdin, plus one git call.
-# No plugin, no network, no credentials, no cache, no background processes.
+# No plugin, no network, no credentials, no background processes. Its one side
+# effect: subscription rate limits are cached (atomically, at most once a minute
+# unless they change) in ~/.cache/claude-usage.json for `mise doctor project`
+# (agent-tab-health) and the shepherd. Only the four rate-limit numbers and the
+# write time are stored; nothing else from the payload.
 #
 # Schema: https://code.claude.com/docs/en/statusline ("Full JSON schema").
 # Every field below is documented there; most are conditional, and each segment
@@ -37,9 +41,16 @@ IFS=$'\037' read -r owner repo cur_dir proj_dir repo_host added_dirs git_wt \
 	model_name effort thinking fast_mode \
 	style cc_version sess_id sess_name \
 	rl5 rl5r rl7 rl7r \
-	pr_num pr_state wt_name wt_branch vim_mode agent_name <<EOF
+	pr_num pr_state wt_name wt_branch vim_mode agent_name \
+	now_s now_ns usage_win <<EOF
 $(printf '%s' "$payload" | jq -j '
-	[ (.workspace.repo.owner // "")
+	def window: if (.used_percentage | type) == "number"
+		then {used_percentage, resets_at: (.resets_at | numbers // null)} else null end;
+	now as $t
+	| ($t | floor) as $s
+	| { five_hour: (.rate_limits.five_hour // {} | window)
+		, seven_day: (.rate_limits.seven_day // {} | window) } as $usage
+	| [ (.workspace.repo.owner // "")
 	, (.workspace.repo.name // "")
 	, (.workspace.current_dir // .cwd // "")
 	, (.workspace.project_dir // "")
@@ -75,8 +86,39 @@ $(printf '%s' "$payload" | jq -j '
 	, (.worktree.branch // "")
 	, (.vim.mode // "")
 	, (.agent.name // "")
+	, $s
+	, (($s | tostring) + ("000000000" + ((($t - $s) * 1e9) | floor | tostring))[-9:])
+	, (if $usage.five_hour == null and $usage.seven_day == null then ""
+		else $usage | tojson | rtrimstr("}") end)
 	] | map(tostring) | join("\u001f")' 2>/dev/null)
 EOF
+
+# Cache the subscription windows for agent-tab-health. Skip when the payload has
+# none (API-key sessions, or before the first response) so a good file survives.
+# Builtins only, except one mv when the values change or the file is a minute old.
+usage_file="${HOME}/.cache/claude-usage.json"
+if [[ -n ${usage_win:-} && ${now_s:-} =~ ^[0-9]+$ && ${now_ns:-} =~ ^[0-9]+$ ]]; then
+	_prev=""
+	[[ -r $usage_file ]] && IFS= read -r _prev <"$usage_file"
+	_prev_s=0
+	_re='"written_at_unix_ns":([0-9]+)[0-9]{9}}'
+	[[ $_prev =~ $_re ]] && _prev_s=${BASH_REMATCH[1]}
+	if [[ ${_prev%%,\"written_at\"*} != "$usage_win" ]] || ((now_s - _prev_s >= 60)); then
+		_stamp=""
+		# printf %(...)T is bash >= 4.2; macOS /bin/bash 3.2 falls back to one date call.
+		printf -v _stamp '%(%Y%m%dT%H%M%S%z)T' "$now_s" 2>/dev/null || _stamp=""
+		if [[ -z $_stamp || $_stamp == *%* ]]; then
+			_stamp=$(date -r "$now_s" +%Y%m%dT%H%M%S%z 2>/dev/null ||
+				date -d "@$now_s" +%Y%m%dT%H%M%S%z 2>/dev/null)
+		fi
+		[[ -d ${usage_file%/*} ]] || mkdir -p "${usage_file%/*}"
+		_tmp="${usage_file}.tmp.$$"
+		if printf '%s,"written_at":"%s.%s%s","written_at_unix_ns":%s}\n' \
+			"$usage_win" "${_stamp:0:15}" "${now_ns: -9}" "${_stamp:15}" "$now_ns" >"$_tmp" 2>/dev/null; then
+			mv -f "$_tmp" "$usage_file" 2>/dev/null || rm -f "$_tmp"
+		fi
+	fi
+fi
 
 # --- colors (256-colour, readable on light and dark backgrounds) ---
 C_REPO=$'\033[38;5;39m'    # blue
