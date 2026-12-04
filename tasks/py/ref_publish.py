@@ -88,9 +88,18 @@ def repository_of(remote_url: str) -> str:
 def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
     repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)
-    push_repo = repository_of(
-        run(["git", "-C", top, "remote", "get-url", "--push", "origin"]).stdout
-    )
+    push_urls = [
+        line
+        for line in run(
+            ["git", "-C", top, "remote", "get-url", "--push", "--all", "origin"]
+        ).stdout.splitlines()
+        if line.strip()
+    ]
+    if len(push_urls) != 1:
+        raise Refused(
+            f"origin has {len(push_urls)} push URLs; proof:publish needs exactly one"
+        )
+    push_repo = repository_of(push_urls[0])
     if push_repo != repo:
         raise Refused(
             f"origin's push URL targets {push_repo}, not {repo}; proof:publish refuses a redirected push"

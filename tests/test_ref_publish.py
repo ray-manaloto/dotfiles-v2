@@ -188,3 +188,16 @@ def test_publish_refuses_branch_ruleset() -> None:
     answers = {"/rules/branches/": (0, '[{"type":"update"}]', ""), **_publish_answers()}
     with pytest.raises(rp.Refused, match="ruleset"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_multiple_push_urls() -> None:
+    answers = {
+        "get-url --push": (
+            0,
+            "git@github.com:ray-manaloto/dotfiles-v2.git\ngit@github.com:someone/else.git\n",
+            "",
+        ),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="exactly one"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))

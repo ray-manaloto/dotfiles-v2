@@ -169,7 +169,11 @@ def corpus_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
     for index, row in enumerate(rows):
         command = row.get("command") if isinstance(row, dict) else None
         expected = row.get("verdict") if isinstance(row, dict) else None
-        if not isinstance(command, str) or expected not in VERDICTS:
+        if (
+            not isinstance(command, str)
+            or not isinstance(expected, str)
+            or expected not in VERDICTS
+        ):
             errors.append(
                 f"claude-permission-corpus: commands[{index}] needs a string command and verdict in {sorted(VERDICTS)}"
             )
@@ -204,7 +208,11 @@ def known_gap_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
     errors = []
     for gap in known_gaps(corpus):
         command, expected = gap.get("command"), gap.get("verdict")
-        if not isinstance(command, str) or expected not in VERDICTS:
+        if (
+            not isinstance(command, str)
+            or not isinstance(expected, str)
+            or expected not in VERDICTS
+        ):
             errors.append(
                 "claude-permission-corpus: a known_gaps row needs a string command and verdict"
             )
