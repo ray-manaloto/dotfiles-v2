@@ -15,11 +15,12 @@ before="$(g rev-parse --verify -q HEAD)" || {
 }
 short() { printf '%.12s' "$1"; }
 
+# Fetch main by name (never a cached tracking ref): if the remote lost main, this fails.
 # The guest image has timeout; a host without it (the tests on macOS) fetches unbounded.
-fetch() { GIT_TERMINAL_PROMPT=0 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin; }
+fetch() { GIT_TERMINAL_PROMPT=0 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/main:refs/remotes/origin/main"; }
 if command -v timeout >/dev/null; then
 	fetched=false
-	GIT_TERMINAL_PROMPT=0 timeout 120 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin && fetched=true
+	GIT_TERMINAL_PROMPT=0 timeout 120 git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/main:refs/remotes/origin/main" && fetched=true
 else
 	fetched=false
 	fetch && fetched=true

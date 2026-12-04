@@ -183,6 +183,17 @@ def test_fetch_failure_is_reported_not_fatal(fx: Fixture) -> None:
     assert head == fx.base
 
 
+def test_remote_main_deleted_is_not_fast_forwarded_from_a_stale_tracking_ref(
+    fx: Fixture,
+) -> None:
+    git(fx.origin, "branch", "-m", "main", "gone")
+    out, head = fx.run()
+    assert out == (
+        f"project checkout: skipped: fetch origin failed (still at {fx.base[:12]})"
+    )
+    assert head == fx.base
+
+
 def test_sync_runs_the_step_after_bootstrap() -> None:
     sync = (REPO_ROOT / "tasks/container/sync").read_text()
     assert "project-checkout-ff.sh" in sync
