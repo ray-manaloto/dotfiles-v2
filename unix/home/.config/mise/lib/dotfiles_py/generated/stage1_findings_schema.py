@@ -302,7 +302,7 @@ class Stage1Findings(BaseModel):
     """
     The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.
     """
-    verification_altitude: VerificationAltitude
+    verification_altitude: VerificationAltitude | None = None
     rounds: Annotated[list[Round], Field(max_length=200, min_length=1)]
     """
     One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.

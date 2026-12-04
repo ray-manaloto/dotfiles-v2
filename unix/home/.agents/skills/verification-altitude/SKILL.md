@@ -59,8 +59,8 @@ Stage 1 reports carry `verification_altitude: {result, note}`:
 - `reduction-step`: a stage of the reduction series, replacement proven first.
 - `no-verification-change`: nothing at this layer moved.
 
-`note` names the check or test that verifies the change. The guard refuses a missing
-line, a `TODO` placeholder and any other `result`.
+`note` names the check or test that verifies the change. The guard refuses a `TODO` placeholder and any other `result`, and warns on a missing
+line (it becomes required after the merge queue drains; follow-up 2026-12-11).
 
 ## 5. Read the warning
 

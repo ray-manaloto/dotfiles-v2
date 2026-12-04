@@ -1339,7 +1339,6 @@ def test_stage1_research_is_required_with_a_migration_message(repo: Path) -> Non
 @pytest.mark.parametrize(
     ("altitude", "match"),
     [
-        (None, r"\$\.verification_altitude: required.*--print-template"),
         (
             {"result": "TODO", "note": "TODO"},
             r"verification_altitude: result, note still the TODO",
@@ -1355,12 +1354,18 @@ def test_stage1_verification_altitude_is_required_and_checked(
     repo: Path, altitude: Any, match: str
 ) -> None:
     data = _block(_head(repo), [])
-    if altitude is None:
-        del data["verification_altitude"]
-    else:
-        data["verification_altitude"] = altitude
+    data["verification_altitude"] = altitude
     with pytest.raises(RuntimeError, match=match):
         _record(_load_guard(), repo, _report(data))
+
+
+def test_stage1_missing_verification_altitude_only_warns(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _block(_head(repo), [])
+    del data["verification_altitude"]
+    _record(_load_guard(), repo, _report(data))
+    assert "verification_altitude: missing" in capsys.readouterr().err
 
 
 def _research_fails(repo: Path, research: Any, match: str) -> None:

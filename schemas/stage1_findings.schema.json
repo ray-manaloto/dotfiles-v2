@@ -5,7 +5,7 @@
   "description": "The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "head", "reviewer", "research", "verification_altitude", "rounds"],
+  "required": ["schema", "head", "reviewer", "research", "rounds"],
   "properties": {
     "schema": {
       "const": "dotfiles-v2/stage1-findings/1"
