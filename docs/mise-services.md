@@ -106,8 +106,11 @@ plugin catalog (`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` fiel
 lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Codex has no flag to force a refresh, so
 every 10 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
 181 minutes old (just past the TTL; the run then fetches and writes the cache, so the stale window is at most ~13 minutes), takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
-Log, lock and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
-declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only). Apply with
+`fetched_at` is read by streaming the top-level keys of the file (memory-mapped, never loaded), so it is found wherever
+it sits. A failed fetch (error, timeout, no Codex) backs the warmer off: 10, 20, 40 ... minutes, capped at 3 h, kept in
+`backoff.json` and logged as `backoff:`; a fresh cache or a successful run clears it.
+Log, lock, backoff and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
+declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only; names the backoff and its failure count). Apply with
 `mise run host:services` on the Mac and `vm:up` in the VM.
 
 ## Weekly GitHub Actions audit
