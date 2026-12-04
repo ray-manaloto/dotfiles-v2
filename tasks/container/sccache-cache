@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+#MISE description="Create and verify the configured writable sccache directory"
+set -euo pipefail
+
+if [[ -z ${SCCACHE_DIR:-} ]]; then
+	exit 0
+fi
+
+cache_error="container:sccache-cache: configured SCCACHE_DIR is not a searchable writable directory for dev: ${SCCACHE_DIR}"
+cache_path="${SCCACHE_DIR}"
+if [[ ${cache_path} != /* ]]; then
+	echo "container:sccache-cache: configured SCCACHE_DIR must be an absolute path: ${SCCACHE_DIR}" >&2
+	exit 1
+fi
+while [[ ${cache_path} != / && ${cache_path} == */ ]]; do
+	cache_path="${cache_path%/}"
+done
+
+# Check the resolved destination before creating anything: a bad override must not leave a
+# directory behind outside the named /build volume.
+if [[ -L ${cache_path} ]]; then
+	echo "${cache_error}" >&2
+	exit 1
+fi
+
+# In the managed container the cache must live on the mounted /build volume. Require
+# readable mount information and reject a nested mount that would bypass that volume.
+if [[ ${container:-} == docker ]]; then
+	if [[ ! -r /proc/self/mountinfo ]] || ! awk '$5 == "/build" { found = 1 } END { exit !found }' /proc/self/mountinfo; then
+		echo "container:sccache-cache: /build is not mounted; refusing to create the configured cache" >&2
+		exit 1
+	fi
+	cache_realpath="$(realpath -m -- "${cache_path}")" || exit 1
+	cache_mount="$(awk -v path="${cache_realpath}" '$5 == "/" || path == $5 || index(path, $5 "/") == 1 { if (length($5) > best) { best = length($5); target = $5 } } END { print target }' /proc/self/mountinfo)" || exit 1
+	if [[ ${cache_mount} != /build ]]; then
+		echo "container:sccache-cache: configured SCCACHE_DIR must resolve inside the mounted /build volume: ${SCCACHE_DIR}" >&2
+		exit 1
+	fi
+else
+	cache_realpath="${cache_path}"
+fi
+
+if ! mkdir -p -- "${cache_realpath}" || [[ -L ${cache_realpath} || ! -d ${cache_realpath} || ! -w ${cache_realpath} || ! -x ${cache_realpath} ]]; then
+	echo "${cache_error}" >&2
+	exit 1
+fi

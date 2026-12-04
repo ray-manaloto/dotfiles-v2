@@ -144,9 +144,11 @@ REPOWISE_TELEMETRY_DISABLED = "1"
 UV_SYSTEM_CERTS = "1"
 VCPKG_DISABLE_METRICS = "1"
 VCPKG_ROOT = { value = "{% if tools['github:microsoft/vcpkg-tool'] is defined %}{{ tools['github:microsoft/vcpkg-tool'].path }}{% endif %}", tools = true }
-# Keep compiler outputs in the persistent sccache store on hosts and guests.
-CMAKE_C_COMPILER_LAUNCHER = { default = "sccache" }
-CMAKE_CXX_COMPILER_LAUNCHER = { default = "sccache" }
+# CMake builds use sccache unless the caller set a launcher. POSIX `-` (not `:-`) keeps an explicit
+# empty value, which turns the launcher off; `{ default = ... }` would replace it. SCCACHE_DIR is per
+# environment: config.macos.toml (host and Tart VM) and config.container.toml (the /build volume).
+CMAKE_C_COMPILER_LAUNCHER = "${CMAKE_C_COMPILER_LAUNCHER-sccache}"
+CMAKE_CXX_COMPILER_LAUNCHER = "${CMAKE_CXX_COMPILER_LAUNCHER-sccache}"
 XDG_CACHE_HOME = "{{ xdg_cache_home }}"
 XDG_CONFIG_HOME = "{{ xdg_config_home }}"
 XDG_DATA_HOME = "{{ xdg_data_home }}"

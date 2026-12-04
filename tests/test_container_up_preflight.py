@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import time
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -405,27 +404,6 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     assert "ssh://pc\tunset" in builder_records
     assert "desktop\tunset" in builder_records
     assert "--builder desktop-linux" in mac_build
-
-
-def test_mise_routes_cmake_compilation_through_persistent_sccache() -> None:
-    mise_config = tomllib.loads(
-        (REPO_ROOT / "unix/home/.config/mise/config.toml").read_text(encoding="utf-8")
-    )
-    container_config = tomllib.loads(
-        (REPO_ROOT / "unix/home/.config/mise/config.container.toml").read_text(
-            encoding="utf-8"
-        )
-    )
-
-    assert "SCCACHE_DIR" not in mise_config["env"]
-    assert mise_config["env"]["CMAKE_C_COMPILER_LAUNCHER"] == {"default": "sccache"}
-    assert mise_config["env"]["CMAKE_CXX_COMPILER_LAUNCHER"] == {"default": "sccache"}
-    assert container_config["env"]["SCCACHE_DIR"] == {"default": "/build/sccache"}
-    assert container_config["bootstrap"]["directories"]["/build/sccache"] == {
-        "owner": "dev",
-        "group": "dev",
-        "mode": "0755",
-    }
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])

@@ -155,6 +155,12 @@ bootstrap_phase2() {
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
+		# Create and check SCCACHE_DIR on the mounted /build volume; refs older than the task skip it.
+		if [ -f /workspace/tasks/container/sccache-cache ] &&
+			! mise -E container,linux -C /workspace run -q container:sccache-cache </dev/null; then
+			echo "container:sync: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
+			exit 1
+		fi
 		MISE_YES=1 mise -C /workspace deps uv
 	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
 }

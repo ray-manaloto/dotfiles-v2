@@ -100,6 +100,9 @@ FAKE_MISE = """#!/bin/bash
 echo "$*" >> "$FAKE_DIR/mise-calls"
 case " $* " in
 *" --version "*) echo "2099.1.1 linux-arm64 (2099-01-01)"; exit 0 ;;
+*" run -q container:sccache-cache "*)
+	[ -e "$FAKE_DIR/sccache-fails" ] && { echo "container:sccache-cache: configured cache is not writable" >&2; exit 1; }
+	;;
 *" bootstrap "*)
 	if [ -d "$HOME/.config" ]; then
 		ln -s "$FAKE_DIR" "$HOME/.config/mise" || exit 9
@@ -177,8 +180,10 @@ def _run(
     *,
     stale_calls: int,
     bootstrap_fails: bool = False,
+    sccache_fails: bool = False,
     sha: str | None,
     not_a_repo: bool = False,
+    has_sccache_task: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     ws = tmp_path / "workspace"
     home = tmp_path / "home"
@@ -190,6 +195,9 @@ def _run(
     (ws / retry).parent.mkdir(parents=True)
     shutil.copyfile(REPO / retry, ws / retry)
     (ws / retry.parent.parent / "config.toml").write_text('min_version = "2026.12.0"\n')
+    if has_sccache_task:
+        (ws / "tasks/container").mkdir(parents=True)
+        (ws / "tasks/container/sccache-cache").write_text("present\n")
     config = home / ".config/mise"
     config.mkdir(parents=True)
     (config / "original").write_text("prior configuration")
@@ -250,6 +258,8 @@ def _run(
     _exe(bin_dir / "sleep", FAKE_SLEEP)
     if bootstrap_fails:
         (fake / "bootstrap-fails").write_text("")
+    if sccache_fails:
+        (fake / "sccache-fails").write_text("")
     script = _script().replace("/workspace", str(ws)).replace("/home/dev", str(home))
     args = [
         "https://example.invalid/r.git",
@@ -321,6 +331,33 @@ def test_trust_still_runs_when_bootstrap_fails(tmp_path: Path) -> None:
     assert not list(config_dir.glob(".mise-rollback.*"))
     assert not any("prune-codex-otel" in c for c in calls)
     assert any("run -q host:trust" in c for c in calls)
+
+
+def test_sccache_path_failure_stops_the_sync_after_trust(tmp_path: Path) -> None:
+    """A bad cache path fails the sync, but only after host:trust has run."""
+    proc, calls = _run(tmp_path, stale_calls=0, sccache_fails=True, sha="HEAD")
+    assert proc.returncode == 1
+    trust = next(i for i, c in enumerate(calls) if "run -q host:trust" in c)
+    cache = next(
+        i for i, c in enumerate(calls) if "run -q container:sccache-cache" in c
+    )
+    assert trust < cache
+    assert not any(" deps uv" in f" {c}" for c in calls[cache:])
+    assert "not writable" in proc.stderr
+    assert "fix the configured SCCACHE_DIR path" in proc.stderr
+
+
+def test_sccache_check_runs_on_a_good_sync(tmp_path: Path) -> None:
+    proc, calls = _run(tmp_path, stale_calls=0, sha="HEAD")
+    assert proc.returncode == 0, proc.stderr
+    assert any("run -q container:sccache-cache" in c for c in calls)
+
+
+def test_older_ref_without_the_sccache_task_still_syncs(tmp_path: Path) -> None:
+    proc, calls = _run(tmp_path, stale_calls=0, sha="HEAD", has_sccache_task=False)
+    assert proc.returncode == 0, proc.stderr
+    assert any(" bootstrap " in f" {c} " for c in calls)
+    assert not any("container:sccache-cache" in c for c in calls)
 
 
 def test_pc_leg_without_expected_sha_only_gates_on_origin(tmp_path: Path) -> None:

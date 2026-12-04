@@ -977,10 +977,10 @@
         "sha": "33486e6"
       },
       "status": "ported",
-      "location": "unix/home/.config/mise/config.container.toml",
+      "location": "unix/home/.config/mise",
       "slug": "build-cache-parity",
-      "notes": "The global mise configuration selects sccache for C and C++. Managed containers keep their compiler cache in the existing per-container build volume; the Mac host and Tart guest use persistent user storage.",
-      "verified": "2026-12-02"
+      "notes": "config.toml sets CMAKE_C/CXX_COMPILER_LAUNCHER to sccache only when the caller left them unset (an explicit empty value turns the launcher off). SCCACHE_DIR is the XDG cache on the Mac host and Tart VM (config.macos.toml) and /build/sccache in containers, where container:up and container:sync run container:sccache-cache to create it on the mounted per-container build volume and reject symlinks or paths outside it. Tests assert the effective mise env and the task against fixtures; live cache persistence and hit rates are not measured here. Existing CMake build trees must be reconfigured to pick up the launchers.",
+      "verified": "2026-12-03"
     },
     {
       "id": "disk-watch-monit",
