@@ -1140,3 +1140,13 @@ def test_mac_sync_from_a_worktree_verifies_the_main_checkout(
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert any(" dot apply" in c for c in lk.calls())
+
+
+def test_mac_sync_fails_on_a_declared_dotfile_whose_source_is_missing(lk: Env) -> None:
+    status = {
+        "files": [{"target": "~/.zshenv", "state": "source_missing"}],
+        "edits": [],
+    }
+    (lk.fake / "dot-status.json").write_text(json.dumps(status), encoding="utf-8")
+    (lk.fake / "dot-apply-noop").touch()
+    assert lk.run("run", "--targets", "mac").returncode == 1

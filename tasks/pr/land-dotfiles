@@ -7,7 +7,7 @@ set -euo pipefail
 # not resolve into the main checkout can never read as "dotfiles in sync".
 # Runs only when <main-root> is on `main` and ~/.config/mise resolves into it (mirrors the
 # [bootstrap.hooks.pre-dotfiles] guard, which refuses worktree dotfiles); otherwise it prints SKIP.
-# `differs` and `missing` entries fail; `source_missing` (apply cannot fix it) only warns.
+# `differs` and `missing` entries fail; `source_missing` (apply cannot fix it) only warns, except with --strict (fails).
 # Exit 0: SKIP, OK or APPLIED. Exit 1: drift remains, or status/apply failed.
 mode="${1:-}"
 strict=0
@@ -30,6 +30,8 @@ apply = os.environ["DOT_MODE"] == "--apply"
 strict = os.environ["DOT_STRICT"] == "1"
 home = os.path.expanduser("~")
 FAIL_STATES = {"differs", "missing"}
+if strict:
+    FAIL_STATES = FAIL_STATES | {"source_missing"}
 def sh(*cmd, timeout=300):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 def entries():
