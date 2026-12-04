@@ -1190,6 +1190,26 @@ def test_doctor_runner_orphans_with_no_containers_passes(
     assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
 
 
+def test_doctor_runner_orphans_tolerates_every_listed_container_vanishing(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A --rm job container can finish between `docker ps` and `docker inspect`: inspect then
+    # prints [] and exits 1, which is zero containers, not a failure.
+    _doctor_fixture(pc_stack_doctor, monkeypatch, tmp_path, [], {})
+    monkeypatch.setattr(
+        pc_stack_doctor,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args,
+            0,
+            stdout="pc-x86-glaze-20261203154949\n" if args[1] == "ps" else "[]",
+            stderr="",
+        ),
+    )
+
+    assert pc_stack_doctor.runner_orphans().startswith("0 pc-x86 container(s)")
+
+
 def test_doctor_registers_the_runner_orphans_check() -> None:
     source = (
         Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"

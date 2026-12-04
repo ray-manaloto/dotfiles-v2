@@ -663,7 +663,7 @@ def _owner_kind(container: dict) -> str:
         matches = recorded_boot == boot_id and recorded_start == str(ticks)
         return "labelled" if matches else ""
     created = _created_epoch(str(container.get("Created", "")))
-    return "legacy" if created is not None and started <= created else ""
+    return "legacy" if created is not None and started <= created + 2 else ""
 
 
 def runner_orphans() -> str:
@@ -676,9 +676,8 @@ def runner_orphans() -> str:
         # `docker ps --format` flattens .Labels into one string; inspect keeps the label map.
         # Exit 1 only means a container vanished between the two calls.
         inspected = run("docker", "inspect", *ids, accepted=(0, 1)).stdout
+        # Every listed container may have finished (a --rm job) before inspect ran: that is zero containers.
         containers = json.loads(inspected or "[]")
-        if not containers:
-            raise ValueError("docker inspect returned no pc-x86 containers")
     orphans: list[str] = []
     kinds = {"labelled": 0, "legacy": 0}
     for container in containers:

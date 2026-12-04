@@ -89,6 +89,7 @@ def _run_round(
     busy_until_removed: bool = False,
     transient_first: bool = False,
     never_deregisters: bool = False,
+    sleep_cost: int = 0,
     expected_rc: int | None = None,
 ) -> tuple[list[str], str]:
     bash = shutil.which("bash")
@@ -134,7 +135,8 @@ cfg() {{ printf 'https://api.example.test'; }}
 stat() {{ printf '0:555'; }}
 flock() {{ :; }}
 timeout() {{ shift 2; "$@"; (( ! DRAIN_EXPIRES )) || return 124; }}
-sleep() {{ :; }}
+SLEEP_COST={sleep_cost}
+sleep() {{ SECONDS=$((SECONDS + SLEEP_COST)); }}
 owner_args() {{ OWNER_ARGS=(--label gha-slot.owner-pid=1); }}
 mapfile() {{ args=(run -d --name runner); }}
 job_args() {{ printf '%s\\n' run -d --name "$1"; }}
@@ -223,12 +225,12 @@ def test_busy_runner_without_a_stop_request_is_logged_not_drained(
     [
         ("60", "60"),
         ("99999", "330"),
-        ("soon", "330"),
+        ("soon", "300"),
         ("0500", "330"),  # a leading zero is decimal, not octal 320
         ("0060", "60"),
         ("08", "8"),  # not a valid octal digit
-        ("0", "0"),
-        ("0000000500", "330"),  # over-long digit strings are rejected, not parsed
+        ("0", "1"),
+        ("0000000500", "300"),  # over-long digit strings are rejected, not parsed
         ("", "300"),
     ],
 )
@@ -286,6 +288,25 @@ def test_expired_drain_that_never_deregisters_is_bounded_and_reported(
     assert events.index("docker-rm rm -f cid-123") < len(events) - 1
     # one delete before the drain, then the bounded post-stop retries
     assert events.count("DELETE-422") == 19
+    assert "still registered after the drain wait" in stderr
+
+
+def test_post_drain_delete_retries_are_bounded_by_the_clock_not_the_count(
+    tmp_path: Path,
+) -> None:
+    # Each attempt can take 30 s (token plus DELETE); a slow clock must stop the loop at the 100 s budget.
+    events, stderr = _run_round(
+        tmp_path,
+        runner_busy=False,
+        drain_expires=True,
+        never_deregisters=True,
+        sleep_cost=30,
+        expected_rc=1,
+    )
+
+    assert (
+        events.count("DELETE-422") == 6
+    )  # one before the drain, five within the budget
     assert "still registered after the drain wait" in stderr
 
 

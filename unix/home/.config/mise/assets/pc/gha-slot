@@ -49,12 +49,14 @@ DNS_ARGS="--dns 1.1.1.1 --dns 9.9.9.9"
 DRAIN_SECONDS=${GHA_SLOT_DRAIN_SECONDS:-300}
 # The unit's TimeoutStopSec (480) leaves 150 s after the drain for the delete retries and docker rm: cap the override.
 # Digits only (at most five) and normalised with base 10 first: bash arithmetic reads a leading zero as octal
-# ("0500" is 320, "08" is an error), while `timeout` reads the same string as decimal. Anything else gets the cap.
+# ("0500" is 320, "08" is an error), while `timeout` reads the same string as decimal. Anything else gets the default.
+# At least 1: `timeout 0` means "no limit", which would let a stop wait until systemd kills the unit mid-cleanup.
 if [[ "$DRAIN_SECONDS" =~ ^[0-9]{1,5}$ ]]; then
   DRAIN_SECONDS=$((10#$DRAIN_SECONDS))
+  (( DRAIN_SECONDS >= 1 )) || DRAIN_SECONDS=1
   (( DRAIN_SECONDS <= 330 )) || DRAIN_SECONDS=330
 else
-  DRAIN_SECONDS=330
+  DRAIN_SECONDS=300
 fi
 PROC_ROOT=/proc
 STOPPING=0
@@ -675,15 +677,19 @@ once() {
       "$(cfg .github.api)$RUNNERS/$1" <<<"Authorization: Bearer $token"
   }
   # Delete the JIT runner until GitHub answers 204 or 404 (gone), leaving the last HTTP status in `code`.
-  # $1 = attempts, $2 = pause between them; with "busy-stops" a 422 ends the loop at once, because a running job
+  # $1 = attempts, $2 = pause between them, $4 = optional wall-clock budget in seconds; with "busy-stops" a 422 ends the loop at once, because a running job
   # keeps the answer at 422 and only the caller can change that.
   delete_until_gone() {
-    local attempts=$1 pause=$2 mode=${3:-} n
+    local attempts=$1 pause=$2 mode=${3:-} budget=${4:-0} n deadline
+    deadline=$(( SECONDS + budget ))
     for (( n = 1; n <= attempts; n++ )); do
       code=$( { delete_runner "$ROUND_CLEANUP_RID"; } 2>/dev/null ) || code=
       [[ "$code" == 204 || "$code" == 404 ]] && return 0
       [[ "$mode" == busy-stops && "$code" == 422 ]] && return 1
-      (( n < attempts )) && sleep "$pause"
+      (( n < attempts )) || break
+      # $4 = wall-clock budget in seconds: each attempt can take 30 s (token plus DELETE), so a count alone does not bound it.
+      (( budget == 0 || SECONDS < deadline )) || break
+      sleep "$pause"
     done
     return 1
   }
@@ -724,8 +730,8 @@ once() {
             failed=1
           fi
         fi
-        # GitHub notices the dead job a moment later: retry for about 90 s of the 150 s the unit leaves after the drain.
-        delete_until_gone 18 5 || true
+        # GitHub notices the dead job a moment later: retry for at most 100 s (plus one attempt) of the 150 s the unit leaves after the drain.
+        delete_until_gone 18 5 "" 100 || true
       else
         # GitHub can report the runner busy for a moment after its job ends, so retry the delete a few times.
         delete_until_gone 3 2 || true
