@@ -337,6 +337,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
   }
+  ["ci-health-contract"] = new Step {
+    glob =
+      List(
+        ".github/workflows/ci.yml",
+        "tasks/py/doctor_checks.py",
+        "tasks/py/ci_image_build_check.py",
+        "unix/home/.config/mise/assets/ci-health/baseline.json",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py ci-health-contract"
+  }
   ["mise-version-parity"] = new Step {
     glob =
       List(
@@ -853,6 +863,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
+  ["ci-health-contract"] = fastSteps["ci-health-contract"]
   ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]

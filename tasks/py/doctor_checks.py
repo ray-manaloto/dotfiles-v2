@@ -2199,6 +2199,68 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     return errors
 
 
+def check_ci_health_contract(repo_root: Path) -> list[str]:
+    """Pin the per-run Image Build health check (D89) to its baseline and workflow job.
+
+    The baseline must parse with sane thresholds, every step it names must exist in
+    ci.yml, and the `image-build-health` job must call the script with read-only
+    `actions: read` so a slow build can only warn.
+    """
+    label = "ci-health-contract"
+    baseline_path = repo_root / "unix/home/.config/mise/assets/ci-health/baseline.json"
+    workflow = repo_root / ".github" / "workflows" / "ci.yml"
+    if not baseline_path.is_file() or not workflow.is_file():
+        return [f"{label}: baseline.json or ci.yml is missing"]
+    try:
+        data = json.loads(baseline_path.read_text(encoding="utf-8"))
+        job_warn = data["image_build"]["job_warn_s"]
+        steps = data["image_build"]["step_warn_s"]
+        warn, fail = data["apt"]["warn_bytes_per_s"], data["apt"]["fail_bytes_per_s"]
+    except (ValueError, KeyError, TypeError) as exc:
+        return [f"{label}: baseline.json is malformed ({exc!r})"]
+    errors: list[str] = []
+    if data.get("schema_version") != 1:
+        errors.append(f"{label}: baseline schema_version must be 1")
+    if not isinstance(job_warn, int) or job_warn < 1:
+        errors.append(f"{label}: image_build.job_warn_s must be a positive integer")
+    if not isinstance(steps, dict) or not steps:
+        errors.append(f"{label}: image_build.step_warn_s must name at least one step")
+        steps = {}
+    if not (isinstance(warn, int) and isinstance(fail, int) and 0 <= fail <= warn):
+        errors.append(f"{label}: apt rates must be integers with 0 <= fail <= warn")
+    text = workflow.read_text(encoding="utf-8")
+    build_job = re.search(r"^  image-build:\n(.*?)(?=^  \S)", text, re.M | re.S)
+    build_body = build_job.group(1) if build_job else ""
+    for name in steps:
+        if not re.search(rf"(?m)^\s+- name: {re.escape(name)}\s*$", build_body):
+            errors.append(
+                f"{label}: baseline step `{name}` is not an exact step name in the image-build job of ci.yml"
+            )
+    block = re.search(r"^  image-build-health:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)
+    if block is None:
+        return [*errors, f"{label}: ci.yml has no image-build-health job"]
+    body = block.group(1)
+    perms = re.search(
+        r"(?m)^    permissions:[ \t]*(\S.*)?\n((?:      .*\n|[ \t]*\n)*)", body
+    )
+    granted: dict[str, str] = {}
+    if perms is not None and not (perms.group(1) or "").strip():
+        for raw in perms.group(2).splitlines():
+            key, sep, value = raw.split("#", 1)[0].partition(":")
+            if sep and key.strip():
+                granted[key.strip()] = value.strip()
+    if granted != {"contents": "read", "actions": "read"}:
+        errors.append(
+            f"{label}: image-build-health permissions must be exactly contents: read and "
+            f"actions: read, got {granted or 'none'}"
+        )
+    if "tasks/py/ci_image_build_check.py" not in body:
+        errors.append(
+            f"{label}: image-build-health must run tasks/py/ci_image_build_check.py"
+        )
+    return errors
+
+
 def check_image_build_cache(repo_root: Path) -> list[str]:
     """Pin the CI Image Build BuildKit layer cache against the eviction race.
 
@@ -8917,6 +8979,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
     sub.add_parser("image-build-cache")
+    sub.add_parser("ci-health-contract")
     sub.add_parser("apt-mirror-pin")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
@@ -9041,6 +9104,12 @@ def main(argv: list[str] | None = None) -> int:
             "image-build-cache",
             check_image_build_cache(repo_root),
             "Image Build reads the per-arch GHCR cache; only image-build-export writes it, with ignore-error",
+        )
+    if args.cmd == "ci-health-contract":
+        return _report(
+            "ci-health-contract",
+            check_ci_health_contract(repo_root),
+            "the Image Build health baseline is well formed and its job is read-only and wired to the script",
         )
     if args.cmd == "packslip-mise-pin":
         pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)

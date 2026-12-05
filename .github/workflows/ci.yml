@@ -737,6 +737,30 @@ jobs:
       MOUNT_CACHE_SAVE: 'true'
     steps: *image-build-steps
 
+  # Per-run build health (D89): compare this run's Image Build job and step durations with
+  # unix/home/.config/mise/assets/ci-health/baseline.json. Over a threshold warns (annotation plus job
+  # summary), and only a measured apt rate under the fail rate fails. Advisory: not part of the
+  # Image Build gate until the build reports an apt rate. Pinned by doctor ci-health-contract.
+  image-build-health:
+    name: Image Build Health
+    needs: [changes, image-build, image-build-export]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.image == 'true' && (needs.image-build.result == 'success' || needs.image-build-export.result == 'success') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read  # one jobs-API read of this run
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Image Build durations against the baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -B tasks/py/ci_image_build_check.py --summary "${GITHUB_STEP_SUMMARY}" --output "${RUNNER_TEMP}/image-build-check.json"
+
   # Fail closed on secrets or private paths in an exported cache before the package is made public.
   image-cache-leak-scan:
     name: Image Cache Leak Scan (${{ matrix.scope }})
