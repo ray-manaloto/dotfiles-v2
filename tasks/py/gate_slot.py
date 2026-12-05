@@ -908,8 +908,22 @@ def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
     segs = [list(argv)]
     if depth >= 3:
         return segs
-    for arg in argv:
-        if not re.search(r"[\s;&|()`]", arg):
+    for i, arg in enumerate(argv):
+        # Only a shell string is parsed as shell code: the word after a -c flag, or an eval argument.
+        runs_shell = (
+            (
+                i > 0
+                and re.fullmatch(
+                    r"-[A-Za-z]*[cS][A-Za-z]*|--command|--split-string", argv[i - 1]
+                )
+                is not None
+            )
+            or arg.startswith(("--split-string=", "--command="))
+            or (Path(argv[0]).name == "eval" and i > 0)
+        )
+        if arg.startswith(("--split-string=", "--command=")):
+            arg = arg.split("=", 1)[1]
+        if not runs_shell or not re.search(r"[\s;&|()`]", arg):
             continue
         try:
             lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
@@ -965,6 +979,71 @@ def _git_reason(rest: list[str]) -> str | None:
     return None
 
 
+GH_API_VALUE_OPTS = frozenset(
+    {
+        "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header",
+        "--input", "-q", "--jq", "-t", "--template", "--cache", "--hostname",
+        "-p", "--preview", "-R", "--repo",
+    }
+)  # fmt: skip
+GH_API_BODY_OPTS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
+
+
+def _gh_api_writes(rest: list[str]) -> bool:
+    """True when the gh api call can write. Options come from an option table, so a value such as a file
+    name never counts as an option; a repeated or conflicting method, or one without a value, fails closed."""
+    methods: list[str] = []
+    body = False
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        i += 1
+        if t in GH_API_VALUE_OPTS:
+            if i >= len(rest):
+                return True  # a value-taking option with no value is ambiguous
+            value = rest[i]
+            i += 1
+            if t in ("-X", "--method"):
+                methods.append(value.upper())
+            elif t in GH_API_BODY_OPTS:
+                body = True
+        elif t.startswith("--method="):
+            methods.append(t[len("--method=") :].upper())
+        elif t.startswith("-X") and len(t) > 2:
+            methods.append(t[2:].upper())
+        elif re.fullmatch(r"-[A-Za-z]{2,}.*", t) and not t.startswith("--"):
+            # A short-flag cluster such as -iXPOST or -ifk=v: boolean letters (i, s, v) are skipped, the first
+            # value-taking letter owns the rest of the token (or the next argument when nothing follows it).
+            for j, ch in enumerate(t[1:], 1):
+                if ch in "isv":
+                    continue
+                tail = t[j + 1 :]
+                if ch == "X":
+                    if not tail:
+                        if i >= len(rest):
+                            return True
+                        tail = rest[i]
+                        i += 1
+                    methods.append(tail.upper())
+                elif ch in "fF":
+                    body = True
+                    if not tail:
+                        i += 1
+                elif ch in "HqtpR":
+                    if not tail:
+                        i += 1
+                else:
+                    return True  # an unknown letter is ambiguous
+                break
+        elif t.startswith(GH_WRITE_FLAGS) and t != "--":
+            body = True  # attached -fk=v, -Fk=v, --field=k=v, --input=file
+    if len(set(methods)) > 1 or len(methods) > 1:
+        return True
+    if methods:
+        return methods[0] not in ("GET", "HEAD")
+    return body
+
+
 def _gh_reason(rest: list[str]) -> str | None:
     # Global flags such as -R <repo> come before the group; skip them and their values.
     words: list[str] = []
@@ -991,7 +1070,7 @@ def _gh_reason(rest: list[str]) -> str | None:
         return "gh pr merge"
     if (
         group == "api"
-        and any(t.startswith(GH_WRITE_FLAGS) for t in rest)
+        and _gh_api_writes(rest)
         and any(h in " ".join(rest) for h in (*GH_WRITE_ROUTES, "graphql"))
     ):
         return "gh api write"
