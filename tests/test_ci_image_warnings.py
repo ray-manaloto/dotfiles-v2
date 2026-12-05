@@ -253,3 +253,42 @@ def test_allowlist_entries_need_a_date(tmp_path):
     asset.write_text('{"entries": [{"pattern": "x", "reason": "r"}]}', encoding="utf-8")
     with pytest.raises(ValueError, match="added"):
         warnings.load_allowlist(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "build,clean",
+    [
+        ("          run: x=$(docker buildx build .)\n", False),
+        ("          run: if c; then docker build .; fi\n", False),
+        ("          run: sudo docker build .\n", False),
+        ("          run: time docker image build .\n", False),
+        ("          run: docker builder build .\n", False),
+        ("          run: docker buildx --builder b build .\n", False),
+        ("          run: docker buildx --builder b build --load .\n", True),
+        ("          run: docker build --load=false .\n", False),
+        ("          run: docker build -o- .\n", True),
+        ("          run: docker build --output=type=oci .\n", True),
+        ('          run: echo "a; docker build ."\n', True),
+        ('          run: docker build -t "a;b" --load .\n', True),
+    ],
+)
+def test_build_parsing_review_cases(tmp_path, build, clean):
+    errors = doctor.check_ci_image_warnings(_tree(tmp_path, build, GOOD_DOCKERFILE))
+    assert (errors == []) is clean, errors
+
+
+def test_empty_env_clears_uv_link_mode_and_mise_run_is_not_install(tmp_path):
+    cleared = "FROM a\nENV UV_LINK_MODE=copy\nENV UV_LINK_MODE=\n" + _INSTALL.replace(
+        "@PRE@", ""
+    )
+    assert doctor.check_ci_image_warnings(_tree(tmp_path, "", cleared))
+    run_only = (
+        "FROM a\nENV UV_LINK_MODE=copy\n"
+        "RUN --mount=type=cache,id=uv-cache,target=/x mise run install\n"
+    )
+    assert doctor.check_ci_image_warnings(_tree(tmp_path / "b", "", run_only))
+
+
+def test_a_quoted_warning_row_that_is_not_json_still_counts():
+    assert warnings.warnings_in(['"x" warning: real']) == ['"x" warning: real']
+    assert warnings.warnings_in(['"message": "x warning: y"']) == []

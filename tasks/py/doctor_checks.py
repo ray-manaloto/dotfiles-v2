@@ -2186,10 +2186,18 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
 _DOCKER_GLOBAL_FLAGS_WITH_VALUE = frozenset(
     {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert"}
 )
-_BUILD_OUTPUT_FLAG = re.compile(r"^(?:--output(?:=.*)?|--load|--push|-o)$")
-_SHELL_SEPARATORS = re.compile(r"&&|\|\||;|\|")
+_BUILDX_FLAGS_WITH_VALUE = frozenset({"--builder", "--config"})
+_BUILD_OUTPUT_FLAG = re.compile(
+    r"^(?:--output=\S+|-o\S*|--load(?:=true)?|--push(?:=true)?)$|^--output$"
+)
+_SHELL_SEPARATORS = re.compile(r"&&|\|\||;|\||\$\(|`|\(|\)")
+_SHELL_PREFIXES = frozenset(
+    {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "sudo", "time"}
+    | {"command", "exec", "nohup", "env", "builtin"}
+)
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
 _YAML_RUN_PREFIX = re.compile(r"^\s*(?:-\s+)?(?:run:\s*)?(?:[|>][+-]?\s*)?")
-_MISE_INSTALL = re.compile(r"\bmise\s[^&;|]*\binstall\b")
+_MISE_INSTALL = re.compile(r"\bmise\s(?![^&;|]*\brun\b)[^&;|]*\binstall\b")
 
 
 def _docker_builds(command: str) -> list[list[str]]:
@@ -2201,22 +2209,29 @@ def _docker_builds(command: str) -> list[list[str]]:
     (`docker --debug buildx build`, `docker -H host build`) are skipped.
     """
     builds: list[list[str]] = []
-    for segment in _SHELL_SEPARATORS.split(_YAML_RUN_PREFIX.sub("", command, count=1)):
+    masked = _QUOTED.sub(
+        lambda m: re.sub(r"[&;|()`$]", "_", m.group(0)),
+        _YAML_RUN_PREFIX.sub("", command, count=1),
+    )
+    for segment in _SHELL_SEPARATORS.split(masked):
         try:
             words = shlex.split(segment)
         except ValueError:
             words = segment.split()
-        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+        while words and (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
+            or words[0] in _SHELL_PREFIXES
+        ):
             words = words[1:]
         if not words or words[0] != "docker":
             continue
         rest = words[1:]
         while rest and rest[0].startswith("-"):
             rest = rest[2:] if rest[0] in _DOCKER_GLOBAL_FLAGS_WITH_VALUE else rest[1:]
-        if rest and rest[0] == "buildx":
+        if rest and rest[0] in {"buildx", "image", "builder"}:
             rest = rest[1:]
             while rest and rest[0].startswith("-"):
-                rest = rest[1:]
+                rest = rest[2:] if rest[0] in _BUILDX_FLAGS_WITH_VALUE else rest[1:]
         if rest and rest[0] in {"build", "bake"}:
             builds.append(rest[1:])
     return builds
@@ -2271,8 +2286,8 @@ def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
             env = stage_env.get(words[1] if len(words) > 1 else "")
             stage = words[3] if len(words) > 3 and words[2].upper() == "AS" else None
         elif keyword in {"ENV", "ARG"}:
-            for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]+)", head):
-                env = value.strip("\"'")
+            for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]*)", head):
+                env = value.strip("\"'") or None
         elif keyword == "RUN" and "uv-cache" in head:
             match = _MISE_INSTALL.search(head)
             if not match:

@@ -36,6 +36,10 @@ _WARNING = re.compile(
 )
 
 
+# A row of a JSON dump: `"key": value`
+_JSON_ROW = re.compile(r'^"[^"]+":\s')
+
+
 def message(raw: str) -> str | None:
     """The log text of one row, or None for a blank row."""
     row = _ROW.match(raw.rstrip("\n"))
@@ -47,8 +51,8 @@ def warnings_in(lines: list[str]) -> list[str]:
     found = []
     for raw in lines:
         text = message(raw)
-        if not text or text.startswith("echo ") or text.startswith('"'):
-            # `echo "::warning::..."` is a step's own script text, and a row starting with a quote is a
+        if not text or text.startswith("echo ") or _JSON_ROW.match(text):
+            # `echo "::warning::..."` is a step's own script text, and a `"key": value` row is a
             # row of a JSON dump (the push event payload and build metadata the build step prints, whose
             # commit messages quote the very words searched for); only a step's output is a warning.
             continue
