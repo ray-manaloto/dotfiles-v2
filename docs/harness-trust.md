@@ -16,7 +16,7 @@ in `unix/home/.config/mise/config.toml` is the single list of trusted roots.
 ## `mise run host:trust`
 
 The task fills in what the native cascades do not cover: agy's exact-folder list, plus the Codex and Claude Code
-per-repo entries that a fresh machine, container or VM does not have yet.
+per-repo entries that a fresh environment does not have yet.
 
 It finds:
 

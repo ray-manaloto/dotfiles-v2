@@ -52,7 +52,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    after the waits is reported as `NOT STARTED`, distinct from a failed one. No sleep loops; if event streams are unavailable it falls back to a 60 s re-read.
 5. **Bot sweep**: read every bot line comment once; fix real findings by going back to step 2. At most three pushes for one
    cause; after that, report to the owner.
-6. **Merge** after `pr:ship` prints READY: re-run `hk check --all` on that exact head with a clean tree, then
+6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):

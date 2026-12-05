@@ -5,8 +5,9 @@ Applies to every agent-authored change in this public repository.
 
 ## Decision
 
-- **Option A**: the lead agent gates, pushes a `wt/*` branch, opens the PR, waits on GitHub events, and merges with the
-  owner-sanctioned merge form. Run it with `mise run pr:ship`.
+- **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `mise run pr:ship`,
+  then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+  equivalent), under the owner identity. This holds for every task agent in every environment (D103).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
@@ -18,7 +19,8 @@ Applies to every agent-authored change in this public repository.
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Lead agent                                             | edits in its own worktree, runs gates, pushes `wt/*`, opens PRs, merges with the sanctioned form | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
+| Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |

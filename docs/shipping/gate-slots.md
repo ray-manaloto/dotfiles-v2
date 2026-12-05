@@ -17,7 +17,7 @@ gate still runs after their launcher dies).
   their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
   Outside a gate the project defaults to six workers.
   On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's
-  shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers
+  shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers <!-- env-policy: ok gate lanes are a host resource, a mechanism -->
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
   The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a

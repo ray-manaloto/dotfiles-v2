@@ -51,3 +51,20 @@ Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview se
 > every change made must be lock-step sync'ed to the mac/vm/containers so we know it actually works
 
 Source: owner message in the dotfiles-v2-lead session, 2026-11-30 (agentsview session mac~c1ff8969-1d71-437f-9b92-a17aa80dd50f, message 2638).
+
+## 2026-12-05 (D103)
+
+> this is a misunderstanding
+> there should be no difference between running natively on the host vs vm/container
+> all we are trying to do is have reproducible environments
+> i keep requiring this and it is not being followed
+> coordinate w dotfiles-v2-lead-claude and fix this for good
+> review inconsistent ai harness documentation and code so it is scrubbed and there is no ambiguity/misinformation
+
+Source: owner message in the shepherd session t48z, 2026-12-05, quoted verbatim in the G45 task brief. It restates D46 for the third time.
+
+## 2026-12-05 (D104)
+
+> One policy everywhere (Recommended)
+
+Source: owner's interactive answer (AskUserQuestion), 2026-12-05, relayed by dotfiles-v2-lead-claude. Only the option label is the owner's selection; the option text (cpp-core adopts the dotfiles-v2 flow, agents stop at READY, the lead merges, the capped advisory OpenAI review runs via cpp-core#36, amending the 2026-11-15 ruling) was written by the lead.
