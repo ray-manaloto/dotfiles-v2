@@ -1256,3 +1256,23 @@ def test_unreviewed_commit_that_later_lands_on_origin_main_still_counts(
     mod = load_module("pr_ship_receipts")
     assert mod.unreviewed_commits(repo.work, head, unreviewed) == [unreviewed]
     assert mod.unreviewed_commits(repo.work, unreviewed, head) == ["<unknown>"]
+
+
+def test_push_check_runs_the_trusted_guard_not_the_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under dotfiles-sanctioned the receipt check must not execute an edited guard from the shipped worktree."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pr_ship_receipts_under_test", HELPER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    caller, trusted = tmp_path / "caller", tmp_path / "trusted"
+    for root, verdict in ((caller, 1), (trusted, 0)):
+        guard = root / mod.GUARD_REL
+        guard.parent.mkdir(parents=True)
+        guard.write_text(f"import sys\nsys.exit({verdict})\n")
+    assert mod.push_would_pass(caller, "wt/x", "a" * 40, "main") is False
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(trusted))
+    assert mod.push_would_pass(caller, "wt/x", "a" * 40, "main") is True

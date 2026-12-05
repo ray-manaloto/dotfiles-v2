@@ -497,6 +497,23 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   // A cyclopts option a mise file task never declares/forwards is unreachable through `mise run` (#234 `--group`).
   // A change to a wrapped cli.py or task-env.sh can break any task, so the check always scans every tracked task.
   // Allow an omission with `usage-parity-ok: --<option> <reason>`.
+  // Agent-facing text must use the pinned launcher: the old `mise run pr:ship` forms prompt the owner (#568).
+  ["sanctioned-forms"] = new Step {
+    glob =
+      List(
+        "AGENTS.md",
+        "docs/**/*.md",
+        "unix/home/.agents/**/*.md",
+        "unix/home/.gemini/config/rules/*.md",
+        "unix/home/.config/dcg/packs/*.yaml",
+        "tasks/py/pr_finish.py",
+        "tasks/py/ref_publish.py",
+        "tasks/py/gate_slot.py",
+        "tasks/pr/*",
+        "tasks/gh/*",
+      )
+    check = "python3 -I -B tasks/py/sanctioned_forms_lint.py {{ files }}"
+  }
   ["usage-flag-parity"] = new Step {
     glob =
       List(
@@ -850,6 +867,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["check-canaries"] = fastSteps["check-canaries"]
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
+  ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]

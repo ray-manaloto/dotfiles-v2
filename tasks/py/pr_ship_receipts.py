@@ -243,7 +243,9 @@ def reuse_commands(
 
 def push_would_pass(root: Path, branch: str, head: str, base: str) -> bool:
     """The hk pre-push receipts step is the authority (docs-only branches pass it with no receipts)."""
-    guard = root / GUARD_REL
+    # Under dotfiles-sanctioned the guard comes from the trusted export (DOTFILES_TRUSTED_ROOT, set by the launcher),
+    # never from the caller worktree being shipped; `root` is then only the repository the guard inspects.
+    guard = Path(os.environ.get("DOTFILES_TRUSTED_ROOT") or root) / GUARD_REL
     if not guard.is_file():
         return False
     line = f"refs/heads/{branch} {head} refs/heads/{branch} {'0' * 40}\n"

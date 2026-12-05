@@ -448,17 +448,24 @@ def known_gap_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
 
 
 # The only agent publish paths (D93): every target's live settings must allow them outright.
-SANCTIONED_ALLOWS = (
-    "Bash(mise run pr:ship *)",
-    "Bash(mise run proof:publish *)",
-    "Bash(mise run release:tag *)",
-)
+SANCTIONED_ALLOWS = ("Bash(~/.local/bin/dotfiles-sanctioned *)",)
 # Representative argument forms; each must receive an effective allow verdict under the live rules.
 SANCTIONED_SAMPLES = (
-    "mise run pr:ship --body-file /tmp/body.md",
-    "MISE_YES=1 mise run pr:ship --title t --body-file /tmp/body.md",
-    "mise run proof:publish --worktree /w --branch g17-proof",
-    "mise run release:tag --repo shipkit --tag v1.0.0",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:ship --body-file /tmp/body.md",
+    "~/.local/bin/dotfiles-sanctioned pr:ship --title t --body-file /tmp/body.md",
+    "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /w --branch g17-proof",
+    "~/.local/bin/dotfiles-sanctioned release:tag --repo shipkit --tag v1.0.0",
+    "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow ci.yml",
+)
+
+# Retired prompt-free forms: a live allow that still admits one resolves sanctioned tasks from the caller worktree.
+RETIRED_SAMPLES = (
+    "mise run pr:ship --title t",
+    "mise run pr:finish --pr 1",
+    "mise run proof:publish --worktree /w",
+    "mise run release:tag --repo r --tag v1",
+    "mise run gh:dispatch --workflow ci.yml",
+    "mise run gate:slot -- mise run pr:ship --title t",
 )
 
 
@@ -493,6 +500,13 @@ def live_drift_errors(
         "Apply the managed settings on this host (`mise dotfiles apply`)"
         for sample in SANCTIONED_SAMPLES
         if verdict(live_perm, sample) != "allow"
+    )
+    errors.extend(
+        f"claude-permission-drift: {live_label}: the retired publish form `{sample}` is still allowed; remove the "
+        "legacy per-task allow (or override it with ask or deny) so the launcher is the only prompt-free path. "
+        "Apply the managed settings on this host (`mise dotfiles apply`)"
+        for sample in RETIRED_SAMPLES
+        if verdict(live_perm, sample) == "allow"
     )
     errors.extend(unanchored_deny_errors(live_label, live_perm))
     if corpus is not None:

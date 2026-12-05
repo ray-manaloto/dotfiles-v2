@@ -64,7 +64,7 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 - For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
   It transfers a Git bundle to the Linux container on pc, runs pytest under its shared gate slot,
   and prints the local JUnit path. Require exit zero on the SHA being shipped.
-- Run the local shipping gates, `pr:ship` and `pr:finish` while holding a shared slot:
+- Run the local shipping gates, and `pr:ship`/`pr:finish` (via `--slot` on the launcher, never an env prefix, which prompts), while holding a shared slot:
   `mise run gate:slot -- <cmd>`. Never write your own slot wrapper or touch a lane file by hand (the kernel holds the
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/shipping/gate-slots.md` has the protocol. The first gate creates a private slot directory on each host or guest.
@@ -72,7 +72,8 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
   run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.
-- Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
+- Run shipping directly as `~/.local/bin/dotfiles-sanctioned --slot pr:ship [flags]` (runs the pinned `main` copy of the task, not
+  your worktree's; plain `mise run` forms of the sanctioned tasks prompt the owner). The lane covers local work and pre-push
   hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
@@ -129,7 +130,7 @@ Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts m
 
 ## 8. Ship, then stop
 
-`MISE_YES=1 mise run pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
+`~/.local/bin/dotfiles-sanctioned pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).
@@ -137,7 +138,7 @@ Read every bot line comment `pr:ship` lists and fix the real ones (back through 
 three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
-`mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
+`~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
 `~/.local/state/dotfiles-v2/lockstep/`, read with `mise run sync:all --status`; pause pc with `mise run sync:hold --on`). Do not run

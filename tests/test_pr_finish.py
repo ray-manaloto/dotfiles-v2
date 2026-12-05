@@ -1242,6 +1242,6 @@ def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
     with pytest.raises(pf.Fail) as err:
         pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
     assert (
-        "mise run gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
+        "dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
         f"-f expected_head={'b' * 40}" in str(err.value)
     )

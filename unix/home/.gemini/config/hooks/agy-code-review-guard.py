@@ -2240,7 +2240,7 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             []
             if via_ship or via_stack
             else [
-                "wt/* branches are pushed only by `mise run pr:ship` (docs/pr-shipping-protocol.md)"
+                "wt/* branches are pushed only by `~/.local/bin/dotfiles-sanctioned pr:ship` (docs/pr-shipping-protocol.md)"
             ]
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
