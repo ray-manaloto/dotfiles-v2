@@ -1659,6 +1659,11 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
         ["git", "submodule", "foreach", "true"],
         ["env", "GIT_CONFIG_COUNT=1", "git", "status"],
         ["gh", "api", "repos/o/r/git/refs", "-XPOST", "-fref=x"],
+        ["env", "-S", "git " + "push origin x"],
+        ["env", "--split-string=git " + "push origin x"],
+        ["bash", "-ce", "git " + "push"],
+        ["bash", "--command", "git " + "push"],
+        ["gh", "api", "repos/o/r/git/refs", "-X", "GET", "-X", "POST"],
         ["gh", "api", "graphql", "-f", "query=mutation{createRef}"],
         ["gh", "pr", "merge", "5", "--squash"],
         ["git", "--config-env=alias.p=V", "p"],
@@ -1686,6 +1691,10 @@ def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:
         ["uv", "run", "pytest", "-q", "tests/test_gate_slot.py"],
         ["git", "-c", "advice.pushUpdateRejected=false", "status"],
         ["gh", "search", "code", "secret"],
+        ["git", "commit", "-m", "docs: explain why git " + "push is denied"],
+        ["gh", "api", "repos/o/r/git/refs", "--method", "GET"],
+        ["gh", "api", "repos/o/r/git/refs", "-XGET"],
+        ["gh", "api", "repos/o/r/git/refs", "--method=HEAD"],
     ],
 )
 def test_gate_slot_keeps_sanctioned_and_unrelated_payloads(cmd) -> None:
