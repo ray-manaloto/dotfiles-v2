@@ -908,8 +908,12 @@ def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
     segs = [list(argv)]
     if depth >= 3:
         return segs
-    for arg in argv:
-        if not re.search(r"[\s;&|()`]", arg):
+    for i, arg in enumerate(argv):
+        # Only a shell string is parsed as shell code: the word after a -c flag, or an eval argument.
+        runs_shell = (i > 0 and re.fullmatch(r"-[a-z]*c", argv[i - 1]) is not None) or (
+            Path(argv[0]).name == "eval" and i > 0
+        )
+        if not runs_shell or not re.search(r"[\s;&|()`]", arg):
             continue
         try:
             lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
@@ -965,6 +969,21 @@ def _git_reason(rest: list[str]) -> str | None:
     return None
 
 
+def _gh_api_writes(rest: list[str]) -> bool:
+    """True when the gh api call can write: a non-GET/HEAD method, or fields/input with no method."""
+    method = None
+    for i, t in enumerate(rest):
+        if t in ("-X", "--method") and i + 1 < len(rest):
+            method = rest[i + 1]
+        elif t.startswith("--method="):
+            method = t[len("--method=") :]
+        elif t.startswith("-X") and len(t) > 2:
+            method = t[2:]
+    if method is not None:
+        return method.upper() not in ("GET", "HEAD")
+    return any(t.startswith(GH_WRITE_FLAGS) for t in rest)
+
+
 def _gh_reason(rest: list[str]) -> str | None:
     # Global flags such as -R <repo> come before the group; skip them and their values.
     words: list[str] = []
@@ -991,7 +1010,7 @@ def _gh_reason(rest: list[str]) -> str | None:
         return "gh pr merge"
     if (
         group == "api"
-        and any(t.startswith(GH_WRITE_FLAGS) for t in rest)
+        and _gh_api_writes(rest)
         and any(h in " ".join(rest) for h in (*GH_WRITE_ROUTES, "graphql"))
     ):
         return "gh api write"
