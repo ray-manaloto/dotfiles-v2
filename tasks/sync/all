@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="D20 lock-step sync: sync and verify mac, pc, both containers and the VM concurrently, with a receipt; --trigger runs it coalesced in the background"
 #USAGE flag "--ref <ref>" default="main" help="Ref every target syncs to"
-#USAGE flag "--targets <list>" help="Comma list of mac,pc,ctr-pc,ctr-mac,vm (default: all five)"
+#USAGE flag "--targets <list>" help="Comma list of mac,pc,ctr-pc,ctr-mac,vm,proj-<repo> (default: the five plus every running proj-<repo> guest on pc)"
 #USAGE flag "--trigger" help="Background, coalesced run with a gate slot for ctr-mac up (what pr:land calls); returns at once"
 #USAGE flag "--status" help="Print the last receipt and the last fully successful one, then exit"
 #USAGE flag "--sha <sha>" help="With --trigger: the landed sha, recorded in the dirty marker"
