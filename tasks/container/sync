@@ -155,6 +155,10 @@ bootstrap_phase2() {
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
+		# A guest has no human to approve hooks in Codex /hooks: trust the pinned plugin hooks and the
+		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flag.
+		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --trust-managed-user-hooks </dev/null ||
+			echo "WARN  codex:hook-trust --repair failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		# Create and check SCCACHE_DIR on the mounted /build volume; refs older than the task skip it.
 		if [ -f /workspace/tasks/container/sccache-cache ] &&
 			! mise -E container,linux -C /workspace run -q container:sccache-cache </dev/null; then
@@ -257,6 +261,7 @@ sync_project() {
 		echo "container:sync: expected a running ${name}" >&2
 		return 1
 	fi
+	rollback_image="$(project_helper_image "${rollback_image}" "${pc_docker[@]}")" || return 1
 	require_project_owner "${guest_id}" "${pc_docker[@]}"
 	check_runtime "${guest_id}" "${pc_docker[@]}"
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"

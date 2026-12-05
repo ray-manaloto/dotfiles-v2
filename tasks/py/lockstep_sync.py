@@ -26,6 +26,10 @@ Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
+proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
+`container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
+guest never blocks the others; a pc hold holds them). A run is `ok` when its only non-ok targets are held (receipt
+`held`); a target that failed only on the doctor's drift row because origin/<ref> moved is retried once at the new tip.
 
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
 one recorded at the target's last successful sync, and after any sync step that exits 5 (the existing
@@ -57,6 +61,10 @@ from typing import Any, NoReturn
 
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
+# Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
+# run time, synced in place with `container:sync --project`, never recreated and never given volumes to lose.
+PROJ_RE = re.compile(r"^proj-[a-z0-9][a-z0-9-]*$")
+PROJ_OWNER = "ray-manaloto"
 DEFAULT_HOLD = (
     "pc",
     "ctr-pc",
@@ -146,6 +154,36 @@ def pin_fingerprint(root: Path, sha: str) -> str:
 # --- hold switch -----------------------------------------------------------------------------------------
 
 
+def is_proj(name: str) -> bool:
+    return bool(PROJ_RE.fullmatch(name))
+
+
+def known_target(name: str) -> bool:
+    return name in TARGETS or is_proj(name)
+
+
+def discover_proj() -> tuple[list[str], str]:
+    """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed."""
+    out = probe(
+        [
+            "docker",
+            "--host",
+            "ssh://pc",
+            "ps",
+            "--filter",
+            "name=^proj-",
+            "--format",
+            "{{.Names}}",
+        ]
+    )
+    if out is None:
+        return (
+            [],
+            "could not list running proj-* guests on pc (docker ps over ssh failed)",
+        )
+    return sorted({n for n in out.split() if is_proj(n)}), ""
+
+
 def held_targets() -> tuple[dict[str, str], str]:
     """Return ({target: reason}, source). A hold file or `DOTFILES_LOCKSTEP_HOLD` holds pc by default.
 
@@ -188,6 +226,14 @@ def held_targets() -> tuple[dict[str, str], str]:
             held.setdefault(name, reason or "hold file")
         source = f"{source} + {hold_file}" if source else str(hold_file)
     return held, source
+
+
+def target_name(value: str) -> str:
+    if not known_target(value):
+        raise argparse.ArgumentTypeError(
+            f"unknown target {value!r}; known: {', '.join(TARGETS)}, proj-<repo>"
+        )
+    return value
 
 
 def cmd_hold(args: argparse.Namespace) -> int:
@@ -312,10 +358,54 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "doctor": "vm",
         },
     }
+    if is_proj(name):
+        # In place only: no `up` (a guest with a live agent is never recreated and its volumes are never
+        # touched). container:sync pauses/unpauses the guest and holds its own project lock.
+        repo = name.removeprefix("proj-")
+        plans[name] = {
+            "up": None,
+            "sync": [
+                (
+                    "container:sync",
+                    [
+                        *mise,
+                        "container:sync",
+                        "--project",
+                        f"{PROJ_OWNER}/{repo}",
+                        "--target",
+                        "pc",
+                        "--ref",
+                        ref,
+                        *pin,
+                    ],
+                )
+            ],
+            "doctor": None,
+        }
     plan = plans[name]
     if plan["up"]:
         plan["up"] = [*mise, *plan["up"]]
-    plan["doctor"] = ("env:doctor", [*mise, "env:doctor", "--target", plan["doctor"]])
+    if is_proj(name):
+        plan["doctor"] = (
+            "mise doctor project",
+            [
+                "docker",
+                "--host",
+                "ssh://pc",
+                "exec",
+                "-w",
+                "/workspace",
+                name,
+                "mise",
+                "doctor",
+                "project",
+            ],
+        )
+    else:
+        plan["doctor"] = (
+            "env:doctor",
+            [*mise, "env:doctor", "--target", plan["doctor"]],
+        )
     return plan
 
 
@@ -781,14 +871,15 @@ def make_receipt(
     synced_sha: str = "",
 ) -> dict:
     states = [r["status"] for r in results.values()]
+    held = sorted(n for n, r in results.items() if r["status"] == "held")
     if skipped:
         status = "skipped"
     elif error or "failed" in states:
         status = "failed"
-    elif "held" in states:
-        status = "partial"
+    elif held and "ok" not in states:
+        status = "partial"  # everything was held: nothing synced
     else:
-        status = "ok"
+        status = "ok"  # a deliberately held target never blocks "ok"; `held` names it
     if synced_sha and status in {"ok", "partial"}:
         status = "synced-unverified"  # never record an unverified tip as verified
     receipt = {
@@ -806,6 +897,8 @@ def make_receipt(
         "finished_unix_ns": time.time_ns(),
         "targets": results,
     }
+    if held:
+        receipt["held"] = held
     if error:
         receipt["error"] = error
     if skipped:
@@ -822,8 +915,8 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
-        and set(receipt["targets"]) == set(TARGETS)
-    ):  # a subset or non-main run is never "the last all-target sync"
+        and set(TARGETS) <= set(receipt["targets"])
+    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -860,10 +953,28 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
             "unverified; the runner CI-gates and re-syncs that tip\n"
         )
+    if receipt.get("held"):
+        out.write(
+            f"sync:all: held: {', '.join(receipt['held'])} (not synced; clear with `mise run sync:hold --off`)\n"
+        )
     if receipt["status"] == "partial":
         out.write(
-            "sync:all: WARNING partial sync: held target(s) not synced; clear with `mise run sync:hold --off`\n"
+            "sync:all: WARNING partial sync: every target was held, nothing synced\n"
         )
+
+
+def drift_only(res: dict) -> bool:
+    """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
+    if res.get("status") != "failed" or not res.get("steps"):
+        return False
+    if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
+        return False
+    try:
+        text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
+    except KeyError, OSError:
+        return False
+    rows = [ln for ln in text.splitlines() if ln.startswith("FAIL ")]
+    return bool(rows) and all("drift: checkout is" in ln for ln in rows)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -896,15 +1007,27 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         publish_receipt(receipt)
         die(receipt["error"])
-    wanted = (
-        [t for t in args.targets.split(",") if t] if args.targets else list(TARGETS)
-    )
-    bad = [t for t in wanted if t not in TARGETS]
+    explicit = bool(args.targets)
+    wanted = [t for t in args.targets.split(",") if t] if explicit else list(TARGETS)
+    bad = [t for t in wanted if not known_target(t)]
     if not wanted:
         die("no targets selected", 2)
     if bad:
-        die(f"unknown target(s) {bad}; known: {', '.join(TARGETS)}", 2)
+        die(
+            f"unknown target(s) {bad}; known: {', '.join(TARGETS)}, proj-<repo>",
+            2,
+        )
     held, _ = held_targets()
+    discovery_error = ""
+    if not explicit and "pc" not in held:
+        # Project guests live on pc: a pc hold holds them too, so there is nothing to discover then.
+        found, discovery_error = discover_proj()
+        wanted += found
+    wanted = list(dict.fromkeys(wanted))
+
+    def hold_reason(name: str) -> str | None:
+        return held.get(name) or (held.get("pc") if is_proj(name) else None)
+
     pin = pin_fingerprint(root, sha)
     recorded = read_json(state_dir() / "targets.json") or {}
     run_dir = state_dir() / "runs" / run_id
@@ -912,67 +1035,94 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     results: dict[str, dict] = {}
     procs: dict[str, subprocess.Popen] = {}
+
+    def spawn(name: str, sha_arg: str) -> subprocess.Popen:
+        before = (recorded.get(name) or {}).get("pin")
+        needs_up = bool(before) and before != pin
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(HERE),
+                "target",
+                "--name",
+                name,
+                "--root",
+                str(root),
+                "--ref",
+                ref,
+                "--run-dir",
+                str(run_dir),
+                "--pin",
+                pin,
+                "--sha",
+                (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
+                *(["--needs-up"] if needs_up else []),
+                *(
+                    ["--build-slot"]
+                    if name == "ctr-mac" and args.gate == "slot"
+                    else []
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+
+    def collect(name: str, proc: subprocess.Popen) -> dict:
+        _, err = proc.communicate()
+        res = read_json(run_dir / f"{name}.json")
+        if res is None:  # fail closed: a leaf that left no result failed
+            res = {
+                "status": "failed",
+                "rc": proc.returncode or EX_LEAF_LOST,
+                "pin": pin,
+                "started": ns_stamp(started),
+                "finished": ns_stamp(),
+                "steps": [],
+                "log": str(run_dir / f"{name}.log"),
+                "error": (err or "leaf produced no result")[-500:],
+            }
+        return res
+
     try:
         for name in wanted:
-            if name in held:
+            reason = hold_reason(name)
+            if reason is not None:
                 results[name] = {
                     "status": "held",
                     "rc": None,
-                    "reason": held[name],
+                    "reason": reason,
                     "pin": pin,
                     "started": ns_stamp(),
                     "finished": ns_stamp(),
                 }
                 continue
-            before = (recorded.get(name) or {}).get("pin")
-            needs_up = bool(before) and before != pin
-            procs[name] = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    str(HERE),
-                    "target",
-                    "--name",
-                    name,
-                    "--root",
-                    str(root),
-                    "--ref",
-                    ref,
-                    "--run-dir",
-                    str(run_dir),
-                    "--pin",
-                    pin,
-                    "--sha",
-                    (args.sha or sha) if name in {"ctr-mac", "ctr-pc"} else args.sha,
-                    *(["--needs-up"] if needs_up else []),
-                    *(
-                        ["--build-slot"]
-                        if name == "ctr-mac" and args.gate == "slot"
-                        else []
-                    ),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
+            procs[name] = spawn(name, args.sha)
         for name, proc in procs.items():
-            _, err = proc.communicate()
-            res = read_json(run_dir / f"{name}.json")
-            if res is None:  # fail closed: a leaf that left no result failed
-                res = {
-                    "status": "failed",
-                    "rc": proc.returncode or EX_LEAF_LOST,
-                    "pin": pin,
-                    "started": ns_stamp(started),
-                    "finished": ns_stamp(),
-                    "steps": [],
-                    "log": str(run_dir / f"{name}.log"),
-                    "error": (err or "leaf produced no result")[-500:],
-                }
-            results[name] = res
+            results[name] = collect(name, proc)
+        # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
+        # retried once at the re-resolved tip; any other failure is real and is never retried.
+        failed = [n for n, r in results.items() if r["status"] == "failed"]
+        if failed and all(drift_only(results[n]) for n in failed):
+            git(root, "fetch", "origin", ref)
+            tip = git(root, "rev-parse", f"origin/{ref}")
+            # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
+            # re-dirty marker below makes the runner gate and sync it.
+            if (
+                tip
+                and tip != sha
+                and (not args.sha or ci_state(root, tip, ref)[0] == "success")
+            ):
+                retry = {n: spawn(n, tip) for n in failed}
+                procs.update(retry)
+                for name, proc in retry.items():
+                    res = collect(name, proc)
+                    res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
+                    results[name] = res
     finally:
         for proc in procs.values():
             if proc.poll() is None:
@@ -1000,6 +1150,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         started,
         ordered,
         args.gate,
+        error=discovery_error,
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
@@ -1392,6 +1543,10 @@ def warn_lines(root: Path) -> list[str]:
         lines.append(
             f"last all-target sync is {age_h:.1f}h old and origin/main moved (max {max_hours:g}h)"
         )
+    if good.get("held"):
+        lines.append(
+            f"last all-target sync counted held target(s) {', '.join(good['held'])} as skipped, not synced"
+        )
     return lines
 
 
@@ -1431,6 +1586,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         for t, res in data["targets"].items():
             sys.stdout.write(f"  {t:8s} {res['status']:7s} rc={res.get('rc')}\n")
+        if data.get("held"):
+            sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
     warn_last(Path(args.root), sys.stdout)
     return 0
 
@@ -1448,7 +1605,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("run", cmd_run)
     p.add_argument("--ref", default="main")
-    p.add_argument("--targets", default="", help="comma list; default all five")
+    p.add_argument(
+        "--targets",
+        default="",
+        help="comma list; default the five base targets plus every running proj-<repo>",
+    )
     p.add_argument("--trigger", default="manual")
     p.add_argument("--gate", default="none")
     p.add_argument("--ci-gate", default="not-checked (manual run)")
@@ -1459,7 +1620,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p = add("target", cmd_target)
     p.add_argument("--build-slot", action="store_true")
-    p.add_argument("--name", required=True, choices=TARGETS)
+    p.add_argument("--name", required=True, type=target_name)
     p.add_argument("--ref", default="main")
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")

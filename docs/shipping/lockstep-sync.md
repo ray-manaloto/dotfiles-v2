@@ -7,7 +7,11 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
   when the check cannot run); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
-  `vm:sync --ref main`; each ends with `env:doctor --target <t>`. When the mise pin changed since a target's last sync
+  `vm:sync --ref main`; each ends with `env:doctor --target <t>`. Every running `proj-<repo>` guest on `pc` is a further
+  target (`proj-<repo>`, discovered per run with `docker ps`; an unreadable listing fails the run closed): it runs
+  `container:sync --project ray-manaloto/<repo> --target pc --ref main` in place, then `mise doctor project` inside the guest. It
+  is never recreated (no `up`) and its volumes are never touched; one failing guest never blocks the others, and a `pc`
+  hold holds them too. `sync:all --targets proj-<repo>` runs one. When the mise pin changed since a target's last sync
   (the digest-pinned `FROM` line, both `min_version` lines and the `PACKSLIP_*` pins), that target runs its `*:up` first.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
@@ -41,15 +45,19 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   `DOTFILES_LOCKSTEP_REQUIRE_CI=0` bypasses the gate and the receipt records `ci_gate: bypassed`. The runner passes the
   verified sha as `run --sha`; `run` exits 76 without syncing when `origin/main` has moved since.
 - **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
-  (a full `ok` sync of all five targets on `main` only), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
+  (an `ok` run on `main` that covers all five fixed targets, each synced or deliberately held; the receipt's `held`
+  names the held ones and `sync:all --status` prints `held: ctr-mac`), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
   and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
   each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
   when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
   defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
-  note only). A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
+  note only). A target whose only failure is the doctor's `drift: checkout is ...` row (origin/<ref> moved while it
+  synced) is re-resolved and retried once at the new tip (a sha-pinned run only follows a tip whose main CI is green;
+  otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
 - **Pause switch:** `mise run sync:hold --on [--targets pc,ctr-pc] [--reason ...]` (default `pc` and `ctr-pc`, which drives
-  docker on the `pc` host) holds those targets while the rest proceeds; the receipt is `partial` and `HELD` is reported.
+  docker on the `pc` host) holds those targets while the rest proceeds; the run is still `ok` (so `last-success` advances and the age/behind
+  warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
   `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
 - **Doctor:** the warn-only `lockstep-sync` check warns when the last all-target sync is more than
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
