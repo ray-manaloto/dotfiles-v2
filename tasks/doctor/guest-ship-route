@@ -51,10 +51,12 @@ set -u
 cd /project 2>/dev/null || { echo task=no-project; exit 0; }
 repo=$(git remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\\.git$##')
 printf 'repo=%s\\n' "$repo"
-if verdict=$(mise tasks info ship --json 2>/dev/null | python3 -I -c "$TASK_BODY"); then
+if ! info=$(mise tasks info ship --json 2>/dev/null); then
+    echo task=missing
+elif verdict=$(printf '%s' "$info" | python3 -I -c "$TASK_BODY" 2>/dev/null); then
     echo "task=$verdict"
 else
-    echo task=missing
+    echo task=probe-error
 fi
 if gh auth status >/dev/null 2>&1; then echo gh=ok; else echo gh=fail; fi
 if covered=$(gh api --paginate installation/repositories --jq '.repositories[].full_name' 2>/dev/null); then
@@ -106,6 +108,10 @@ def judge(report: str, agents: dict) -> list[str]:
         problems.append(
             "the /project `ship` task does not call `shipkit pr ship`; the allow rule sanctions only the shipkit route"
         )
+    elif task == "probe-error":
+        problems.append(
+            "the /project `ship` task could not be read (`mise tasks info ship --json` output did not parse)"
+        )
     elif task != "ok":
         problems.append(
             f"no sanctioned ship task in /project ({task}): add a shipkit-based `ship` mise task"
@@ -142,6 +148,12 @@ def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
     ]  # fmt: skip
     try:
         return name, judge(output(command, timeout=330), agents)
+    except subprocess.CalledProcessError as error:
+        if "No such container" in (error.stderr or ""):
+            return name, [
+                "registered, but no container exists on pc: recreate it (`mise run container:up --project ...`) or unregister it"
+            ]
+        return name, [f"probe failed: exit {error.returncode}"]
     except PROBE_ERRORS as error:
         return name, [f"probe failed: {type(error).__name__}"]
 

@@ -70,3 +70,10 @@ def test_probe_that_cannot_run_is_not_reported_as_a_refusal() -> None:
 def test_probe_match_without_rows_exits_2_before_any_claude_call() -> None:
     probe = runpy.run_path(str(REPO_ROOT / "tasks/py/claude_permission_probe.py"))
     assert probe["main"](["--match", "no-corpus-row-has-this"]) == 2
+
+
+def test_unreadable_ship_task_is_a_probe_error_not_missing() -> None:
+    problems = judge(GREEN.replace("task=ok", "task=probe-error"), AGENTS)
+    assert problems == [
+        "the /project `ship` task could not be read (`mise tasks info ship --json` output did not parse)"
+    ]
