@@ -1,0 +1,10 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Push one worktree's committed HEAD to a throwaway *-proof branch on origin (hooks on; refuses main, wt/*, protected and non-fast-forward refs)"
+#USAGE flag "--worktree <dir>" required=#true help="Worktree whose committed HEAD is published"
+#USAGE flag "--branch <name>" required=#true help="Remote branch name; lowercase, must end in -proof"
+set -euo pipefail
+
+# The sanctioned way for an agent to put a proof commit on origin (D93): agents never run `git push`.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec python3 -I -B "${root}/tasks/py/ref_publish.py" publish --worktree "${usage_worktree:?}" --branch "${usage_branch:?}"
