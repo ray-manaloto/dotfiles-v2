@@ -28,6 +28,7 @@ Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import os
@@ -38,6 +39,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -49,6 +51,7 @@ TASKS = frozenset(
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
 EX_REFUSED = 2
 KEEP_EXPORTS = 3
+PRUNE_MIN_AGE = 24 * 3600
 FETCH_TIMEOUT = 180
 GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git")
 MISE_CANDIDATES = ("/usr/local/bin/mise", "{home}/.local/bin/mise")
@@ -105,7 +108,7 @@ def git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
         "LC_ALL": "C",
     }
     for key in ENV_EXACT & {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy",
-                            "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE"}:  # fmt: skip
+                            "https_proxy", "all_proxy", "no_proxy"}:  # fmt: skip
         if key in os.environ:
             env[key] = os.environ[key]
     env.update(extra or {})
@@ -257,12 +260,15 @@ def _read_only(root: Path) -> None:
 
 
 def _prune(exports: Path, keep: Path) -> None:
+    now = time.time()
     others = sorted(
-        (p for p in exports.iterdir() if p != keep),
+        (p for p in exports.iterdir() if p != keep and not p.name.startswith(".")),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
     for stale in others[KEEP_EXPORTS - 1 :]:
+        if now - stale.stat().st_mtime < PRUNE_MIN_AGE:
+            continue  # may still serve a long-running task
         _writable(stale)
         shutil.rmtree(stale, ignore_errors=True)
 
@@ -277,6 +283,11 @@ def trusted_export(
     state = state_dir(home)
     exports = state / "exports"
     lock = _lock(state)
+    for old in state.glob("fetch-*"):
+        with contextlib.suppress(OSError):
+            if time.time() - old.stat().st_mtime > 600:
+                _writable(old)
+                shutil.rmtree(old, ignore_errors=True)
     scratch = Path(tempfile.mkdtemp(prefix="fetch-", dir=state))
     repo = scratch / "repo.git"
     try:

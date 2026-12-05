@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import subprocess
+import time
 import types
 from pathlib import Path
 
@@ -296,3 +297,32 @@ def test_shim_keeps_the_original_caller_dir_for_nested_runs(tmp_path: Path) -> N
         text=True,
     )
     assert out.stdout.strip() == "caller=/the/worktree"
+
+
+def test_fetch_never_sees_the_callers_trust_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", "/evil/ca.pem")
+    monkeypatch.setenv("GIT_SSL_CAINFO", "/evil/ca.pem")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1055")
+    env = ds.git_env()
+    assert "SSL_CERT_FILE" not in env
+    assert "GIT_SSL_CAINFO" not in env
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:1055"
+
+
+def test_prune_keeps_recent_exports_for_long_running_tasks(
+    origin: Path, home: Path
+) -> None:
+    first, _ = _export(origin, home)
+    for n in range(2, 7):
+        _commit(origin, {"data/allow.json": f'{{"v": {n}}}\n'}, f"c{n}")
+        _export(origin, home)
+    assert first.exists()
+    assert len(list((home / ".local/share/dotfiles-v2/trusted/exports").iterdir())) == 6
+    old = time.time() - 3 * 24 * 3600
+    for path in first.parent.iterdir():
+        os.utime(path, (old, old))
+    _commit(origin, {"data/allow.json": '{"v": 7}\n'}, "c7")
+    _export(origin, home)
+    assert not first.exists()

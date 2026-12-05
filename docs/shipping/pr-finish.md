@@ -139,7 +139,7 @@ How it works:
   global git config disabled, no templates or hooks, so no `insteadOf`, hook or persisted ref can redirect it), exports that
   commit to a content-addressed read-only directory under `~/.local/share/dotfiles-v2/trusted/`, and recomputes every git
   blob id before use. A dirty, extra, missing or edited file, a failed fetch or a moved ref refuses (exit 2); it never reuses a
-  stale or repaired copy. A newer `main` simply produces a new export (the fast-forward), and the three newest exports are kept.
+  stale or repaired copy. A newer `main` simply produces a new export (the fast-forward), and exports are pruned only when older than a day and not among the three newest.
 - It runs `mise -C <export> run <task>` with a rebuilt environment (no `PYTHONPATH`, `BASH_ENV`, `GIT_*`, `MISE_*` other than
   `MISE_YES`, no `DOTFILES_*` overrides) and `MISE_IGNORED_CONFIG_PATHS=<caller worktree>`, so no mise the task starts loads the
   worktree's `mise.toml`. A `mise` shim first on `PATH` forces nested `mise run` calls (for example `pr:finish` calling
@@ -163,8 +163,8 @@ Residual risks (tracked in issue 568, not closed by this design):
   that check and the task reading a file is not excluded, and a replaced launcher or `mise` binary is outside the check.
   Closing it needs a separate uid or immutable flags.
 - The task still runs `git` in the caller worktree, so the worktree's `.git/config` and hooks apply to those git calls.
-- The task `PATH` includes `~/.local/bin`, and proxy and CA variables (`HTTPS_PROXY`, `SSL_CERT_FILE`) are forwarded for the
-  fetch and the task because Env 2-4 guests need them.
+- The task `PATH` includes `~/.local/bin`, and proxy and CA variables (`HTTPS_PROXY`, `SSL_CERT_FILE`) are forwarded to the task (the fetch itself gets proxies only, never CA variables) because
+  Env 2-4 guests need them.
 - Each run needs network access to github.com for the fetch (a failed fetch refuses, it never falls back).
 - The launcher and shim reach a machine through the dotfiles sync, and `[task_config] dir` exists only once this change is on
   `main`; the PR that introduced the launcher shipped through the legacy `mise run gate:slot -- mise run pr:ship` form once.
