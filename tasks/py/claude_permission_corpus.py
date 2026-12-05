@@ -103,7 +103,10 @@ def _scan(command: str) -> tuple[list[str], list[str]] | None:
             end = _match_paren(command, i + 2)
             if end < 0:
                 return None
-            bodies.append(command[i + 2 : end])
+            if not command.startswith(
+                "((", i + 1
+            ):  # `$((1+2))` is arithmetic, not a command
+                bodies.append(command[i + 2 : end])
             current.append(command[i : end + 1])
             i = end + 1
             continue
@@ -153,12 +156,21 @@ def _split(command: str) -> list[str]:
         segments = list(scanned[0])
         for body in scanned[1]:
             segments += _split(body)
-    parts = (p.strip().strip("()").strip() for p in segments)
-    return [p for p in parts if p]
+    return [p for p in (_unparen(seg) for seg in segments) if p]
+
+
+def _unparen(segment: str) -> str:
+    """Drop subshell parentheses that are unbalanced within the segment, keeping `$(...)` text intact."""
+    text = segment.strip()
+    while text.startswith("(") and text.count("(") > text.count(")"):
+        text = text[1:].lstrip()
+    while text.endswith(")") and text.count(")") > text.count("("):
+        text = text[:-1].rstrip()
+    return text
 
 
 def _words(sub: str) -> list[str]:
-    """Whitespace-split `sub` outside quotes and escapes, keeping each word's raw text (quotes included)."""
+    """Whitespace-split `sub` outside quotes, escapes and substitutions, keeping each word's raw text."""
     words: list[str] = []
     current: list[str] = []
     quote = ""
@@ -169,6 +181,16 @@ def _words(sub: str) -> list[str]:
             current.append(sub[i : i + 2])
             i += 2
             continue
+        if quote != "'":
+            end = -1
+            if sub.startswith(("$(", "<(", ">("), i) and not (quote and ch != "$"):
+                end = _match_paren(sub, i + 2)
+            elif ch == "`":
+                end = _match_backtick(sub, i + 1)
+            if end >= 0:
+                current.append(sub[i : end + 1])
+                i = end + 1
+                continue
         if quote:
             if ch == quote:
                 quote = ""
@@ -325,8 +347,15 @@ def corpus_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
         return [
             f"claude-permission-corpus: {CORPUS_PATH}: `commands` is missing or empty"
         ]
+    seen: set[str] = set()
     for index, row in enumerate(rows):
         command = row.get("command") if isinstance(row, dict) else None
+        if isinstance(command, str):
+            if command in seen:
+                errors.append(
+                    f"claude-permission-corpus: commands[{index}] repeats `{command}`; the probe keys results by command"
+                )
+            seen.add(command)
         expected = row.get("verdict") if isinstance(row, dict) else None
         if (
             not isinstance(command, str)

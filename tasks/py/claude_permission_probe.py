@@ -77,6 +77,7 @@ def _results(stream: str) -> dict[str, bool]:
     commands: dict[str, str] = {}
     ran: dict[str, bool] = {}  # tool_use_id -> a result arrived
     denied_ids: set[str] = set()
+    saw_result = False
     for line in stream.splitlines():
         try:
             event = json.loads(line)
@@ -86,6 +87,7 @@ def _results(stream: str) -> dict[str, bool]:
             continue
         denials = event.get("permission_denials")
         if event.get("type") == "result" and isinstance(denials, list):
+            saw_result = True
             for denial in denials:
                 if (
                     isinstance(denial, dict)
@@ -112,6 +114,9 @@ def _results(stream: str) -> dict[str, bool]:
                 # Any tool result that is not a structured denial means the engine let the command start (a stub
                 # marker, an EACCES from the file system, a shell failure): the permission engine did not block it.
                 ran[tool_id] = True
+    if commands and not saw_result:
+        # Without the final result event no denial can be seen, so a refused command would read as a run.
+        raise ProbeError("the stream has no result event with permission_denials")
     refused: dict[str, bool] = {}
     for tool_id, command in commands.items():
         if tool_id in denied_ids:
@@ -191,7 +196,8 @@ def _launch(claude, settings_file, mode, model, lines, workdir, env):
 
 
 def _contained() -> bool:
-    """True only inside a container, where a regressed deny cannot touch the host; no caller-settable override."""
+    """True only inside a container (`/.dockerenv` or `container=docker`), where a regressed deny cannot touch the
+    host. There is no probe-specific override variable."""
     return (
         Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112
     )

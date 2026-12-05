@@ -422,6 +422,10 @@
     {
       "command": "git status /root/unreadable",
       "verdict": "allow"
+    },
+    {
+      "command": "A=$(echo hi) git push origin topic",
+      "verdict": "deny"
     }
   ],
   "known_gaps": [

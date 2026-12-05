@@ -2680,9 +2680,13 @@ def test_claude_probe_counts_only_bash_tool_results_and_fails_on_run_errors(
                 result("c", "cat: /root/x: Permission denied", True),
                 result("d", "needs approval was blocked permission", True),
             ),
+            json.dumps({"type": "result", "permission_denials": []}),
         ]
     )
     assert probe._results(eacces) == {"cat /root/x": False, "ls": False}
+    # Without the final result event a refusal would read as a run, so the stream is rejected.
+    with pytest.raises(probe.ProbeError, match="no result event"):
+        probe._results("\n".join(eacces.splitlines()[:2]))
 
     class Proc:
         returncode = 3
@@ -6433,6 +6437,11 @@ def test_claude_probe_every_pass_requires_containment(monkeypatch, capsys) -> No
     assert probe._contained() is False
     monkeypatch.setenv("container", "docker")
     assert probe._contained() is True
+    # Contained: every pass proceeds.
+    monkeypatch.setattr(probe, "_run", fake_run)
+    for which, seen in (("deny", "deny"), ("allow", "default"), ("auto", "auto")):
+        probe.main(["--pass", which])
+        assert passes[-1] == seen, which
 
 
 def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -> None:
@@ -6449,6 +6458,20 @@ def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -
     assert starts("git \\\npush origin x")
     assert lib._split("echo '$x' && git push origin x")[-1] == "git push origin x"
     assert not starts("echo '$(git push origin x)'")  # single quotes do not expand
+    assert lib._split("echo $((1+2))") == [
+        "echo $((1+2))"
+    ]  # arithmetic is not a command
+    assert (
+        lib._split("a=$(git push x)")[0] == "a=$(git push x)"
+    )  # parens of a substitution stay
+
+
+def test_claude_permission_substitution_in_assignment_stays_one_word() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert lib._strip_wrappers("A=$(echo hi) git push o") == "git push o"
+    assert lib._strip_wrappers("env A=`date +%s` git push o") == "git push o"
+    perms = {"deny": ["Bash(git push *)"], "allow": [], "ask": []}
+    assert lib.verdict(perms, "A=$(echo hi) git push origin topic") == "deny"
 
 
 def test_claude_permission_splitter_keeps_redirections_whole() -> None:
