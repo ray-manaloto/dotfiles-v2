@@ -1672,7 +1672,7 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
         ["gh", "api", "repos/o/r/git/refs", "-ifk=v"],
         ["gh", "api", "repos/o/r/git/refs", "-siXDELETE"],
         ["gh", "api", "repos/o/r/git/refs", "-iX", "POST"],
-        ["gh", "api", "repos/o/r/git/refs", "-is"],
+        ["gh", "api", "repos/o/r/git/refs", "-iw"],
         ["gh", "api", "repos/o/r/git/refs", "-H", "-XGET", "--field=a=b"],
         ["gh", "api", "graphql", "-f", "query=mutation{createRef}"],
         ["gh", "pr", "merge", "5", "--squash"],
