@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from stage1_research import research
+from stage1_research import ALTITUDE, research
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,6 +118,7 @@ class Repo:
             "head": head,
             "reviewer": "test",
             "research": research(),
+            "verification_altitude": ALTITUDE,
             "rounds": [{"round": 1, "findings": findings}],
         }
         rel = f".planning/{PLAN}/reviews/stage1.md"
@@ -1029,6 +1030,7 @@ def test_rerecord_hint_names_this_worktrees_plan_not_the_newest_receipt(
         "head": other_head,
         "reviewer": "test",
         "research": research(),
+        "verification_altitude": ALTITUDE,
         "rounds": [{"round": 1, "findings": []}],
     }
     report = f".planning/{OTHER_PLAN}/reviews/stage1.md"

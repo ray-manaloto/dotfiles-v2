@@ -214,7 +214,7 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
 2. **Reflection (clang-p2996):** `mise run container:shell --project ray-manaloto/agent-pipelines 'mise -C /workspace run cpp:reflection'`.
 
 3. **The project's own checks** in `/project`:
-   `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all && mise doctor project'`.
+   `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all'` and then, whatever it returned, `... 'mise doctor project'` (`cpp:guest-accept` runs both and reports each).
 
 4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
    throwaway worktree of `/project`. The task independently builds the same commit in a second clean
@@ -227,6 +227,22 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
    ```
 
 A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
+
+`cpp:guest-accept` runs the whole contract in one command from the Mac host: `container:sync` of the
+guest to the tip of `--ref` (default `main`; pin a commit with `--sha`), then steps 1 to 4. It runs every check even after one fails, prints
+one `PASS`/`FAIL` line per step and exits 1 unless all pass (a failed sync stops before the checks).
+`--no-sync` checks the guest as it is and refuses `--sha`.
+
+```sh
+MAIN_SHA="$(git -C ~/dev/github/ray-manaloto/dotfiles-v2 rev-parse origin/main)"
+mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset project-preset \
+  --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha "$MAIN_SHA"
+```
+
+In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
+the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
+The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
+target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
 
 ## Starting a new project
 
