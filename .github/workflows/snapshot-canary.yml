@@ -1,0 +1,123 @@
+# Snapshot canary: every 15 minutes, probe the apt snapshot service and a pool .deb download from a GitHub-hosted
+# runner (the same network Image Build uses), on amd64 and arm64.
+#
+# `probe` runs apt-snapshot-preflight.sh inside the Dockerfile's digest-pinned Ubuntu image, then downloads one
+# ~5 MB pool .deb. Below 1 MB/s it warns (annotation plus job summary, exit 0); below 250 kB/s, on a failed
+# pre-flight or on 3 failed downloads in a row it fails. One JSON record per probe is uploaded as an artifact.
+# `alert` keeps ONE rolling tracking issue: opened or reset on a failed round, closed after 3 healthy rounds.
+# It makes at most 2 REST calls per run; the probe makes none.
+#
+# A pull request that edits this workflow or its script runs the probe only (self-test, no issue writes).
+# workflow_dispatch inputs force a red case: a bad `pin` or a high `fail_bps`.
+name: snapshot-canary
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      pin:
+        description: Override the APT::Snapshot id (red-case proof)
+        required: false
+        default: ''
+      warn_bps:
+        description: Override the warn threshold in bytes per second
+        required: false
+        default: ''
+      fail_bps:
+        description: Override the fail threshold in bytes per second
+        required: false
+        default: ''
+  pull_request:
+    paths:
+      - .github/workflows/snapshot-canary.yml
+      - tasks/py/ci_snapshot_canary.py
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    name: probe ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    concurrency:
+      group: snapshot-canary-probe-${{ matrix.arch }}-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe the snapshot service and a pool download
+        env:
+          INPUT_PIN: ${{ github.event.inputs.pin }}
+          INPUT_WARN_BPS: ${{ github.event.inputs.warn_bps }}
+          INPUT_FAIL_BPS: ${{ github.event.inputs.fail_bps }}
+          ARCH: ${{ matrix.arch }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          mkdir -p canary-out
+          extra=()
+          [[ -n "${INPUT_PIN}" ]] && extra+=(--pin "${INPUT_PIN}")
+          [[ -n "${INPUT_WARN_BPS}" ]] && extra+=(--warn-bps "${INPUT_WARN_BPS}")
+          [[ -n "${INPUT_FAIL_BPS}" ]] && extra+=(--fail-bps "${INPUT_FAIL_BPS}")
+          python3 -I -B tasks/py/ci_snapshot_canary.py probe --arch "${ARCH}" --runner "${RUNNER_LABEL}" \
+            --out "canary-out/probe-${ARCH}.jsonl" "${extra[@]}"
+      - name: Upload the probe record
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: canary-probe-${{ matrix.arch }}
+          path: canary-out/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 30
+
+  alert:
+    name: tracking issue
+    needs: probe
+    # Manual red-case proofs (any dispatch input set) must not move the production streak.
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && !(github.event_name == 'workflow_dispatch'
+      && (github.event.inputs.pin != '' || github.event.inputs.warn_bps != '' || github.event.inputs.fail_bps != '')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write  # open, update and close the rolling tracking issue
+    concurrency:
+      group: snapshot-canary-alert
+      cancel-in-progress: false
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the probe records
+        continue-on-error: true  # a lost round must still reach the alert step and count as a failure
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: canary-probe-*
+          path: canary-records
+          merge-multiple: true
+      - name: Update the rolling tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I -B tasks/py/ci_snapshot_canary.py alert --records-dir canary-records --repo "${GH_REPO}" --expected 2

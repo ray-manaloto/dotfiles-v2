@@ -622,9 +622,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "schemas/mcp-policy.schema.json",
+        "tasks/py/claude_permission_corpus.py",
         "tasks/py/doctor_checks.py",
         "unix/home/.claude.json",
         "unix/home/.claude/**/*.json",
+        "unix/home/.config/mise/assets/claude-permission-corpus.json",
         "unix/home/.config/mise/assets/claude/**",
         "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",

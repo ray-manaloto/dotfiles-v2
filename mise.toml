@@ -176,7 +176,7 @@ done
 hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
-description = "Claude allow rules for container:sync stay limited to the in-place pc --sha form"
+description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the sanctioned publish tasks"
 timeout = "30s"
 run = '''
 set -eu
@@ -185,7 +185,10 @@ jq -e '
   ([.permissions.allow[] | select(test("container:"))] | sort) ==
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
-  and ([.permissions.allow[] | select(test("^Bash\\((MISE_YES=1 )?mise( run)? "))] | length == 2)
+  and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)
+        | select(test("^Bash\\((MISE_YES=1 )?(mise run gate:slot -- )?mise run (pr:ship|pr:finish|proof:publish|release:tag) \\*\\)$") | not)] | length == 0)
+  and (["Bash(mise run pr:ship *)","Bash(mise run proof:publish *)","Bash(mise run release:tag *)"]
+    - .permissions.allow | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
   and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)"]
     - .permissions.ask | length == 0)' "$settings" >/dev/null
@@ -920,10 +923,16 @@ timeout = "60s"
 hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."
 
 [doctor.checks.mcp-policy]
-description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, always deny direct pushes, and never allow one"
+description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, deny every anchored direct git push form without blocking a read-only command in the claude-permission-corpus (D93) and never allow a push"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in unix/home/.config/mise/assets/mcp-policy.json, Claude permission fixes go in the settings fragment the diagnostic names."
+
+[doctor.checks.claude-permission-drift]
+description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
+hint = "Apply the managed settings on this host with `mise dotfiles apply`."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"

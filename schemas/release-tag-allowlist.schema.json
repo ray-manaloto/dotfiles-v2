@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/release-tag-allowlist.schema.json",
+  "title": "ReleaseTagAllowlist",
+  "description": "Repositories `mise run release:tag` may tag, and the tag names it accepts for each (D93).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "repos"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "repos": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9-]*$": { "$ref": "#/$defs/ReleaseTagRepo" }
+      }
+    }
+  },
+  "$defs": {
+    "ReleaseTagRepo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag_pattern", "lease"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^ray-manaloto/[A-Za-z0-9._-]+$",
+          "description": "OWNER/REPO the tag is created in"
+        },
+        "tag_pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regular expression a whole tag name must match"
+        },
+        "lease": {
+          "type": "string",
+          "pattern": "^gh-[A-Za-z0-9._-]+$",
+          "description": "fnox lease name in unix/home/.config/fnox/agents.toml that mints the short-lived App token"
+        }
+      }
+    }
+  }
+}

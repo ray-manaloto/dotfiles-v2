@@ -9,9 +9,12 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
    Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
    non-draft open and ready-for-review events. Batch review fixes into one push per reviewed head.
-   Managed Claude settings deny every direct push (`Bash(* push *)`
-   and `Bash(* push)`), matched on the Bash command text: keep the standalone word `push` out of the `pr:ship --title`
-   argument (put detail in the body file), or the deny blocks the `pr:ship` call itself.
+   Managed Claude settings deny direct git pushes with rules anchored on the command (`git push`, `git -* push`,
+   `HK=0 git push`, `bash -c`, `mise exec --`; D93), so the word `push` in a `pr:ship --title`, `gh run list --event push`
+   or `git log --grep push` is not blocked. Agents publish refs only through `pr:ship`,
+   `mise run proof:publish --worktree <dir> --branch <name>-proof` (throwaway branch, hooks on) and
+   `mise run release:tag --repo <key> --tag <vX.Y.Z>` (allowlisted repository). The `mcp-policy` check
+   (claude-permission-corpus) and `claude-permission-drift` keep this true.
    **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
    - For the standing agy reviewer, write `<slug>-<sha8>.json` in `$HOME/dev/tmp/agy-review-queue/`.
      Include `worktree`, full `sha`, `base`, `plan_id`, `requester_tab` and `brief`. All Codex pre-push
