@@ -49,7 +49,7 @@ repository and runner-group policy. The runner-side job-start hook admits only
 `ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`. Workflow
 YAML filters are not the admission boundary. The hook checks event, repository,
 ref and workflow identity before checkout. Each registered runner handles one
-job and is removed afterward. The job container has no Docker socket or sudo,
+job and is removed afterward. The job container has no Docker socket or sudo, <!-- env-policy: ok the job container is isolated by design, a mechanism -->
 uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
 network.
 

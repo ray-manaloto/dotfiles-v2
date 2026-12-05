@@ -41,37 +41,41 @@ GLOBS = (
     "docs/shipping/*.md",
 )
 SKIP = frozenset({"docs/decisions/decisions-log.md", "docs/test-inventory.md"})
-ALLOW = re.compile(r"env-policy:\s*ok\s+\w")
+ALLOW = re.compile(r"env-policy:\s*ok\s+\S.{7,}")
+ALLOW_ABOVE = re.compile(r"^<!--\s*env-policy:\s*ok\s+\S.{7,}-->$")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
-VERB = r"(?:must|never|cannot|can't|may not|do not|don't|stops? at|has no|have no|should not)"
+VERB = (
+    r"(?:must|mustn't|never|cannot|can't|may not|do not|don't|stops? at|has no|have no"
+    r"|should not|not allowed)"
+)
+SUBJ = r"(?:guests?|containers?|vms?)"
+HOST = r"(?:(?:bare|mac(?:os)?) hosts?|hosts?)"
+TICK = r"`?"
 RULES = (
     ("qualifier", re.compile(r"\b(?:host|guest)[- ](?:only|side)\b", re.I)),
+    ("only-on-env", re.compile(rf"\bon (?:the )?(?:{SUBJ}|{HOST}) only\b", re.I)),
     (
-        "in-the-guest",
+        "in-the-env",
         re.compile(
-            rf"\bin (?:the|a|each|every) guests?\b[^.\n]{{0,80}}\b{VERB}\b", re.I
-        ),
-    ),
-    ("guest-verb", re.compile(rf"\bguests?\b[^.\n]{{0,20}}\b{VERB}\b", re.I)),
-    ("off-guests", re.compile(r"\boff (?:the )?guests?\b", re.I)),
-    (
-        "on-the-host",
-        re.compile(
-            rf"\bon (?:the )?(?:bare|mac(?:os)?) hosts?\b[^.\n]{{0,80}}\b{VERB}\b",
+            rf"\b(?:in|inside|on) (?:the |a |each |every )?(?:{SUBJ}|(?:bare|mac(?:os)?) hosts?)\b"
+            rf"[^.\n]{{0,80}}\b{VERB}\b",
             re.I,
         ),
     ),
     (
-        "never-on-host",
+        "env-verb",
         re.compile(
-            r"\bnever (?:run|use|merge|push|edit)\b[^.\n]{0,60}\bon (?:the |a )?(?:bare )?(?:hosts?|guests?)\b",
+            rf"\b{SUBJ}(?: agents?)?(?: and {SUBJ})?\s+{VERB}\b"
+            rf"|\b{TICK}pc{TICK}\s+(?:must|never|cannot|may not|should not)\b",
             re.I,
         ),
     ),
+    ("off-env", re.compile(r"\boff (?:the )?guests?\b", re.I)),
     (
-        "env-subject",
+        "never-on-env",
         re.compile(
-            r"\b(?:containers?|vm|pc)(?: agents?)?\s+(?:must|never|cannot|may not|should not)\b",
+            rf"\b(?:never|do not|don't) (?:run|use|merge|push|edit|commit)\b[^.\n]{{0,60}}\bon (?:the |a )?{HOST}\b"
+            r"|\bnever [^.\n]{0,40}\bon (?:the |a )?guests?\b",
             re.I,
         ),
     ),
@@ -101,7 +105,7 @@ def scan(path: Path, rel: str) -> list[str]:
         if fence:
             continue
         above = lines[no - 2].strip() if no > 1 else ""
-        if ALLOW.search(line) or (ALLOW.search(above) and above.startswith("<!--")):
+        if ALLOW.search(line) or ALLOW_ABOVE.match(above):
             continue
         for name, rx in RULES:
             if rx.search(line):

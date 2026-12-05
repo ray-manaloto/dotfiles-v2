@@ -341,6 +341,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "CLAUDE.md",
         "docs/**/*.md",
         "unix/home/.agents/**/*.md",
+        "unix/home/.claude/CLAUDE.md",
+        "unix/home/.config/opencode/AGENTS.md",
+        "unix/home/.gemini/config/rules/*.md",
         "tasks/py/env_policy_language_lint.py",
       )
     check = "python3 -I -B tasks/py/env_policy_language_lint.py"

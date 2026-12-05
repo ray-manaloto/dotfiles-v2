@@ -20,7 +20,6 @@ hosts, Linux containers, and macOS VMs.
 - **Development guests (D46):** Provide reproducible containers and VMs with the
   privileges available to the developer on the corresponding native host. Keep
   `-e container=docker` so guest diagnostics identify Docker consistently.
-  <!-- env-policy: ok D39 places project work in a container for reproducibility; it is isolation, not a different rule set -->
   Every project other than dotfiles-v2 runs its agents in its own dotfiles-v2 container on `pc`
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
@@ -29,7 +28,7 @@ hosts, Linux containers, and macOS VMs.
   which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
   Every task agent takes its PR to READY with `pr:ship` and stops; the lead merges with `pr:finish` (or the repo's
   equivalent) under the owner identity. A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
-  on the VM) is a mechanism with one owner and one check, never a policy. `mise run doctor project` check
+  on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
   `env-policy-language` fails on policy keyed to an environment.
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
   pull request, or claiming completion on a non-documentation change, load the

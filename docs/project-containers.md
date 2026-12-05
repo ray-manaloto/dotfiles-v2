@@ -113,7 +113,7 @@ To update a running project guest in place, run
 pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
 and leased checkout at `/project`, pauses the guest while updating its workspace volume,
 then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
-After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then
+After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then <!-- env-policy: ok the in-guest fast-forward is the sync mechanism, not a rule -->
 `git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
 revert or bisect in progress, has no modified or untracked files (including edits hidden by `assume-unchanged` or `skip-worktree`), and is 0 ahead and at least 1 behind.
 Otherwise it leaves the working tree, branch and local commits untouched (only the `origin/main` tracking ref
