@@ -936,9 +936,11 @@ def _git_reason(rest: list[str]) -> str | None:
         tok = rest[j]
         if tok == "-c" or (tok.startswith("-c") and len(tok) > 2):
             val = rest[j + 1] if tok == "-c" and j + 1 < len(rest) else tok[2:]
-            if re.match(r"(?i)alias\.", val) or "push" in val:
+            if re.match(r"(?i)alias\.", val) or re.search(r"(?i)\bpush\b", val):
                 return "a git -c override that defines an alias or names push"
             j += 2 if tok == "-c" else 1
+        elif tok == "--config-env" or tok.startswith("--config-env="):
+            return "a git --config-env override"
         elif tok in GIT_VALUE_OPTS:
             j += 2
         elif tok.startswith("-"):
@@ -950,6 +952,10 @@ def _git_reason(rest: list[str]) -> str | None:
     sub_cmd, tail = rest[j], rest[j + 1 :]
     if sub_cmd in GIT_PUBLISH:
         return f"git {sub_cmd}"
+    if sub_cmd == "subtree" and "push" in tail:
+        return "git subtree push"
+    if sub_cmd in ("svn", "lfs") and any(t in ("dcommit", "push") for t in tail):
+        return f"git {sub_cmd} publish"
     if sub_cmd == "submodule" and "foreach" in tail:
         return "git submodule foreach"
     if sub_cmd == "rebase" and any(
@@ -960,19 +966,19 @@ def _git_reason(rest: list[str]) -> str | None:
 
 
 def _gh_reason(rest: list[str]) -> str | None:
-    words = [t for t in rest if not t.startswith("-")]
-    # A global flag such as -R <repo> puts its value before the group, so find the first known group word.
-    start = next(
-        (
-            i
-            for i, w in enumerate(words)
-            if w in ("release", "workflow", "secret", "pr", "api")
-        ),
-        None,
-    )
-    if start is None:
+    # Global flags such as -R <repo> come before the group; skip them and their values.
+    words: list[str] = []
+    skip = False
+    for t in rest:
+        if skip:
+            skip = False
+        elif t in ("-R", "--repo", "--hostname"):
+            skip = True
+        elif not t.startswith("-"):
+            words.append(t)
+    if not words:
         return None
-    group, tail = words[start], words[start + 1 :]
+    group, tail = words[0], words[1:]
     if group == "release" and any(
         v in tail for v in ("create", "upload", "edit", "delete")
     ):
@@ -981,12 +987,12 @@ def _gh_reason(rest: list[str]) -> str | None:
         return "gh workflow run"
     if group == "secret":
         return "gh secret"
-    if group == "pr" and "merge" in tail and "--admin" in rest:
-        return "gh pr merge --admin"
+    if group == "pr" and "merge" in tail:
+        return "gh pr merge"
     if (
         group == "api"
-        and any(t == f or t.startswith(f + "=") for t in rest for f in GH_WRITE_FLAGS)
-        and any(h in " ".join(rest) for h in GH_WRITE_ROUTES)
+        and any(t.startswith(GH_WRITE_FLAGS) for t in rest)
+        and any(h in " ".join(rest) for h in (*GH_WRITE_ROUTES, "graphql"))
     ):
         return "gh api write"
     return None
