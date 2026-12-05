@@ -6895,17 +6895,19 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
     )
     if managed_path.is_file():
         try:
-            managed_allow = (
-                json.loads(managed_path.read_text(encoding="utf-8"))
-                .get("permissions", {})
-                .get("allow", [])
+            managed_perm = json.loads(managed_path.read_text(encoding="utf-8")).get(
+                "permissions", {}
             )
-            if not isinstance(managed_allow, list) or not all(
-                isinstance(rule, str) for rule in managed_allow
-            ):
-                return [
+            if not isinstance(managed_perm, dict):
+                raise ValueError("permissions is not an object")
+            shape = _load_permission_corpus().permission_list_errors(
+                "managed settings-common.json", managed_perm, "claude-permission-drift"
+            )
+            if shape or not isinstance(managed_perm.get("allow"), list):
+                return shape or [
                     "claude-permission-drift: managed permissions.allow must be a list of strings"
                 ], ""
+            managed_allow = managed_perm["allow"]
             sanctioned = _load_permission_corpus().SANCTIONED_ALLOWS
         except (OSError, ImportError, ValueError, AttributeError) as exc:
             return [

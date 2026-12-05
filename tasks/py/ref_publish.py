@@ -19,6 +19,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -144,6 +145,24 @@ def _loopback_proxy(name: str, value: str) -> None:
         )
 
 
+def _check_ca_bundle(path: str) -> None:
+    """A CA bundle that Node will trust must be an absolute regular file only this account or root can change."""
+    if not os.path.isabs(path):
+        raise Refused("NODE_EXTRA_CA_CERTS must be an absolute path")
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        raise Refused(f"NODE_EXTRA_CA_CERTS {path!r} is not readable: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise Refused(f"NODE_EXTRA_CA_CERTS {path!r} is not a regular file")
+    if info.st_uid not in {os.getuid(), 0} or info.st_mode & (
+        stat.S_IWGRP | stat.S_IWOTH
+    ):
+        raise Refused(
+            f"NODE_EXTRA_CA_CERTS {path!r} must be owned by this account or root and not group- or world-writable"
+        )
+
+
 def _sanitized_env() -> dict[str, str]:
     """Environment for every git/gh/fnox call, built from an allowlist with HOME pinned to the account."""
     env = {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
@@ -156,8 +175,8 @@ def _sanitized_env() -> dict[str, str]:
         if os.environ.get(name):
             env[name] = os.environ[name]
     ca = env.get("NODE_EXTRA_CA_CERTS")
-    if ca is not None and not os.path.isabs(ca):
-        raise Refused("NODE_EXTRA_CA_CERTS must be an absolute path")
+    if ca is not None:
+        _check_ca_bundle(ca)
     try:
         env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError as exc:
@@ -210,8 +229,12 @@ def _resolve_tool(name: str) -> str:
 
 
 def _tool_env(env: dict[str, str], tool: str) -> dict[str, str]:
-    """The credential-bearing env: PATH is the trusted tool's directory plus system directories only."""
-    return {**env, "PATH": f"{os.path.dirname(tool)}:/usr/bin:/bin"}
+    """The gh/fnox env: PATH is the trusted tool's directory plus system directories only, and no ssh agent."""
+    out = {**env, "PATH": f"{os.path.dirname(tool)}:/usr/bin:/bin"}
+    out.pop(
+        "SSH_AUTH_SOCK", None
+    )  # only git over ssh needs the agent; gh and fnox talk https
+    return out
 
 
 def _pin_host(cmd: Sequence[str]) -> list[str]:
@@ -502,6 +525,22 @@ def load_allowlist(path: Path = ALLOWLIST) -> dict:
             raise Refused(
                 f"{path.name}: {name!r} needs repository, tag_pattern and lease"
             )
+        pattern = entry["tag_pattern"]
+        if not (
+            isinstance(pattern, str)
+            and pattern.startswith("^")
+            and pattern.endswith("$")
+            and not pattern.endswith("\\$")
+        ):
+            raise Refused(
+                f"{path.name}: {name!r} tag_pattern must be a string anchored with ^ and $"
+            )
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise Refused(
+                f"{path.name}: {name!r} tag_pattern does not compile: {exc}"
+            ) from exc
     return repos
 
 

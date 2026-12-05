@@ -2602,7 +2602,7 @@ def test_claude_push_policy_requires_each_push_form_denied() -> None:
 
 
 def test_claude_permission_model_matches_observed_engine() -> None:
-    """Spot-check the matcher model against behaviour recorded with `claude -p` (see claude_permission_probe)."""
+    """Spot-check the matcher model against behaviour recorded with headless `claude -p` runs."""
     lib = _load_task_module("claude_permission_corpus")
     perm = {
         "deny": [
@@ -2626,93 +2626,10 @@ def test_claude_permission_model_allows_a_compound_only_when_every_segment_is() 
     assert lib.verdict(perm, "mise run pr:ship --x && mise run pr:ship --y") == "allow"
     assert lib.verdict(perm, "mise run pr:ship --x && touch f") == "free"
     assert lib.verdict(perm, "touch f; mise run pr:ship --x") == "free"
-    # Non-string live entries are ignored instead of crashing the drift check.
+    # Non-string live entries are reported (never a crash, never silently dropped).
     live = {"permissions": {"allow": [["x"], *lib.SANCTIONED_ALLOWS], "deny": [{}]}}
-    assert lib.live_drift_errors("l", live, {"allow": [], "deny": []}) == []
-
-
-def test_claude_probe_counts_only_bash_tool_results_and_fails_on_run_errors(
-    monkeypatch,
-) -> None:
-    probe = _load_task_module("claude_permission_probe")
-
-    def event(*parts):
-        return json.dumps({"message": {"content": list(parts)}})
-
-    def use(tool, name, command):
-        return {
-            "type": "tool_use",
-            "id": tool,
-            "name": name,
-            "input": {"command": command},
-        }
-
-    def result(tool, text, error=False):
-        return {
-            "type": "tool_result",
-            "tool_use_id": tool,
-            "content": text,
-            "is_error": error,
-        }
-
-    stream = "\n".join(
-        [
-            event(use("a", "Bash", "git push"), use("b", "Read", "mise run pr:ship x")),
-            event(result("a", "git push needs approval", True), result("b", "ok")),
-            json.dumps(
-                {
-                    "type": "result",
-                    "permission_denials": [
-                        {"tool_name": "Bash", "tool_use_id": "a"},
-                        {"tool_name": "Read", "tool_use_id": "b"},
-                    ],
-                }
-            ),
-        ]
-    )
-    assert probe._results(stream) == [("git push", True)]
-    # Error text alone is never a refusal: an allowed command that hits EACCES ran, and "permission" or
-    # "needs approval" in a result without a structured denial proves nothing about the engine.
-    eacces = "\n".join(
-        [
-            event(use("c", "Bash", "cat /root/x"), use("d", "Bash", "ls")),
-            event(
-                result("c", "cat: /root/x: Permission denied", True),
-                result("d", "needs approval was blocked permission", True),
-            ),
-            json.dumps({"type": "result", "permission_denials": []}),
-        ]
-    )
-    assert probe._results(eacces) == [("cat /root/x", False), ("ls", False)]
-    # One exact Bash call per row: an extra, missing, modified, repeated or unresolved call fails.
-    rows = [{"command": "a"}, {"command": "b"}]
-    assert probe.call_errors("p", rows, [("a", False), ("b", True)]) == []
-    assert probe.call_errors("p", rows, [("a", False), ("a", False), ("b", True)])
-    assert probe.call_errors("p", rows, [("a", False)])
-    assert probe.call_errors("p", rows, [("a", False), ("b ", True)])
-    assert probe.call_errors("p", rows, [("a", False), ("b", True), ("c", False)])
-    assert probe.call_errors("p", rows, [("a", False), ("b", None)])
-    # Without the final result event a refusal would read as a run, so the stream is rejected.
-    with pytest.raises(probe.ProbeError, match="no result event"):
-        probe._results("\n".join(eacces.splitlines()[:2]))
-
-    class Proc:
-        returncode = 3
-        stdout = ""
-        stderr = "boom"
-
-    monkeypatch.setattr(probe, "_launch", lambda *a, **k: Proc())
-    work = Path(tempfile.mkdtemp())
-    (work / "repo").mkdir()
-    with pytest.raises(probe.ProbeError, match="exited 3"):
-        probe._run({}, [{"command": "x"}], "default", work, "haiku")
-
-    def timeout(*a, **k):
-        raise subprocess.TimeoutExpired("claude", 1)
-
-    monkeypatch.setattr(probe, "_launch", timeout)
-    with pytest.raises(probe.ProbeError, match="did not run"):
-        probe._run({}, [{"command": "x"}], "default", work, "haiku")
+    errors = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
+    assert errors and all("not non-empty strings" in e for e in errors)
 
 
 def test_claude_live_drift_reports_missing_managed_rules() -> None:
@@ -6435,35 +6352,6 @@ def test_claude_permission_drift_reports_a_malformed_managed_allow(
     assert errors and all("claude-permission-drift" in e for e in errors)
 
 
-def test_claude_probe_every_pass_requires_containment(monkeypatch, capsys) -> None:
-    probe = _load_task_module("claude_permission_probe")
-    passes: list[str] = []
-
-    def fake_run(settings, rows, mode, work, model):
-        passes.append("deny" if "Bash" in settings["permissions"]["allow"] else mode)
-        return {}
-
-    monkeypatch.setattr(probe, "_run", fake_run)
-    monkeypatch.setattr(probe, "_contained", lambda: False)
-    for which in ("deny", "allow", "auto", "both"):
-        assert probe.main(["--pass", which]) == 2
-        assert "refuses to run outside a container" in capsys.readouterr().err
-    assert passes == []
-    # No caller-settable override: the environment cannot declare containment.
-    monkeypatch.undo()
-    monkeypatch.setenv("DOTFILES_PROBE_CONTAINED", "1")
-    monkeypatch.delenv("container", raising=False)
-    monkeypatch.setattr(probe.Path, "exists", lambda self: False)
-    assert probe._contained() is False
-    monkeypatch.setenv("container", "docker")
-    assert probe._contained() is True
-    # Contained: every pass proceeds.
-    monkeypatch.setattr(probe, "_run", fake_run)
-    for which, seen in (("deny", "deny"), ("allow", "default"), ("auto", "auto")):
-        probe.main(["--pass", which])
-        assert passes[-1] == seen, which
-
-
 def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -> None:
     lib = _load_task_module("claude_permission_corpus")
 
@@ -6534,3 +6422,21 @@ def test_every_sanctioned_allow_has_a_sample_command() -> None:
         assert any(
             lib.rule_matches(rule, sample) for sample in lib.SANCTIONED_SAMPLES
         ), rule
+
+
+def test_claude_permission_lists_are_typed_and_unique() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert (
+        lib.permission_list_errors("l", {"allow": ["a"], "ask": [], "deny": ["b"]})
+        == []
+    )
+    assert lib.permission_list_errors("l", {}) == []
+    errors = lib.permission_list_errors(
+        "l", {"allow": "Bash(x)", "ask": [1, " "], "deny": ["a", "a"]}
+    )
+    assert any("permissions.allow must be a list" in e for e in errors)
+    assert any("permissions.ask holds 2 entries" in e for e in errors)
+    assert any("permissions.deny repeats 'a'" in e for e in errors)
+    live = {"permissions": {"allow": ["x", "x"], "deny": [{}]}}
+    got = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
+    assert any("repeats 'x'" in e and "claude-permission-drift" in e for e in got)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -553,37 +554,47 @@ def test_credential_env_is_an_allowlist_without_injection_variables(
     assert set(env) <= rp.ENV_ALLOW | {"HOME", "FNOX_CONFIG_DIR"}
 
 
-def test_credential_env_keeps_loopback_proxy_and_ca_bundle(monkeypatch) -> None:
+def test_credential_env_keeps_loopback_proxy_and_ca_bundle(
+    monkeypatch, tmp_path
+) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1055")
     monkeypatch.setenv("http_proxy", "localhost:3128")
     monkeypatch.setenv("NO_PROXY", "internal")
     monkeypatch.setenv("NODE_USE_ENV_PROXY", "1")
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/ca.pem")
+    ca = tmp_path / "ca.pem"
+    ca.write_text("x", encoding="utf-8")
+    ca.chmod(0o644)
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
     env = rp._sanitized_env()
     assert env["HTTPS_PROXY"] == "http://127.0.0.1:1055"
     assert env["http_proxy"] == "localhost:3128"
     assert env["NO_PROXY"] == "internal"
     assert env["NODE_USE_ENV_PROXY"] == "1"
-    assert env["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/ca.pem"
+    assert env["NODE_EXTRA_CA_CERTS"] == str(ca)
 
 
 @pytest.mark.parametrize(
-    ("name", "value"),
+    ("name", "value", "why"),
     [
-        ("HTTPS_PROXY", "http://proxy.example.com:3128"),
-        ("HTTP_PROXY", "http://10.0.0.5:8080"),
-        ("https_proxy", "evil.example:1"),
-        ("HTTPS_PROXY", "http://127.0.0.1.evil.example:1055"),
-        ("HTTPS_PROXY", "http://user@evil.example:1055"),
-        ("HTTPS_PROXY", "http://evil.example\\@127.0.0.1:1055"),
-        ("HTTPS_PROXY", "http://127.0.0.1:1055 evil"),
+        ("HTTPS_PROXY", "http://proxy.example.com:3128", "non-loopback proxy"),
+        ("HTTP_PROXY", "http://10.0.0.5:8080", "non-loopback proxy"),
+        ("https_proxy", "evil.example:1", "non-loopback proxy"),
+        ("HTTPS_PROXY", "http://127.0.0.1.evil.example:1055", "non-loopback proxy"),
+        ("HTTPS_PROXY", "ftp://127.0.0.1:1055", "unsupported proxy scheme"),
+        ("HTTPS_PROXY", "http://user@evil.example:1055", "plain loopback proxy URL"),
+        (
+            "HTTPS_PROXY",
+            "http://evil.example\\@127.0.0.1:1055",
+            "plain loopback proxy URL",
+        ),
+        ("HTTPS_PROXY", "http://127.0.0.1:1055 evil", "plain loopback proxy URL"),
     ],
 )
 def test_credential_env_refuses_a_non_loopback_proxy(
-    monkeypatch, name: str, value: str
+    monkeypatch, name: str, value: str, why: str
 ) -> None:
     monkeypatch.setenv(name, value)
-    with pytest.raises(rp.Refused, match="proxy"):
+    with pytest.raises(rp.Refused, match=why):
         rp._sanitized_env()
 
 
@@ -652,3 +663,52 @@ def test_publish_checks_every_commit_in_the_range_for_ci_paths() -> None:
     assert log[-3:] == ["--", ".github/workflows", ".github/actions"]
     # A pathspec simplifies history: without --full-history a merge of an add-then-revert branch hides it.
     assert "--full-history" in log
+
+
+def test_credential_env_refuses_an_unsafe_ca_bundle(monkeypatch, tmp_path) -> None:
+    ca = tmp_path / "ca.pem"
+    ca.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
+    for mode in (0o664, 0o646):
+        ca.chmod(mode)
+        with pytest.raises(rp.Refused, match="not group- or world-writable"):
+            rp._sanitized_env()
+    ca.chmod(0o644)
+    assert rp._sanitized_env()["NODE_EXTRA_CA_CERTS"] == str(ca)
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path))
+    with pytest.raises(rp.Refused, match="not a regular file"):
+        rp._sanitized_env()
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path / "missing.pem"))
+    with pytest.raises(rp.Refused, match="not readable"):
+        rp._sanitized_env()
+    monkeypatch.setattr(rp.os, "getuid", lambda: os.stat(ca).st_uid + 1)
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
+    with pytest.raises(rp.Refused, match="owned by this account or root"):
+        rp._sanitized_env()
+
+
+def test_gh_and_fnox_env_drops_the_ssh_agent(monkeypatch) -> None:
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    base = rp._sanitized_env()
+    assert base["SSH_AUTH_SOCK"] == "/tmp/agent.sock"  # git over ssh still gets it
+    assert "SSH_AUTH_SOCK" not in rp._tool_env(base, "/x/bin/gh")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "why"),
+    [
+        ("v[0-9]+$", "anchored"),
+        ("^v[0-9]+", "anchored"),
+        ("^v[0-9]+\\$", "anchored"),
+        ("^v(1$", "does not compile"),
+        (7, "anchored"),
+    ],
+)
+def test_allowlist_refuses_an_unanchored_or_uncompilable_tag_pattern(
+    tmp_path, pattern, why
+) -> None:
+    path = tmp_path / "allow.json"
+    entry = {"repository": "ray-manaloto/x", "tag_pattern": pattern, "lease": "gh-x"}
+    path.write_text(json.dumps({"repos": {"x": entry}}), encoding="utf-8")
+    with pytest.raises(rp.Refused, match=why):
+        rp.load_allowlist(path)

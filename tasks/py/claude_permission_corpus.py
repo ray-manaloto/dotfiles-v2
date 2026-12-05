@@ -11,8 +11,8 @@ this module keeps it from returning:
   anchored push forms (wrappers x global git options x arguments) must all be denied.
 - `live_drift_errors`: the live `~/.claude/settings.json` must carry every managed allow, ask and deny rule.
 
-The model follows what `claude -p` was observed to do (`tasks/doctor/claude-permission-probe` re-checks it
-against the real engine): compound commands split on `&&`, `||`, `;`, `|`, `&` and newlines (a redirection such as `2>&1` is not a
+The model follows what `claude -p` was observed to do (a headless real-engine probe, shipped separately,
+re-checks it): compound commands split on `&&`, `||`, `;`, `|`, `&` and newlines (a redirection such as `2>&1` is not a
 separator, and every `$()` or backtick body is split and matched as its own commands); each part is matched
 raw and after leading `NAME=value` assignments and the wrappers `command`, `env`, `exec`, `nice`,
 `time`, `timeout N`, `nohup` and `xargs` are stripped; an absolute executable path matches by basename; `*` matches
@@ -290,6 +290,8 @@ _WRAP_PREFIXES = (
     "env HK=0 ",
     "env -u FOO ",
     "command ",
+    "exec ",
+    "xargs ",
     "cd /x && ",
     "/usr/bin/",
     "FOO=1 ",
@@ -338,9 +340,40 @@ def unanchored_deny_errors(label: str, permissions: dict) -> list[str]:
     return errors
 
 
+def permission_list_errors(
+    label: str, permissions: dict, check: str = "claude-permission-corpus"
+) -> list[str]:
+    """Each present allow/ask/deny list is a list of non-empty strings without repeats."""
+    errors = []
+    for kind in ("allow", "ask", "deny"):
+        rules = permissions.get(kind)
+        if rules is None:
+            continue
+        if not isinstance(rules, list):
+            errors.append(
+                f"{check}: {label}: permissions.{kind} must be a list of strings"
+            )
+            continue
+        bad = [r for r in rules if not isinstance(r, str) or not r.strip()]
+        if bad:
+            errors.append(
+                f"{check}: {label}: permissions.{kind} holds {len(bad)} entr"
+                f"{'y' if len(bad) == 1 else 'ies'} that are not non-empty strings"
+            )
+        seen: set[str] = set()
+        for rule in (r for r in rules if isinstance(r, str)):
+            if rule in seen:
+                errors.append(
+                    f"{check}: {label}: permissions.{kind} repeats {rule!r}; keep one copy"
+                )
+            seen.add(rule)
+    return errors
+
+
 def corpus_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
     """Every corpus row gets its recorded verdict and every generated push form is denied."""
-    errors = unanchored_deny_errors(label, permissions)
+    errors = permission_list_errors(label, permissions)
+    errors.extend(unanchored_deny_errors(label, permissions))
     fix = f"fix with `${{EDITOR:-vi}} {label}` or {CORPUS_PATH}"
     rows = corpus.get("commands")
     if not isinstance(rows, list) or not rows:
@@ -440,6 +473,9 @@ def live_drift_errors(
     errors = []
     found = live.get("permissions")
     live_perm: dict = found if isinstance(found, dict) else {}
+    errors.extend(
+        permission_list_errors(live_label, live_perm, "claude-permission-drift")
+    )
     for kind in ("deny", "ask", "allow"):
         have = live_perm.get(kind)
         have = (

@@ -185,7 +185,7 @@ jq -e '
   ([.permissions.allow[] | select(test("container:"))] | sort) ==
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
-  and ([.permissions.allow[] | select(test("^Bash\\((MISE_YES=1 )?mise( run)? ")) | select(test("container:sync") | not)
+  and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)
         | select(test("^Bash\\((MISE_YES=1 )?(mise run gate:slot -- )?mise run (pr:ship|pr:finish|proof:publish|release:tag) \\*\\)$") | not)] | length == 0)
   and (["Bash(mise run pr:ship *)","Bash(mise run proof:publish *)","Bash(mise run release:tag *)"]
     - .permissions.allow | length == 0)
@@ -926,7 +926,7 @@ hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in
 description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
 timeout = "30s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
-hint = "Apply the managed settings on this host with `mise dotfiles apply`; headless proof against the real engine: `python3 -I -B tasks/py/claude_permission_probe.py`."
+hint = "Apply the managed settings on this host with `mise dotfiles apply`."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"
