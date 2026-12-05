@@ -1813,7 +1813,7 @@ _APT_MIRROR_WORKFLOW_SHA256 = (
     "bb34edd9b193c9900ae4dee8c211c112ca0ba927b694e273a19d06c1e671ec43"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "d7fc606005ff05a38b5f6ccd6e9877d193d6cf7be8d1ab17736828da34810370"
+    "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
 )
 
 
@@ -2157,22 +2157,6 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: ci.yml's Build docker/ubuntu/Dockerfile step must pass APT_MIRROR_IMAGE from the resolve step"
         )
-    # A block_snapshot proof must start from empty mount caches, or a restored .deb stands in for
-    # the mirror and the proof no longer shows the mirror holds every package.
-    for s in (
-        s
-        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
-        for s in _workflow_job_steps(ci_txt, job)
-        if "buildkit-cache-dance@" in s["body"]
-    ):
-        if (
-            "!(github.event_name == 'workflow_dispatch' && inputs.block_snapshot)"
-            not in s.get("if", "")
-        ):
-            errors.append(
-                f"{label}: ci.yml's {s.get('name', 'buildkit-cache-dance')} step must be skipped on a "
-                "block_snapshot dispatch (restored .debs would stand in for the mirror)"
-            )
     # Allowlist backstop: the whole apt-mirror workflow (triggers, permissions, env, every job) and
     # ci.yml's resolve and build steps are pinned, so no edit (an `|| true`, a new trigger, a job
     # `if:`, a second push, another package, a forced policy or build-arg) slips past the checks above.
@@ -2197,6 +2181,94 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
                 "back to the snapshot, then update the pinned digest in tasks/py/doctor_checks.py"
             )
     return errors
+
+
+def check_ci_image_warnings(repo_root: Path) -> list[str]:
+    """Image Build stays warning-clean by construction (the live run is `mise run ci:warnings`).
+
+    Each needle below removed one recurring CI warning: a bare buildx build with no exporter
+    ("No output specified with docker-container driver"), actions/cache or buildkit-cache-dance
+    saving BuildKit mount stores that are empty on this image path ("Path Validation Error: Path(s)
+    specified in the action for caching do(es) not exist"), and uv hardlinking across the cache
+    mount's filesystem ("Failed to hardlink files").
+    """
+    label = "ci-image-warnings"
+    ci = repo_root / ".github" / "workflows" / "ci.yml"
+    dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
+    if not ci.is_file() or not dockerfile.is_file():
+        return [
+            f"{label}: .github/workflows/ci.yml or docker/ubuntu/Dockerfile is missing"
+        ]
+    text = ci.read_text(encoding="utf-8")
+    errors: list[str] = []
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    if "outputs: type=image,push=false" not in code:
+        errors.append(
+            f"{label}: the Build docker/ubuntu/Dockerfile step needs `outputs: type=image,push=false` "
+            "(buildx warns `No output specified with docker-container driver` otherwise)"
+        )
+    for needle in ("actions/cache", "buildkit-cache-dance"):
+        if needle in code:
+            errors.append(
+                f"{label}: ci.yml uses {needle}; the mirror-fed image build leaves its BuildKit mount "
+                "stores empty, so every save step warns `Path Validation Error` (the GHCR layer cache is the cache)"
+            )
+    for command in _joined_commands(code.splitlines()):
+        if re.search(r"docker (?:buildx )?build\b", command) and not re.search(
+            r"(?:^|\s)(?:--output\b|--load\b|--push\b|-o\b)", command
+        ):
+            errors.append(
+                f"{label}: ci.yml runs `{command.strip()}`; a build needs an explicit "
+                "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
+            )
+    docker_lines = [
+        line
+        for line in dockerfile.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    env_set = False
+    seen_install = False
+    for instruction in _joined_commands(docker_lines):
+        head = instruction.lstrip()
+        if head.upper().startswith("FROM "):
+            env_set = False
+        elif head.upper().startswith("ENV ") and "UV_LINK_MODE=copy" in head:
+            env_set = True
+        elif (
+            head.upper().startswith("RUN ")
+            and "uv-cache" in head
+            and re.search(r"\bmise\b.*\binstall\b", head)
+        ):
+            seen_install = True
+            before_install = re.split(r"\bmise\b[^&]*\binstall\b", head, maxsplit=1)[0]
+            if not env_set and not re.search(r"\bUV_LINK_MODE=copy\b", before_install):
+                errors.append(
+                    f"{label}: docker/ubuntu/Dockerfile's mise install RUN (the one mounting the uv cache) "
+                    "must set UV_LINK_MODE=copy in the same RUN before the install, or in an earlier ENV of "
+                    "its stage (the uv cache mount and the install target are different filesystems: "
+                    "`Failed to hardlink files`)"
+                )
+    if not seen_install:
+        errors.append(
+            f"{label}: docker/ubuntu/Dockerfile has no mise install RUN mounting the uv cache; update this check"
+        )
+    return errors
+
+
+def _joined_commands(lines: list[str]) -> list[str]:
+    """Logical commands: backslash-continued lines joined into one."""
+    commands: list[str] = []
+    current = ""
+    for line in lines:
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            current += stripped[:-1] + " "
+            continue
+        commands.append(current + stripped)
+        current = ""
+    if current:
+        commands.append(current)
+    return commands
 
 
 def check_image_build_cache(repo_root: Path) -> list[str]:
@@ -8999,6 +9071,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
     sub.add_parser("image-build-cache")
+    sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
@@ -9117,6 +9190,12 @@ def main(argv: list[str] | None = None) -> int:
             "apt-mirror-pin",
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
+        )
+    if args.cmd == "ci-image-warnings":
+        return _report(
+            "ci-image-warnings",
+            check_ci_image_warnings(repo_root),
+            "Image Build has an exporter, no mount-cache saves and UV_LINK_MODE=copy",
         )
     if args.cmd == "image-build-cache":
         return _report(
