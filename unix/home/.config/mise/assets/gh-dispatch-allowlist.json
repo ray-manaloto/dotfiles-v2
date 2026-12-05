@@ -1,0 +1,35 @@
+{
+  "$schema": "../../../../../schemas/gh-dispatch-allowlist.schema.json",
+  "repository": "ray-manaloto/dotfiles-v2",
+  "workflows": {
+    "openai-pr-review.yml": {
+      "ref_pattern": "^main$",
+      "inputs": {
+        "pr_number": { "pattern": "^[0-9]{1,7}$" },
+        "expected_head": { "pattern": "^[0-9a-f]{40}$" }
+      }
+    },
+    "apt-mirror.yml": {
+      "ref_pattern": "^main$",
+      "inputs": {}
+    },
+    "ci.yml": {
+      "ref_pattern": "^main$",
+      "inputs": {
+        "expected_sha": { "pattern": "^[0-9a-f]{40}$" },
+        "cache_export": { "pattern": "^(true|false)$" },
+        "block_snapshot": { "pattern": "^(true|false)$" },
+        "mount_cache_save": { "pattern": "^(true|false)$" },
+        "cold_image_build": { "pattern": "^(true|false)$" }
+      }
+    },
+    "snapshot-canary.yml": {
+      "ref_pattern": "^main$",
+      "inputs": {
+        "pin": { "pattern": "^[0-9]{8}T[0-9]{6}Z$" },
+        "warn_bps": { "pattern": "^[0-9]{1,12}$" },
+        "fail_bps": { "pattern": "^[0-9]{1,12}$" }
+      }
+    }
+  }
+}

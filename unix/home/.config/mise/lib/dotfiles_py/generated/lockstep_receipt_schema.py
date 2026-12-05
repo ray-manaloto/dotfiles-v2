@@ -11,19 +11,8 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    StringConstraints,
 )
-
-
-class LockstepTargetName(StrEnum):
-    """
-    A lock-step sync target.
-    """
-
-    MAC = "mac"
-    PC = "pc"
-    CTR_PC = "ctr-pc"
-    CTR_MAC = "ctr-mac"
-    VM = "vm"
 
 
 class LockstepTargetStatus(StrEnum):
@@ -38,7 +27,7 @@ class LockstepTargetStatus(StrEnum):
 
 class LockstepRunStatus(StrEnum):
     """
-    Outcome of a run: ok (all targets synced), partial (some target held), failed (a target failed), skipped (main CI was not green, nothing synced).
+    Outcome of a run: ok (every target synced or deliberately held), partial (every target held, nothing synced), failed (a target failed), skipped (main CI was not green, nothing synced).
     """
 
     OK = "ok"
@@ -98,23 +87,10 @@ class LockstepTargetResult(BaseModel):
     Why the target was held.
     """
     error: StrictStr | None = None
-
-
-class Targets(BaseModel):
+    retried: StrictStr | None = None
     """
-    Per-target results, keyed by target name; a target outside the run is absent.
+    Set when the target failed only on origin/<ref> drift and was retried once at the newer tip.
     """
-
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-    mac: LockstepTargetResult | None = None
-    pc: LockstepTargetResult | None = None
-    ctr_pc: Annotated[LockstepTargetResult | None, Field(alias="ctr-pc")] = None
-    ctr_mac: Annotated[LockstepTargetResult | None, Field(alias="ctr-mac")] = None
-    vm: LockstepTargetResult | None = None
 
 
 class LockstepReceipt(BaseModel):
@@ -155,9 +131,33 @@ class LockstepReceipt(BaseModel):
         StrictStr, Field(pattern="^[0-9]{8}T[0-9]{6}\\.[0-9]{9}[+-][0-9]{4}$")
     ]
     finished_unix_ns: Annotated[StrictInt, Field(ge=0)]
-    targets: Targets
+    targets: dict[
+        Annotated[
+            str,
+            StringConstraints(
+                pattern=r"^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$",
+                strict=True,
+            ),
+        ],
+        LockstepTargetResult,
+    ]
     """
-    Per-target results, keyed by target name; a target outside the run is absent.
+    Per-target results, keyed by target name (the five fixed targets or proj-<repo>); a target outside the run is absent.
+    """
+    held: (
+        list[
+            Annotated[
+                str,
+                StringConstraints(
+                    pattern=r"^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$",
+                    strict=True,
+                ),
+            ]
+        ]
+        | None
+    ) = None
+    """
+    Targets deliberately held by the pause switch and not synced; they do not stop a run from being ok.
     """
     synced_sha: StrictStr | None = None
     """

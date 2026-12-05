@@ -38,6 +38,26 @@ fi
 # resolves existing volumes before calling the driver, so a missing name
 # fails closed. A plain --mount creates an unlabelled volume on a miss.
 project_mount_options="volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
+# The git-only helper needs an image the daemon still has. The guest's own image ID can vanish (its tag was
+# repointed and the old image pruned), which used to kill the sync with "No such image" deep in the
+# transaction. Usage: project_helper_image <preferred-image> <docker command...>. Prints the first of the
+# guest's image, the project image tag, then the shared dotfiles-v2:dev tag that the daemon can inspect, or
+# fails early with the reason. The tag fallbacks are git-capable dotfiles-v2 images built from the same recipe.
+project_helper_image() {
+	local preferred="$1" candidate
+	shift
+	for candidate in "${preferred}" "dotfiles-v2:proj-${name#proj-}" "dotfiles-v2:dev"; do
+		if [[ -n ${candidate} ]] && "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2>&1; then
+			[[ ${candidate} == "${preferred}" ]] ||
+				echo "container:sync: guest image ${preferred:-unknown} is gone from the daemon; using ${candidate} for the git helper" >&2
+			printf '%s' "${candidate}"
+			return 0
+		fi
+	done
+	echo "container:sync: no helper image: guest image ${preferred:-unknown}, dotfiles-v2:proj-${name#proj-} and dotfiles-v2:dev are all missing on the daemon; run mise run container:up --project ${project_repo:-<owner>/<repo>} to rebuild (volumes are kept)" >&2
+	return 1
+}
+
 project_workspace_git() {
 	project_workspace_git_helper run "$@"
 }

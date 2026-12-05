@@ -1225,3 +1225,23 @@ def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
     assert "pr merge" not in f.log()
     assert "learn:record-review" not in f.log()
     assert "mise run pr:land" not in f.log()
+
+
+def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
+    args = type(
+        "A",
+        (),
+        {
+            "pr": 564,
+            "sha": "b" * 40,
+            "skip_openai_review": False,
+            "openai_review_reason": "",
+            "allow_openai_findings": False,
+        },
+    )()
+    with pytest.raises(pf.Fail) as err:
+        pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
+    assert (
+        "mise run gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
+        f"-f expected_head={'b' * 40}" in str(err.value)
+    )

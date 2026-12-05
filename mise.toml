@@ -186,8 +186,8 @@ jq -e '
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
   and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)
-        | select(test("^Bash\\((MISE_YES=1 )?(mise run gate:slot -- )?mise run (pr:ship|pr:finish|proof:publish|release:tag) \\*\\)$") | not)] | length == 0)
-  and (["Bash(mise run pr:ship *)","Bash(mise run proof:publish *)","Bash(mise run release:tag *)"]
+        | select(test("^Bash\\((MISE_YES=1 )?(mise run gate:slot -- )?mise run (pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch) \\*\\)$") | not)] | length == 0)
+  and (["Bash(mise run pr:ship *)","Bash(mise run proof:publish *)","Bash(mise run release:tag *)","Bash(mise run gh:dispatch *)","Bash(MISE_YES=1 mise run gh:dispatch *)"]
     - .permissions.allow | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
   and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)"]
