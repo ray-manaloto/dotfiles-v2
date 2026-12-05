@@ -53,6 +53,12 @@ def _publish_answers(**over):
         "rev-parse HEAD": (0, SHA + "\n", ""),
         "ls-remote": (0, "", ""),
         "--git-path hooks/pre-push": (0, f"{HOOK}\n", ""),
+        "graphql": (
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"nodes":[]}}}}',
+            "",
+        ),
+        "/rules/branches/": (0, "[]", ""),
     }
     base.update(over)
     return base
@@ -202,7 +208,7 @@ def test_publish_refuses_local_hooks_path() -> None:
 
 
 def test_publish_refuses_branch_ruleset() -> None:
-    answers = {"/rules/branches/": (0, '[{"type":"update"}]', ""), **_publish_answers()}
+    answers = _publish_answers(**{"/rules/branches/": (0, '[{"type":"update"}]', "")})
     with pytest.raises(rp.Refused, match="ruleset"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
@@ -235,7 +241,7 @@ def test_publish_compares_ci_trees_against_the_fetched_default_tip() -> None:
     run = FakeRun(_publish_answers())
     rp.publish("/w", "g17-proof", run=run)
     diff = next(c for c in run.calls if "--no-renames" in c)
-    assert "FETCH_HEAD" in diff and SHA in diff
+    assert "refs/proof-publish/base" in diff and SHA in diff
     assert not any("..." in part for part in diff)
     assert diff[-3:] == ["--", ".github/workflows", ".github/actions"]
 
@@ -369,3 +375,32 @@ def test_release_tag_keeps_the_allowlisted_token_on_guests(monkeypatch) -> None:
         assert env is not None
         assert env["DOTFILES_GH_TOKEN_OVERRIDE"] == "1"
         assert not {"GH_CONFIG_DIR", "SSL_CERT_FILE"} & set(env)
+
+
+def test_publish_refuses_when_ruleset_lookup_fails_even_with_404() -> None:
+    answers = _publish_answers(
+        **{"/rules/branches/": (1, "", "gh: Not Found (HTTP 404)")}
+    )
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+@pytest.mark.parametrize(
+    "graphql",
+    [
+        (
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"nodes":[{"pattern":"*-proof"}]}}}}',
+            "",
+        ),
+    ],
+)
+def test_publish_refuses_a_branch_matching_a_legacy_protection_pattern(graphql) -> None:
+    with pytest.raises(rp.Refused, match="legacy branch protection"):
+        rp.publish("/w", "g17-proof", run=FakeRun(_publish_answers(graphql=graphql)))
+
+
+@pytest.mark.parametrize("graphql", [(1, "", "HTTP 502"), (0, "not json", "")])
+def test_publish_fails_closed_when_legacy_protection_is_unreadable(graphql) -> None:
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish("/w", "g17-proof", run=FakeRun(_publish_answers(graphql=graphql)))

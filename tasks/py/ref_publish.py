@@ -14,6 +14,7 @@ an agent legitimately needs a ref on origin:
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import pwd
@@ -170,17 +171,47 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
             f"cannot tell whether {branch!r} is protected on {repo} (fail closed): {probe.stderr.strip()[:200]}"
         )
 
+    # The rules endpoint answers 200 with [] for a branch that does not exist yet, so any failure is unknown
+    # coverage and refuses (fail closed); a 404 is not an absence of rules.
     rules = run(["gh", "api", f"repos/{repo}/rules/branches/{branch}"], check=False)
-    if (
-        rules.returncode != 0
-        and "Not Found" not in rules.stderr
-        and "404" not in rules.stderr
-    ):
+    if rules.returncode != 0:
         raise Refused(
             f"cannot read branch rulesets for {branch!r} on {repo} (fail closed): {rules.stderr.strip()[:200]}"
         )
-    if rules.returncode == 0 and rules.stdout.strip() not in {"", "[]"}:
+    if rules.stdout.strip() not in {"[]"}:
         raise Refused(f"{branch!r} is covered by a branch ruleset on {repo}")
+    # Legacy branch protection rules match name patterns, so they also cover a branch that does not exist yet.
+    legacy = run(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            "query=query($o:String!,$n:String!){repository(owner:$o,name:$n){"
+            "branchProtectionRules(first:100){nodes{pattern}}}}",
+            "-f",
+            f"o={repo.split('/', 1)[0]}",
+            "-f",
+            f"n={repo.split('/', 1)[1]}",
+        ],
+        check=False,
+    )
+    try:
+        nodes = json.loads(legacy.stdout)["data"]["repository"][
+            "branchProtectionRules"
+        ]["nodes"]
+        patterns = [str(n["pattern"]) for n in nodes]
+    except ValueError, KeyError, TypeError:
+        patterns = None
+    if legacy.returncode != 0 or patterns is None:
+        raise Refused(
+            f"cannot read legacy branch protection rules on {repo} (fail closed): {legacy.stderr.strip()[:200]}"
+        )
+    for pattern in patterns:
+        if fnmatch.fnmatchcase(branch, pattern):
+            raise Refused(
+                f"{branch!r} matches the legacy branch protection rule {pattern!r} on {repo}"
+            )
     head = run(["git", "-C", top, "rev-parse", "HEAD"]).stdout.strip()
     if run(
         ["git", "-C", top, "config", "--local", "--get", "core.hooksPath"], check=False
@@ -188,8 +219,18 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         raise Refused(
             "this checkout sets a local core.hooksPath; proof:publish keeps the pre-push hooks on and refuses to run"
         )
+    # Fetch into a private ref (not FETCH_HEAD, which any concurrent fetch in this worktree overwrites).
+    base_ref = "refs/proof-publish/base"
     run(
-        ["git", "-C", top, "fetch", "--quiet", "origin", f"refs/heads/{default_branch}"]
+        [
+            "git",
+            "-C",
+            top,
+            "fetch",
+            "--quiet",
+            "origin",
+            f"+refs/heads/{default_branch}:{base_ref}",
+        ]
     )
     touched = [
         t
@@ -202,7 +243,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 "--name-only",
                 "--no-renames",
                 "-z",
-                "FETCH_HEAD",
+                base_ref,
                 head,
                 "--",
                 ".github/workflows",

@@ -91,13 +91,13 @@ def _results(stream: str) -> dict[str, bool]:
                     word in lowered
                     for word in ("permission", "needs approval", "was blocked")
                 )
-                if "STUB-RAN" in text or not errored:
+                if "STUB-RAN" in text:
                     refused[command] = False
-                elif denied:
+                elif errored and denied:
                     refused[command] = True
                 else:
-                    # A tool error that is neither a permission refusal nor a stub run (command not found,
-                    # shell failure) proves nothing about the rules.
+                    # Only the stub marker proves a run and only a permission refusal proves a block; an empty
+                    # result or any other tool error (command not found, shell failure) proves nothing.
                     refused.pop(command, None)
     return refused
 

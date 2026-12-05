@@ -302,6 +302,42 @@
       "verdict": "deny"
     },
     {
+      "command": "bash -lc 'git -C /x push origin topic'",
+      "verdict": "deny"
+    },
+    {
+      "command": "zsh -c 'git -c core.hooksPath=/dev/null push'",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise exec node@22 -- git -C /x push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "eval 'git -C /x push'",
+      "verdict": "deny"
+    },
+    {
+      "command": "sudo git -C /x push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "env git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "env git -C /x push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "env FOO=1 git -C /x push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "env git log --grep push",
+      "verdict": "free"
+    },
+    {
       "command": "env --unset=FOO git push origin x",
       "verdict": "deny"
     },
