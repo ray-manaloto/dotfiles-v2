@@ -614,6 +614,34 @@
     {
       "command": "gh -R x pr merge 5 --admin --merge",
       "verdict": "deny"
+    },
+    {
+      "command": "gh release -R o/r create v1",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh pr -R o/r merge 5 --admin",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh workflow -R o/r run w",
+      "verdict": "deny"
+    },
+    {
+      "command": "MISE_YES=1 GH_HOST=evil.example gh pr view 5",
+      "verdict": "deny"
+    },
+    {
+      "command": "env -i GH_HOST=evil.example gh pr view 5",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run pr:ship --title \"GH_HOST=x harmless\"",
+      "verdict": "allow"
+    },
+    {
+      "command": "MISE_YES=1 mise run gate:slot -- mise run pr:ship --title \"gate:slot -- git x\"",
+      "verdict": "allow"
     }
   ],
   "known_gaps": [
@@ -631,6 +659,26 @@
       "command": "python3 -c \"import subprocess; subprocess.run(['git', 'push'])\"",
       "verdict": "free",
       "reason": "Rules match the command line only. Interpreter-wrapped pushes are caught by the dcg ship_protocol pack and the hk pre-push gate, not by permissions."
+    },
+    {
+      "command": "mise run gate:slot --timeout 60 -- git push",
+      "verdict": "free",
+      "reason": "A glob cannot tell a flag before `--` from `--` inside a sanctioned pr:ship argument, so the settings layer leaves it free; tasks/gate/slot (gate_slot.py publish_reason) refuses the payload with exit 2."
+    },
+    {
+      "command": "mise run gate:slot --label x -- git push origin topic",
+      "verdict": "free",
+      "reason": "A glob cannot tell a flag before `--` from `--` inside a sanctioned pr:ship argument, so the settings layer leaves it free; tasks/gate/slot (gate_slot.py publish_reason) refuses the payload with exit 2."
+    },
+    {
+      "command": "MISE_YES=1 mise run gate:slot --timeout 60 -- bash -c 'git push'",
+      "verdict": "free",
+      "reason": "A glob cannot tell a flag before `--` from `--` inside a sanctioned pr:ship argument, so the settings layer leaves it free; tasks/gate/slot (gate_slot.py publish_reason) refuses the payload with exit 2."
+    },
+    {
+      "command": "'git' push",
+      "verdict": "free",
+      "reason": "Quote and backslash forms such as `'git' push`, `g\\it push`, `git submodule foreach`, `git rebase --exec` and a GIT_CONFIG_KEY alias are not matchable by a glob; the pre-push hook (review-receipts) and dcg are the layer that stops them."
     }
   ]
 }
