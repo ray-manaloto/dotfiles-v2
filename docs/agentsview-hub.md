@@ -33,7 +33,7 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
   and runs them only on exact equality: the probe (up to four binary identities) and
   `serve --op targets|manifest|archive` for the cached or PATH binary. The install
   script (which unpacks and runs an uploaded binary) and everything else exit 77 with a
-  `refused` line on stderr. The Mac must therefore keep `agentsview` on its
+  `refused` line on stderr. The Mac must therefore keep `agentsview` on its <!-- env-policy: ok the hub binary lives on one machine, a mechanism -->
   non-interactive `PATH` with a matching protocol version; the probe prefers it to an
   upload. If a hub upgrade ever needs a fresh upload, install that binary on the Mac
   yourself, then re-pull. After editing the templates for a new AgentsView version,

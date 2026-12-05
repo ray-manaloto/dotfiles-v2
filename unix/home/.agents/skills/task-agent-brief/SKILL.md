@@ -147,7 +147,7 @@ the manual sync steps yourself; see "Lock-step sync" in `docs/shipping/lockstep-
 
 Keep out of committed files: secrets, private hostnames, `/Users` paths. Never print
 env vars or secrets, use `set -x`, mutate mise install dirs (set `MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0` in probes), bypass hooks with
-`--no-verify`, or weaken a safety setting. Commit only; propose live host or settings changes to the lead.
+`--no-verify`, or weaken a safety setting. Commit only; propose live machine or settings changes to the lead.
 
 ## Reporting to a Claude tab
 

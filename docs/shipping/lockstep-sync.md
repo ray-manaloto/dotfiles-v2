@@ -12,7 +12,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
-  `container:up` removes or stops a guest only when it is idle, and closes the check-then-remove race by pausing it first.
+  `container:up` removes or stops a guest if and only if it is idle, and closes the check-then-remove race by pausing it first.
   It counts `docker exec` IDs and Tailscale SSH login processes (`docker top`); when any exist it defers instead: the guest keeps
   running, `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir
   (shown by `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next `ctr-pc` / `ctr-mac` run retry
@@ -22,7 +22,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   cannot accept or spawn an SSH login. The sessions are counted again while paused; a session that appeared leads to
   unpause and defer, and only a still-idle guest is removed (project guests: stopped). Every error path retries the
   unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
-  refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed).
+  refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed). <!-- env-policy: ok a paused guest is a sync mechanism, not a rule -->
   Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
   `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
   `container:up` between the pause and the removal leaves the guest paused (`docker unpause <id>`). While paused the
@@ -54,7 +54,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
 - **Doctor:** the warn-only `lockstep-sync` check warns when the last all-target sync is more than
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
-  stays silent on a host that never ran `sync:all`.
+  stays silent on a machine that never ran `sync:all`.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,

@@ -315,6 +315,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.env-policy-language]
+description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/env_policy_language_lint.py"
+hint = "Rewrite the flagged line as one environment-neutral rule, or keep a real technical difference as a mechanism and mark the line `env-policy: ok <reason>`. See `docs/project-containers.md` Parity classes (D103)."
+
 [doctor.checks.image-build-cache]
 description = "CI Image Build reads the per-arch GHCR layer cache; only image-build-export (main push or cache_export dispatch) writes it, with mode=max and ignore-error=true"
 timeout = "60s"
@@ -800,7 +806,7 @@ hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.p
 description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
-hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
+hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
