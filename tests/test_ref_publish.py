@@ -125,6 +125,16 @@ def test_publish_refuses_protected_and_unknown_protection() -> None:
         )
 
 
+@pytest.mark.parametrize("out", ["", "null\n", "True\n", "yes\n"])
+def test_publish_treats_anything_but_an_explicit_false_as_protected(out) -> None:
+    with pytest.raises(rp.Refused, match="protected"):
+        rp.publish(
+            "/w",
+            "g17-proof",
+            run=FakeRun(_publish_answers(**{"--jq .protected": (0, out, "")})),
+        )
+
+
 def test_publish_refuses_non_fast_forward() -> None:
     answers = _publish_answers(
         **{
@@ -554,23 +564,19 @@ def test_credential_env_is_an_allowlist_without_injection_variables(
     assert set(env) <= rp.ENV_ALLOW | {"HOME", "FNOX_CONFIG_DIR"}
 
 
-def test_credential_env_keeps_loopback_proxy_and_ca_bundle(
-    monkeypatch, tmp_path
+def test_credential_env_keeps_loopback_proxy_and_drops_node_variables(
+    monkeypatch,
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1055")
     monkeypatch.setenv("http_proxy", "localhost:3128")
     monkeypatch.setenv("NO_PROXY", "internal")
     monkeypatch.setenv("NODE_USE_ENV_PROXY", "1")
-    ca = tmp_path / "ca.pem"
-    ca.write_text("x", encoding="utf-8")
-    ca.chmod(0o644)
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/ca.pem")
     env = rp._sanitized_env()
     assert env["HTTPS_PROXY"] == "http://127.0.0.1:1055"
     assert env["http_proxy"] == "localhost:3128"
     assert env["NO_PROXY"] == "internal"
-    assert env["NODE_USE_ENV_PROXY"] == "1"
-    assert env["NODE_EXTRA_CA_CERTS"] == str(ca)
+    assert not [k for k in env if k.startswith("NODE_")]
 
 
 @pytest.mark.parametrize(
@@ -595,12 +601,6 @@ def test_credential_env_refuses_a_non_loopback_proxy(
 ) -> None:
     monkeypatch.setenv(name, value)
     with pytest.raises(rp.Refused, match=why):
-        rp._sanitized_env()
-
-
-def test_credential_env_refuses_a_relative_ca_bundle(monkeypatch) -> None:
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "ca.pem")
-    with pytest.raises(rp.Refused, match="absolute path"):
         rp._sanitized_env()
 
 
@@ -663,28 +663,6 @@ def test_publish_checks_every_commit_in_the_range_for_ci_paths() -> None:
     assert log[-3:] == ["--", ".github/workflows", ".github/actions"]
     # A pathspec simplifies history: without --full-history a merge of an add-then-revert branch hides it.
     assert "--full-history" in log
-
-
-def test_credential_env_refuses_an_unsafe_ca_bundle(monkeypatch, tmp_path) -> None:
-    ca = tmp_path / "ca.pem"
-    ca.write_text("x", encoding="utf-8")
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
-    for mode in (0o664, 0o646):
-        ca.chmod(mode)
-        with pytest.raises(rp.Refused, match="not group- or world-writable"):
-            rp._sanitized_env()
-    ca.chmod(0o644)
-    assert rp._sanitized_env()["NODE_EXTRA_CA_CERTS"] == str(ca)
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path))
-    with pytest.raises(rp.Refused, match="not a regular file"):
-        rp._sanitized_env()
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(tmp_path / "missing.pem"))
-    with pytest.raises(rp.Refused, match="not readable"):
-        rp._sanitized_env()
-    monkeypatch.setattr(rp.os, "getuid", lambda: os.stat(ca).st_uid + 1)
-    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", str(ca))
-    with pytest.raises(rp.Refused, match="owned by this account or root"):
-        rp._sanitized_env()
 
 
 def test_gh_and_fnox_env_drops_the_ssh_agent(monkeypatch) -> None:
