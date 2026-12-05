@@ -6900,6 +6900,12 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
                 .get("permissions", {})
                 .get("allow", [])
             )
+            if not isinstance(managed_allow, list) or not all(
+                isinstance(rule, str) for rule in managed_allow
+            ):
+                return [
+                    "claude-permission-drift: managed permissions.allow must be a list of strings"
+                ], ""
             sanctioned = _load_permission_corpus().SANCTIONED_ALLOWS
         except (OSError, ImportError, ValueError, AttributeError) as exc:
             return [

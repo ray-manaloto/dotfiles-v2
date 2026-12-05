@@ -19,6 +19,10 @@ directory, so a deny row that regressed finds no gh login, ssh key, git credenti
 no remote. This is not an OS sandbox: an absolute path to a real file is still readable. The OS-enforced sandbox is
 tracked as a must-fix before this probe runs in guests (see the PR body).
 
+Containment gate (advisory F1): the deny pass grants a blanket `Bash` allow, so it refuses to run outside a
+container (`/.dockerenv`, `container=docker`) or an explicit `DOTFILES_PROBE_CONTAINED=1` sandbox. On a bare host
+the default `both` runs only the allow and auto passes, and `--pass deny` exits 2. Run the deny pass in a guest.
+
 Exit 0 when every observed outcome equals the corpus verdict; 1 on any mismatch; 2 when claude cannot run (launch
 failure, timeout, nonzero exit or no Bash tool results).
 The result is read from the tool results, never from the model's summary.
@@ -171,6 +175,15 @@ def _launch(claude, settings_file, mode, model, lines, workdir, env):
     )
 
 
+def _contained() -> bool:
+    """True inside a container or an explicitly declared sandbox, where a regressed deny cannot touch the host."""
+    return (
+        Path("/.dockerenv").exists()
+        or os.environ.get("container") == "docker"  # noqa: SIM112
+        or os.environ.get("DOTFILES_PROBE_CONTAINED") == "1"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -187,6 +200,18 @@ def main(argv: list[str] | None = None) -> int:
         help="both = deny, allow and auto",
     )
     args = parser.parse_args(argv)
+    run_deny = args.which in {"deny", "both"}
+    if run_deny and not _contained():
+        if args.which == "deny":
+            sys.stderr.write(
+                "claude-permission-probe: the deny pass grants blanket Bash access and refuses to run outside a "
+                "container; run it in a guest (container=docker or DOTFILES_PROBE_CONTAINED=1)\n"
+            )
+            return 2
+        sys.stderr.write(
+            "claude-permission-probe: skipping the deny pass (no containment); allow and auto passes only\n"
+        )
+        run_deny = False
 
     permissions = json.loads(Path(args.settings).read_text(encoding="utf-8"))[
         "permissions"
@@ -206,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         repo = work / "repo"
         repo.mkdir()
         passes = []
-        if args.which in {"deny", "both"}:
+        if run_deny:
             blanket = {
                 **permissions,
                 "allow": [*permissions.get("allow", []), "Bash"],

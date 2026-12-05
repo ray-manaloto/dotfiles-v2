@@ -28,7 +28,6 @@ from pathlib import Path
 CORPUS_PATH = "unix/home/.config/mise/assets/claude-permission-corpus.json"
 VERDICTS = frozenset({"deny", "ask", "allow", "free"})
 
-_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\||&|\n)\s*")
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 _WRAPPERS = frozenset(
     {"command", "env", "exec", "nice", "time", "timeout", "nohup", "xargs"}
@@ -36,7 +35,38 @@ _WRAPPERS = frozenset(
 
 
 def _split(command: str) -> list[str]:
-    parts = (p.strip().strip("()").strip() for p in _SPLIT.split(command))
+    """Split on shell operators (`&&`, `||`, `;`, `|`, `&`, newline) outside quotes and escapes, keeping raw text."""
+    segments: list[str] = []
+    current: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            current.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(command):
+                i += 1
+                current.append(command[i])
+            elif ch == quote:
+                quote = ""
+        elif ch == "\\" and i + 1 < len(command):
+            current.append(ch)
+            i += 1
+            current.append(command[i])
+        elif ch in "'\"":
+            quote = ch
+            current.append(ch)
+        elif ch in "&|;\n":
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    if quote:  # unbalanced quote: unknown grouping, so split on every operator (over-matches, fails safe)
+        segments = re.split(r"&&|\|\||;|\||&|\n", command)
+    else:
+        segments.append("".join(current))
+    parts = (p.strip().strip("()").strip() for p in segments)
     return [p for p in parts if p]
 
 
@@ -243,6 +273,13 @@ SANCTIONED_ALLOWS = (
     "Bash(mise run proof:publish *)",
     "Bash(mise run release:tag *)",
 )
+# Representative argument forms; each must receive an effective allow verdict under the live rules.
+SANCTIONED_SAMPLES = (
+    "mise run pr:ship --body-file /tmp/body.md",
+    "MISE_YES=1 mise run pr:ship --title t --body-file /tmp/body.md",
+    "mise run proof:publish --worktree /w --branch g17-proof",
+    "mise run release:tag --repo shipkit --tag v1.0.0",
+)
 
 
 def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
@@ -261,17 +298,12 @@ def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
                     f"claude-permission-corpus: {live_label}: permissions.{kind} lacks managed rule {rule!r}; "
                     "apply the managed settings on this host (`mise dotfiles apply`)"
                 )
-    allowed = live_perm.get("allow")
-    allowed = (
-        {r for r in allowed if isinstance(r, str)}
-        if isinstance(allowed, list)
-        else set()
-    )
     errors.extend(
-        f"claude-permission-drift: {live_label}: lacks sanctioned allow {rule!r}; without it every "
-        "publish asks the owner to approve it. Apply the managed settings on this host (`mise dotfiles apply`)"
-        for rule in SANCTIONED_ALLOWS
-        if rule not in allowed
+        f"claude-permission-drift: {live_label}: the sanctioned publish `{sample}` is not effectively "
+        f"allowed (verdict {verdict(live_perm, sample)!r}; a missing allow or an overriding ask or deny). "
+        "Apply the managed settings on this host (`mise dotfiles apply`)"
+        for sample in SANCTIONED_SAMPLES
+        if verdict(live_perm, sample) != "allow"
     )
     errors.extend(unanchored_deny_errors(live_label, live_perm))
     return errors

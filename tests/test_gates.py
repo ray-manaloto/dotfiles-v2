@@ -2694,8 +2694,21 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
     assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
     assert any("opens with `*`" in e for e in errors)
-    assert any("lacks sanctioned allow 'Bash(mise run pr:ship *)'" in e for e in errors)
+    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
     assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
+    # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
+    overridden = {**managed, "ask": ["Bash(mise run pr:ship *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)
+    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+
+
+def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert lib._split("rg 'a && git push' docs") == ["rg 'a && git push' docs"]
+    assert lib._split(r"echo a\;b") == [r"echo a\;b"]
+    assert lib._split('echo "x;y" ; ls') == ['echo "x;y"', "ls"]
+    assert lib._split("echo ok && git push x") == ["echo ok", "git push x"]
+    assert lib._split("echo 'open && git push x") == ["echo 'open", "git push x"]
 
 
 @pytest.mark.parametrize(
@@ -6363,3 +6376,36 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
                 "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
             )
         ), extra
+
+
+@pytest.mark.parametrize("allow", [None, "Bash(mise run pr:ship *)", [1, 2]])
+def test_claude_permission_drift_reports_a_malformed_managed_allow(
+    tmp_path, allow
+) -> None:
+    mod = _load_task_module("doctor_checks")
+    managed = tmp_path / "unix/home/.config/mise/assets/claude/settings-common.json"
+    managed.parent.mkdir(parents=True)
+    managed.write_text(json.dumps({"permissions": {"allow": allow}}), encoding="utf-8")
+    errors, _ = mod.check_claude_permission_drift(tmp_path)
+    assert errors and all("claude-permission-drift" in e for e in errors)
+
+
+def test_claude_probe_deny_pass_requires_containment(monkeypatch, capsys) -> None:
+    probe = _load_task_module("claude_permission_probe")
+    passes: list[str] = []
+
+    def fake_run(settings, rows, mode, work, model):
+        passes.append("deny" if "Bash" in settings["permissions"]["allow"] else mode)
+        return {}
+
+    monkeypatch.setattr(probe, "_contained", lambda: False)
+    monkeypatch.setattr(probe, "_run", fake_run)
+    assert probe.main(["--pass", "deny"]) == 2
+    assert "refuses to run outside a container" in capsys.readouterr().err
+    assert passes == []
+    probe.main(["--pass", "both"])
+    assert "skipping the deny pass" in capsys.readouterr().err
+    assert "deny" not in passes
+    monkeypatch.setattr(probe, "_contained", lambda: True)
+    probe.main(["--pass", "deny"])
+    assert passes[-1] == "deny"

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,10 +17,17 @@ rp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rp)
 
 SHA = "a" * 40
-_HOOK_DIR = Path(tempfile.mkdtemp(prefix="ref-publish-hooks-"))
-HOOK = _HOOK_DIR / "pre-push"
-HOOK.write_text("#!/bin/sh\nexit 0\n")
-HOOK.chmod(0o755)
+HOOK = Path("/nonexistent/pre-push")  # replaced per session by the _hook fixture
+
+
+@pytest.fixture(autouse=True)
+def _hook(tmp_path_factory, monkeypatch):
+    global HOOK
+    hook = tmp_path_factory.mktemp("ref-publish-hooks") / "pre-push"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    HOOK = hook
+    monkeypatch.setattr(rp, "_resolve_tool", lambda name: f"/trusted/bin/{name}")
 
 
 class FakeRun:
@@ -367,10 +374,10 @@ def test_release_tag_keeps_the_allowlisted_token_on_guests(monkeypatch) -> None:
             "--jq .sha": (0, "b" * 40 + "\n", ""),
         }
     )
-    try:
-        rp.tag(key, "v1.0.0", SHA, run=run, token="lease-token")
-    except rp.Refused:
+    if not re.fullmatch(rp.load_allowlist()[key]["tag_pattern"], "v1.0.0"):
         pytest.skip("allowlist tag pattern differs from the sample name")
+    rp.tag(key, "v1.0.0", SHA, run=run, token="lease-token")
+    assert all(call[0] == "/trusted/bin/gh" for call in run.calls)
     for env in run.envs:
         assert env is not None
         assert env["DOTFILES_GH_TOKEN_OVERRIDE"] == "1"
@@ -414,3 +421,39 @@ def test_publish_fails_closed_when_there_are_more_than_one_page_of_legacy_rules(
         rp.publish(
             "/w", "g17-proof", run=FakeRun(_publish_answers(graphql=(0, page, "")))
         )
+
+
+def test_resolve_tool_refuses_a_path_outside_the_trusted_roots(monkeypatch) -> None:
+    monkeypatch.undo()  # the autouse stub would hide the real resolver
+    monkeypatch.setattr(rp, "_resolved", {})
+    monkeypatch.setattr(os, "access", lambda path, mode: True)
+    monkeypatch.setattr(
+        rp,
+        "_run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "/tmp/evil/gh\n", ""),
+    )
+    with pytest.raises(rp.Refused, match="trusted install roots"):
+        rp._resolve_tool("gh")
+
+
+def test_resolve_tool_accepts_the_mise_install_tree(monkeypatch) -> None:
+    monkeypatch.undo()
+    monkeypatch.setattr(rp, "_resolved", {})
+    home = rp._sanitized_env()["HOME"]
+    good = f"{home}/.local/share/mise/installs/gh/1/bin/gh"
+    monkeypatch.setattr(os, "access", lambda path, mode: True)
+    monkeypatch.setattr(os.path, "realpath", lambda p: p)
+    monkeypatch.setattr(
+        rp,
+        "_run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, good + "\n", ""),
+    )
+    assert rp._resolve_tool("gh") == good
+
+
+def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
+    run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
+    assert rp.mint_token("lease-x", run=run) == "tok"
+    assert run.calls[0][0] == "/trusted/bin/fnox"
+    env = run.envs[0]
+    assert env is not None and env["PATH"] == "/trusted/bin:/usr/bin:/bin"

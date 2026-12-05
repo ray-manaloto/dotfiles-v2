@@ -117,6 +117,51 @@ def _sanitized_env() -> dict[str, str]:
     return env
 
 
+_TRUSTED_MISE = ("/usr/local/bin/mise", "/opt/homebrew/bin/mise", ".local/bin/mise")
+_TRUSTED_ROOTS = (
+    ".local/share/mise",
+    "/opt/mise",
+    "/usr/local",
+    "/opt/homebrew",
+    "/usr",
+)
+_resolved: dict[str, str] = {}
+
+
+def _resolve_tool(name: str) -> str:
+    """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH."""
+    if name in _resolved:
+        return _resolved[name]
+    env = _sanitized_env()
+    home = env["HOME"]
+    mise = next(
+        (
+            c
+            for c in (c if c.startswith("/") else f"{home}/{c}" for c in _TRUSTED_MISE)
+            if os.access(c, os.X_OK)
+        ),
+        None,
+    )
+    if mise is None:
+        raise Refused(f"cannot find a trusted mise to locate {name}")
+    out = _run([mise, "which", name], env=env).stdout.strip()
+    real = os.path.realpath(out)
+    roots = [r if r.startswith("/") else f"{home}/{r}" for r in _TRUSTED_ROOTS]
+    if not (
+        os.path.isabs(real)
+        and os.access(real, os.X_OK)
+        and any(real.startswith(root.rstrip("/") + "/") for root in roots)
+    ):
+        raise Refused(f"{name} resolves to {real!r}, outside the trusted install roots")
+    _resolved[name] = real
+    return real
+
+
+def _tool_env(env: dict[str, str], tool: str) -> dict[str, str]:
+    """The credential-bearing env: PATH is the trusted tool's directory plus system directories only."""
+    return {**env, "PATH": f"{os.path.dirname(tool)}:/usr/bin:/bin"}
+
+
 def _pin_host(cmd: Sequence[str]) -> list[str]:
     """Every `gh api` call names github.com, so no inherited host override can redirect a credential."""
     cmd = list(cmd)
@@ -333,10 +378,11 @@ def load_allowlist(path: Path = ALLOWLIST) -> dict:
 
 
 def mint_token(lease: str, *, run: Runner = _run) -> str:
-    env = _sanitized_env()
+    fnox = _resolve_tool("fnox")
+    env = _tool_env(_sanitized_env(), fnox)
     out = run(
         [
-            "fnox",
+            fnox,
             "--non-interactive",
             "-c",
             str(Path(env["HOME"]) / FNOX_AGENTS_REL),
@@ -380,11 +426,16 @@ def tag(
         )
     repo = entry["repository"]
     token = token or mint_token(entry["lease"], run=run)
+    gh = _resolve_tool("gh")
     # The guest gh wrapper swaps GH_TOKEN for the mounted guest lease unless told to keep the allowlisted one.
-    env = {**_sanitized_env(), "GH_TOKEN": token, "DOTFILES_GH_TOKEN_OVERRIDE": "1"}
+    env = {
+        **_tool_env(_sanitized_env(), gh),
+        "GH_TOKEN": token,
+        "DOTFILES_GH_TOKEN_OVERRIDE": "1",
+    }
 
     def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-        return run(_pin_host(["gh", "api", *args]), env=env, check=check)
+        return run([gh, *_pin_host(["gh", "api", *args])[1:]], env=env, check=check)
 
     default_branch = api(f"repos/{repo}", "--jq", ".default_branch").stdout.strip()
     if sha is None:
