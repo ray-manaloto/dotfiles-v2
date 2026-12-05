@@ -9,11 +9,12 @@ walks the governed live files and fails on any key that nothing here renders.
 
 | Live file | Rendered from | Targets |
 | --- | --- | --- |
-| `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `config.toml`) | every target |
+| `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common,ui-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `config.toml`) | every target |
 | `~/.claude/settings.json` | `assets/claude/{hooks-preskill,ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only |
 | `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`) | every target |
 | `~/.claude.json` `mcpServers` (guests: `~/.claude/.claude.json`, because the image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`) | `assets/claude/mcp-browse.json`, `assets/claude/mcp-claude.json` | every target |
 | `~/.claude.json` Global config keys | `assets/claude/global-config-mac.json` | Mac host only |
+| `~/.claude.json` `hasCompletedOnboarding` (guests: `~/.claude/.claude.json`) | `assets/claude/onboarding.json` | every target |
 | `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | `subagent-statusline.sh`: Mac host only |
 | Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
 

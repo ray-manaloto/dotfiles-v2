@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Fail when a project guest's Claude or Codex would stop at first-run trust or onboarding.
+
+A recreated guest must start its harnesses without a human at the keyboard (brief G32 item 4c, D46). For every
+registered `proj-*` guest on pc this check, run as `dev` through `docker exec` in a login shell, requires:
+
+  onboarding  Claude's state file ($CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json) has
+              hasCompletedOnboarding true, so Claude skips the theme and welcome screens
+  trust       the same file has projects["/project"].hasTrustDialogAccepted true, so Claude skips the
+              folder-trust prompt (which defaults to "No, exit")
+  host        `mise run host:trust --check` passes (agy, Codex and Claude repo trust under the trust roots,
+              which include /project)
+  codex       `mise run codex:hook-trust --check` passes (Codex user and plugin hook trust)
+
+harness-trust covers only the host it runs on and skips in repo scope and CI, so it cannot see guests. Prints
+names and verdicts only, never a token or a setting value.
+"""
+
+import re
+import shlex
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+
+# Only enumerate registration metadata. Never open the mounted lease.
+INVENTORY = """
+set -eu
+cd "$HOME/.local/state/agent-secrets"
+test -r . && test -x . || exit 1
+for dir in */; do
+    test -d "$dir" || continue
+    test -f "${dir}repo" || continue
+    printf '%s\\n' "${dir%/}"
+done
+"""
+# Reads the Claude state file and prints booleans only.
+STATE = (
+    "import json, os, sys; "
+    "p = os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~'), '.claude.json'); "
+    "d = json.load(open(p, encoding='utf-8')); "
+    "t = ((d.get('projects') or {}).get('/project') or {}).get('hasTrustDialogAccepted'); "
+    "print('onboarding=' + ('ok' if d.get('hasCompletedOnboarding') is True else 'missing')); "
+    "print('trust=' + ('ok' if t is True else 'missing'))"
+)
+# One line per fact: `<key>=<value>`.
+PROBE = """
+set -u
+if ! state=$(python3 -I -c "$STATE" 2>/dev/null); then
+    state=$(printf 'onboarding=unreadable\\ntrust=unreadable')
+fi
+printf '%s\\n' "$state"
+cd "$HOME" || exit 0
+if mise -E container,linux -C "$HOME" run -q host:trust --check </dev/null >/dev/null 2>&1; then echo host=ok; else echo "host=fail $?"; fi
+if mise -E container,linux -C "$HOME" run -q codex:hook-trust --check </dev/null >/dev/null 2>&1; then echo codex=ok; else echo "codex=fail $?"; fi
+"""
+
+MESSAGES = {
+    "onboarding": "Claude's hasCompletedOnboarding is {v} in $CLAUDE_CONFIG_DIR/.claude.json (the theme and welcome screens would block a fresh session)",
+    "trust": "Claude has no folder trust for /project ({v}): the trust prompt defaults to 'No, exit'",
+    "host": "`mise run host:trust --check` fails ({v}): run `mise run host:trust` in the guest (container:sync does)",
+    "codex": "`mise run codex:hook-trust --check` fails ({v}): run `mise run codex:hook-trust --repair` in the guest",
+}
+
+
+def output(command: list[str], timeout: int = 30) -> str:
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout, check=True
+    ).stdout
+
+
+def judge(report: str) -> list[str]:
+    """Return the problems a probe report shows; an empty list means the guest starts unattended."""
+    facts = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
+    problems = []
+    for key, message in MESSAGES.items():
+        value = facts.get(key, "unknown").strip()
+        if value != "ok":
+            problems.append(message.format(v=value))
+    return problems
+
+
+def inspect_guest(name: str) -> tuple[str, list[str]]:
+    script = f"STATE={shlex.quote(STATE)}\n{PROBE}"
+    command = [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
+        shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-lc", script]),
+    ]  # fmt: skip
+    try:
+        return name, judge(output(command, timeout=240))
+    except subprocess.CalledProcessError as error:
+        if "No such container" in (error.stderr or ""):
+            return name, [
+                "registered, but no container exists on pc: recreate it (`mise run container:up --project ...`) or unregister it"
+            ]
+        return name, [f"probe failed: exit {error.returncode}"]
+    except PROBE_ERRORS as error:
+        return name, [f"probe failed: {type(error).__name__}"]
+
+
+def main() -> int:
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    try:
+        names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
+    except PROBE_ERRORS:
+        sys.stdout.write("pc registration inventory unavailable\n")
+        return 1
+    guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    if not guests:
+        sys.stdout.write("no registered project guests found on pc; no verdict\n")
+        return 1
+    failed = 0
+    with ThreadPoolExecutor(max_workers=max(4, len(guests))) as pool:
+        for name, problems in pool.map(inspect_guest, guests):
+            sys.stdout.write(
+                f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
+            )
+            failed += bool(problems)
+    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

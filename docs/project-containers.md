@@ -182,6 +182,25 @@ After merge, `pc:apply-system` installs the files and enables the service throug
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md).
 
+## First-run trust and onboarding in a guest
+
+A recreated guest starts Claude and Codex without anyone at the keyboard. On Claude Code 2.1.337 a fresh
+state file stops at the theme picker, then at the folder-trust prompt, which defaults to "No, exit". Two keys skip
+both, and `theme` is not needed (first runs captured in a scratch copy of a guest's Claude state):
+
+- `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
+- `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because the image lists
+  `/project` among its trust roots (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile).
+
+The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
+`~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
+`container:up` and `container:sync` run `host:trust` and then `codex:hook-trust --repair`, which trusts the same
+managed Codex plugin hooks the host trusts. Plugin hooks only: user hooks still need Codex's `/hooks` review.
+
+The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
+registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
+or whose `host:trust --check` or `codex:hook-trust --check` fails. It also fails when no guest is registered.
+
 ## Entering a project guest
 
 From the Mac host (or any machine with the repo and Docker over SSH to pc):

@@ -272,6 +272,10 @@ exclude = ["*"]
 "~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 # Claude-only MCP keys: the user-wide OpenWiki server (mcp-policy.json `keep`) and the transport Claude records for browse.
 "~/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+# First-run state every target starts with: no theme or welcome screens (folder trust comes from host:trust).
+"~/.claude.json/onboarding" = { source = "assets/claude/onboarding.json", merge = true, permissions = "0600" }
+# UI keys shared by every target (D103): the Mac GUI-only keys stay in ui-mac.json.
+"~/.claude/settings.json/ui-common" = { source = "assets/claude/ui-common.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }
 "~/.agents/AGENTS.md" = { main_checkout = true }
