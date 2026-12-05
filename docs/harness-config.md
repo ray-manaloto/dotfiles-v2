@@ -14,7 +14,7 @@ walks the governed live files and fails on any key that nothing here renders.
 | `~/.claude/settings.json` | `assets/claude/{ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only; terminal and notification UI keys only <!-- env-policy: ok Mac GUI terminal UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
 | `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`) | every target |
 | `~/.claude.json` `mcpServers` (guests: `~/.claude/.claude.json`, because the image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`) | `assets/claude/mcp-browse.json`, `assets/claude/mcp-claude.json` | every target |
-| `~/.claude.json` Global config keys | `assets/claude/global-config-common.json`; `assets/claude/global-config-mac.json` (IDE and AgentsView UI keys only) | every target; Mac host only <!-- env-policy: ok Mac GUI IDE and app UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
+| `~/.claude.json` Global config keys (guests: `~/.claude/.claude.json`) | `assets/claude/global-config-common.json`; `assets/claude/global-config-mac.json` (IDE and AgentsView UI keys only) | every target; Mac host only <!-- env-policy: ok Mac GUI IDE and app UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
 | `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | every target |
 | Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
 
