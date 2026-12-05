@@ -1658,6 +1658,11 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
         ["git", "rebase", "--exec", "true", "main"],
         ["git", "submodule", "foreach", "true"],
         ["env", "GIT_CONFIG_COUNT=1", "git", "status"],
+        ["gh", "api", "repos/o/r/git/refs", "-XPOST", "-fref=x"],
+        ["gh", "api", "graphql", "-f", "query=mutation{createRef}"],
+        ["gh", "pr", "merge", "5", "--squash"],
+        ["git", "--config-env=alias.p=V", "p"],
+        ["git", "subtree", "push", "--prefix=a", "o", "b"],
     ],
 )
 def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:
@@ -1679,6 +1684,8 @@ def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:
         ["gh", "pr", "view", "5"],
         ["gh", "api", "repos/o/r/pulls/5"],
         ["uv", "run", "pytest", "-q", "tests/test_gate_slot.py"],
+        ["git", "-c", "advice.pushUpdateRejected=false", "status"],
+        ["gh", "search", "code", "secret"],
     ],
 )
 def test_gate_slot_keeps_sanctioned_and_unrelated_payloads(cmd) -> None:
