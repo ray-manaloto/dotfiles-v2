@@ -24,6 +24,12 @@ hosts, Linux containers, and macOS VMs.
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
   checks in `docs/project-containers.md` pass inside it (D45).
+- **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
+  which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
+  Every task agent takes its PR to READY with `pr:ship` and stops; the lead merges with `pr:finish` (or the repo's
+  equivalent) under the owner identity. A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
+  on the VM) is a mechanism with one owner and one check, never a policy. `mise run doctor project` check
+  `env-policy-language` fails on policy keyed to an environment.
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
   pull request, or claiming completion on a non-documentation change, load the
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in

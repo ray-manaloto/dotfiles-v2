@@ -22,7 +22,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   cannot accept or spawn an SSH login. The sessions are counted again while paused; a session that appeared leads to
   unpause and defer, and only a still-idle guest is removed (project guests: stopped). Every error path retries the
   unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
-  refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed).
+  refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed). <!-- env-policy: ok a paused guest is a sync mechanism, not a rule -->
   Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
   `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
   `container:up` between the pause and the removal leaves the guest paused (`docker unpause <id>`). While paused the

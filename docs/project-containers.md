@@ -166,19 +166,21 @@ unit's last result and whether the hook is executable.
 
 After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview with `mise run pc:apply-system`. The classifier treats new system resources as protected. Once runner slots are idle, use `mise run pc:apply-system --apply --allow-runner-change`. The task checks slot activity and restores previously active slots after the apply.
 
-## GitHub and Claude logins inside a guest
+## GitHub and Claude logins in a project guest
+
+These are credential-delivery mechanisms; the rules an agent follows are the same as on any machine (D103).
 
 - **gh and git:** the host writes a 1-hour GitHub App installation token, limited to the guest's
   repository, to the raw `gh-token` and keyed `gh-token.env` in the same read-only mount. Both refresh after 30 minutes. The guest's `gh` is a
   wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
-  `credential.https://github.com.helper = !gh auth git-credential`. Do not run `gh auth login` or
-  `gh auth setup-git` in a guest.
+  `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
+  `gh auth setup-git` would only replace it.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
-- **agy:** Log in inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
-  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume. The guest skips the host login seed.
+- **agy:** Its login is per volume: sign in once inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
+  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume, so no login seed is copied in.
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md).
 
@@ -282,3 +284,22 @@ checkout lives in its workspace volume and is cloned or updated by a throwaway c
 objects with that label, by the container ID it checked, and unregisters the token folder only when it is
 registered for the same repository. A Docker or SSH error, or a same-named object it may not remove, makes
 it exit non-zero and name what was left.
+
+## Parity classes (D103)
+
+An agent's rules, privileges, workflows, tools and review policies are the same on the Mac host, pc, a
+container and the VM. `harness-parity` and `env-policy-language` fail on the divergence classes below
+unless the difference is a reviewed mechanism with one owner and one check.
+
+| Class | Diverges when | Reviewed mechanism (owner) |
+|---|---|---|
+| Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
+| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
+| Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
+| MCP | the MCP server set differs | none |
+| Ship route | an environment lacks `pr:ship` or the READY stop, or has its own merge rule | none |
+| Review route | the review gate or reviewer differs by environment or repository | none |
+| Auth class | the login kind differs | guest Claude token mount and the GitHub App lease (`unix/home/.config/agent-secrets/bin/`) |
+| Limits | a numeric cap differs | subagent cap 16 on the Mac host, 20 elsewhere (D86) |
+| UI | terminal or notification settings differ | `assets/claude/ui-mac.json` (Mac GUI terminal) |
+| Agent docs | policy keyed to an environment | `env-policy: ok <reason>` marker, checked by `env-policy-language` |

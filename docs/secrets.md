@@ -1,6 +1,6 @@
 # Guest secrets: hosts mint, guests get leases
 
-Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key.
+Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key. <!-- env-policy: ok credential delivery: the host holds the Doppler token, a mechanism -->
 The hosts that run them (pc for its containers; the Mac host for its containers and the VM) write
 short-lived files into a per-guest folder, and each guest mounts that folder read-only.
 

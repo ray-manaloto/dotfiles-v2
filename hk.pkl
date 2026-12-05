@@ -333,6 +333,18 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
   }
+  // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
+  ["env-policy-language"] = new Step {
+    glob =
+      List(
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/**/*.md",
+        "unix/home/.agents/**/*.md",
+        "tasks/py/env_policy_language_lint.py",
+      )
+    check = "python3 -I -B tasks/py/env_policy_language_lint.py"
+  }
   ["image-build-cache"] = new Step {
     glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
@@ -853,6 +865,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
+  ["env-policy-language"] = fastSteps["env-policy-language"]
   ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]

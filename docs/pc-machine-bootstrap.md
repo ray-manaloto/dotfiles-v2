@@ -136,7 +136,7 @@ Owner rollout sequence:
    The launcher repeats these checks against GitHub immediately before JIT
    registration. The GitHub App needs organization runner registration and
    read access to both group-policy endpoints. Keep its credentials in the
-   host-side App configuration and out of the job container.
+   host-side App configuration and out of the job container. <!-- env-policy: ok the GitHub App is configured on the pc host, a mechanism -->
 
 3. During a pc runner maintenance window, sync the reviewed launcher and
    firewall declarations. Before applying the new slice limit, project the
