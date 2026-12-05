@@ -530,7 +530,7 @@ def load_allowlist(path: Path = ALLOWLIST) -> dict:
             isinstance(pattern, str)
             and pattern.startswith("^")
             and pattern.endswith("$")
-            and not pattern.endswith("\\$")
+            and (len(pattern) - 1 - len(pattern[:-1].rstrip("\\"))) % 2 == 0
         ):
             raise Refused(
                 f"{path.name}: {name!r} tag_pattern must be a string anchored with ^ and $"
