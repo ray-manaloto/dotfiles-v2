@@ -30,7 +30,8 @@ _ROW = re.compile(r"^[^\t]*\t[^\t]*\t\d{4}-\d\d-\d\dT[\d:.]+Z ?(.*)$")
 # BuildKit plain progress prefix: `#28 13.58 `
 _BUILDKIT = re.compile(r"^#\d+ (?:\d+\.\d+ )?")
 _WARNING = re.compile(
-    r"##\[warning\]|^\[warning\]|::warning::|\bwarning:|^WARN:|^\d+ warnings? found",
+    # `::warning::msg` and the property form `::warning file=app.py,line=10::msg`.
+    r"##\[warning\]|^\[warning\]|::warning(?:\s[^\n]*?)?::|\bwarning:|^WARN:|^\d+ warnings? found",
     re.I,
 )
 

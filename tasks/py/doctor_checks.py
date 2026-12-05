@@ -2213,22 +2213,62 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
                 f"{label}: ci.yml uses {needle}; the mirror-fed image build leaves its BuildKit mount "
                 "stores empty, so every save step warns `Path Validation Error` (the GHCR layer cache is the cache)"
             )
-    for line in code.splitlines():
-        if "docker buildx build" in line or "docker build" in line:
+    for command in _joined_commands(code.splitlines()):
+        if re.search(r"docker (?:buildx )?build\b", command) and not re.search(
+            r"(?:^|\s)(?:--output\b|--load\b|--push\b|-o\b)", command
+        ):
             errors.append(
-                f"{label}: ci.yml runs `{line.strip()}`; an auxiliary build needs `--output type=cacheonly`"
+                f"{label}: ci.yml runs `{command.strip()}`; a build needs an explicit "
+                "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
             )
-    docker_code = "\n".join(
+    docker_lines = [
         line
         for line in dockerfile.read_text(encoding="utf-8").splitlines()
         if not line.lstrip().startswith("#")
-    )
-    if "export" not in docker_code or "UV_LINK_MODE=copy" not in docker_code:
+    ]
+    env_set = False
+    seen_install = False
+    for instruction in _joined_commands(docker_lines):
+        head = instruction.lstrip()
+        if head.upper().startswith("FROM "):
+            env_set = False
+        elif head.upper().startswith("ENV ") and "UV_LINK_MODE=copy" in head:
+            env_set = True
+        elif (
+            head.upper().startswith("RUN ")
+            and "uv-cache" in head
+            and re.search(r"\bmise\b.*\binstall\b", head)
+        ):
+            seen_install = True
+            before_install = re.split(r"\bmise\b[^&]*\binstall\b", head, maxsplit=1)[0]
+            if not env_set and not re.search(r"\bUV_LINK_MODE=copy\b", before_install):
+                errors.append(
+                    f"{label}: docker/ubuntu/Dockerfile's mise install RUN (the one mounting the uv cache) "
+                    "must set UV_LINK_MODE=copy in the same RUN before the install, or in an earlier ENV of "
+                    "its stage (the uv cache mount and the install target are different filesystems: "
+                    "`Failed to hardlink files`)"
+                )
+    if not seen_install:
         errors.append(
-            f"{label}: docker/ubuntu/Dockerfile's mise install RUN must export UV_LINK_MODE=copy "
-            "(the uv cache mount and the install target are different filesystems: `Failed to hardlink files`)"
+            f"{label}: docker/ubuntu/Dockerfile has no mise install RUN mounting the uv cache; update this check"
         )
     return errors
+
+
+def _joined_commands(lines: list[str]) -> list[str]:
+    """Logical commands: backslash-continued lines joined into one."""
+    commands: list[str] = []
+    current = ""
+    for line in lines:
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            current += stripped[:-1] + " "
+            continue
+        commands.append(current + stripped)
+        current = ""
+    if current:
+        commands.append(current)
+    return commands
 
 
 def check_image_build_cache(repo_root: Path) -> list[str]:
