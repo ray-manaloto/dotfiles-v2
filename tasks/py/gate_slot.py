@@ -1011,6 +1011,30 @@ def _gh_api_writes(rest: list[str]) -> bool:
             methods.append(t[len("--method=") :].upper())
         elif t.startswith("-X") and len(t) > 2:
             methods.append(t[2:].upper())
+        elif re.fullmatch(r"-[A-Za-z]{2,}.*", t) and not t.startswith("--"):
+            # A short-flag cluster such as -iXPOST or -ifk=v: boolean letters (i, s, v) are skipped, the first
+            # value-taking letter owns the rest of the token (or the next argument when nothing follows it).
+            for j, ch in enumerate(t[1:], 1):
+                if ch in "isv":
+                    continue
+                tail = t[j + 1 :]
+                if ch == "X":
+                    if not tail:
+                        if i >= len(rest):
+                            return True
+                        tail = rest[i]
+                        i += 1
+                    methods.append(tail.upper())
+                elif ch in "fF":
+                    body = True
+                    if not tail:
+                        i += 1
+                elif ch in "HqtpR":
+                    if not tail:
+                        i += 1
+                else:
+                    return True  # an unknown letter is ambiguous
+                break
         elif t.startswith(GH_WRITE_FLAGS) and t != "--":
             body = True  # attached -fk=v, -Fk=v, --field=k=v, --input=file
     if len(set(methods)) > 1 or len(methods) > 1:
