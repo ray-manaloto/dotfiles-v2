@@ -634,26 +634,26 @@ url = "https://github.com/Dicklesworthstone/destructive_command_guard/releases/d
 url_api = "https://api.github.com/repos/Dicklesworthstone/destructive_command_guard/releases/assets/793676837"
 
 [[tools."github:agent-sh/agnix"]]
-version = "0.62.1"
+version = "0.63.0"
 backend = "github:agent-sh/agnix"
-specifiers = ["0.62.1"]
+specifiers = ["0.63.0"]
 
 [tools."github:agent-sh/agnix"."platforms.linux-arm64"]
-checksum = "sha256:ff37b948a2caadca0a5cefb23df703612509403a7cb9f8eaf06a6d6a1c5f3438"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.62.1/agnix-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/812154753"
+checksum = "sha256:eae11591ea41ca60437f6b07aaab45a2d1e7637c49e3321139e6c953985e7cd3"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.63.0/agnix-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/832597482"
 provenance = "github-attestations"
 
 [tools."github:agent-sh/agnix"."platforms.linux-x64"]
-checksum = "sha256:58b92308bbc6d403a2b308759920a1806067402f0512d4ba8a8104b1f849a57d"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.62.1/agnix-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/812154730"
+checksum = "sha256:8a747a8ff8c6a072de838c9fad3bd495a2af0ba74fc873e988f72f9c2e088bcf"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.63.0/agnix-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/832597450"
 provenance = "github-attestations"
 
 [tools."github:agent-sh/agnix"."platforms.macos-arm64"]
-checksum = "sha256:5bc8740e975bf1bbc00468dfa7b34f0d6b23ebf67cc0d90e9fee559119ce1018"
-url = "https://github.com/agent-sh/agnix/releases/download/v0.62.1/agnix-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/812154756"
+checksum = "sha256:64a19dbadcf70a0cf6229246d69eb50db6012486339a14391c54263c72301e8b"
+url = "https://github.com/agent-sh/agnix/releases/download/v0.63.0/agnix-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/agent-sh/agnix/releases/assets/832597491"
 provenance = "github-attestations"
 
 [[tools."github:github/gh-actions-lock"]]
@@ -827,45 +827,45 @@ url_api = "https://api.github.com/repos/microsoft/vcpkg-tool/releases/assets/812
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
-version = "1.60.0"
+version = "1.61.0"
 backend = "github:openai/openai-cli"
-specifiers = ["1.60.0"]
+specifiers = ["1.61.0"]
 
 [tools."github:openai/openai-cli".options]
 asset_pattern = "openai_*_linux_arm64.tar.gz"
 
 [tools."github:openai/openai-cli"."platforms.linux-arm64"]
-checksum = "sha256:30c5a3a1aca0b46fa565bcac419b52e5dfa918a37bea25f1c7c443c6c737478f"
-url = "https://github.com/openai/openai-cli/releases/download/v1.60.0/openai_1.60.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/826599121"
+checksum = "sha256:962765fd912a0b42b258d24d93483604cbf7dfc26911e1572aed2c9b30425010"
+url = "https://github.com/openai/openai-cli/releases/download/v1.61.0/openai_1.61.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/835745835"
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
-version = "1.60.0"
+version = "1.61.0"
 backend = "github:openai/openai-cli"
-specifiers = ["1.60.0"]
+specifiers = ["1.61.0"]
 
 [tools."github:openai/openai-cli".options]
 asset_pattern = "openai_*_linux_amd64.tar.gz"
 
 [tools."github:openai/openai-cli"."platforms.linux-x64"]
-checksum = "sha256:75d69f8653edbedb93bb89e2e4a4972c975dc5fce3c240d4d30402c70846b0b2"
-url = "https://github.com/openai/openai-cli/releases/download/v1.60.0/openai_1.60.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/826599122"
+checksum = "sha256:f626bae4a4081c3f78480f1e82168996f8f0a38a233561769c65c326b7a60954"
+url = "https://github.com/openai/openai-cli/releases/download/v1.61.0/openai_1.61.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/835745832"
 provenance = "github-attestations"
 
 [[tools."github:openai/openai-cli"]]
-version = "1.60.0"
+version = "1.61.0"
 backend = "github:openai/openai-cli"
-specifiers = ["1.60.0"]
+specifiers = ["1.61.0"]
 
 [tools."github:openai/openai-cli".options]
 asset_pattern = "openai_*_macos_arm64.zip"
 
 [tools."github:openai/openai-cli"."platforms.macos-arm64"]
-checksum = "sha256:1bb4c3741f74d75ca22153710698b285bf68ce43586d5f7f7693952f76a3b6fa"
-url = "https://github.com/openai/openai-cli/releases/download/v1.60.0/openai_1.60.0_macos_arm64.zip"
-url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/826599384"
+checksum = "sha256:3e50ad0c31fcd2b7ad65d7fd9c05bd1ca2dbb5a677946aef6a68090baaeb7cfe"
+url = "https://github.com/openai/openai-cli/releases/download/v1.61.0/openai_1.61.0_macos_arm64.zip"
+url_api = "https://api.github.com/repos/openai/openai-cli/releases/assets/835745918"
 provenance = "github-attestations"
 
 [[tools."github:ray-manaloto/shipkit"]]
@@ -1154,16 +1154,16 @@ checksum = "sha256:1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a
 url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-darwin-arm64.tar.gz"
 
 [[tools."npm:@opencode/browse"]]
-version = "0.3.0"
-aube = { path = "locks/npm-opencode-browse/0.3.0", digest = "sha256:1436e29c291e3e2c2d24d54f4aaf8d9b191d08be5f4ce2c4e007ab6abb8b396c" }
+version = "0.3.1"
+aube = { path = "locks/npm-opencode-browse/0.3.1", digest = "sha256:af80619ef63c3c189afba82e9e1878d9757291899f64f88bac4dffa49ad30d1b" }
 backend = "npm:@opencode/browse"
-specifiers = ["0.3.0"]
+specifiers = ["0.3.1"]
 
 [[tools."npm:@vercel/board"]]
-version = "0.60.0"
-aube = { path = "locks/npm-vercel-board/0.60.0", digest = "sha256:3171fe2aae4de204c22b2a26688c78feac9d70f7b3b8dfb02813be50f4af22ac" }
+version = "0.64.0"
+aube = { path = "locks/npm-vercel-board/0.64.0", digest = "sha256:83e8fd070f074f098a32e5dacd49eb91c15c1f8be7a6ada291e1cbb176286cc1" }
 backend = "npm:@vercel/board"
-specifiers = ["0.60.0"]
+specifiers = ["0.64.0"]
 
 [[tools."npm:apify-cli"]]
 version = "1.14.0"
@@ -1196,10 +1196,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.14.1"
-aube = { path = "locks/npm-renovate/45.14.1~aa673d8d", digest = "sha256:5208539eafb26f3a14ab18ada84fa6de6639e54ac8c597ceb98f4c2df91f3289" }
+version = "45.15.3"
+aube = { path = "locks/npm-renovate/45.15.3~aa673d8d", digest = "sha256:02e1c18e595f96d3af98150b0990c67a0dc8d4b4091ebb62259dd21e7e4727de" }
 backend = "npm:renovate"
-specifiers = ["45.14.1"]
+specifiers = ["45.15.3"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
@@ -1556,50 +1556,50 @@ url_api = "https://api.github.com/repos/astral-sh/ruff/releases/assets/768306954
 provenance = "github-attestations"
 
 [[tools.rumdl]]
-version = "v0.3.10"
+version = "v0.3.11"
 backend = "aqua:rvben/rumdl"
-specifiers = ["v0.3.10"]
+specifiers = ["v0.3.11"]
 
 [tools.rumdl."platforms.linux-arm64"]
-checksum = "sha256:6a2024ebd2841034e311e6447196a1a669ba089f1949fd3ae444305edd4b66c7"
-url = "https://github.com/rvben/rumdl/releases/download/v0.3.10/rumdl-v0.3.10-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/809471375"
+checksum = "sha256:a785d3541031cda8deda474c757ca04ae5d21ea1011a56379317adc4c7278811"
+url = "https://github.com/rvben/rumdl/releases/download/v0.3.11/rumdl-v0.3.11-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/835890609"
 provenance = "github-attestations"
 
 [tools.rumdl."platforms.linux-x64"]
-checksum = "sha256:21d03418add1dee37337fab0efd956db6797454c28626978d104219b946616fd"
-url = "https://github.com/rvben/rumdl/releases/download/v0.3.10/rumdl-v0.3.10-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/809471374"
+checksum = "sha256:5b384eb1de11941f7c4cf4fa2bb79596ecdb61e6d5cb52b1ff5efdb3efef346e"
+url = "https://github.com/rvben/rumdl/releases/download/v0.3.11/rumdl-v0.3.11-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/835890606"
 provenance = "github-attestations"
 
 [tools.rumdl."platforms.macos-arm64"]
-checksum = "sha256:cc4980510625d9e676aa54608f0fdb3f50a157b7791cf4cef64994b11646bbe5"
-url = "https://github.com/rvben/rumdl/releases/download/v0.3.10/rumdl-v0.3.10-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/809471385"
+checksum = "sha256:8543fef547f3a7482b12c54d4f5bc270f59f452f142a1acca6c8d6ed38265fc8"
+url = "https://github.com/rvben/rumdl/releases/download/v0.3.11/rumdl-v0.3.11-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/835890612"
 provenance = "github-attestations"
 
 [[tools.sccache]]
-version = "0.20.1"
+version = "0.21.0"
 backend = "aqua:mozilla/sccache"
-specifiers = ["0.20.1"]
+specifiers = ["0.21.0"]
 
 [tools.sccache."platforms.linux-arm64"]
-checksum = "sha256:505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230"
+checksum = "sha256:3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918"
 checksum_source = "mise-versions"
-url = "https://github.com/mozilla/sccache/releases/download/v0.20.1/sccache-v0.20.1-aarch64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/mozilla/sccache/releases/assets/788075355"
+url = "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/mozilla/sccache/releases/assets/834439618"
 
 [tools.sccache."platforms.linux-x64"]
-checksum = "sha256:c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9"
+checksum = "sha256:178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80"
 checksum_source = "mise-versions"
-url = "https://github.com/mozilla/sccache/releases/download/v0.20.1/sccache-v0.20.1-x86_64-unknown-linux-musl.tar.gz"
-url_api = "https://api.github.com/repos/mozilla/sccache/releases/assets/788078671"
+url = "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/mozilla/sccache/releases/assets/834440259"
 
 [tools.sccache."platforms.macos-arm64"]
-checksum = "sha256:d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec"
+checksum = "sha256:64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1"
 checksum_source = "mise-versions"
-url = "https://github.com/mozilla/sccache/releases/download/v0.20.1/sccache-v0.20.1-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/mozilla/sccache/releases/assets/788075078"
+url = "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/mozilla/sccache/releases/assets/834439465"
 
 [[tools.shellcheck]]
 version = "0.12.0"
@@ -1728,26 +1728,26 @@ url_api = "https://api.github.com/repos/tombi-toml/tombi/releases/assets/8261370
 provenance = "github-attestations"
 
 [[tools.ty]]
-version = "1.1.0"
+version = "1.2.0"
 backend = "aqua:astral-sh/ty"
-specifiers = ["1.1.0"]
+specifiers = ["1.2.0"]
 
 [tools.ty."platforms.linux-arm64"]
-checksum = "sha256:ebd8c491a0eb784df65fe1d43fb0c1d111ea4d112e780c15b96bbe1edcc7a655"
-url = "https://github.com/astral-sh/ty/releases/download/1.1.0/ty-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/826833355"
+checksum = "sha256:78410fd2079ecf64131714b997800c86916232697dd835f9d01f236d92781da8"
+url = "https://github.com/astral-sh/ty/releases/download/1.2.0/ty-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/835013598"
 provenance = "github-attestations"
 
 [tools.ty."platforms.linux-x64"]
-checksum = "sha256:097a284d737e32e26cd7eed8b2677516edaa960a91a9dc961356af5cbc7bc4c1"
-url = "https://github.com/astral-sh/ty/releases/download/1.1.0/ty-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/826833700"
+checksum = "sha256:0a87791fed72d42e92779072b89538cfe512cd0157c7078ca5dad9594fbcbe13"
+url = "https://github.com/astral-sh/ty/releases/download/1.2.0/ty-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/835014343"
 provenance = "github-attestations"
 
 [tools.ty."platforms.macos-arm64"]
-checksum = "sha256:851da936d2215a7337607d92bff755d54f31064c1aabd14493b09f520b00306b"
-url = "https://github.com/astral-sh/ty/releases/download/1.1.0/ty-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/826833295"
+checksum = "sha256:69872f78b5d4ec7c3dfe081108f03c1aeb3e53ca4f2a8c5225c2bc75d1eabf87"
+url = "https://github.com/astral-sh/ty/releases/download/1.2.0/ty-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/ty/releases/assets/835013554"
 provenance = "github-attestations"
 
 [[tools.typos]]
@@ -1797,26 +1797,26 @@ signer = "sigstore-oidc:https://github.com/jdx/usage/.github/workflows/publish-c
 repository_ids = { repository = "677629099" }
 
 [[tools.uv]]
-version = "0.13.12"
+version = "0.13.13"
 backend = "aqua:astral-sh/uv"
-specifiers = ["0.13.12"]
+specifiers = ["0.13.13"]
 
 [tools.uv."platforms.linux-arm64"]
-checksum = "sha256:33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.12/uv-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/819508499"
+checksum = "sha256:0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/832743801"
 provenance = "github-attestations"
 
 [tools.uv."platforms.linux-x64"]
-checksum = "sha256:0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.12/uv-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/819508815"
+checksum = "sha256:f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/832744071"
 provenance = "github-attestations"
 
 [tools.uv."platforms.macos-arm64"]
-checksum = "sha256:d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c"
-url = "https://github.com/astral-sh/uv/releases/download/0.13.12/uv-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/819508470"
+checksum = "sha256:9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/astral-sh/uv/releases/assets/832743768"
 provenance = "github-attestations"
 
 [[tools.yt-dlp]]
