@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# `mise` shim that dotfiles-sanctioned puts first on PATH inside a sanctioned task.
+# Every nested `mise run` resolves its task from the pinned trusted export (DOTFILES_TRUSTED_ROOT), never from
+# the caller's worktree, and runs it in the invoking directory (DOTFILES_CALLER_DIR is read by
+# [task_config] dir). Other subcommands (doctor, deps, which, dot, ...) pass through unchanged.
+set -euo pipefail
+
+# A process that cleared its environment (a test, a git hook) still has this shim on PATH but not the launcher's
+# variables: act as the next `mise` on PATH so it behaves as it would outside the launcher.
+if [[ -z ${DOTFILES_REAL_MISE:-} || -z ${DOTFILES_TRUSTED_ROOT:-} ]]; then
+	self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	next=""
+	IFS=: read -r -a dirs <<<"${PATH}"
+	for d in "${dirs[@]}"; do
+		[[ -n ${d} && $(cd "${d}" 2>/dev/null && pwd) != "${self_dir}" && -x ${d}/mise ]] && {
+			next="${d}/mise"
+			break
+		}
+	done
+	[[ -n ${next} ]] || {
+		printf '%s\n' 'sanctioned mise shim: no other mise on PATH' >&2
+		exit 127
+	}
+	exec "${next}" "$@"
+fi
+real="${DOTFILES_REAL_MISE}"
+root="${DOTFILES_TRUSTED_ROOT}"
+
+kept=()
+sub=""
+skip=0
+for arg in "$@"; do
+	if ((skip)); then
+		skip=0
+		continue
+	fi
+	if [[ -z ${sub} ]]; then
+		case "${arg}" in
+		-C | --cd)
+			skip=1
+			continue
+			;;
+		--cd=* | -C?*) continue ;;
+		-*) ;;
+		*) sub="${arg}" ;;
+		esac
+	fi
+	kept+=("${arg}")
+done
+
+if [[ ${sub} == run || ${sub} == r ]]; then
+	export DOTFILES_CALLER_DIR="${DOTFILES_CALLER_DIR:-${PWD}}"
+	exec "${real}" -C "${root}" ${kept[@]+"${kept[@]}"}
+fi
+exec "${real}" "$@"

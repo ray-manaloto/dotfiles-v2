@@ -102,7 +102,7 @@ def validate_proof_branch(branch: str, default_branch: str) -> None:
         or branch.endswith(".lock")
     ):
         raise Refused(
-            f"{branch!r} is a wt/* or reserved ref; ship work branches with `mise run pr:ship`"
+            f"{branch!r} is a wt/* or reserved ref; ship work branches with `~/.local/bin/dotfiles-sanctioned pr:ship`"
         )
     if not PROOF_BRANCH.fullmatch(branch):
         raise Refused(
@@ -439,7 +439,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     if risky:
         raise Refused(
             f"HEAD changes CI definitions ({risky[0]}); a proof branch push would run them with repo secrets. "
-            "Ship that change with `mise run pr:ship`"
+            "Ship that change with `~/.local/bin/dotfiles-sanctioned pr:ship`"
         )
     remote = run(
         ["git", "-C", top, "ls-remote", "origin", f"refs/heads/{branch}"]

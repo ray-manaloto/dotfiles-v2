@@ -49,7 +49,7 @@ repository and runner-group policy. The runner-side job-start hook admits only
 `ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`. Workflow
 YAML filters are not the admission boundary. The hook checks event, repository,
 ref and workflow identity before checkout. Each registered runner handles one
-job and is removed afterward. The job container has no Docker socket or sudo,
+job and is removed afterward. The job container has no Docker socket or sudo, <!-- env-policy: ok the job container is isolated by design, a mechanism -->
 uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
 network.
 
@@ -136,7 +136,7 @@ Owner rollout sequence:
    The launcher repeats these checks against GitHub immediately before JIT
    registration. The GitHub App needs organization runner registration and
    read access to both group-policy endpoints. Keep its credentials in the
-   host-side App configuration and out of the job container.
+   host-side App configuration and out of the job container. <!-- env-policy: ok the GitHub App is configured on the pc host, a mechanism -->
 
 3. During a pc runner maintenance window, sync the reviewed launcher and
    firewall declarations. Before applying the new slice limit, project the

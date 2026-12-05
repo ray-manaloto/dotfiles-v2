@@ -13,7 +13,7 @@ review is not recorded twice for the same `(plan_key, plan_sha256)`.
 
 The merge uses only the form the owner's auto-mode policy allows (never --admin, --auto,
 --squash, --rebase or a force push). dcg screens the agent's own command line, so the
-`mise run pr:finish` call is what it sees, not the `gh pr merge` this task runs.
+`~/.local/bin/dotfiles-sanctioned pr:finish` call is what it sees, not the `gh pr merge` this task runs.
 
 `--proposals` is a JSON array of objects whose keys are the `learn:propose` flags in snake_case
 (`dedup_key`, `title`, `summary`, `target_path`, `tier`, `retention_class`, `transcript_step`,
@@ -807,7 +807,8 @@ def openai_policy(args, verdict: dict) -> str:
         say(f"OpenAI review gate: {kind} ({detail}) SKIPPED by --skip-openai-review")
         return f"OpenAI review {kind} ({detail}) skipped by --skip-openai-review: {reason}."
     raise Fail(
-        f"OpenAI review {kind}: {detail}. Re-run the workflow, or pass --skip-openai-review "
+        f"OpenAI review {kind}: {detail}. Dispatch it with `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow "
+        f"{OPENAI_WORKFLOW} -f pr_number={args.pr} -f expected_head={args.sha}`, or pass --skip-openai-review "
         f'--openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
     )
 

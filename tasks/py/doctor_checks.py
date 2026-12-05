@@ -5825,7 +5825,7 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
             f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
             "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
             f"`kill {kill}` (this guest's processes only; guests share the host PID namespace), "
-            "then start guest Codex with `codex --no-daemon`."
+            "then start Codex with `codex --no-daemon`."
         )
     if unverifiable:
         # Never advise killing a process that may belong to the host or a sibling guest.

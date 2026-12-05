@@ -148,16 +148,7 @@
       "Bash(gh api repos/*)",
       "Bash(gh api /repos/*)",
       "Bash(gh api rate_limit)",
-      "Bash(mise run proof:publish *)",
-      "Bash(mise run release:tag *)",
-      "Bash(mise run pr:finish *)",
-      "Bash(MISE_YES=1 mise run pr:finish *)",
-      "Bash(mise run gate:slot -- mise run pr:finish *)",
-      "Bash(MISE_YES=1 mise run gate:slot -- mise run pr:finish *)",
-      "Bash(mise run pr:ship *)",
-      "Bash(MISE_YES=1 mise run pr:ship *)",
-      "Bash(mise run gate:slot -- mise run pr:ship *)",
-      "Bash(MISE_YES=1 mise run gate:slot -- mise run pr:ship *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned *)",
       "Bash(herdr-app do tab.new *)"
     ],
     "ask": [
@@ -200,7 +191,8 @@
       "Bash(gh api --field*)",
       "Bash(gh api --raw-field*)",
       "Bash(gh api --input*)",
-      "Bash(mise run * ::: *)"
+      "Bash(mise run * ::: *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned * ::: *)"
     ],
     "defaultMode": "auto",
     "deny": [
@@ -208,6 +200,8 @@
       "Read(~/.config/agentsview/server-token)",
       "Read(~/.config/fnox/**/*.age)",
       "Read(~/.config/fnox/age.txt)",
+      "Edit(~/.local/share/dotfiles-v2/trusted/**)",
+      "Edit(~/.local/bin/dotfiles-sanctioned)",
       "Bash(fnox exec *)",
       "Bash(fnox get *)",
       "Bash(fnox export *)",

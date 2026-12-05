@@ -2644,7 +2644,9 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
     assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
     assert any("opens with `*`" in e for e in errors)
-    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
     assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
     # With the corpus, a live ask that blocks a read-only row is reported even when the publish samples pass.
     real = json.loads(
@@ -2659,9 +2661,11 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     errors = lib.live_drift_errors("l", {"permissions": blocked}, real, corpus)
     assert any("should be allow" in e and "gh run list" in e for e in errors)
     # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
-    overridden = {**managed, "ask": ["Bash(mise run pr:ship *)"]}
+    overridden = {**managed, "ask": ["Bash(~/.local/bin/dotfiles-sanctioned *)"]}
     errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)
-    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
 
 
 def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
@@ -6438,3 +6442,19 @@ def test_claude_permission_lists_are_typed_and_unique() -> None:
     live = {"permissions": {"allow": ["x", "x"], "deny": [{}]}}
     got = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
     assert any("repeats 'x'" in e and "claude-permission-drift" in e for e in got)
+
+
+def test_live_drift_rejects_a_leftover_retired_publish_allow() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    common = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    assert lib.live_drift_errors("l", {"permissions": common}, common) == []
+    stale = {**common, "allow": [*common.get("allow", []), "Bash(mise run pr:ship *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": stale}, common)
+    assert any("retired publish form `mise run pr:ship" in e for e in errors)
+    overridden = {**stale, "ask": [*common.get("ask", []), "Bash(mise run pr:ship *)"]}
+    assert lib.live_drift_errors("l", {"permissions": overridden}, common) == []

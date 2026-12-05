@@ -450,10 +450,17 @@ def repair_hook_trust(
     codex_home: Path | None = None,
     client: Any = None,
     ps_runner: PsRunner | None = None,
+    trust_managed_user_hooks: bool = False,
 ) -> CodexTrustResponse:
-    """Repair modified/untrusted/unmigrated plugin hook states and prune orphaned entries."""
+    """Repair modified/untrusted/unmigrated plugin hook states and prune orphaned entries.
+
+    `trust_managed_user_hooks` also records trust for the repo-managed user hooks (dcg, heredoc hint, learn)
+    in `hooks.json`. Guest bootstrap sets it: no human is there to approve them in Codex /hooks, and the
+    commands are exactly the dotfiles-declared ones. The host repair leaves user hooks to /hooks.
+    """
     return _run_hook_trust(
         repair=True,
+        trust_managed_user_hooks=trust_managed_user_hooks,
         cwd=cwd or Path.cwd(),
         codex_home=codex_home,
         client=client,
@@ -585,6 +592,24 @@ def _is_repo_managed_user_hook(
     return False
 
 
+def _declared_user_hook_commands() -> frozenset[str]:
+    """Every hook command the repo declares for the shared hooks.json (dcg, heredoc hint, learn)."""
+    assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
+    commands: set[str] = set()
+    for name in ("dcg-hooks.json", "learn-hooks.json"):
+        try:
+            declared = orjson.loads((assets / name).read_bytes())
+        except OSError, ValueError:
+            continue
+        groups = declared.get("hooks") if isinstance(declared, dict) else None
+        for entries in (groups or {}).values():
+            for entry in entries if isinstance(entries, list) else []:
+                for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
+                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                        commands.add(hook["command"])
+    return frozenset(commands)
+
+
 def _run_hook_trust(
     *,
     repair: bool,
@@ -592,6 +617,7 @@ def _run_hook_trust(
     codex_home: Path | None,
     client: Any,
     ps_runner: PsRunner | None = None,
+    trust_managed_user_hooks: bool = False,
 ) -> CodexTrustResponse:
     ts, ns = now_ns_pair()
     resolved_home = (codex_home or default_codex_home()).resolve(strict=False)
@@ -703,6 +729,19 @@ def _run_hook_trust(
         trust_status = str(row.get("trustStatus") or "untrusted").lower()
         current_hash = str(row.get("currentHash") or "")
         if source != "plugin":
+            if (
+                repair
+                and trust_managed_user_hooks
+                and row.get("enabled")
+                and current_hash
+                and trust_status in {"modified", "untrusted"}
+                and _is_repo_managed_user_hook(row, resolved_home, source_path)
+                # The recognizer above is a substring heuristic: only an exact declared command is approved.
+                and str(row.get("command") or "") in _declared_user_hook_commands()
+            ):
+                # Codex records a user hook's trust as its own current hash (no content hash).
+                upserts[key] = (current_hash, None)
+                continue
             if (
                 not repair
                 and row.get("enabled")
