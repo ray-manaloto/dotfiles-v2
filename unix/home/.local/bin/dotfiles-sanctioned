@@ -77,7 +77,8 @@ ENV_EXACT = frozenset(
 ENV_PREFIX = ("LC_",)
 GUEST_MISE_DATA = "/opt/mise"
 # Shared locks on the exports a launched task still uses; the open file stays held across `execve` for as long as
-# the task (or any child) lives, so `_prune` can tell a live export from a stale one.
+# the task (or any child, including a daemon it leaves behind) lives, so `_prune` can tell a live export from a
+# stale one. A lingering holder only delays pruning that export; it never lets one be removed early.
 _HELD: list[int] = []
 HEX40 = re.compile(r"[0-9a-f]{40}")
 
@@ -274,10 +275,13 @@ def _read_only(root: Path) -> None:
 def _hold_export(state: Path, sha: str) -> int:
     """Take a shared flock on the export's lock file and keep it open (inherited by the task) until the process ends."""
     locks = state / "locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    fd = os.open(locks / sha, os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_SH)
-    os.set_inheritable(fd, True)
+    try:
+        locks.mkdir(parents=True, exist_ok=True)
+        fd = os.open(locks / sha, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        os.set_inheritable(fd, True)
+    except OSError as exc:
+        raise Refused(f"cannot hold export {sha[:12]}: {exc}") from exc
     _HELD.append(fd)
     return fd
 

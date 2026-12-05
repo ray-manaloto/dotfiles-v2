@@ -450,3 +450,45 @@ def test_prune_never_removes_an_export_a_running_launch_still_holds(
     _commit(origin, {"data/allow.json": '{"v": 8}\n'}, "c8")
     _export(origin, home)
     assert not first.exists()  # released, so the next prune removes it
+
+
+def test_shim_pins_an_implicit_task_like_run(tmp_path: Path) -> None:
+    caller = tmp_path.resolve()
+    assert _shim(tmp_path, "-C", "/evil", "pr:land", "--pr", "1", cwd=caller) == [
+        "-C", "/trusted", "pr:land", "--pr", "1", f"caller={caller}",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("cluster", ["-yC", "-qj", "-yE"])
+def test_shim_refuses_short_option_clusters_that_hide_a_value_option(
+    tmp_path: Path, cluster: str
+) -> None:
+    fake = tmp_path / "real-mise"
+    fake.write_text("#!/bin/bash\necho ran\n")
+    fake.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "DOTFILES_REAL_MISE": str(fake),
+        "DOTFILES_TRUSTED_ROOT": "/trusted",
+    }
+    result = subprocess.run(
+        [str(SHIM), cluster, "/evil", "run", "x"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2 and "refused option cluster" in result.stderr
+    assert "ran" not in result.stdout
+    ok = subprocess.run(
+        [str(SHIM), "-yq", "run", "x"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (
+        ok.returncode == 0 and "ran" in ok.stdout
+    )  # clusters without C, E or j still work

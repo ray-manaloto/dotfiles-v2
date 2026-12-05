@@ -35,8 +35,10 @@ def load():
             return json.loads(plan_path.read_text())
         except ValueError:
             time.sleep(0.01)
+    raise SystemExit("fake hc: plan.json never became readable")
 
 
+# Release the lock (fcntl.LOCK_UN) before any sleep added below, or concurrent hc calls serialize behind it.
 plan = load()
 argv = sys.argv[1:]
 with open(root / "calls.jsonl", "a") as log:
