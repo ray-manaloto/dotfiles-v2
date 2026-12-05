@@ -238,7 +238,8 @@ def check(
     edits = status.get("edits") if isinstance(status, dict) else None
     if not isinstance(edits, list):
         raise DriftError("`mise dot status --json` has no `edits` list")
-    edits = [e for e in edits if isinstance(e, dict)]
+    if not all(isinstance(e, dict) for e in edits):
+        raise DriftError("`mise dot status --json` has a non-object `edits` entry")
     rev_tree, markets = reviewer_owned(reviewer)
     owned_by_file: dict[str, Owned] = {}
     for target in manifest["targets"]:
@@ -276,6 +277,12 @@ def check(
                     add_owned(owned, {key: True})
         live_path = home / real[2:]
         if not live_path.exists():
+            if file == "~/.claude/settings.json" and rev_tree["enabledPlugins"]:
+                failures.append(
+                    f"value {file}: the file is absent, but reviewer-plugins.json declares "
+                    f"{len(rev_tree['enabledPlugins'])} enabled plugins; run `mise dot apply` "
+                    "then `mise run bootstrap:reviewer-plugins`"
+                )
             continue
         live = _load_json(live_path)
         if not isinstance(live, dict):
@@ -300,7 +307,13 @@ def check(
                 want = markets.get(name)
                 if want is None or _marketplace_repo(entry) == want:
                     continue
-                hit = matches(deferred, file, ("extraKnownMarketplaces", name))
+                # Only an entry that names this marketplace defers a source mismatch: the
+                # `extraKnownMarketplaces` prefix entry covers undeclared names in walk(), never a
+                # declared marketplace pointed at another repo or ref.
+                named = [
+                    d for d in deferred if len(d["path"]) == 2 and d["path"][1] == name
+                ]
+                hit = matches(named, file, ("extraKnownMarketplaces", name))
                 if hit is not None:
                     used.add(id(hit))
                     notes.append(
@@ -316,9 +329,12 @@ def check(
             live_plugins = live.get("enabledPlugins") or {}
             if isinstance(live_plugins, dict):
                 for pid in rev_tree["enabledPlugins"]:
-                    if pid in live_plugins and live_plugins[pid] is not True:
+                    if live_plugins.get(pid) is not True:
+                        state = (
+                            "is absent" if pid not in live_plugins else "is not true"
+                        )
                         failures.append(
-                            f"value {file}: enabledPlugins.{pid} is not true, but reviewer-plugins.json "
+                            f"value {file}: enabledPlugins.{pid} {state}, but reviewer-plugins.json "
                             "declares it; run `claude plugin enable` for it (or drop it from the manifest)"
                         )
     for entry in allowlist + deferred if verbose else ():

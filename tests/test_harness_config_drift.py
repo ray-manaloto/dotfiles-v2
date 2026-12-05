@@ -111,9 +111,16 @@ def test_tera_fragment_keys(tmp_path):
     assert hcd.fragment_keys(frag) == {"env": {"CAP": "1620"}}
 
 
-def _fixture(tmp_path, settings, claude_json=None, state="applied", src_dir=None):
+def _fixture(
+    tmp_path, settings, claude_json=None, state="applied", src_dir=None, plugin=True
+):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
+    if plugin and isinstance(settings.get("enabledPlugins", {}), dict):
+        # The declared reviewer plugin is enabled unless the test sets it.
+        settings = dict(
+            settings, enabledPlugins={"p@m": True, **settings.get("enabledPlugins", {})}
+        )
     (home / ".claude/settings.json").write_text(json.dumps(settings))
     if claude_json is not None:
         (home / ".claude.json").write_text(json.dumps(claude_json))
@@ -202,8 +209,31 @@ def test_check_marketplace_source_value(tmp_path):
         f"value {S}: extraKnownMarketplaces.m"
     )
     manifest["deferred"] = [
-        {"file": S, "path": ["extraKnownMarketplaces"], "layer": "G32-3", "reason": "r"}
+        {
+            "file": S,
+            "path": ["extraKnownMarketplaces"],
+            "layer": "G32-3",
+            "reason": "r",
+        },
+        {
+            "file": S,
+            "path": ["extraKnownMarketplaces", "*"],
+            "layer": "G32-3",
+            "reason": "r",
+        },
     ]
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert len(failures) == 1 and failures[0].startswith(
+        f"value {S}: extraKnownMarketplaces.m"
+    ), "a prefix or glob deferral must not hide a declared marketplace's source"
+    manifest["deferred"].append(
+        {
+            "file": S,
+            "path": ["extraKnownMarketplaces", "m"],
+            "layer": "G32-3",
+            "reason": "r",
+        }
+    )
     failures, notes = hcd.check(home, status, manifest, reviewer)
     assert failures == [] and any("deferred to G32-3" in n for n in notes)
 
@@ -303,3 +333,58 @@ def test_config_dir_env_equal_to_home_maps_onto_home(tmp_path):
     assert hcd.physical_file(target, tmp_path, env) == "~/.claude.json"
     env = {"CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
     assert hcd.physical_file(target, tmp_path, env) == "~/.claude/.claude.json"
+
+
+def test_declared_plugin_absent_live_fails(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    for name, settings in {
+        "no-entry": dict(common, enabledPlugins={}),
+        "no-key": {k: v for k, v in common.items() if k != "enabledPlugins"},
+    }.items():
+        home, status, manifest, reviewer = _fixture(
+            tmp_path / name, settings, plugin=False
+        )
+        failures, _ = hcd.check(home, status, manifest, reviewer)
+        assert failures == [
+            f"value {S}: enabledPlugins.p@m is absent, but reviewer-plugins.json declares it; "
+            "run `claude plugin enable` for it (or drop it from the manifest)"
+        ], name
+
+
+def test_absent_settings_file_fails_when_plugins_are_declared(tmp_path):
+    home, status, manifest, reviewer = _fixture(tmp_path, {})
+    (home / ".claude/settings.json").unlink()
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [
+        f"value {S}: the file is absent, but reviewer-plugins.json declares 1 enabled plugins; "
+        "run `mise dot apply` then `mise run bootstrap:reviewer-plugins`"
+    ]
+
+
+def test_malformed_edits_entry_raises(tmp_path):
+    home, _status, manifest, reviewer = _fixture(tmp_path, {})
+    for bad in (None, "x", 1):
+        try:
+            hcd.check(home, {"edits": [bad]}, manifest, reviewer)
+        except hcd.DriftError as exc:
+            assert "non-object" in str(exc)
+        else:
+            raise AssertionError(f"edits entry {bad!r} must raise DriftError")
+    # A valid empty list is accepted (no fragment owns anything, so nothing is unowned here).
+    assert hcd.check(home, {"edits": []}, manifest, reviewer)[0] == []
+
+
+def test_repo_manifest_matches_its_schema():
+    import jsonschema
+
+    schema = json.loads((ROOT / "schemas/harness_config.schema.json").read_text())
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+    manifest = json.loads(hcd.MANIFEST.read_text())
+    assert list(validator.iter_errors(manifest)) == []
+    dup = json.loads(hcd.MANIFEST.read_text())
+    listed = next(t for t in dup["targets"] if isinstance(t["govern"], list))
+    listed["govern"] = listed["govern"] + listed["govern"][:1]
+    assert list(validator.iter_errors(dup)), (
+        "a duplicate govern key must fail the schema"
+    )
