@@ -24,6 +24,11 @@ started earlier fail their hooks until restarted.
 - Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
 - `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
   baselines, then prints the restart list. Run it on the live host only.
+- Every sync path runs `--repair` right after `host:trust`, on every target (container:up/sync, pc:sync,
+  vm:up/sync, pr:land): managed plugins are trusted from day one (D37) and every environment trusts the same
+  set (D103). It follows the managed bootstrap, so the bundles it accepts are the pinned ones; user hooks
+  still need Codex's `/hooks` review. The step is warn-only there; the `codex-hook-trust` and
+  `guest-harness-trust` checks are the gates.
 
 ## Probe and restart-list guarantees
 
