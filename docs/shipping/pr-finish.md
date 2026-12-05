@@ -135,24 +135,36 @@ The only prompt-free allow rule is `Bash(~/.local/bin/dotfiles-sanctioned *)`:
 
 How it works:
 
-- The launcher fetches `main` from the pinned GitHub URL into a private bare repository under
-  `~/.local/share/dotfiles-v2/trusted/` (system and global git config disabled, so no `insteadOf` can redirect it),
-  exports that commit to a content-addressed read-only directory, and recomputes every git blob id before use.
-  A dirty, extra, missing or edited file, a failed fetch or a moved ref refuses (exit 2); it never reuses a stale or repaired copy.
-  A newer `main` simply produces a new export (the fast-forward), and the three newest exports are kept.
+- The launcher fetches `main` from the pinned GitHub URL into a fresh private bare repository on every run (system and
+  global git config disabled, no templates or hooks, so no `insteadOf`, hook or persisted ref can redirect it), exports that
+  commit to a content-addressed read-only directory under `~/.local/share/dotfiles-v2/trusted/`, and recomputes every git
+  blob id before use. A dirty, extra, missing or edited file, a failed fetch or a moved ref refuses (exit 2); it never reuses a
+  stale or repaired copy. A newer `main` simply produces a new export (the fast-forward), and the three newest exports are kept.
 - It runs `mise -C <export> run <task>` with a rebuilt environment (no `PYTHONPATH`, `BASH_ENV`, `GIT_*`, `MISE_*` other than
-  `MISE_YES`, no `DOTFILES_*` overrides). A `mise` shim first on `PATH` forces nested `mise run` calls (for example `pr:finish`
-  calling `pr:land`) onto the trusted root as well, ignoring a caller `-C`.
-- The caller worktree is data: `[task_config] dir` in `mise.toml` makes tasks run in `DOTFILES_CALLER_DIR` while their scripts
-  and assets resolve from the export.
-- Managed Claude settings deny edits to the trusted directory and to the launcher, and the `container-sync-allow` doctor
-  check fails if a `mise run <sanctioned task>` allow rule returns or the launcher rule is changed.
+  `MISE_YES`, no `DOTFILES_*` overrides) and `MISE_IGNORED_CONFIG_PATHS=<caller worktree>`, so no mise the task starts loads the
+  worktree's `mise.toml`. A `mise` shim first on `PATH` forces nested `mise run` calls (for example `pr:finish` calling
+  `pr:land`) onto the trusted root as well, ignoring a caller `-C`.
+- `[task_config] dir` in `mise.toml` makes tasks run in `DOTFILES_CALLER_DIR` while their scripts and assets resolve from the export.
+- Managed Claude settings deny the Edit tool on the trusted directory and the launcher, and the `container-sync-allow` doctor
+  check fails if a `mise run <sanctioned task>` allow rule returns or the launcher rule changes.
 
 Design choice: (a) a trampoline into a pinned clean copy of `origin/main`, over (b) a signed or hashed manifest. A manifest
 must itself live somewhere the agent cannot edit and be checked by code the agent cannot edit, which is the same trusted
 copy, plus a signing key to protect and a release step on every change. (a) needs no key and no extra step: merging to `main`
 is already the review gate.
 
-Boundary: trusted is the launcher, the pinned `main` export and the `mise` binary. The caller worktree contributes only
-arguments and its directory. Residual: the launcher and shim reach a machine through the dotfiles sync, so a change to them
-takes effect after the next sync; the first PR that introduces the launcher ships through the legacy form once.
+Boundary: trusted is the launcher, the pinned `main` export and the `mise` binary. The caller worktree contributes its
+arguments, its directory, and the git state the task operates on.
+
+Residual risks (tracked in issue 568, not closed by this design):
+
+- Same-uid writers: an agent can write the launcher, `~/.local/bin/mise` or an export through a Bash command (the deny rules
+  cover only the Edit tool). The launcher verifies every export on every run and refuses an edited one, but a write between
+  that check and the task reading a file is not excluded, and a replaced launcher or `mise` binary is outside the check.
+  Closing it needs a separate uid or immutable flags.
+- The task still runs `git` in the caller worktree, so the worktree's `.git/config` and hooks apply to those git calls.
+- The task `PATH` includes `~/.local/bin`, and proxy and CA variables (`HTTPS_PROXY`, `SSL_CERT_FILE`) are forwarded for the
+  fetch and the task because Env 2-4 guests need them.
+- Each run needs network access to github.com for the fetch (a failed fetch refuses, it never falls back).
+- The launcher and shim reach a machine through the dotfiles sync, and `[task_config] dir` exists only once this change is on
+  `main`; the PR that introduced the launcher shipped through the legacy `mise run gate:slot -- mise run pr:ship` form once.
