@@ -58,7 +58,7 @@ if mise -E container,linux -C "$HOME" run -q codex:hook-trust --check </dev/null
 
 MESSAGES = {
     "onboarding": "Claude's hasCompletedOnboarding is {v} in $CLAUDE_CONFIG_DIR/.claude.json (the theme and welcome screens would block a fresh session)",
-    "trust": "Claude has no folder trust for /project ({v}): the trust prompt defaults to 'No, exit'; host:trust writes it only when /project is a trust root (profile.d MISE_TRUSTED_CONFIG_PATHS) and its origin is an owner repo",
+    "trust": "Claude has no folder trust for /project ({v}): the trust prompt defaults to 'No, exit'; host:trust writes it only when /project is a trust root (container:sync adds it) and its origin is an owner repo",
     "host": "`mise run host:trust --check` fails ({v}): run `mise run host:trust` in the guest (container:sync does)",
     "codex": "`mise run codex:hook-trust --check` fails ({v}): run `mise run codex:hook-trust --repair` in the guest",
 }

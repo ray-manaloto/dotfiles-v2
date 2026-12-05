@@ -189,8 +189,10 @@ state file stops at the theme picker, then at the folder-trust prompt, which def
 both, and `theme` is not needed (first runs captured in a scratch copy of a guest's Claude state):
 
 - `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
-- `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because the image lists
-  `/project` among its trust roots (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile).
+- `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
+  root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
+  `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
+  build, so a guest on an older image gets the trust at its next sync.
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.

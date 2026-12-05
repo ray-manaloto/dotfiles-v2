@@ -238,12 +238,14 @@ run_phase2_bootstrap() {
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
 		# container never prompts (container:sync does the same).
-		# Take the trust roots from the rendered profile.d file (it lists /project), not the image ENV,
-		# so a guest on an older image also trusts /project without a recreate.
-		if [ -r /etc/profile.d/dotfiles-v2-env.sh ]; then
-			MISE_TRUSTED_CONFIG_PATHS="$(. /etc/profile.d/dotfiles-v2-env.sh && printf %s "${MISE_TRUSTED_CONFIG_PATHS}")"
-			export MISE_TRUSTED_CONFIG_PATHS
-		fi
+		# host:trust writes Claude folder trust only under a trust root. New images list /project in
+		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
+		# guest still lacks it: append /project here so sync grants it on every image.
+		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
+		*:/project:*) ;;
+		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
+		esac
+		export MISE_TRUSTED_CONFIG_PATHS
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		# Trust the managed Codex plugin hooks the host trusts (plugin hooks only; guest-harness-trust gates it).
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair </dev/null >/dev/null ||
