@@ -6448,3 +6448,19 @@ def test_claude_permission_lists_are_typed_and_unique() -> None:
     live = {"permissions": {"allow": ["x", "x"], "deny": [{}]}}
     got = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
     assert any("repeats 'x'" in e and "claude-permission-drift" in e for e in got)
+
+
+def test_live_drift_rejects_a_leftover_retired_publish_allow() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    common = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    assert lib.live_drift_errors("l", {"permissions": common}, common) == []
+    stale = {**common, "allow": [*common.get("allow", []), "Bash(mise run pr:ship *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": stale}, common)
+    assert any("retired publish form `mise run pr:ship" in e for e in errors)
+    overridden = {**stale, "ask": [*common.get("ask", []), "Bash(mise run pr:ship *)"]}
+    assert lib.live_drift_errors("l", {"permissions": overridden}, common) == []

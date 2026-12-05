@@ -74,6 +74,7 @@ ENV_EXACT = frozenset(
     }
 )  # fmt: skip
 ENV_PREFIX = ("LC_",)
+GUEST_MISE_DATA = "/opt/mise"
 HEX40 = re.compile(r"[0-9a-f]{40}")
 
 
@@ -362,6 +363,11 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
         *SYSTEM_PATH,
         f"{home}/.local/share/mise/shims",
     ]
+    if Path(GUEST_MISE_DATA, "installs").is_dir():
+        # A dotfiles guest installs its tools under a fixed root-owned directory; select it by its layout, never from
+        # the caller's MISE_DATA_DIR.
+        env["MISE_DATA_DIR"] = GUEST_MISE_DATA
+        env["MISE_CACHE_DIR"] = f"{GUEST_MISE_DATA}/cache"
     if not export.is_relative_to(caller):
         env["MISE_IGNORED_CONFIG_PATHS"] = str(caller)
     env.update(

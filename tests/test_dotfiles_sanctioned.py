@@ -380,3 +380,20 @@ def test_git_shim_runs_push_hooks_outside_the_trusted_env_and_passes_other_comma
 
     assert run("-C", "/x", "push", "origin") == f"-C|unset|{real}:/usr/bin:/bin"
     assert run("status") == f"status|/trusted|{SHIM.parent}:{real}:/usr/bin:/bin"
+
+
+def test_guest_tool_dir_is_selected_by_layout_never_from_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MISE_DATA_DIR", "/evil")
+    export = tmp_path / "export"
+    env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
+    assert "MISE_DATA_DIR" not in env
+    guest = tmp_path / "opt-mise"
+    (guest / "installs").mkdir(parents=True)
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(guest))
+    env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
+    assert (env["MISE_DATA_DIR"], env["MISE_CACHE_DIR"]) == (
+        str(guest),
+        f"{guest}/cache",
+    )
