@@ -349,3 +349,34 @@ def test_shim_acts_as_the_next_mise_when_the_launcher_env_is_missing(
         stdin=subprocess.DEVNULL,
     )
     assert (out.returncode, out.stdout) == (0, "real:run x")
+
+
+def test_git_shim_runs_push_hooks_outside_the_trusted_env_and_passes_other_commands_through(
+    tmp_path: Path,
+) -> None:
+    """pr:ship's push must run the repo's hooks in the ordinary environment; other git calls are untouched."""
+    shim_git = SHIM.parent / "git"
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "git").write_text(
+        '#!/bin/sh\nprintf "%s|%s|%s" "$1" "${DOTFILES_TRUSTED_ROOT:-unset}" "$PATH"\n'
+    )
+    (real / "git").chmod(0o755)
+    env = {
+        "PATH": f"{SHIM.parent}:{real}:/usr/bin:/bin",
+        "DOTFILES_TRUSTED_ROOT": "/trusted",
+        "DOTFILES_REAL_MISE": "/m",
+    }
+
+    def run(*a: str) -> str:
+        return subprocess.run(
+            [str(shim_git), *a],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        ).stdout
+
+    assert run("-C", "/x", "push", "origin") == f"-C|unset|{real}:/usr/bin:/bin"
+    assert run("status") == f"status|/trusted|{SHIM.parent}:{real}:/usr/bin:/bin"
