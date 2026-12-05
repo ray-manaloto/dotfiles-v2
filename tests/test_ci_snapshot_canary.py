@@ -487,3 +487,19 @@ def test_alert_job_is_limited_to_the_default_branch_ref() -> None:
     )
     assert "github.ref == format('refs/heads/{0}'" in text
     assert "github.ref_name ==" not in text
+
+
+def test_a_download_one_byte_short_of_the_index_size_is_not_complete(
+    monkeypatch,
+) -> None:
+    short = {
+        "http_status": 200,
+        "bytes": 4_999_999,
+        "seconds": 1.0,
+        "bytes_per_s": 4_999_999,
+        "curl_exit": 0,
+    }
+    monkeypatch.setattr(canary, "curl_attempt", lambda url: dict(short))
+    result = canary.run_throughput("http://x/y.deb", "y.deb", 5_000_000, 0)
+    assert result["bytes_per_s"] == 0
+    assert len(result["attempts"]) == canary.ATTEMPTS

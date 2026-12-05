@@ -186,7 +186,7 @@ def run_throughput(url: str, path: str, expected: int, pause: float) -> dict[str
         if (
             attempt["http_status"] == 200
             and attempt["curl_exit"] == 0
-            and attempt["bytes"] >= expected * 0.99
+            and attempt["bytes"] >= expected
         ):
             rate = attempt["bytes_per_s"]
             break
