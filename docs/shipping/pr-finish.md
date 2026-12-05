@@ -63,6 +63,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
    The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
+   To dispatch it by hand (agents cannot run raw `gh workflow run`), use `mise run gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
+   it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless

@@ -24,6 +24,9 @@ started earlier fail their hooks until restarted.
 - Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
 - `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
   baselines, then prints the restart list. Run it on the live host only. <!-- env-policy: ok hook trust state lives where the live Codex runs -->
+  A machine with no human at `/hooks` (a mechanism, not a policy split), so
+  container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
+  trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
 
 ## Probe and restart-list guarantees
 
