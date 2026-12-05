@@ -2171,7 +2171,7 @@ def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
                 'mkdir -p "$bdir"',
                 'cat > "$bdir/m" <<EOF',
                 "#!/bin/sh",
-                "echo 'import std ok'",
+                "echo 'import std ok; probe_mod 42'",
                 'exit "${TEST_M_EXIT:-1}"',
                 "EOF",
                 'chmod 755 "$bdir/m"',

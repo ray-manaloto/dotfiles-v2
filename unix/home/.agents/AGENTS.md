@@ -60,10 +60,10 @@ hosts, Linux containers, and macOS VMs.
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
   (`mise run doctor:explain mcp-policy`).
 - **Schemas and verification:** Declare public `$schema` / `#:schema` headers on
-  supported config files. Prefer `mise doctor project` and `hk` checks/hooks
-  over unit tests for upstream tools, git hooks, or config/setup verification
-  (reserve unit tests for project code), and always inspect current docs or
-  source before acting.
+  supported config files. Place every verification with the
+  `verification-altitude` skill (doctor check or hk step for facts about repo
+  files, unit tests for logic in our own code), and always inspect current docs
+  or source before acting.
 - **Schema-first Python & dual-sink logging:** In schema-first Python repos,
   declare all DTOs, enums, requests, and responses in Draft 2020-12 JSON Schema
   (`schemas/**/*.schema.json`) and generate Pydantic v2 models via

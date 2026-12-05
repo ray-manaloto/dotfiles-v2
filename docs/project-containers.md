@@ -235,7 +235,7 @@ as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
 2. **Reflection (clang-p2996):** `mise run container:shell --project ray-manaloto/agent-pipelines 'mise -C /workspace run cpp:reflection'`.
 
 3. **The project's own checks** in `/project`:
-   `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all && mise doctor project'`.
+   `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all'` and then, whatever it returned, `... 'mise doctor project'` (`cpp:guest-accept` runs both and reports each).
 
 4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
    throwaway worktree of `/project`. The task independently builds the same commit in a second clean
