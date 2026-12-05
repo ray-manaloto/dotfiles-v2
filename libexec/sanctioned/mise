@@ -63,6 +63,14 @@ for arg in "$@"; do
 		*) sub="${arg}" ;;
 		esac
 	fi
+	if [[ -n ${sub} ]]; then
+		case "${arg}" in
+		-C | --cd | --cd=* | -C?*)
+			printf '%s\n' "sanctioned mise shim: refused ${arg} after the subcommand; the trusted root is pinned" >&2
+			exit 2
+			;;
+		esac
+	fi
 	kept+=("${arg}")
 done
 

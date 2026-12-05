@@ -492,3 +492,30 @@ def test_shim_refuses_short_option_clusters_that_hide_a_value_option(
     assert (
         ok.returncode == 0 and "ran" in ok.stdout
     )  # clusters without C, E or j still work
+
+
+@pytest.mark.parametrize(
+    "late", [["-C", "/evil"], ["--cd", "/evil"], ["--cd=/evil"], ["-C/evil"]]
+)
+def test_shim_refuses_a_second_root_after_the_subcommand(
+    tmp_path: Path, late: list[str]
+) -> None:
+    fake = tmp_path / "real-mise"
+    fake.write_text("#!/bin/bash\necho ran\n")
+    fake.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "DOTFILES_REAL_MISE": str(fake),
+        "DOTFILES_TRUSTED_ROOT": "/trusted",
+    }
+    for argv in (["run", "t", *late], ["pr:land", *late]):
+        result = subprocess.run(
+            [str(SHIM), *argv],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 2 and "after the subcommand" in result.stderr
+        assert "ran" not in result.stdout
