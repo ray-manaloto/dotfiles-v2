@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/ci_health/canary_probe.schema.json",
+  "title": "CanaryProbe",
+  "description": "One snapshot.ubuntu.com canary probe (tasks/py/ci_snapshot_canary.py): the apt pre-flight plus a ~5 MB pool .deb throughput probe, taken from a GitHub-hosted runner or the pc pitchfork probe. One JSON line per probe.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "timestamp",
+    "timestamp_unix_ns",
+    "source",
+    "arch",
+    "runner",
+    "pin",
+    "verdict",
+    "reasons",
+    "preflight",
+    "throughput",
+    "thresholds",
+    "run",
+    "errors",
+    "returns"
+  ],
+  "properties": {
+    "kind": {
+      "const": "canary_probe"
+    },
+    "timestamp": {
+      "$ref": "../common/envelope.schema.json#/$defs/NanosecondTimestamp"
+    },
+    "timestamp_unix_ns": {
+      "$ref": "../common/envelope.schema.json#/$defs/UnixTimestampNs"
+    },
+    "source": {
+      "type": "string",
+      "description": "Vantage point: the hosted runner path builds use, or the pc pitchfork probe.",
+      "enum": ["gha-hosted", "pc"]
+    },
+    "arch": {
+      "type": "string",
+      "enum": ["amd64", "arm64"]
+    },
+    "runner": {
+      "type": "string",
+      "description": "Runner label (for example ubuntu-24.04-arm) or the pc host role."
+    },
+    "pin": {
+      "type": "string",
+      "description": "APT::Snapshot id that was probed.",
+      "pattern": "^[0-9]{8}T[0-9]{6}Z$"
+    },
+    "verdict": {
+      "type": "string",
+      "description": "pass at or above the warn rate; warn below it; fail below the fail rate or when the snapshot was unavailable; error when the canary itself broke (not an upstream signal).",
+      "enum": ["pass", "warn", "fail", "error"]
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "preflight": {
+      "$ref": "#/$defs/Preflight"
+    },
+    "throughput": {
+      "description": "Null when the pre-flight failed or the canary broke before the throughput probe.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Throughput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "thresholds": {
+      "$ref": "#/$defs/Thresholds"
+    },
+    "run": {
+      "description": "GitHub Actions run identity; null outside Actions.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Run"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "$ref": "../common/envelope.schema.json#/$defs/ErrorEntry"
+      }
+    },
+    "returns": {
+      "type": "array",
+      "items": {
+        "$ref": "../common/envelope.schema.json#/$defs/ReturnEntry"
+      }
+    }
+  },
+  "$defs": {
+    "Preflight": {
+      "type": "object",
+      "description": "apt-snapshot-preflight.sh result (InRelease, main Packages and one pool .deb through apt's own transport).",
+      "additionalProperties": false,
+      "required": ["ok", "exit_code", "duration_s", "failure_class", "http_status"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0
+        },
+        "failure_class": {
+          "type": "string",
+          "enum": ["none", "http_5xx", "http_4xx", "timeout", "other"]
+        },
+        "http_status": {
+          "type": ["integer", "null"],
+          "minimum": 100,
+          "maximum": 599
+        }
+      }
+    },
+    "Attempt": {
+      "type": "object",
+      "description": "One curl download of the probe .deb.",
+      "additionalProperties": false,
+      "required": ["http_status", "bytes", "seconds", "bytes_per_s"],
+      "properties": {
+        "http_status": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 599
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bytes_per_s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "curl_exit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "curl exit status; 0 for a clean transfer. Absent on records written before the field existed."
+        }
+      }
+    },
+    "Throughput": {
+      "type": "object",
+      "description": "Throughput probe of one pool .deb at the pinned snapshot, up to 3 attempts (3 incomplete or non-200 attempts in a row fail the probe).",
+      "additionalProperties": false,
+      "required": ["ok", "url_path", "expected_bytes", "bytes_per_s", "attempts"],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "url_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_per_s": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rate of the first 200 attempt; 0 when none succeeded."
+        },
+        "attempts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          }
+        }
+      }
+    },
+    "Thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warn_bytes_per_s", "fail_bytes_per_s"],
+      "properties": {
+        "warn_bytes_per_s": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail_bytes_per_s": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "run_attempt"],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_attempt": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}
