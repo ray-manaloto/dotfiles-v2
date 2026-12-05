@@ -96,6 +96,8 @@ fi
 # Every check runs even after another fails, so one run shows the guest's whole state.
 step cert mise -C "${root}" run cpp:cert --target pc --host "${host}" --container "${guest}" --shipkit "${shipkit}" || true
 step reflection in_guest 'mise -C /workspace run cpp:reflection' || true
-step project in_guest 'hk check --all && mise doctor project' || true
+# The two project checks are separate steps: a failing hk check must not hide the doctor's findings.
+step project-hk in_guest 'hk check --all' || true
+step project-doctor in_guest 'mise doctor project' || true
 step ready in_guest "mise -C /workspace run cpp:ready --preset ${preset}" || true
 report
