@@ -536,7 +536,7 @@
       "verdict": "deny"
     },
     {
-      "command": "gh api repos/x/y/actions/workflows/ci.yml/dispatches -f ref=main",
+      "command": "gh api repos/octo/hello/actions/workflows/ci.yml/dispatches -f ref=main",
       "verdict": "deny"
     },
     {
