@@ -6003,14 +6003,22 @@ def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> Non
     old = "      actions: read  # one jobs-API read of this run\n"
     assert old in live_wf
     (tmp_path / ".github/workflows").mkdir(parents=True)
-    (tmp_path / ".github/workflows/ci.yml").write_text(
-        live_wf.replace(old, old + "      packages: write\n"), encoding="utf-8"
-    )
     (tmp_path / base).parent.mkdir(parents=True)
     (tmp_path / base).write_text((repo_root / base).read_text(encoding="utf-8"))
-    assert any(
-        "write permission" in e for e in doc_mod.check_ci_health_contract(tmp_path)
-    )
+    # Extra write grants, including the contents and actions scopes, all fail.
+    for mutated in (
+        live_wf.replace(old, old + "      packages: write\n"),
+        live_wf.replace(
+            "      actions: read  # one jobs-API",
+            "      actions: write  # one jobs-API",
+        ),
+        live_wf.replace(old, old + "      contents: write\n"),
+    ):
+        (tmp_path / ".github/workflows/ci.yml").write_text(mutated, encoding="utf-8")
+        assert any(
+            "permissions must be exactly" in e
+            for e in doc_mod.check_ci_health_contract(tmp_path)
+        )
 
 
 _APT_MIRROR_FILES = (

@@ -83,6 +83,14 @@ def evaluate(
         if match is None or job.get("conclusion") in (None, "skipped", "cancelled"):
             continue
         platform = match.group(1)
+        if (
+            parse_time(job.get("started_at")) is None
+            or parse_time(job.get("completed_at")) is None
+        ):
+            reasons.append(
+                f"{platform} job has no usable timestamps; its duration was not measured"
+            )
+            continue
         duration = seconds_between(job.get("started_at"), job.get("completed_at"))
         over = duration > ib["job_warn_s"]
         if over:
@@ -110,6 +118,11 @@ def evaluate(
                 "over_baseline": over,
                 "steps": steps,
             }
+        )
+    if not out_jobs and not reasons:
+        reasons.append(
+            f"no Image Build job with a usable duration found in run {run['run_id']}; "
+            "the job name or API shape may have changed"
         )
     verdict = "warn" if reasons else "pass"
     if apt_bps is not None:
@@ -197,6 +210,10 @@ def render_summary(record: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _escape(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def annotations(record: dict[str, Any]) -> list[str]:
     if record["verdict"] == "fail":
         level = "error"
@@ -205,7 +222,8 @@ def annotations(record: dict[str, Any]) -> list[str]:
     else:
         return []
     return [
-        f"::{level} title=Image Build health::{reason}" for reason in record["reasons"]
+        f"::{level} title=Image Build health::{_escape(reason)}"
+        for reason in record["reasons"]
     ]
 
 
@@ -256,24 +274,25 @@ def main(argv: list[str] | None = None) -> int:
             run,
             args.apt_bps,
         )
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        RuntimeError,
-        subprocess.SubprocessError,
-    ) as exc:
+    except Exception as exc:  # a broken health check must warn, never block
         record = error_record(run, baseline, f"image build check failed: {exc}")
     for line in annotations(record):
         sys.stdout.write(line + "\n")
     text = render_summary(record)
-    if args.summary:
-        with args.summary.open("a", encoding="utf-8") as stream:
-            stream.write(text)
-    else:
-        sys.stdout.write(text)
-    if args.output:
-        args.output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    try:
+        if args.summary:
+            with args.summary.open("a", encoding="utf-8") as stream:
+                stream.write(text)
+        else:
+            sys.stdout.write(text)
+        if args.output:
+            args.output.write_text(
+                json.dumps(record, indent=2) + "\n", encoding="utf-8"
+            )
+    except OSError as exc:
+        sys.stdout.write(
+            f"::warning title=Image Build health::could not write the report: {_escape(str(exc))}\n"
+        )
     return 1 if record["verdict"] == "fail" else 0
 
 

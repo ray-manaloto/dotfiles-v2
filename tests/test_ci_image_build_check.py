@@ -105,3 +105,37 @@ def test_fail_verdict_exits_one(tmp_path: Path, monkeypatch) -> None:
     assert (
         check.main(["--baseline", str(good), "--run-id", "9", "--apt-bps", "10"]) == 1
     )
+
+
+def test_no_matching_job_or_missing_timestamps_warn_instead_of_passing() -> None:
+    none = check.evaluate([], BASELINE, RUN, None)
+    assert none["verdict"] == "warn"
+    assert "no Image Build job" in none["reasons"][0]
+    job = _job("Image Build (linux/amd64)", 10, 5)
+    del job["completed_at"]
+    undated = check.evaluate([job], BASELINE, RUN, None)
+    assert undated["verdict"] == "warn"
+    assert "timestamps" in undated["reasons"][0]
+    ImageBuildCheck.model_validate(none)
+
+
+def test_unexpected_api_shapes_and_unwritable_outputs_still_exit_zero(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    good = tmp_path / "baseline.json"
+    good.write_text(json.dumps(BASELINE), encoding="utf-8")
+    monkeypatch.setattr(
+        check, "fetch_jobs", lambda repo, run_id, attempt: ["oops", None]
+    )
+    args = ["--baseline", str(good), "--run-id", "9"]
+    assert check.main([*args, "--output", str(tmp_path / "missing" / "r.json")]) == 0
+    assert check.main([*args, "--summary", str(tmp_path)]) == 0
+    assert "::warning" in capsys.readouterr().out
+
+
+def test_workflow_command_text_is_escaped() -> None:
+    record = check.error_record(RUN, BASELINE, "a\nb::error::x 100%")
+    line = check.annotations(record)[0]
+    assert "\n" not in line
+    assert "%0A" in line
+    assert "%25" in line

@@ -2238,12 +2238,20 @@ def check_ci_health_contract(repo_root: Path) -> list[str]:
     if block is None:
         return [*errors, f"{label}: ci.yml has no image-build-health job"]
     body = block.group(1)
-    if "actions: read" not in body or "contents: read" not in body:
+    perms = re.search(
+        r"(?m)^    permissions:[ \t]*(\S.*)?\n((?:      .*\n|[ \t]*\n)*)", body
+    )
+    granted: dict[str, str] = {}
+    if perms is not None and not (perms.group(1) or "").strip():
+        for raw in perms.group(2).splitlines():
+            key, sep, value = raw.split("#", 1)[0].partition(":")
+            if sep and key.strip():
+                granted[key.strip()] = value.strip()
+    if granted != {"contents": "read", "actions": "read"}:
         errors.append(
-            f"{label}: image-build-health must hold only contents: read and actions: read"
+            f"{label}: image-build-health permissions must be exactly contents: read and "
+            f"actions: read, got {granted or 'none'}"
         )
-    if re.search(r"(?m)^\s+(?!contents|actions)\w[\w-]*: write", body):
-        errors.append(f"{label}: image-build-health must not hold any write permission")
     if "tasks/py/ci_image_build_check.py" not in body:
         errors.append(
             f"{label}: image-build-health must run tasks/py/ci_image_build_check.py"
