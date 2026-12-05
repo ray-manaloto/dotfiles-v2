@@ -1,0 +1,305 @@
+"""harness-config-drift: the ownership walk behind the D97 fail-closed check.
+
+The doctor check itself runs on the real host (red/green proof on a scratch HOME is in the PR's
+Stage 2); these tests cover the branching logic: ownership merging, govern lists, allowlist,
+deferred entries, fallback shadowing, fragment state and marketplace sources.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = ROOT / "unix/home/.config/mise/lib/harness_config_drift.py"
+S = "~/.claude/settings.json"
+G = "~/.claude.json"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("harness_config_drift", LIB)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+hcd = _load()
+
+
+def _walk(live, owned, govern="all", allowlist=(), deferred=()):
+    return hcd.walk(
+        live,
+        owned,
+        file=S,
+        govern=govern,
+        allowlist=list(allowlist),
+        deferred=list(deferred),
+        used=set(),
+    )
+
+
+def test_owned_leaf_covers_subtree_and_reports_shallowest_unowned():
+    owned: dict = {}
+    hcd.add_owned(
+        owned, {"hooks": {"PostToolUse": [1]}, "env": {"A": "1"}, "worktree": {}}
+    )
+    live = {
+        "hooks": {"PostToolUse": [1, 2], "SubagentStart": [3]},
+        "env": {"A": "1", "B": "2"},
+        "worktree": {"baseRef": "fresh"},
+        "extra": {"deep": {"x": 1}},
+    }
+    unowned, notes = _walk(live, owned)
+    # A non-object value owns its subtree; an object, even `{}`, owns only the keys it lists.
+    assert sorted(unowned) == [
+        f"{S}: env.B",
+        f"{S}: extra",
+        f"{S}: hooks.SubagentStart",
+        f"{S}: worktree.baseRef",
+    ]
+    assert notes == []
+
+
+def test_non_object_under_an_owned_object_is_reported():
+    owned = {"extraKnownMarketplaces": {"m": True}}
+    unowned, _ = _walk({"extraKnownMarketplaces": ["m"]}, owned)
+    assert unowned == [f"{S}: extraKnownMarketplaces (not an object)"]
+
+
+def test_check_fails_closed_on_malformed_status_and_live_types(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, dict(common, extraKnownMarketplaces="x")
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [f"unowned {S}: extraKnownMarketplaces (not an object)"]
+    try:
+        hcd.check(home, ["not", "a", "status"], manifest, reviewer)  # type: ignore[arg-type]
+    except hcd.DriftError as exc:
+        assert "edits" in str(exc)
+    else:
+        raise AssertionError("a malformed status must raise DriftError")
+
+
+def test_govern_list_ignores_ungoverned_top_level_state():
+    unowned, _ = _walk({"numStartups": 9, "theme": "dark"}, {}, govern=["theme"])
+    assert unowned == [f"{S}: theme"]
+
+
+def test_allowlist_glob_and_deferred_note():
+    allow = [{"file": S, "path": ["modelSettings", "claude-*"], "reason": "r"}]
+    defer = [{"file": S, "path": ["pluginConfigs"], "layer": "G32-3", "reason": "r"}]
+    live = {
+        "modelSettings": {"claude-old": {}, "other": {}},
+        "pluginConfigs": {"p": {}},
+    }
+    owned = {"modelSettings": {"claude-new": True}}
+    unowned, notes = _walk(live, owned, allowlist=allow, deferred=defer)
+    assert unowned == [f"{S}: modelSettings.other"]
+    assert notes == [f"{S}: pluginConfigs (deferred to G32-3)"]
+
+
+def test_tera_fragment_keys(tmp_path):
+    frag = tmp_path / "env.json.tera"
+    frag.write_text(
+        '{"env": {"CAP": "{% if os() == \'macos\' %}16{% else %}20{% endif %}"}}'
+    )
+    # Tags go, literal text between them stays: only the key tree matters for ownership.
+    assert hcd.fragment_keys(frag) == {"env": {"CAP": "1620"}}
+
+
+def _fixture(tmp_path, settings, claude_json=None, state="applied", src_dir=None):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude/settings.json").write_text(json.dumps(settings))
+    if claude_json is not None:
+        (home / ".claude.json").write_text(json.dumps(claude_json))
+    src_dir = src_dir or hcd.ASSETS / "claude"
+    status = {
+        "edits": [
+            {
+                "path": S,
+                "edit": "merge:common",
+                "state": state,
+                "origin": {"source": str(src_dir / "settings-common.json")},
+            }
+        ]
+    }
+    manifest = {
+        "targets": [
+            {
+                "harness": "claude",
+                "file": S,
+                "format": "json",
+                "govern": "all",
+                "reason": "r",
+            },
+            {
+                "harness": "claude",
+                "file": G,
+                "format": "json",
+                "govern": ["theme", "verbose"],
+                "reason": "r",
+                "shadowed_by": {"file": S, "keys": ["theme", "verbose"], "reason": "r"},
+            },
+        ],
+        "allowlist": [],
+        "deferred": [],
+    }
+    reviewer = {"claude": {"marketplaces": {"m": "o/r@abc"}, "plugins": ["p@m"]}}
+    return home, status, manifest, reviewer
+
+
+def test_check_green_then_red_on_unmanaged_key(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    settings: dict[str, Any] = dict(common, enabledPlugins={"p@m": True})
+    home, status, manifest, reviewer = _fixture(tmp_path, settings)
+    assert hcd.check(home, status, manifest, reviewer)[0] == []
+    settings["spinnerTipsEnabled"] = False
+    home, status, manifest, reviewer = _fixture(tmp_path / "red", settings)
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [f"unowned {S}: spinnerTipsEnabled"]
+
+
+def test_check_fallback_shadowing(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, common, {"theme": "dark", "verbose": True}
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    # settings-common.json renders neither key, so neither fallback copy is shadowed.
+    assert failures == [f"unowned {G}: theme", f"unowned {G}: verbose"]
+
+
+def test_check_not_applied_and_source_outside(tmp_path):
+    home, status, manifest, reviewer = _fixture(tmp_path, {}, state="differs")
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert any(f.startswith(f"not-applied {S} merge:common") for f in failures)
+    outside = tmp_path / "other"
+    outside.mkdir()
+    (outside / "settings-common.json").write_text("{}")
+    home, status, manifest, reviewer = _fixture(tmp_path / "o", {}, src_dir=outside)
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures and failures[0].startswith(f"source {S} merge:common")
+
+
+def test_check_marketplace_source_value(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    good = {"source": {"source": "github", "repo": "o/r", "ref": "abc"}}
+    bad = {"source": {"source": "directory", "path": "/somewhere"}}
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, dict(common, extraKnownMarketplaces={"m": good})
+    )
+    assert hcd.check(home, status, manifest, reviewer)[0] == []
+    home, status, manifest, reviewer = _fixture(
+        tmp_path / "b", dict(common, extraKnownMarketplaces={"m": bad})
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert len(failures) == 1 and failures[0].startswith(
+        f"value {S}: extraKnownMarketplaces.m"
+    )
+    manifest["deferred"] = [
+        {"file": S, "path": ["extraKnownMarketplaces"], "layer": "G32-3", "reason": "r"}
+    ]
+    failures, notes = hcd.check(home, status, manifest, reviewer)
+    assert failures == [] and any("deferred to G32-3" in n for n in notes)
+
+
+def test_repo_manifest_targets_order_settings_first():
+    manifest = json.loads((hcd.ASSETS / "harness-config.json").read_text())
+    files = [t["file"] for t in manifest["targets"]]
+    # shadowed_by reads the owned tree of a target walked earlier.
+    for i, target in enumerate(manifest["targets"]):
+        if "shadowed_by" in target:
+            assert target["shadowed_by"]["file"] in files[:i]
+
+
+def test_deferred_keys_print_as_warn_with_layer(tmp_path, monkeypatch, capsys):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    settings: dict[str, Any] = dict(common, enabledPlugins={"p@m": True}, theme="dark")
+    home, status, manifest, reviewer = _fixture(tmp_path, settings)
+    manifest["deferred"] = [
+        {
+            "file": S,
+            "path": ["theme"],
+            "layer": "G32-2",
+            "reason": "guest onboarding default",
+        }
+    ]
+    paths = {"m": tmp_path / "m.json", "r": tmp_path / "r.json"}
+    paths["m"].write_text(json.dumps(manifest))
+    paths["r"].write_text(json.dumps(reviewer))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(hcd, "dot_status", lambda _home: status)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["x", "--manifest", str(paths["m"]), "--reviewer-plugins", str(paths["r"])],
+    )
+    assert hcd.main() == 0
+    assert (
+        f"harness-config-drift: WARN {S}: theme (deferred to G32-2)"
+        in capsys.readouterr().out
+    )
+
+
+def test_config_dir_env_relocates_the_claude_state_file(tmp_path):
+    settings = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    settings["enabledPlugins"] = {"p@m": True}
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, settings, claude_json={"theme": "x"}
+    )
+    manifest["targets"][1]["config_dir_env"] = "CLAUDE_CONFIG_DIR"
+    moved = home / ".claude/.claude.json"
+    moved.write_text(json.dumps({"diffTool": "auto"}))
+    manifest["targets"][1]["govern"] = ["theme", "verbose", "diffTool"]
+    env = {"CLAUDE_CONFIG_DIR": str(home / ".claude")}
+    failures, _ = hcd.check(home, status, manifest, reviewer, env=env)
+    # The relocated file is the one walked: its unrendered diffTool fails, the ignored ~/.claude.json does not.
+    assert failures == [f"unowned {G}: diffTool"]
+    assert hcd.check(home, status, manifest, reviewer, env={})[0] == [
+        f"unowned {G}: theme"
+    ]
+
+
+def test_marketplace_ref_must_match_the_declared_ref(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    for name, src in {
+        "no-ref": {"source": "github", "repo": "o/r"},
+        "other-ref": {"source": "github", "repo": "o/r", "ref": "def"},
+    }.items():
+        home, status, manifest, reviewer = _fixture(
+            tmp_path / name, dict(common, extraKnownMarketplaces={"m": {"source": src}})
+        )
+        failures, _ = hcd.check(home, status, manifest, reviewer)
+        assert failures == [
+            f"value {S}: extraKnownMarketplaces.m is not the github source o/r@abc that "
+            "reviewer-plugins.json declares; run `claude plugin marketplace remove m` then "
+            "`mise run bootstrap:reviewer-plugins`"
+        ], name
+
+
+def test_declared_plugin_disabled_live_fails(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, dict(common, enabledPlugins={"p@m": False})
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [
+        f"value {S}: enabledPlugins.p@m is not true, but reviewer-plugins.json declares it; "
+        "run `claude plugin enable` for it (or drop it from the manifest)"
+    ]
+
+
+def test_config_dir_env_equal_to_home_maps_onto_home(tmp_path):
+    target = {"file": "~/.claude/settings.json", "config_dir_env": "CLAUDE_CONFIG_DIR"}
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    assert hcd.physical_file(target, tmp_path, env) == "~/settings.json"
+    target = {"file": "~/.claude.json", "config_dir_env": "CLAUDE_CONFIG_DIR"}
+    assert hcd.physical_file(target, tmp_path, env) == "~/.claude.json"
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
+    assert hcd.physical_file(target, tmp_path, env) == "~/.claude/.claude.json"

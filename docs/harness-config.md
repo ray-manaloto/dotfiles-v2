@@ -1,0 +1,60 @@
+# Harness config: where each setting is rendered from
+
+Harness settings, env vars and feature flags change only through mise-managed assets; a live
+edit is drift (D97). `mise dot apply` renders every entry below on each target. The
+fail-closed `harness-config-drift` doctor check (`mise run doctor:explain harness-config-drift`)
+walks the governed live files and fails on any key that nothing here renders.
+
+## Claude Code
+
+| Live file | Rendered from | Targets |
+| --- | --- | --- |
+| `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `config.toml`) | every target |
+| `~/.claude/settings.json` | `assets/claude/{hooks-preskill,ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only |
+| `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`) | every target |
+| `~/.claude.json` `mcpServers` (guests: `~/.claude/.claude.json`, because the image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`) | `assets/claude/mcp-browse.json`, `assets/claude/mcp-claude.json` | every target |
+| `~/.claude.json` Global config keys | `assets/claude/global-config-mac.json` | Mac host only |
+| `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | `subagent-statusline.sh`: Mac host only |
+| Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
+
+## Other harnesses
+
+The drift check governs Claude first; G32-4 adds these files to `assets/harness-config.json`.
+
+| Harness | Live file | Rendered from |
+| --- | --- | --- |
+| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
+| agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**`, `unix/home/.gemini/config/` |
+| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` |
+| Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
+| zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
+
+## What the check accepts
+
+`assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:
+
+- `targets`: each governed file. `govern: "all"` covers every key; a list covers only those
+  top-level keys. `~/.claude.json` governs the documented Global config keys
+  (code.claude.com/docs/en/settings-reference.md#global-config-settings), `mcpServers`, and the
+  settings keys Claude still reads from it as a fallback; the rest of that file is state Claude
+  writes for itself. `shadowed_by` accepts a fallback copy while `~/.claude/settings.json`
+  renders the key, because the settings file wins.
+- `allowlist`: key paths the harness writes itself, each with a cited reason.
+- `deferred`: key paths a named stacked G32 layer brings under management. They print as `WARN` lines naming the layer, and that layer removes the entry.
+
+Findings name the key path, never the value:
+
+- `unowned`: render the key from a fragment and `mise dot apply`, or allowlist it with a reason.
+- `not-applied`: a fragment `mise dot status` does not report `applied`; run `mise dot apply`.
+- `value`: a marketplace whose source differs from `reviewer-plugins.json`.
+- `source`: the fragments resolve outside the checkout the check runs from.
+
+The check skips in CI and under `DOTFILES_DOCTOR_SCOPE=repo` (pre-push), like the other
+live-host checks.
+
+## Retiring a key
+
+A `merge = true` entry owns only the keys in its source and never removes a key you delete from
+it (<https://github.com/jdx/mise/blob/main/docs/dotfiles/edits.md#merge>). Deleting a key from a
+fragment therefore leaves it live and the drift check turns red. Set the key to its off value in
+the fragment instead, or remove it from the live file through a managed step.

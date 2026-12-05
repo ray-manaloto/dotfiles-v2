@@ -315,3 +315,7 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 "~/.bashrc/dotfiles-v2" = { line = ". /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh", position = "prepend" }
 "~/.profile/dotfiles-v2" = { line = ". /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-secrets.sh", position = "append" }
 "~/.codex/config.toml/container" = { source = "assets/codex/config-container.toml", merge = true, permissions = "0600" }
+# The image sets CLAUDE_CONFIG_DIR=/home/dev/.claude (docker/ubuntu/Dockerfile), so guest Claude reads
+# ~/.claude/.claude.json and ignores ~/.claude.json: render the same MCP fragments there.
+"~/.claude/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
+"~/.claude/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }

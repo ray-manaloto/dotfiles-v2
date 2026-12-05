@@ -41,6 +41,39 @@
           }
         ]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'jouet --version >/dev/null 2>&1 || exit 0; exec jouet hook claude post-tool-use-failure'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'B=\"$HOME/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp\"; [ -x \"$B\" ] || exit 0; exec \"$B\" hook-augment'",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'jouet --version >/dev/null 2>&1 || exit 0; exec jouet hook claude subagent-start'",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
