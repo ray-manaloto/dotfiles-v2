@@ -18,7 +18,7 @@ Renovate sees new releases. `mise run bootstrap:upgrade` closes that gap on ever
    (`unix/home/.config/mise/lib/deps_audit/harness_versions.py`): the Claude release bucket, GitHub `openai/codex`, the
    opencode update API and the Antigravity updater manifest for this platform. zcode has no native installer, so mise and
    Renovate cover it.
-2. **Announce** (the `--scheduled` run on the Mac host only, so pc, the VM and manual runs neither repeat it nor move the state) when the upstream latest is newer than the last version
+2. **Announce** (the `--scheduled` run on the Mac host only, so pc, the VM and manual runs neither repeat it nor move the state) when the upstream latest is newer than the last version <!-- env-policy: ok one scheduled announcer owns the state, a mechanism -->
    announced on this machine. The first sight of a tool only records a baseline. The announcement is
    `dev.dotfiles-v2.release.detected` through `tasks/py/event_source.py` `emit()`, with data
    `{"tool", "old_version", "new_version", "notes_url"}`. It fires even when a native auto-updater already installed the
@@ -49,7 +49,7 @@ skips the lookup.
 
 After the host pass, a `--scheduled` run execs `MISE_YES=1 mise run bootstrap:upgrade` inside each running `dotfiles-v2` container
 (`docker exec -i -e container=docker -u dev -w /workspace`). It never recreates a container, skips one that is
-not running or whose docker is unreachable, and a failure in one container never blocks the other or the host (the task exits 1
+not running or whose docker is unreachable, and a failure in one container leaves the other and the host unblocked (the task exits 1
 at the end). In-container runs are not `--scheduled`, so they never emit release events; only the Mac host does.
 `mise run bootstrap:upgrade --containers <local|mac|pc|all>` adds that step by hand (the host pass still runs first; add `--no-upgrade` to skip host upgrades).
 

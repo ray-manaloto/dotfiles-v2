@@ -70,7 +70,7 @@ every error says the object no longer exists; anything else stops the plan. On a
 incomplete inventory only skips the report-only rules, and the cache prunes still run. Containers
 are candidates only in the `exited`, `dead` or `created` state with a real name and ID.
 
-- **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed. A container that never started has no exit time, so it is never selected; remove it by hand. A container removed while the plan is being built is simply dropped from it.
+- **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed. A container that never started has no exit time, so it is never selected; remove it by hand. A container removed while the plan is being built is simply dropped from it. <!-- env-policy: ok reclaim acts per resource kind, a mechanism -->
 - **Dangling images:** `docker rmi <ID>...` removes untagged images older than 24h that no container uses. There is no daemon-wide `docker image prune`. Docker refuses to remove a dangling image that is still the parent of a tagged one; that action then shows as failed, and the rest of the run continues.
 - **Unused images:** `docker rmi <full image ID>` removes an image only when no container uses it, none of its references is declared persistent or protected, and every reference is older than `image_unused_days`. Removal goes by ID, never by `repo:tag`, so a tag that moves to a fresh build between planning and apply never takes the new image with it. Without `-f`, Docker refuses an ID still referenced by more than one repository.
 - **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window.
@@ -90,7 +90,7 @@ which for mise is always its `Run with --verbose` footer, so the 04:41 `mise cac
 
 ## Schedule
 
-`host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner
+`host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner <!-- env-policy: ok reclaim acts on the local machine's caches, a mechanism -->
 decisions, 2026-12-01): BuildKit records past the age bound, Tart caches and the mise, uv and npm
 caches. The BuildKit size cap runs only on an interactive `--apply`, because it can take recently
 used layers that the next large image build needs. It removes no
@@ -113,7 +113,7 @@ daemon is picked up by `host:services` on the Mac and the VM, and the pc units n
 `pitchfork list` on the Mac and VM and `systemctl --user list-timers 'dev.mise.host-reclaim*'` on
 pc, then check the next run's JSONL log.
 
-## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`)
+## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`) <!-- env-policy: ok live-machine doctor checks need the live machine, a mechanism -->
 
 - **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. It reads only the disk (and `docker system df` when the level is not OK), never the full workload inventory, so a slow probe cannot push it past its doctor timeout. The message names the three largest Docker reclaimable categories, largest first, and the exact `host:reclaim` command. These are Docker's own engine totals, which can include bytes the registry shields; the per-object plan from `host:reclaim` is authoritative, and the Tart and tool caches publish no size estimate.
 - **Resume guard:** `gate:slot` (exit 73) and `roll:start --apply` refuse to start at or above `disk_fail_percent`, naming the
