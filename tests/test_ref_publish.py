@@ -318,3 +318,54 @@ def test_release_tag_pins_host_and_injects_only_the_lease_token(monkeypatch) -> 
         assert env is not None
         assert env["GH_TOKEN"] == "lease-token"
         assert not {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN"} & set(env)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "local\tcredential.helper store",
+        "worktree\tcore.hookspath /tmp/evil",
+        "local\tcore.sshcommand ssh -o ProxyCommand=x",
+        "local\thttp.proxy http://127.0.0.1:1",
+        "local\turl.git@evil:.insteadof git@github.com:",
+    ],
+)
+def test_publish_refuses_repo_scoped_config_that_redirects_the_push(line: str) -> None:
+    answers = _publish_answers(**{"--show-scope": (0, line + "\n", "")})
+    with pytest.raises(rp.Refused, match="git config sets"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_allows_global_scope_credential_helpers() -> None:
+    answers = _publish_answers(
+        **{
+            "--show-scope": (
+                0,
+                "global\tcredential.helper !gh auth git-credential\n",
+                "",
+            )
+        }
+    )
+    assert "g17-proof" in rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_release_tag_keeps_the_allowlisted_token_on_guests(monkeypatch) -> None:
+    monkeypatch.setenv("GH_CONFIG_DIR", "/tmp/evil")
+    monkeypatch.setenv("SSL_CERT_FILE", "/tmp/evil.pem")
+    key = next(iter(rp.load_allowlist()))
+    run = FakeRun(
+        {
+            "--jq .default_branch": (0, "main\n", ""),
+            "--jq .status": (0, "identical\n", ""),
+            "git/ref/tags": (1, "", "Not Found"),
+            "--jq .sha": (0, "b" * 40 + "\n", ""),
+        }
+    )
+    try:
+        rp.tag(key, "v1.0.0", SHA, run=run, token="lease-token")
+    except rp.Refused:
+        pytest.skip("allowlist tag pattern differs from the sample name")
+    for env in run.envs:
+        assert env is not None
+        assert env["DOTFILES_GH_TOKEN_OVERRIDE"] == "1"
+        assert not {"GH_CONFIG_DIR", "SSL_CERT_FILE"} & set(env)

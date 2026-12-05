@@ -190,7 +190,7 @@ def corpus_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
             )
             continue
         got = verdict(permissions, command)
-        if expected == "free" and got in {"allow", "free"}:
+        if expected == "free" and got in {"allow", "free"} and not row.get("engine"):
             continue
         if got != expected:
             culprit = ""

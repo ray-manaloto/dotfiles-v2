@@ -25,7 +25,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = REPO_ROOT / "unix/home/.config/mise/assets/release-tag-allowlist.json"
-FNOX_AGENTS = Path.home() / ".config/fnox/agents.toml"
+FNOX_AGENTS_REL = ".config/fnox/agents.toml"
 
 PROOF_BRANCH = re.compile(r"[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*-proof")
 REMOTE_URL = re.compile(
@@ -33,7 +33,14 @@ REMOTE_URL = re.compile(
 )
 SHA = re.compile(r"[0-9a-f]{40}")
 GITHUB_HOST = "github.com"
+SCOPED_CONFIG = re.compile(
+    r"^(credential\.|core\.sshcommand$|core\.hookspath$|http\.|https\.|url\.|include\.|includeif\.|"
+    r"remote\.origin\.(proxy|pushurl|url|receivepack)$)"
+)
 HOST_OVERRIDES = {
+    "GH_CONFIG_DIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     "GH_HOST",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
@@ -226,6 +233,17 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 f"{branch!r} exists on {repo} and HEAD does not contain it; proof:publish never forces. Pick a new name"
             )
 
+    scoped = run(
+        ["git", "-C", top, "config", "--show-scope", "--get-regexp", "."], check=False
+    ).stdout.splitlines()
+    for line in scoped:
+        scope, _, rest = line.partition("\t")
+        key = rest.partition(" ")[0].lower()
+        if scope in {"local", "worktree", "command"} and SCOPED_CONFIG.match(key):
+            raise Refused(
+                f"{scope} git config sets {key!r}; it could redirect the push credential or skip the hooks. "
+                "Remove it (global config is fine)"
+            )
     hook = Path(
         run(
             ["git", "-C", top, "rev-parse", "--git-path", "hooks/pre-push"]
@@ -270,12 +288,13 @@ def load_allowlist(path: Path = ALLOWLIST) -> dict:
 
 
 def mint_token(lease: str, *, run: Runner = _run) -> str:
+    env = _sanitized_env()
     out = run(
         [
             "fnox",
             "--non-interactive",
             "-c",
-            str(FNOX_AGENTS),
+            str(Path(env["HOME"]) / FNOX_AGENTS_REL),
             "-P",
             "agents",
             "--no-defaults",
@@ -284,7 +303,8 @@ def mint_token(lease: str, *, run: Runner = _run) -> str:
             lease,
             "-f",
             "env",
-        ]
+        ],
+        env=env,
     ).stdout
     for line in out.splitlines():
         match = re.fullmatch(
@@ -315,7 +335,8 @@ def tag(
         )
     repo = entry["repository"]
     token = token or mint_token(entry["lease"], run=run)
-    env = {**_sanitized_env(), "GH_TOKEN": token}
+    # The guest gh wrapper swaps GH_TOKEN for the mounted guest lease unless told to keep the allowlisted one.
+    env = {**_sanitized_env(), "GH_TOKEN": token, "DOTFILES_GH_TOKEN_OVERRIDE": "1"}
 
     def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
         return run(_pin_host(["gh", "api", *args]), env=env, check=check)
