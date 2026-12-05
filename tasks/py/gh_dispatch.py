@@ -56,7 +56,12 @@ def _full(pattern: object, value: str, what: str) -> None:
 
 
 def load_allowlist(path: Path = ALLOWLIST) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Refused(f"cannot read {path.name}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise Refused(f"{path.name} must be a JSON object")
     if data.get("repository") != PINNED_REPOSITORY:
         raise Refused(f"{path.name}: repository must be {PINNED_REPOSITORY}")
     workflows = data.get("workflows")
@@ -158,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     run_id = ""
-    with contextlib.suppress(ValueError):
+    with contextlib.suppress(ValueError, AttributeError):
         run_id = str(json.loads(proc.stdout or "{}").get("workflow_run_id") or "")
     shown = " ".join(f"{k}={v}" for k, v in inputs.items())
     message = (

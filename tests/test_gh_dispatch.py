@@ -106,3 +106,18 @@ def test_allowlist_rejects_a_different_repository(tmp_path):
     bad.write_text(json.dumps({"repository": "evil/x", "workflows": {}}))
     with pytest.raises(gd.Refused, match="repository must be"):
         gd.load_allowlist(bad)
+
+
+def test_every_workflow_dispatches_only_on_main():
+    # The allow runs the checkout's own allowlist, so a widened ref_pattern must fail the gates, not slip through.
+    assert {w["ref_pattern"] for w in WORKFLOWS.values()} == {"^main$"}
+
+
+def test_malformed_allowlist_is_a_refusal_not_a_traceback(tmp_path):
+    for body in ("", "[]", "{not json"):
+        bad = tmp_path / "a.json"
+        bad.write_text(body)
+        with pytest.raises(gd.Refused):
+            gd.load_allowlist(bad)
+    with pytest.raises(gd.Refused):
+        gd.load_allowlist(tmp_path / "missing.json")
