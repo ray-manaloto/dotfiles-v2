@@ -910,9 +910,19 @@ def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
         return segs
     for i, arg in enumerate(argv):
         # Only a shell string is parsed as shell code: the word after a -c flag, or an eval argument.
-        runs_shell = (i > 0 and re.fullmatch(r"-[a-z]*c", argv[i - 1]) is not None) or (
-            Path(argv[0]).name == "eval" and i > 0
+        runs_shell = (
+            (
+                i > 0
+                and re.fullmatch(
+                    r"-[A-Za-z]*[cS][A-Za-z]*|--command|--split-string", argv[i - 1]
+                )
+                is not None
+            )
+            or arg.startswith(("--split-string=", "--command="))
+            or (Path(argv[0]).name == "eval" and i > 0)
         )
+        if arg.startswith(("--split-string=", "--command=")):
+            arg = arg.split("=", 1)[1]
         if not runs_shell or not re.search(r"[\s;&|()`]", arg):
             continue
         try:
