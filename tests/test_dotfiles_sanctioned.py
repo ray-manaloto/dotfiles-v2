@@ -386,6 +386,7 @@ def test_guest_tool_dir_is_selected_by_layout_never_from_the_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MISE_DATA_DIR", "/evil")
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(tmp_path / "absent"))
     export = tmp_path / "export"
     env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
     assert "MISE_DATA_DIR" not in env
