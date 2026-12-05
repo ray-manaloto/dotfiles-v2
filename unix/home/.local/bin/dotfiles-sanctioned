@@ -263,8 +263,11 @@ def _prune(exports: Path, keep: Path) -> None:
         shutil.rmtree(stale, ignore_errors=True)
 
 
-def trusted_export(url: str = PINNED_URL, home: Path | None = None) -> tuple[Path, str]:
+def trusted_export(
+    url: str | None = None, home: Path | None = None
+) -> tuple[Path, str]:
     """The verified export of the pinned branch's current commit, creating it when the branch moved."""
+    url = url or PINNED_URL
     home = home or home_dir()
     git = _first_executable(GIT_CANDIDATES, home, "git")
     state = state_dir(home)
@@ -290,7 +293,7 @@ def trusted_export(url: str = PINNED_URL, home: Path | None = None) -> tuple[Pat
                     extra_env={"GIT_INDEX_FILE": str(index)},
                 )
                 run_git(git, repo, ["checkout-index", "--all", f"--prefix={staging}/"], timeout=300,
-                        extra_env={"GIT_INDEX_FILE": str(index)})  # fmt: skip
+                        extra_env={"GIT_INDEX_FILE": str(index), "GIT_WORK_TREE": str(staging)})  # fmt: skip
             finally:
                 index.unlink(missing_ok=True)
             try:

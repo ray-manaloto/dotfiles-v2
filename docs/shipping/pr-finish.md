@@ -12,8 +12,9 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    Managed Claude settings deny direct git pushes with rules anchored on the command (`git push`, `git -* push`,
    `HK=0 git push`, `bash -c`, `mise exec --`; D93), so the word `push` in a `pr:ship --title`, `gh run list --event push`
    or `git log --grep push` is not blocked. Agents publish refs only through `pr:ship`,
-   `mise run proof:publish --worktree <dir> --branch <name>-proof` (throwaway branch, hooks on) and
-   `mise run release:tag --repo <key> --tag <vX.Y.Z>` (allowlisted repository). The `mcp-policy` check
+   `proof:publish --worktree <dir> --branch <name>-proof` (throwaway branch, hooks on) and
+   `release:tag --repo <key> --tag <vX.Y.Z>` (allowlisted repository), each started as
+   `~/.local/bin/dotfiles-sanctioned [--slot] <task> <flags>` (see "Pinned sanctioned tasks" below). The `mcp-policy` check
    (claude-permission-corpus) and `claude-permission-drift` keep this true.
    **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
    - For the standing agy reviewer, write `<slug>-<sha8>.json` in `$HOME/dev/tmp/agy-review-queue/`.
@@ -63,7 +64,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
    The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
-   To dispatch it by hand (agents cannot run raw `gh workflow run`), use `mise run gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
+   To dispatch it by hand (agents cannot run raw `gh workflow run`), use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
@@ -118,3 +119,40 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 - `gh run rerun` of a `pull_request_target` workflow replays the original workflow definition, not the fixed one on `main`.
   After fixing such a workflow, retrigger it by closing and reopening the PR (or pushing), so the run loads the current `main`.
 - A crashed lead resumes by re-running `pr:ship`; it rebuilds its state from the PR.
+
+## Pinned sanctioned tasks
+
+`pr:ship`, `pr:finish`, `proof:publish`, `release:tag` and `gh:dispatch` publish refs or dispatch workflows without a
+prompt, so the code and allowlists they run must not come from the caller's worktree (under plain `mise run` an agent
+could edit `tasks/py/gh_dispatch.py` or `gh-dispatch-allowlist.json` first and widen what runs unprompted; issue 568).
+The only prompt-free allow rule is `Bash(~/.local/bin/dotfiles-sanctioned *)`:
+
+```text
+~/.local/bin/dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch> <task flags>
+```
+
+`--slot` wraps `pr:ship` or `pr:finish` in `gate:slot` (the replacement for `mise run gate:slot -- mise run pr:ship`).
+
+How it works:
+
+- The launcher fetches `main` from the pinned GitHub URL into a private bare repository under
+  `~/.local/share/dotfiles-v2/trusted/` (system and global git config disabled, so no `insteadOf` can redirect it),
+  exports that commit to a content-addressed read-only directory, and recomputes every git blob id before use.
+  A dirty, extra, missing or edited file, a failed fetch or a moved ref refuses (exit 2); it never reuses a stale or repaired copy.
+  A newer `main` simply produces a new export (the fast-forward), and the three newest exports are kept.
+- It runs `mise -C <export> run <task>` with a rebuilt environment (no `PYTHONPATH`, `BASH_ENV`, `GIT_*`, `MISE_*` other than
+  `MISE_YES`, no `DOTFILES_*` overrides). A `mise` shim first on `PATH` forces nested `mise run` calls (for example `pr:finish`
+  calling `pr:land`) onto the trusted root as well, ignoring a caller `-C`.
+- The caller worktree is data: `[task_config] dir` in `mise.toml` makes tasks run in `DOTFILES_CALLER_DIR` while their scripts
+  and assets resolve from the export.
+- Managed Claude settings deny edits to the trusted directory and to the launcher, and the `container-sync-allow` doctor
+  check fails if a `mise run <sanctioned task>` allow rule returns or the launcher rule is changed.
+
+Design choice: (a) a trampoline into a pinned clean copy of `origin/main`, over (b) a signed or hashed manifest. A manifest
+must itself live somewhere the agent cannot edit and be checked by code the agent cannot edit, which is the same trusted
+copy, plus a signing key to protect and a release step on every change. (a) needs no key and no extra step: merging to `main`
+is already the review gate.
+
+Boundary: trusted is the launcher, the pinned `main` export and the `mise` binary. The caller worktree contributes only
+arguments and its directory. Residual: the launcher and shim reach a machine through the dotfiles sync, so a change to them
+takes effect after the next sync; the first PR that introduces the launcher ships through the legacy form once.

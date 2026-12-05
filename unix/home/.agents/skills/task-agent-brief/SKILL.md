@@ -72,7 +72,8 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
   `hk check --all` (including full pytest with the lane's worker budget) and repo-scoped `mise doctor project`.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
   run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.
-- Run shipping directly as `mise run gate:slot -- mise run pr:ship [flags]`. The lane covers local work and pre-push
+- Run shipping directly as `~/.local/bin/dotfiles-sanctioned --slot pr:ship [flags]` (runs the pinned `main` copy of the task, not
+  your worktree's; `mise run gate:slot -- mise run pr:ship` still works but prompts). The lane covers local work and pre-push
   hooks. A successful push frees it before the remote CI wait.
 - Stage files by name. Write a multi-line message to a file with the Write tool and commit with `git commit -F <file>`.
 - End the message with the attribution line your lead supplies in the spawn prompt (and the PR-body
@@ -137,7 +138,7 @@ Read every bot line comment `pr:ship` lists and fix the real ones (back through 
 three pushes for one cause, stop and report to the lead.
 
 Done when `pr:ship` prints the READY line. Stop there: the lead or owner runs the merge, learn review and land in one step with
-`mise run pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
+`~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <READY sha> ...` (see step 6, "`pr:finish` reference", in `docs/shipping/pr-finish.md`).
 
 After a land, `pr:land` starts the D20 lock-step sync of `main` to every target in the background (CI-gated, receipt under
 `~/.local/state/dotfiles-v2/lockstep/`, read with `mise run sync:all --status`; pause pc with `mise run sync:hold --on`). Do not run
