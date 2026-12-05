@@ -423,32 +423,85 @@ def test_publish_fails_closed_when_there_are_more_than_one_page_of_legacy_rules(
         )
 
 
-def test_resolve_tool_refuses_a_path_outside_the_trusted_roots(monkeypatch) -> None:
+def _resolver_home(tmp_path, monkeypatch, answer):
+    """A fake account home with a mise binary; `mise which` answers `answer(home)` and its call is recorded."""
     monkeypatch.undo()  # the autouse stub would hide the real resolver
     monkeypatch.setattr(rp, "_resolved", {})
-    monkeypatch.setattr(os, "access", lambda path, mode: True)
-    monkeypatch.setattr(
-        rp,
-        "_run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "/tmp/evil/gh\n", ""),
-    )
+    monkeypatch.delenv("MISE_DATA_DIR", raising=False)
+    monkeypatch.setattr(rp, "_sanitized_env", lambda: {"HOME": str(tmp_path)})
+    mise = tmp_path / ".local/bin/mise"
+    mise.parent.mkdir(parents=True)
+    mise.write_text("#!/bin/sh\n")
+    mise.chmod(0o755)
+    seen: list[tuple] = []
+
+    def fake_run(cmd, *, env=None, check=True):
+        seen.append((list(cmd), env))
+        return subprocess.CompletedProcess(cmd, 0, answer(tmp_path), "")
+
+    monkeypatch.setattr(rp, "_run", fake_run)
+    return seen
+
+
+def _tool(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_resolve_tool_accepts_the_mise_install_tree_with_a_fixed_env(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("PATH", "/tmp/evil")
+    monkeypatch.setenv("MISE_CONFIG_DIR", "/tmp/evil")
+    good = _tool(tmp_path / ".local/share/mise/installs/gh/1/bin/gh")
+    seen = _resolver_home(tmp_path, monkeypatch, lambda home: str(good))
+    assert rp._resolve_tool("gh") == str(good.resolve())
+    cmd, env = seen[0]
+    assert cmd[1:] == ["-C", str(tmp_path), "which", "gh"]
+    assert env == {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "MISE_DATA_DIR": f"{tmp_path}/.local/share/mise",
+    }
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "/tmp/evil/gh",
+        ".local/share/mise-evil/gh",  # prefix collision with the trusted root
+        "",  # empty `mise which` output
+    ],
+)
+def test_resolve_tool_refuses_untrusted_answers(tmp_path, monkeypatch, where) -> None:
+    def answer(home):
+        if where.startswith("/") or not where:
+            return where
+        return str(_tool(home / where))
+
+    _resolver_home(tmp_path, monkeypatch, answer)
     with pytest.raises(rp.Refused, match="trusted install roots"):
         rp._resolve_tool("gh")
 
 
-def test_resolve_tool_accepts_the_mise_install_tree(monkeypatch) -> None:
-    monkeypatch.undo()
-    monkeypatch.setattr(rp, "_resolved", {})
-    home = rp._sanitized_env()["HOME"]
-    good = f"{home}/.local/share/mise/installs/gh/1/bin/gh"
-    monkeypatch.setattr(os, "access", lambda path, mode: True)
-    monkeypatch.setattr(os.path, "realpath", lambda p: p)
-    monkeypatch.setattr(
-        rp,
-        "_run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, good + "\n", ""),
-    )
-    assert rp._resolve_tool("gh") == good
+def test_resolve_tool_refuses_a_symlink_out_of_the_root(tmp_path, monkeypatch) -> None:
+    evil = _tool(tmp_path / "elsewhere/gh")
+    link = tmp_path / ".local/share/mise/installs/gh/1/bin/gh"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(evil)
+    _resolver_home(tmp_path, monkeypatch, lambda home: str(link))
+    with pytest.raises(rp.Refused, match="trusted install roots"):
+        rp._resolve_tool("gh")
+
+
+def test_resolve_tool_needs_a_trusted_mise(tmp_path, monkeypatch) -> None:
+    _resolver_home(tmp_path, monkeypatch, lambda home: "")
+    (tmp_path / ".local/bin/mise").unlink()
+    monkeypatch.setattr(os.path, "isfile", lambda p: False)
+    with pytest.raises(rp.Refused, match="trusted mise"):
+        rp._resolve_tool("gh")
 
 
 def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:

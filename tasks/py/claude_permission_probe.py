@@ -280,8 +280,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"claude-permission-probe: {failure}\n")
     if failures:
         return 1
+    skipped = (
+        " (deny pass NOT run: no containment)"
+        if args.which == "both" and not run_deny
+        else ""
+    )
     sys.stdout.write(
-        f"claude-permission-probe: {len(rows)} corpus commands matched the real engine\n"
+        f"claude-permission-probe: {len(rows)} corpus commands matched the real engine{skipped}\n"
     )
     return 0
 

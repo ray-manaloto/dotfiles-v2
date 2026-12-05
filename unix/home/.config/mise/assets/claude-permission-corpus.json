@@ -302,6 +302,18 @@
       "verdict": "deny"
     },
     {
+      "command": "echo \"$(true; git push origin topic)\"",
+      "verdict": "deny"
+    },
+    {
+      "command": "echo \"`true; git push origin topic`\"",
+      "verdict": "deny"
+    },
+    {
+      "command": "echo '$x' && git push origin topic",
+      "verdict": "deny"
+    },
+    {
       "command": "rg 'x && git push' docs",
       "verdict": "free"
     },

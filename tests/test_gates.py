@@ -2708,7 +2708,7 @@ def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
     assert lib._split(r"echo a\;b") == [r"echo a\;b"]
     assert lib._split('echo "x;y" ; ls') == ['echo "x;y"', "ls"]
     assert lib._split("echo ok && git push x") == ["echo ok", "git push x"]
-    assert lib._split("echo 'open && git push x") == ["echo 'open", "git push x"]
+    assert "git push x" in lib._split("echo 'open && git push x")
 
 
 @pytest.mark.parametrize(
@@ -6409,3 +6409,23 @@ def test_claude_probe_deny_pass_requires_containment(monkeypatch, capsys) -> Non
     monkeypatch.setattr(probe, "_contained", lambda: True)
     probe.main(["--pass", "deny"])
     assert passes[-1] == "deny"
+
+
+def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+
+    def starts(command: str) -> bool:
+        return any(p.startswith("git push origin x") for p in lib._split(command))
+
+    assert starts('echo "$(true; git push origin x)"')
+    assert starts("echo `true; git push origin x`")
+    assert starts("git \\\npush origin x")
+    assert lib._split("echo '$x' && git push origin x")[-1] == "git push origin x"
+
+
+def test_every_sanctioned_allow_has_a_sample_command() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    for rule in lib.SANCTIONED_ALLOWS:
+        assert any(
+            lib.rule_matches(rule, sample) for sample in lib.SANCTIONED_SAMPLES
+        ), rule

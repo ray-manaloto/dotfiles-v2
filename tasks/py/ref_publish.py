@@ -118,13 +118,7 @@ def _sanitized_env() -> dict[str, str]:
 
 
 _TRUSTED_MISE = ("/usr/local/bin/mise", "/opt/homebrew/bin/mise", ".local/bin/mise")
-_TRUSTED_ROOTS = (
-    ".local/share/mise",
-    "/opt/mise",
-    "/usr/local",
-    "/opt/homebrew",
-    "/usr",
-)
+_TRUSTED_ROOTS = (".local/share/mise", "/opt/mise")
 _resolved: dict[str, str] = {}
 
 
@@ -132,23 +126,31 @@ def _resolve_tool(name: str) -> str:
     """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH."""
     if name in _resolved:
         return _resolved[name]
-    env = _sanitized_env()
-    home = env["HOME"]
+    home = _sanitized_env()["HOME"]
+    roots = [r if r.startswith("/") else f"{home}/{r}" for r in _TRUSTED_ROOTS]
+    # A fixed environment: no inherited PATH or MISE_* steers the lookup; the data dir is the account's or a guest's.
+    data_dir = os.environ.get("MISE_DATA_DIR", roots[0])
+    env = {
+        "HOME": home,
+        "PATH": "/usr/bin:/bin",
+        "MISE_DATA_DIR": data_dir if data_dir in roots else roots[0],
+    }
     mise = next(
         (
             c
             for c in (c if c.startswith("/") else f"{home}/{c}" for c in _TRUSTED_MISE)
-            if os.access(c, os.X_OK)
+            if os.path.isfile(c) and os.access(c, os.X_OK)
         ),
         None,
     )
     if mise is None:
         raise Refused(f"cannot find a trusted mise to locate {name}")
-    out = _run([mise, "which", name], env=env).stdout.strip()
-    real = os.path.realpath(out)
-    roots = [r if r.startswith("/") else f"{home}/{r}" for r in _TRUSTED_ROOTS]
+    out = _run([mise, "-C", home, "which", name], env=env).stdout.strip()
+    real = os.path.realpath(out) if out else ""
     if not (
-        os.path.isabs(real)
+        real
+        and os.path.isabs(real)
+        and os.path.isfile(real)
         and os.access(real, os.X_OK)
         and any(real.startswith(root.rstrip("/") + "/") for root in roots)
     ):

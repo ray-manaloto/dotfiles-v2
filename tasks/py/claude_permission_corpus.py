@@ -36,6 +36,7 @@ _WRAPPERS = frozenset(
 
 def _split(command: str) -> list[str]:
     """Split on shell operators (`&&`, `||`, `;`, `|`, `&`, newline) outside quotes and escapes, keeping raw text."""
+    command = command.replace("\\\n", "")  # a backslash-newline joins lines
     segments: list[str] = []
     current: list[str] = []
     quote = ""
@@ -62,10 +63,11 @@ def _split(command: str) -> list[str]:
         else:
             current.append(ch)
         i += 1
-    if quote:  # unbalanced quote: unknown grouping, so split on every operator (over-matches, fails safe)
-        segments = re.split(r"&&|\|\||;|\||&|\n", command)
-    else:
-        segments.append("".join(current))
+    segments.append("".join(current))
+    if quote or "$(" in command or "`" in command:
+        # Unknown grouping (unbalanced quote) or command substitution: the shell runs what is inside, so also
+        # split on every operator. This over-matches and so fails safe for a deny.
+        segments += re.split(r"&&|\|\||;|\||&|\n", command)
     parts = (p.strip().strip("()").strip() for p in segments)
     return [p for p in parts if p]
 
