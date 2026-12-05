@@ -55,7 +55,14 @@ PRUNE_MIN_AGE = 24 * 3600
 FETCH_TIMEOUT = 180
 GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git")
 MISE_CANDIDATES = ("/usr/local/bin/mise", "{home}/.local/bin/mise")
-SYSTEM_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
+SYSTEM_PATH = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+)
 SHIM_RELATIVE = "libexec/sanctioned"
 ENV_EXACT = frozenset(
     {

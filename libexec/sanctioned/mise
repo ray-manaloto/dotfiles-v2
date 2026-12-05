@@ -5,8 +5,26 @@
 # [task_config] dir). Other subcommands (doctor, deps, which, dot, ...) pass through unchanged.
 set -euo pipefail
 
-real="${DOTFILES_REAL_MISE:?DOTFILES_REAL_MISE is not set; run this through dotfiles-sanctioned}"
-root="${DOTFILES_TRUSTED_ROOT:?DOTFILES_TRUSTED_ROOT is not set; run this through dotfiles-sanctioned}"
+# A process that cleared its environment (a test, a git hook) still has this shim on PATH but not the launcher's
+# variables: act as the next `mise` on PATH so it behaves as it would outside the launcher.
+if [[ -z ${DOTFILES_REAL_MISE:-} || -z ${DOTFILES_TRUSTED_ROOT:-} ]]; then
+	self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	next=""
+	IFS=: read -r -a dirs <<<"${PATH}"
+	for d in "${dirs[@]}"; do
+		[[ -n ${d} && $(cd "${d}" 2>/dev/null && pwd) != "${self_dir}" && -x ${d}/mise ]] && {
+			next="${d}/mise"
+			break
+		}
+	done
+	[[ -n ${next} ]] || {
+		printf '%s\n' 'sanctioned mise shim: no other mise on PATH' >&2
+		exit 127
+	}
+	exec "${next}" "$@"
+fi
+real="${DOTFILES_REAL_MISE}"
+root="${DOTFILES_TRUSTED_ROOT}"
 
 kept=()
 sub=""

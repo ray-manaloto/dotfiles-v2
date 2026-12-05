@@ -329,3 +329,23 @@ def test_prune_keeps_recent_exports_for_long_running_tasks(
     _commit(origin, {"data/allow.json": '{"v": 7}\n'}, "c7")
     _export(origin, home)
     assert not first.exists()
+
+
+def test_shim_acts_as_the_next_mise_when_the_launcher_env_is_missing(
+    tmp_path: Path,
+) -> None:
+    """A git hook or test that clears the environment still finds the shim on PATH; it must not fail or reroute."""
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "mise").write_text('#!/bin/sh\nprintf "real:%s" "$*"\n')
+    (real / "mise").chmod(0o755)
+    env = {"PATH": f"{SHIM.parent}:{real}:/usr/bin:/bin"}
+    out = subprocess.run(
+        [str(SHIM), "run", "x"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert (out.returncode, out.stdout) == (0, "real:run x")
