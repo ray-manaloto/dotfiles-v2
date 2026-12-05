@@ -181,7 +181,14 @@ def discover_proj() -> tuple[list[str], str]:
             [],
             "could not list running proj-* guests on pc (docker ps over ssh failed)",
         )
-    return sorted({n for n in out.split() if is_proj(n)}), ""
+    names = set(out.split())
+    odd = sorted(n for n in names if n.startswith("proj-") and not is_proj(n))
+    if odd:  # never silently out of lock-step
+        return sorted(n for n in names if is_proj(n)), (
+            f"running guest(s) {', '.join(odd)} have names lock-step cannot sync "
+            "(letters, digits and - only)"
+        )
+    return sorted(n for n in names if is_proj(n)), ""
 
 
 def held_targets() -> tuple[dict[str, str], str]:
@@ -239,8 +246,13 @@ def target_name(value: str) -> str:
 def cmd_hold(args: argparse.Namespace) -> int:
     hold_file = state_dir() / "hold"
     if args.off:
+        had_hold = hold_file.exists()
         hold_file.unlink(missing_ok=True)
         sys.stdout.write("sync:hold: cleared (the next sync includes pc again)\n")
+        if had_hold:
+            # A run counts ok while targets are held, so last-success already sits at the tip: nothing else
+            # would sync them until the next land. Start one catch-up run (CI-gated, coalesced) now.
+            return cmd_trigger(argparse.Namespace(root=args.root, ref="main", sha=""))
         return 0
     if args.on:
         targets = [t for t in args.targets.split(",") if t] or list(DEFAULT_HOLD)
@@ -974,7 +986,9 @@ def drift_only(res: dict) -> bool:
     except KeyError, OSError:
         return False
     rows = [ln for ln in text.splitlines() if ln.startswith("FAIL ")]
-    return bool(rows) and all("drift: checkout is" in ln for ln in rows)
+    return bool(rows) and all(
+        "drift: checkout is" in ln and ", origin/" in ln for ln in rows
+    )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1036,9 +1050,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     results: dict[str, dict] = {}
     procs: dict[str, subprocess.Popen] = {}
 
-    def spawn(name: str, sha_arg: str) -> subprocess.Popen:
+    def spawn(name: str, sha_arg: str, retry: bool = False) -> subprocess.Popen:
         before = (recorded.get(name) or {}).get("pin")
-        needs_up = bool(before) and before != pin
+        needs_up = bool(before) and before != pin and not retry  # `up` already ran once
         return subprocess.Popen(
             [
                 sys.executable,
@@ -1106,8 +1120,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             results[name] = collect(name, proc)
         # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
         # retried once at the re-resolved tip; any other failure is real and is never retried.
-        failed = [n for n, r in results.items() if r["status"] == "failed"]
-        if failed and all(drift_only(results[n]) for n in failed):
+        failed = [
+            n for n, r in results.items() if r["status"] == "failed" and drift_only(r)
+        ]
+        if failed:
             git(root, "fetch", "origin", ref)
             tip = git(root, "rev-parse", f"origin/{ref}")
             # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
@@ -1117,7 +1133,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 and tip != sha
                 and (not args.sha or ci_state(root, tip, ref)[0] == "success")
             ):
-                retry = {n: spawn(n, tip) for n in failed}
+                for n in (
+                    failed
+                ):  # keep the first attempt's output; the leaf rewrites <name>.log
+                    old_log = Path(results[n]["log"])
+                    old_log.replace(old_log.with_suffix(".first.log"))
+                    (run_dir / f"{n}.json").unlink(missing_ok=True)
+                retry = {n: spawn(n, tip, retry=True) for n in failed}
                 procs.update(retry)
                 for name, proc in retry.items():
                     res = collect(name, proc)

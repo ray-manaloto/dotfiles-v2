@@ -619,7 +619,19 @@ def test_hold_task_roundtrip(lk: Env) -> None:
     assert "HELD" in lk.run("hold").stdout
     assert lk.run("hold", "--on", "--targets", "bogus").returncode == 2
     assert lk.run("hold", "--off").returncode == 0
+    lk.idle()  # clearing a hold starts one catch-up run
     assert "not held" in lk.run("hold").stdout
+
+
+def test_clearing_a_hold_syncs_the_targets_that_were_held(lk: Env) -> None:
+    assert lk.run("hold", "--on").returncode == 0
+    assert lk.run("run").returncode == 0  # ok, with pc and ctr-pc held
+    assert lk.last("last-success")["held"] == ["ctr-pc", "pc"]
+    assert not any("pc:sync" in c for c in lk.calls())
+    assert lk.run("hold", "--off").returncode == 0
+    lk.idle()
+    assert any("pc:sync" in c for c in lk.calls())
+    assert "held" not in lk.last()
 
 
 def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
@@ -1404,9 +1416,30 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     assert receipt["targets"]["pc"]["retried"].startswith("drift:")
     syncs = [c for c in lk.calls() if c.endswith("pc:sync") or " pc:sync" in c]
     assert len(syncs) == 2  # exactly one retry
+    assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
 
 
 def test_a_real_failure_is_never_retried(lk: Env) -> None:
     (lk.fake / "rc-pc").write_text("3")
     assert lk.run("run", "--targets", "pc").returncode == 1
     assert sum(" pc:sync" in c for c in lk.calls()) == 1
+
+
+def test_a_real_failure_next_to_a_drift_failure_retries_only_the_drift_one(
+    lk: Env,
+) -> None:
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
+    new = git(lk.root, "rev-parse", "HEAD")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    (lk.fake / "advance").write_text(new)
+    (lk.fake / "drift-pc-host").write_text("")
+    (lk.fake / "rc-vm").write_text("3")
+    assert lk.run("run", "--targets", "pc,vm").returncode == 1
+    receipt = lk.last()
+    assert (
+        receipt["targets"]["pc"]["status"] == "ok"
+        and "retried" in receipt["targets"]["pc"]
+    )
+    assert receipt["targets"]["vm"]["status"] == "failed"
+    assert "retried" not in receipt["targets"]["vm"]
+    assert sum(" vm:sync" in c for c in lk.calls()) == 1

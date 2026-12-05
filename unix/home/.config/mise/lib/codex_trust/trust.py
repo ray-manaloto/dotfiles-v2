@@ -592,6 +592,24 @@ def _is_repo_managed_user_hook(
     return False
 
 
+def _declared_user_hook_commands() -> frozenset[str]:
+    """Every hook command the repo declares for the shared hooks.json (dcg, heredoc hint, learn)."""
+    assets = Path(__file__).resolve().parents[2] / "assets" / "codex"
+    commands: set[str] = set()
+    for name in ("dcg-hooks.json", "learn-hooks.json"):
+        try:
+            declared = orjson.loads((assets / name).read_bytes())
+        except OSError, ValueError:
+            continue
+        groups = declared.get("hooks") if isinstance(declared, dict) else None
+        for entries in (groups or {}).values():
+            for entry in entries if isinstance(entries, list) else []:
+                for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
+                    if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                        commands.add(hook["command"])
+    return frozenset(commands)
+
+
 def _run_hook_trust(
     *,
     repair: bool,
@@ -718,6 +736,8 @@ def _run_hook_trust(
                 and current_hash
                 and trust_status in {"modified", "untrusted"}
                 and _is_repo_managed_user_hook(row, resolved_home, source_path)
+                # The recognizer above is a substring heuristic: only an exact declared command is approved.
+                and str(row.get("command") or "") in _declared_user_hook_commands()
             ):
                 # Codex records a user hook's trust as its own current hash (no content hash).
                 upserts[key] = (current_hash, None)
