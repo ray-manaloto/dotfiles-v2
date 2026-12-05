@@ -448,17 +448,14 @@ def known_gap_errors(label: str, permissions: dict, corpus: dict) -> list[str]:
 
 
 # The only agent publish paths (D93): every target's live settings must allow them outright.
-SANCTIONED_ALLOWS = (
-    "Bash(mise run pr:ship *)",
-    "Bash(mise run proof:publish *)",
-    "Bash(mise run release:tag *)",
-)
+SANCTIONED_ALLOWS = ("Bash(~/.local/bin/dotfiles-sanctioned *)",)
 # Representative argument forms; each must receive an effective allow verdict under the live rules.
 SANCTIONED_SAMPLES = (
-    "mise run pr:ship --body-file /tmp/body.md",
-    "MISE_YES=1 mise run pr:ship --title t --body-file /tmp/body.md",
-    "mise run proof:publish --worktree /w --branch g17-proof",
-    "mise run release:tag --repo shipkit --tag v1.0.0",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:ship --body-file /tmp/body.md",
+    "~/.local/bin/dotfiles-sanctioned pr:ship --title t --body-file /tmp/body.md",
+    "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /w --branch g17-proof",
+    "~/.local/bin/dotfiles-sanctioned release:tag --repo shipkit --tag v1.0.0",
+    "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow ci.yml",
 )
 
 

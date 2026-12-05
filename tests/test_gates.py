@@ -2644,7 +2644,9 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
     assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
     assert any("opens with `*`" in e for e in errors)
-    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
     assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
     # With the corpus, a live ask that blocks a read-only row is reported even when the publish samples pass.
     real = json.loads(
@@ -2659,9 +2661,11 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     errors = lib.live_drift_errors("l", {"permissions": blocked}, real, corpus)
     assert any("should be allow" in e and "gh run list" in e for e in errors)
     # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
-    overridden = {**managed, "ask": ["Bash(mise run pr:ship *)"]}
+    overridden = {**managed, "ask": ["Bash(~/.local/bin/dotfiles-sanctioned *)"]}
     errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)
-    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
 
 
 def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
