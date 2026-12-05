@@ -885,6 +885,147 @@ def direct_ship_invocation(cmd: list[str]) -> bool:
     )
 
 
+EX_PUBLISH = 2
+GIT_PUBLISH = frozenset({"push", "send-pack", "http-push"})
+GIT_VALUE_OPTS = frozenset(
+    {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
+)
+GH_WRITE_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+GH_WRITE_ROUTES = (
+    "git/refs",
+    "/contents/",
+    "actions/secrets",
+    "actions/workflows",
+    "dispatches",
+    "/merges",
+    "/merge",
+    "/releases",
+)
+
+
+def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
+    """The argv plus every command found inside its shell-string arguments (bash -c, env, wrappers)."""
+    segs = [list(argv)]
+    if depth >= 3:
+        return segs
+    for arg in argv:
+        if not re.search(r"[\s;&|()`]", arg):
+            continue
+        try:
+            lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
+            lex.whitespace_split = True
+            toks = list(lex)
+        except ValueError:
+            toks = arg.split()
+        cur: list[str] = []
+        for tok in toks:
+            if tok and set(tok) <= set(";&|()"):
+                if cur:
+                    segs.extend(_segments(cur, depth + 1))
+                cur = []
+            else:
+                cur.append(tok)
+        if cur:
+            segs.extend(_segments(cur, depth + 1))
+    return segs
+
+
+def _git_reason(rest: list[str]) -> str | None:
+    j = 0
+    while j < len(rest):
+        tok = rest[j]
+        if tok == "-c" or (tok.startswith("-c") and len(tok) > 2):
+            val = rest[j + 1] if tok == "-c" and j + 1 < len(rest) else tok[2:]
+            if re.match(r"(?i)alias\.", val) or re.search(r"(?i)\bpush\b", val):
+                return "a git -c override that defines an alias or names push"
+            j += 2 if tok == "-c" else 1
+        elif tok == "--config-env" or tok.startswith("--config-env="):
+            return "a git --config-env override"
+        elif tok in GIT_VALUE_OPTS:
+            j += 2
+        elif tok.startswith("-"):
+            j += 1
+        else:
+            break
+    else:
+        return None
+    sub_cmd, tail = rest[j], rest[j + 1 :]
+    if sub_cmd in GIT_PUBLISH:
+        return f"git {sub_cmd}"
+    if sub_cmd == "subtree" and "push" in tail:
+        return "git subtree push"
+    if sub_cmd in ("svn", "lfs") and any(t in ("dcommit", "push") for t in tail):
+        return f"git {sub_cmd} publish"
+    if sub_cmd == "submodule" and "foreach" in tail:
+        return "git submodule foreach"
+    if sub_cmd == "rebase" and any(
+        t in ("-x", "--exec") or t.startswith("--exec=") for t in tail
+    ):
+        return "git rebase --exec"
+    return None
+
+
+def _gh_reason(rest: list[str]) -> str | None:
+    # Global flags such as -R <repo> come before the group; skip them and their values.
+    words: list[str] = []
+    skip = False
+    for t in rest:
+        if skip:
+            skip = False
+        elif t in ("-R", "--repo", "--hostname"):
+            skip = True
+        elif not t.startswith("-"):
+            words.append(t)
+    if not words:
+        return None
+    group, tail = words[0], words[1:]
+    if group == "release" and any(
+        v in tail for v in ("create", "upload", "edit", "delete")
+    ):
+        return "gh release write"
+    if group == "workflow" and "run" in tail:
+        return "gh workflow run"
+    if group == "secret":
+        return "gh secret"
+    if group == "pr" and "merge" in tail:
+        return "gh pr merge"
+    if (
+        group == "api"
+        and any(t.startswith(GH_WRITE_FLAGS) for t in rest)
+        and any(h in " ".join(rest) for h in (*GH_WRITE_ROUTES, "graphql"))
+    ):
+        return "gh api write"
+    return None
+
+
+def publish_reason(cmd: list[str]) -> str | None:
+    """Why this payload publishes refs (git push family, gh release/workflow/secret/admin merge, gh api writes), or
+    None. Exactly `mise run pr:ship ...` or `mise run pr:finish ...` is the sanctioned publisher and is exempt."""
+    probe = cmd
+    if len(probe) >= 3 and probe[1] in ("-C", "--cd") and not probe[2].startswith("-"):
+        probe = [probe[0], *probe[3:]]
+    if (
+        len(probe) >= 3
+        and Path(probe[0]).name == "mise"
+        and probe[1] == "run"
+        and probe[2] in ("pr:ship", "pr:finish")
+    ):
+        return None
+    if any(re.match(r"GIT_CONFIG_(KEY|VALUE|COUNT|PARAMETERS)", t) for t in cmd):
+        return "a GIT_CONFIG_* alias override"
+    for seg in _segments(cmd):
+        for i, tok in enumerate(seg):
+            name = Path(tok).name
+            reason = None
+            if name == "git":
+                reason = _git_reason(seg[i + 1 :])
+            elif name == "gh":
+                reason = _gh_reason(seg[i + 1 :])
+            if reason:
+                return reason
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     if args.status and (args.grant is not None or args.revoke or args.cmd):
@@ -892,6 +1033,13 @@ def main(argv: list[str] | None = None) -> int:
             EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
         )
     if not args.status and args.grant is None and not args.revoke and args.cmd:
+        why = publish_reason(args.cmd)
+        if why is not None:
+            die(
+                EX_PUBLISH,
+                f"refusing a payload that publishes refs ({why}); only `mise run pr:ship` and "
+                "`mise run pr:finish` publish",
+            )
         if shutil.which(args.cmd[0]) is None:
             die(127, f"command not found: {args.cmd[0]}")
         # The disk guard comes first: before the lock dir is created (that write fails on a full disk) and before

@@ -2557,25 +2557,120 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
 
 
 def test_real_claude_settings_deny_every_direct_push() -> None:
-    """The managed fragment denies pushes with and without arguments and allows none (owner ruling, #443)."""
+    """The managed fragment denies each anchored push form, blocks no read-only command, allows no push (D93)."""
     doc_mod = _load_task_module("doctor_checks")
     root = Path(__file__).resolve().parents[1]
     common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
     data = json.loads(common.read_text(encoding="utf-8"))
-    assert {"Bash(* push *)", "Bash(* push)"} <= set(data["permissions"]["deny"])
-    assert doc_mod._claude_push_policy_errors("c", data) == []
+    deny = data["permissions"]["deny"]
+    assert {"Bash(git push)", "Bash(git push *)", "Bash(git -* push *)"} <= set(deny)
+    assert not [r for r in deny if r.startswith("Bash(*") and "push" in r]
+    assert doc_mod._claude_push_policy_errors(root, "c", data) == []
     assert doc_mod._claude_permission_rule_errors("c", data) == []
 
 
-def test_claude_push_policy_requires_both_denies() -> None:
+def test_claude_push_policy_rejects_the_overbroad_deny() -> None:
+    """Red for #443's `Bash(* push *)`: it blocks `gh run list --event push` and `git log --grep push`."""
     doc_mod = _load_task_module("doctor_checks")
-    for missing in ("Bash(* push *)", "Bash(* push)"):
-        deny = [r for r in ("Bash(* push *)", "Bash(* push)") if r != missing]
-        errors = doc_mod._claude_push_policy_errors(
-            "c", {"permissions": {"deny": deny}}
-        )
-        assert len(errors) == 1 and repr(missing) in errors[0]
-    assert len(doc_mod._claude_push_policy_errors("c", {})) == 2
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    data["permissions"]["deny"] = [
+        *data["permissions"]["deny"],
+        "Bash(* push *)",
+        "Bash(* push)",
+    ]
+    errors = doc_mod._claude_push_policy_errors(root, "c", data)
+    assert any("opens with `*`" in e for e in errors)
+    assert any(
+        "gh run list --event push" in e and "should be allow" in e for e in errors
+    )
+    assert any("git log --grep push" in e and "should be free" in e for e in errors)
+
+
+def test_claude_push_policy_requires_each_push_form_denied() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    for dropped in ("Bash(git -* push *)", "Bash(git push *)"):
+        trimmed = json.loads(json.dumps(data))
+        trimmed["permissions"]["deny"].remove(dropped)
+        errors = doc_mod._claude_push_policy_errors(root, "c", trimmed)
+        assert any("not denied" in e or "should be deny" in e for e in errors), dropped
+    assert doc_mod._claude_push_policy_errors(root, "c", {})
+
+
+def test_claude_permission_model_matches_observed_engine() -> None:
+    """Spot-check the matcher model against behaviour recorded with headless `claude -p` runs."""
+    lib = _load_task_module("claude_permission_corpus")
+    perm = {
+        "deny": [
+            "Bash(git push)",
+            "Bash(git push *)",
+            "Bash(git -* push)",
+            "Bash(git -* push *)",
+        ]
+    }
+    assert lib.verdict(perm, "FOO=1 git push origin x") == "deny"
+    assert lib.verdict(perm, "cd /x && git push") == "deny"
+    assert lib.verdict(perm, "/usr/bin/git push") == "deny"
+    assert lib.verdict(perm, "git stash push") == "free"
+    assert lib.verdict(perm, "git log --grep push") == "free"
+    assert lib.verdict(perm, "git -C /x log --grep push") == "deny"
+
+
+def test_claude_permission_model_allows_a_compound_only_when_every_segment_is() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    perm = {"allow": ["Bash(mise run pr:ship *)"]}
+    assert lib.verdict(perm, "mise run pr:ship --x && mise run pr:ship --y") == "allow"
+    assert lib.verdict(perm, "mise run pr:ship --x && touch f") == "free"
+    assert lib.verdict(perm, "touch f; mise run pr:ship --x") == "free"
+    # Non-string live entries are reported (never a crash, never silently dropped).
+    live = {"permissions": {"allow": [["x"], *lib.SANCTIONED_ALLOWS], "deny": [{}]}}
+    errors = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
+    assert errors and all("not non-empty strings" in e for e in errors)
+
+
+def test_claude_live_drift_reports_missing_managed_rules() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    managed = {
+        "deny": ["Bash(git push)"],
+        "allow": ["Bash(gh run list *)", *lib.SANCTIONED_ALLOWS],
+        "ask": [],
+    }
+    live = {"permissions": {"deny": ["Bash(* push *)"], "allow": []}}
+    errors = lib.live_drift_errors("~/.claude/settings.json", live, managed)
+    assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
+    assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
+    assert any("opens with `*`" in e for e in errors)
+    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
+    # With the corpus, a live ask that blocks a read-only row is reported even when the publish samples pass.
+    real = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    corpus = lib.load_corpus(Path(__file__).resolve().parents[1])
+    assert lib.live_drift_errors("l", {"permissions": real}, real, corpus) == []
+    blocked = {**real, "ask": [*real.get("ask", []), "Bash(gh run list *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": blocked}, real, corpus)
+    assert any("should be allow" in e and "gh run list" in e for e in errors)
+    # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
+    overridden = {**managed, "ask": ["Bash(mise run pr:ship *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)
+    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+
+
+def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert lib._split("rg 'a && git push' docs") == ["rg 'a && git push' docs"]
+    assert lib._split(r"echo a\;b") == [r"echo a\;b"]
+    assert lib._split('echo "x;y" ; ls') == ['echo "x;y"', "ls"]
+    assert lib._split("echo ok && git push x") == ["echo ok", "git push x"]
+    assert "git push x" in lib._split("echo 'open && git push x")
 
 
 @pytest.mark.parametrize(
@@ -5994,6 +6089,22 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     ]
 
 
+def test_claude_permission_drift_missing_settings_fails_when_claude_installed(
+    tmp_path, monkeypatch
+) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+    assert mod.check_claude_permission_drift(repo_root)[0] == []
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    (tmp_path / ".local/bin/claude").write_text("", encoding="utf-8")
+    errors, _ = mod.check_claude_permission_drift(repo_root)
+    assert errors and "sanctioned publish allows" in errors[0]
+
+
 _APT_MIRROR_FILES = (
     "docker/ubuntu/Dockerfile",
     "docker/apt-mirror/Dockerfile",
@@ -6221,3 +6332,109 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
                 "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
             )
         ), extra
+
+
+@pytest.mark.parametrize("allow", [None, "Bash(mise run pr:ship *)", [1, 2]])
+def test_claude_permission_drift_reports_a_malformed_managed_allow(
+    tmp_path, allow
+) -> None:
+    mod = _load_task_module("doctor_checks")
+    managed = tmp_path / "unix/home/.config/mise/assets/claude/settings-common.json"
+    managed.parent.mkdir(parents=True)
+    managed.write_text(json.dumps({"permissions": {"allow": allow}}), encoding="utf-8")
+    errors, _ = mod.check_claude_permission_drift(tmp_path)
+    assert errors and all("claude-permission-drift" in e for e in errors)
+
+
+def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+
+    def starts(command: str) -> bool:
+        return any(p.startswith("git push origin x") for p in lib._split(command))
+
+    assert starts('echo "$(true; git push origin x)"')
+    assert starts("echo `true; git push origin x`")
+    assert starts("echo $(git push origin x)")  # a single command, no operator inside
+    assert starts("echo `git push origin x`")
+    assert starts("cat <(git push origin x)")
+    assert starts("git \\\npush origin x")
+    assert lib._split("echo '$x' && git push origin x")[-1] == "git push origin x"
+    assert not starts("echo '$(git push origin x)'")  # single quotes do not expand
+    assert lib._split("echo $((1+2))") == [
+        "echo $((1+2))"
+    ]  # arithmetic is not a command
+    assert (
+        lib._split("a=$(git push x)")[0] == "a=$(git push x)"
+    )  # parens of a substitution stay
+
+
+def test_claude_permission_substitution_in_assignment_stays_one_word() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert lib._strip_wrappers("A=$(echo hi) git push o") == "git push o"
+    assert lib._strip_wrappers("env A=`date +%s` git push o") == "git push o"
+    perms = {"deny": ["Bash(git push *)"], "allow": [], "ask": []}
+    assert lib.verdict(perms, "A=$(echo hi) git push origin topic") == "deny"
+
+
+def test_claude_permission_splitter_keeps_redirections_whole() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    for command in (
+        "git status 2>&1",
+        "git status >&2",
+        "git status <&3",
+        "git status &> /dev/null",
+        "git status 2>&1 | cat",
+    ):
+        assert lib._split(command)[0] == command.split(" |")[0], command
+    assert lib._split("git status >&2 && git push x") == [
+        "git status >&2",
+        "git push x",
+    ]
+    assert lib._split("sleep 1 & git push x") == ["sleep 1", "git push x"]
+
+
+def test_claude_permission_strip_wrappers_reads_quoted_assignments() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert (
+        lib._strip_wrappers("A=\"x y\" B='p q' git push origin x")
+        == "git push origin x"
+    )
+    assert lib._strip_wrappers('env A="x y" git push o t') == "git push o t"
+    assert lib._strip_wrappers('git commit -m "a  b"') == 'git commit -m "a  b"'
+    assert (
+        lib.verdict(
+            {"deny": ["Bash(git push *)"], "allow": [], "ask": []},
+            'GIT_AUTHOR_NAME="a b" git push origin topic',
+        )
+        == "deny"
+    )
+
+
+def test_every_sanctioned_allow_has_a_sample_command() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    for rule in lib.SANCTIONED_ALLOWS:
+        assert any(
+            lib.rule_matches(rule, sample) for sample in lib.SANCTIONED_SAMPLES
+        ), rule
+
+
+def test_claude_permission_lists_are_typed_and_unique() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert (
+        lib.permission_list_errors("l", {"allow": ["a"], "ask": [], "deny": ["b"]})
+        == []
+    )
+    assert lib.permission_list_errors("l", {}) == []
+    # JSON null is a malformed list, not an absent one.
+    null = lib.permission_list_errors("l", {"allow": None, "deny": None})
+    assert any("permissions.allow must be a list" in e for e in null)
+    assert any("permissions.deny must be a list" in e for e in null)
+    errors = lib.permission_list_errors(
+        "l", {"allow": "Bash(x)", "ask": [1, " "], "deny": ["a", "a"]}
+    )
+    assert any("permissions.allow must be a list" in e for e in errors)
+    assert any("permissions.ask holds 2 entries" in e for e in errors)
+    assert any("permissions.deny repeats 'a'" in e for e in errors)
+    live = {"permissions": {"allow": ["x", "x"], "deny": [{}]}}
+    got = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
+    assert any("repeats 'x'" in e and "claude-permission-drift" in e for e in got)
