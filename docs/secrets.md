@@ -4,7 +4,7 @@ Agent containers and the Tart VM ("guests") never hold a Doppler token or the Gi
 The hosts that run them (pc for its containers; the Mac host for its containers and the VM) write
 short-lived files into a per-guest folder, and each guest mounts that folder read-only.
 
-## Host side
+## Host side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 - **Source of values:** Doppler project `agent-containers`, config `prd`. It holds only what guests
   may receive: `AGENTS_APP_CLIENT_ID`, `AGENTS_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
@@ -38,7 +38,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
   which prints the folder to mount. `--unregister` requires the expected repository and removes its registration and issued credential files.
 
-## Guest side
+## Guest side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 `/etc/profile.d/agent-secrets.sh` (containers) and `~/.config/agent-secrets/env.sh` read
 `/run/agent-secrets` or, in the VM, `/Volumes/My Shared Files/agent-secrets`:

@@ -12,7 +12,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
-  `container:up` removes or stops a guest only when it is idle, and closes the check-then-remove race by pausing it first.
+  `container:up` removes or stops a guest if and only if it is idle, and closes the check-then-remove race by pausing it first.
   It counts `docker exec` IDs and Tailscale SSH login processes (`docker top`); when any exist it defers instead: the guest keeps
   running, `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir
   (shown by `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next `ctr-pc` / `ctr-mac` run retry

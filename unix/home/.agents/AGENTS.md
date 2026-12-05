@@ -20,6 +20,7 @@ hosts, Linux containers, and macOS VMs.
 - **Development guests (D46):** Provide reproducible containers and VMs with the
   privileges available to the developer on the corresponding native host. Keep
   `-e container=docker` so guest diagnostics identify Docker consistently.
+  <!-- env-policy: ok D39 places project work in a container for reproducibility; it is isolation, not a different rule set -->
   Every project other than dotfiles-v2 runs its agents in its own dotfiles-v2 container on `pc`
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
@@ -58,7 +59,7 @@ hosts, Linux containers, and macOS VMs.
   `antigravity-cli` sessions; run the agy-history-fallback skill only when
   AgentsView misses something known to be agy-only, such as `brain/` artifacts).
   Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
-  for Node 26 CLI TLS, and on Env 2-4 guests use
+  for Node 26 CLI TLS, and any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.

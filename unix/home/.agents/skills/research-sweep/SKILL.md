@@ -69,7 +69,7 @@ process. Resolve `scripts/` beside this installed skill. Use its helpers in the 
   enforces the deadline by disposing of the container. Preserve its JSON stdout even on a nonzero exit.
   Pass those receipts as `trialReceipts[]` alongside `trialSpecs` (`{ [id]: { image, argv } }`) on the next invocation with the same inputs so each receipt is bound to the current owner-approved image digest and argument vector. Only a matching
   successful exit for the approved command supports that trial. If Docker, image or approval is
-  unavailable, report `needs-isolated-trial`. Never run a candidate or its install instructions on the host.
+  unavailable, report `needs-isolated-trial`. Run a candidate and its install instructions only inside an isolated trial.
 
 ## Other harnesses: run the routes yourself
 

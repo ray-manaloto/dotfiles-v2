@@ -182,7 +182,7 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
 - **agy:** Its login is per volume: sign in once inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
   settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume, so no login seed is copied in.
   Older guests with this directory in their writable layer are retained for operator migration.
-- Details of the host side: [secrets.md](secrets.md).
+- Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 ## Entering a project guest
 
@@ -288,8 +288,9 @@ it exit non-zero and name what was left.
 ## Parity classes (D103)
 
 An agent's rules, privileges, workflows, tools and review policies are the same on the Mac host, pc, a
-container and the VM. `harness-parity` and `env-policy-language` fail on the divergence classes below
-unless the difference is a reviewed mechanism with one owner and one check.
+container and the VM. `env-policy-language` fails on environment-keyed policy in agent docs today. G32's `harness-parity` (not yet landed) is to fail on the
+settings, plugin, hook, ship-route, review-route and auth-class classes below unless the difference is a reviewed mechanism with
+one owner and one check.
 
 | Class | Diverges when | Reviewed mechanism (owner) |
 |---|---|---|

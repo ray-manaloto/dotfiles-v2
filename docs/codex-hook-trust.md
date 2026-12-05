@@ -23,7 +23,7 @@ started earlier fail their hooks until restarted.
   sibling is migrated it is benign.
 - Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
 - `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
-  baselines, then prints the restart list. Run it on the live host only.
+  baselines, then prints the restart list. Run it on the live host only. <!-- env-policy: ok hook trust state lives where the live Codex runs -->
 
 ## Probe and restart-list guarantees
 

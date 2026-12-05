@@ -90,7 +90,7 @@ which for mise is always its `Run with --verbose` footer, so the 04:41 `mise cac
 
 ## Schedule
 
-`host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner
+`host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner <!-- env-policy: ok reclaim acts on the local machine's caches, a mechanism -->
 decisions, 2026-12-01): BuildKit records past the age bound, Tart caches and the mise, uv and npm
 caches. The BuildKit size cap runs only on an interactive `--apply`, because it can take recently
 used layers that the next large image build needs. It removes no
@@ -113,7 +113,7 @@ daemon is picked up by `host:services` on the Mac and the VM, and the pc units n
 `pitchfork list` on the Mac and VM and `systemctl --user list-timers 'dev.mise.host-reclaim*'` on
 pc, then check the next run's JSONL log.
 
-## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`)
+## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`) <!-- env-policy: ok live-machine doctor checks need the live machine, a mechanism -->
 
 - **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. It reads only the disk (and `docker system df` when the level is not OK), never the full workload inventory, so a slow probe cannot push it past its doctor timeout. The message names the three largest Docker reclaimable categories, largest first, and the exact `host:reclaim` command. These are Docker's own engine totals, which can include bytes the registry shields; the per-object plan from `host:reclaim` is authoritative, and the Tart and tool caches publish no size estimate.
 - **Resume guard:** `gate:slot` (exit 73) and `roll:start --apply` refuse to start at or above `disk_fail_percent`, naming the

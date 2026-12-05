@@ -13,10 +13,13 @@ and fails on these shapes:
 - `in the guest` / `in a guest` followed by must, never, cannot or do not;
 - `guest(s)` followed by must, never, cannot, may not, stops at, has no or have no;
 - `off guests`, `keep ... off guests`;
+- `on the Mac host` / `on the bare host` followed by a rule verb, and `never run ... on the host`;
+- `containers`, `VM` or `pc` as the subject of must, never or cannot;
 - a bold or list label that names an environment (`Guests ...:`, `macOS host:`) as the branch of a rule.
 
-Allow a reviewed mechanism with `env-policy: ok <reason>` on the line or on the line directly
-above it (the reason is required). The decisions log quotes owners verbatim and is not scanned.
+Allow a reviewed mechanism with `env-policy: ok <reason>` on the line, or in an HTML comment
+alone on the line directly above it (the reason is required). The decisions log quotes owners
+verbatim and is not scanned.
 """
 
 from __future__ import annotations
@@ -31,14 +34,18 @@ GLOBS = (
     "unix/home/.agents/AGENTS.md",
     "unix/home/.agents/review-standards.md",
     "unix/home/.agents/skills/*/SKILL.md",
+    "unix/home/.agents/skills/*/references/*.md",
+    "unix/home/.claude/CLAUDE.md",
+    "unix/home/.config/opencode/AGENTS.md",
     "docs/*.md",
     "docs/shipping/*.md",
 )
 SKIP = frozenset({"docs/decisions/decisions-log.md", "docs/test-inventory.md"})
 ALLOW = re.compile(r"env-policy:\s*ok\s+\w")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 VERB = r"(?:must|never|cannot|can't|may not|do not|don't|stops? at|has no|have no|should not)"
 RULES = (
-    ("qualifier", re.compile(r"\b(?:host|guest)-(?:only|side)\b", re.I)),
+    ("qualifier", re.compile(r"\b(?:host|guest)[- ](?:only|side)\b", re.I)),
     (
         "in-the-guest",
         re.compile(
@@ -47,6 +54,27 @@ RULES = (
     ),
     ("guest-verb", re.compile(rf"\bguests?\b[^.\n]{{0,20}}\b{VERB}\b", re.I)),
     ("off-guests", re.compile(r"\boff (?:the )?guests?\b", re.I)),
+    (
+        "on-the-host",
+        re.compile(
+            rf"\bon (?:the )?(?:bare|mac(?:os)?) hosts?\b[^.\n]{{0,80}}\b{VERB}\b",
+            re.I,
+        ),
+    ),
+    (
+        "never-on-host",
+        re.compile(
+            r"\bnever (?:run|use|merge|push|edit)\b[^.\n]{0,60}\bon (?:the |a )?(?:bare )?(?:hosts?|guests?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "env-subject",
+        re.compile(
+            r"\b(?:containers?|vm|pc)(?: agents?)?\s+(?:must|never|cannot|may not|should not)\b",
+            re.I,
+        ),
+    ),
     (
         "env-branch-label",
         re.compile(
@@ -60,14 +88,20 @@ RULES = (
 def scan(path: Path, rel: str) -> list[str]:
     out: list[str] = []
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    in_fence = False
+    fence = ""
     for no, line in enumerate(lines, 1):
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
+        opened = FENCE.match(line)
+        if opened:
+            marker = opened.group(1)
+            if not fence:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = ""
             continue
-        if in_fence:
+        if fence:
             continue
-        if ALLOW.search(line) or (no > 1 and ALLOW.search(lines[no - 2])):
+        above = lines[no - 2].strip() if no > 1 else ""
+        if ALLOW.search(line) or (ALLOW.search(above) and above.startswith("<!--")):
             continue
         for name, rx in RULES:
             if rx.search(line):
