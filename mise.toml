@@ -926,7 +926,7 @@ hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in
 description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
 timeout = "30s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
-hint = "Apply the managed settings on this host with `mise dotfiles apply`."
+hint = "Apply the managed settings on this host with `mise dotfiles apply`; headless proof against the real engine, inside an isolated container only: `python3 -I -B tasks/py/claude_permission_probe.py`."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"

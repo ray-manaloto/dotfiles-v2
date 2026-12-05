@@ -14,7 +14,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    or `git log --grep push` is not blocked. Agents publish refs only through `pr:ship`,
    `mise run proof:publish --worktree <dir> --branch <name>-proof` (throwaway branch, hooks on) and
    `mise run release:tag --repo <key> --tag <vX.Y.Z>` (allowlisted repository). The `mcp-policy` check
-   (claude-permission-corpus) and `claude-permission-drift` keep this true.
+   (claude-permission-corpus), `claude-permission-drift` and the isolated-container `python3 -I -B tasks/py/claude_permission_probe.py` keep this true.
    **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
    - For the standing agy reviewer, write `<slug>-<sha8>.json` in `$HOME/dev/tmp/agy-review-queue/`.
      Include `worktree`, full `sha`, `base`, `plan_id`, `requester_tab` and `brief`. All Codex pre-push
