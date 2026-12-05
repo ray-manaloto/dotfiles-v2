@@ -2659,9 +2659,30 @@ def test_claude_probe_counts_only_bash_tool_results_and_fails_on_run_errors(
         [
             event(use("a", "Bash", "git push"), use("b", "Read", "mise run pr:ship x")),
             event(result("a", "git push needs approval", True), result("b", "ok")),
+            json.dumps(
+                {
+                    "type": "result",
+                    "permission_denials": [
+                        {"tool_name": "Bash", "tool_use_id": "a"},
+                        {"tool_name": "Read", "tool_use_id": "b"},
+                    ],
+                }
+            ),
         ]
     )
     assert probe._results(stream) == {"git push": True}
+    # Error text alone is never a refusal: an allowed command that hits EACCES ran, and "permission" or
+    # "needs approval" in a result without a structured denial proves nothing about the engine.
+    eacces = "\n".join(
+        [
+            event(use("c", "Bash", "cat /root/x"), use("d", "Bash", "ls")),
+            event(
+                result("c", "cat: /root/x: Permission denied", True),
+                result("d", "needs approval was blocked permission", True),
+            ),
+        ]
+    )
+    assert probe._results(eacces) == {"cat /root/x": False, "ls": False}
 
     class Proc:
         returncode = 3
@@ -6390,7 +6411,7 @@ def test_claude_permission_drift_reports_a_malformed_managed_allow(
     assert errors and all("claude-permission-drift" in e for e in errors)
 
 
-def test_claude_probe_deny_pass_requires_containment(monkeypatch, capsys) -> None:
+def test_claude_probe_every_pass_requires_containment(monkeypatch, capsys) -> None:
     probe = _load_task_module("claude_permission_probe")
     passes: list[str] = []
 
@@ -6398,17 +6419,20 @@ def test_claude_probe_deny_pass_requires_containment(monkeypatch, capsys) -> Non
         passes.append("deny" if "Bash" in settings["permissions"]["allow"] else mode)
         return {}
 
-    monkeypatch.setattr(probe, "_contained", lambda: False)
     monkeypatch.setattr(probe, "_run", fake_run)
-    assert probe.main(["--pass", "deny"]) == 2
-    assert "refuses to run outside a container" in capsys.readouterr().err
+    monkeypatch.setattr(probe, "_contained", lambda: False)
+    for which in ("deny", "allow", "auto", "both"):
+        assert probe.main(["--pass", which]) == 2
+        assert "refuses to run outside a container" in capsys.readouterr().err
     assert passes == []
-    probe.main(["--pass", "both"])
-    assert "skipping the deny pass" in capsys.readouterr().err
-    assert "deny" not in passes
-    monkeypatch.setattr(probe, "_contained", lambda: True)
-    probe.main(["--pass", "deny"])
-    assert passes[-1] == "deny"
+    # No caller-settable override: the environment cannot declare containment.
+    monkeypatch.undo()
+    monkeypatch.setenv("DOTFILES_PROBE_CONTAINED", "1")
+    monkeypatch.delenv("container", raising=False)
+    monkeypatch.setattr(probe.Path, "exists", lambda self: False)
+    assert probe._contained() is False
+    monkeypatch.setenv("container", "docker")
+    assert probe._contained() is True
 
 
 def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -> None:
@@ -6419,8 +6443,46 @@ def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -
 
     assert starts('echo "$(true; git push origin x)"')
     assert starts("echo `true; git push origin x`")
+    assert starts("echo $(git push origin x)")  # a single command, no operator inside
+    assert starts("echo `git push origin x`")
+    assert starts("cat <(git push origin x)")
     assert starts("git \\\npush origin x")
     assert lib._split("echo '$x' && git push origin x")[-1] == "git push origin x"
+    assert not starts("echo '$(git push origin x)'")  # single quotes do not expand
+
+
+def test_claude_permission_splitter_keeps_redirections_whole() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    for command in (
+        "git status 2>&1",
+        "git status >&2",
+        "git status <&3",
+        "git status &> /dev/null",
+        "git status 2>&1 | cat",
+    ):
+        assert lib._split(command)[0] == command.split(" |")[0], command
+    assert lib._split("git status >&2 && git push x") == [
+        "git status >&2",
+        "git push x",
+    ]
+    assert lib._split("sleep 1 & git push x") == ["sleep 1", "git push x"]
+
+
+def test_claude_permission_strip_wrappers_reads_quoted_assignments() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert (
+        lib._strip_wrappers("A=\"x y\" B='p q' git push origin x")
+        == "git push origin x"
+    )
+    assert lib._strip_wrappers('env A="x y" git push o t') == "git push o t"
+    assert lib._strip_wrappers('git commit -m "a  b"') == 'git commit -m "a  b"'
+    assert (
+        lib.verdict(
+            {"deny": ["Bash(git push *)"], "allow": [], "ask": []},
+            'GIT_AUTHOR_NAME="a b" git push origin topic',
+        )
+        == "deny"
+    )
 
 
 def test_every_sanctioned_allow_has_a_sample_command() -> None:

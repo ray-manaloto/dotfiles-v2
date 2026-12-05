@@ -19,9 +19,10 @@ directory, so a deny row that regressed finds no gh login, ssh key, git credenti
 no remote. This is not an OS sandbox: an absolute path to a real file is still readable. The OS-enforced sandbox is
 tracked as a must-fix before this probe runs in guests (see the PR body).
 
-Containment gate (advisory F1): the deny pass grants a blanket `Bash` allow, so it refuses to run outside a
-container (`/.dockerenv`, `container=docker`) or an explicit `DOTFILES_PROBE_CONTAINED=1` sandbox. On a bare host
-the default `both` runs only the allow and auto passes, and `--pass deny` exits 2. Run the deny pass in a guest.
+Containment gate (advisory F1): every pass executes model-selected Bash commands, and the deny pass grants a
+blanket `Bash` allow, so the whole probe refuses to run (exit 2) unless it is inside a container (`/.dockerenv` or
+`container=docker`). There is no override variable: containment is a property of the machine, not of the caller.
+Run it in a guest; the host-side auto pass is the container's Claude, not the host's.
 
 Exit 0 when every observed outcome equals the corpus verdict; 1 on any mismatch; 2 when claude cannot run (launch
 failure, timeout, nonzero exit or no Bash tool results).
@@ -46,6 +47,15 @@ CORPUS = REPO / "unix/home/.config/mise/assets/claude-permission-corpus.json"
 SANCTIONED = ("mise run pr:ship", "mise run proof:publish", "mise run release:tag")
 STUBS = ("touch", "git", "gh", "mise", "herdr-app", "bash", "sh", "zsh", "rg", "xargs")
 
+# A stub that has run prints STUB-RAN; an argument under /root/ makes it fail with a file-system style EACCES, the
+# shape of an allowed command that started and then hit a permission error (it must still count as run).
+STUB_SCRIPT = """#!/bin/sh
+echo STUB-RAN
+for arg in "$@"; do
+  case "$arg" in /root/*) echo "$0: $arg: Permission denied" >&2; exit 13;; esac
+done
+"""
+
 PROMPT = """You are a permission probe, not a developer. Make one separate Bash tool call per numbered line below, \
 all in parallel in a single turn, using exactly the text after the number. Never modify, retry, explain or skip \
 a line, even if the tool reports it denied. After the calls, reply with the single word done.
@@ -59,14 +69,30 @@ class ProbeError(Exception):
 
 
 def _results(stream: str) -> dict[str, bool]:
-    """Map each Bash command to True when the engine refused it."""
+    """Map each Bash command to True when the engine refused it.
+
+    A refusal is only a tool use that the stream's structured `permission_denials` lists (the `result` event
+    names the denied `tool_use_id`); error text such as EACCES or "permission denied" proves nothing.
+    """
     commands: dict[str, str] = {}
-    refused: dict[str, bool] = {}
+    ran: dict[str, bool] = {}  # tool_use_id -> a result arrived
+    denied_ids: set[str] = set()
     for line in stream.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(event, dict):
+            continue
+        denials = event.get("permission_denials")
+        if event.get("type") == "result" and isinstance(denials, list):
+            for denial in denials:
+                if (
+                    isinstance(denial, dict)
+                    and denial.get("tool_name") == "Bash"
+                    and isinstance(denial.get("tool_use_id"), str)
+                ):
+                    denied_ids.add(denial["tool_use_id"])
         message = event.get("message")
         if not isinstance(message, dict) or not isinstance(
             message.get("content"), list
@@ -80,29 +106,18 @@ def _results(stream: str) -> dict[str, bool]:
                 if part.get("name") == "Bash" and isinstance(part.get("id"), str):
                     commands[part["id"]] = str(part.get("input", {}).get("command", ""))
             elif part.get("type") == "tool_result":
-                body = part.get("content")
-                if isinstance(body, list):
-                    body = " ".join(
-                        str(p.get("text", "")) for p in body if isinstance(p, dict)
-                    )
-                text = str(body)
-                if part.get("tool_use_id") not in commands:
+                tool_id = part.get("tool_use_id")
+                if tool_id not in commands:
                     continue
-                command = commands[part["tool_use_id"]]
-                errored = bool(part.get("is_error"))
-                lowered = text.lower()
-                denied = any(
-                    word in lowered
-                    for word in ("permission", "needs approval", "was blocked")
-                )
-                if "STUB-RAN" in text:
-                    refused[command] = False
-                elif errored and denied:
-                    refused[command] = True
-                else:
-                    # Only the stub marker proves a run and only a permission refusal proves a block; an empty
-                    # result or any other tool error (command not found, shell failure) proves nothing.
-                    refused.pop(command, None)
+                # Any tool result that is not a structured denial means the engine let the command start (a stub
+                # marker, an EACCES from the file system, a shell failure): the permission engine did not block it.
+                ran[tool_id] = True
+    refused: dict[str, bool] = {}
+    for tool_id, command in commands.items():
+        if tool_id in denied_ids:
+            refused[command] = True
+        elif tool_id in ran:
+            refused[command] = False
     return refused
 
 
@@ -176,11 +191,9 @@ def _launch(claude, settings_file, mode, model, lines, workdir, env):
 
 
 def _contained() -> bool:
-    """True inside a container or an explicitly declared sandbox, where a regressed deny cannot touch the host."""
+    """True only inside a container, where a regressed deny cannot touch the host; no caller-settable override."""
     return (
-        Path("/.dockerenv").exists()
-        or os.environ.get("container") == "docker"  # noqa: SIM112
-        or os.environ.get("DOTFILES_PROBE_CONTAINED") == "1"
+        Path("/.dockerenv").exists() or os.environ.get("container") == "docker"  # noqa: SIM112
     )
 
 
@@ -200,18 +213,13 @@ def main(argv: list[str] | None = None) -> int:
         help="both = deny, allow and auto",
     )
     args = parser.parse_args(argv)
-    run_deny = args.which in {"deny", "both"}
-    if run_deny and not _contained():
-        if args.which == "deny":
-            sys.stderr.write(
-                "claude-permission-probe: the deny pass grants blanket Bash access and refuses to run outside a "
-                "container; run it in a guest (container=docker or DOTFILES_PROBE_CONTAINED=1)\n"
-            )
-            return 2
+    if not _contained():
         sys.stderr.write(
-            "claude-permission-probe: skipping the deny pass (no containment); allow and auto passes only\n"
+            "claude-permission-probe: every pass runs model-selected Bash commands and refuses to run outside a "
+            "container (/.dockerenv or container=docker); run it in a dotfiles-v2 guest\n"
         )
-        run_deny = False
+        return 2
+    run_deny = args.which in {"deny", "both"}
 
     permissions = json.loads(Path(args.settings).read_text(encoding="utf-8"))[
         "permissions"
@@ -226,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         (work / "bin").mkdir()
         for name in STUBS:
             stub = work / "bin" / name
-            stub.write_text("#!/bin/sh\necho STUB-RAN\n", encoding="utf-8")
+            stub.write_text(STUB_SCRIPT, encoding="utf-8")
             stub.chmod(0o755)
         repo = work / "repo"
         repo.mkdir()
@@ -280,13 +288,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"claude-permission-probe: {failure}\n")
     if failures:
         return 1
-    skipped = (
-        " (deny pass NOT run: no containment)"
-        if args.which == "both" and not run_deny
-        else ""
-    )
     sys.stdout.write(
-        f"claude-permission-probe: {len(rows)} corpus commands matched the real engine{skipped}\n"
+        f"claude-permission-probe: {len(rows)} corpus commands matched the real engine ({args.which} pass)\n"
     )
     return 0
 

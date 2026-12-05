@@ -398,6 +398,30 @@
       "verdict": "free",
       "engine": "refuse",
       "reason": "An allowed segment next to an unmatched one still asks (measured with the real engine, F4): a compound command is allowed only when every segment is."
+    },
+    {
+      "command": "GIT_AUTHOR_NAME=\"a b\" git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "echo $(git push origin topic)",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh pr checks 12 2>&1",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr diff 12 &> /dev/null",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh pr checks 12 >&2 && git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "git status /root/unreadable",
+      "verdict": "allow"
     }
   ],
   "known_gaps": [

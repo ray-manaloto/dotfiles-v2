@@ -12,7 +12,8 @@ this module keeps it from returning:
 - `live_drift_errors`: the live `~/.claude/settings.json` must carry every managed allow, ask and deny rule.
 
 The model follows what `claude -p` was observed to do (`tasks/doctor/claude-permission-probe` re-checks it
-against the real engine): compound commands split on `&&`, `||`, `;`, `|`, `&` and newlines; each part is matched
+against the real engine): compound commands split on `&&`, `||`, `;`, `|`, `&` and newlines (a redirection such as `2>&1` is not a
+separator, and every `$()` or backtick body is split and matched as its own commands); each part is matched
 raw and after leading `NAME=value` assignments and the wrappers `command`, `env`, `exec`, `nice`,
 `time`, `timeout N`, `nohup` and `xargs` are stripped; an absolute executable path matches by basename; `*` matches
 anything; a rule ending in ` *` whose only wildcard is that one also matches the bare command.
@@ -28,52 +29,167 @@ from pathlib import Path
 CORPUS_PATH = "unix/home/.config/mise/assets/claude-permission-corpus.json"
 VERDICTS = frozenset({"deny", "ask", "allow", "free"})
 
-_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAPPERS = frozenset(
     {"command", "env", "exec", "nice", "time", "timeout", "nohup", "xargs"}
 )
+_FALLBACK_OPS = re.compile(r"&&|\|\||;|\||&|\n")
 
 
-def _split(command: str) -> list[str]:
-    """Split on shell operators (`&&`, `||`, `;`, `|`, `&`, newline) outside quotes and escapes, keeping raw text."""
-    command = command.replace("\\\n", "")  # a backslash-newline joins lines
+def _match_paren(command: str, start: int) -> int:
+    """Index of the `)` closing the `(` before `start`, honouring quotes and nesting; -1 when unbalanced."""
+    depth, quote, i = 1, "", start
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(command):
+            i += 1
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _match_backtick(command: str, start: int) -> int:
+    i = start
+    while i < len(command):
+        if command[i] == "\\":
+            i += 1
+        elif command[i] == "`":
+            return i
+        i += 1
+    return -1
+
+
+def _scan(command: str) -> tuple[list[str], list[str]] | None:
+    """Tokenize into (top-level segments, nested substitution bodies); None when the quoting is unbalanced.
+
+    Separators are `&&`, `||`, `;`, `|`, `&` and newline outside quotes and escapes. `&` that belongs to a
+    redirection (`2>&1`, `>&2`, `<&3`, `&>file`) is not a separator. `$(...)`, `<(...)`, `>(...)` and backtick
+    bodies stay inside their segment's raw text and are also returned as their own bodies (the caller recurses).
+    """
     segments: list[str] = []
+    bodies: list[str] = []
     current: list[str] = []
     quote = ""
     i = 0
-    while i < len(command):
+    n = len(command)
+    while i < n:
         ch = command[i]
+        if ch == "\\" and quote != "'" and i + 1 < n:
+            current.append(command[i : i + 2])
+            i += 2
+            continue
+        if quote == "'":
+            current.append(ch)
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        opener = ""
+        if ch == "$" and command[i + 1 : i + 2] == "(":
+            opener = "$("
+        elif ch in "<>" and command[i + 1 : i + 2] == "(" and not quote:
+            opener = ch + "("
+        if opener:
+            end = _match_paren(command, i + 2)
+            if end < 0:
+                return None
+            bodies.append(command[i + 2 : end])
+            current.append(command[i : end + 1])
+            i = end + 1
+            continue
+        if ch == "`":
+            end = _match_backtick(command, i + 1)
+            if end < 0:
+                return None
+            bodies.append(command[i + 1 : end])
+            current.append(command[i : end + 1])
+            i = end + 1
+            continue
         if quote:
             current.append(ch)
-            if ch == "\\" and quote == '"' and i + 1 < len(command):
-                i += 1
-                current.append(command[i])
-            elif ch == quote:
+            if ch == quote:
                 quote = ""
-        elif ch == "\\" and i + 1 < len(command):
-            current.append(ch)
-            i += 1
-            current.append(command[i])
         elif ch in "'\"":
             quote = ch
             current.append(ch)
+        elif ch == "&" and (
+            (command[i - 1 : i] in {">", "<"} and i > 0)
+            or (command[i + 1 : i + 2] == ">" and command[i - 1 : i] != "&")
+        ):
+            current.append(ch)  # part of a redirection, not a separator
         elif ch in "&|;\n":
             segments.append("".join(current))
             current = []
         else:
             current.append(ch)
         i += 1
+    if quote:
+        return None
     segments.append("".join(current))
-    if quote or "$(" in command or "`" in command:
-        # Unknown grouping (unbalanced quote) or command substitution: the shell runs what is inside, so also
-        # split on every operator. This over-matches and so fails safe for a deny.
-        segments += re.split(r"&&|\|\||;|\||&|\n", command)
+    return segments, bodies
+
+
+def _split(command: str) -> list[str]:
+    """Split a compound command into the simple commands the shell would run, raw text preserved.
+
+    Recurses into every `$()` / backtick / process-substitution body as its own set of segments. When the
+    quoting is unbalanced it also splits on every operator, which over-matches and so fails safe for a deny.
+    """
+    command = command.replace("\\\n", "")  # a backslash-newline joins lines
+    scanned = _scan(command)
+    if scanned is None:
+        segments = _FALLBACK_OPS.split(command)
+    else:
+        segments = list(scanned[0])
+        for body in scanned[1]:
+            segments += _split(body)
     parts = (p.strip().strip("()").strip() for p in segments)
     return [p for p in parts if p]
 
 
+def _words(sub: str) -> list[str]:
+    """Whitespace-split `sub` outside quotes and escapes, keeping each word's raw text (quotes included)."""
+    words: list[str] = []
+    current: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(sub):
+        ch = sub[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(sub):
+            current.append(sub[i : i + 2])
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+            current.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            current.append(ch)
+        elif ch.isspace():
+            if current:
+                words.append("".join(current))
+                current = []
+        else:
+            current.append(ch)
+        i += 1
+    if current:
+        words.append("".join(current))
+    return words
+
+
 def _strip_wrappers(sub: str) -> str:
-    tokens = sub.split()
+    tokens = _words(sub)
     while tokens:
         head = tokens[0]
         if _ASSIGN.match(head):
