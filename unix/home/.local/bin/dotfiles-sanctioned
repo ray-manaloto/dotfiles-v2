@@ -71,10 +71,14 @@ ENV_EXACT = frozenset(
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "all_proxy", "no_proxy",
         "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "DOTFILES_TS_PROXY_PORT",
+        "HC_TERMINAL_ID", "HERDR_TERMINAL",
     }
 )  # fmt: skip
 ENV_PREFIX = ("LC_",)
 GUEST_MISE_DATA = "/opt/mise"
+# Shared locks on the exports a launched task still uses; the open file stays held across `execve` for as long as
+# the task (or any child) lives, so `_prune` can tell a live export from a stale one.
+_HELD: list[int] = []
 HEX40 = re.compile(r"[0-9a-f]{40}")
 
 
@@ -267,8 +271,25 @@ def _read_only(root: Path) -> None:
         os.chmod(dirpath, 0o555)
 
 
+def _hold_export(state: Path, sha: str) -> int:
+    """Take a shared flock on the export's lock file and keep it open (inherited by the task) until the process ends."""
+    locks = state / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    fd = os.open(locks / sha, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_SH)
+    os.set_inheritable(fd, True)
+    _HELD.append(fd)
+    return fd
+
+
+def release_held() -> None:
+    while _HELD:
+        os.close(_HELD.pop())
+
+
 def _prune(exports: Path, keep: Path) -> None:
     now = time.time()
+    locks = exports.parent / "locks"
     others = sorted(
         (p for p in exports.iterdir() if p != keep and not p.name.startswith(".")),
         key=lambda p: p.stat().st_mtime,
@@ -277,14 +298,31 @@ def _prune(exports: Path, keep: Path) -> None:
     for stale in others[KEEP_EXPORTS - 1 :]:
         if now - stale.stat().st_mtime < PRUNE_MIN_AGE:
             continue  # may still serve a long-running task
-        _writable(stale)
-        shutil.rmtree(stale, ignore_errors=True)
+        lock_path = locks / stale.name
+        lock_fd = None
+        if lock_path.exists():
+            lock_fd = os.open(lock_path, os.O_RDWR)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(lock_fd)
+                continue  # a running task still holds this export
+        try:
+            _writable(stale)
+            shutil.rmtree(stale, ignore_errors=True)
+            lock_path.unlink(missing_ok=True)
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
 
 
 def trusted_export(
-    url: str | None = None, home: Path | None = None
+    url: str | None = None, home: Path | None = None, *, hold: bool = False
 ) -> tuple[Path, str]:
-    """The verified export of the pinned branch's current commit, creating it when the branch moved."""
+    """The verified export of the pinned branch's current commit, creating it when the branch moved.
+
+    With `hold`, a shared lock on the export is taken before the launcher lock is released and stays open for the
+    life of the process (and the task it execs), so a concurrent launcher's `_prune` never removes it."""
     url = url or PINNED_URL
     home = home or home_dir()
     git = _first_executable(GIT_CANDIDATES, home, "git")
@@ -330,6 +368,8 @@ def trusted_export(
             os.rename(staging, export)
             _prune(exports, export)
         verify_export(git, repo, sha, export)
+        if hold:
+            _hold_export(state, sha)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         lock.close()
@@ -420,7 +460,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         real_mise = _first_executable(MISE_CANDIDATES, home, "standalone mise")
         git = _first_executable(GIT_CANDIDATES, home, "git")
         caller = caller_dir(git)
-        export, _sha = trusted_export(home=home)
+        export, _sha = trusted_export(home=home, hold=True)
         env = build_env(export, real_mise, caller, home)
         command = build_argv(real_mise, export, task, rest, slot)
     except Refused as exc:

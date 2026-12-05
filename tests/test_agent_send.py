@@ -1,6 +1,7 @@
 """Drive the agent-send executable against a scripted fake `hc` under a scratch HOME."""
 
 import contextlib
+import fcntl
 import importlib.machinery
 import json
 import os
@@ -21,13 +22,22 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 plan_path = root / "plan.json"
-import os, time
-for _ in range(50):
-    try:
-        plan = json.loads(plan_path.read_text())
-        break
-    except ValueError:
-        time.sleep(0.01)
+import fcntl, os, time
+# Every read-modify-write of the plan holds this lock, and the test's set_plan takes it too: without it an hc that
+# read the plan just before set_plan replaced it wrote its decremented copy back afterwards and undid the new plan.
+lock = open(root / "plan.lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+
+
+def load():
+    for _ in range(50):
+        try:
+            return json.loads(plan_path.read_text())
+        except ValueError:
+            time.sleep(0.01)
+
+
+plan = load()
 argv = sys.argv[1:]
 with open(root / "calls.jsonl", "a") as log:
     log.write(json.dumps(argv) + "\\n")
@@ -54,6 +64,7 @@ if argv[0] in hang:
     seen[argv[0]] = seen.get(argv[0], 0) + 1
     save()
     if seen[argv[0]] > hang[argv[0]]:
+        fcntl.flock(lock, fcntl.LOCK_UN)
         time.sleep(3600)  # a hung hc: only the caller's own timeout can end this
 for key, verb in (("notfound", "get"), ("send_notfound", "send")):
     if argv[0] == verb and plan.get(key, 0) > 0:
@@ -66,7 +77,12 @@ if argv[0] == "get" and plan.get("get_fail", 0) > 0:
     save()
     sys.exit(1)
 if argv[0] == "get":
-    time.sleep(plan.get("get_delay", 0))
+    delay = plan.get("get_delay", 0)
+    if delay:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(delay)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        plan = load()
     state = status()
     body = {"address": argv[1], "state": "live", "status": {"app": plan.get("app", "codex"), "state": state}}
     if state == "blocked":
@@ -131,7 +147,11 @@ def env(tmp_path):
                 }
             )
         )
-        os.replace(tmp, bindir / "plan.json")
+        with (bindir / "plan.lock").open("a") as guard:
+            fcntl.flock(
+                guard, fcntl.LOCK_EX
+            )  # never replace the plan between an hc's read and its write-back
+            os.replace(tmp, bindir / "plan.json")
 
     def run(
         *args,

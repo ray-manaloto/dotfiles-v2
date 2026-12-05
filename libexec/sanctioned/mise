@@ -26,12 +26,20 @@ fi
 real="${DOTFILES_REAL_MISE}"
 root="${DOTFILES_TRUSTED_ROOT}"
 
+# Option table for `mise --help`: global options that take a separate value. -C/--cd is dropped with its value
+# (the shim pins the directory); the others are kept with their value so `mise --env production run X` finds `run`.
 kept=()
 sub=""
 skip=0
+keep_next=0
 for arg in "$@"; do
 	if ((skip)); then
 		skip=0
+		continue
+	fi
+	if ((keep_next)); then
+		keep_next=0
+		kept+=("${arg}")
 		continue
 	fi
 	if [[ -z ${sub} ]]; then
@@ -41,6 +49,9 @@ for arg in "$@"; do
 			continue
 			;;
 		--cd=* | -C?*) continue ;;
+		-E | --env | -j | --jobs)
+			keep_next=1
+			;;
 		-*) ;;
 		*) sub="${arg}" ;;
 		esac

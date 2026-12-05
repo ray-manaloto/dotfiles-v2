@@ -398,3 +398,55 @@ def test_guest_tool_dir_is_selected_by_layout_never_from_the_caller(
         str(guest),
         f"{guest}/cache",
     )
+
+
+def test_environment_keeps_the_herdr_terminal_ids_for_the_self_land_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HC_TERMINAL_ID", "t-12")
+    monkeypatch.setenv("HERDR_TERMINAL", "tab-3")
+    env = ds.build_env(
+        tmp_path / "export", "/usr/local/bin/mise", tmp_path / "wt", tmp_path / "home"
+    )
+    assert env["HC_TERMINAL_ID"] == "t-12"
+    assert env["HERDR_TERMINAL"] == "tab-3"
+
+
+def test_shim_skips_the_value_of_global_options_before_the_subcommand(
+    tmp_path: Path,
+) -> None:
+    caller = tmp_path.resolve()
+    assert _shim(tmp_path, "--env", "production", "run", "pr:land", cwd=caller) == [
+        "-C", "/trusted", "--env", "production", "run", "pr:land", f"caller={caller}",
+    ]  # fmt: skip
+    assert _shim(tmp_path, "-j", "4", "-C", "/evil", "r", "x", cwd=caller) == [
+        "-C", "/trusted", "-j", "4", "r", "x", f"caller={caller}",
+    ]  # fmt: skip
+    # `--env production` must not make `production` the subcommand: `which` stays a pass-through.
+    assert _shim(tmp_path, "-E", "run", "which", "x", cwd=caller) == [
+        "-E", "run", "which", "x", "caller=",
+    ]  # fmt: skip
+
+
+def test_prune_never_removes_an_export_a_running_launch_still_holds(
+    origin: Path, home: Path
+) -> None:
+    exports = home / ".local/share/dotfiles-v2/trusted/exports"
+    first, _ = ds.trusted_export(url=f"file://{origin}", home=home, hold=True)
+    try:
+        for n in range(2, 7):
+            _commit(origin, {"data/allow.json": f'{{"v": {n}}}\n'}, f"c{n}")
+            _export(origin, home)
+        old = time.time() - 3 * 24 * 3600
+        os.utime(first, (old, old))  # the oldest of all, and old enough to prune
+        for path in exports.iterdir():
+            if path != first:
+                os.utime(path, (old + 3600, old + 3600))
+        _commit(origin, {"data/allow.json": '{"v": 7}\n'}, "c7")
+        _export(origin, home)
+        assert first.exists()  # held by the running launch
+    finally:
+        ds.release_held()
+    _commit(origin, {"data/allow.json": '{"v": 8}\n'}, "c8")
+    _export(origin, home)
+    assert not first.exists()  # released, so the next prune removes it
