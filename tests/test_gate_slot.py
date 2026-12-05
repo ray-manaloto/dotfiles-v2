@@ -1695,6 +1695,15 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
         ["env", "-iSgit " + "push origin x"],
         ["env", "--split-string", "git " + "push origin x"],
         ["eval", "git " + "push origin x"],
+        ["timeout", ".5", "git " + "push origin x"],
+        ["timeout", "1e1", "git " + "push origin x"],
+        ["timeout", "inf", "git " + "push origin x"],
+        ["watch", "-d", "git " + "push origin x"],
+        ["bash", "-c", "-x", "git " + "push"],
+        ["bash", "-c", "-o", "errexit", "git " + "push"],
+        ["sh", "-c", "+e", "git " + "push"],
+        ["sh", "-c", "`git " + "push origin x`"],
+        ["eval", "`git " + "push origin x`"],
     ],
 )
 def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:

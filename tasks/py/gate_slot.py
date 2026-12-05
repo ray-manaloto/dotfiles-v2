@@ -906,7 +906,7 @@ GH_WRITE_ROUTES = (
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 # wrapper -> options that consume a value, for wrappers whose trailing argv is a command (possibly one quoted string)
 WRAPPER_VALUE_OPTS = {
-    "watch": frozenset({"-n", "--interval", "-d", "-x"}),
+    "watch": frozenset({"-n", "--interval"}),
     "xargs": frozenset({"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "nice": frozenset({"-n", "--adjustment"}),
@@ -928,8 +928,14 @@ def _shell_strings(argv: list[str], i: int) -> list[str]:
         for j, tok in enumerate(rest):
             if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*|--command", tok):
                 k = j + 1
-                while k < len(rest) and rest[k] == "--":
-                    k += 1
+                while k < len(rest):
+                    if rest[k] == "--":
+                        k += 1
+                        break
+                    if rest[k][:1] in "-+" and len(rest[k]) > 1:
+                        k += 2 if rest[k] in ("-o", "+o", "-O", "+O") else 1
+                    else:
+                        break
                 if k < len(rest):
                     out.append(rest[k])
             elif tok.startswith("--command="):
@@ -969,7 +975,9 @@ def _shell_strings(argv: list[str], i: int) -> list[str]:
             tok = rest[j]
             if tok in value_opts:
                 j += 2
-            elif tok.startswith("-") or re.fullmatch(r"\d+(\.\d+)?[smhd]?", tok):
+            elif tok.startswith("-") or re.fullmatch(
+                r"(?i)(\d[\d.]*|\.\d[\d.]*)(e[+-]?\d+)?[smhd]?|inf(inity)?|nan", tok
+            ):
                 j += 1
             else:
                 out.append(" ".join(rest[j:]) if name == "xargs" else tok)
@@ -987,6 +995,7 @@ def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
         for arg in _shell_strings(argv, i):
             if not re.search(r"[\s;&|()`]", arg):
                 continue
+            arg = arg.replace("`", " ; ")
             try:
                 lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
                 lex.whitespace_split = True
