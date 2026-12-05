@@ -45,7 +45,7 @@ GLOBS = (
 SKIP = frozenset({"docs/decisions/decisions-log.md", "docs/test-inventory.md"})
 ALLOW = re.compile(r"env-policy:\s*ok\s+\S.{7,}")
 ALLOW_ABOVE = re.compile(r"^<!--\s*env-policy:\s*ok\s+\S.{7,}-->$")
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 VERB = (
     r"(?:must|mustn't|never|cannot|can't|may not|do not|don't|stops? at|has no|have no"
     r"|should not|not allowed|does not|doesn't|may only)"
