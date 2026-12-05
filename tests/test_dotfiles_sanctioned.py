@@ -152,6 +152,7 @@ def test_environment_drops_caller_controlled_redirections(
         "LD_PRELOAD": "/evil.so",
         "GH_TOKEN": "keep-me",
         "LC_ALL": "C",
+        "MISE_YES": "1",
     }
     for key, value in poison.items():
         monkeypatch.setenv(key, value)
