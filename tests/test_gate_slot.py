@@ -1664,6 +1664,11 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
         ["bash", "-ce", "git " + "push"],
         ["bash", "--command", "git " + "push"],
         ["gh", "api", "repos/o/r/git/refs", "-X", "GET", "-X", "POST"],
+        ["gh", "api", "repos/o/r/git/refs", "--input", "-XGET", "-X", "POST"],
+        ["gh", "api", "repos/o/r/git/refs", "--input", "-XGET"],
+        ["gh", "api", "repos/o/r/git/refs", "-X", "GET", "-X", "GET"],
+        ["gh", "api", "repos/o/r/git/refs", "-X"],
+        ["gh", "api", "repos/o/r/git/refs", "-H", "-XGET", "--field=a=b"],
         ["gh", "api", "graphql", "-f", "query=mutation{createRef}"],
         ["gh", "pr", "merge", "5", "--squash"],
         ["git", "--config-env=alias.p=V", "p"],
@@ -1695,6 +1700,7 @@ def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:
         ["gh", "api", "repos/o/r/git/refs", "--method", "GET"],
         ["gh", "api", "repos/o/r/git/refs", "-XGET"],
         ["gh", "api", "repos/o/r/git/refs", "--method=HEAD"],
+        ["gh", "api", "repos/o/r/git/refs", "-H", "-XPOST", "-X", "GET"],
     ],
 )
 def test_gate_slot_keeps_sanctioned_and_unrelated_payloads(cmd) -> None:

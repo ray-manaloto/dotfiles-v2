@@ -979,19 +979,45 @@ def _git_reason(rest: list[str]) -> str | None:
     return None
 
 
+GH_API_VALUE_OPTS = frozenset(
+    {
+        "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header",
+        "--input", "-q", "--jq", "-t", "--template", "--cache", "--hostname",
+        "-p", "--preview", "-R", "--repo",
+    }
+)  # fmt: skip
+GH_API_BODY_OPTS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
+
+
 def _gh_api_writes(rest: list[str]) -> bool:
-    """True when the gh api call can write: a non-GET/HEAD method, or fields/input with no method."""
-    method = None
-    for i, t in enumerate(rest):
-        if t in ("-X", "--method") and i + 1 < len(rest):
-            method = rest[i + 1]
+    """True when the gh api call can write. Options come from an option table, so a value such as a file
+    name never counts as an option; a repeated or conflicting method, or one without a value, fails closed."""
+    methods: list[str] = []
+    body = False
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        i += 1
+        if t in GH_API_VALUE_OPTS:
+            if i >= len(rest):
+                return True  # a value-taking option with no value is ambiguous
+            value = rest[i]
+            i += 1
+            if t in ("-X", "--method"):
+                methods.append(value.upper())
+            elif t in GH_API_BODY_OPTS:
+                body = True
         elif t.startswith("--method="):
-            method = t[len("--method=") :]
+            methods.append(t[len("--method=") :].upper())
         elif t.startswith("-X") and len(t) > 2:
-            method = t[2:]
-    if method is not None:
-        return method.upper() not in ("GET", "HEAD")
-    return any(t.startswith(GH_WRITE_FLAGS) for t in rest)
+            methods.append(t[2:].upper())
+        elif t.startswith(GH_WRITE_FLAGS) and t != "--":
+            body = True  # attached -fk=v, -Fk=v, --field=k=v, --input=file
+    if len(set(methods)) > 1 or len(methods) > 1:
+        return True
+    if methods:
+        return methods[0] not in ("GET", "HEAD")
+    return body
 
 
 def _gh_reason(rest: list[str]) -> str | None:
