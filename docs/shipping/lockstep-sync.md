@@ -54,7 +54,7 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
 - **Doctor:** the warn-only `lockstep-sync` check warns when the last all-target sync is more than
   `DOTFILES_LOCKSTEP_MAX_MERGES` (3) merges or `DOTFILES_LOCKSTEP_MAX_HOURS` (24) hours behind `origin/main`, when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
-  stays silent on a host that never ran `sync:all`.
+  stays silent on a machine that never ran `sync:all`.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,

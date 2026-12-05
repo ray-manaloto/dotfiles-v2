@@ -37,6 +37,7 @@ GLOBS = (
     "unix/home/.agents/skills/*/references/*.md",
     "unix/home/.claude/CLAUDE.md",
     "unix/home/.config/opencode/AGENTS.md",
+    "unix/home/.gemini/config/rules/*.md",
     "docs/*.md",
     "docs/shipping/*.md",
 )
@@ -57,7 +58,7 @@ RULES = (
     (
         "in-the-env",
         re.compile(
-            rf"\b(?:in|inside|on) (?:the |a |each |every )?(?:{SUBJ}|(?:bare|mac(?:os)?) hosts?)\b"
+            rf"\b(?:in|inside|on|from) (?:the |a |each |every )?(?:{SUBJ}|{HOST})\b"
             rf"[^.\n]{{0,80}}\b{VERB}\b",
             re.I,
         ),
@@ -65,7 +66,7 @@ RULES = (
     (
         "env-verb",
         re.compile(
-            rf"\b{SUBJ}(?: agents?)?(?: and {SUBJ})?\s+{VERB}\b"
+            rf"\b(?:{SUBJ}|{HOST})(?: agents?)?(?: and {SUBJ})?\s+{VERB}\b"
             rf"|\b{TICK}pc{TICK}\s+(?:must|never|cannot|may not|should not)\b",
             re.I,
         ),
@@ -74,7 +75,7 @@ RULES = (
     (
         "never-on-env",
         re.compile(
-            rf"\b(?:never|do not|don't) (?:run|use|merge|push|edit|commit)\b[^.\n]{{0,60}}\bon (?:the |a )?{HOST}\b"
+            rf"\b(?:never|do not|don't) (?:run|use|merge|push|edit|commit)\b[^.\n]{{0,60}}\b(?:on|in|inside|from) (?:the |a )?(?:{HOST}|{SUBJ})\b"
             r"|\bnever [^.\n]{0,40}\bon (?:the |a )?guests?\b",
             re.I,
         ),
@@ -82,7 +83,7 @@ RULES = (
     (
         "env-branch-label",
         re.compile(
-            r"^\s*(?:[-*]|\d+\.)?\s*\*\*(?:guests?\b|(?:macos|mac) host\b)[^*]*\*\*",
+            r"^\s*(?:[-*]|\d+\.)?\s*\*\*(?:guests?|hosts?|containers?|vms?|pc|(?:macos|mac|bare) hosts?)\b[^*]*\*\*:?",
             re.I,
         ),
     ),

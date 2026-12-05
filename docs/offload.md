@@ -7,7 +7,7 @@ the Mac host and `pc` to Google Drive (`My Drive/Offload/`) using pinned `rclone
 
 ## Policy and Host Scope
 
-- **Hosts:** `offload:run`, `offload:verify`, and `offload:quota` act only when
+- **Hosts:** `offload:run`, `offload:verify`, and `offload:quota` act only when <!-- env-policy: ok offload runs where the fleet registry lists a host, a mechanism -->
   `fleet.core.detect_local_host` proves the machine is the bare-metal Mac host or `pc`. Dev
   containers, the Tart VM, and unmanaged machines skip with exit `0` under `--scheduled` or
   `--check` (and exit `2` interactively).
