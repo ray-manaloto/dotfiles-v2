@@ -150,6 +150,8 @@
       "Bash(gh api rate_limit)",
       "Bash(mise run proof:publish *)",
       "Bash(mise run release:tag *)",
+      "Bash(mise run gh:dispatch *)",
+      "Bash(MISE_YES=1 mise run gh:dispatch *)",
       "Bash(mise run pr:finish *)",
       "Bash(MISE_YES=1 mise run pr:finish *)",
       "Bash(mise run gate:slot -- mise run pr:finish *)",
