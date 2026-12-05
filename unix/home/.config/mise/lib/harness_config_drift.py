@@ -330,12 +330,15 @@ def check(
             if isinstance(live_plugins, dict):
                 for pid in rev_tree["enabledPlugins"]:
                     if live_plugins.get(pid) is not True:
-                        state = (
-                            "is absent" if pid not in live_plugins else "is not true"
+                        # An absent plugin may not be installed, so it needs the installer.
+                        state, fix = (
+                            ("is absent", "run `mise run bootstrap:reviewer-plugins`")
+                            if pid not in live_plugins
+                            else ("is not true", "run `claude plugin enable` for it")
                         )
                         failures.append(
                             f"value {file}: enabledPlugins.{pid} {state}, but reviewer-plugins.json "
-                            "declares it; run `claude plugin enable` for it (or drop it from the manifest)"
+                            f"declares it; {fix} (or drop it from the manifest)"
                         )
     for entry in allowlist + deferred if verbose else ():
         if id(entry) not in used:

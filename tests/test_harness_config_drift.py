@@ -347,7 +347,7 @@ def test_declared_plugin_absent_live_fails(tmp_path):
         failures, _ = hcd.check(home, status, manifest, reviewer)
         assert failures == [
             f"value {S}: enabledPlugins.p@m is absent, but reviewer-plugins.json declares it; "
-            "run `claude plugin enable` for it (or drop it from the manifest)"
+            "run `mise run bootstrap:reviewer-plugins` (or drop it from the manifest)"
         ], name
 
 
