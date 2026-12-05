@@ -2229,10 +2229,12 @@ def check_ci_health_contract(repo_root: Path) -> list[str]:
     if not (isinstance(warn, int) and isinstance(fail, int) and 0 <= fail <= warn):
         errors.append(f"{label}: apt rates must be integers with 0 <= fail <= warn")
     text = workflow.read_text(encoding="utf-8")
+    build_job = re.search(r"^  image-build:\n(.*?)(?=^  \S)", text, re.M | re.S)
+    build_body = build_job.group(1) if build_job else ""
     for name in steps:
-        if f"name: {name}" not in text:
+        if not re.search(rf"(?m)^\s+- name: {re.escape(name)}\s*$", build_body):
             errors.append(
-                f"{label}: baseline step `{name}` is not a step name in ci.yml"
+                f"{label}: baseline step `{name}` is not an exact step name in the image-build job of ci.yml"
             )
     block = re.search(r"^  image-build-health:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)
     if block is None:

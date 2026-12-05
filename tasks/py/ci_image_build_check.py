@@ -249,6 +249,19 @@ def fetch_jobs(repo: str, run_id: str, attempt: str) -> list[dict[str, Any]]:
     return [job for page in pages for job in page.get("jobs", [])]
 
 
+def _write_summary(path: Path | None, text: str) -> None:
+    if path:
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(text)
+    else:
+        sys.stdout.write(text)
+
+
+def _write_record(path: Path | None, record: dict[str, Any]) -> None:
+    if path:
+        path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -268,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     baseline: dict[str, Any] | None = None
     try:
         baseline = load_baseline(args.baseline)
+        if args.apt_bps is not None and args.apt_bps < 0:
+            raise ValueError("--apt-bps must not be negative")
         record = evaluate(
             fetch_jobs(args.repo, args.run_id, args.attempt),
             baseline,
@@ -279,20 +294,16 @@ def main(argv: list[str] | None = None) -> int:
     for line in annotations(record):
         sys.stdout.write(line + "\n")
     text = render_summary(record)
-    try:
-        if args.summary:
-            with args.summary.open("a", encoding="utf-8") as stream:
-                stream.write(text)
-        else:
-            sys.stdout.write(text)
-        if args.output:
-            args.output.write_text(
-                json.dumps(record, indent=2) + "\n", encoding="utf-8"
+    for write in (
+        lambda: _write_summary(args.summary, text),
+        lambda: _write_record(args.output, record),
+    ):
+        try:
+            write()
+        except OSError as exc:
+            sys.stdout.write(
+                f"::warning title=Image Build health::could not write the report: {_escape(str(exc))}\n"
             )
-    except OSError as exc:
-        sys.stdout.write(
-            f"::warning title=Image Build health::could not write the report: {_escape(str(exc))}\n"
-        )
     return 1 if record["verdict"] == "fail" else 0
 
 

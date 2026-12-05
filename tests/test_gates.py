@@ -6019,6 +6019,15 @@ def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> Non
             "permissions must be exactly" in e
             for e in doc_mod.check_ci_health_contract(tmp_path)
         )
+    # A renamed build step silently stops being measured.
+    renamed = live_wf.replace(
+        "- name: Build docker/ubuntu/Dockerfile",
+        "- name: Build docker/ubuntu/Dockerfile now",
+    )
+    (tmp_path / ".github/workflows/ci.yml").write_text(renamed, encoding="utf-8")
+    assert any(
+        "exact step name" in e for e in doc_mod.check_ci_health_contract(tmp_path)
+    )
 
 
 _APT_MIRROR_FILES = (

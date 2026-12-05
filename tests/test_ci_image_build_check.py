@@ -139,3 +139,27 @@ def test_workflow_command_text_is_escaped() -> None:
     assert "\n" not in line
     assert "%0A" in line
     assert "%25" in line
+
+
+def test_negative_apt_rate_is_an_error_not_a_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    good = tmp_path / "baseline.json"
+    good.write_text(json.dumps(BASELINE), encoding="utf-8")
+    monkeypatch.setattr(check, "fetch_jobs", lambda repo, run_id, attempt: [])
+    out = tmp_path / "r.json"
+    args = ["--baseline", str(good), "--run-id", "9", "--apt-bps", "-5"]
+    assert check.main([*args, "--output", str(out)]) == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["verdict"] == "error"
+
+
+def test_an_unwritable_summary_does_not_skip_the_record(
+    tmp_path: Path, monkeypatch
+) -> None:
+    good = tmp_path / "baseline.json"
+    good.write_text(json.dumps(BASELINE), encoding="utf-8")
+    monkeypatch.setattr(check, "fetch_jobs", lambda repo, run_id, attempt: [])
+    out = tmp_path / "r.json"
+    args = ["--baseline", str(good), "--run-id", "9", "--output", str(out)]
+    assert check.main([*args, "--summary", str(tmp_path)]) == 0
+    assert out.is_file()
