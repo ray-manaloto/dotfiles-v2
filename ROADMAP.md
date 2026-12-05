@@ -393,3 +393,12 @@
       binding's repository and accept it, so legacy bindings can be retired.
       Add a test that a legacy non-owner binding unregisters cleanly and a new
       non-owner registration is still refused.
+- [ ] **Follow-up (#285 CI build health and Ubuntu-mirror canary, D88-D92):** Detect
+  build slowdowns and snapshot degradation against a baseline.
+  - [ ] PR 1: hosted `snapshot-canary.yml` (15-minute probe on amd64 and arm64,
+    rolling tracking issue; `docs/ci-snapshot-canary.md`).
+  - [ ] PR 2: per-run check in Image Build (`APT_SNAPSHOT_RATE` markers,
+    `baseline.json`, generated Pydantic models).
+  - [ ] PR 3: pc collector under pitchfork (`ci-health-data` branch, B2 hub
+    metrics, Grafana alert, board notice).
+  - [ ] PR 4: weekly trend step in `health.yml` (DuckDB query, job summary).

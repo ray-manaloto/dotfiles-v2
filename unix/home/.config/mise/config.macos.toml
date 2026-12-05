@@ -149,8 +149,14 @@ check filesystem data with path /System/Volumes/Data
 
 # One line a minute of free space and the processes that wrote most; a 20 GiB drop since the last line starts
 # disk:snapshot (a drop between two samples; one written and deleted between samples is not seen).
-check program disk-log with path "{{ env.HOME }}/.local/bin/mise run --skip-tools disk:log" with timeout 50 seconds
-    if status != 0 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+# The probe runs the task file directly (no `mise run` start-up, the slow part at high load). A real failure of
+# disk:log exits 1 and is a disk alert. A timeout kill (status 9, measured in monit.log on 2026-12-04 at load 120 on
+# 12 cores) or any other status above 1 says the host is overloaded, not that the disk is filling: it goes to
+# monit:probe-slow, a differently titled warning recorded in probe-slow.json and posted at most once per 3.5 hours.
+check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" with timeout 90 seconds
+    if status == 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:alert"
+        repeat every 240 cycles
+    if status > 1 then exec "{{ env.HOME }}/.local/bin/mise run --skip-tools monit:probe-slow"
         repeat every 240 cycles
 
 # Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.

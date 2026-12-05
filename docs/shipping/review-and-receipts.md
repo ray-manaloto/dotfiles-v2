@@ -44,7 +44,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
-      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently.
+      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
       receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.
@@ -122,6 +122,12 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
         `research` is refused with a migration message pointing at `--print-template`. The guard checks the
         report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
+      **Verification altitude (`verification_altitude`, warn-only while missing).** The block carries a top-level
+        `verification_altitude: {"result", "note"}` object, filled per the `verification-altitude` skill. `result` is one of
+        `checks-only`, `project-code-tests`, `both`, `reduction-step` or `no-verification-change`; `note` names the check or
+        test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO`. A report with no
+        `verification_altitude` draws a stderr warning (migration message pointing at `--print-template`) so in-flight
+        PRs keep shipping; follow-up 2026-12-11: flip it to required once the merge queue drains.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).

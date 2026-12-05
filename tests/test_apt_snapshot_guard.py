@@ -16,14 +16,22 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 def _run(
-    tmp_path: Path, body: str, *, deadline: str = "20", conf: bool = True
+    tmp_path: Path,
+    body: str,
+    *,
+    deadline: str = "20",
+    conf: bool = True,
+    conf_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     cmd = tmp_path / "cmd.sh"
     cmd.write_text("#!/bin/sh\n" + body, encoding="utf-8")
     cmd.chmod(0o755)
     conf_path = tmp_path / "apt-snapshot.conf"
     if conf:
-        conf_path.write_text(f'APT::Snapshot "{PIN}";\n', encoding="utf-8")
+        conf_path.write_text(
+            conf_text if conf_text is not None else f'APT::Snapshot "{PIN}";\n',
+            encoding="utf-8",
+        )
     return subprocess.run(
         [BASH, str(SCRIPT), str(conf_path), str(cmd)],
         capture_output=True,
@@ -195,3 +203,94 @@ def test_deadline_after_hit_only_update_is_not_blamed_on_the_snapshot(
     assert proc.returncode == 124
     assert "not a snapshot failure" in proc.stderr
     assert "retry later" not in proc.stderr
+
+
+SECURITY = "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0_amd64.deb"
+
+
+def test_self_exit_124_is_not_a_deadline_hit(tmp_path: Path) -> None:
+    # F3 (#526 advisory): a command that returns 124 by itself, with a fetch line in its output,
+    # used to be blamed on the snapshot and turned into exit 1. The timer never fired.
+    proc = _run(tmp_path, f"echo 'Get:1 {POOL} [52.1 kB]'\nexit 124\n", deadline="100")
+    assert proc.returncode == 124, proc.stdout + proc.stderr
+    assert "retry later" not in proc.stderr
+    assert "deadline" not in proc.stderr
+
+
+def test_stalled_non_snapshot_repo_is_not_blamed_on_the_snapshot(
+    tmp_path: Path,
+) -> None:
+    # F1: a stalled live security mirror keeps exit 124 and is named, not snapshot.ubuntu.com.
+    proc = _run(
+        tmp_path,
+        "echo 'Fetched 34.1 MB in 7s (4784 kB/s)'\n"
+        f"echo 'Get:1 {SECURITY} [52.1 kB]'\n"
+        "sleep 30\n",
+        deadline="2",
+    )
+    assert proc.returncode == 124, proc.stdout + proc.stderr
+    assert "apt deadline exceeded (security.ubuntu.com)" in proc.stderr
+    assert "snapshot.ubuntu.com" not in proc.stderr
+    assert "retry later" not in proc.stderr
+
+
+def test_cache_rewritten_non_snapshot_repo_names_its_real_host(
+    tmp_path: Path,
+) -> None:
+    url = SECURITY.replace("http://", "http://HTTPS///")
+    proc = _run(tmp_path, f"echo 'Get:1 {url} [52.1 kB]'\nsleep 30\n", deadline="2")
+    assert proc.returncode == 124
+    assert "apt deadline exceeded (security.ubuntu.com)" in proc.stderr
+    assert "snapshot.ubuntu.com" not in proc.stderr
+
+
+def test_other_pin_on_snapshot_host_is_not_blamed_on_this_pin(
+    tmp_path: Path,
+) -> None:
+    other = POOL.replace(PIN, "20990101T000000Z")
+    proc = _run(tmp_path, f"echo 'Get:1 {other} [52.1 kB]'\nsleep 30\n", deadline="2")
+    assert proc.returncode == 124
+    assert f"snapshot.ubuntu.com {PIN}" not in proc.stderr
+
+
+def test_mixed_pending_fetches_are_not_attributed_to_the_snapshot(
+    tmp_path: Path,
+) -> None:
+    proc = _run(
+        tmp_path,
+        f"echo 'Get:1 {POOL} [52.1 kB]'\necho 'Get:2 {SECURITY} [9 kB]'\nsleep 30\n",
+        deadline="2",
+    )
+    assert proc.returncode == 124
+    assert "apt deadline exceeded (" in proc.stderr
+    assert "security.ubuntu.com" in proc.stderr
+    assert "retry later" not in proc.stderr
+
+
+def test_real_apt_fetch_line_shape_without_trailing_path_is_the_snapshot(
+    tmp_path: Path,
+) -> None:
+    # apt prints the repository base URI, with no trailing slash, before "suite/component arch pkg".
+    line = f"Ign:1 https://snapshot.ubuntu.com/ubuntu/{PIN} stonking/main amd64 gcc-16 amd64 16.1.0-1"
+    proc = _run(tmp_path, f"echo '{line}'\nsleep 30\n", deadline="2")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"snapshot.ubuntu.com {PIN} unavailable (too slow" in proc.stderr
+
+
+def test_prefixed_fetch_lines_are_still_attributed(tmp_path: Path) -> None:
+    # A wrapper that prefixes each line (build log timestamps) must not hide the pending fetch.
+    proc = _run(tmp_path, f"echo '#7 41.2 Ign:1 {POOL}'\nsleep 30\n", deadline="2")
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert f"snapshot.ubuntu.com {PIN} unavailable (too slow" in proc.stderr
+
+
+def test_unreadable_pin_never_claims_the_snapshot(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        f"echo 'Ign:1 {POOL}'\nsleep 30\n",
+        deadline="2",
+        conf_text="# no pin here\n",
+    )
+    assert proc.returncode == 124
+    assert "retry later" not in proc.stderr
+    assert "apt deadline exceeded (snapshot.ubuntu.com)" in proc.stderr

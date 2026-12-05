@@ -1,0 +1,7 @@
+jobs:
+  image-build:
+    steps:
+      - name: Build docker/ubuntu/Dockerfile
+        with:
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
