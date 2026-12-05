@@ -903,44 +903,106 @@ GH_WRITE_ROUTES = (
 )
 
 
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+# wrapper -> options that consume a value, for wrappers whose trailing argv is a command (possibly one quoted string)
+WRAPPER_VALUE_OPTS = {
+    "watch": frozenset({"-n", "--interval", "-d", "-x"}),
+    "xargs": frozenset({"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "nohup": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+}
+SSH_VALUE_OPTS = frozenset("BbcDEeFIiJLlmOopQRSWw")
+
+
+def _shell_strings(argv: list[str], i: int) -> list[str]:
+    """Strings that the command at argv[i] hands to a shell or runs as a command line (fixed wrapper list only)."""
+    name = Path(argv[i]).name
+    rest = argv[i + 1 :]
+    out: list[str] = []
+    if name in SHELLS or name == "eval":
+        if name == "eval":
+            return [" ".join(rest)] if rest else []
+        for j, tok in enumerate(rest):
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*|--command", tok):
+                k = j + 1
+                while k < len(rest) and rest[k] == "--":
+                    k += 1
+                if k < len(rest):
+                    out.append(rest[k])
+            elif tok.startswith("--command="):
+                out.append(tok.split("=", 1)[1])
+    elif name == "env":
+        for j, tok in enumerate(rest):
+            if tok.startswith("--split-string="):
+                out.append(tok.split("=", 1)[1])
+            elif tok == "--split-string" and j + 1 < len(rest):
+                out.append(rest[j + 1])
+            elif re.fullmatch(r"-[A-Za-z]*S.*", tok) and not tok.startswith("--"):
+                tail = tok.split("S", 1)[1]
+                if tail:
+                    out.append(tail)
+                elif j + 1 < len(rest):
+                    out.append(rest[j + 1])
+    elif name == "ssh":
+        j = 0
+        host_seen = False
+        cmd: list[str] = []
+        while j < len(rest):
+            tok = rest[j]
+            if host_seen:
+                cmd.append(tok)
+            elif tok.startswith("-") and len(tok) > 1:
+                j += 1 if tok[1] not in SSH_VALUE_OPTS or len(tok) > 2 else 2
+                continue
+            else:
+                host_seen = True
+            j += 1
+        if cmd:
+            out.append(" ".join(cmd))
+    elif name in WRAPPER_VALUE_OPTS:
+        value_opts = WRAPPER_VALUE_OPTS[name]
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok in value_opts:
+                j += 2
+            elif tok.startswith("-") or re.fullmatch(r"\d+(\.\d+)?[smhd]?", tok):
+                j += 1
+            else:
+                out.append(" ".join(rest[j:]) if name == "xargs" else tok)
+                break
+    return out
+
+
 def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
-    """The argv plus every command found inside its shell-string arguments (bash -c, env, wrappers)."""
+    """The argv plus the commands inside the shell strings of a fixed list of wrappers (sh -c, env -S, ssh, eval,
+    watch, xargs, timeout, nice, nohup, stdbuf, time). Every other literal argument stays literal."""
     segs = [list(argv)]
     if depth >= 3:
         return segs
-    for i, arg in enumerate(argv):
-        # Only a shell string is parsed as shell code: the word after a -c flag, or an eval argument.
-        runs_shell = (
-            (
-                i > 0
-                and re.fullmatch(
-                    r"-[A-Za-z]*[cS][A-Za-z]*|--command|--split-string", argv[i - 1]
-                )
-                is not None
-            )
-            or arg.startswith(("--split-string=", "--command="))
-            or (Path(argv[0]).name == "eval" and i > 0)
-        )
-        if arg.startswith(("--split-string=", "--command=")):
-            arg = arg.split("=", 1)[1]
-        if not runs_shell or not re.search(r"[\s;&|()`]", arg):
-            continue
-        try:
-            lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
-            lex.whitespace_split = True
-            toks = list(lex)
-        except ValueError:
-            toks = arg.split()
-        cur: list[str] = []
-        for tok in toks:
-            if tok and set(tok) <= set(";&|()"):
-                if cur:
-                    segs.extend(_segments(cur, depth + 1))
-                cur = []
-            else:
-                cur.append(tok)
-        if cur:
-            segs.extend(_segments(cur, depth + 1))
+    for i in range(len(argv)):
+        for arg in _shell_strings(argv, i):
+            if not re.search(r"[\s;&|()`]", arg):
+                continue
+            try:
+                lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
+                lex.whitespace_split = True
+                toks = list(lex)
+            except ValueError:
+                toks = arg.split()
+            cur: list[str] = []
+            for tok in toks:
+                if tok and set(tok) <= set(";&|()"):
+                    if cur:
+                        segs.extend(_segments(cur, depth + 1))
+                    cur = []
+                else:
+                    cur.append(tok)
+            if cur:
+                segs.extend(_segments(cur, depth + 1))
     return segs
 
 
