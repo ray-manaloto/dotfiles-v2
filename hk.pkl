@@ -508,6 +508,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.config/dcg/packs/*.yaml",
         "tasks/py/pr_finish.py",
         "tasks/py/ref_publish.py",
+        "tasks/py/gate_slot.py",
         "tasks/pr/*",
         "tasks/gh/*",
       )
