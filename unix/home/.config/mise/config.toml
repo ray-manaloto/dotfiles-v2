@@ -273,6 +273,7 @@ exclude = ["*"]
 "~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 # Claude-only MCP keys: the user-wide OpenWiki server (mcp-policy.json `keep`) and the transport Claude records for browse.
 "~/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+"~/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }
 "~/.agents/AGENTS.md" = { main_checkout = true }
@@ -318,6 +319,7 @@ exclude = ["*"]
 # Mac-only mods; VM, containers and pc: cap 20 and where-line alone (D86).
 "~/.claude/settings.json/env-common" = { source = "assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
+"~/.claude/subagent-statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
 ] }
