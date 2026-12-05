@@ -24,7 +24,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -80,7 +79,10 @@ def endpoint(
 
 def body_roots() -> list[Path]:
     """Directories a body file may live in: the caller's worktree and the temp directories."""
-    roots = [Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")]
+    roots = [
+        Path("/tmp"),
+        Path("/private/tmp"),
+    ]  # fixed: a caller-set TMPDIR must never widen the roots
     caller = os.environ.get("DOTFILES_CALLER_DIR")
     if caller:
         roots.append(Path(caller))
@@ -95,19 +97,27 @@ def read_body(path: str) -> str:
         raise Refused(
             f"--body-file {path!r} must live in the caller worktree or a temp directory"
         )
-    fd = -1
+    fd = dir_fd = -1
     try:
-        fd = os.open(parent / target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(
+            target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd
+        )
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise Refused(f"--body-file {path!r} is not a regular file")
+        if (
+            target.parent.resolve() != parent
+        ):  # a directory swapped for a symlink while we opened
+            raise Refused(f"--body-file {path!r} moved while it was being opened")
         raw = os.read(fd, MAX_BODY_BYTES + 1)
     except OSError as exc:
         raise Refused(
             f"--body-file {path!r} is not a readable regular file: {exc}"
         ) from exc
     finally:
-        if fd >= 0:
-            os.close(fd)
+        for handle in (fd, dir_fd):
+            if handle >= 0:
+                os.close(handle)
     if len(raw) > MAX_BODY_BYTES:
         raise Refused(f"--body-file is larger than {MAX_BODY_BYTES} bytes")
     try:

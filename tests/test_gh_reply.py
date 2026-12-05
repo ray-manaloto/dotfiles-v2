@@ -17,6 +17,11 @@ gr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gr)
 
 
+@pytest.fixture(autouse=True)
+def _caller_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOTFILES_CALLER_DIR", str(tmp_path))
+
+
 def test_review_thread_reply_endpoint():
     what, path = gr.endpoint("578", "4813459899", None)
     assert (
@@ -65,8 +70,9 @@ def test_body_file_rules(tmp_path):
         path.write_bytes(data)
         with pytest.raises(gr.Refused, match=why):
             gr.read_body(str(path))
+    (tmp_path / "sub").mkdir()
     with pytest.raises(gr.Refused, match="regular file"):
-        gr.read_body(str(tmp_path))
+        gr.read_body(str(tmp_path / "sub"))
     with pytest.raises(gr.Refused, match="regular file"):
         gr.read_body(str(tmp_path / "missing.md"))
     exact = tmp_path / "exact.md"
@@ -163,7 +169,6 @@ def test_body_file_cannot_exfiltrate_a_file_outside_the_body_roots(
         gr.read_body("/etc/ssh/ssh_config")
     with pytest.raises(gr.Refused, match="must live in"):
         gr.read_body("/etc/hosts")
-    monkeypatch.setenv("DOTFILES_CALLER_DIR", str(tmp_path / "wt"))
     (tmp_path / "wt").mkdir()
     (tmp_path / "wt" / "ok.md").write_text("fine")
     assert gr.read_body(str(tmp_path / "wt" / "ok.md")) == "fine"
@@ -184,3 +189,10 @@ def test_body_file_refuses_a_symlink_and_a_fifo(tmp_path):
     elsewhere.symlink_to(Path("/etc"))
     with pytest.raises(gr.Refused, match="must live in"):
         gr.read_body(str(elsewhere / "hosts"))
+
+
+def test_a_caller_set_tmpdir_does_not_widen_the_body_roots(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", "/etc")
+    monkeypatch.delenv("DOTFILES_CALLER_DIR", raising=False)
+    roots = {str(root) for root in gr.body_roots()}
+    assert "/etc" not in roots and "/private/etc" not in roots
