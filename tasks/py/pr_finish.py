@@ -807,7 +807,8 @@ def openai_policy(args, verdict: dict) -> str:
         say(f"OpenAI review gate: {kind} ({detail}) SKIPPED by --skip-openai-review")
         return f"OpenAI review {kind} ({detail}) skipped by --skip-openai-review: {reason}."
     raise Fail(
-        f"OpenAI review {kind}: {detail}. Re-run the workflow, or pass --skip-openai-review "
+        f"OpenAI review {kind}: {detail}. Dispatch it with `mise run gh:dispatch --workflow "
+        f"{OPENAI_WORKFLOW} -f pr_number={args.pr}`, or pass --skip-openai-review "
         f'--openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
     )
 
