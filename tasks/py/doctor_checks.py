@@ -2218,7 +2218,12 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
             errors.append(
                 f"{label}: ci.yml runs `{line.strip()}`; an auxiliary build needs `--output type=cacheonly`"
             )
-    if "UV_LINK_MODE=copy" not in dockerfile.read_text(encoding="utf-8"):
+    docker_code = "\n".join(
+        line
+        for line in dockerfile.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    if "export" not in docker_code or "UV_LINK_MODE=copy" not in docker_code:
         errors.append(
             f"{label}: docker/ubuntu/Dockerfile's mise install RUN must export UV_LINK_MODE=copy "
             "(the uv cache mount and the install target are different filesystems: `Failed to hardlink files`)"
