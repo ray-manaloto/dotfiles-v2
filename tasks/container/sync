@@ -147,6 +147,14 @@ bootstrap_phase2() {
 			--config-dir unix/home/.config/mise \
 			--only dotfiles,tools,task \
 			--force-dotfiles --yes || bootstrap_rc=$?
+		# host:trust writes Claude folder trust only under a trust root. New images list /project in
+		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
+		# guest still lacks it: append /project here (both host:trust calls below) so sync grants it on every image.
+		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
+		*:/project:*) ;;
+		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
+		esac
+		export MISE_TRUSTED_CONFIG_PATHS
 		if [ "${bootstrap_rc}" -ne 0 ]; then
 			# A failed bootstrap must not also leave the guest untrusted (harness-trust); keep its rc.
 			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
@@ -154,14 +162,6 @@ bootstrap_phase2() {
 		fi
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
-		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
-		# guest still lacks it: append /project here so sync grants it on every image.
-		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
-		*:/project:*) ;;
-		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
-		esac
-		export MISE_TRUSTED_CONFIG_PATHS
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
 		# Trust the managed Codex plugin hooks the host trusts (plugin hooks only; guest-harness-trust gates it).
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair </dev/null >/dev/null ||
