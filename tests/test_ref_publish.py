@@ -712,3 +712,10 @@ def test_allowlist_refuses_an_unanchored_or_uncompilable_tag_pattern(
     path.write_text(json.dumps({"repos": {"x": entry}}), encoding="utf-8")
     with pytest.raises(rp.Refused, match=why):
         rp.load_allowlist(path)
+
+
+def test_allowlist_accepts_a_pattern_ending_in_an_escaped_backslash(tmp_path) -> None:
+    path = tmp_path / "allow.json"
+    entry = {"repository": "ray-manaloto/x", "tag_pattern": "^v\\\\$", "lease": "gh-x"}
+    path.write_text(json.dumps({"repos": {"x": entry}}), encoding="utf-8")
+    assert "x" in rp.load_allowlist(path)

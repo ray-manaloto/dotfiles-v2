@@ -594,6 +594,26 @@
     {
       "command": "gh api repos/x/y/issues -X POST -f title=t",
       "verdict": "ask"
+    },
+    {
+      "command": "gh -R o/r release create v1",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh --repo=x release upload v1 f",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh -R x workflow run w",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh -R x secret set X",
+      "verdict": "deny"
+    },
+    {
+      "command": "gh -R x pr merge 5 --admin --merge",
+      "verdict": "deny"
     }
   ],
   "known_gaps": [
