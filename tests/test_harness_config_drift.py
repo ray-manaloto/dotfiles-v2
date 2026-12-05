@@ -188,7 +188,7 @@ def test_check_not_applied_and_source_outside(tmp_path):
 
 def test_check_marketplace_source_value(tmp_path):
     common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
-    good = {"source": {"source": "github", "repo": "o/r"}}
+    good = {"source": {"source": "github", "repo": "o/r", "ref": "abc"}}
     bad = {"source": {"source": "directory", "path": "/somewhere"}}
     home, status, manifest, reviewer = _fixture(
         tmp_path, dict(common, extraKnownMarketplaces={"m": good})
@@ -264,3 +264,42 @@ def test_config_dir_env_relocates_the_claude_state_file(tmp_path):
     assert hcd.check(home, status, manifest, reviewer, env={})[0] == [
         f"unowned {G}: theme"
     ]
+
+
+def test_marketplace_ref_must_match_the_declared_ref(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    for name, src in {
+        "no-ref": {"source": "github", "repo": "o/r"},
+        "other-ref": {"source": "github", "repo": "o/r", "ref": "def"},
+    }.items():
+        home, status, manifest, reviewer = _fixture(
+            tmp_path / name, dict(common, extraKnownMarketplaces={"m": {"source": src}})
+        )
+        failures, _ = hcd.check(home, status, manifest, reviewer)
+        assert failures == [
+            f"value {S}: extraKnownMarketplaces.m is not the github source o/r@abc that "
+            "reviewer-plugins.json declares; run `claude plugin marketplace remove m` then "
+            "`mise run bootstrap:reviewer-plugins`"
+        ], name
+
+
+def test_declared_plugin_disabled_live_fails(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, dict(common, enabledPlugins={"p@m": False})
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [
+        f"value {S}: enabledPlugins.p@m is not true, but reviewer-plugins.json declares it; "
+        "run `claude plugin enable` for it (or drop it from the manifest)"
+    ]
+
+
+def test_config_dir_env_equal_to_home_maps_onto_home(tmp_path):
+    target = {"file": "~/.claude/settings.json", "config_dir_env": "CLAUDE_CONFIG_DIR"}
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    assert hcd.physical_file(target, tmp_path, env) == "~/settings.json"
+    target = {"file": "~/.claude.json", "config_dir_env": "CLAUDE_CONFIG_DIR"}
+    assert hcd.physical_file(target, tmp_path, env) == "~/.claude.json"
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / ".claude")}
+    assert hcd.physical_file(target, tmp_path, env) == "~/.claude/.claude.json"
