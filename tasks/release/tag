@@ -1,0 +1,13 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Create an annotated release tag in an allowlisted repository after proving the commit is on its default branch"
+#USAGE flag "--repo <key>" required=#true help="Allowlist key from release-tag-allowlist.json (for example shipkit)"
+#USAGE flag "--tag <name>" required=#true help="Tag name; must match the repository's tag_pattern"
+#USAGE flag "--sha <commit>" help="Full 40-hex commit (default: tip of the default branch)"
+set -euo pipefail
+
+# The sanctioned way for an agent to tag a release (D93): short-lived App token from fnox, no local push.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+args=(--repo "${usage_repo:?}" --tag "${usage_tag:?}")
+[[ -n ${usage_sha:-} ]] && args+=(--sha "${usage_sha}")
+exec python3 -I -B "${root}/tasks/py/ref_publish.py" tag "${args[@]}"
