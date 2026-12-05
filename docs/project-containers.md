@@ -65,7 +65,7 @@ project guests, and its preflight) and the `cpp:cert` throwaway guests all use i
 - `--init` and `-e container=docker`. Docker starts its init only in a private PID namespace, so under
   `--pid host` the guest command runs under `containerd-shim-runc-v2`, a child subreaper that reaps
   the guest's orphaned processes;
-- on pc only, binds of the host's `/sys/kernel/tracing`, `/sys/kernel/debug`, `/sys/fs/bpf` and
+- on pc only, binds of the host's `/sys/kernel/tracing`, `/sys/kernel/debug`, `/sys/fs/bpf` and <!-- env-policy: ok tracefs and debugfs exist only on pc, a mechanism -->
   (read-only) `/sys/kernel/btf`. A privileged guest gets a fresh sysfs without these nested mounts.
   On Docker Desktop the bind sources are not the Linux VM's kernel filesystems, so tracing and eBPF
   report unsupported-on-target there.

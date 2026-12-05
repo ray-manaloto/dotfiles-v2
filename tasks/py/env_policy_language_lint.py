@@ -17,7 +17,8 @@ and fails on these shapes:
 - `containers`, `VM` or `pc` as the subject of must, never or cannot;
 - a bold or list label that names an environment (`Guests ...:`, `macOS host:`) as the branch of a rule.
 
-Allow a reviewed mechanism with `env-policy: ok <reason>` on the line, or in an HTML comment
+A regex lint is a ratchet, not a proof: it catches the common imperative shapes and the CI canary
+keeps each one honest. Allow a reviewed mechanism with `env-policy: ok <reason>` on the line, or in an HTML comment
 alone on the line directly above it (the reason is required). The decisions log quotes owners
 verbatim and is not scanned.
 """
@@ -47,10 +48,10 @@ ALLOW_ABOVE = re.compile(r"^<!--\s*env-policy:\s*ok\s+\S.{7,}-->$")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 VERB = (
     r"(?:must|mustn't|never|cannot|can't|may not|do not|don't|stops? at|has no|have no"
-    r"|should not|not allowed)"
+    r"|should not|not allowed|does not|doesn't|may only)"
 )
-SUBJ = r"(?:guests?|containers?|vms?)"
-HOST = r"(?:(?:bare|mac(?:os)?) hosts?|hosts?)"
+SUBJ = r"(?:guests?|containers?|vms?|pc)"
+HOST = r"(?:(?:bare|mac(?:os)?) hosts?|hosts?|mac)"
 TICK = r"`?"
 RULES = (
     ("qualifier", re.compile(r"\b(?:host|guest)[- ](?:only|side)\b", re.I)),
@@ -68,6 +69,13 @@ RULES = (
         re.compile(
             rf"\b(?:{SUBJ}|{HOST})(?: agents?)?(?: and {SUBJ})?\s+{VERB}\b"
             rf"|\b{TICK}pc{TICK}\s+(?:must|never|cannot|may not|should not)\b",
+            re.I,
+        ),
+    ),
+    (
+        "only-env",
+        re.compile(
+            rf"\bonly (?:the )?(?:{SUBJ}|{HOST})\b[^.\n]{{0,20}}\b(?:may|can|runs?|merges?)\b",
             re.I,
         ),
     ),
