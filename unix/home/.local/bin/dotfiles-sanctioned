@@ -28,7 +28,6 @@ Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag
 
 from __future__ import annotations
 
-import contextlib
 import fcntl
 import hashlib
 import os
@@ -38,6 +37,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -65,6 +65,10 @@ ENV_EXACT = frozenset(
 )  # fmt: skip
 ENV_PREFIX = ("LC_",)
 HEX40 = re.compile(r"[0-9a-f]{40}")
+
+
+# A named tuple: /usr/bin/python3 is 3.9, where `except A, B:` (3.14 syntax, which ruff may rewrite to) is a SyntaxError.
+RUN_ERRORS = (OSError, subprocess.SubprocessError)
 
 
 class Refused(Exception):
@@ -119,7 +123,7 @@ def run_git(git: str, repo: Path, args: Sequence[str], *, extra_env: dict[str, s
             stdin=subprocess.DEVNULL,
             timeout=timeout,
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except RUN_ERRORS as exc:
         raise Refused(f"git {args[0]} did not run: {exc}") from exc
     if proc.returncode != 0:
         tail = proc.stderr.decode("utf-8", "replace").strip()[-300:]
@@ -129,12 +133,12 @@ def run_git(git: str, repo: Path, args: Sequence[str], *, extra_env: dict[str, s
 
 def fetch_pinned(git: str, repo: Path, url: str) -> str:
     """Fetch the pinned branch and return its commit; any failure refuses (fail closed, no stale fallback)."""
-    if not (repo / "HEAD").exists():
-        repo.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([git, "init", "--bare", "--quiet", str(repo)], check=True, capture_output=True,
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run([git, "init", "--bare", "--quiet", "--template=", str(repo)], check=True, capture_output=True,
                        env=git_env(), stdin=subprocess.DEVNULL, timeout=60)  # fmt: skip
-        with contextlib.suppress(Refused):
-            run_git(git, repo, ["config", "gc.auto", "0"])
+    except RUN_ERRORS as exc:
+        raise Refused(f"git init failed: {exc}") from exc
     refspec = f"+refs/heads/{PINNED_BRANCH}:refs/pinned/{PINNED_BRANCH}"
     run_git(
         git,
@@ -271,9 +275,10 @@ def trusted_export(
     home = home or home_dir()
     git = _first_executable(GIT_CANDIDATES, home, "git")
     state = state_dir(home)
-    repo = state / "repo.git"
     exports = state / "exports"
     lock = _lock(state)
+    scratch = Path(tempfile.mkdtemp(prefix="fetch-", dir=state))
+    repo = scratch / "repo.git"
     try:
         sha = fetch_pinned(git, repo, url)
         export = exports / sha
@@ -307,6 +312,7 @@ def trusted_export(
             _prune(exports, export)
         verify_export(git, repo, sha, export)
     finally:
+        shutil.rmtree(scratch, ignore_errors=True)
         lock.close()
     return export, sha
 
@@ -317,7 +323,7 @@ def caller_dir(git: str) -> Path:
     try:
         proc = subprocess.run([git, "rev-parse", "--show-toplevel"], capture_output=True, check=False,
                               env=git_env(), stdin=subprocess.DEVNULL, timeout=30, cwd=cwd)  # fmt: skip
-    except OSError, subprocess.SubprocessError:
+    except RUN_ERRORS:
         return cwd
     top = proc.stdout.decode("utf-8", "replace").strip()
     return Path(top) if proc.returncode == 0 and top else cwd
@@ -338,6 +344,8 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
         *SYSTEM_PATH,
         f"{home}/.local/share/mise/shims",
     ]
+    if not export.is_relative_to(caller):
+        env["MISE_IGNORED_CONFIG_PATHS"] = str(caller)
     env.update(
         {
             "HOME": str(home),

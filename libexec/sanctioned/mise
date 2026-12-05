@@ -31,7 +31,7 @@ for arg in "$@"; do
 done
 
 if [[ ${sub} == run || ${sub} == r ]]; then
-	export DOTFILES_CALLER_DIR="${PWD}"
+	export DOTFILES_CALLER_DIR="${DOTFILES_CALLER_DIR:-${PWD}}"
 	exec "${real}" -C "${root}" ${kept[@]+"${kept[@]}"}
 fi
 exec "${real}" "$@"

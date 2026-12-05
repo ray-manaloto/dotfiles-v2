@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import types
@@ -247,3 +248,51 @@ def test_shim_passes_other_subcommands_through(tmp_path: Path) -> None:
         "doctor",
         "project",
     ]
+
+
+def test_launcher_parses_on_the_oldest_system_python() -> None:
+    # /usr/bin/python3 on macOS is 3.9: a 3.14-only `except A, B:` made the whole launcher a SyntaxError there.
+    ast.parse(LAUNCHER.read_text(encoding="utf-8"), feature_version=(3, 9))
+
+
+def test_launcher_runs_as_a_process_and_refuses_unknown_tasks(tmp_path: Path) -> None:
+    system_python = "/usr/bin/python3"
+    if not os.access(system_python, os.X_OK):
+        pytest.skip("no /usr/bin/python3")
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        [system_python, "-IB", str(LAUNCHER), "not:a-task"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "usage" in proc.stderr
+
+
+def test_environment_ignores_the_callers_mise_config(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
+    assert env["MISE_IGNORED_CONFIG_PATHS"] == str(tmp_path / "wt")
+
+
+def test_shim_keeps_the_original_caller_dir_for_nested_runs(tmp_path: Path) -> None:
+    fake = tmp_path / "real-mise"
+    fake.write_text('#!/bin/bash\nprintf "caller=%s\\n" "${DOTFILES_CALLER_DIR:-}"\n')
+    fake.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "DOTFILES_REAL_MISE": str(fake),
+        "DOTFILES_TRUSTED_ROOT": "/trusted",
+        "DOTFILES_CALLER_DIR": "/the/worktree",
+    }
+    out = subprocess.run(
+        [str(SHIM), "run", "x"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert out.stdout.strip() == "caller=/the/worktree"
