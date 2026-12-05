@@ -182,6 +182,27 @@
       "verdict": "allow"
     },
     {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:reply --pr 564 --comment-id 4813459899 --body-file /tmp/reply.md",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:reply --issue 564 --body-file /tmp/reply.md",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh issue comment 564 --body hi",
+      "verdict": "free",
+      "reason": "No allow rule names `gh issue comment`, so it prompts; agents use the pinned gh:reply task instead."
+    },
+    {
       "command": "gh workflow run openai-pr-review.yml -f pr_number=564",
       "verdict": "deny"
     },
@@ -667,6 +688,11 @@
     },
     {
       "command": "MISE_YES=1 mise run gh:dispatch --workflow ci.yml",
+      "verdict": "free",
+      "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
+    },
+    {
+      "command": "MISE_YES=1 mise run gh:reply --issue 5 --body-file /tmp/reply.md",
       "verdict": "free",
       "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
     },

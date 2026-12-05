@@ -1,0 +1,14 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Post one reply in dotfiles-v2: a review-thread reply (--pr N --comment-id ID) or an issue/PR comment (--issue N), body from a size-capped file; refuses everything else with exit 2"
+#USAGE flag "--pr <n>" help="Pull request number of the review thread (with --comment-id)"
+#USAGE flag "--comment-id <id>" help="Review comment id to reply to (with --pr)"
+#USAGE flag "--issue <n>" help="Issue or pull request number to comment on"
+#USAGE flag "--body-file <path>" required=#true help="UTF-8 text file with the comment body (at most 32 KiB)"
+set -euo pipefail
+
+# The sanctioned way for an agent to answer a bot review thread or leave an issue comment: raw `gh api ... -f` and
+# `gh issue comment` prompt the owner. Run it as `~/.local/bin/dotfiles-sanctioned gh:reply ...`. Arguments are
+# validated in Python.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec python3 -I -B "${root}/tasks/py/gh_reply.py" "$@"
