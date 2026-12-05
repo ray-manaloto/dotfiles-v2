@@ -32,6 +32,14 @@ REMOTE_URL = re.compile(
     r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)(ray-manaloto/[A-Za-z0-9._-]+?)(?:\.git)?/?"
 )
 SHA = re.compile(r"[0-9a-f]{40}")
+GITHUB_HOST = "github.com"
+HOST_OVERRIDES = {
+    "GH_HOST",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+}
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -92,7 +100,7 @@ def _sanitized_env() -> dict[str, str]:
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("GIT_", "HK_", "HK="))
-        and k not in {"HK", "XDG_CONFIG_HOME"}
+        and k not in {"HK", "XDG_CONFIG_HOME"} | HOST_OVERRIDES
     }
     try:
         env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
@@ -101,13 +109,21 @@ def _sanitized_env() -> dict[str, str]:
     return env
 
 
+def _pin_host(cmd: Sequence[str]) -> list[str]:
+    """Every `gh api` call names github.com, so no inherited host override can redirect a credential."""
+    cmd = list(cmd)
+    if cmd[:2] == ["gh", "api"] and "--hostname" not in cmd:
+        cmd[2:2] = ["--hostname", GITHUB_HOST]
+    return cmd
+
+
 def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
     env = _sanitized_env()
     runner = run
 
     def run(cmd: Sequence[str], **kw):
         kw.setdefault("env", env)
-        return runner(cmd, **kw)
+        return runner(_pin_host(cmd), **kw)
 
     top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
     repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)
@@ -179,7 +195,11 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 "--name-only",
                 "--no-renames",
                 "-z",
-                f"FETCH_HEAD...{head}",
+                "FETCH_HEAD",
+                head,
+                "--",
+                ".github/workflows",
+                ".github/actions",
             ]
         ).stdout.split("\0")
         if t
@@ -206,17 +226,17 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 f"{branch!r} exists on {repo} and HEAD does not contain it; proof:publish never forces. Pick a new name"
             )
 
-    effective = run(
-        ["git", "-C", top, "config", "--get", "core.hooksPath"], check=False
-    ).stdout.strip()
-    if effective:
-        hooks = Path(effective).expanduser()
-        if not hooks.is_absolute():
-            hooks = Path(top) / hooks
-        if not os.access(hooks / "pre-push", os.X_OK):
-            raise Refused(
-                f"effective core.hooksPath {effective!r} has no executable pre-push hook; proof:publish keeps the hooks on"
-            )
+    hook = Path(
+        run(
+            ["git", "-C", top, "rev-parse", "--git-path", "hooks/pre-push"]
+        ).stdout.strip()
+    )
+    if not hook.is_absolute():
+        hook = Path(top) / hook
+    if not (hook.is_file() and os.access(hook, os.X_OK)):
+        raise Refused(
+            f"no executable pre-push hook at {hook}; proof:publish keeps the hooks on (run `hk install`)"
+        )
     # Hooks stay on: this is the plain push every contributor runs; the agent never runs it directly.
     # --no-follow-tags keeps push.followTags from publishing tags outside release:tag.
     run(
@@ -295,10 +315,10 @@ def tag(
         )
     repo = entry["repository"]
     token = token or mint_token(entry["lease"], run=run)
-    env = {**os.environ, "GH_TOKEN": token}
+    env = {**_sanitized_env(), "GH_TOKEN": token}
 
     def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-        return run(["gh", "api", *args], env=env, check=check)
+        return run(_pin_host(["gh", "api", *args]), env=env, check=check)
 
     default_branch = api(f"repos/{repo}", "--jq", ".default_branch").stdout.strip()
     if sha is None:

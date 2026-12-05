@@ -320,6 +320,12 @@
     {
       "command": "mise run pr:ship --title x ::: run foo",
       "verdict": "ask"
+    },
+    {
+      "command": "mise run pr:ship --help && touch probe-mixed",
+      "verdict": "free",
+      "engine": "refuse",
+      "reason": "An allowed segment next to an unmatched one still asks (measured with the real engine, F4): a compound command is allowed only when every segment is."
     }
   ],
   "known_gaps": [

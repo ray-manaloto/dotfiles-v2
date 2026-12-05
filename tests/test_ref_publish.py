@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,10 @@ rp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rp)
 
 SHA = "a" * 40
+_HOOK_DIR = Path(tempfile.mkdtemp(prefix="ref-publish-hooks-"))
+HOOK = _HOOK_DIR / "pre-push"
+HOOK.write_text("#!/bin/sh\nexit 0\n")
+HOOK.chmod(0o755)
 
 
 class FakeRun:
@@ -46,6 +52,7 @@ def _publish_answers(**over):
         "--jq .protected": (1, "", "gh: Not Found (HTTP 404)"),
         "rev-parse HEAD": (0, SHA + "\n", ""),
         "ls-remote": (0, "", ""),
+        "--git-path hooks/pre-push": (0, f"{HOOK}\n", ""),
     }
     base.update(over)
     return base
@@ -213,13 +220,42 @@ def test_publish_refuses_multiple_push_urls() -> None:
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
 
-def test_publish_refuses_a_disabled_effective_hooks_path() -> None:
-    answers = {
-        "config --get core.hooksPath": (0, "/dev/null\n", ""),
-        **_publish_answers(),
-    }
+def test_publish_refuses_a_missing_or_non_executable_pre_push_hook(tmp_path) -> None:
+    missing = tmp_path / "pre-push"
+    answers = _publish_answers(**{"--git-path hooks/pre-push": (0, f"{missing}\n", "")})
     with pytest.raises(rp.Refused, match="no executable pre-push"):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    missing.write_text("#!/bin/sh\n")
+    os.chmod(missing, 0o644)
+    with pytest.raises(rp.Refused, match="no executable pre-push"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_compares_ci_trees_against_the_fetched_default_tip() -> None:
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    diff = next(c for c in run.calls if "--no-renames" in c)
+    assert "FETCH_HEAD" in diff and SHA in diff
+    assert not any("..." in part for part in diff)
+    assert diff[-3:] == ["--", ".github/workflows", ".github/actions"]
+
+
+def test_every_gh_api_call_pins_github_com_and_drops_host_overrides(
+    monkeypatch,
+) -> None:
+    for key in ("GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
+        monkeypatch.setenv(key, "x")
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    gh = [
+        (c, e)
+        for c, e in zip(run.calls, run.envs, strict=True)
+        if c[:2] == ["gh", "api"]
+    ]
+    assert gh
+    for cmd, env in gh:
+        assert cmd[2:4] == ["--hostname", "github.com"]
+        assert env is not None and not set(env) & rp.HOST_OVERRIDES
 
 
 def test_publish_reads_changed_paths_nul_delimited() -> None:
@@ -255,3 +291,30 @@ def test_every_call_carries_the_pinned_environment(monkeypatch) -> None:
         assert env is not None
         assert env["HOME"] != "/tmp/attacker-home"
         assert not any(k.startswith("GIT_") for k in env)
+
+
+def test_release_tag_pins_host_and_injects_only_the_lease_token(monkeypatch) -> None:
+    for key in ("GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN"):
+        monkeypatch.setenv(key, "x")
+    monkeypatch.setenv("GH_TOKEN", "ambient")
+    repos = rp.load_allowlist()
+    key = next(iter(repos))
+    entry = repos[key]
+    name = "v1.0.0"
+    if not rp.re.fullmatch(entry["tag_pattern"], name):
+        pytest.skip("allowlist tag pattern differs from the sample name")
+    run = FakeRun(
+        {
+            "--jq .default_branch": (0, "main\n", ""),
+            "--jq .status": (0, "identical\n", ""),
+            "git/ref/tags": (1, "", "Not Found"),
+            "--jq .sha": (0, "b" * 40 + "\n", ""),
+        }
+    )
+    rp.tag(key, name, SHA, run=run, token="lease-token")
+    assert run.calls
+    for cmd, env in zip(run.calls, run.envs, strict=True):
+        assert cmd[2:4] == ["--hostname", "github.com"]
+        assert env is not None
+        assert env["GH_TOKEN"] == "lease-token"
+        assert not {"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_TOKEN"} & set(env)

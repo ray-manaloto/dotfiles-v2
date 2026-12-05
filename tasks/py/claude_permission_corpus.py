@@ -91,11 +91,20 @@ def rule_matches(rule: str, command: str) -> bool:
 
 def verdict(permissions: dict, command: str) -> str:
     """The model's verdict for one command: deny, ask, allow or free (no rule matched)."""
-    for kind in ("deny", "ask", "allow"):
+    for kind in ("deny", "ask"):
         rules = permissions.get(kind)
         rules = rules if isinstance(rules, list) else []
         if any(isinstance(r, str) and rule_matches(r, command) for r in rules):
             return kind
+    # The engine allows a compound command only when every segment is allowed (an allowed segment next to an
+    # unmatched one still asks; measured with the real engine, see the corpus rows marked engine=refuse).
+    allows = permissions.get("allow")
+    allows = (
+        [r for r in allows if isinstance(r, str)] if isinstance(allows, list) else []
+    )
+    segments = _split(command)
+    if segments and all(any(rule_matches(r, sub) for r in allows) for sub in segments):
+        return "allow"
     return "free"
 
 
@@ -243,7 +252,9 @@ def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
     live_perm: dict = found if isinstance(found, dict) else {}
     for kind in ("deny", "ask", "allow"):
         have = live_perm.get(kind)
-        have = set(have) if isinstance(have, list) else set()
+        have = (
+            {r for r in have if isinstance(r, str)} if isinstance(have, list) else set()
+        )
         for rule in managed.get(kind, []):
             if rule not in have:
                 errors.append(
@@ -251,7 +262,11 @@ def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
                     "apply the managed settings on this host (`mise dotfiles apply`)"
                 )
     allowed = live_perm.get("allow")
-    allowed = set(allowed) if isinstance(allowed, list) else set()
+    allowed = (
+        {r for r in allowed if isinstance(r, str)}
+        if isinstance(allowed, list)
+        else set()
+    )
     errors.extend(
         f"claude-permission-drift: {live_label}: lacks sanctioned allow {rule!r}; without it every "
         "publish asks the owner to approve it. Apply the managed settings on this host (`mise dotfiles apply`)"

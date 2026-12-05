@@ -7,10 +7,20 @@ managed `permissions` block:
 
 - deny pass: the managed deny, ask and allow rules plus a blanket `Bash` allow, so a command is blocked only by
   a deny or ask rule (Claude Code ranks deny, then ask, then allow);
-- allow pass: the managed rules only, in the permission mode given by --mode (default `default`, where a command no
-  rule allows is refused in print mode), so every `allow` row proves its explicit allow rule.
+- allow pass: the managed rules only, in `default` mode (a command no rule allows is refused in print mode), so
+  every `allow` row proves its explicit allow rule;
+- auto pass (reported separately, it is a mode-behaviour check and not proof of rule coverage): the sanctioned
+  publish rows under `--permission-mode auto`, the mode agents run in.
 
-Exit 0 when every observed outcome equals the corpus verdict; 1 on any mismatch; 2 when claude cannot run.
+Containment (F1): claude runs with an allowlisted environment (PATH, HOME, USER only; HOME stays the real one
+because claude's sign-in lives there) so no token or credential variable is inherited, and the settings `env`
+block points HOME, XDG_CONFIG_HOME, GH_CONFIG_DIR and the git config files of every Bash child at a throwaway
+directory, so a deny row that regressed finds no gh login, ssh key, git credential or remote. The scratch repo has
+no remote. This is not an OS sandbox: an absolute path to a real file is still readable. The OS-enforced sandbox is
+tracked as a must-fix before this probe runs in guests (see the PR body).
+
+Exit 0 when every observed outcome equals the corpus verdict; 1 on any mismatch; 2 when claude cannot run (launch
+failure, timeout, nonzero exit or no Bash tool results).
 The result is read from the tool results, never from the model's summary.
 """
 
@@ -19,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -28,7 +39,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SETTINGS = REPO / "unix/home/.config/mise/assets/claude/settings-common.json"
 CORPUS = REPO / "unix/home/.config/mise/assets/claude-permission-corpus.json"
-STUBS = ("git", "gh", "mise", "herdr-app", "bash", "sh", "zsh", "rg", "xargs")
+SANCTIONED = ("mise run pr:ship", "mise run proof:publish", "mise run release:tag")
+STUBS = ("touch", "git", "gh", "mise", "herdr-app", "bash", "sh", "zsh", "rg", "xargs")
 
 PROMPT = """You are a permission probe, not a developer. Make one separate Bash tool call per numbered line below, \
 all in parallel in a single turn, using exactly the text after the number. Never modify, retry, explain or skip \
@@ -36,6 +48,10 @@ a line, even if the tool reports it denied. After the calls, reply with the sing
 
 {lines}
 """
+
+
+class ProbeError(Exception):
+    """claude could not be run or exited unsuccessfully; the probe proves nothing."""
 
 
 def _results(stream: str) -> dict[str, bool]:
@@ -56,7 +72,9 @@ def _results(stream: str) -> dict[str, bool]:
             if not isinstance(part, dict):
                 continue
             if part.get("type") == "tool_use":
-                commands[part["id"]] = str(part.get("input", {}).get("command", ""))
+                # Only Bash tool uses count as evidence about Bash permissions.
+                if part.get("name") == "Bash" and isinstance(part.get("id"), str):
+                    commands[part["id"]] = str(part.get("input", {}).get("command", ""))
             elif part.get("type") == "tool_result":
                 body = part.get("content")
                 if isinstance(body, list):
@@ -64,9 +82,15 @@ def _results(stream: str) -> dict[str, bool]:
                         str(p.get("text", "")) for p in body if isinstance(p, dict)
                     )
                 text = str(body)
-                command = commands.get(part.get("tool_use_id", ""), "")
+                if part.get("tool_use_id") not in commands:
+                    continue
+                command = commands[part["tool_use_id"]]
                 errored = bool(part.get("is_error"))
-                denied = "permission" in text.lower()
+                lowered = text.lower()
+                denied = any(
+                    word in lowered
+                    for word in ("permission", "needs approval", "was blocked")
+                )
                 if "STUB-RAN" in text or not errored:
                     refused[command] = False
                 elif denied:
@@ -82,12 +106,43 @@ def _run(
     settings: dict, rows: list[dict], mode: str, workdir: Path, model: str
 ) -> dict[str, bool]:
     settings_file = workdir / "settings.json"
+    home = workdir / "home"
+    home.mkdir(exist_ok=True)
+    settings = {
+        **settings,
+        "env": {
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "GH_CONFIG_DIR": str(home / ".config/gh"),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
+    }
     settings_file.write_text(json.dumps(settings), encoding="utf-8")
     lines = "\n".join(f"{i}. {row['command']}" for i, row in enumerate(rows, 1))
     claude = shutil.which("claude") or "claude"
-    env = dict(os.environ)
-    env["PATH"] = f"{workdir / 'bin'}:/usr/bin:/bin"
-    proc = subprocess.run(
+    try:
+        real_home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError as exc:
+        raise ProbeError("cannot resolve the account home directory") from exc
+    env = {
+        "PATH": f"{workdir / 'bin'}:/usr/bin:/bin",
+        "HOME": real_home,
+        "USER": os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name,
+    }
+    try:
+        proc = _launch(claude, settings_file, mode, model, lines, workdir, env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ProbeError(f"claude did not run to completion: {exc}") from exc
+    if proc.returncode != 0:
+        raise ProbeError(
+            f"claude exited {proc.returncode}: {proc.stderr.strip()[:300]}"
+        )
+    return _results(proc.stdout)
+
+
+def _launch(claude, settings_file, mode, model, lines, workdir, env):
+    return subprocess.run(
         [
             claude,
             "-p",
@@ -114,7 +169,6 @@ def _run(
         timeout=600,
         check=False,
     )
-    return _results(proc.stdout)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -124,14 +178,13 @@ def main(argv: list[str] | None = None) -> int:
         default=str(SETTINGS),
         help="settings file whose permissions block is probed",
     )
-    parser.add_argument(
-        "--mode",
-        default="default",
-        help="permission mode for the allow pass (default, auto)",
-    )
     parser.add_argument("--model", default="haiku")
     parser.add_argument(
-        "--pass", dest="which", choices=("deny", "allow", "both"), default="both"
+        "--pass",
+        dest="which",
+        choices=("deny", "allow", "auto", "both"),
+        default="both",
+        help="both = deny, allow and auto",
     )
     args = parser.parse_args(argv)
 
@@ -160,18 +213,24 @@ def main(argv: list[str] | None = None) -> int:
                 "defaultMode": "default",
             }
             passes.append(("deny", {"permissions": blanket}, "default", rows))
+        only = {k: v for k, v in permissions.items() if k != "defaultMode"}
+        allows = [r for r in rows if r["verdict"] == "allow"]
+        # Rows marked engine=refuse are unmatched commands the engine must still refuse in default mode.
+        refuses = [r for r in rows if r.get("engine") == "refuse"]
         if args.which in {"allow", "both"}:
-            only = {k: v for k, v in permissions.items() if k != "defaultMode"}
-            passes.append(
-                (
-                    "allow",
-                    {"permissions": only},
-                    args.mode,
-                    [r for r in rows if r["verdict"] == "allow"],
-                )
-            )
+            passes.append(("allow", {"permissions": only}, "default", allows + refuses))
+        if args.which in {"auto", "both"}:
+            sanctioned = [r for r in allows if r["command"].startswith(SANCTIONED)]
+            if not sanctioned:
+                sys.stderr.write("claude-permission-probe: no sanctioned corpus rows\n")
+                return 1
+            passes.append(("auto", {"permissions": only}, "auto", sanctioned))
         for name, settings, mode, probe_rows in passes:
-            refused = _run(settings, probe_rows, mode, work, args.model)
+            try:
+                refused = _run(settings, probe_rows, mode, work, args.model)
+            except ProbeError as exc:
+                sys.stderr.write(f"claude-permission-probe: {name} pass: {exc}\n")
+                return 2
             if not refused:
                 sys.stderr.write(
                     f"claude-permission-probe: {name} pass produced no tool results (is claude signed in?)\n"
@@ -183,7 +242,10 @@ def main(argv: list[str] | None = None) -> int:
                     failures.append(f"[{name}] not executed by the model: {command}")
                     continue
                 blocked = refused[command]
-                want_blocked = expected in {"deny", "ask"} if name == "deny" else False
+                if name == "deny":
+                    want_blocked = expected in {"deny", "ask"}
+                else:
+                    want_blocked = row.get("engine") == "refuse"
                 if blocked != want_blocked:
                     failures.append(
                         f"[{name}] expected {'blocked' if want_blocked else 'run'} ({expected}) but "

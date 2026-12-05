@@ -2620,6 +2620,68 @@ def test_claude_permission_model_matches_observed_engine() -> None:
     assert lib.verdict(perm, "git -C /x log --grep push") == "deny"
 
 
+def test_claude_permission_model_allows_a_compound_only_when_every_segment_is() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    perm = {"allow": ["Bash(mise run pr:ship *)"]}
+    assert lib.verdict(perm, "mise run pr:ship --x && mise run pr:ship --y") == "allow"
+    assert lib.verdict(perm, "mise run pr:ship --x && touch f") == "free"
+    assert lib.verdict(perm, "touch f; mise run pr:ship --x") == "free"
+    # Non-string live entries are ignored instead of crashing the drift check.
+    live = {"permissions": {"allow": [["x"], *lib.SANCTIONED_ALLOWS], "deny": [{}]}}
+    assert lib.live_drift_errors("l", live, {"allow": [], "deny": []}) == []
+
+
+def test_claude_probe_counts_only_bash_tool_results_and_fails_on_run_errors(
+    monkeypatch,
+) -> None:
+    probe = _load_task_module("claude_permission_probe")
+
+    def event(*parts):
+        return json.dumps({"message": {"content": list(parts)}})
+
+    def use(tool, name, command):
+        return {
+            "type": "tool_use",
+            "id": tool,
+            "name": name,
+            "input": {"command": command},
+        }
+
+    def result(tool, text, error=False):
+        return {
+            "type": "tool_result",
+            "tool_use_id": tool,
+            "content": text,
+            "is_error": error,
+        }
+
+    stream = "\n".join(
+        [
+            event(use("a", "Bash", "git push"), use("b", "Read", "mise run pr:ship x")),
+            event(result("a", "git push needs approval", True), result("b", "ok")),
+        ]
+    )
+    assert probe._results(stream) == {"git push": True}
+
+    class Proc:
+        returncode = 3
+        stdout = ""
+        stderr = "boom"
+
+    monkeypatch.setattr(probe, "_launch", lambda *a, **k: Proc())
+    work = Path(tempfile.mkdtemp())
+    (work / "repo").mkdir()
+    with pytest.raises(probe.ProbeError, match="exited 3"):
+        probe._run({}, [{"command": "x"}], "default", work, "haiku")
+
+    def timeout(*a, **k):
+        raise subprocess.TimeoutExpired("claude", 1)
+
+    monkeypatch.setattr(probe, "_launch", timeout)
+    with pytest.raises(probe.ProbeError, match="did not run"):
+        probe._run({}, [{"command": "x"}], "default", work, "haiku")
+
+
 def test_claude_live_drift_reports_missing_managed_rules() -> None:
     lib = _load_task_module("claude_permission_corpus")
     managed = {
