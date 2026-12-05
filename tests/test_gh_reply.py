@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -153,3 +154,33 @@ def test_main_posts_and_reports_the_url(tmp_path, monkeypatch, capsys):
         )
     ]
     assert "https://github.com/x/y#c1" in capsys.readouterr().out
+
+
+def test_body_file_cannot_exfiltrate_a_file_outside_the_body_roots(
+    tmp_path, monkeypatch
+):
+    with pytest.raises(gr.Refused, match="must live in"):
+        gr.read_body("/etc/ssh/ssh_config")
+    with pytest.raises(gr.Refused, match="must live in"):
+        gr.read_body("/etc/hosts")
+    monkeypatch.setenv("DOTFILES_CALLER_DIR", str(tmp_path / "wt"))
+    (tmp_path / "wt").mkdir()
+    (tmp_path / "wt" / "ok.md").write_text("fine")
+    assert gr.read_body(str(tmp_path / "wt" / "ok.md")) == "fine"
+
+
+def test_body_file_refuses_a_symlink_and_a_fifo(tmp_path):
+    real = tmp_path / "real.md"
+    real.write_text("hello")
+    link = tmp_path / "link.md"
+    link.symlink_to(real)
+    with pytest.raises(gr.Refused, match="regular file"):
+        gr.read_body(str(link))
+    fifo = tmp_path / "fifo.md"
+    os.mkfifo(fifo)
+    with pytest.raises(gr.Refused, match="regular file"):
+        gr.read_body(str(fifo))
+    elsewhere = tmp_path / "dir"
+    elsewhere.symlink_to(Path("/etc"))
+    with pytest.raises(gr.Refused, match="must live in"):
+        gr.read_body(str(elsewhere / "hosts"))

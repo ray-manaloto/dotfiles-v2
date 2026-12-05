@@ -19,9 +19,12 @@ import argparse
 import contextlib
 import importlib.util
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -75,16 +78,36 @@ def endpoint(
     )
 
 
+def body_roots() -> list[Path]:
+    """Directories a body file may live in: the caller's worktree and the temp directories."""
+    roots = [Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")]
+    caller = os.environ.get("DOTFILES_CALLER_DIR")
+    if caller:
+        roots.append(Path(caller))
+    return [root.resolve() for root in roots if root.is_dir()]
+
+
 def read_body(path: str) -> str:
-    """The body file's text: a regular file, at most MAX_BODY_BYTES, UTF-8, non-blank."""
-    target = Path(path)
+    """The body file's text: a regular file under a body root, at most MAX_BODY_BYTES, UTF-8, non-blank."""
+    target = Path(os.path.abspath(path))
+    parent = target.parent.resolve()
+    if not any(parent == root or root in parent.parents for root in body_roots()):
+        raise Refused(
+            f"--body-file {path!r} must live in the caller worktree or a temp directory"
+        )
+    fd = -1
     try:
-        if not target.is_file():
+        fd = os.open(parent / target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise Refused(f"--body-file {path!r} is not a regular file")
-        with target.open("rb") as handle:
-            raw = handle.read(MAX_BODY_BYTES + 1)
+        raw = os.read(fd, MAX_BODY_BYTES + 1)
     except OSError as exc:
-        raise Refused(f"cannot read --body-file {path!r}: {exc}") from exc
+        raise Refused(
+            f"--body-file {path!r} is not a readable regular file: {exc}"
+        ) from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if len(raw) > MAX_BODY_BYTES:
         raise Refused(f"--body-file is larger than {MAX_BODY_BYTES} bytes")
     try:
