@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Fail on any unreviewed warning in a CI run's Image Build jobs (allowlist: unix/home/.config/mise/assets/ci-warning-allowlist.json)"
+#USAGE flag "--run <id>" help="Workflow run id (default: the latest completed main push run of ci.yml)"
+#USAGE flag "--log <path>" help="Offline job log (gh run view --job <id> --log) instead of a run"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+args=(--root "${repo_root}")
+if [[ -n ${usage_run:-} ]]; then args+=(--run "${usage_run}"); fi
+if [[ -n ${usage_log:-} ]]; then args+=(--log "${usage_log}"); fi
+exec python3 -I -B "${repo_root}/tasks/py/ci_warnings.py" "${args[@]}"
