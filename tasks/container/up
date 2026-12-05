@@ -245,6 +245,10 @@ run_phase2_bootstrap() {
 			echo "container:up: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
+		# A guest has no human to approve hooks in Codex /hooks: trust the pinned plugin hooks and the
+		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flag.
+		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --trust-managed-user-hooks </dev/null ||
+			echo "WARN  codex:hook-trust --repair failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${rollback}"
 }
