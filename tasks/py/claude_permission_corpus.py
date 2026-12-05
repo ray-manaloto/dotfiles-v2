@@ -346,9 +346,9 @@ def permission_list_errors(
     """Each present allow/ask/deny list is a list of non-empty strings without repeats."""
     errors = []
     for kind in ("allow", "ask", "deny"):
-        rules = permissions.get(kind)
-        if rules is None:
+        if kind not in permissions:
             continue
+        rules = permissions[kind]
         if not isinstance(rules, list):
             errors.append(
                 f"{check}: {label}: permissions.{kind} must be a list of strings"

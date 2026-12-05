@@ -19,7 +19,6 @@ import json
 import os
 import pwd
 import re
-import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -60,12 +59,11 @@ ENV_ALLOW = frozenset(
         "MISE_YES",
     }
 )
-# Env 2-4 guests reach github.com through the local Tailscale proxy and Node needs its CA bundle, so these
-# pass through, but every proxy URL must be loopback (a remote proxy would see the credential's traffic).
+# Env 2-4 guests reach github.com through the local Tailscale proxy. gh (Go) and fnox (Rust) read only the
+# standard proxy variables, so those pass through, but every proxy URL must be loopback (a remote proxy would
+# see the credential's traffic). No Node child runs here, so NODE_* variables are never passed.
 PROXY_URL_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
-PROXY_PASSTHROUGH = frozenset(
-    {"NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS"}
-)
+PROXY_PASSTHROUGH = frozenset({"NO_PROXY", "no_proxy"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -145,24 +143,6 @@ def _loopback_proxy(name: str, value: str) -> None:
         )
 
 
-def _check_ca_bundle(path: str) -> None:
-    """A CA bundle that Node will trust must be an absolute regular file only this account or root can change."""
-    if not os.path.isabs(path):
-        raise Refused("NODE_EXTRA_CA_CERTS must be an absolute path")
-    try:
-        info = os.stat(path)
-    except OSError as exc:
-        raise Refused(f"NODE_EXTRA_CA_CERTS {path!r} is not readable: {exc}") from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise Refused(f"NODE_EXTRA_CA_CERTS {path!r} is not a regular file")
-    if info.st_uid not in {os.getuid(), 0} or info.st_mode & (
-        stat.S_IWGRP | stat.S_IWOTH
-    ):
-        raise Refused(
-            f"NODE_EXTRA_CA_CERTS {path!r} must be owned by this account or root and not group- or world-writable"
-        )
-
-
 def _sanitized_env() -> dict[str, str]:
     """Environment for every git/gh/fnox call, built from an allowlist with HOME pinned to the account."""
     env = {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
@@ -174,9 +154,6 @@ def _sanitized_env() -> dict[str, str]:
     for name in PROXY_PASSTHROUGH:
         if os.environ.get(name):
             env[name] = os.environ[name]
-    ca = env.get("NODE_EXTRA_CA_CERTS")
-    if ca is not None:
-        _check_ca_bundle(ca)
     try:
         env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError as exc:
@@ -327,8 +304,12 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         ["gh", "api", f"repos/{repo}/branches/{branch}", "--jq", ".protected"],
         check=False,
     )
-    if probe.returncode == 0 and probe.stdout.strip() == "true":
-        raise Refused(f"{branch!r} is a protected branch on {repo}")
+    # Only an explicit JSON false clears a branch; true, an empty or missing field and anything else refuse.
+    if probe.returncode == 0 and probe.stdout.strip() != "false":
+        raise Refused(
+            f"{branch!r} is a protected branch on {repo} (or its protection is unreadable: "
+            f"{probe.stdout.strip()[:40]!r})"
+        )
     if (
         probe.returncode != 0
         and "404" not in probe.stderr

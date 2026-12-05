@@ -6431,6 +6431,10 @@ def test_claude_permission_lists_are_typed_and_unique() -> None:
         == []
     )
     assert lib.permission_list_errors("l", {}) == []
+    # JSON null is a malformed list, not an absent one.
+    null = lib.permission_list_errors("l", {"allow": None, "deny": None})
+    assert any("permissions.allow must be a list" in e for e in null)
+    assert any("permissions.deny must be a list" in e for e in null)
     errors = lib.permission_list_errors(
         "l", {"allow": "Bash(x)", "ask": [1, " "], "deny": ["a", "a"]}
     )

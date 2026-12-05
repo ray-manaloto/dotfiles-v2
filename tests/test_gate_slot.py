@@ -1638,3 +1638,49 @@ def test_a_lane_freed_at_the_deadline_still_reports_a_full_disk(
     with pytest.raises(SystemExit) as exc:
         mod.acquire(tmp_path, deadline=5.0, poll=0.1)
     assert exc.value.code == 73
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["git", "push"],
+        ["/usr/bin/git", "-C", "/x", "push", "origin", "topic"],
+        ["env", "FOO=1", "git", "-c", "alias.p=!true", "p"],
+        ["bash", "-c", "git push"],
+        ["sh", "-c", "echo hi && 'git' push"],
+        ["git", "send-pack", "origin"],
+        ["mise", "x", "--", "git", "http-push", "u"],
+        ["gh", "release", "-R", "o/r", "create", "v1"],
+        ["gh", "-R", "o/r", "workflow", "run", "w"],
+        ["gh", "secret", "set", "X"],
+        ["gh", "pr", "-R", "x", "merge", "5", "--admin"],
+        ["gh", "api", "repos/o/r/git/refs", "-X", "POST"],
+        ["git", "rebase", "--exec", "true", "main"],
+        ["git", "submodule", "foreach", "true"],
+        ["env", "GIT_CONFIG_COUNT=1", "git", "status"],
+    ],
+)
+def test_gate_slot_refuses_a_payload_that_publishes_refs(cmd, capsys) -> None:
+    mod = load_module("gate_slot")
+    assert mod.publish_reason(cmd)
+    with pytest.raises(SystemExit) as exc:
+        mod.main(["--label", "x", "--timeout", "60", "--", *cmd])
+    assert exc.value.code == 2
+    assert "publishes refs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ["mise", "run", "pr:ship", "--title", "git push GH_HOST=x"],
+        ["mise", "-C", "/w", "run", "pr:finish", "--body-file", "b.md"],
+        ["mise", "run", "pr:ship-gates"],
+        ["git", "-C", "/x", "log", "--grep", "push"],
+        ["gh", "pr", "view", "5"],
+        ["gh", "api", "repos/o/r/pulls/5"],
+        ["uv", "run", "pytest", "-q", "tests/test_gate_slot.py"],
+    ],
+)
+def test_gate_slot_keeps_sanctioned_and_unrelated_payloads(cmd) -> None:
+    mod = load_module("gate_slot")
+    assert mod.publish_reason(cmd) is None
