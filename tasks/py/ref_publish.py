@@ -122,7 +122,16 @@ def repository_of(remote_url: str) -> str:
 
 def _loopback_proxy(name: str, value: str) -> None:
     """Refuse a proxy URL that does not point at this machine."""
+    # WHATWG parsers (Node) read `\` like `/`, so a value that urlsplit and Node would split differently is refused.
+    if any(ch in value for ch in "\\@") or any(
+        ch.isspace() or ord(ch) < 32 for ch in value
+    ):
+        raise Refused(
+            f"{name} is not a plain loopback proxy URL (no userinfo, backslash or whitespace)"
+        )
     parsed = urlsplit(value if "://" in value else f"//{value}")
+    if parsed.scheme not in {"", "http", "https", "socks4", "socks5", "socks5h"}:
+        raise Refused(f"{name} uses the unsupported proxy scheme {parsed.scheme!r}")
     try:
         host = (parsed.hostname or "").lower()
         parsed.port  # noqa: B018 - validates the port
@@ -241,6 +250,10 @@ def _github_pattern_matches(pattern: str, branch: str) -> bool:
                     f"cannot interpret the legacy branch protection pattern {pattern!r} (fail closed)"
                 )
             body = pattern[i + 1 : end]
+            if "[" in body:
+                raise Refused(
+                    f"cannot interpret the legacy branch protection pattern {pattern!r} (fail closed)"
+                )
             if body[:1] in {"!", "^"}:
                 body = "^" + body[1:]
             out.append(f"[{body.replace(chr(92), chr(92) * 2)}]")
@@ -391,7 +404,8 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         if t
     ]
     # An add-then-revert history leaves identical end trees, yet the intermediate commit's push would run the
-    # workflow with repo secrets; so every commit in the range is checked too (-c keeps merges from main quiet).
+    # workflow with repo secrets; so every commit in the range is checked too (-c keeps merges from main quiet;
+    # --full-history keeps a merge of an add-then-revert side branch from hiding its commits).
     touched += [
         t.strip("\n")
         for t in run(
@@ -405,6 +419,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
                 "--no-renames",
                 "-z",
                 "-c",
+                "--full-history",
                 f"{base_ref}..{head}",
                 "--",
                 ".github/workflows",

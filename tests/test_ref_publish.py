@@ -575,13 +575,15 @@ def test_credential_env_keeps_loopback_proxy_and_ca_bundle(monkeypatch) -> None:
         ("https_proxy", "evil.example:1"),
         ("HTTPS_PROXY", "http://127.0.0.1.evil.example:1055"),
         ("HTTPS_PROXY", "http://user@evil.example:1055"),
+        ("HTTPS_PROXY", "http://evil.example\\@127.0.0.1:1055"),
+        ("HTTPS_PROXY", "http://127.0.0.1:1055 evil"),
     ],
 )
 def test_credential_env_refuses_a_non_loopback_proxy(
     monkeypatch, name: str, value: str
 ) -> None:
     monkeypatch.setenv(name, value)
-    with pytest.raises(rp.Refused, match="non-loopback proxy"):
+    with pytest.raises(rp.Refused, match="proxy"):
         rp._sanitized_env()
 
 
@@ -627,7 +629,7 @@ def test_publish_refuses_a_pattern_it_cannot_interpret() -> None:
         graphql=(
             0,
             '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},'
-            '"nodes":[{"pattern":"g[1-proof"}]}}}}',
+            '"nodes":[{"pattern":"g[[:alpha:]]-proof"}]}}}}',
             "",
         )
     )
@@ -648,3 +650,5 @@ def test_publish_checks_every_commit_in_the_range_for_ci_paths() -> None:
     log = next(c for c in run.calls if "log" in c)
     assert f"refs/proof-publish/{os.getpid()}..{SHA}" in log
     assert log[-3:] == ["--", ".github/workflows", ".github/actions"]
+    # A pathspec simplifies history: without --full-history a merge of an add-then-revert branch hides it.
+    assert "--full-history" in log
