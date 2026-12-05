@@ -56,6 +56,7 @@ hosts, Linux containers, and macOS VMs.
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
+- **Harness config:** harness settings, env vars and feature flags change only through mise-managed assets; live edits are drift (dotfiles-v2 `docs/harness-config.md`, check `harness-config-drift`).
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
   (`mise run doctor:explain mcp-policy`).
 - **Schemas and verification:** Declare public `$schema` / `#:schema` headers on
