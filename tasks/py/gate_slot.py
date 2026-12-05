@@ -1150,7 +1150,7 @@ def _gh_reason(rest: list[str]) -> str | None:
 
 def publish_reason(cmd: list[str]) -> str | None:
     """Why this payload publishes refs (git push family, gh release/workflow/secret/admin merge, gh api writes), or
-    None. Exactly `mise run pr:ship ...` or `mise run pr:finish ...` is the sanctioned publisher and is exempt."""
+    None. Exactly the `pr:ship` or `pr:finish` mise task (reached through the launcher) is the sanctioned publisher and is exempt."""
     probe = cmd
     if len(probe) >= 3 and probe[1] in ("-C", "--cd") and not probe[2].startswith("-"):
         probe = [probe[0], *probe[3:]]
@@ -1187,8 +1187,8 @@ def main(argv: list[str] | None = None) -> int:
         if why is not None:
             die(
                 EX_PUBLISH,
-                f"refusing a payload that publishes refs ({why}); only `mise run pr:ship` and "
-                "`mise run pr:finish` publish",
+                f"refusing a payload that publishes refs ({why}); only `~/.local/bin/dotfiles-sanctioned pr:ship` and "
+                "`~/.local/bin/dotfiles-sanctioned pr:finish` publish",
             )
         if shutil.which(args.cmd[0]) is None:
             die(127, f"command not found: {args.cmd[0]}")

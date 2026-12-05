@@ -21,4 +21,5 @@ allow	git -c core.hooksPath=/dev/null fetch origin main
 allow	git config --get core.hooksPath
 allow	git config --list
 allow	mise run pr:ship --title x --body-file /tmp/b.md
+allow	~/.local/bin/dotfiles-sanctioned pr:ship --title x --body-file /tmp/b.md
 allow	git config --global alias.st status

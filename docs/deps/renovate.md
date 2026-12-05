@@ -69,7 +69,7 @@ independent Stage 1 review or Stage 2 verification receipts that `pr:ship`
 requires for that exact commit. If the receipt gate stops the first
 `--apply --ship` run, keep the printed worktree and PR body, complete the
 receipt steps in the [shipping protocol](../pr-shipping-protocol.md#steps), then
-resume from that same worktree with `MISE_YES=1 mise run gate:slot -- mise run pr:ship --title "chore(deps): update selected dependencies" --body-file <printed-pr-body-path> </dev/null`.
+resume from that same worktree with `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "chore(deps): update selected dependencies" --body-file <printed-pr-body-path> </dev/null`.
 Each `--apply` starts a new batch. If a run stops in `pending-commit`, do not
 start another batch. The JSON summary records the existing `branch`, expected
 parent `head`, and accepted `index_tree`. In that worktree, confirm
