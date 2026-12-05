@@ -58,6 +58,12 @@ class Target(BaseModel):
     A live file path relative to the home directory, written as `mise dot status` prints it.
     """
     format: Literal["json"]
+    config_dir_env: Annotated[StrictStr | None, Field(pattern="^[A-Z][A-Z0-9_]*$")] = (
+        None
+    )
+    """
+    Environment variable that relocates this file: when set to a directory under HOME, the harness reads <dir>/<basename of file> instead (Claude Code's CLAUDE_CONFIG_DIR moves .claude.json). Allowlist, deferred and shadowed_by entries keep using `file`.
+    """
     govern: Literal["all"] | Govern
     """
     `all` governs every top-level key; a list governs only those top-level keys (the rest of the file is harness-written state).

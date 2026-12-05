@@ -245,3 +245,22 @@ def test_deferred_keys_print_as_warn_with_layer(tmp_path, monkeypatch, capsys):
         f"harness-config-drift: WARN {S}: theme (deferred to G32-2)"
         in capsys.readouterr().out
     )
+
+
+def test_config_dir_env_relocates_the_claude_state_file(tmp_path):
+    settings = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    settings["enabledPlugins"] = {"p@m": True}
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, settings, claude_json={"theme": "x"}
+    )
+    manifest["targets"][1]["config_dir_env"] = "CLAUDE_CONFIG_DIR"
+    moved = home / ".claude/.claude.json"
+    moved.write_text(json.dumps({"diffTool": "auto"}))
+    manifest["targets"][1]["govern"] = ["theme", "verbose", "diffTool"]
+    env = {"CLAUDE_CONFIG_DIR": str(home / ".claude")}
+    failures, _ = hcd.check(home, status, manifest, reviewer, env=env)
+    # The relocated file is the one walked: its unrendered diffTool fails, the ignored ~/.claude.json does not.
+    assert failures == [f"unowned {G}: diffTool"]
+    assert hcd.check(home, status, manifest, reviewer, env={})[0] == [
+        f"unowned {G}: theme"
+    ]

@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -201,10 +202,33 @@ def dot_status(home: Path) -> dict:
         raise DriftError(f"`mise dot status --json` printed no JSON: {exc}") from exc
 
 
+def physical_file(target: dict, home: Path, env: Mapping[str, str]) -> str:
+    """The `~/`-relative path the harness really reads for `target` (its config_dir_env may relocate it)."""
+    file = target["file"]
+    var = target.get("config_dir_env")
+    moved = env.get(var) if var else None
+    if not moved:
+        return file
+    try:
+        rel = Path(moved).resolve().relative_to(home.resolve())
+    except ValueError as exc:
+        raise DriftError(
+            f"{var}={moved} is outside HOME; the check cannot map {file} onto it"
+        ) from exc
+    return "~/" + str(rel / Path(file).name) if str(rel) != "." else file
+
+
 def check(
-    home: Path, status: dict, manifest: dict, reviewer: dict, *, verbose: bool = False
+    home: Path,
+    status: dict,
+    manifest: dict,
+    reviewer: dict,
+    *,
+    verbose: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return (failures, notes)."""
+    env = os.environ if env is None else env
     failures: list[str] = []
     notes: list[str] = []
     allowlist = manifest.get("allowlist", [])
@@ -219,9 +243,10 @@ def check(
     owned_by_file: dict[str, Owned] = {}
     for target in manifest["targets"]:
         file = target["file"]
+        real = physical_file(target, home, env)
         owned: Owned = owned_by_file.setdefault(file, {})
         for edit in edits:
-            if edit.get("path") != file:
+            if edit.get("path") != real:
                 continue
             name = edit.get("edit", "?")
             if not str(name).startswith("merge"):
@@ -249,7 +274,7 @@ def check(
             for key in shadow["keys"]:
                 if other.get(key) is not None:
                     add_owned(owned, {key: True})
-        live_path = home / file[2:]
+        live_path = home / real[2:]
         if not live_path.exists():
             continue
         live = _load_json(live_path)

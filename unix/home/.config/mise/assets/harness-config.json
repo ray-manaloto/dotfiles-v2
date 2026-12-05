@@ -12,6 +12,7 @@
       "harness": "claude",
       "file": "~/.claude.json",
       "format": "json",
+      "config_dir_env": "CLAUDE_CONFIG_DIR",
       "govern": [
         "autoConnectIde",
         "autoInstallIdeExtension",

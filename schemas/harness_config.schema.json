@@ -65,6 +65,11 @@
         "format": {
           "enum": ["json"]
         },
+        "config_dir_env": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "description": "Environment variable that relocates this file: when set to a directory under HOME, the harness reads <dir>/<basename of file> instead (Claude Code's CLAUDE_CONFIG_DIR moves .claude.json). Allowlist, deferred and shadowed_by entries keep using `file`."
+        },
         "govern": {
           "description": "`all` governs every top-level key; a list governs only those top-level keys (the rest of the file is harness-written state).",
           "oneOf": [
