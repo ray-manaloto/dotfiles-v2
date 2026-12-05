@@ -321,8 +321,10 @@ def test_prune_keeps_recent_exports_for_long_running_tasks(
     assert first.exists()
     assert len(list((home / ".local/share/dotfiles-v2/trusted/exports").iterdir())) == 6
     old = time.time() - 3 * 24 * 3600
+    os.utime(first, (old, old))  # the oldest of all
     for path in first.parent.iterdir():
-        os.utime(path, (old, old))
+        if path != first:
+            os.utime(path, (old + 3600, old + 3600))
     _commit(origin, {"data/allow.json": '{"v": 7}\n'}, "c7")
     _export(origin, home)
     assert not first.exists()
