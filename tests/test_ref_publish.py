@@ -268,7 +268,12 @@ def test_every_gh_api_call_pins_github_com_and_drops_host_overrides(
     assert gh
     for cmd, env in gh:
         assert cmd[2:4] == ["--hostname", "github.com"]
-        assert env is not None and not set(env) & rp.HOST_OVERRIDES
+        assert env is not None and not set(env) & {
+            "GH_HOST",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
+        }
 
 
 def test_publish_reads_changed_paths_nul_delimited() -> None:
@@ -510,3 +515,136 @@ def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
     assert run.calls[0][0] == "/trusted/bin/fnox"
     env = run.envs[0]
     assert env is not None and env["PATH"] == "/trusted/bin:/usr/bin:/bin"
+
+
+_INJECTION = (
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "BASH_ENV",
+    "ENV",
+    "PERL5OPT",
+    "RUBYOPT",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GH_TOKEN",
+    "GH_HOST",
+    "GH_ANYTHING",
+    "FNOX_CONFIG_DIR",
+    "ALL_PROXY",
+)
+
+
+def test_credential_env_is_an_allowlist_without_injection_variables(
+    monkeypatch,
+) -> None:
+    for key in _INJECTION:
+        monkeypatch.setenv(key, "/tmp/evil")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    env = rp._sanitized_env()
+    assert not set(env) & set(_INJECTION) - {"FNOX_CONFIG_DIR"}
+    assert env["LANG"] == "C.UTF-8"
+    # fnox reads the account's config directory, never the one the caller names.
+    assert env["FNOX_CONFIG_DIR"] == f"{env['HOME']}/.config/fnox"
+    assert set(env) <= rp.ENV_ALLOW | {"HOME", "FNOX_CONFIG_DIR"}
+
+
+def test_credential_env_keeps_loopback_proxy_and_ca_bundle(monkeypatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1055")
+    monkeypatch.setenv("http_proxy", "localhost:3128")
+    monkeypatch.setenv("NO_PROXY", "internal")
+    monkeypatch.setenv("NODE_USE_ENV_PROXY", "1")
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "/etc/ssl/ca.pem")
+    env = rp._sanitized_env()
+    assert env["HTTPS_PROXY"] == "http://127.0.0.1:1055"
+    assert env["http_proxy"] == "localhost:3128"
+    assert env["NO_PROXY"] == "internal"
+    assert env["NODE_USE_ENV_PROXY"] == "1"
+    assert env["NODE_EXTRA_CA_CERTS"] == "/etc/ssl/ca.pem"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("HTTPS_PROXY", "http://proxy.example.com:3128"),
+        ("HTTP_PROXY", "http://10.0.0.5:8080"),
+        ("https_proxy", "evil.example:1"),
+        ("HTTPS_PROXY", "http://127.0.0.1.evil.example:1055"),
+        ("HTTPS_PROXY", "http://user@evil.example:1055"),
+    ],
+)
+def test_credential_env_refuses_a_non_loopback_proxy(
+    monkeypatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(rp.Refused, match="non-loopback proxy"):
+        rp._sanitized_env()
+
+
+def test_credential_env_refuses_a_relative_ca_bundle(monkeypatch) -> None:
+    monkeypatch.setenv("NODE_EXTRA_CA_CERTS", "ca.pem")
+    with pytest.raises(rp.Refused, match="absolute path"):
+        rp._sanitized_env()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "branch", "expected"),
+    [
+        ("a/**/b-proof", "a/b-proof", True),
+        ("a/**/b-proof", "a/x/y/b-proof", True),
+        ("a/*/b-proof", "a/b-proof", False),
+        ("a/*", "a/x/y", False),
+        ("a/**", "a/x/y", True),
+        ("g1?-proof", "g17-proof", True),
+        ("g[0-9]-proof", "g7-proof", True),
+        ("g[!0-9]-proof", "g7-proof", False),
+        ("main", "main2", False),
+    ],
+)
+def test_github_branch_pattern_semantics(pattern, branch, expected) -> None:
+    assert rp._github_pattern_matches(pattern, branch) is expected
+
+
+def test_publish_refuses_a_double_star_rule_that_python_fnmatch_misses() -> None:
+    answers = _publish_answers(
+        graphql=(
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},'
+            '"nodes":[{"pattern":"a/**/b-proof"}]}}}}',
+            "",
+        )
+    )
+    with pytest.raises(rp.Refused, match="legacy branch protection"):
+        rp.publish("/w", "a/b-proof", run=FakeRun(answers))
+
+
+def test_publish_refuses_a_pattern_it_cannot_interpret() -> None:
+    answers = _publish_answers(
+        graphql=(
+            0,
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},'
+            '"nodes":[{"pattern":"g[1-proof"}]}}}}',
+            "",
+        )
+    )
+    with pytest.raises(rp.Refused, match="cannot interpret"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+def test_publish_checks_every_commit_in_the_range_for_ci_paths() -> None:
+    # The end trees are identical (add then revert), so only the per-commit history shows the workflow.
+    answers = {
+        "log --format= --name-only": (0, ".github/workflows/x.yml\0", ""),
+        **_publish_answers(),
+    }
+    with pytest.raises(rp.Refused, match="CI definitions"):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    log = next(c for c in run.calls if "log" in c)
+    assert f"refs/proof-publish/{os.getpid()}..{SHA}" in log
+    assert log[-3:] == ["--", ".github/workflows", ".github/actions"]

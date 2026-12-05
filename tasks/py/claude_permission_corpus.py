@@ -429,8 +429,14 @@ SANCTIONED_SAMPLES = (
 )
 
 
-def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
-    """The live settings file must carry every managed permission rule (deny beats allow, so a stale deny hurts)."""
+def live_drift_errors(
+    live_label: str, live: dict, managed: dict, corpus: dict | None = None
+) -> list[str]:
+    """The live settings file must carry every managed permission rule (deny beats allow, so a stale deny hurts).
+
+    With `corpus`, every corpus row (the whole read-only allow set, not only the publish samples), the generated
+    push forms and the known gaps are re-evaluated against the live rules too.
+    """
     errors = []
     found = live.get("permissions")
     live_perm: dict = found if isinstance(found, dict) else {}
@@ -453,6 +459,9 @@ def live_drift_errors(live_label: str, live: dict, managed: dict) -> list[str]:
         if verdict(live_perm, sample) != "allow"
     )
     errors.extend(unanchored_deny_errors(live_label, live_perm))
+    if corpus is not None:
+        errors.extend(corpus_errors(live_label, live_perm, corpus))
+        errors.extend(known_gap_errors(live_label, live_perm, corpus))
     return errors
 
 

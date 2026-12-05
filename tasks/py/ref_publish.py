@@ -23,10 +23,12 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = REPO_ROOT / "unix/home/.config/mise/assets/release-tag-allowlist.json"
-FNOX_AGENTS_REL = ".config/fnox/agents.toml"
+FNOX_CONFIG_DIR_REL = ".config/fnox"
+FNOX_AGENTS_REL = f"{FNOX_CONFIG_DIR_REL}/agents.toml"
 
 PROOF_BRANCH = re.compile(r"[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*-proof")
 REMOTE_URL = re.compile(
@@ -38,16 +40,32 @@ SCOPED_CONFIG = re.compile(
     r"^(credential\.|core\.sshcommand$|core\.hookspath$|http\.|https\.|url\.|include\.|includeif\.|"
     r"remote\.origin\.(proxy|pushurl|url|receivepack)$)"
 )
-HOST_OVERRIDES = {
-    "GH_CONFIG_DIR",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "GH_HOST",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-}
+# The credential-bearing subprocess environment is built from scratch: only these names pass through, so no
+# loader (LD_*, DYLD_*), interpreter (PYTHON*, NODE_OPTIONS, NODE_PATH, PERL5*, RUBY*), shell (BASH_ENV, ENV),
+# askpass (GIT_ASKPASS, SSH_ASKPASS) or GH_* variable inherited from the caller ever reaches fnox, gh or git.
+ENV_ALLOW = frozenset(
+    {
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "TERM",
+        "TZ",
+        "TMPDIR",
+        "SSH_AUTH_SOCK",
+        "PATH",
+        "MISE_YES",
+    }
+)
+# Env 2-4 guests reach github.com through the local Tailscale proxy and Node needs its CA bundle, so these
+# pass through, but every proxy URL must be loopback (a remote proxy would see the credential's traffic).
+PROXY_URL_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")
+PROXY_PASSTHROUGH = frozenset(
+    {"NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS"}
+)
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -102,18 +120,41 @@ def repository_of(remote_url: str) -> str:
     return match.group(1)
 
 
+def _loopback_proxy(name: str, value: str) -> None:
+    """Refuse a proxy URL that does not point at this machine."""
+    parsed = urlsplit(value if "://" in value else f"//{value}")
+    try:
+        host = (parsed.hostname or "").lower()
+        parsed.port  # noqa: B018 - validates the port
+    except ValueError as exc:
+        raise Refused(f"{name} is not a valid proxy URL") from exc
+    if host not in LOOPBACK_HOSTS:
+        raise Refused(
+            f"{name} points at a non-loopback proxy ({host or 'no host'}); the credential-bearing tools "
+            "accept only a local proxy such as http://127.0.0.1:1055"
+        )
+
+
 def _sanitized_env() -> dict[str, str]:
-    """Environment for every git/gh call: no GIT_* or HK* redirects, no XDG config, HOME pinned to the account."""
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("GIT_", "HK_", "HK="))
-        and k not in {"HK", "XDG_CONFIG_HOME"} | HOST_OVERRIDES
-    }
+    """Environment for every git/gh/fnox call, built from an allowlist with HOME pinned to the account."""
+    env = {k: v for k, v in os.environ.items() if k in ENV_ALLOW}
+    for name in PROXY_URL_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            _loopback_proxy(name, value)
+            env[name] = value
+    for name in PROXY_PASSTHROUGH:
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    ca = env.get("NODE_EXTRA_CA_CERTS")
+    if ca is not None and not os.path.isabs(ca):
+        raise Refused("NODE_EXTRA_CA_CERTS must be an absolute path")
     try:
         env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     except KeyError as exc:
         raise Refused("cannot resolve the account home directory") from exc
+    # fnox reads its leases from the account's config directory, never one the caller names.
+    env["FNOX_CONFIG_DIR"] = f"{env['HOME']}/{FNOX_CONFIG_DIR_REL}"
     return env
 
 
@@ -170,6 +211,49 @@ def _pin_host(cmd: Sequence[str]) -> list[str]:
     if cmd[:2] == ["gh", "api"] and "--hostname" not in cmd:
         cmd[2:2] = ["--hostname", GITHUB_HOST]
     return cmd
+
+
+def _github_pattern_matches(pattern: str, branch: str) -> bool:
+    """Match a branch name against a GitHub branch protection pattern (fnmatch with FNM_PATHNAME)."""
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        c = pattern[i]
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+            continue
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "\\" and i + 1 < len(pattern):
+            i += 1
+            out.append(re.escape(pattern[i]))
+        elif c == "[":
+            end = pattern.find("]", i + 2)
+            if end == -1:
+                raise Refused(
+                    f"cannot interpret the legacy branch protection pattern {pattern!r} (fail closed)"
+                )
+            body = pattern[i + 1 : end]
+            if body[:1] in {"!", "^"}:
+                body = "^" + body[1:]
+            out.append(f"[{body.replace(chr(92), chr(92) * 2)}]")
+            i = end
+        else:
+            out.append(re.escape(c))
+        i += 1
+    try:
+        return re.fullmatch("".join(out), branch) is not None
+    except re.error as exc:
+        raise Refused(
+            f"cannot interpret the legacy branch protection pattern {pattern!r} (fail closed)"
+        ) from exc
 
 
 def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
@@ -256,9 +340,13 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         raise Refused(
             f"cannot read legacy branch protection rules on {repo} (fail closed): {legacy.stderr.strip()[:200]}"
         )
-    # Python's `*` also crosses `/`, GitHub's does not: this can only over-match, which refuses (fail safe).
+    # GitHub patterns use fnmatch with FNM_PATHNAME (`*` stops at `/`, `**` crosses it, `**/` may match no
+    # directory); Python's `fnmatch` also crosses `/` but misses `a/**/b` for `a/b`. Refusing when either
+    # matches only ever over-matches, which fails safe; an unreadable pattern refuses too.
     for pattern in patterns:
-        if fnmatch.fnmatchcase(branch, pattern):
+        if _github_pattern_matches(pattern, branch) or fnmatch.fnmatchcase(
+            branch, pattern
+        ):
             raise Refused(
                 f"{branch!r} matches the legacy branch protection rule {pattern!r} on {repo}"
             )
@@ -301,6 +389,29 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
             ]
         ).stdout.split("\0")
         if t
+    ]
+    # An add-then-revert history leaves identical end trees, yet the intermediate commit's push would run the
+    # workflow with repo secrets; so every commit in the range is checked too (-c keeps merges from main quiet).
+    touched += [
+        t.strip("\n")
+        for t in run(
+            [
+                "git",
+                "-C",
+                top,
+                "log",
+                "--format=",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "-c",
+                f"{base_ref}..{head}",
+                "--",
+                ".github/workflows",
+                ".github/actions",
+            ]
+        ).stdout.split("\0")
+        if t.strip("\n")
     ]
     run(["git", "-C", top, "update-ref", "-d", base_ref], check=False)
     risky = [

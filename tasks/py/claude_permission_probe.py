@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,8 +69,8 @@ class ProbeError(Exception):
     """claude could not be run or exited unsuccessfully; the probe proves nothing."""
 
 
-def _results(stream: str) -> dict[str, bool]:
-    """Map each Bash command to True when the engine refused it.
+def _results(stream: str) -> list[tuple[str, bool | None]]:
+    """Every Bash call in the stream, in order, as (command, refused); refused is None when no result arrived.
 
     A refusal is only a tool use that the stream's structured `permission_denials` lists (the `result` event
     names the denied `tool_use_id`); error text such as EACCES or "permission denied" proves nothing.
@@ -117,18 +118,48 @@ def _results(stream: str) -> dict[str, bool]:
     if commands and not saw_result:
         # Without the final result event no denial can be seen, so a refused command would read as a run.
         raise ProbeError("the stream has no result event with permission_denials")
-    refused: dict[str, bool] = {}
+    calls: list[tuple[str, bool | None]] = []
     for tool_id, command in commands.items():
         if tool_id in denied_ids:
-            refused[command] = True
+            calls.append((command, True))
         elif tool_id in ran:
-            refused[command] = False
-    return refused
+            calls.append((command, False))
+        else:
+            calls.append((command, None))
+    return calls
+
+
+def call_errors(
+    name: str, rows: list[dict], calls: list[tuple[str, bool | None]]
+) -> list[str]:
+    """The model must make exactly one Bash call per requested row with the exact command text.
+
+    An extra, missing, modified or repeated call (or one without a result) means a verdict could belong to
+    a different command than the row it is compared with.
+    """
+    want = Counter(str(r["command"]) for r in rows)
+    got = Counter(command for command, _ in calls)
+    errors = [
+        f"[{name}] expected {want[c]} call(s) but saw {got[c]}: {c}"
+        for c in want
+        if got[c] != want[c]
+    ]
+    errors += [
+        f"[{name}] unexpected call (not a requested row): {c}"
+        for c in got
+        if c not in want
+    ]
+    errors += [
+        f"[{name}] no tool result arrived for: {command}"
+        for command, refused in calls
+        if refused is None
+    ]
+    return errors
 
 
 def _run(
     settings: dict, rows: list[dict], mode: str, workdir: Path, model: str
-) -> dict[str, bool]:
+) -> list[tuple[str, bool | None]]:
     settings_file = workdir / "settings.json"
     home = workdir / "home"
     home.mkdir(exist_ok=True)
@@ -266,20 +297,22 @@ def main(argv: list[str] | None = None) -> int:
             passes.append(("auto", {"permissions": only}, "auto", sanctioned))
         for name, settings, mode, probe_rows in passes:
             try:
-                refused = _run(settings, probe_rows, mode, work, args.model)
+                calls = _run(settings, probe_rows, mode, work, args.model)
             except ProbeError as exc:
                 sys.stderr.write(f"claude-permission-probe: {name} pass: {exc}\n")
                 return 2
-            if not refused:
+            if not calls:
                 sys.stderr.write(
                     f"claude-permission-probe: {name} pass produced no tool results (is claude signed in?)\n"
                 )
                 return 2
+            call_failures = call_errors(name, probe_rows, calls)
+            if call_failures:
+                failures.extend(call_failures)
+                continue
+            refused = dict(calls)
             for row in probe_rows:
                 command, expected = row["command"], row["verdict"]
-                if command not in refused:
-                    failures.append(f"[{name}] not executed by the model: {command}")
-                    continue
                 blocked = refused[command]
                 if name == "deny":
                     want_blocked = expected in {"deny", "ask"}

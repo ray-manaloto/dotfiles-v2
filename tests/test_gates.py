@@ -2670,7 +2670,7 @@ def test_claude_probe_counts_only_bash_tool_results_and_fails_on_run_errors(
             ),
         ]
     )
-    assert probe._results(stream) == {"git push": True}
+    assert probe._results(stream) == [("git push", True)]
     # Error text alone is never a refusal: an allowed command that hits EACCES ran, and "permission" or
     # "needs approval" in a result without a structured denial proves nothing about the engine.
     eacces = "\n".join(
@@ -2683,7 +2683,15 @@ def test_claude_probe_counts_only_bash_tool_results_and_fails_on_run_errors(
             json.dumps({"type": "result", "permission_denials": []}),
         ]
     )
-    assert probe._results(eacces) == {"cat /root/x": False, "ls": False}
+    assert probe._results(eacces) == [("cat /root/x", False), ("ls", False)]
+    # One exact Bash call per row: an extra, missing, modified, repeated or unresolved call fails.
+    rows = [{"command": "a"}, {"command": "b"}]
+    assert probe.call_errors("p", rows, [("a", False), ("b", True)]) == []
+    assert probe.call_errors("p", rows, [("a", False), ("a", False), ("b", True)])
+    assert probe.call_errors("p", rows, [("a", False)])
+    assert probe.call_errors("p", rows, [("a", False), ("b ", True)])
+    assert probe.call_errors("p", rows, [("a", False), ("b", True), ("c", False)])
+    assert probe.call_errors("p", rows, [("a", False), ("b", None)])
     # Without the final result event a refusal would read as a run, so the stream is rejected.
     with pytest.raises(probe.ProbeError, match="no result event"):
         probe._results("\n".join(eacces.splitlines()[:2]))
@@ -2721,6 +2729,18 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     assert any("opens with `*`" in e for e in errors)
     assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
     assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
+    # With the corpus, a live ask that blocks a read-only row is reported even when the publish samples pass.
+    real = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    corpus = lib.load_corpus(Path(__file__).resolve().parents[1])
+    assert lib.live_drift_errors("l", {"permissions": real}, real, corpus) == []
+    blocked = {**real, "ask": [*real.get("ask", []), "Bash(gh run list *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": blocked}, real, corpus)
+    assert any("should be allow" in e and "gh run list" in e for e in errors)
     # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
     overridden = {**managed, "ask": ["Bash(mise run pr:ship *)"]}
     errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)

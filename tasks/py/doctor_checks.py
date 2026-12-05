@@ -6945,12 +6945,8 @@ def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
             f"claude-permission-drift: cannot compare live Claude permissions: {exc}"
         ], ""
     label = "~/.claude/settings.json"
-    live_perm = live.get("permissions")
-    errors = lib.live_drift_errors(label, live, managed)
-    # Presence is not enough: a stray live ask or deny beats an allow, so evaluate the corpus on the live rules too.
-    errors += lib.corpus_errors(
-        label, live_perm if isinstance(live_perm, dict) else {}, corpus
-    )
+    # Presence is not enough: a stray live ask or deny beats an allow, so the whole corpus is evaluated on the live rules.
+    errors = lib.live_drift_errors(label, live, managed, corpus)
     return list(dict.fromkeys(errors)), (
         "live Claude permissions carry every managed rule and the sanctioned publish allows"
     )
