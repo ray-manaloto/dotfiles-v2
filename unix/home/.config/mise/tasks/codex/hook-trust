@@ -2,6 +2,7 @@
 #MISE description="Inspect Codex user and plugin hook trust, or repair plugin trust via native hooks/list RPC"
 #USAGE flag "--check" help="Read-only inspection of enabled user hooks and plugin trust (default)"
 #USAGE flag "--repair" help="Upsert missing/modified trusted_hash + trusted_content_hash and prune orphaned entries"
+#USAGE flag "--trust-managed-user-hooks" help="With --repair (guest bootstrap): also trust the repo-managed user hooks in hooks.json (dcg, heredoc hint, learn)"
 #USAGE flag "--stale-sessions" help="Read-only: list running Codex sessions started before the last trust change (they need a restart)"
 #USAGE flag "--json" help="Emit CodexTrustResponse JSON"
 #USAGE flag "--cwd <path>" help="Working directory passed to Codex hooks/list"
@@ -29,6 +30,7 @@ fi
 args=(hook-trust)
 [[ ${usage_check:-true} == "true" ]] && args+=(--check)
 [[ ${usage_repair:-false} == "true" ]] && args+=(--repair)
+[[ ${usage_trust_managed_user_hooks:-false} == "true" ]] && args+=(--trust-managed-user-hooks)
 [[ ${usage_stale_sessions:-false} == "true" ]] && args+=(--stale-sessions)
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ -n ${usage_cwd:-} ]] && args+=(--cwd "${usage_cwd}")
