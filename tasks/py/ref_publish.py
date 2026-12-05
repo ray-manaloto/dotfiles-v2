@@ -188,7 +188,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
             "graphql",
             "-f",
             "query=query($o:String!,$n:String!){repository(owner:$o,name:$n){"
-            "branchProtectionRules(first:100){nodes{pattern}}}}",
+            "branchProtectionRules(first:100){pageInfo{hasNextPage}nodes{pattern}}}}",
             "-f",
             f"o={repo.split('/', 1)[0]}",
             "-f",
@@ -197,16 +197,19 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         check=False,
     )
     try:
-        nodes = json.loads(legacy.stdout)["data"]["repository"][
+        rules_page = json.loads(legacy.stdout)["data"]["repository"][
             "branchProtectionRules"
-        ]["nodes"]
-        patterns = [str(n["pattern"]) for n in nodes]
+        ]
+        patterns = [str(n["pattern"]) for n in rules_page["nodes"]]
+        if rules_page["pageInfo"]["hasNextPage"]:
+            patterns = None  # more than 100 rules: coverage unknown
     except ValueError, KeyError, TypeError:
         patterns = None
     if legacy.returncode != 0 or patterns is None:
         raise Refused(
             f"cannot read legacy branch protection rules on {repo} (fail closed): {legacy.stderr.strip()[:200]}"
         )
+    # Python's `*` also crosses `/`, GitHub's does not: this can only over-match, which refuses (fail safe).
     for pattern in patterns:
         if fnmatch.fnmatchcase(branch, pattern):
             raise Refused(
@@ -220,7 +223,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
             "this checkout sets a local core.hooksPath; proof:publish keeps the pre-push hooks on and refuses to run"
         )
     # Fetch into a private ref (not FETCH_HEAD, which any concurrent fetch in this worktree overwrites).
-    base_ref = "refs/proof-publish/base"
+    base_ref = f"refs/proof-publish/{os.getpid()}"
     run(
         [
             "git",
@@ -252,6 +255,7 @@ def publish(worktree: str, branch: str, *, run: Runner = _run) -> str:
         ).stdout.split("\0")
         if t
     ]
+    run(["git", "-C", top, "update-ref", "-d", base_ref], check=False)
     risky = [
         t for t in touched if t.startswith((".github/workflows/", ".github/actions/"))
     ]

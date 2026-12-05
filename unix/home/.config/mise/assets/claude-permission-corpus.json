@@ -338,6 +338,18 @@
       "verdict": "free"
     },
     {
+      "command": "env /usr/bin/git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "env FOO=1 /usr/bin/git -C /x push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise x node@22 -- git push origin topic",
+      "verdict": "deny"
+    },
+    {
       "command": "env --unset=FOO git push origin x",
       "verdict": "deny"
     },

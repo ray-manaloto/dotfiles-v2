@@ -55,7 +55,7 @@ def _publish_answers(**over):
         "--git-path hooks/pre-push": (0, f"{HOOK}\n", ""),
         "graphql": (
             0,
-            '{"data":{"repository":{"branchProtectionRules":{"nodes":[]}}}}',
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"main"}]}}}}',
             "",
         ),
         "/rules/branches/": (0, "[]", ""),
@@ -241,7 +241,7 @@ def test_publish_compares_ci_trees_against_the_fetched_default_tip() -> None:
     run = FakeRun(_publish_answers())
     rp.publish("/w", "g17-proof", run=run)
     diff = next(c for c in run.calls if "--no-renames" in c)
-    assert "refs/proof-publish/base" in diff and SHA in diff
+    assert f"refs/proof-publish/{os.getpid()}" in diff and SHA in diff
     assert not any("..." in part for part in diff)
     assert diff[-3:] == ["--", ".github/workflows", ".github/actions"]
 
@@ -390,7 +390,7 @@ def test_publish_refuses_when_ruleset_lookup_fails_even_with_404() -> None:
     [
         (
             0,
-            '{"data":{"repository":{"branchProtectionRules":{"nodes":[{"pattern":"*-proof"}]}}}}',
+            '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"*-proof"}]}}}}',
             "",
         ),
     ],
@@ -404,3 +404,13 @@ def test_publish_refuses_a_branch_matching_a_legacy_protection_pattern(graphql) 
 def test_publish_fails_closed_when_legacy_protection_is_unreadable(graphql) -> None:
     with pytest.raises(rp.Refused, match="fail closed"):
         rp.publish("/w", "g17-proof", run=FakeRun(_publish_answers(graphql=graphql)))
+
+
+def test_publish_fails_closed_when_there_are_more_than_one_page_of_legacy_rules() -> (
+    None
+):
+    page = '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":true},"nodes":[]}}}}'
+    with pytest.raises(rp.Refused, match="fail closed"):
+        rp.publish(
+            "/w", "g17-proof", run=FakeRun(_publish_answers(graphql=(0, page, "")))
+        )
