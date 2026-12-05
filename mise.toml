@@ -34,6 +34,8 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
+# dotfiles-sanctioned runs tasks from a pinned copy of origin/main; the caller worktree is the task cwd (data).
+dir = "{{ get_env(name='DOTFILES_CALLER_DIR', default=config_root) }}"
 
 [tasks."py:codegen"]
 description = "Generate Pydantic v2 models from schemas/**/*.schema.json (or verify with --check)"
