@@ -456,6 +456,8 @@ SANCTIONED_SAMPLES = (
     "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /w --branch g17-proof",
     "~/.local/bin/dotfiles-sanctioned release:tag --repo shipkit --tag v1.0.0",
     "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow ci.yml",
+    "~/.local/bin/dotfiles-sanctioned gh:reply --pr 5 --comment-id 9 --body-file /tmp/reply.md",
+    "~/.local/bin/dotfiles-sanctioned gh:reply --issue 5 --body-file /tmp/reply.md",
 )
 
 # Retired prompt-free forms: a live allow that still admits one resolves sanctioned tasks from the caller worktree.
@@ -465,6 +467,7 @@ RETIRED_SAMPLES = (
     "mise run proof:publish --worktree /w",
     "mise run release:tag --repo r --tag v1",
     "mise run gh:dispatch --workflow ci.yml",
+    "mise run gh:reply --issue 5 --body-file /tmp/reply.md",
     "mise run gate:slot -- mise run pr:ship --title t",
 )
 

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "pattern": "^update-alternatives: warning: skip creation of /usr/share/man/",
+      "reason": "Man pages are excluded from the minimized Ubuntu image, so the alternatives' man-page links have no target (dpkg path-exclude); upstream behaviour."
+    },
+    {
+      "pattern": "^rehash: warning: skipping ca-certificates\\.crt, it does not contain exactly one certificate or CRL",
+      "reason": "OpenSSL c_rehash skips the multi-certificate ca-certificates.crt bundle; upstream behaviour of ca-certificates."
+    },
+    {
+      "pattern": "^useradd: Warning: missing or non-executable shell '/usr/bin/zsh'",
+      "reason": "mise bootstrap applies the accounts phase before the apt packages phase, so zsh is not installed yet when dev is created; the shell exists before any login."
+    }
+  ]
+}

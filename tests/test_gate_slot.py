@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -545,17 +546,84 @@ def test_blocked_grant_audit_append_times_out_and_releases_lane(tmp_path: Path) 
     assert not busy(slots / "s1.lock")
 
 
-def test_grant_expiry_while_audit_append_waits_prevents_command(tmp_path: Path) -> None:
+class _Clock:
+    """The gate module's `time`, with a settable wall clock and a hook that fires on every sleep."""
+
+    def __init__(self, on_sleep) -> None:
+        self.offset = 0.0
+        self.on_sleep = on_sleep
+
+    def time(self) -> float:
+        return time.time() + self.offset
+
+    def sleep(self, seconds: float) -> None:
+        self.on_sleep()
+        time.sleep(seconds)
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+def test_grant_expiry_while_audit_append_waits_prevents_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Expire the grant by moving a fake wall clock, once the writer is provably blocked on the ledger lock.
+
+    The old form raced real time twice: a 2 s grant could expire before a slow child was admitted, and the ledger
+    could be rewritten in the few milliseconds between the child taking a lane and re-checking admission."""
+    mod = load_module("gate_slot")
+    slots = tmp_path / "slots"
+    assert gate(slots, 5, *grant_args()).returncode == 0
+    for key, value in env_for(slots, 5).items():
+        if key.startswith("DOTFILES_GATE"):
+            monkeypatch.setenv(key, value)
+    ledger = slots / "bypass-grants.jsonl"
+    granted = mod.active_grant(slots)
+    assert granted is not None
+    before = ledger.read_bytes()
+    blocked = threading.Event()
+    clock = _Clock(blocked.set)
+    monkeypatch.setattr(mod, "time", clock)
+    outcome: list[BaseException] = []
+
+    def append() -> None:
+        try:
+            mod.append_line(
+                ledger,
+                {"label": "test-plan"},
+                deadline=time.monotonic() + 30,
+                expected_grant=granted,
+            )
+        except BaseException as exc:  # SystemExit from die()
+            outcome.append(exc)
+
+    with ledger.open("a+b") as audit:
+        fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        writer = threading.Thread(target=append)
+        writer.start()
+        assert blocked.wait(15), "the writer never reached the ledger lock wait"
+        clock.offset = granted["expires_epoch"] - time.time() + 1.0
+        fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
+    writer.join(15)
+    assert not writer.is_alive()
+    assert len(outcome) == 1 and isinstance(outcome[0], SystemExit)
+    assert outcome[0].code == 75
+    assert "grant expired or changed" in capsys.readouterr().err
+    assert ledger.read_bytes() == before  # nothing was audited as consumed
+
+
+def test_grant_replaced_while_audit_append_waits_prevents_command(
+    tmp_path: Path,
+) -> None:
+    """End to end: a lane holder whose grant is replaced while it waits on the audit lock never runs its command.
+
+    The replacement is itself a valid grant, so the child's own admission passes whenever it is evaluated; only the
+    re-check under the ledger lock can refuse it. Waiting for the lane to be held is therefore a sufficient barrier."""
     slots = tmp_path / "slots"
     assert gate(slots, 5, *grant_args()).returncode == 0
     ledger = slots / "bypass-grants.jsonl"
     record = json.loads(ledger.read_text().splitlines()[-1])
-    record["expires_epoch"] = time.time() + 2.0
-    record["expires_at"] = time.strftime(
-        "%Y-%m-%dT%H:%M:%S%z", time.localtime(record["expires_epoch"])
-    )
-    ledger.write_text(json.dumps(record) + "\n")
-
+    record["reason"] = "lead grant: a different but valid reason"
     marker = tmp_path / "command-ran"
     with ledger.open("a+b") as audit:
         fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -563,7 +631,7 @@ def test_grant_expiry_while_audit_append_waits_prevents_command(tmp_path: Path) 
             slots,
             99,
             "--timeout",
-            "5",
+            "20",
             "--",
             sys.executable,
             "-I",
@@ -573,9 +641,10 @@ def test_grant_expiry_while_audit_append_waits_prevents_command(tmp_path: Path) 
             DOTFILES_GATE_PSI_CPU="99",
         )
         wait_for(lambda: busy(slots / "s1.lock"), "grant-audited lane")
-        time.sleep(2.3)
+        audit.write(json.dumps(record).encode() + b"\n")
+        audit.flush()
         fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
-        stdout, stderr = proc.communicate(timeout=4)
+        stdout, stderr = proc.communicate(timeout=20)
 
     assert proc.returncode == 75, (stdout, stderr)
     assert "grant expired or changed" in stderr

@@ -1,0 +1,7 @@
+jobs:
+  image-build:
+    steps:
+      - uses: actions/cache@v6
+      - name: Build docker/ubuntu/Dockerfile
+        with:
+          push: false
