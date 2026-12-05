@@ -130,7 +130,7 @@ Done when `git merge-base --is-ancestor origin/main HEAD` exits 0 and receipts m
 
 ## 8. Ship, then stop
 
-`~/.local/bin/dotfiles-sanctioned pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
+`~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "<conventional title>" --body-file <file> </dev/null` (`--title` and `--body-file` apply when the branch has no PR yet).
 For an upper layer, add `--base wt/<parent>` using the parent branch from Stage 1.
 End the PR body with the footer your lead supplies (Claude Code agents use
 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`).

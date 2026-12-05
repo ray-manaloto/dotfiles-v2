@@ -2,7 +2,7 @@
 
 Start with [review and receipts](review-and-receipts.md#steps). The [lock-step sync](lockstep-sync.md#lock-step-sync), [stacked pull requests](stacked-prs.md#stacked-pull-requests), and [shared gate slots](gate-slots.md#shared-gate-slots) have their own pages.
 
-3. **Ship**: `~/.local/bin/dotfiles-sanctioned pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
+3. **Ship**: `~/.local/bin/dotfiles-sanctioned --slot pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
    Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
@@ -57,7 +57,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
-   `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
+   `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
    worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
    `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each id is in `--ack-comments`);

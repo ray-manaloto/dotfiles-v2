@@ -26,12 +26,20 @@ fi
 real="${DOTFILES_REAL_MISE}"
 root="${DOTFILES_TRUSTED_ROOT}"
 
+# Option table for `mise --help`: global options that take a separate value. -C/--cd is dropped with its value
+# (the shim pins the directory); the others are kept with their value so `mise --env production run X` finds `run`.
 kept=()
 sub=""
 skip=0
+keep_next=0
 for arg in "$@"; do
 	if ((skip)); then
 		skip=0
+		continue
+	fi
+	if ((keep_next)); then
+		keep_next=0
+		kept+=("${arg}")
 		continue
 	fi
 	if [[ -z ${sub} ]]; then
@@ -41,14 +49,33 @@ for arg in "$@"; do
 			continue
 			;;
 		--cd=* | -C?*) continue ;;
+		-E | --env | -j | --jobs)
+			keep_next=1
+			;;
+		# A short-flag cluster that hides C, E or j (-yC /evil, -qj 4) cannot be parsed here: fail closed.
+		-[A-Za-z][A-Za-z]*)
+			if [[ ${arg} =~ [CEj] ]]; then
+				printf '%s\n' "sanctioned mise shim: refused option cluster ${arg}; pass -C, -E and -j separately" >&2
+				exit 2
+			fi
+			;;
 		-*) ;;
 		*) sub="${arg}" ;;
+		esac
+	fi
+	if [[ -n ${sub} ]]; then
+		case "${arg}" in
+		-C | --cd | --cd=* | -C?*)
+			printf '%s\n' "sanctioned mise shim: refused ${arg} after the subcommand; the trusted root is pinned" >&2
+			exit 2
+			;;
 		esac
 	fi
 	kept+=("${arg}")
 done
 
-if [[ ${sub} == run || ${sub} == r ]]; then
+# `mise pr:land` runs a task implicitly: pin it like `run` (no other subcommand name contains a colon).
+if [[ ${sub} == run || ${sub} == r || ${sub} == *:* ]]; then
 	export DOTFILES_CALLER_DIR="${DOTFILES_CALLER_DIR:-${PWD}}"
 	exec "${real}" -C "${root}" ${kept[@]+"${kept[@]}"}
 fi
