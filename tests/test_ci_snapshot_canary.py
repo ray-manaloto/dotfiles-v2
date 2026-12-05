@@ -503,3 +503,8 @@ def test_a_download_one_byte_short_of_the_index_size_is_not_complete(
     result = canary.run_throughput("http://x/y.deb", "y.deb", 5_000_000, 0)
     assert result["bytes_per_s"] == 0
     assert len(result["attempts"]) == canary.ATTEMPTS
+
+    full = {**short, "bytes": 5_000_000, "bytes_per_s": 4_800_000}
+    monkeypatch.setattr(canary, "curl_attempt", lambda url: dict(full))
+    result = canary.run_throughput("http://x/y.deb", "y.deb", 5_000_000, 0)
+    assert result["bytes_per_s"] == 4_800_000

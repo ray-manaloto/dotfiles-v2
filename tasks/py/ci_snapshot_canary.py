@@ -29,7 +29,7 @@ DOCKERFILE = REPO_ROOT / "docker/ubuntu/Dockerfile"
 
 WARN_BPS = 1_000_000  # below 1 MB/s: warn (the shepherd's bar; the guard calls healthy about 5 MB/s)
 FAIL_BPS = 250_000  # below 250 kB/s: fail (a 224 MB apt phase then misses the 1200 s G19 deadline)
-ATTEMPTS = 3  # three non-200 probe downloads in a row fail the probe
+ATTEMPTS = 3  # three incomplete or non-200 probe downloads in a row fail the probe
 PICK_MIN, PICK_MAX = 4_500_000, 5_500_000
 HEALTHY_ROUNDS = 3  # consecutive non-failing rounds before the tracking issue closes
 ISSUE_LABEL = "ci-health-canary"
