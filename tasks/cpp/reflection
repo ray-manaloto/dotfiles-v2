@@ -6,8 +6,8 @@ tool="packslip:github.com/ray-manaloto/toolchains/clang-p2996"
 # Resolve the pinned compiler offline from the global config. A different clang++ on PATH cannot satisfy this check.
 export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_OFFLINE=1
 mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
-# Check shared declarations and the Ubuntu container pin. The container image
-# provides libxml2.so.16 for the Linux builds.
+# Check shared declarations and the Linux pin. Linux hosts and the container image
+# provide libxml2.so.16 for the Linux builds.
 # Read each file on its own and evaluate it outside any home project, so local
 # overrides cannot hide even a correctly installed pin.
 version="" prefix="" pin_source=""

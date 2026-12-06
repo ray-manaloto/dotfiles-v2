@@ -65,7 +65,7 @@ smoke_row() {
 		return 0
 	fi
 	# shellcheck disable=SC2016 # the guest shell expands these.
-	script="$(printf 'd="$(mktemp -d)"\ncat >"${d}/reflection" <<'"'"'CPP_SMOKE_REFLECTION_EOF'"'"'\n%s\nCPP_SMOKE_REFLECTION_EOF\nexport CPP_SMOKE_REFLECTION="${d}/reflection"\n%s\n' "$(cat "${dir}/reflection")" "$(cat "${dir}/smoke")")"
+	script="$(printf 'd="$(mktemp -d)"\ncat >"${d}/reflection" <<'"'"'CPP_SMOKE_REFLECTION_EOF'"'"'\n%s\nCPP_SMOKE_REFLECTION_EOF\ncat >"${d}/smoke" <<'"'"'CPP_SMOKE_TASK_EOF'"'"'\n%s\nCPP_SMOKE_TASK_EOF\nCPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\nrc=$?\nrm -rf "${d}"\nexit "${rc}"\n' "$(cat "${dir}/reflection")" "$(cat "${dir}/smoke")")"
 	if out="$(timeout -k 5 130 "$@" "${script}" </dev/null 2>&1)"; then
 		status=0
 	else

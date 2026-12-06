@@ -10,7 +10,7 @@
 #   first on PATH (Homebrew's and the tarball's die with SIGILL on -g builds). Homebrew's prefix supplies GCC 16 there.
 set -uo pipefail
 
-here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
 reflection="${CPP_SMOKE_REFLECTION:-${here}/reflection}"
 work="$(mktemp -d)"
 trap 'rm -rf -- "${work}"' EXIT

@@ -121,6 +121,20 @@ def test_smoke_row_passes_on_ready_and_ships_reflection_text(tmp_path: Path) -> 
     assert "FOLLOWUP-CHECK-RAN" in result.stdout
 
 
+def test_smoke_row_removes_its_scratch_directory(tmp_path: Path) -> None:
+    note = tmp_path / "scratch-path"
+    script = _smoke_script(
+        tmp_path,
+        f'printf "%s" "${{CPP_SMOKE_REFLECTION}}" >{note}\necho "cpp:smoke: READY"\n',
+    )
+
+    _run(script)
+
+    recorded = note.read_text(encoding="utf-8")
+    assert recorded.endswith("/reflection")
+    assert not Path(recorded).exists()
+
+
 def test_smoke_row_warns_with_the_failing_verdict(tmp_path: Path) -> None:
     script = _smoke_script(
         tmp_path,

@@ -283,7 +283,7 @@ remote-control session is registered. It exits 1 unless every cell is green. A r
 `cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
 then compiles and runs a tiny C++26 program with the pinned clang-p2996 and again with GCC 16, and prints
 `cpp:smoke: READY` only when every step passed. The full D45 sequence for a host or VM is definition B, the follow-up
-L2-4. `mise run env:doctor` carries the same smoke as a warn-only row for mac-host, vm and every container. ctr-mac
+L2-4. `mise run env:doctor` carries the same smoke as a warn-only row for mac-host, vm and every container; the pc host is covered through `ready:table --refresh pc`. ctr-mac
 reads `held` and is never probed.
 
 Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
