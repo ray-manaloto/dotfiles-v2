@@ -1,0 +1,56 @@
+"""guest-harness-trust: a project guest starts Claude and Codex without first-run prompts (G32 item 4c)."""
+
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+
+from test_container_up_preflight import REPO_ROOT
+
+DOCTOR = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-harness-trust"))
+judge = DOCTOR["judge"]
+GREEN = "onboarding=ok\ntrust=ok\nhost=ok\ncodex=ok\n"
+
+
+def test_green_report_has_no_problems() -> None:
+    assert judge(GREEN) == []
+
+
+def test_each_missing_fact_is_named_and_unknown_fails_closed() -> None:
+    problems = judge("onboarding=missing\ntrust=ok\nhost=fail 1\n")
+    assert len(problems) == 3
+    assert "hasCompletedOnboarding is missing" in problems[0]
+    assert "host:trust --check` fails (fail 1)" in problems[1]
+    assert "codex:hook-trust --check` fails (unknown)" in problems[2]
+
+
+def _state(tmp_path, doc, config_dir: bool) -> str:
+    target = tmp_path / ".claude" if config_dir else tmp_path
+    target.mkdir(parents=True, exist_ok=True)
+    (target / ".claude.json").write_text(json.dumps(doc))
+    env = {"HOME": str(tmp_path), "PATH": os.defpath}
+    if config_dir:
+        env["CLAUDE_CONFIG_DIR"] = str(target)
+    return subprocess.run(
+        [sys.executable, "-I", "-c", DOCTOR["STATE"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def test_state_reads_the_file_claude_config_dir_points_at(tmp_path) -> None:
+    done = {
+        "hasCompletedOnboarding": True,
+        "projects": {"/project": {"hasTrustDialogAccepted": True}},
+    }
+    assert _state(tmp_path, done, config_dir=True) == "onboarding=ok\ntrust=ok\n"
+    # The ignored ~/.claude.json must not count when CLAUDE_CONFIG_DIR moves the state file.
+    (tmp_path / ".claude.json").write_text(json.dumps(done))
+    assert (
+        _state(tmp_path, {}, config_dir=True) == "onboarding=missing\ntrust=missing\n"
+    )

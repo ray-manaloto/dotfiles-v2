@@ -184,6 +184,27 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
+## First-run trust and onboarding in a guest
+
+A recreated guest starts Claude and Codex without anyone at the keyboard. On Claude Code 2.1.337 a fresh
+state file stops at the theme picker, then at the folder-trust prompt, which defaults to "No, exit". Two keys skip
+both, and `theme` is not needed (first runs captured in a scratch copy of a guest's Claude state):
+
+- `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
+- `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
+  root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
+  `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
+  build, so a guest on an older image gets the trust at its next sync.
+
+The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
+`~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair` (D37, D103), which trusts the same
+managed Codex plugin hooks the host trusts. Plugin hooks only: user hooks still need Codex's `/hooks` review.
+
+The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
+registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
+or whose `host:trust --check` or `codex:hook-trust --check` fails. It also fails when no guest is registered.
+
 ## Entering a project guest
 
 From the Mac host (or any machine with the repo and Docker over SSH to pc):

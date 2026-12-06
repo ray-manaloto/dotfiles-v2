@@ -218,9 +218,7 @@ def test_cache_task_in_a_container_refuses_paths_off_the_build_volume(
 def test_guest_bootstrap_checks_the_cache_after_trust(task: str) -> None:
     """Both guest scripts trust first, then run the cache task only when the ref ships it."""
     text = (REPO_ROOT / "tasks/container" / task).read_text(encoding="utf-8")
-    trust = text.index(
-        "run -q host:trust </dev/null\n\t\t# Create and check SCCACHE_DIR"
-    )
+    trust = text.index("run -q host:trust </dev/null\n")
     check = text.index("run -q container:sccache-cache </dev/null", trust)
     guard = text.index("[ -f /workspace/tasks/container/sccache-cache ]", trust)
     assert trust < guard < check

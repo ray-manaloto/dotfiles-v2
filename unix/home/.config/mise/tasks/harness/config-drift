@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Fail when a live harness config file holds a key the repo does not render (assets/harness-config.json; docs/harness-config.md)"
+#USAGE flag "--manifest <path>" help="Override assets/harness-config.json"
+#USAGE flag "--verbose" help="Also list allowlist and deferred entries that no live key uses"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib_dir="$(cd "${script_dir}/../../lib" && pwd -P)"
+args=()
+if [[ -n ${usage_manifest:-} ]]; then
+	args+=(--manifest "${usage_manifest}")
+fi
+if [[ ${usage_verbose:-false} == true ]]; then
+	args+=(--verbose)
+fi
+exec python3 -I -B "${lib_dir}/harness_config_drift.py" ${args[@]+"${args[@]}"}

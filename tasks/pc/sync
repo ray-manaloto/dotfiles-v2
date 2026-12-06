@@ -131,6 +131,9 @@ fi
 [[ -L $config && $config -ef $target ]]
 # Trust the checkout once for agy, Codex and Claude Code, so pc never asks per folder.
 /usr/local/bin/mise -C "$HOME" run -q host:trust </dev/null
+# Trust the managed Codex plugin hooks (D37, D103: same step on every target; plugin hooks only, warn-only).
+/usr/local/bin/mise -C "$HOME" run -q codex:hook-trust --repair </dev/null >/dev/null ||
+	echo "pc:sync: WARN codex:hook-trust --repair failed; the codex-hook-trust check will report it" >&2
 /usr/local/bin/mise -C "$checkout" deps </dev/null
 REMOTE
 # Verify the deploy: bootstrap can exit 0 yet leave a declared dotfile or locked global tool unapplied
