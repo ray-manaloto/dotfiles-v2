@@ -1,0 +1,14 @@
+{
+  "$schema": "../../../../../../schemas/ci_health/baseline.schema.json",
+  "schema_version": 1,
+  "image_build": {
+    "job_warn_s": 1000,
+    "step_warn_s": {
+      "Build docker/ubuntu/Dockerfile": 900
+    }
+  },
+  "apt": {
+    "warn_bytes_per_s": 1000000,
+    "fail_bytes_per_s": 250000
+  }
+}

@@ -2,8 +2,8 @@
 
 ``probe`` runs the repo's apt pre-flight (apt-snapshot-preflight.sh, inside the Dockerfile's pinned
 ubuntu base so apt's own snapshot support and transport are used) and then downloads one ~5 MB pool
-.deb at the pinned snapshot with curl, one JSON line per probe (the canary_probe record;
-its JSON Schema and generated model land with the Image Build per-run check). ``alert`` turns a round of probes into one rolling tracking issue.
+.deb at the pinned snapshot with curl, one JSON line per probe (the canary_probe record,
+schemas/ci_health/canary_probe.schema.json; the generated model is checked in the tests). ``alert`` turns a round of probes into one rolling tracking issue.
 
 Stdlib only: it runs under the hosted runner's system python3 (3.12).
 """
