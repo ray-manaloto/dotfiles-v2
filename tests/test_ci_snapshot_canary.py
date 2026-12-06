@@ -508,3 +508,11 @@ def test_a_download_one_byte_short_of_the_index_size_is_not_complete(
     monkeypatch.setattr(canary, "curl_attempt", lambda url: dict(full))
     result = canary.run_throughput("http://x/y.deb", "y.deb", 5_000_000, 0)
     assert result["bytes_per_s"] == 4_800_000
+
+
+def test_probe_records_validate_against_the_generated_model(tmp_path: Path) -> None:
+    from dotfiles_py.generated.ci_health.canary_probe_schema import CanaryProbe
+
+    env = _fake_bin(tmp_path, 0, PICK, "200 4900000 1.020 4803921")
+    _, record = _probe(tmp_path, env)
+    CanaryProbe.model_validate(record)

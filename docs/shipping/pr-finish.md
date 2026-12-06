@@ -66,6 +66,10 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
    To dispatch it by hand (agents cannot run raw `gh workflow run`), use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
+   To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
+   (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints in `ray-manaloto/dotfiles-v2`,
+   reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path and refuses everything else with exit 2. Raw `gh api ... -f` and
+   `gh issue comment` still prompt the owner.
    If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
    A queued or in-progress review has no override. The gate refuses open critical/high/medium
    or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
@@ -122,13 +126,13 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 ## Pinned sanctioned tasks
 
-`pr:ship`, `pr:finish`, `proof:publish`, `release:tag` and `gh:dispatch` publish refs or dispatch workflows without a
+`pr:ship`, `pr:finish`, `proof:publish`, `release:tag`, `gh:dispatch` and `gh:reply` publish refs, dispatch workflows or post comments without a
 prompt, so the code and allowlists they run must not come from the caller's worktree (under plain `mise run` an agent
 could edit `tasks/py/gh_dispatch.py` or `gh-dispatch-allowlist.json` first and widen what runs unprompted; issue 568).
 The only prompt-free allow rule is `Bash(~/.local/bin/dotfiles-sanctioned *)`:
 
 ```text
-~/.local/bin/dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch> <task flags>
+~/.local/bin/dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply> <task flags>
 ```
 
 `--slot` wraps `pr:ship` or `pr:finish` in `gate:slot` (the replacement for the old gate:slot wrapper form).

@@ -125,7 +125,7 @@ rows.append({"service": "qmd", "state": qmd_st, "bind_target": "127.0.0.1:8181",
 
 cbm_path = shutil.which("codebase-memory-mcp") or ""
 if not cbm_path:
-    cand = subprocess.run(["bash", "-lc", 'test -x "$HOME/.local/bin/codebase-memory-mcp" && printf %s "$HOME/.local/bin/codebase-memory-mcp"'], capture_output=True, text=True, check=False)
+    cand = subprocess.run(["bash", "-lc", 'test -x "$HOME/.local/share/mise/shims/codebase-memory-mcp" && printf %s "$HOME/.local/share/mise/shims/codebase-memory-mcp"'], capture_output=True, text=True, check=False)
     cbm_path = cand.stdout.strip()
 rows.append({"service": "codebase-memory-mcp", "state": "OK" if cbm_path else "FAIL", "bind_target": "cli-only", "exposed_http": False, "detail": cbm_path or "missing"})
 

@@ -6,6 +6,7 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
 #USAGE flag "--ref <ref>" default="main" help="dotfiles-v2 ref the guest's /workspace is synced to"
 #USAGE flag "--sha <sha>" help="Pin the sync to this commit (40 hex, on origin/<ref>)"
+#USAGE flag "--result-file <path>" help="Write the structured result (per-step passed, ready, tested sha) to this file; ready:table trusts only this, never stdout"
 #USAGE flag "--no-sync" help="Check the guest as it is, without container:sync first"
 # The guest recipe for release-review slug 0g, reused by the guests of later slugs (H-11).
 # docs/project-containers.md "C++26 readiness (D45)" lists the checks; this runs every one of them,
@@ -18,6 +19,7 @@ shipkit="${usage_shipkit:?}"
 host="${usage_host:-pc}"
 ref="${usage_ref:-main}"
 sha="${usage_sha:-}"
+result_file="${usage_result_file:-}"
 
 if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
 	echo "cpp:guest-accept: --project takes ray-manaloto/<repo> (not dotfiles-v2), got '${project}'" >&2
@@ -75,8 +77,29 @@ in_guest() {
 	mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" "$1"
 }
 
+guest_head() {
+	in_guest 'git -C /project rev-parse HEAD' 2>/dev/null </dev/null | tr -d '\r' | grep -E '^[0-9a-f]{40}$' | tail -n 1 || true
+}
+
 report() {
-	local line
+	local line tested_after tested_json=null steps_json="" id ok
+	# The structured result goes to a file the caller made: project output on stdout/stderr can print any
+	# line it likes, so ready:table never trusts those. The sha is set only when /project held still.
+	tested_after="$(guest_head)"
+	if [[ -n ${tested_before:-} && ${tested_before} == "${tested_after}" ]]; then
+		tested_json="\"${tested_after}\""
+	fi
+	if [[ -n ${result_file} ]]; then
+		for line in "${verdicts[@]}"; do
+			id="${line#* }"
+			id="${id%% *}"
+			ok=false
+			[[ ${line} != PASS\ * ]] || ok=true
+			steps_json+="${steps_json:+,}{\"id\":\"${id}\",\"passed\":${ok}}"
+		done
+		printf '{"tested_sha":%s,"ready":%s,"steps":[%s]}\n' "${tested_json}" "$((nfailed == 0 ? 1 : 0))" "${steps_json}" |
+			sed 's/"ready":1/"ready":true/; s/"ready":0/"ready":false/' >"${result_file}"
+	fi
 	for line in "${verdicts[@]}"; do
 		printf 'cpp:guest-accept: %s\n' "${line}"
 	done
@@ -93,6 +116,7 @@ if [[ ${no_sync} == false ]]; then
 	step sync "${sync[@]}" || report
 fi
 
+tested_before="$(guest_head)"
 # Every check runs even after another fails, so one run shows the guest's whole state.
 step cert mise -C "${root}" run cpp:cert --target pc --host "${host}" --container "${guest}" --shipkit "${shipkit}" || true
 step reflection in_guest 'mise -C /workspace run cpp:reflection' || true

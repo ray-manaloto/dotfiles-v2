@@ -1,0 +1,16 @@
+{
+  "timestamp_unix_ns": 4102444800000000000,
+  "targets": [
+    {
+      "target": "proj-example",
+      "cpp": {
+        "state": "missing",
+        "detail": "no stored cpp:guest-accept receipt",
+        "receipt_age_seconds": null
+      },
+      "doctor": { "state": "ok", "detail": "0 failed", "receipt_age_seconds": null },
+      "ship": { "state": "ok", "detail": "route present", "receipt_age_seconds": null },
+      "reach": { "state": "ok", "detail": "remote-control session", "receipt_age_seconds": null }
+    }
+  ]
+}
