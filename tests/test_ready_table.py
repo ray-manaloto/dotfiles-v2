@@ -413,6 +413,10 @@ def test_guest_argv_probe_ignores_host_processes_outside_its_cgroup(tmp_path):
     (tmp_path / "self/cgroup").write_text("0::/\n")
     bad = probe({"ARGV_SCOPE": "cgroup"})
     assert bad.returncode != 0 and "probe:ok" not in bad.stdout
+    # a cgroup v1 / hybrid root line is just as unusable
+    (tmp_path / "self/cgroup").write_text("12:cpu:/\n0::/system.slice/x.scope\n")
+    v1 = probe({"ARGV_SCOPE": "cgroup"})
+    assert v1.returncode != 0 and "probe:ok" not in v1.stdout
 
 
 def test_remote_control_subcommand_only_at_argv_position_one():

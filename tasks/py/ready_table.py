@@ -74,7 +74,7 @@ if os.environ.get("ARGV_SCOPE") == "cgroup":
             scope = fh.read().strip()
     except OSError:
         scope = ""
-    if scope in ("", "0::/"):
+    if not scope or any(ln.rsplit(":", 1)[-1] == "/" for ln in scope.splitlines()):
         raise SystemExit(3)
 ok = re.compile(r"[A-Za-z0-9._:-]{1,32}")
 bad = re.compile(r"(?i)(gh[pousr]_|github_pat_|sk-|xox[a-z]-|akia|eyj|token|secret|bearer)")

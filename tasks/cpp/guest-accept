@@ -76,7 +76,7 @@ in_guest() {
 }
 
 guest_head() {
-	in_guest 'git -C /project rev-parse HEAD' 2>/dev/null </dev/null | grep -Eo '[0-9a-f]{40}' | tail -n 1 || true
+	in_guest 'git -C /project rev-parse HEAD' 2>/dev/null </dev/null | tr -d '\r' | grep -E '^[0-9a-f]{40}$' | tail -n 1 || true
 }
 
 report() {
