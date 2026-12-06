@@ -598,6 +598,17 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
   }
+  ["pc-updates-current"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+        ".github/renovate.json5",
+        "tasks/py/pc_update.py",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
+  }
   ["codex-catalog-warmer"] = new Step {
     glob =
       List(
@@ -884,6 +895,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
+  ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]

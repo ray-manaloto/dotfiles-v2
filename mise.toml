@@ -917,6 +917,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
 
+[doctor.checks.pc-updates-current]
+description = "pc is current (D121-D125): the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
+timeout = "60s"
+hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
+
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"

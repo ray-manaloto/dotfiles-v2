@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import http.client
 import importlib
+import importlib.util
 import json
 import os
 import platform
@@ -9100,6 +9101,120 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
     return errors
 
 
+PC_UPDATE_UNITS = {
+    "pc-update-detect": "pc:update --detect",
+    "pc-update-window": "pc:update --scheduled",
+    "pc-update-resume": "pc:update --resume",
+}
+PC_UPDATE_STATE = "~/.local/state/dotfiles-v2/pc-update/detect.json"
+
+
+def _load_pc_update_module(repo_root: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "pc_update_logic", repo_root / "tasks/py/pc_update.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("tasks/py/pc_update.py is not loadable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _pc_update_declared(repo_root: Path) -> list[str]:
+    """Committed facts: the three timers and units, the tracked runner Dockerfile and its Renovate coverage."""
+    label = "pc-updates-current"
+    path = repo_root / "unix/home/.config/mise/config.pc.toml"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{label}: cannot read {path.name}: {exc}"]
+    units = (
+        data.get("bootstrap", {}).get("linux", {}).get("systemd", {}).get("units", {})
+    )
+    errors: list[str] = []
+    for unit, task in PC_UPDATE_UNITS.items():
+        spec = units.get(unit) if isinstance(units, dict) else None
+        if not isinstance(spec, dict) or task not in str(spec.get("exec_start", "")):
+            errors.append(
+                f"{label}: [bootstrap.linux.systemd.units.{unit}] must run `mise run {task}` in {path.name}; "
+                "pc would stop receiving drivers and container-runtime updates"
+            )
+        elif unit != "pc-update-resume" and not (
+            isinstance(units.get(f"{unit}-timer"), dict)
+            and isinstance(units[f"{unit}-timer"].get("on_calendar"), str)
+        ):
+            errors.append(
+                f"{label}: {unit}-timer needs an on_calendar schedule in {path.name}"
+            )
+    dockerfile = repo_root / "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
+    renovate = repo_root / ".github/renovate.json5"
+    if not dockerfile.is_file():
+        errors.append(
+            f"{label}: unix/home/.config/mise/assets/pc/gha-runner.Dockerfile is not tracked; "
+            "the runner image pins escape Renovate and deps:bulk"
+        )
+    elif not re.search(
+        r"gha-runner\\+\.Dockerfile",
+        renovate.read_text(encoding="utf-8") if renovate.is_file() else "",
+    ):
+        errors.append(
+            f"{label}: .github/renovate.json5 has no manager for gha-runner.Dockerfile"
+        )
+    return errors
+
+
+def _pc_update_state_text() -> tuple[str | None, str]:
+    """The detector's state file: read locally on pc, over ssh elsewhere. (None, why) when it cannot be read."""
+    if "pc" in os.environ.get("MISE_ENV", "").split(","):
+        try:
+            return Path(PC_UPDATE_STATE).expanduser().read_text(encoding="utf-8"), ""
+        except OSError:
+            return "", ""
+    proc = subprocess.run(
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "pc",
+            f"cat {PC_UPDATE_STATE}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode == 255:
+        return None, "pc is unreachable over ssh"
+    return proc.stdout, ""
+
+
+def check_pc_updates_current(repo_root: Path) -> list[str]:
+    """pc is current: no relevant update pending past one nightly window plus grace, no reboot owed for 24 h."""
+    errors = _pc_update_declared(repo_root)
+    if errors or _live_host_skipped():
+        return errors
+    try:
+        text, why = _pc_update_state_text()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stdout.write(f"pc-updates-current: skipped, cannot read pc state ({exc})\n")
+        return []
+    if text is None:
+        sys.stdout.write(f"pc-updates-current: skipped, {why}\n")
+        return []
+    try:
+        state = json.loads(text) if text.strip() else None
+    except ValueError:
+        state = None
+    logic = _load_pc_update_module(repo_root)
+    return [
+        f"pc-updates-current: {p}"
+        for p in logic.evaluate_state(state, int(time.time()))
+    ]
+
+
 def _report(label: str, errors: list[str], ok_msg: str) -> int:
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
@@ -9224,6 +9339,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
+    sub.add_parser("pc-updates-current")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
         "gate-baseline",
@@ -9540,6 +9656,12 @@ def main(argv: list[str] | None = None) -> int:
         if not warnings:
             sys.stdout.write(f"codex-daemon-guest: {msg}\n")
         return 0
+    if args.cmd == "pc-updates-current":
+        return _report(
+            "pc-updates-current",
+            check_pc_updates_current(repo_root),
+            "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
+        )
     if args.cmd == "codex-catalog-warmer":
         return _report(
             "codex-catalog-warmer",

@@ -11,7 +11,7 @@ listed at the end of this page.
 | mise's own watchers (`mise dot watch`, tool auto-update) | `[bootstrap.services.<name>]` with `builtin = "history-watch"` or `"tool-update"` | same |
 | A unit a package ships (ufw, nvidia-cdi-refresh) | `[bootstrap.services.<unit>]` with `state` and `enabled` | nothing; it starts and enables the unit |
 | launchd-only features (calendar schedule, own PATH, log paths) | `[bootstrap.macos.launchd.agents.<name>]` | `~/Library/LaunchAgents/dev.mise.<name>.plist` |
-| systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
+| systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` (pc schedules, including the `pc:update` timers) | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
 | A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor (Mac host and VM only) |
 
 ## Applying and checking

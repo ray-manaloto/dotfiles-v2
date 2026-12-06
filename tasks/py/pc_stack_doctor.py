@@ -55,6 +55,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
     "file:/etc/systemd/system/ghajobs.slice",
     "file:/etc/gha-runner/runner.json",
+    "file:/etc/gha-runner/Dockerfile",
     "file:/etc/gha-runner/toolchains-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",

@@ -549,6 +549,36 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 
+## pc updates
+
+Owner rulings D121-D125 (`docs/decisions/decisions-log.md`): pc exists to carry the latest drivers
+and updates for containers and the GitHub self-hosted runners, updates run automatically in a window
+and are reported after, the pool is drained before a reboot, and release candidates stay on.
+This replaces the earlier rule that upgrading pc needs owner approval each time.
+
+| Piece | What it does |
+|---|---|
+| `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
+| `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
+| `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
+| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
+| doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+
+The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
+`mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
+
+`/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
+and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`
+(`deps:bulk` carries them). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
+configure-time flag and JIT configuration has no such field, so the pinned `RUNNER_VERSION` is what keeps
+runners current.
+
+Known gaps: `arch-audit` is not installed on pc, so the advisory source reports `unavailable` until it
+is added; Omarchy tags are report-only (a tag newer than the installed package cannot be installed until
+Arch carries it).
+
 ## Disk health
 
 pc's only drive is a Sabrent Rocket 4.0 1TB NVMe (`/dev/nvme0`, btrfs on `/dev/mapper/root`). Its

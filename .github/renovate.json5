@@ -119,6 +119,53 @@
     },
     {
       customType: "regex",
+      description: "Tracks the pc runner image pins (/etc/gha-runner/Dockerfile): actions/runner (RUNNER_VERSION; a JIT runner cannot disable self-update, so keeping the image current is what avoids an in-job update), mise, sccache and uv; deps:bulk ships the bumps together and `gha-slot build` rebuilds the image",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "actions/runner",
+      packageNameTemplate: "actions/runner",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG RUNNER_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks MISE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mise",
+      packageNameTemplate: "jdx/mise",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG MISE_VERSION=(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks SCCACHE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mozilla/sccache",
+      packageNameTemplate: "mozilla/sccache",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG SCCACHE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks UV_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "astral-sh/uv",
+      packageNameTemplate: "astral-sh/uv",
+      matchStrings: ["ARG UV_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
       description: "Updates the tag and digest of the Scrutiny omnibus image in pc's scrutiny.service",
       managerFilePatterns: [
         "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/scrutiny\\.service$/",
