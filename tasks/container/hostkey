@@ -18,6 +18,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PROJECT = re.compile(r"ray-manaloto/([a-z0-9][a-z0-9-]*)")
@@ -27,6 +28,10 @@ ERRORS = (OSError, subprocess.SubprocessError)
 
 def decide(on_file: set[str], guest_key: str, recreated: bool) -> str:
     """Return `current`, `add`, `replace` or `refuse` for known_hosts keys `on_file` vs the guest's key."""
+    kind = guest_key.split()[0]
+    on_file = {
+        key for key in on_file if key.split()[0] == kind
+    }  # other key types do not conflict
     if guest_key in on_file:
         return "current"
     if not on_file:
@@ -46,10 +51,16 @@ def guest_public_key(host: str, container: str) -> str:
     command = ["docker", "exec", "-u", "dev", container, "bash", "-c", inner]
     if host != "local":
         command = ["ssh", "-o", "BatchMode=yes", host, shlex.join(command)]
-    result = run(command)
-    parts = result.stdout.split()
-    if result.returncode != 0 or len(parts) < 2 or parts[0] != "ssh-ed25519":
-        raise RuntimeError(f"could not read the host key from {container}")
+    for attempt in range(
+        6
+    ):  # tailscaled writes its SSH host keys shortly after a fresh start
+        result = run(command)
+        parts = result.stdout.split()
+        if result.returncode == 0 and len(parts) >= 2 and parts[0] == "ssh-ed25519":
+            return f"{parts[0]} {parts[1]}"
+        if attempt < 5:
+            time.sleep(5)
+    raise RuntimeError(f"could not read the host key from {container}")
     return f"{parts[0]} {parts[1]}"
 
 
@@ -103,6 +114,8 @@ def main() -> int:
         known_hosts.touch(mode=0o600)
         if action == "replace":
             run(["ssh-keygen", "-R", name, "-f", str(known_hosts)])
+        if known_hosts.stat().st_size and not known_hosts.read_bytes().endswith(b"\n"):
+            known_hosts.write_bytes(known_hosts.read_bytes() + b"\n")
         with known_hosts.open("a") as handle:
             handle.write(f"{name} {key}\n")
     sys.stdout.write(f"container:hostkey: {name} {action}\n")

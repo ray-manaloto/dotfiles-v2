@@ -38,7 +38,7 @@ for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), k
         continue
     if data.get("kind") != "interactive" or b"claude" not in argv[0]:
         continue
-    flag = "yes" if b"--remote-control" in argv else "no"
+    flag = "yes" if any(a == b"--remote-control" or a.startswith(b"--remote-control=") for a in argv) else "no"
     bridge = "yes" if data.get("bridgeSessionId") else "no"
     name = str(data.get("name") or "unnamed").replace("|", "_")
     print(f"agent|{name}|{flag}|{bridge}")

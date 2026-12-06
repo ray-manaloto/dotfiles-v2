@@ -78,6 +78,9 @@ def test_hostkey_decisions() -> None:
     assert decide(set(), KEY_A, False) == "add"
     assert decide({KEY_B}, KEY_A, True) == "replace"
     assert decide({KEY_B}, KEY_A, False) == "refuse"
+    assert (
+        decide({"ssh-rsa AAAA"}, KEY_A, False) == "add"
+    )  # another key type is no conflict
 
 
 def _run_hostkey(
