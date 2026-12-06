@@ -592,7 +592,7 @@ def effective_hold(name: str, held: dict[str, str]) -> str | None:
         return held.get("ctr-mac") or ALWAYS_HELD["ctr-mac"]
     if name in held:
         return held[name] or "lock-step hold"
-    if kind_of(name) == "project" and "pc" in held:
+    if kind_of(name) in ("project", "container") and "pc" in held:
         return f"pc is held ({held['pc'] or 'lock-step hold'})"
     return None
 
@@ -770,8 +770,11 @@ def cmd_refresh(args: argparse.Namespace) -> int:
         )
         return 64
     held, _ = ls.held_targets()
-    if name in held:
-        sys.stderr.write(f"ready:table: {name} is held; refusing to touch it\n")
+    reason = effective_hold(name, held)
+    if reason is not None:
+        sys.stderr.write(
+            f"ready:table: {name} is held ({reason}); refusing to touch it\n"
+        )
         return 2
     running, err = ls.discover_proj()
     if err or name not in running:

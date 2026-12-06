@@ -347,3 +347,16 @@ def test_a_crashing_probe_becomes_error_cells():
 
 def test_host_reach_accepts_a_remote_control_session():
     assert rt.reach_cell("host", ["a"], 0)["state"] == "ok"
+
+
+def test_refresh_refuses_a_guest_on_a_held_pc(monkeypatch, capsys):
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({"pc": "maintenance"}, ""))
+    monkeypatch.setattr(
+        rt.ls, "discover_proj", lambda: pytest.fail("must not touch pc")
+    )
+    args = SimpleNamespace(
+        refresh="proj-x", root=str(ROOT), preset="", shipkit="", sync=False
+    )
+    assert rt.cmd_refresh(args) == 2
+    assert "held" in capsys.readouterr().err
+    assert rt.effective_hold("ctr-pc", {"pc": "x"}) is not None
