@@ -18,6 +18,7 @@ Where it differs from pc:trash, on purpose:
 """
 
 import contextlib
+import math
 import os
 import re
 import shutil
@@ -193,12 +194,20 @@ def _purge_root(
         return
     secure_trash_dir(root, uid)
     top_fd = _open_private_dir(str(trash_dir), None)
+    opened = [top_fd]
     try:
         files_fd = _open_private_dir("files", top_fd)
+        opened.append(files_fd)
         info_fd = _open_private_dir("info", top_fd)
+        opened.append(info_fd)
     except FileNotFoundError:
-        os.close(top_fd)
+        for fd in opened:
+            os.close(fd)
         return
+    except OSError:
+        for fd in opened:
+            os.close(fd)
+        raise
     try:
         for entry in sorted(os.listdir(info_fd)):
             if not entry.endswith(".trashinfo"):
@@ -297,7 +306,7 @@ def main(argv: list[str]) -> int:
                     keep, rest = float(rest[1]), rest[2:]
                 else:
                     raise ValueError(rest[0])
-            if keep < 0:
+            if not math.isfinite(keep) or keep < 0:
                 raise ValueError("--keep-days")
         except ValueError:
             sys.stderr.write(usage)
