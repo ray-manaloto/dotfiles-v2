@@ -106,4 +106,8 @@ DOTFILES_DRAFT_ADAPTER="${here}/../../libexec/pr-draft"
 export DOTFILES_DRAFT_ADAPTER DOTFILES_DRAFT_GH DOTFILES_DRAFT_GIT DOTFILES_DRAFT_HEAD
 export DOTFILES_PR_SHIP_ORIGINAL_PATH="${DOTFILES_PR_SHIP_ORIGINAL_PATH:-${PATH}}"
 export PATH="${DOTFILES_DRAFT_ADAPTER}:${PATH}"
+# Trust ends here. The launcher's variables pinned this task and its checks above (dotfiles-sanctioned); shipkit is
+# external and runs the repository's own gates and push hooks, which judge this worktree with its own config exactly
+# as a direct run does (they replace the push-only scrub of the removed libexec/sanctioned/git shim).
+unset DOTFILES_TRUSTED_ROOT DOTFILES_CALLER_DIR MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

@@ -524,6 +524,28 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/sanctioned_forms_lint.py {{ files }}"
   }
+  // Launcher-run code pins every nested `mise run` to its own trusted root (`mise -C <root> run`): no PATH shim does it
+  // for them (LR6). The scripts shipkit launches from the repo (ship-gates, land-post, land-after) are caller code.
+  ["sanctioned-pinned-mise"] = new Step {
+    glob =
+      List(
+        "unix/home/.local/bin/dotfiles-sanctioned",
+        "tasks/pr/ship",
+        "tasks/pr/finish",
+        "tasks/pr/land",
+        "tasks/proof/*",
+        "tasks/release/*",
+        "tasks/gh/*",
+        "tasks/py/pr_finish.py",
+        "tasks/py/ref_publish.py",
+        "tasks/py/gh_dispatch.py",
+        "tasks/py/gh_reply.py",
+        "tasks/py/pr_ship_receipts.py",
+        "tasks/py/gate_slot.py",
+        "unix/home/.config/mise/tasks/learn/*",
+      )
+    check = "python3 -I -B tasks/py/sanctioned_pinned_mise_lint.py {{ files }}"
+  }
   ["usage-flag-parity"] = new Step {
     glob =
       List(
@@ -891,6 +913,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
   ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
+  ["sanctioned-pinned-mise"] = fastSteps["sanctioned-pinned-mise"]
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]

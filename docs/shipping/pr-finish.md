@@ -146,8 +146,13 @@ How it works:
   stale or repaired copy. A newer `main` simply produces a new export (the fast-forward), and exports are pruned only when older than a day and not among the three newest.
 - It runs `mise -C <export> run <task>` with a rebuilt environment (no `PYTHONPATH`, `BASH_ENV`, `GIT_*`, `MISE_*` other than
   `MISE_YES`, no `DOTFILES_*` overrides) and `MISE_IGNORED_CONFIG_PATHS=<caller worktree>`, so no mise the task starts loads the
-  worktree's `mise.toml`. A `mise` shim first on `PATH` forces nested `mise run` calls (for example `pr:finish` calling
-  `pr:land`) onto the trusted root as well, ignoring a caller `-C`.
+  worktree's `mise.toml`. Nested `mise run` calls in the code the export runs (for example `pr:finish` calling `pr:land`,
+  and the `--slot` payload `<mise> -C <export> run pr:ship`) name the trusted root in their own argv, so they resolve from
+  the export by construction; the hk step `sanctioned-pinned-mise` fails on an unpinned one. No shim sits on `PATH`: `git`
+  and `mise` inside the task are the real binaries.
+- `tasks/pr/ship` unsets the launcher's trust variables (`DOTFILES_TRUSTED_ROOT`, `DOTFILES_CALLER_DIR`,
+  `MISE_IGNORED_CONFIG_PATHS`, `MISE_TRUSTED_CONFIG_PATHS`) right before it execs shipkit, so shipkit's gates and the push hooks
+  judge the worktree with its own config, as a direct run does.
 - `[task_config] dir` in `mise.toml` makes tasks run in `DOTFILES_CALLER_DIR` while their scripts and assets resolve from the export.
 - Managed Claude settings deny the Edit tool on the trusted directory and the launcher, and the `container-sync-allow` doctor
   check fails if a `mise run <sanctioned task>` allow rule returns or the launcher rule changes.
@@ -170,5 +175,11 @@ Residual risks (tracked in issue 568, not closed by this design):
 - The task `PATH` includes `~/.local/bin`, and proxy and CA variables (`HTTPS_PROXY`, `SSL_CERT_FILE`) are forwarded to the task (the fetch itself gets proxies only, never CA variables) because
   Env 2-4 guests need them.
 - Each run needs network access to github.com for the fetch (a failed fetch refuses, it never falls back).
-- The launcher and shim reach a machine through the dotfiles sync, and `[task_config] dir` exists only once this change is on
+- Scripts that shipkit launches from the repository (`tasks/pr/ship-gates`, `land-post`, `land-after`) and the tools
+  shipkit itself resolves after the exec are caller (or main checkout) code, exactly like the push hooks; the hk step
+  `sanctioned-pinned-mise` does not cover them. Local gates are fast feedback; CI from the base branch is the authority (D67).
+- An older launcher paired with a newer export (between a merge and the dotfiles sync of that machine) still prefixes the
+  removed shim directory to `PATH`, which is harmless, and its `--slot` payload is the bare `mise run <task>`: with the caller
+  config hidden that finds no task and fails closed until the machine syncs.
+- The launcher reaches a machine through the dotfiles sync, and `[task_config] dir` exists only once this change is on
   `main`; the PR that introduced the launcher shipped through the legacy `mise run gate:slot -- mise run pr:ship` form once. sanctioned-legacy-ok
