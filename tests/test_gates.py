@@ -6494,3 +6494,20 @@ def test_live_drift_rejects_a_leftover_retired_publish_allow() -> None:
     assert any("retired publish form `mise run pr:ship" in e for e in errors)
     overridden = {**stale, "ask": [*common.get("ask", []), "Bash(mise run pr:ship *)"]}
     assert lib.live_drift_errors("l", {"permissions": overridden}, common) == []
+
+
+def test_pc_host_layers_reject_unscoped_toolchain_pins() -> None:
+    """D120: a compiler pin in a layer the minimal pc host reads must be macOS-only."""
+    doc_mod = _load_task_module("doctor_checks")
+    pin = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+    check = doc_mod._pc_host_toolchain_pins
+    bad = {"tools": {pin: {"version": "1"}}}
+    assert check("x/config.linux.toml", "config.linux.toml", bad)
+    both = {"tools": {pin: {"version": "1", "os": ["macos/arm64", "linux/amd64"]}}}
+    assert check("x/config.toml", "config.toml", both)
+    assert check("x/config.pc.toml", "config.pc.toml", {"tools": {"gcc": "16"}})
+    mac_only = {"tools": {pin: {"version": "1", "os": ["macos/arm64"]}}}
+    assert check("x/config.toml", "config.toml", mac_only) == []
+    # Container layers may carry the pin: pc never reads them.
+    assert check("x/config.container.toml", "config.container.toml", bad) == []
+    assert check("x/config.toml", "config.toml", {"tools": {"jq": "1"}}) == []

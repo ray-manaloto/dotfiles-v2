@@ -5,6 +5,13 @@
 tailscale = "http:tailscale"
 
 [tools]
+# Its unversioned shims (clang, clang++, clangd, ...) are suppressed by `[settings] shims.exclude` below so LLVM 23 owns them.
+# Keep this version equal to the macOS pin in config.toml; the reflection probe reads either file.
+"packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
+  "linux/x64",
+  "linux/arm64",
+] }
+
 # Keep the explicit backend in the tool key; lock checks match that identity.
 [tools."http:tailscale"]
 version = "1.106.3"
