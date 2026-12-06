@@ -75,7 +75,13 @@
       "file": "~/.claude/settings.json",
       "path": ["extraKnownMarketplaces"],
       "layer": "G32-3",
-      "reason": "Marketplaces outside reviewer-plugins.json and the directory-sourced `dotfiles` marketplace that points at a sunset clone; G32-3 declares and prunes the marketplace set."
+      "reason": "Marketplaces outside reviewer-plugins.json; G32-3 declares and prunes the marketplace set."
+    },
+    {
+      "file": "~/.claude/settings.json",
+      "path": ["extraKnownMarketplaces", "dotfiles"],
+      "layer": "G32-3",
+      "reason": "The declared `dotfiles` marketplace is directory-sourced from a sunset clone on the Mac host; G32-3 moves it to the declared github source. No other declared marketplace may differ from reviewer-plugins.json."
     },
     {
       "file": "~/.claude/settings.json",

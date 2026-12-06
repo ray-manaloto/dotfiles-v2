@@ -107,7 +107,8 @@ def matches(patterns: list[dict], file: str, path: tuple[str, ...]) -> dict | No
             continue
         pat = entry["path"]
         if len(pat) <= len(path) and all(
-            fnmatch.fnmatchcase(seg, glob) for seg, glob in zip(path, pat, strict=False)
+            fnmatch.fnmatchcase(seg, glob)
+            for seg, glob in zip(path, pat)  # noqa: B905 (len(pat) <= len(path) is checked; stdlib 3.9)
         ):
             return entry
     return None
@@ -160,19 +161,18 @@ def walk(
 
 
 def _marketplace_repo(entry: Any) -> str | None:
+    """`owner/repo` or `owner/repo@ref` of a live github marketplace source."""
     src = entry.get("source") if isinstance(entry, dict) else None
     if isinstance(src, dict) and src.get("source") == "github":
-        return src.get("repo")
+        repo, ref = src.get("repo"), src.get("ref")
+        return f"{repo}@{ref}" if repo and ref else repo
     return None
 
 
 def reviewer_owned(manifest: dict) -> tuple[dict, dict[str, str]]:
-    """Owned settings.json paths from reviewer-plugins.json, plus marketplace name -> repo."""
+    """Owned settings.json paths from reviewer-plugins.json, plus marketplace name -> repo[@ref]."""
     spec = manifest.get("claude") or {}
-    markets = {
-        name: str(src).split("@", 1)[0]
-        for name, src in (spec.get("marketplaces") or {}).items()
-    }
+    markets = {name: str(src) for name, src in (spec.get("marketplaces") or {}).items()}
     tree = {
         "extraKnownMarketplaces": dict.fromkeys(markets, True),
         "enabledPlugins": dict.fromkeys(spec.get("plugins") or [], True),
@@ -215,7 +215,7 @@ def physical_file(target: dict, home: Path, env: Mapping[str, str]) -> str:
         raise DriftError(
             f"{var}={moved} is outside HOME; the check cannot map {file} onto it"
         ) from exc
-    return "~/" + str(rel / Path(file).name) if str(rel) != "." else file
+    return "~/" + (rel / Path(file).name).as_posix()
 
 
 def check(
@@ -238,7 +238,8 @@ def check(
     edits = status.get("edits") if isinstance(status, dict) else None
     if not isinstance(edits, list):
         raise DriftError("`mise dot status --json` has no `edits` list")
-    edits = [e for e in edits if isinstance(e, dict)]
+    if not all(isinstance(e, dict) for e in edits):
+        raise DriftError("`mise dot status --json` has a non-object `edits` entry")
     rev_tree, markets = reviewer_owned(reviewer)
     owned_by_file: dict[str, Owned] = {}
     for target in manifest["targets"]:
@@ -276,6 +277,12 @@ def check(
                     add_owned(owned, {key: True})
         live_path = home / real[2:]
         if not live_path.exists():
+            if file == "~/.claude/settings.json" and rev_tree["enabledPlugins"]:
+                failures.append(
+                    f"value {file}: the file is absent, but reviewer-plugins.json declares "
+                    f"{len(rev_tree['enabledPlugins'])} enabled plugins; run `mise dot apply` "
+                    "then `mise run bootstrap:reviewer-plugins`"
+                )
             continue
         live = _load_json(live_path)
         if not isinstance(live, dict):
@@ -300,7 +307,13 @@ def check(
                 want = markets.get(name)
                 if want is None or _marketplace_repo(entry) == want:
                     continue
-                hit = matches(deferred, file, ("extraKnownMarketplaces", name))
+                # Only an entry that names this marketplace defers a source mismatch: the
+                # `extraKnownMarketplaces` prefix entry covers undeclared names in walk(), never a
+                # declared marketplace pointed at another repo or ref.
+                named = [
+                    d for d in deferred if len(d["path"]) == 2 and d["path"][1] == name
+                ]
+                hit = matches(named, file, ("extraKnownMarketplaces", name))
                 if hit is not None:
                     used.add(id(hit))
                     notes.append(
@@ -312,6 +325,21 @@ def check(
                         f"that reviewer-plugins.json declares; run `claude plugin marketplace remove {name}` "
                         "then `mise run bootstrap:reviewer-plugins`"
                     )
+        if file == "~/.claude/settings.json":
+            live_plugins = live.get("enabledPlugins") or {}
+            if isinstance(live_plugins, dict):
+                for pid in rev_tree["enabledPlugins"]:
+                    if live_plugins.get(pid) is not True:
+                        # An absent plugin may not be installed, so it needs the installer.
+                        state, fix = (
+                            ("is absent", "run `mise run bootstrap:reviewer-plugins`")
+                            if pid not in live_plugins
+                            else ("is not true", "run `claude plugin enable` for it")
+                        )
+                        failures.append(
+                            f"value {file}: enabledPlugins.{pid} {state}, but reviewer-plugins.json "
+                            f"declares it; {fix} (or drop it from the manifest)"
+                        )
     for entry in allowlist + deferred if verbose else ():
         if id(entry) not in used:
             notes.append(
