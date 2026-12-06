@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ spec.loader.exec_module(rt)
 
 NOW = 2_000_000_000 * 1_000_000_000
 HEAD = "a" * 40
+INP = "1" * 40  # a smoke-inputs hash
+INP2 = "2" * 40
 
 
 def doctor(**statuses: str) -> dict:
@@ -50,7 +53,15 @@ def receipt(**kw) -> dict:
 
 
 def smoke_receipt(**kw) -> dict:
-    return receipt(**{"script_head": HEAD, "script_clean": True, **kw})
+    return receipt(
+        **{
+            "script_head": HEAD,
+            "script_clean": True,
+            "inputs_hash": INP,
+            "script_inputs_hash": INP,
+            **kw,
+        }
+    )
 
 
 def test_remote_control_ignores_wrappers_and_other_executables():
@@ -141,26 +152,34 @@ def test_reach_cell():
     ("kind", "facts", "rec", "state"),
     [
         ("host", {}, None, "error"),
-        ("host", {"dotfiles_head": HEAD}, None, "missing"),
-        ("vm", {"dotfiles_head": "b" * 40}, receipt(), "stale"),
-        ("container", {"dotfiles_head": HEAD}, smoke_receipt(), "ok"),
-        # The smoke runs the caller's scripts: a receipt is red unless they were the target's commit, unedited.
-        ("container", {"dotfiles_head": HEAD}, receipt(), "stale"),
+        ("host", {"dotfiles_inputs": INP}, None, "missing"),
+        ("vm", {"dotfiles_inputs": INP2}, smoke_receipt(), "stale"),
+        ("container", {"dotfiles_inputs": INP}, smoke_receipt(), "ok"),
+        # A different whole-repo HEAD no longer matters: only the smoke inputs decide it.
         (
             "container",
-            {"dotfiles_head": HEAD},
-            smoke_receipt(script_head="c" * 40),
+            {"dotfiles_inputs": INP, "dotfiles_head": "b" * 40},
+            smoke_receipt(head="c" * 40, script_head="d" * 40),
+            "ok",
+        ),
+        # A receipt from before input hashing records nothing to compare: rerun.
+        ("container", {"dotfiles_inputs": INP}, receipt(), "stale"),
+        # The smoke runs the caller's scripts: red unless the caller's inputs were the target's, tasks/cpp unedited.
+        (
+            "container",
+            {"dotfiles_inputs": INP},
+            smoke_receipt(script_inputs_hash=INP2),
             "stale",
         ),
         (
             "container",
-            {"dotfiles_head": HEAD},
+            {"dotfiles_inputs": INP},
             smoke_receipt(script_clean=False),
             "stale",
         ),
         (
             "host",
-            {"dotfiles_head": HEAD},
+            {"dotfiles_inputs": INP},
             smoke_receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
             "fail",
         ),
@@ -692,7 +711,7 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
     def fake_run(argv, stdin=None, timeout=0):
         sent.append(stdin)
         if stdin and "rev-parse HEAD" in stdin:
-            return 0, HEAD + "\n", ""
+            return 0, HEAD + "\n" + INP + "\n", ""
         return (
             0,
             "cpp:smoke: PASS reflection\ncpp:smoke: FAIL gcc\ncpp:smoke: NOT READY (failed: gcc)\n",
@@ -711,6 +730,8 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
     assert stored["head"] == HEAD and stored["ready"] is False
     # The caller's scripts are recorded apart from the target's head.
     assert re.fullmatch("[0-9a-f]{40}", stored["script_head"])
+    assert stored["inputs_hash"] == INP
+    assert re.fullmatch("[0-9a-f]{40}", stored["script_inputs_hash"])
     assert isinstance(stored["script_clean"], bool)
     assert stored["steps"] == [
         {"id": "reflection", "passed": True},
@@ -803,3 +824,133 @@ def test_refresh_smoke_refuses_the_held_mac_container(monkeypatch, capsys):
 
     assert rt.cmd_refresh(args) == 2
     assert "held" in capsys.readouterr().err
+
+
+def _git_repo(tmp_path: Path, **edits: str) -> Path:
+    repo = tmp_path / "repo"
+    for path in rt.INPUT_PATHS:
+        target = repo / path
+        if path == "tasks/cpp":
+            target = target / "smoke"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"{path}\n")
+    for path, text in edits.items():
+        (repo / path).write_text(text)
+    for cmd in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.email=a@b", "-c", "user.name=t", "commit", "-qm", "x"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    return repo
+
+
+def test_inputs_hash_python_and_shell_forms_agree_and_ignore_unrelated_commits(
+    tmp_path,
+):
+    repo = _git_repo(tmp_path)
+    py = rt.caller_inputs_hash(repo)
+    sh = subprocess.run(
+        ["bash", "-c", f"cd {repo} && {rt.INPUTS_SH}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert py == sh and re.fullmatch("[0-9a-f]{40}", py)
+    # A merge that touches none of the inputs keeps the hash; touching one changes it.
+    (repo / "README.md").write_text("unrelated\n")
+    (repo / "tasks/cpp/smoke").write_text("edited\n")
+    for cmd in (["add", "README.md"],):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "docs",
+        ],
+        check=True,
+    )
+    assert rt.caller_inputs_hash(repo) == py
+    subprocess.run(["git", "-C", str(repo), "add", "tasks/cpp/smoke"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "smoke",
+        ],
+        check=True,
+    )
+    assert rt.caller_inputs_hash(repo) != py
+
+
+def _refresh_if_changed(monkeypatch, tmp_path, stored, target_inputs, caller):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "caller_scripts", lambda root: (HEAD, True, caller))
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *a: (HEAD, target_inputs))
+    if stored is not None:
+        rt.write_json(rt.state_dir() / "receipts" / "vm.json", stored)
+    refreshed = []
+    monkeypatch.setattr(
+        rt, "cmd_refresh", lambda args: refreshed.append(args.refresh) or 0
+    )
+    args = SimpleNamespace(refresh_if_changed="vm", root=str(ROOT), refresh="")
+    return rt.cmd_refresh_if_changed(args), refreshed
+
+
+@pytest.mark.parametrize(
+    ("stored", "target", "caller", "refreshes"),
+    [
+        (smoke_receipt(), INP, INP, False),  # nothing the smoke depends on changed
+        (None, INP, INP, True),  # never refreshed
+        (
+            smoke_receipt(),
+            INP2,
+            INP2,
+            True,
+        ),  # a pin or smoke script changed on the target
+        (smoke_receipt(inputs_hash=INP2, script_inputs_hash=INP2), INP, INP, True),
+        (smoke_receipt(), INP, INP2, True),  # the caller's scripts are not the target's
+        (smoke_receipt(script_clean=False), INP, INP, True),
+        (receipt(), INP, INP, True),  # a pre-hash receipt
+        # past max_receipt_age_hours the table reads it as stale whatever the hash says
+        (smoke_receipt(timestamp_unix_ns=1), INP, INP, True),
+    ],
+)
+def test_refresh_if_changed_only_runs_when_the_input_hash_changed(
+    monkeypatch, tmp_path, stored, target, caller, refreshes
+):
+    rc, refreshed = _refresh_if_changed(monkeypatch, tmp_path, stored, target, caller)
+    assert rc == 0
+    assert refreshed == (["vm"] if refreshes else [])
+
+
+def test_refresh_if_changed_leaves_held_and_non_smoke_targets_alone(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({"vm": "maintenance"}, ""))
+    monkeypatch.setattr(
+        rt,
+        "target_head_and_inputs",
+        lambda *a: pytest.fail("must not touch a held target"),
+    )
+    args = SimpleNamespace(refresh_if_changed="vm", root=str(ROOT), refresh="")
+    assert rt.cmd_refresh_if_changed(args) == 0
+    assert "held" in capsys.readouterr().out
+    args.refresh_if_changed = "proj-x"
+    assert rt.cmd_refresh_if_changed(args) == 64

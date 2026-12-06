@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import posixpath
@@ -66,6 +67,24 @@ SMOKE_TARGETS = (
     "ctr-pc",
 )  # the Mac host, the VM and the singleton container: no /project (pc is a runtime host: ready-table-policy.json runtime_hosts)
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+# What decides a cpp:smoke verdict: the smoke scripts, the toolchain pins and their locks, and the receipt schema.
+# A smoke receipt is keyed to a content hash over these (git blob/tree ids at HEAD), never to the whole-repo HEAD.
+INPUT_PATHS = (
+    "tasks/cpp",
+    "schemas/ready_table.schema.json",
+    "unix/home/.config/mise/config.toml",
+    "unix/home/.config/mise/config.container.toml",
+    "unix/home/.config/mise/config.container-cpp.toml",
+    "unix/home/.config/mise/mise.lock",
+    "unix/home/.config/mise/mise.container.lock",
+)
+# Shell form of `inputs_hash`, run inside a checkout: the same lines, hashed as a git blob.
+INPUTS_SH = (
+    "for p in "
+    + " ".join(INPUT_PATHS)
+    + '; do o="$(git rev-parse "HEAD:$p" </dev/null 2>/dev/null)" || o=missing; '
+    + 'printf \'%s %s\\n\' "$p" "$o"; done | git hash-object --stdin'
+)
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
 # script on stdin, and no value of the environment or of a credential is ever printed.
@@ -145,6 +164,7 @@ elif [ "$PS_MODE" = 1 ]; then
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
   p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
+  p dotfiles_inputs "$(%INPUTS_SH%)"
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
   p doctor_rc "$?"
 else
@@ -154,7 +174,7 @@ fi
 echo @@DOCTOR@@
 printf '%s\n' "$json"
 echo @@END@@
-"""
+""".replace("%INPUTS_SH%", INPUTS_SH)
 
 
 # ---------------------------------------------------------------------------------------------------- pure logic
@@ -332,12 +352,13 @@ def cpp_cell(
     else:
         task, head_key, subject = (
             "cpp:smoke",
-            "dotfiles_head",
-            "the dotfiles-v2 checkout",
+            "dotfiles_inputs",
+            "the smoke inputs",
         )
         if not HEX40.match(facts.get(head_key, "")):
             return cell(
-                "error", "could not read the HEAD of the target's dotfiles-v2 checkout"
+                "error",
+                "could not hash the smoke inputs of the target's dotfiles-v2 checkout",
             )
     if receipt is None:
         return cell(
@@ -365,27 +386,41 @@ def cpp_cell(
     if int(receipt["timestamp_unix_ns"]) > now_ns + 60 * 1_000_000_000:
         return cell("stale", "the stored receipt is dated in the future")
     age = max(0, (now_ns - int(receipt["timestamp_unix_ns"])) // 1_000_000_000)
-    if receipt["head"] != facts.get(head_key):
-        return cell(
-            "stale",
-            f"receipt is for {subject} {receipt['head'][:12]}, the target is at {facts.get(head_key, '?')[:12]}",
-            age,
-        )
-    if kind != "project":
-        # cpp:smoke runs the caller's scripts, so the receipt is only evidence for the target's commit when the
-        # caller's scripts were that commit and unedited.
-        script_head = receipt.get("script_head")
-        if not (isinstance(script_head, str) and HEX40.match(script_head)):
+    if kind == "project":
+        if receipt["head"] != facts.get(head_key):
             return cell(
                 "stale",
-                "receipt does not record which scripts ran; rerun `ready:table --refresh <target>`",
+                f"receipt is for {subject} {receipt['head'][:12]}, the target is at {facts.get(head_key, '?')[:12]}",
                 age,
             )
-        if script_head != receipt["head"] or receipt.get("script_clean") is not True:
+    else:
+        # cpp:smoke is keyed to the inputs that decide it, so a merge that touches none of them keeps the receipt
+        # valid. It runs the caller's scripts, so the receipt is evidence for the target only when the caller's
+        # inputs are the target's and its tasks/cpp is unedited.
+        inputs = receipt.get("inputs_hash")
+        script_inputs = receipt.get("script_inputs_hash")
+        if not (
+            isinstance(inputs, str)
+            and HEX40.match(inputs)
+            and isinstance(script_inputs, str)
+            and HEX40.match(script_inputs)
+        ):
             return cell(
                 "stale",
-                f"smoke ran scripts from {script_head[:12]}"
-                f"{'' if receipt.get('script_clean') is True else ' with local edits'}, not the target's {receipt['head'][:12]}",
+                "receipt does not record the smoke inputs it ran on; rerun `ready:table --refresh <target>`",
+                age,
+            )
+        if inputs != facts.get(head_key):
+            return cell(
+                "stale",
+                f"smoke inputs changed since the receipt ({inputs[:12]} -> {facts.get(head_key, '?')[:12]})",
+                age,
+            )
+        if script_inputs != inputs or receipt.get("script_clean") is not True:
+            return cell(
+                "stale",
+                f"smoke ran scripts from inputs {script_inputs[:12]}"
+                f"{'' if receipt.get('script_clean') is True else ' with local edits'}, not the target's {inputs[:12]}",
                 age,
             )
     if age > max_age_hours * 3600:
@@ -1005,10 +1040,37 @@ def smoke_script(root: Path) -> str:
     )
 
 
-def caller_scripts(root: Path) -> tuple[str, bool]:
-    """HEAD of the checkout the smoke scripts come from, and whether tasks/cpp matches it (no edits or untracked files).
+def inputs_hash(entries: list[tuple[str, str]]) -> str:
+    """Git blob id of the `path id` lines `INPUTS_SH` prints, so Python and the target's shell agree."""
+    body = "".join(f"{path} {oid}\n" for path, oid in entries).encode()
+    return hashlib.sha1(
+        b"blob %d\0" % len(body) + body, usedforsecurity=False
+    ).hexdigest()
 
-    `cpp_cell` reads a smoke receipt as evidence for the target's commit only when these equal the receipt's head.
+
+def caller_inputs_hash(root: Path) -> str:
+    """`inputs_hash` of the smoke inputs of the checkout at `root` (HEAD), the Python twin of INPUTS_SH."""
+    entries = []
+    for path in INPUT_PATHS:
+        out = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", f"HEAD:{path}"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        oid = out.stdout.strip()
+        entries.append(
+            (path, oid if out.returncode == 0 and HEX40.match(oid) else "missing")
+        )
+    return inputs_hash(entries)
+
+
+def caller_scripts(root: Path) -> tuple[str, bool, str]:
+    """HEAD of the checkout the smoke scripts come from, whether tasks/cpp matches it (no edits or untracked files),
+    and the content hash of its smoke inputs.
+
+    `cpp_cell` reads a smoke receipt as evidence for the target only when the inputs hash equals the target's and
+    tasks/cpp is clean.
     """
     git = ["git", "-C", str(root)]
     head = subprocess.run(
@@ -1026,7 +1088,60 @@ def caller_scripts(root: Path) -> tuple[str, bool]:
     clean = (
         dirty.returncode == 0 and not dirty.stdout.strip() and bool(HEX40.match(head))
     )
-    return head, clean
+    return head, clean, caller_inputs_hash(root)
+
+
+def target_head_and_inputs(name: str, root: Path, argv: list[str]) -> tuple[str, str]:
+    """The target's dotfiles-v2 HEAD and smoke-inputs hash ("" for a part that could not be read)."""
+    rc, out, _ = run(
+        argv,
+        f"cd {doctor_dir(name, root)} && git rev-parse HEAD </dev/null && {INPUTS_SH}\n",
+        timeout=120,
+    )
+    lines = out.split() if rc == 0 else []
+    return (lines[-2], lines[-1]) if len(lines) >= 2 else ("", "")
+
+
+def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
+    """Refresh a smoke target's receipt only when it no longer covers the target's current smoke inputs.
+
+    Run by the lock-step sync after it converges a target, so the table stays current with no human step.
+    """
+    name, root = args.refresh_if_changed, Path(args.root)
+    if name not in SMOKE_TARGETS:
+        sys.stderr.write(
+            f"ready:table: --refresh-if-changed takes {', '.join(SMOKE_TARGETS)}\n"
+        )
+        return 64
+    held, _ = ls.held_targets()
+    reason = effective_hold(name, held)
+    if reason is not None:
+        sys.stdout.write(f"{name}: held ({reason}); receipt left alone\n")
+        return 0
+    _, target_inputs = target_head_and_inputs(
+        name, root, transport(name, kind_of(name), root)
+    )
+    if not HEX40.match(target_inputs):
+        sys.stderr.write(f"ready:table: cannot hash the smoke inputs of {name}\n")
+        return 2
+    stored = read_json(state_dir() / "receipts" / f"{name}.json")
+    _, script_clean, script_inputs = caller_scripts(root)
+    current = (
+        isinstance(stored, dict)
+        and stored.get("inputs_hash") == target_inputs
+        and stored.get("script_inputs_hash") == target_inputs
+        and stored.get("script_clean") is True
+        and isinstance(stored.get("timestamp_unix_ns"), int)
+        and time.time_ns() - stored["timestamp_unix_ns"]
+        <= load_policy(root)["max_receipt_age_hours"] * 3600 * 1_000_000_000
+    )
+    if current and script_inputs == target_inputs and script_clean:
+        sys.stdout.write(
+            f"{name}: smoke inputs unchanged ({target_inputs[:12]}); receipt kept\n"
+        )
+        return 0
+    args.refresh = name
+    return cmd_refresh(args)
 
 
 def cmd_refresh_smoke(name: str, root: Path) -> int:
@@ -1039,18 +1154,13 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         )
         return 2
     argv = transport(name, kind_of(name), root)
-    rc, head, _ = run(
-        argv,
-        f"cd {doctor_dir(name, root)} && git rev-parse HEAD </dev/null\n",
-        timeout=120,
-    )
-    head = head.strip().splitlines()[-1] if head.strip() else ""
-    if rc != 0 or not HEX40.match(head):
+    head, target_inputs = target_head_and_inputs(name, root, argv)
+    if not (HEX40.match(head) and HEX40.match(target_inputs)):
         sys.stderr.write(
-            f"ready:table: cannot read the HEAD of {name}'s dotfiles-v2 checkout\n"
+            f"ready:table: cannot read the HEAD and smoke inputs of {name}'s dotfiles-v2 checkout\n"
         )
         return 2
-    script_head, script_clean = caller_scripts(root)
+    script_head, script_clean, script_inputs = caller_scripts(root)
     sys.stderr.write(f"ready:table: running cpp:smoke in {name}\n")
     rc, out, err = run(argv, smoke_script(root), timeout=900)
     sys.stderr.write(out + err)
@@ -1067,6 +1177,8 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         "rc": rc,
         "script_head": script_head,
         "script_clean": script_clean,
+        "inputs_hash": target_inputs,
+        "script_inputs_hash": script_inputs,
     }
     from dotfiles_py.generated.ready_table_schema import ReadyCppReceipt
 
@@ -1252,6 +1364,7 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--deep", action="store_true")
     t.add_argument("--no-save", action="store_true")
     t.add_argument("--refresh", default="")
+    t.add_argument("--refresh-if-changed", default="")
     t.add_argument("--preset", default="")
     t.add_argument("--shipkit", default="")
     t.add_argument("--sync", action="store_true")
@@ -1260,6 +1373,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "doctor":
         return cmd_doctor(args)
+    if args.refresh_if_changed:
+        return cmd_refresh_if_changed(args)
     return cmd_refresh(args) if args.refresh else cmd_table(args)
 
 

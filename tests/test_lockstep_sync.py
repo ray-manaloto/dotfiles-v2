@@ -1443,3 +1443,35 @@ def test_a_real_failure_next_to_a_drift_failure_retries_only_the_drift_one(
     assert receipt["targets"]["vm"]["status"] == "failed"
     assert "retried" not in receipt["targets"]["vm"]
     assert sum(" vm:sync" in c for c in lk.calls()) == 1
+
+
+def test_sync_refreshes_ready_receipts_of_synced_smoke_targets_only(tmp_path):
+    launched: list[list[str]] = []
+
+    class Fake:
+        returncode = 0
+
+        def __init__(self, argv, **_):
+            launched.append(argv)
+
+        def communicate(self, timeout=None):
+            return "vm: smoke inputs unchanged (111111111111); receipt kept\n", ""
+
+    results = {
+        "mac": {"status": "ok"},
+        "vm": {"status": "failed"},
+        "ctr-pc": {"status": "held"},
+        "pc": {"status": "ok"},
+        "proj-x": {"status": "ok"},
+    }
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_refresh", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    outcome = ls.refresh_ready_receipts(tmp_path, results, launch=Fake)
+    assert outcome == {"mac": "rc 0"}
+    assert len(launched) == 1
+    assert launched[0][-2:] == ["--refresh-if-changed", "mac"]
+    assert launched[0][3].endswith("tasks/py/ready_table.py")

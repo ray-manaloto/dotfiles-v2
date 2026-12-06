@@ -946,6 +946,55 @@ def drift_only(res: dict) -> bool:
     )
 
 
+# Targets whose cpp:smoke receipt `ready:table` keeps (the Mac host, the VM, the singleton container).
+SMOKE_RECEIPT_TARGETS = ("mac", "vm", "ctr-pc")
+
+
+def refresh_ready_receipts(
+    root: Path, results: dict[str, dict], launch=subprocess.Popen
+) -> dict[str, str]:
+    """After a converge, refresh a synced smoke target's ready:table receipt only when its smoke inputs changed.
+
+    Advisory: a refresh that fails or times out is printed and recorded here, never a sync failure. Targets that
+    were not synced (held, failed, not requested) are skipped, so a held target stays untouched.
+    """
+    script = root / "tasks/py/ready_table.py"
+    started = {}
+    for name in SMOKE_RECEIPT_TARGETS:
+        if results.get(name, {}).get("status") != "ok":
+            continue
+        started[name] = launch(
+            [
+                "python3",
+                "-I",
+                "-B",
+                str(script),
+                "table",
+                "--root",
+                str(root),
+                "--refresh-if-changed",
+                name,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+    outcome = {}
+    for name, proc in started.items():
+        try:
+            out, _ = proc.communicate(timeout=1200)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out = "timed out after 1200s"
+        outcome[name] = f"rc {proc.returncode}"
+        tail = (out or "").strip().splitlines()[-1:] or [""]
+        sys.stdout.write(
+            f"ready:table receipt {name}: rc {proc.returncode}; {tail[0]}\n"
+        )
+    return outcome
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     root = Path(args.root)
     ref = args.ref
@@ -1119,6 +1168,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
             os.replace(tmp, dirty_path())
+    refresh_ready_receipts(root, ordered)
     receipt = make_receipt(
         run_id,
         sha,

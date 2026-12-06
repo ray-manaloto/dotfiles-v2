@@ -288,8 +288,12 @@ reads `held` and is never probed.
 
 Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
 `cpp:guest-accept` in a `proj-<repo>` guest, or `cpp:smoke` in mac, vm or ctr-pc (stale when the guest's `/project`
-HEAD, or the target's dotfiles-v2 checkout HEAD, moved or the receipt is older than
-`max_receipt_age_hours`). Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
+HEAD moved, or the smoke inputs moved, or the receipt is older than `max_receipt_age_hours`). The smoke receipt is keyed
+to a content hash of the inputs that decide it (`INPUT_PATHS` in `tasks/py/ready_table.py`: `tasks/cpp`, the toolchain
+pins and locks, the receipt schema), not to the checkout HEAD, so a merge that touches none of them keeps it valid.
+`sync:all` runs `ready:table --refresh-if-changed <target>` for each synced mac, vm and ctr-pc, which re-runs the smoke
+only when that hash (or the caller's script provenance, or the receipt age) says the receipt no longer covers the
+target; no human refresh step. Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
 `fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
