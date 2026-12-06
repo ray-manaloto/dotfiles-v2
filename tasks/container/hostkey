@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# MISE description="Refresh the host's known_hosts entry for a project guest's Tailscale SSH name after a recreate"
+# USAGE flag "-p --project <project>" help="ray-manaloto/<repo>: the project guest proj-<repo> on pc"
+# USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+# USAGE flag "--recreated" help="container:up just recreated this guest, so a changed host key is expected and is replaced"
+# USAGE flag "--known-hosts <file>" help="known_hosts file to update (default ~/.ssh/known_hosts)"
+"""Keep the operator's known_hosts in step with a project guest's Tailscale SSH host key.
+
+A recreated guest gets new Tailscale SSH host keys, so `ssh dev@proj-<repo>-pc` fails with "Host key
+verification failed" until the old entry is replaced. The key is read from the guest itself
+(`docker exec ... ssh-keygen -y` on its Tailscale SSH host key), never accepted blindly from the
+network. Without --recreated a key that differs from the one on file is refused, not replaced.
+"""
+
+# ruff: noqa: SIM112 -- mise usage variables are lowercase
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+PROJECT = re.compile(r"ray-manaloto/([a-z0-9][a-z0-9-]*)")
+KEY_FILE = "$HOME/.local/state/tailscale/ssh/ssh_host_ed25519_key"
+ERRORS = (OSError, subprocess.SubprocessError)
+
+
+def decide(on_file: set[str], guest_key: str, recreated: bool) -> str:
+    """Return `current`, `add`, `replace` or `refuse` for known_hosts keys `on_file` vs the guest's key."""
+    if guest_key in on_file:
+        return "current"
+    if not on_file:
+        return "add"
+    return "replace" if recreated else "refuse"
+
+
+def run(command: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout, check=False
+    )
+
+
+def guest_public_key(host: str, container: str) -> str:
+    """Read `<type> <base64>` of the guest's Tailscale SSH ed25519 host key from the guest itself."""
+    inner = f'ssh-keygen -y -f "{KEY_FILE}"'
+    command = ["docker", "exec", "-u", "dev", container, "bash", "-c", inner]
+    if host != "local":
+        command = ["ssh", "-o", "BatchMode=yes", host, shlex.join(command)]
+    result = run(command)
+    parts = result.stdout.split()
+    if result.returncode != 0 or len(parts) < 2 or parts[0] != "ssh-ed25519":
+        raise RuntimeError(f"could not read the host key from {container}")
+    return f"{parts[0]} {parts[1]}"
+
+
+def keys_on_file(known_hosts: Path, name: str) -> set[str]:
+    """Return `<type> <base64>` for every key recorded for `name` (works with hashed entries)."""
+    if not known_hosts.exists():
+        return set()
+    result = run(["ssh-keygen", "-F", name, "-f", str(known_hosts)])
+    keys = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if line.startswith("#") or len(fields) < 3:
+            continue
+        keys.add(f"{fields[1]} {fields[2]}")
+    return keys
+
+
+def main() -> int:
+    project = os.environ.get("usage_project", "")
+    host = os.environ.get("usage_host", "pc")
+    recreated = os.environ.get("usage_recreated", "false") == "true"
+    known_hosts = Path(
+        os.environ.get("usage_known_hosts") or Path.home() / ".ssh" / "known_hosts"
+    )
+    match = PROJECT.fullmatch(project.lower())
+    if not match:
+        sys.stderr.write(
+            f"container:hostkey: expected ray-manaloto/<repo>, got '{project}'\n"
+        )
+        return 1
+    container = f"proj-{match.group(1)}"
+    name = f"{container}-pc"
+    try:
+        key = guest_public_key(host, container)
+        action = decide(keys_on_file(known_hosts, name), key, recreated)
+    except RuntimeError as error:
+        sys.stderr.write(f"container:hostkey: {error}\n")
+        return 1
+    except ERRORS as error:
+        sys.stderr.write(f"container:hostkey: probe failed: {type(error).__name__}\n")
+        return 1
+    if action == "refuse":
+        sys.stderr.write(
+            f"container:hostkey: REFUSING to change the known_hosts key for {name}: it differs from the "
+            f"guest's own key and {container} was not recreated by this run. If you recreated it, run "
+            f"`mise run container:hostkey -p {project} --recreated`; otherwise investigate before connecting.\n"
+        )
+        return 1
+    if action in ("replace", "add"):
+        known_hosts.parent.mkdir(parents=True, exist_ok=True)
+        known_hosts.touch(mode=0o600)
+        if action == "replace":
+            run(["ssh-keygen", "-R", name, "-f", str(known_hosts)])
+        with known_hosts.open("a") as handle:
+            handle.write(f"{name} {key}\n")
+    sys.stdout.write(f"container:hostkey: {name} {action}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
