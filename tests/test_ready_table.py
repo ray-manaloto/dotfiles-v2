@@ -305,6 +305,10 @@ def test_argv_boundaries_keep_a_prompt_mentioning_rc_from_registering():
         hexline("claude", "--rc", "--name", "real tab"),
     ]
     assert rt.remote_control_sessions(lines) == ["real tab"]
+    assert rt.remote_control_sessions([hexline("claude", "-p", "remote-control")]) == []
+    assert rt.remote_control_sessions([hexline("claude", "remote-control")]) == [
+        "registered"
+    ]
     # the old whitespace split could not tell the prompt from the flag
     assert rt.remote_control_sessions(["claude -p please use --rc to connect"]) == [
         "registered"

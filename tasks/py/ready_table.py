@@ -167,7 +167,9 @@ def remote_control_sessions(lines: list[str]) -> list[str]:
         for i, tok in enumerate(tokens[1:], 1):
             if tok == "--":
                 break
-            if tok in ("--remote-control", "--rc", "remote-control"):
+            if tok in ("--remote-control", "--rc") or (
+                tok == "remote-control" and i == 1
+            ):
                 registered = True
             elif tok.startswith(("--remote-control=", "--rc=")):
                 registered = True
@@ -684,6 +686,11 @@ def probe_target(
             log.append(f"argv probe failed: {err2.strip()[-200:]}")
             reach = cell(
                 "error", f"argv probe failed (rc {rc2}): {err2.strip()[-120:]}"
+            )
+        elif not any(x.startswith("hex:") for x in top.splitlines()):
+            # the probe's own sh always has a /proc entry; none means od/tr/proc is unusable: fail closed
+            reach = cell(
+                "error", "argv probe returned no process (od, tr or /proc unusable)"
             )
         else:
             reach = reach_cell(kind, remote_control_sessions(top.splitlines()), None)
