@@ -55,4 +55,8 @@ def test_fixture_trees_are_ignored_by_renovate() -> None:
     assert match, "top-level ignorePaths is missing"
     paths = set(re.findall(r'"([^"]+)"', match.group(1)))
     # Renovate's defaults must survive: ignorePaths is not mergeable, so setting it replaces them.
-    assert {"**/node_modules/**", "**/bower_components/**", "tests/fixtures/**"} <= paths
+    assert {
+        "**/node_modules/**",
+        "**/bower_components/**",
+        "tests/fixtures/**",
+    } <= paths
