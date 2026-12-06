@@ -552,16 +552,16 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
 
 def test_repo_policy_exempts_the_minimal_pc_host(monkeypatch, capsys):
     policy = rt.load_policy(ROOT)
-    assert policy["cpp_exempt"] == {
-        "pc": "minimal host: no compilers (owner 2026-12-06)"
-    }
+    assert policy["runtime_hosts"] == {"pc": "n/a: runtime host"}
     # No probe or build is needed to read an exempt cell, and refreshing it runs nothing.
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
     out = "@@p:launcher=ok\n@@p:doctor_dir=missing\n@@DOCTOR@@\n\n@@END@@\n"
     monkeypatch.setattr(rt, "run", lambda *a, **k: (0, out, ""))
     p = rt.probe_target("pc", ROOT, policy, ("ok", ""), NOW)
-    assert p.cells["cpp"]["state"] == "exempt"
-    assert "no compilers" in p.cells["cpp"]["detail"]
+    for cond in ("cpp", "ship", "reach"):
+        assert p.cells[cond]["state"] == "exempt"
+        assert p.cells[cond]["detail"] == "n/a: runtime host"
+    assert p.cells["doctor"]["state"] == "error"  # doctor (b) still applies
 
     def boom(*a, **k):
         raise AssertionError("an exempt target must not run anything")
@@ -583,7 +583,7 @@ def test_load_policy_rejects_an_exemption_without_a_reason(tmp_path):
                 "doctor_mode": "warn",
                 "max_receipt_age_hours": 24,
                 "max_snapshot_age_hours": 24,
-                "cpp_exempt": {"pc": ""},
+                "runtime_hosts": {"pc": ""},
             }
         )
     )

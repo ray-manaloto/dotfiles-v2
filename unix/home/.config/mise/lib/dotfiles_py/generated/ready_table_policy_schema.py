@@ -22,7 +22,7 @@ class DoctorMode(StrEnum):
     FAIL = "fail"
 
 
-type CppExemptPatternProperty = Annotated[StrictStr, Field(min_length=1)]
+type RuntimeHostsPatternProperty = Annotated[StrictStr, Field(min_length=1)]
 
 
 class ReadyTablePolicy(BaseModel):
@@ -48,16 +48,16 @@ class ReadyTablePolicy(BaseModel):
     """
     A stored ready:table snapshot older than this is reported by the doctor row as stale.
     """
-    cpp_exempt: dict[
-        Annotated[
-            str, StringConstraints(pattern=r"^(mac|pc|vm|ctr-pc|ctr-mac)$", strict=True)
-        ],
-        CppExemptPatternProperty,
-    ] = {}
-    """
-    Targets whose C++26 (a) cell reads exempt, each with its reason. A minimal host that carries no compiler belongs here, never in a toolchain pin.
-    """
     snapshot: StrictStr | None = None
     """
     Snapshot path relative to the repo root. Null reads the state-dir snapshot; only the doctor canary sets it.
+    """
+    runtime_hosts: dict[
+        Annotated[
+            str, StringConstraints(pattern=r"^(mac|pc|vm|ctr-pc|ctr-mac)$", strict=True)
+        ],
+        RuntimeHostsPatternProperty,
+    ] = {}
+    """
+    Runtime hosts: targets whose cpp (a), ship (c) and reach (d) cells read `n/a: runtime host` with the given reason. A runtime host (pc) provides drivers, Docker and runners for containers; it carries no compilers and ships no PRs. Doctor (b) still applies.
     """

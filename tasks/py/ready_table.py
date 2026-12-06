@@ -4,7 +4,7 @@
 For mac, pc, vm, ctr-pc, ctr-mac and every running proj-<repo> guest on pc it reports
 
 * (a) cpp     C++26 readiness, read from a stored receipt and its age: `cpp:guest-accept` for a project guest (a repo
-              with no /project/CMakePresets.json is exempt), `cpp:smoke` for mac, vm and ctr-pc (pc is exempt: `cpp_exempt` in the policy),
+              with no /project/CMakePresets.json is exempt), `cpp:smoke` for mac, vm and ctr-pc (pc is a runtime host: `runtime_hosts` in the policy),
 * (b) doctor  `mise doctor project` has no failure and `claude-permission-drift` passed,
 * (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git, the
               GitHub credential route, and for guests the G32-0 `guest-ship-route` check),
@@ -61,7 +61,7 @@ SMOKE_TARGETS = (
     "mac",
     "vm",
     "ctr-pc",
-)  # the Mac host, the VM and the singleton container: no /project (pc is exempt: ready-table-policy.json cpp_exempt)
+)  # the Mac host, the VM and the singleton container: no /project (pc is a runtime host: ready-table-policy.json runtime_hosts)
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
@@ -536,13 +536,13 @@ def load_policy(root: Path) -> dict[str, Any]:
             raise SystemExit(
                 f"cpp-ready-table: {POLICY_PATH} {key} must be a positive integer"
             )
-    exempt = policy.get("cpp_exempt", {})
+    exempt = policy.get("runtime_hosts", {})
     if not isinstance(exempt, dict) or not all(
         isinstance(k, str) and isinstance(v, str) and v.strip()
         for k, v in exempt.items()
     ):
         raise SystemExit(
-            f"cpp-ready-table: {POLICY_PATH} cpp_exempt must map targets to a reason"
+            f"cpp-ready-table: {POLICY_PATH} runtime_hosts must map targets to a reason"
         )
     return policy
 
@@ -771,7 +771,7 @@ def probe_target(
                 log.append("hc ls --json failed")
         reach = reach_cell(kind, sessions, hc_agents)
     receipt = read_json(state_dir() / "receipts" / f"{name}.json")
-    exempt_reason = policy.get("cpp_exempt", {}).get(name)
+    exempt_reason = policy.get("runtime_hosts", {}).get(name)
     cells = {
         "cpp": cell("exempt", exempt_reason)
         if exempt_reason
@@ -786,10 +786,22 @@ def probe_target(
             f"mise doctor project gave no JSON (rc {facts.get('doctor_rc', '?')})",
             facts.get("doctor_rc", "?"),
         ),
-        "ship": ship_cell(kind, facts, route),
-        "reach": reach,
+        "ship": cell("exempt", exempt_reason)
+        if exempt_reason
+        else ship_cell(kind, facts, route),
+        "reach": cell("exempt", exempt_reason) if exempt_reason else reach,
     }
     return Probed(name, kind, cells, log)
+
+
+def runtime_ready_cell(name: str) -> dict[str, Any]:
+    """PLACEHOLDER for the runtime-host `runtime ready` condition (not built, not a CONDITION yet).
+
+    A runtime host (pc) is ready when its OS and drivers are current, Docker and the containers are
+    healthy, and the self-hosted runners are online (owner 2026-12-06, D120). The probe waits on
+    research into the update mechanism; until then this reports `not_yet` and nothing reads it.
+    """
+    return cell("not_yet", f"{name}: runtime-ready probe not built (D120 follow-up)")
 
 
 def build_response(
@@ -998,7 +1010,7 @@ def cmd_refresh(args: argparse.Namespace) -> int:
 def refresh_locked(args: argparse.Namespace) -> int:
     name = args.refresh
     root = Path(args.root)
-    exempt_reason = load_policy(root).get("cpp_exempt", {}).get(name)
+    exempt_reason = load_policy(root).get("runtime_hosts", {}).get(name)
     if exempt_reason:
         sys.stdout.write(f"ready:table: {name} is exempt from (a): {exempt_reason}\n")
         return 0

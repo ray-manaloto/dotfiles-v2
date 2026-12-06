@@ -1,8 +1,8 @@
 {
   "$schema": "../../../../../schemas/ready_table_policy.schema.json",
   "doctor_mode": "warn",
-  "cpp_exempt": {
-    "pc": "minimal host: no compilers (owner 2026-12-06)"
+  "runtime_hosts": {
+    "pc": "n/a: runtime host"
   },
   "max_receipt_age_hours": 24,
   "max_snapshot_age_hours": 24
