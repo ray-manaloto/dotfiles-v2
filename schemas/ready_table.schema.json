@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/ready_table.schema.json",
+  "title": "ReadyTableDefs",
+  "description": "Records of the C++-ready scoreboard: `mise run ready:table` (one row per target, four conditions from live probes), its stored C++26 readiness receipts (docs/project-containers.md, C++-ready scoreboard).",
+  "$defs": {
+    "ReadyCellState": {
+      "type": "string",
+      "description": "Outcome of one condition on one target. ok and exempt are green. fail: the probe ran and the condition is not met. stale: a receipt exists but is older than the policy window or was taken at another commit. missing: no stored receipt yet (run `ready:table --refresh <target>`). not_yet: a known gap with a named reason. held: the target is held, so nothing was probed. undefined: the condition has no definition for this kind of target. error: the probe itself failed, which is never green.",
+      "enum": ["ok", "fail", "stale", "missing", "not_yet", "exempt", "held", "undefined", "error"]
+    },
+    "ReadyTargetKind": {
+      "type": "string",
+      "description": "mac and pc are native hosts, vm the Tart VM, container the singleton dotfiles-v2 guests (ctr-pc, ctr-mac), project a proj-<repo> guest on pc.",
+      "enum": ["host", "vm", "container", "project"]
+    },
+    "ReadyTargetName": {
+      "type": "string",
+      "pattern": "^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$"
+    },
+    "ReadyCell": {
+      "type": "object",
+      "description": "One condition on one target with the evidence behind it.",
+      "additionalProperties": false,
+      "required": ["state", "detail"],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/ReadyCellState"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What the probe saw, or the reason the cell is not green."
+        },
+        "receipt_age_seconds": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "Age of the stored receipt behind the cell; null when the cell comes from a live probe."
+        }
+      }
+    },
+    "ReadyTarget": {
+      "type": "object",
+      "description": "One scoreboard row.",
+      "additionalProperties": false,
+      "required": ["target", "kind", "cpp", "doctor", "ship", "reach", "ready"],
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ReadyTargetName"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReadyTargetKind"
+        },
+        "cpp": {
+          "$ref": "#/$defs/ReadyCell",
+          "description": "(a) the D45 C++26 readiness checks, from the stored cpp:guest-accept receipt."
+        },
+        "doctor": {
+          "$ref": "#/$defs/ReadyCell",
+          "description": "(b) `mise doctor project` has no failure and claude-permission-drift passed."
+        },
+        "ship": {
+          "$ref": "#/$defs/ReadyCell",
+          "description": "(c) an agent there can ship a PR through dotfiles-sanctioned pr:ship."
+        },
+        "reach": {
+          "$ref": "#/$defs/ReadyCell",
+          "description": "(d) a Claude remote-control session or messaging route is registered for the target."
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "True when all four cells are green (ok or exempt)."
+        }
+      }
+    },
+    "ReadyStep": {
+      "type": "object",
+      "description": "One verdict line printed by cpp:guest-accept.",
+      "additionalProperties": false,
+      "required": ["id", "passed"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z-]*$"
+        },
+        "passed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ReadyCppReceipt": {
+      "type": "object",
+      "description": "Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept, read back by later tables with its age.",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "target",
+        "timestamp",
+        "timestamp_unix_ns",
+        "head",
+        "steps",
+        "ready",
+        "rc"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "target": {
+          "$ref": "#/$defs/ReadyTargetName"
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "The guest's /project HEAD when the run started; a table at another HEAD reads the receipt as stale."
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadyStep"
+          }
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "cpp:guest-accept printed READY and exited 0."
+        },
+        "rc": {
+          "type": "integer"
+        }
+      }
+    },
+    "ReadyTableTotals": {
+      "type": "object",
+      "description": "Counts over the whole table.",
+      "additionalProperties": false,
+      "required": ["targets", "ready_targets", "red_cells"],
+      "properties": {
+        "targets": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ready_targets": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "red_cells": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "ReadyTableResponse": {
+      "type": "object",
+      "description": "Result of `mise run ready:table --json`, also stored as the snapshot the cpp-ready-table doctor row reads.",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "timestamp",
+        "timestamp_unix_ns",
+        "targets",
+        "summary",
+        "all_ready",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "main_sha": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "origin/main in the checkout the table ran from."
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadyTarget"
+          }
+        },
+        "summary": {
+          "$ref": "#/$defs/ReadyTableTotals"
+        },
+        "all_ready": {
+          "type": "boolean"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    }
+  }
+}

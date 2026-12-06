@@ -272,6 +272,21 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
   --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha "$MAIN_SHA"
 ```
 
+### Scoreboard: `mise run ready:table`
+
+`mise run ready:table` (`--json` for the `ReadyTableResponse`) shows, for mac, pc, vm, ctr-pc, ctr-mac and every running
+`proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
+no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
+(launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
+remote-control session is registered. It exits 1 unless every cell is green. A repo with no
+`/project/CMakePresets.json` reads `exempt` for (a); mac, pc, vm and the singleton containers read `undefined`
+because D45 only defines the check for project guests. ctr-mac reads `held` and is never probed.
+
+Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <proj-target>` stores after running
+`cpp:guest-accept` (stale when the guest's `/project` HEAD moved or the receipt is older than
+`max_receipt_age_hours`). The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
+`fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
+
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
 the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
 The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
