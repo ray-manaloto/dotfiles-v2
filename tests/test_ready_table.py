@@ -274,13 +274,8 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
             return 0, HEAD + "\n", ""
         if argv[-1].endswith("CMakePresets.json"):
             return 0, json.dumps({"configurePresets": [{"name": "dev"}]}), ""
-        return (
-            0,
-            "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: tested-sha "
-            + HEAD
-            + "\ncpp:guest-accept: proj-x READY\n",
-            "",
-        )
+        write_sha_file(argv, HEAD)
+        return 0, "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: proj-x READY\n", ""
 
     monkeypatch.setattr(rt, "run", fake_run)
     args = SimpleNamespace(
@@ -299,7 +294,14 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
     assert "--no-sync" in accept and accept[accept.index("--preset") + 1] == "dev"
 
 
-def refresh_env(monkeypatch, tmp_path, pre_head, accept_out, accept_rc, sync):
+def write_sha_file(argv, sha):
+    if sha and "--tested-sha-file" in argv:
+        Path(argv[argv.index("--tested-sha-file") + 1]).write_text(sha + "\n")
+
+
+def refresh_env(
+    monkeypatch, tmp_path, pre_head, accept_out, accept_rc, sync, tested=None
+):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
     monkeypatch.setattr(rt.ls, "discover_proj", lambda: (["proj-x"], ""))
@@ -307,6 +309,7 @@ def refresh_env(monkeypatch, tmp_path, pre_head, accept_out, accept_rc, sync):
     def fake_run(argv, stdin=None, timeout=0):
         if argv[-1] == "HEAD":
             return 0, pre_head + "\n", ""
+        write_sha_file(argv, tested)
         return accept_rc, accept_out, ""
 
     monkeypatch.setattr(rt, "run", fake_run)
@@ -327,10 +330,21 @@ def accept_text(*lines):
 
 def test_refresh_sync_stamps_the_sha_acceptance_reports(monkeypatch, tmp_path):
     tested = "b" * 40
-    out = accept_text("PASS pin ok", f"tested-sha {tested}", "proj-x READY")
-    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, True)
+    out = accept_text("PASS pin ok", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, True, tested)
     assert rt.cmd_refresh(args) == 0
     assert stored_receipt(tmp_path)["head"] == tested
+
+
+def test_a_project_check_printing_a_tested_sha_line_cannot_forge_a_receipt(
+    monkeypatch, tmp_path
+):
+    forged = "c" * 40
+    out = accept_text("PASS pin ok", f"tested-sha {forged}", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, True)
+    assert rt.cmd_refresh(args) == 1
+    got = stored_receipt(tmp_path)
+    assert got["ready"] is False and got["head"] == HEAD
 
 
 def test_refresh_sync_without_a_reported_sha_is_not_ready(monkeypatch, tmp_path):
@@ -344,8 +358,8 @@ def test_refresh_sync_without_a_reported_sha_is_not_ready(monkeypatch, tmp_path)
 
 def test_refresh_no_sync_with_a_different_tested_sha_is_stale(monkeypatch, tmp_path):
     after = "b" * 40
-    out = accept_text("PASS pin ok", f"tested-sha {after}", "proj-x READY")
-    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, False)
+    out = accept_text("PASS pin ok", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, False, after)
     assert rt.cmd_refresh(args) == 1
     got = stored_receipt(tmp_path)
     assert got["head"] == HEAD and got["ready"] is False

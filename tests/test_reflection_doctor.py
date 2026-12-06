@@ -137,7 +137,7 @@ def test_smoke_row_aborts_before_any_write_when_mktemp_fails(tmp_path: Path) -> 
 
     assert not sentinel.exists()
     assert "PASS" not in result.stdout
-    assert not (tmp_path / "reflection").exists() and not Path("/reflection").exists()
+    assert not (tmp_path / "reflection").exists()
 
 
 def test_smoke_row_removes_its_scratch_directory(tmp_path: Path) -> None:

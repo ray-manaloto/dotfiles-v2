@@ -6,6 +6,7 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
 #USAGE flag "--ref <ref>" default="main" help="dotfiles-v2 ref the guest's /workspace is synced to"
 #USAGE flag "--sha <sha>" help="Pin the sync to this commit (40 hex, on origin/<ref>)"
+#USAGE flag "--tested-sha-file <path>" help="Write the sha the checks ran against to this file, only when /project held still (a channel project output cannot write)"
 #USAGE flag "--no-sync" help="Check the guest as it is, without container:sync first"
 # The guest recipe for release-review slug 0g, reused by the guests of later slugs (H-11).
 # docs/project-containers.md "C++26 readiness (D45)" lists the checks; this runs every one of them,
@@ -18,6 +19,7 @@ shipkit="${usage_shipkit:?}"
 host="${usage_host:-pc}"
 ref="${usage_ref:-main}"
 sha="${usage_sha:-}"
+tested_sha_file="${usage_tested_sha_file:-}"
 
 if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
 	echo "cpp:guest-accept: --project takes ray-manaloto/<repo> (not dotfiles-v2), got '${project}'" >&2
@@ -81,10 +83,11 @@ guest_head() {
 
 report() {
 	local line tested_after
-	# One sha only when /project held still across every check: ready:table stamps exactly this.
+	# One sha only when /project held still across every check, written to a file the caller made: project
+	# output on stdout/stderr can print any line it likes, so ready:table never trusts those.
 	tested_after="$(guest_head)"
 	if [[ -n ${tested_before:-} && ${tested_before} == "${tested_after}" ]]; then
-		printf 'cpp:guest-accept: tested-sha %s\n' "${tested_after}"
+		[[ -z ${tested_sha_file} ]] || printf '%s\n' "${tested_after}" >"${tested_sha_file}"
 	fi
 	for line in "${verdicts[@]}"; do
 		printf 'cpp:guest-accept: %s\n' "${line}"

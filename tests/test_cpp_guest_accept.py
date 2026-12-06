@@ -112,12 +112,16 @@ def test_all_steps_pass_reports_ready(tmp_path: Path) -> None:
 def test_ready_run_reports_the_sha_it_tested_only_when_head_held_still(
     tmp_path: Path,
 ) -> None:
-    res, _ = _run(tmp_path, no_sync="true")
-    assert f"cpp:guest-accept: tested-sha {SHA}\n" in res.stdout
+    out = tmp_path / "tested-sha"
+    _run(tmp_path, no_sync="true", tested_sha_file=str(out))
+    assert out.read_text().strip() == SHA
     moved = tmp_path / "moved"
     moved.mkdir()
-    res, _ = _run(moved, no_sync="true", heads=f"{SHA} {'b' * 40}")
-    assert "tested-sha" not in res.stdout
+    out2 = moved / "tested-sha"
+    res, _ = _run(
+        moved, no_sync="true", heads=f"{SHA} {'b' * 40}", tested_sha_file=str(out2)
+    )
+    assert not out2.exists() and "tested-sha" not in res.stdout
 
 
 def test_failed_check_still_runs_the_rest_and_fails(tmp_path: Path) -> None:

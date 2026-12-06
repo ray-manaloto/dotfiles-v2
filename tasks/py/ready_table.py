@@ -31,6 +31,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
@@ -64,7 +65,6 @@ SMOKE_TARGETS = (
     "ctr-pc",
 )  # the hosts, the VM and the singleton container: no /project
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
-TESTED = re.compile(r"^cpp:guest-accept: tested-sha ([0-9a-f]{40})$", re.M)
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
 # script on stdin, and no value of the environment or of a credential is ever printed.
@@ -1063,15 +1063,23 @@ def refresh_locked(args: argparse.Namespace) -> int:
     ]
     if not args.sync:
         cmd.append("--no-sync")
-    sys.stderr.write(f"ready:table: running {' '.join(cmd[3:])}\n")
-    rc, out, err = run(cmd, timeout=3600)
+    # The tested sha comes back through a file in a private directory only this process and the acceptance
+    # script can write; project check output (which reaches stdout) is never parsed for it.
+    with tempfile.TemporaryDirectory(prefix="ready-accept-") as scratch:
+        sha_file = Path(scratch) / "tested-sha"
+        cmd += ["--tested-sha-file", str(sha_file)]
+        sys.stderr.write(f"ready:table: running {' '.join(cmd[3:])}\n")
+        rc, out, err = run(cmd, timeout=3600)
+        try:
+            reported = sha_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            reported = ""
     sys.stderr.write(out + err)
     steps, ready = parse_guest_accept(out + err)
     # Stamp only the sha cpp:guest-accept itself reports it tested (it reads /project before and after its
     # checks and prints one only when they agree). Without one, or without a match on a --no-sync run, the
     # receipt keeps the pre-run sha and is never READY: a moved or unreported HEAD must not look checked.
-    tested = TESTED.findall(out + err)
-    stamped = tested[-1] if len(tested) == 1 else None
+    stamped = reported if HEX40.match(reported) else None
     if stamped is None or (not args.sync and stamped != head.strip()):
         sys.stderr.write(
             "ready:table: acceptance did not report a stable tested sha matching this run; storing a not-ready receipt\n"
