@@ -26,6 +26,7 @@ import argparse
 import contextlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import signal
@@ -34,6 +35,7 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -443,22 +445,59 @@ def parse_guest_accept(text: str) -> tuple[list[dict[str, Any]], bool]:
     return steps, any(READY_LINE.match(line) for line in text.splitlines())
 
 
-def first_configure_preset(presets_json: str) -> str | None:
-    try:
-        data = json.loads(presets_json)
-    except ValueError:
+MAX_PRESET_READS = 32
+
+
+def first_configure_preset(
+    presets_json: str,
+    read: Callable[[str], str | None] | None = None,
+) -> str | None:
+    """First visible configure preset, following `include` the way `cmake --list-presets` does.
+
+    `read(path)` returns an included file's text; include paths are relative to the including file and
+    kept relative to the project root. Without `read`, includes are not followed. Each file is read once
+    and at most MAX_PRESET_READS files are read, so cycles and diamonds end.
+    """
+    seen: set[str] = set()
+
+    def walk(text: str, base: str) -> str | None:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        presets = data.get("configurePresets")
+        for preset in presets if isinstance(presets, list) else []:
+            if (
+                isinstance(preset, dict)
+                and not preset.get("hidden")
+                and re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9._-]*", str(preset.get("name", ""))
+                )
+            ):
+                return str(preset["name"])
+        includes = data.get("include")
+        if read is None or not isinstance(includes, list):
+            return None
+        for inc in includes:
+            if not isinstance(inc, str) or "\x00" in inc:
+                continue
+            path = posixpath.normpath(posixpath.join(base, inc))
+            if path.startswith("/") or path == ".." or path.startswith("../"):
+                continue  # an include outside the project is not followed
+            if path in seen or len(seen) >= MAX_PRESET_READS:
+                continue
+            seen.add(path)
+            body = read(path)
+            if body is None:
+                continue
+            found = walk(body, posixpath.dirname(path))
+            if found:
+                return found
         return None
-    presets = data.get("configurePresets") if isinstance(data, dict) else None
-    if not isinstance(presets, list):
-        return None
-    for preset in presets:
-        if (
-            isinstance(preset, dict)
-            and not preset.get("hidden")
-            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", str(preset.get("name", "")))
-        ):
-            return str(preset["name"])
-    return None
+
+    return walk(presets_json, "")
 
 
 def held_cells(reason: str) -> dict[str, dict[str, Any]]:
@@ -1101,7 +1140,12 @@ def refresh_locked(args: argparse.Namespace) -> int:
                 f"ready:table: {name} has no /project/CMakePresets.json (exempt; nothing to refresh)\n"
             )
             return 2
-        preset = first_configure_preset(text)
+
+        def read_included(rel: str) -> str | None:
+            rc_i, body, _ = run([*docker, "cat", f"/project/{rel}"], timeout=60)
+            return body if rc_i == 0 else None
+
+        preset = first_configure_preset(text, read_included)
         if not preset:
             sys.stderr.write(
                 "ready:table: no visible configure preset; pass --preset\n"
