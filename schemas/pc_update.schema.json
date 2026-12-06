@@ -16,6 +16,7 @@
         "sudo-unavailable",
         "lock-not-held",
         "reboot-pending",
+        "restore-failed",
         "slot-inventory-failed",
         "slot-state-unknown",
         "slot-stop-failed",

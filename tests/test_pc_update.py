@@ -349,3 +349,70 @@ def test_a_termination_signal_waits_for_omarchy_update_to_finish(monkeypatch):
         pu.run_update(report)
     assert seen["child_finished"] is True
     assert signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN
+
+
+def test_a_slot_whose_stop_times_out_is_still_restored(monkeypatch):
+    host = _Host()
+
+    def sh(argv, **kw):
+        host.calls.append(list(argv))
+        if argv[:4] == ["sudo", "-n", "systemctl", "stop"]:
+            return 124, "timed out"
+        return 0, ""
+
+    monkeypatch.setattr(pu, "sh", sh)
+    monkeypatch.setattr(pu, "runner_containers", lambda: [])
+    monkeypatch.setattr(pu, "slot_busy", lambda unit, containers: False)
+    report = pu.new_report("run", "20261206T000000")
+    assert pu.stop_unit(report, "gha-slot@a.service") is False
+    assert report["drained_units"] == ["gha-slot@a.service"]
+
+
+def test_a_restore_that_cannot_start_something_fails_the_report(monkeypatch):
+    def sh(argv, **kw):
+        if argv[:2] == ["docker", "start"]:
+            return 1, "no such container"
+        if argv[:2] == ["docker", "inspect"]:
+            return 0, "false"
+        return 0, ""
+
+    monkeypatch.setattr(pu, "sh", sh)
+    report = pu.new_report("run", "20261206T000000")
+    report["stopped_containers"] = ["alpha"]
+    assert pu.restore(report) is False
+    assert report["errors"][-1]["code"] == "restore-failed"
+
+
+def test_a_crash_before_the_reboot_command_still_restores(monkeypatch, tmp_path):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    monkeypatch.setattr(pu, "run_update", lambda report: True)
+    monkeypatch.setattr(
+        pu,
+        "reboot_state",
+        lambda now, base: {"required": True, "marker": True, "kernel_mismatch": False},
+    )
+    monkeypatch.setattr(pu, "read_boot_id", lambda: "b1")
+    real = pu.sh
+
+    def sh(argv, **kw):
+        if argv[-1] == "reboot":
+            raise RuntimeError("killed before systemctl answered")
+        return host.sh(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", sh)
+    assert pu.cmd_run(_run_args()) == pu.EXIT_FAILED
+    assert [c for c in host.calls if c[:2] == ["docker", "start"]]
+    assert real is not None
+
+
+def test_a_refusal_keeps_the_last_real_report_for_the_backoff(monkeypatch, tmp_path):
+    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
+    (tmp_path / "last-report.json").write_text(json.dumps({"outcome": "failed"}))
+    report = pu.new_report("run", "20261206T000001")
+    pu.finish(report, "refused", "refused", str(tmp_path / "run.json"), False)
+    assert (
+        json.loads((tmp_path / "last-report.json").read_text())["outcome"] == "failed"
+    )
+    assert pu.recent_failure(pu.time.time()) is True

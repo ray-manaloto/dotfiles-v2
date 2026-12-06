@@ -609,11 +609,12 @@ def stop_unit(report: dict, unit: str) -> bool:
     containers = runner_containers() or []
     if slot_busy(unit, containers) is not False:
         return False  # a job arrived between the check and the stop: keep polling
+    # Recorded first: a stop that times out half way still leaves the unit for restore().
+    report["drained_units"].append(unit)
     rc, out = sh(["sudo", "-n", "systemctl", "stop", unit], timeout=500)
     if rc != 0:
         fail(report, "slot-stop-failed", f"{unit}: {out.strip()[:200]}")
         return False
-    report["drained_units"].append(unit)
     return True
 
 
@@ -654,8 +655,9 @@ def stop_containers(report: dict, dry_run: bool) -> bool:
     return True
 
 
-def restore(report: dict) -> None:
+def restore(report: dict) -> bool:
     """Start what this run stopped. Units and containers are restored by name, never by pattern."""
+    restored = True
     for unit in report["drained_units"]:
         rc, out = sh(["sudo", "-n", "systemctl", "start", unit], timeout=120)
         step(
@@ -664,6 +666,9 @@ def restore(report: dict) -> None:
             "ok" if rc == 0 else "failed",
             "" if rc == 0 else out.strip()[:200],
         )
+        if rc != 0:
+            restored = False
+            fail(report, "restore-failed", f"{unit}: {out.strip()[:200]}")
     for name in report["stopped_containers"]:
         rc, out = sh(
             ["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20
@@ -677,6 +682,10 @@ def restore(report: dict) -> None:
             "ok" if rc == 0 else "failed",
             "" if rc == 0 else out.strip()[:200],
         )
+        if rc != 0:
+            restored = False
+            fail(report, "restore-failed", f"{name}: {out.strip()[:200]}")
+    return restored
 
 
 def run_update(report: dict) -> bool:
@@ -759,7 +768,9 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
     )
     path = os.path.join(STATE_DIR, "reports", f"{report['run_id']}.json")
     write_json(path, report)
-    write_json(os.path.join(STATE_DIR, "last-report.json"), report)
+    if outcome != "refused":
+        # A refusal changed nothing: it must not erase the last real run, whose failure drives the backoff.
+        write_json(os.path.join(STATE_DIR, "last-report.json"), report)
     if os.path.exists(state_path):
         os.unlink(state_path)
     if send:
@@ -899,19 +910,18 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
     if updated and reboot["required"]:
         with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
             boot_id = handle.read().strip()
-        write_json(
-            state_path,
+        # The state file says the reboot happened (resume reads it); the live report only says so once
+        # systemctl accepted the command, so a crash before that still restores.
+        saved = json.loads(json.dumps(report))
+        saved["reboot"]["performed"] = True
+        saved["steps"].append(
             {
-                "phase": "rebooting",
-                "run_id": report["run_id"],
-                "mode": mode,
-                "boot_id": boot_id,
-                "report": report,
-                "since": int(time.time()),
-            },
+                "name": "reboot",
+                "status": "ok",
+                "detail": "rebooting; pc-update-resume finishes the run",
+                "at": ts_ns(),
+            }
         )
-        report["reboot"]["performed"] = True
-        step(report, "reboot", "ok", "rebooting; pc-update-resume finishes the run")
         write_json(
             state_path,
             {
@@ -919,23 +929,28 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
                 "run_id": report["run_id"],
                 "mode": mode,
                 "boot_id": boot_id,
-                "report": report,
+                "report": saved,
                 "since": int(time.time()),
             },
         )
         rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
-        if rc != 0:
+        if rc == 0:
+            report["reboot"]["performed"] = True
+        else:
             fail(report, "reboot-failed", out.strip()[:200])
-            report["reboot"]["performed"] = False
             restore(report)
             return finish(
                 report, "failed", "pc update: reboot command failed", state_path, True
             )
         return EXIT_OK
-    restore(report)
+    restored = restore(report)
     refresh_detect(report)
     verification(report, checkout_dir())
-    ok = updated and not any(v["exit"] for v in report["verification"].values())
+    ok = (
+        restored
+        and updated
+        and not any(v["exit"] for v in report["verification"].values())
+    )
     return finish(
         report,
         "ok" if ok else "failed",
@@ -1068,6 +1083,18 @@ def read_boot_id() -> str:
         return ""
 
 
+def wait_docker(report: dict, quiet: bool = False) -> bool:
+    """After a boot Docker needs a moment: restoring containers before it answers loses them."""
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        if sh(["docker", "info"], timeout=20)[0] == 0:
+            return True
+        time.sleep(5)
+    if not quiet:
+        fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
+    return False
+
+
 def cmd_resume(args) -> int:
     state_path = os.path.join(STATE_DIR, "run.json")
     state = read_json(state_path)
@@ -1075,6 +1102,7 @@ def cmd_resume(args) -> int:
         # A run that died before the reboot step (power loss, kill -9): put back what it stopped.
         report = state["report"]
         fail(report, "update-failed", "a previous run stopped without finishing")
+        wait_docker(report)
         restore(report)
         return finish(
             report, "failed", "pc update: recovered an unfinished run", state_path, True
@@ -1101,13 +1129,7 @@ def cmd_resume(args) -> int:
                 True,
             )
         return EXIT_OK
-    deadline = time.monotonic() + 300
-    docker_up = False
-    while time.monotonic() < deadline:
-        if sh(["docker", "info"], timeout=20)[0] == 0:
-            docker_up = True
-            break
-        time.sleep(5)
+    docker_up = wait_docker(report, quiet=True)
     if os.path.isfile(os.path.join(OMARCHY_STATE, "reboot-required")):
         sh(["omarchy-state", "clear", "reboot-required"], timeout=15)
     if docker_up:
