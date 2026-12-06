@@ -323,6 +323,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.guest-lease-permissions]
+description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.toml grants the same permissions, including issues=read"
+timeout = "60s"
+run = "python3 -I -B tasks/py/guest_lease_permissions.py static"
+hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"read\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
+
 [doctor.checks.env-policy-language]
 description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
 timeout = "60s"
