@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -1392,3 +1393,99 @@ def test_pc_run_uses_ssh_for_a_non_default_host_even_on_pc(tmp_path: Path) -> No
         check=True,
     )
     assert result.stdout == "ssh -o BatchMode=yes -- other true\n"
+
+
+def _timer_fixture(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    failed: set[str],
+    lease_age_s: int,
+) -> list[tuple[str, ...]]:
+    """Real declared units and writer script, a state dir with two guests, and a faked systemctl."""
+    mise = tmp_path / "mise"
+    (mise / "tasks/agents").mkdir(parents=True)
+    src = ROOT / "unix/home/.config/mise"
+    shutil.copy(src / "config.pc.toml", mise / "config.pc.toml")
+    shutil.copy(src / "tasks/agents/secrets-write", mise / "tasks/agents/secrets-write")
+    state = tmp_path / "state"
+    for guest in ("proj-a", "proj-b"):
+        (state / guest).mkdir(parents=True)
+        (state / guest / "repo").write_text("ray-manaloto/x\n")
+        token = state / guest / "gh-token"
+        token.write_text("t")
+        stamp = time.time() - lease_age_s
+        os.utime(token, (stamp, stamp))
+    monkeypatch.setattr(pc_stack_doctor, "MISE_CONFIG_DIR", mise)
+    monkeypatch.setattr(pc_stack_doctor, "AGENT_SECRETS_STATE", state)
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        out = "active"
+        if args[2] == "show":
+            out = "exit-code" if args[3] in failed else "success"
+        return subprocess.CompletedProcess(args, 0, out + "\n", "")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    return calls
+
+
+def test_timer_health_replays_the_lease_outage(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-12-06: agents-secrets failed 18 runs in a row and every guest lease aged to 3h; nothing flagged it."""
+    _timer_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        failed={"dev.mise.agents-secrets.service"},
+        lease_age_s=3 * 3600,
+    )
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.timer_health()
+    text = str(error.value)
+    assert "dev.mise.agents-secrets.service last run failed" in text
+    assert "proj-a: lease is 180 min old (limit 60" in text
+    assert "proj-b: lease is 180 min old" in text
+
+
+def test_timer_health_passes_when_clean_and_follows_the_declaration(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = _timer_fixture(
+        pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=25 * 60
+    )
+    message = pc_stack_doctor.timer_health()
+    assert "4 declared timers" in message and "2 guest leases" in message
+    shown = {c[3] for c in calls if c[2] == "show"}
+    assert shown == {
+        f"dev.mise.{n}.service"
+        for n in ("agents-secrets", "host-reclaim", "drive-offload", "harness-upgrade")
+    }
+    # a later declaration is checked without touching the doctor: the list comes from config.pc.toml
+    cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
+    cfg.write_text(
+        cfg.read_text()
+        + '\n[bootstrap.linux.systemd.units.extra-timer]\nunit = "extra"\non_unit_active_sec = "1h"\n'
+    )
+    calls.clear()
+    pc_stack_doctor.timer_health()
+    assert "dev.mise.extra.service" in {c[3] for c in calls if c[2] == "show"}
+
+
+def test_timer_health_flags_an_inactive_timer_and_a_missing_declaration(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
+
+    def inactive(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 3, "inactive\n", "")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", inactive)
+    with pytest.raises(ValueError, match="is not active"):
+        pc_stack_doctor.timer_health()
+    (pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml").write_text("")
+    with pytest.raises(ValueError, match="declares no systemd user timers"):
+        pc_stack_doctor.timer_health()

@@ -12,12 +12,19 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 from urllib.request import urlopen
 
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
 PROC = Path("/proc")
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+# Where timer-health reads the declared units and the lease writer (tests point both at fixtures).
+MISE_CONFIG_DIR = Path.home() / ".config/mise"
+AGENT_SECRETS_STATE = Path.home() / ".local/state/agent-secrets"
+UNIT_PREFIX = (
+    "dev.mise."  # mise bootstrap installs every declared user unit under this prefix
+)
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
@@ -500,6 +507,85 @@ def pending_updates() -> str:
     return summary
 
 
+def declared_timers() -> dict[str, str]:
+    """Declared systemd user timers as {timer unit: the service it starts}, read from config.pc.toml."""
+    try:
+        with (MISE_CONFIG_DIR / "config.pc.toml").open("rb") as handle:
+            config = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(
+            f"cannot read config.pc.toml ({type(error).__name__})"
+        ) from error
+    units = (
+        config.get("bootstrap", {}).get("linux", {}).get("systemd", {}).get("units", {})
+    )
+    timers = {
+        f"{UNIT_PREFIX}{name}.timer": f"{UNIT_PREFIX}{body['unit']}.service"
+        for name, body in units.items()
+        if isinstance(body, dict) and isinstance(body.get("unit"), str)
+    }
+    if not timers:
+        raise ValueError("config.pc.toml declares no systemd user timers")
+    return timers
+
+
+def lease_refresh_seconds() -> int:
+    """The writer's own refresh interval (its max_age), so the doctor never hard-codes it."""
+    script = MISE_CONFIG_DIR / "tasks/agents/secrets-write"
+    try:
+        match = re.search(r"^max_age=(\d+)$", script.read_text(), re.MULTILINE)
+    except OSError as error:
+        raise ValueError(
+            f"cannot read {script.name} ({type(error).__name__})"
+        ) from error
+    if not match:
+        raise ValueError("secrets-write declares no max_age")
+    return int(match.group(1))
+
+
+def timer_health() -> str:
+    """Every declared user timer is active with a successful last run, and no guest lease is over 2x its refresh."""
+    problems: list[str] = []
+    timers = declared_timers()
+    for timer, service in sorted(timers.items()):
+        try:
+            if (
+                run(
+                    "systemctl", "--user", "is-active", timer, accepted=(0, 3)
+                ).stdout.strip()
+                != "active"
+            ):
+                problems.append(f"{timer} is not active")
+            result = run(
+                "systemctl", "--user", "show", service, "-p", "Result", "--value"
+            ).stdout.strip()
+        except ValueError as error:
+            problems.append(f"{timer}: {error}")
+            continue
+        if result != "success":
+            problems.append(
+                f"{service} last run failed (Result={result}; journalctl --user -u {service})"
+            )
+    limit = 2 * lease_refresh_seconds()
+    now = time.time()
+    leases = 0
+    for guest in sorted(AGENT_SECRETS_STATE.glob("*/repo")):
+        token = guest.parent / "gh-token"
+        leases += 1
+        try:
+            age = now - token.stat().st_mtime
+        except OSError:
+            problems.append(f"{guest.parent.name}: no gh-token lease")
+            continue
+        if age > limit:
+            problems.append(
+                f"{guest.parent.name}: lease is {int(age) // 60} min old (limit {limit // 60}, 2x the {limit // 120} min refresh)"
+            )
+    if problems:
+        raise ValueError("; ".join(problems))
+    return f"{len(timers)} declared timers ran clean and {leases} guest leases are within {limit // 60} min"
+
+
 def fence_drops() -> str:
     mismatches = []
     for program, rules in FENCE.items():
@@ -782,6 +868,7 @@ def main() -> int:
         ("scrutiny", scrutiny),
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),
+        ("timer-health", timer_health),
         ("fence-drops", fence_drops),
         ("runner-memory-budget", runner_memory_budget),
         ("runner-orphans", runner_orphans),
