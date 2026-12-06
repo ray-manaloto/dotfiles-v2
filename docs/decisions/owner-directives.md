@@ -68,3 +68,22 @@ Source: owner message in the shepherd session t48z, 2026-12-05, quoted verbatim 
 > One policy everywhere (Recommended)
 
 Source: owner's interactive answer (AskUserQuestion), 2026-12-05, relayed by dotfiles-v2-lead-claude. Only the option label is the owner's selection; the option text (cpp-core adopts the dotfiles-v2 flow, agents stop at READY, the lead merges, the capped advisory OpenAI review runs via cpp-core#36, amending the 2026-11-15 ruling) was written by the lead.
+
+## 2026-12-06 (D107, D108, D109, D110, D111, D112, D113, D114, D115, D116, D117, D118)
+
+Interactive answers (AskUserQuestion) in the C++-ready plan grilling, one per decision, in order D107 to D118:
+
+> All 4 conditions (Recommended)
+> Freeze, keep CI green
+> Plan file + WIP cap 3 (Recommended)
+> Yes, enforce (Recommended)
+> In scope, unhold last (Recommended)
+> Exempt from C++ check (Recommended)
+> Rebuild from scratch
+> Same as dotfiles-v2 (Recommended)
+> One list, sent on change (Recommended)
+> ROADMAP.md + private page (Recommended)
+> Triage into plan or close (Recommended)
+> Park, except cpp-core bulk (Recommended)
+
+Source: owner's interactive answers of 2026-12-06, relayed by the lead. Only the option labels are the owner's selection; the option text and the readings in the decisions-log rows are inferred.

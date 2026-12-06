@@ -1,5 +1,60 @@
 # dotfiles-v2 Roadmap
 
+- [ ] **Milestone (C++-ready targets, 2026-12-06; D107-D118):** Every target is
+  C++-ready, shown by one command-produced ready table (`mise run ready:table`,
+  item S1), not a hand-kept list. Targets: `mac`, `pc`, `vm`, `ctr-pc`, every
+  `proj-*` container, and `ctr-mac`, whose hold is lifted last.
+  - **Definition of done:** a target is C++-ready when all four hold:
+    - (a) the D45 C++26 readiness checks pass (the non-C++ repos `proj-skills`
+      and `proj-knowledge-base-v2` are exempt from (a));
+    - (b) `mise doctor project` and `claude-permission-drift` are green;
+    - (c) an agent there ships its own PR through `dotfiles-sanctioned pr:ship`;
+    - (d) other agents can message it.
+  - **Critical path, three lanes:**
+    - L1 ship (moves (b) and (c)):
+      - [ ] 1. #567 G32-1 harness-config drift (owner action pending).
+      - [ ] 2. G32-0 guest-ship-route, plus the D102/D105/D106 rows.
+      - [ ] 3. Ship proof: one real PR from each guest through the launcher.
+    - L2 measure (the scoreboard, process and (a)):
+      - [ ] 1. S1 `ready:table`: (a) to (d) per target from real probes, with a
+        doctor row that fails on any red.
+      - [ ] 2. G44: stop rule in `pr:finish`, D-id gate, missing-D-id doctor row (D100).
+      - [ ] 3. D45 receipts: `cpp:guest-accept` in each C++ guest (`ctr-pc`,
+        `proj-cpp-core`, `proj-shipkit`), plus the VM C++26 readiness definition and run.
+    - L3 reach (moves (b) and (d)):
+      - [ ] 1. `container:rc` rebuilt from scratch (replaces #547), plus G39
+        known_hosts/TTY.
+      - [ ] 2. Harness parity triage results: #431/#433 and `wt/guest-harness-trust`.
+      - [ ] 3. Relaunch guest agents with remote control (the knowledge-base lead first).
+    - [ ] End: lift the `ctr-mac` hold, sync, then confirm the full table green.
+  - **Side lanes:**
+    - Keep CI green: the shepherd's ci-warnings follow-up; Renovate PRs red
+      because of pin parity (#575, #582, #514) go in one bulk PR only if main's
+      checks need them.
+    - Already READY, merge without new rounds: #566 and #551 (image build health
+      and triggers).
+    - Triage (one agent, read-only first): stale PRs #440, #430, #431, #433,
+      #315; the 22 unpushed worktrees (each folds into the plan or gets a git
+      bundle and is closed or parked); the cpp-core bulk Renovate PR.
+    - Housekeeping: fast-forward main and rerun `sync:all`; `GLOSSARY.md`.
+  - **Backlog (frozen until the table is green):** G26c (hermetic apt, D101), G42
+    (Tailscale RC, D99), G30, G37, G41 test reduction, #464, #466, #572 lows,
+    #568, #576, #569 probe, sibling Renovate (except the cpp-core bulk PR), the
+    `/learn` backlog, #546, and the #362-#395 tracking set.
+  - **Operating rules:**
+    - Freeze, but keep CI green: work that moves no row waits in the backlog;
+      anything that turns main's checks red is fixed immediately.
+    - WIP cap of 3: at most 3 PRs in flight on the critical path, plus the
+      keep-CI-green lane.
+    - Stop rule: 2 review rounds per PR; after that only critical and high
+      findings get commits. Bot and AI reviews are advisory and a depleted service
+      never blocks (G44 enforces this in `pr:finish`).
+    - Planned work only: the shepherd ticks against this plan; nothing starts
+      outside it.
+    - Owner queue: one list, sent to the owner only when it changes. Open items:
+      an owner-typed line so #567 ships, and a claude.ai login inside each guest
+      once `container:rc` is ready (a human-only step).
+    - Home: this milestone on `main`, mirrored to a private page.
 - [x] **Step 0:** Bare repo (`ray-manaloto/dotfiles-v2`), `mise 2026.11.12` (historical; the current pin lives in `docker/ubuntu/Dockerfile`),
   `hk-config`, `renovate-config`, clean `AGENTS.md`, `unix/home/` root.
 - [x] **Step 1:** Bare Ubuntu 26.10 container (`docker/ubuntu/Dockerfile`,
