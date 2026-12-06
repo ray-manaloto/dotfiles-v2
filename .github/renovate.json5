@@ -7,6 +7,10 @@
   // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
   // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
+  // The shared preset turns off :ignoreModulesAndTests, so Renovate also reads the frozen trees under tests/fixtures
+  // (doctor-canary workflows and Dockerfiles) and edits them: #582 pinned actions/cache in a canary's ci.yml and broke
+  // ryl and the canary. Keep Renovate's own defaults (node_modules, bower_components) and add the fixtures.
+  ignorePaths: ["**/node_modules/**", "**/bower_components/**", "tests/fixtures/**"],
   // Daily, zero-touch updates (docs/deps/renovate.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
@@ -316,10 +320,10 @@
       automerge: false,
     },
     {
-      description: "Write mise GitHub-release versions without the tag's `v` (#401 wrote aube v2.11.2, agnix v0.62.1, openai-cli v1.58.5): mise's github backend stores the bare version in mise.lock, so a `v` pin fails the mise-lock-integrity gate. `v?` keeps tags that have no `v`. Scoped to github: tools and aube so aqua pins that keep their `v` (rumdl) are untouched.",
+      description: "Write mise GitHub-release versions without the tag's `v` (#401 wrote aube v2.11.2, agnix v0.62.1, openai-cli v1.58.5; #514 wrote jactionlint v2.7.1): mise's github and packslip backends store the bare version in mise.lock, so a `v` pin fails the mise-lock-integrity gate. `v?` keeps tags that have no `v`. Scoped to github: tools and the registry tools that resolve to packslip: (listed by name; a test keeps the list in step with mise.lock) so aqua pins that keep their `v` (rumdl) are untouched.",
       matchManagers: ["mise"],
       matchDatasources: ["github-releases"],
-      matchDepNames: ["/^github:/", "aube"],
+      matchDepNames: ["/^github:/", "aube", "communique", "fnox", "hk", "jactionlint", "jouet", "pitchfork", "usage"],
       extractVersion: "^v?(?<version>.+)$",
     },
     {
