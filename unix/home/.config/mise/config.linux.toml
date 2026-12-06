@@ -1,6 +1,15 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # Loaded automatically on Linux via miserc.toml (auto_env = true).
 
+[tools]
+# One Linux pin for every Linux target (the pc host and the containers): D103 keeps the toolchain definition the same everywhere.
+# The container layer suppresses its unversioned shims (`shims.exclude` in config.container.toml) so LLVM 23 owns them there.
+# Keep this version equal to the macOS pin in config.toml; the reflection probe reads every one of these files.
+"packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
+  "linux/x64",
+  "linux/arm64",
+] }
+
 [bootstrap.user]
 login_shell = "zsh"
 

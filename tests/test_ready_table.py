@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,10 @@ def receipt(**kw) -> dict:
         "rc": 0,
     }
     return {**base, **kw}
+
+
+def smoke_receipt(**kw) -> dict:
+    return receipt(**{"script_head": HEAD, "script_clean": True, **kw})
 
 
 def test_remote_control_ignores_wrappers_and_other_executables():
@@ -135,7 +140,30 @@ def test_reach_cell():
 @pytest.mark.parametrize(
     ("kind", "facts", "rec", "state"),
     [
-        ("host", {}, None, "undefined"),
+        ("host", {}, None, "error"),
+        ("host", {"dotfiles_head": HEAD}, None, "missing"),
+        ("vm", {"dotfiles_head": "b" * 40}, receipt(), "stale"),
+        ("container", {"dotfiles_head": HEAD}, smoke_receipt(), "ok"),
+        # The smoke runs the caller's scripts: a receipt is red unless they were the target's commit, unedited.
+        ("container", {"dotfiles_head": HEAD}, receipt(), "stale"),
+        (
+            "container",
+            {"dotfiles_head": HEAD},
+            smoke_receipt(script_head="c" * 40),
+            "stale",
+        ),
+        (
+            "container",
+            {"dotfiles_head": HEAD},
+            smoke_receipt(script_clean=False),
+            "stale",
+        ),
+        (
+            "host",
+            {"dotfiles_head": HEAD},
+            smoke_receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
+            "fail",
+        ),
         ("project", {"presets": "no"}, None, "exempt"),
         ("project", {"presets": "unknown"}, None, "error"),
         ("project", {"presets": "yes", "project_head": HEAD}, None, "missing"),
@@ -226,7 +254,7 @@ def test_held_target_is_never_probed(monkeypatch):
 
 def test_refresh_refuses_non_proj_and_held(monkeypatch, capsys):
     args = SimpleNamespace(
-        refresh="mac", root=str(ROOT), preset="", shipkit="", sync=False
+        refresh="not-a-target", root=str(ROOT), preset="", shipkit="", sync=False
     )
     assert rt.cmd_refresh(args) == 64
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({"proj-x": "hold"}, ""))
@@ -484,3 +512,49 @@ def test_refresh_refuses_a_guest_on_a_held_pc(monkeypatch, capsys):
     assert rt.cmd_refresh(args) == 2
     assert "held" in capsys.readouterr().err
     assert rt.effective_hold("ctr-pc", {"pc": "x"}) is not None
+
+
+def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    sent: list[str | None] = []
+
+    def fake_run(argv, stdin=None, timeout=0):
+        sent.append(stdin)
+        if stdin and "rev-parse HEAD" in stdin:
+            return 0, HEAD + "\n", ""
+        return (
+            0,
+            "cpp:smoke: PASS reflection\ncpp:smoke: FAIL gcc\ncpp:smoke: NOT READY (failed: gcc)\n",
+            "",
+        )
+
+    monkeypatch.setattr(rt, "run", fake_run)
+    args = SimpleNamespace(
+        refresh="pc", root=str(ROOT), preset="", shipkit="", sync=False
+    )
+
+    assert rt.cmd_refresh(args) == 1
+    stored = json.loads(
+        (tmp_path / "dotfiles-v2/ready-table/receipts/pc.json").read_text()
+    )
+    assert stored["head"] == HEAD and stored["ready"] is False
+    # The caller's scripts are recorded apart from the target's head.
+    assert re.fullmatch("[0-9a-f]{40}", stored["script_head"])
+    assert isinstance(stored["script_clean"], bool)
+    assert stored["steps"] == [
+        {"id": "reflection", "passed": True},
+        {"id": "gcc", "passed": False},
+    ]
+    # The task text itself travels to the target, so it needs no checkout that already has it.
+    assert any(x and "cpp:smoke" in x and "CPP_SMOKE_REFLECTION" in x for x in sent)
+
+
+def test_refresh_smoke_refuses_the_held_mac_container(monkeypatch, capsys):
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    args = SimpleNamespace(
+        refresh="ctr-mac", root=str(ROOT), preset="", shipkit="", sync=False
+    )
+
+    assert rt.cmd_refresh(args) == 2
+    assert "held" in capsys.readouterr().err

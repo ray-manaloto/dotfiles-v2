@@ -64,6 +64,7 @@ def test_phase1b_copies_the_config_layers_and_locks_the_run_reads() -> None:
         "miserc.toml",
         "mise.lock",
         "mise.container.lock",
+        "mise.linux.lock",
         "lib/retry-on-download-mismatch.sh",
     ):
         assert needed in copied, needed
