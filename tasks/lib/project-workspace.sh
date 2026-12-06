@@ -1,0 +1,255 @@
+# shellcheck shell=bash
+# Project guest identity and workspace transaction shared by up and sync.
+
+project="${usage_project:-}"
+project_repo=""
+if [[ -n ${project} ]]; then
+	# The owner must be ray-manaloto: every [leases.gh-<repo>] mints from that one App installation, so
+	# another owner's repository of the same name would get a token for ours. Repository names are limited
+	# to letters, digits and '-', so proj-<lowercase repo> is one-to-one (GitHub names ignore case) and
+	# two projects can never share a container, volumes, registration or Tailscale name.
+	if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+		echo "project guest: --project must be ray-manaloto/<repo> with only letters, digits and '-' in <repo>, got '${project}'" >&2
+		exit 1
+	fi
+	if [[ ${target:?} != pc ]]; then
+		echo "project guest: --project runs project guests on pc only (--target pc)" >&2
+		exit 1
+	fi
+	# One spelling everywhere (lease gh-<repo>, registration, labels): GitHub names ignore case.
+	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+	if [[ ${project} == "${slug_repo}" ]]; then
+		echo "project guest: ${slug_repo} is the dotfiles-v2 container; omit --project" >&2
+		exit 1
+	fi
+	project_repo="${project}"
+	name="proj-${project#*/}"
+	# The callers verify every one of these volumes.
+	# shellcheck disable=SC2034
+	project_volumes=(workspace build board claude codex opencode zcode tailscale project agy)
+	if [[ ${#name} -gt 55 ]]; then
+		echo "project guest: repository name too long for a Tailscale name: '${project}'" >&2
+		exit 1
+	fi
+	slug_repo="${project}"
+fi
+
+# The local driver rejects this deliberately unsupported create option. Moby
+# resolves existing volumes before calling the driver, so a missing name
+# fails closed. A plain --mount creates an unlabelled volume on a miss.
+project_mount_options="volume-driver=local,volume-opt=dotfiles-v2.require-existing=true"
+# The git-only helper needs an image the daemon still has. The guest's own image ID can vanish (its tag was
+# repointed and the old image pruned), which used to kill the sync with "No such image" deep in the
+# transaction. Usage: project_helper_image <preferred-image> <docker command...>. Prints the first of the
+# guest's image, the project image tag, then the shared dotfiles-v2:dev tag that the daemon can inspect, or
+# fails early with the reason. The tag fallbacks are git-capable dotfiles-v2 images built from the same recipe.
+project_helper_image() {
+	local preferred="$1" candidate
+	shift
+	for candidate in "${preferred}" "dotfiles-v2:proj-${name#proj-}" "dotfiles-v2:dev"; do
+		if [[ -n ${candidate} ]] && "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2>&1; then
+			[[ ${candidate} == "${preferred}" ]] ||
+				echo "container:sync: guest image ${preferred:-unknown} is gone from the daemon; using ${candidate} for the git helper" >&2
+			printf '%s' "${candidate}"
+			return 0
+		fi
+	done
+	echo "container:sync: no helper image: guest image ${preferred:-unknown}, dotfiles-v2:proj-${name#proj-} and dotfiles-v2:dev are all missing on the daemon; run mise run container:up --project ${project_repo:-<owner>/<repo>} to rebuild (volumes are kept)" >&2
+	return 1
+}
+
+project_workspace_git() {
+	project_workspace_git_helper run "$@"
+}
+
+project_workspace_git_helper() {
+	local -a launch=("$1")
+	shift
+	if [[ ${launch[0]} == run ]]; then launch+=(--rm); fi
+	# A git-only helper, not a development guest: it keeps Docker's default isolation.
+	# pc-docker.sh selects the endpoint in the caller.
+	# shellcheck disable=SC2154
+	"${pc_docker[@]}" "${launch[@]}" --init -e container=docker --ipc private \
+		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
+		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
+}
+
+workspace_target_tip() {
+	project_workspace_git for-each-ref --format='%(refname) %(objectname) %(symref)' "refs/heads/${ref:?}" |
+		awk -v target="refs/heads/${ref}" '$1 == target {if (NF != 2) exit 1; print $2}'
+}
+
+remember_workspace() {
+	rollback_image="$1"
+	workspace_branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
+	# An empty result means this exact branch did not exist before the upgrade.
+	workspace_target_before="$(workspace_target_tip)" || return 1
+	if [[ -z ${workspace_sha} ]]; then
+		project_workspace_git fetch -q "${repo_url:?}" "${ref}" || return 1
+		workspace_sha="$(project_workspace_git rev-parse --verify 'FETCH_HEAD^{commit}')" || return 1
+	fi
+	workspace_status_before="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=all)" || return 1
+	workspace_before="$(project_workspace_git rev-parse --verify 'HEAD^{commit}')" || return 1
+	[[ ${workspace_before} =~ ^[0-9a-f]{40}$ ]]
+}
+
+restore_workspace() {
+	local current original head branch dirty target_ref="refs/heads/${ref}"
+	current="$(workspace_target_tip)" || return 1
+	head="$(project_workspace_git rev-parse --verify HEAD)" || return 1
+	branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
+	if [[ ${head} == "${workspace_before}" && ${branch} == "${workspace_branch}" && ${current} == "${workspace_target_before}" ]]; then
+		dirty="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=all)" || return 1
+		[[ ${dirty} == "${workspace_status_before}" ]] && return 0
+	fi
+	if [[ ${current} != "${workspace_target_before}" && ${current} != "${workspace_sha}" ]]; then
+		echo "project guest: ${target_ref} changed unexpectedly; refusing rollback" >&2
+		return 1
+	fi
+	if [[ ${workspace_branch} != HEAD && ${workspace_branch} != "${target_ref}" ]]; then
+		original="$(project_workspace_git rev-parse --verify "${workspace_branch}")" || return 1
+		[[ ${original} == "${workspace_before}" ]] || return 1
+	fi
+	project_workspace_git checkout --no-overwrite-ignore --detach "${workspace_before}" || return 1
+	if [[ ${current} != "${workspace_target_before}" ]]; then
+		if [[ -n ${workspace_target_before} ]]; then
+			project_workspace_git update-ref --no-deref "${target_ref}" "${workspace_target_before}" "${workspace_sha}" || return 1
+		else
+			project_workspace_git update-ref --no-deref -d "${target_ref}" "${workspace_sha}" || return 1
+		fi
+	fi
+	if [[ ${workspace_branch} != HEAD ]]; then
+		project_workspace_git checkout --no-overwrite-ignore --no-guess "${workspace_branch#refs/heads/}" || return 1
+	fi
+	dirty="$(project_workspace_git --no-optional-locks status --porcelain --untracked-files=all)" || return 1
+	[[ ${dirty} == "${workspace_status_before}" ]] || {
+		echo "project guest: restored workspace status differs; inspect local changes" >&2; return 1
+	}
+}
+
+# Clone or update the guest's dotfiles-v2 checkout in its workspace volume from a throwaway container of
+# the new image (no secrets, no other mounts), pinned to the verified commit like the host checkout.
+# Mode `check` runs only the safety checks (local edits, local commits) and changes nothing but git's fetch
+# state, so it can run before the old guest is removed; mode `apply` checks again and moves the checkout.
+sync_project_workspace() {
+	local mode="$1" image="$2"
+	shift 2
+	# A git-only helper, not a development guest: it keeps Docker's default isolation.
+	local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
+	# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
+	# shellcheck disable=SC2016
+	[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
+	# shellcheck disable=SC2016
+	"${run[@]}" "${image}" /bin/bash -euo pipefail -c '
+		g() { git -c core.hooksPath=/dev/null "$@"; }
+		if [ -d /workspace/.git ]; then
+			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.
+			if [ "$4" != true ]; then
+				hidden="$(g -C /workspace ls-files -v | awk "/^[[:lower:]S] / {found=1} END {print found+0}")"
+				if [ "${hidden}" != 0 ]; then
+					echo "project guest: clear assume-unchanged and skip-worktree flags before syncing /workspace" >&2
+					exit 1
+				fi
+				dirty="$(g -C /workspace status --porcelain --untracked-files=all)"
+				local_mise="$(g -C /workspace ls-files --others --ignored --exclude-standard -- "*mise.local.toml" "*mise.*.local.toml" "*.mise.local.toml")"
+				if [ -n "${dirty}${local_mise}" ]; then
+					echo "project guest: the guest /workspace has local changes; resolve them inside the guest before retrying:" >&2
+					printf "%s\n" "${dirty}" "${local_mise}" | sed "/^$/d" >&2
+					exit 1
+				fi
+			fi
+			# Fetch from the expected repository, never from whatever origin the guest configured.
+			if [ "$6" != true ]; then g -C /workspace fetch -q "$1" "$2"; fi
+			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
+			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
+			# lacks (they would survive only in the reflog).
+			if [ "$4" != true ]; then
+				for r in HEAD "refs/heads/$2"; do
+					if [ "$r" != HEAD ]; then
+						lookup_rc=0
+						g -C /workspace show-ref --exists "$r" || lookup_rc=$?
+						case "$lookup_rc" in
+							0) ;;
+							2) continue ;;
+							*) echo "could not inspect workspace ref $r" >&2; exit 1 ;;
+						esac
+					fi
+					ahead="$(g -C /workspace rev-list -n 1 "$target..$r")"
+					if [ -n "$ahead" ]; then
+						echo "project guest: the guest /workspace $r has commits that $target lacks; preserve them before moving the branch and retrying" >&2
+						exit 1
+					fi
+				done
+			fi
+			[ "$5" = check ] && exit 0
+			g -C /workspace checkout --no-overwrite-ignore -q -B "$2" "$target"
+		elif [ "$6" = true ]; then
+			echo "project guest: expected an existing /workspace checkout" >&2
+			exit 1
+		elif [ -n "$(ls -A /workspace)" ]; then
+			echo "project guest: /workspace volume is not empty and not a checkout" >&2
+			exit 1
+		elif [ "$5" = check ]; then
+			exit 0
+		else
+			g clone -q -b "$2" "$1" /workspace
+		fi
+		[ -z "$3" ] || g -C /workspace checkout --no-overwrite-ignore -q -B "$2" "$3"
+	' bash "${repo_url}" "${ref}" "${workspace_sha}" "${usage_allow_drift:-false}" "${mode}" "${workspace_offline:-false}" </dev/null
+}
+
+require_project_volume() {
+	local volume="$1" identity
+	shift
+	identity="$("$@" volume inspect --format '{{.Driver}}|{{if .Options}}configured{{else}}default{{end}}|{{index .Labels "io.dotfiles-v2.project"}}' "${volume}")" || return 1
+	if [[ ${identity} != "local|default|"* ]]; then
+		echo "project guest: volume ${volume} must use the local driver with default options" >&2
+		return 1
+	fi
+	if [[ ${identity} != "local|default|${project_repo}" ]]; then
+		echo "project guest: volume ${volume} must be labelled io.dotfiles-v2.project=${project_repo}" >&2
+		return 1
+	fi
+}
+
+require_persistent_mounts() {
+	local policy_directory="$1" keys="$2" workspace="$3" desktop="$4" mounts
+	shift 4
+	[[ ${guest_id:?} != none ]] || return 0
+	mounts="$("$@" container inspect --format '{{json .Mounts}}' "${guest_id}" |
+		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
+			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" -f "${policy_directory:?}/persistent-mounts.jq")" || exit 1
+	if [[ ${mounts} != true ]]; then
+		echo "project guest: unexpected persistent mounts on ${guest_id}; preserve its data and migrate it before replacement" >&2
+		exit 1
+	fi
+}
+
+require_project_owner() {
+	local expected="$1" id label
+	shift
+	[[ -n ${project_repo} ]] || return 0
+	IFS='|' read -r id _ _ <<<"${expected}"
+	[[ ${id} != none ]] || return 0
+	label="$("$@" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${id}")" || {
+		echo "project guest: could not inspect ${name}; nothing changed" >&2
+		return 1
+	}
+	if [[ ${label} != "${project_repo}" ]]; then
+		echo "project guest: ${name} exists but is not labelled io.dotfiles-v2.project=${project_repo} (has '${label}'); leaving it untouched" >&2
+		return 1
+	fi
+}
+
+check_project_checkout() {
+	# shellcheck disable=SC2016
+	"$@" exec -w /project "${guest_id:?}" /bin/bash -euo pipefail -c '
+		top="$(git -C /project rev-parse --show-toplevel)" || { echo "cannot resolve /project top level" >&2; exit 1; }
+		url="$(git -C /project remote get-url origin)" || { echo "cannot resolve /project origin" >&2; exit 1; }
+		url="$(printf "%s" "${url%.git}" | tr "[:upper:]" "[:lower:]")"
+		if [ "${top}" != /project ] || [ "${url}" != "https://github.com/$1" ]; then
+			echo "project guest: /project is not a checkout of https://github.com/$1 (top-level ${top:-none}); fix or move it inside the guest" >&2
+			exit 1
+		fi
+	' bash "${project_repo}" </dev/null
+}

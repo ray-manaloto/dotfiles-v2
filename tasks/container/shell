@@ -2,9 +2,10 @@
 #MISE description="Open an interactive shell (or run a command) inside pc or mac container"
 #USAGE flag "--target <target>" default="pc" help="Target container: pc or mac"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
-#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace: dotfiles-v2, kb-v2, or cpp-core"
+#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace in the dotfiles-v2 container (dotfiles-v2, kb-v2, cpp-core), or owner/repo for its project guest proj-<repo> (pc)"
 #USAGE arg "[cmd]" help="Optional command to execute inside the container"
 set -euo pipefail
+unset DOCKER_CONTEXT BUILDX_BUILDER
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
@@ -14,7 +15,9 @@ name="dotfiles-v2"
 
 case "${target}" in
 pc)
-	dcmd=(env "DOCKER_HOST=ssh://${host}" docker)
+	# shellcheck source=tasks/lib/pc-docker.sh
+	source "$(dirname "${BASH_SOURCE[0]}")/../lib/pc-docker.sh"
+	dcmd=("${pc_docker[@]}")
 	;;
 mac)
 	if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -40,14 +43,45 @@ kb-v2 | knowledge-base-v2)
 cpp-core)
 	proj_cd='proj_dir="$(for d in /workspace-cpp "$HOME/dev/cpp-core"; do [ -d "$d" ] && { printf %s "$d"; break; }; done)"; [ -n "${proj_dir}" ] && [ -d "${proj_dir}" ] || { printf "%s\n" "tasks/container/shell: missing cpp-core workspace" >&2; exit 1; }; cd "${proj_dir}"'
 	;;
+*/*)
+	# A project guest from `container:up --project owner/repo` (docs/project-containers.md): its own
+	# container, with the project checkout at /project.
+	# Same rule as container:up: proj-<lowercase repo> is one-to-one with ray-manaloto/<repo>.
+	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+	if [[ ${target} != pc || ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+		echo "project guests run on pc and take ray-manaloto/<repo> (not dotfiles-v2: use -p dotfiles-v2), got '${project}' (--target ${target})" >&2
+		exit 1
+	fi
+	name="proj-${project#*/}"
+	# Enter only a checkout of this repository (its token is leased for no other).
+	# Explicit exits reject failed Git lookups even if they produced partial output.
+	proj_cd="$(printf 'proj_dir=/project; u="$(set -o pipefail; git -C "${proj_dir}" remote get-url origin | tr "[:upper:]" "[:lower:]")" || exit 1; top="$(git -C "${proj_dir}" rev-parse --show-toplevel)" || exit 1; [ "${top}" = /project ] && [ "${u%%.git}" = https://github.com/%s ] || { printf "%%s\\n" "tasks/container/shell: /project is not a checkout of https://github.com/%s" >&2; exit 1; }; cd "${proj_dir}"' "${project}" "${project}")"
+	# Enter only the guest container:up made for this project, by the ID whose label was checked.
+	ids="$("${dcmd[@]}" container ls --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || {
+		echo "could not list containers for ${name}" >&2
+		exit 1
+	}
+	if [[ -z ${ids} || ${ids} == *$'\n'* ]]; then
+		echo "no single running ${name} container; start it with: mise run container:up --project ${project}" >&2
+		exit 1
+	fi
+	label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || exit 1
+	if [[ ${label} != "${project}" ]]; then
+		echo "${name} is not labelled io.dotfiles-v2.project=${project} (has '${label}'); refusing to enter it" >&2
+		exit 1
+	fi
+	name="${ids}"
+	;;
 *)
-	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, or cpp-core)" >&2
+	echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, cpp-core, or owner/repo)" >&2
 	exit 1
 	;;
 esac
 
 tty_flags=(-i)
-if [[ -z ${cmd} && -t 0 && -t 1 ]]; then
+# A TTY whenever this shell has one, with or without a command, so interactive programs (claude, htop)
+# work; piped or non-TTY use stays -i so output and exit codes pass through unchanged.
+if [[ -t 0 && -t 1 ]]; then
 	tty_flags=(-it)
 fi
 

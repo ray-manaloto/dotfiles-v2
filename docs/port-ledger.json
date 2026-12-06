@@ -195,7 +195,7 @@
       "status": "pending",
       "location": null,
       "slug": "renovate-validate-step",
-      "notes": "Wave 1. Command only in docs/dependency-updates.md:165.",
+      "notes": "Wave 1. Command only in docs/deps/renovate.md#verify-locally.",
       "verified": "2026-11-30"
     },
     {
@@ -251,7 +251,7 @@
       "status": "pending",
       "location": null,
       "slug": "claude-mods-own",
-      "notes": "Wave 1. env-mac.json.tera references mods that exist only in the sunset checkout. Retire doc group 5b.",
+      "notes": "Wave 1. The claude-mods home (unix/home/.local/share/claude-mods, dotfile group claude-mods) and the single common CLAUDE_CODE_PLUGIN_DIRS owner (assets/claude/env-common.json.tera) now exist, with the where-line mod; the three legacy mods (side-notes, you-should-know-forward, run-skill-auto) are still loaded on the Mac host only from the sunset checkouts and remain to be ported. Retire doc group 5b.",
       "verified": "2026-11-30"
     },
     {
@@ -321,8 +321,8 @@
       "status": "pending",
       "location": null,
       "slug": "adopt-or-build-workflow",
-      "notes": "Wave 2. Depends on port-ledger and rules-research-bullets. research-workflows worktree overlaps; coordinate.",
-      "verified": "2026-11-30"
+      "notes": "Wave 2. Depends on port-ledger and rules-research-bullets. Generalized adopt-or-build workflow ported in .claude/workflows/adopt-or-build.js (PR #305); knowledge-base kb-tool-review.js tool-review roster remains pending.",
+      "verified": "2026-12-01"
     },
     {
       "id": "research-sweep",
@@ -332,11 +332,11 @@
         "path": "research-sweep/SKILL.md, research_fanout.py",
         "sha": null
       },
-      "status": "pending",
-      "location": null,
-      "slug": "research-sweep",
-      "notes": "Wave 2.",
-      "verified": "2026-11-30"
+      "status": "ported",
+      "location": ".claude/workflows/research-sweep.js,unix/home/.agents/skills/research-sweep/SKILL.md",
+      "slug": null,
+      "notes": "Delivered by PR #305 (cross-harness skill route table, .claude/workflows/research-sweep.js, and research-workflows doctor check). Legacy 3.4k-line research_fanout.py is superseded by per-route Workflow agents and skill route commands.",
+      "verified": "2026-12-01"
     },
     {
       "id": "research-stop-gate",
@@ -753,7 +753,7 @@
         "sha": null
       },
       "status": "ported",
-      "location": "hk.pkl",
+      "location": "tasks/py/privacy_scan.py",
       "slug": null,
       "notes": "hk private-paths-outgoing and betterleaks-commits. PR title/body scan remains pending (ship-body-scan).",
       "verified": "2026-11-30"
@@ -767,9 +767,9 @@
         "sha": null
       },
       "status": "ported",
-      "location": "docs/pr-shipping-protocol.md",
+      "location": "docs/shipping/review-and-receipts.md",
       "slug": null,
-      "notes": "docs/pr-shipping-protocol.md:89-98.",
+      "notes": "See the Stage 1 research routes.",
       "verified": "2026-11-30"
     },
     {
@@ -967,6 +967,48 @@
       "slug": null,
       "notes": "Deliberately not ported: conflicts with target practice (synthesis section 4).",
       "verified": "2026-11-30"
+    },
+    {
+      "id": "dev-cmake-sccache",
+      "feature": "Persistent sccache for developer CMake builds",
+      "source": {
+        "repo": "cpp-standard",
+        "path": ".devcontainer/compose.yaml",
+        "sha": "33486e6"
+      },
+      "status": "ported",
+      "location": "unix/home/.config/mise",
+      "slug": "build-cache-parity",
+      "notes": "config.toml sets CMAKE_C/CXX_COMPILER_LAUNCHER to sccache only when the caller left them unset (an explicit empty value turns the launcher off). SCCACHE_DIR is the XDG cache on the Mac host and Tart VM (config.macos.toml) and /build/sccache in containers, where container:up and container:sync run container:sccache-cache to create it on the mounted per-container build volume and reject symlinks or paths outside it. Tests assert the effective mise env and the task against fixtures; live cache persistence and hit rates are not measured here. CMake reads the launcher variables only when its cache has no entry, so existing build trees keep their launcher: configure a fresh tree or pass -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache. In containers SCCACHE_SERVER_UDS gives each host-networked guest its own sccache server socket in /tmp.",
+      "verified": "2026-12-03"
+    },
+    {
+      "id": "disk-watch-monit",
+      "feature": "monit disk watch: low-disk alerts, per-minute top writers (disk:log), disk:snapshot",
+      "source": {
+        "repo": "dotfiles",
+        "path": "unix/home/.config/mise/config.toml:798-900; unix/home/.config/mise/tasks/monit/alert, unix/home/.config/mise/tasks/disk/log, unix/home/.config/mise/tasks/disk/snapshot; python/home/src/hometools/monit.py, python/home/src/hometools/disk.py; docs/research/disk-watch/monit.md",
+        "sha": "a0f6324bd4b9d496dd27f25393bd4e4a7ccea165"
+      },
+      "status": "ported",
+      "location": "unix/home/.config/mise/config.macos.toml",
+      "slug": "mac-disk-guard",
+      "notes": "Ported after the 2026-12-02 disk-full incident (the sunset monit was stopped on 2026-11-23 and never ported). Thresholds follow fleet-registry.json (85/95%) with the 150/100 GiB floors kept; code in unix/home/.config/mise/lib/disk_watch, docs/disk-watch.md. The sunset nightly-passed and spotlight-spike checks were not carried over (their tasks are not in dotfiles-v2). This row does not settle port-ledger-followups (retire groups 2, 7, 11).",
+      "verified": "2026-12-02"
+    },
+    {
+      "id": "ci-buildkit-cache-mounts",
+      "feature": "Hosted Image Build cache mount persistence (retired)",
+      "source": {
+        "repo": "other",
+        "path": "reproducible-containers/buildkit-cache-dance/README.md",
+        "sha": "5422eac"
+      },
+      "status": "superseded",
+      "location": ".github/workflows/ci.yml",
+      "slug": "build-cache-parity",
+      "notes": "Removed (2026-12-04): apt installs come from the hermetic file:/mirror (apt copies no archives), BuildKit skips cache-using RUNs on a GHCR layer-cache hit, and uv measured 1.04 GB against a 64 MB budget, so no buildkit-cache-v6 entry was ever saved and every save step warned 'Path Validation Error'. The GHCR layer cache supersedes it; the Dockerfile keeps its in-build cache mounts.",
+      "verified": "2026-12-04"
     }
   ]
 }

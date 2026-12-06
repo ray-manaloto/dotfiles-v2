@@ -46,3 +46,13 @@ cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 run = "mise -C ~ run bootstrap:upgrade --scheduled"
 mise = true
 cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
+
+# Refresh the snapshot consumed by the advisory doctor check every Monday.
+[daemons.actions-audit]
+run = '''
+config=$(realpath "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml") &&
+checkout=$(git -C "$(dirname "$config")" rev-parse --show-toplevel) &&
+exec mise -C "$checkout" run gh:actions-audit --weekly
+'''
+mise = true
+cron = { schedule = "0 11 6 * * MON", retrigger = "finish" }

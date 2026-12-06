@@ -1,0 +1,357 @@
+# Project containers
+
+Every project other than dotfiles-v2 runs its agents inside its own dotfiles-v2 container on pc (D39).
+The environment (tools, harnesses, rules, skills) comes from dotfiles-v2; the project only brings its
+repository. The dotfiles-v2 container itself is unchanged by this.
+
+## What a project guest is
+
+`mise run container:up --project ray-manaloto/<repo>` (pc only) builds the same image as the dotfiles-v2
+container and starts a separate guest named `proj-<repo>` (lowercased). The owner must be `ray-manaloto`,
+because every lease mints from that one App installation, and `<repo>` may hold only letters, digits and
+`-`, so no two repositories can map to the same guest, volumes or Tailscale name:
+
+| Piece | Project guest | dotfiles-v2 container |
+|---|---|---|
+| Container | `proj-<repo>` | `dotfiles-v2` |
+| Image tag | `dotfiles-v2:proj-<repo>` (a `--tag` must be that or `dotfiles-v2:proj-<repo>_<suffix>`) | `dotfiles-v2:dev` |
+| `/workspace` | its own dotfiles-v2 checkout in volume `proj-<repo>-workspace`, cloned and updated only inside containers | `~/dev/containers/dotfiles-v2` on pc |
+| Project checkout | `/project`, volume `proj-<repo>-project`, cloned inside the guest | - |
+| Agent state volumes | `proj-<repo>-{build,board,claude,codex,opencode,zcode,tailscale,agy}` | `dotfiles-v2-*` |
+| Lock | `~/.local/state/dotfiles-v2/project-locks/<daemon-id>/proj-<repo>` on pc during bring-up, explicit project sync and teardown | - |
+| Secrets | `agents:register proj-<repo> ray-manaloto/<repo>` → `/run/agent-secrets` (read-only) | `agents:register dotfiles-v2 ...` |
+| GitHub token | lease `[leases.gh-<repo>]` in `unix/home/.config/fnox/agents.toml` | `gh-dotfiles-v2` |
+| Tailscale SSH name | `proj-<repo>-pc` (tag `tag:dev-env`) | `dotfiles-v2-pc` |
+
+Reserve a UDP port and a loopback TCP proxy port for each project name in
+`docker/ubuntu/guest-ports.json`. The same TCP listener serves SOCKS5 and HTTP.
+`container:up` validates reservations before building. Check the ledger independently with
+`mise run doctor:explain guest-tailscale-ports`. The guest keeps its Tailscale state in its own
+volume and its control socket in its own filesystem. Login shells expose the proxy port as
+`DOTFILES_TS_PROXY_PORT`.
+
+Container builds and guest bootstrap install the locked Tailscale release candidate.
+If the archive returns HTTP 404 or 410, bootstrap retries the same version and
+architecture from the stable directory and verifies the lockfile checksum.
+On the Mac host, the owner installs the standalone macOS package from the
+[Tailscale release-candidate channel](https://pkgs.tailscale.com/release-candidate/),
+approves the system extension if prompted, and checks the result with `tailscale version`.
+
+For the Mac target, use Docker Desktop 4.34 or later and enable **Settings > Resources > Network > Enable host networking** before running `container:up`. Apply the setting and restart Docker Desktop.
+
+Project and dotfiles-v2 guests share the same runtime requirements. D46 calls for the privileges a
+developer has on the corresponding native host, including those needed for low-level C++ work.
+The normal login is `dev`. Docker launches use `-e container=docker` for guest detection and
+`--restart unless-stopped` for restart behavior. `/project` is cloned only when the
+volume is empty; an existing checkout is never reset, stashed or checked out, because agents' work
+lives there. `container:sync --project` only fast-forwards it (see below). `container:up`
+stops with "/project is not a checkout of <https://github.com/><repo>" when that checkout's top level
+is not `/project` or its `origin` is another repository, and `container:shell` enters only such a
+checkout, because the guest's token is leased for that one repository.
+
+### Guest privileges (D46)
+
+`tasks/lib/guest-run-flags.sh` is the one source of the launch flags. `container:up` (pc, mac and
+project guests, and its preflight) and the `cpp:cert` throwaway guests all use it:
+
+- `--privileged`, `--security-opt seccomp=unconfined` and `--security-opt apparmor=unconfined`;
+- `--pid host`, `--ipc host`, `--network host` and `--cgroupns host`, but not the host UTS
+  namespace, so each guest keeps its own hostname and Tailscale node. The launcher adds
+  `--add-host <hostname>:127.0.1.1`, because under `--network host` Docker copies the host's
+  `/etc/hosts`, and without that entry every `sudo` stalls resolving the guest name. The runtime
+  check requires that entry, so a guest launched without it is recreated once.
+  The image preflight sets no hostname;
+- `--ulimit memlock=-1`, `nofile=1048576`, `core=-1` and `rtprio=99`;
+- `--init` and `-e container=docker`. Docker starts its init only in a private PID namespace, so under
+  `--pid host` the guest command runs under `containerd-shim-runc-v2`, a child subreaper that reaps
+  the guest's orphaned processes;
+- on pc only, binds of the host's `/sys/kernel/tracing`, `/sys/kernel/debug`, `/sys/fs/bpf` and <!-- env-policy: ok tracefs and debugfs exist only on pc, a mechanism -->
+  (read-only) `/sys/kernel/btf`. A privileged guest gets a fresh sysfs without these nested mounts.
+  On Docker Desktop the bind sources are not the Linux VM's kernel filesystems, so tracing and eBPF
+  report unsupported-on-target there.
+
+The guest bootstrap gives `dev` passwordless sudo (`/etc/sudoers.d/dev`). Tracefs, debugfs and bpffs
+are root-only on the host, so `sudo bpftrace`, `sudo perf record -a` and tracepoint work run as they
+would on a workstation. `docker/ubuntu/host-equivalent.jq` checks the same settings on a live guest
+for `container:up`, `container:sync` and `env:doctor`, and requires every other runtime setting
+(UTS namespace, read-only root, resource caps, sysctls, tmpfs, runtime, `/sys` binds) at Docker's
+defaults. `--target local` certifies Docker Desktop; another local engine has no tracefs bind, so
+R9 and R10 report unsupported-on-target there. The git-only workspace helper containers are
+not development guests and keep Docker's default isolation. The pc doctor allows `--privileged` only
+for the development guest names. Verify a guest with
+`mise run cpp:cert --target pc --container <name> --only R2,R8,R9,R10,V2,V5,V6,V7`.
+
+A live guest launched before these flags fails the runtime check, so `container:sync` exits 5 and
+the lock-step sync runs `container:up`, which recreates it. Merging this change therefore rolls out
+to the live guests: hold the sync (`mise run sync:hold --on`) until the owner approves the rollout
+window.
+
+**Run only trusted code in development and project containers on pc.** D46 treats pc as a single
+trust domain. Under the approved configuration, a privileged guest sharing the host PID namespace
+with `kernel.yama.ptrace_scope=0` can read every process on pc. D39 gives each project a GitHub
+lease scoped to its repository to prevent accidental cross-repository actions. A malicious process
+can still read credentials used by another project. Run untrusted or outside code only in an
+isolated CI runner profile or an offload VM.
+
+The guest's `/workspace` (dotfiles-v2) moves to the verified commit only when it has no local edits,
+no local `mise.local.toml` and no commits the target lacks. Otherwise `container:up` stops before it
+replaces the guest, restarting the old guest so you can push or discard that work inside it;
+`--allow-drift` skips these checks: the branch moves anyway (local commits then survive only in the
+guest's reflog), git keeps edits that do not conflict with the target and stops on ones that do, and a
+local `mise.local.toml` stays in place.
+
+The default dotfiles-v2 guest keeps its writable bind of the Docker host's dedicated
+`~/dev/containers/dotfiles-v2` checkout on pc and Mac. Host sync selects the commit there.
+Guest bootstrap uses `--from-dir /workspace`, links the mise configuration into that checkout,
+and runs `host:trust`. Then `mise -C /workspace deps` creates or updates the checkout's
+`.venv` and its bun packages. These writes are visible on the Docker host. D46 treats pc as one trust domain.
+D39 project guests keep their own workspace volumes so a project's ordinary checkout operations
+cannot accidentally change the host checkout used by dotfiles-v2 sync.
+
+To update a running project guest in place, run
+`mise run container:sync --project ray-manaloto/<repo> --ref main`. An optional `--sha`
+pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
+and leased checkout at `/project`, pauses the guest while updating its workspace volume,
+then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
+After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then <!-- env-policy: ok the in-guest fast-forward is the sync mechanism, not a rule -->
+`git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
+revert or bisect in progress, has no modified or untracked files (including edits hidden by `assume-unchanged` or `skip-worktree`), and is 0 ahead and at least 1 behind.
+Otherwise it leaves the working tree, branch and local commits untouched (only the `origin/main` tracking ref
+moves, from a fetch with no tags, no pruning and a 120 second limit) and prints one `project checkout:` line with the
+reason (`skipped: dirty (3 files)`, `skipped: on branch feat-x`, `skipped: 2 ahead, 0 behind`,
+`skipped: rebase-merge in progress`, `skipped: 1 files hidden from status (assume-unchanged or skip-worktree)` (any such file skips, so a sparse checkout is never fast-forwarded), `skipped: fetch origin failed`, `skipped: origin/main does not exist`,
+or `skipped: git refused the fast-forward: <git's message>`, for example when an ignored local file would be overwritten) or `already current at <sha>`; a
+fast-forward prints the before and after sha. A skip never fails the sync.
+If bootstrap fails, the workspace stays on the selected revision. Correct the reported
+error and retry the pinned sync command in the diagnostic to finish applying that revision.
+If sync retains the project lock, check the reported checkout helper and guest on pc.
+After an interrupted bootstrap, use `docker top <guest-id>` on pc to confirm the bootstrap
+and its children have exited. To inspect a paused guest's checkout, mount its existing
+workspace volume read-only in a helper using the same guest image and compare Git's HEAD,
+branch and target ref to the revisions in the diagnostic.
+Confirm that the helper has stopped and verify the workspace revision and local changes
+before resuming a paused guest. Release the reported lock only after confirming its
+owner token still matches and recovery is complete.
+
+Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
+`dotfiles-v2` container, so they never recreate or change a project guest. Re-run
+`container:up --project ray-manaloto/<repo>` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
+volumes and recreates the container only when its image or runtime settings changed. The fleet
+registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
+
+### Git identity and VCPKG_ROOT in every shell
+
+A guest commits as `Raymond Manaloto <1428022+sortakool@users.noreply.github.com>`: the managed
+`unix/home/.config/git/config` carries both `user.name` and the noreply `user.email`, so no agent
+sets identity variables. `VCPKG_ROOT` points at `/opt/mise/installs/github-microsoft-vcpkg-tool/latest`
+(the symlink mise keeps to the newest install) from two places that must agree: the image `ENV`
+(`docker exec`, any shell) and `/etc/profile.d/dotfiles-v2-env.sh` (Tailscale SSH and login shells, set only
+when that install holds `scripts/buildsystems/vcpkg.cmake`, and replacing an inherited value that does not).
+`doctor:guest-identity-env` probes both: a plain `docker exec` shell and a login shell started from a
+scrubbed environment, like an ssh login. A project's own `mise.toml` `[env]` still
+selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
+identity (a symlink into its `/workspace`) when
+`container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace. `container:sync` runs bootstrap with
+`--only dotfiles,tools,task`, so it does not reinstall the profile.d file: the profile.d export and the image `ENV`
+both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
+guest with `mise run doctor:guest-identity-env`.
+
+## Recording with rr on pc
+
+On the Ryzen 9 5900X workstation, rr requires a CPU setting on every core. The
+pc mise configuration installs the rr 5.9.0 helper as a root-owned file. The
+`rr-zen.service` boot oneshot applies it and checks the helper's readback.
+A systemd sleep hook restarts the unit after resume. The pc doctor checks the
+unit's last result and whether the hook is executable.
+
+After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview with `mise run pc:apply-system`. The classifier treats new system resources as protected. Once runner slots are idle, use `mise run pc:apply-system --apply --allow-runner-change`. The task checks slot activity and restores previously active slots after the apply.
+
+## GitHub and Claude logins in a project guest
+
+These are credential-delivery mechanisms; the rules an agent follows are the same as on any machine (D103).
+
+- **gh and git:** the host writes a 1-hour GitHub App installation token, limited to the guest's
+  repository, to the raw `gh-token` and keyed `gh-token.env` in the same read-only mount. Both refresh after 30 minutes. The guest's `gh` is a
+  wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
+  passes the token to the real gh in its environment, so a long-running agent never holds an expired
+  token and the token is never in argv or `docker inspect`. git uses it through the managed
+  `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
+  `gh auth setup-git` would only replace it.
+- **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
+  `oauth_token`. Never pass `--bare`, which skips OAuth.
+- **agy:** Its login is per volume: sign in once inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
+  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume, so no login seed is copied in.
+  Older guests with this directory in their writable layer are retained for operator migration.
+- Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
+
+## Entering a project guest
+
+From the Mac host (or any machine with the repo and Docker over SSH to pc):
+
+```sh
+mise run container:shell --project ray-manaloto/agent-pipelines            # interactive login shell in /project
+mise run container:shell --project ray-manaloto/agent-pipelines 'gh pr list'
+```
+
+That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. With a command,
+`container:shell` also allocates a TTY whenever its own stdin and stdout are terminals, so interactive programs
+(`claude`, `htop`) work; piped use stays non-TTY. Over Tailscale SSH, as `dev`: `ssh dev@proj-<repo>-pc`, then
+`cd /project`.
+
+A recreated guest has new Tailscale SSH host keys. `container:up --project` then runs `container:hostkey`, which reads
+the guest's own host key (`ssh-keygen -y` through `docker exec`) and replaces the stale `proj-<repo>-pc` line in
+`~/.ssh/known_hosts`. Without a recreate, a key that differs from the one on file is refused, never replaced. Run it by
+hand with `mise run container:hostkey --project ray-manaloto/<repo> [--recreated]`.
+
+### Launching a guest agent the Claude app and other sessions can reach
+
+```sh
+mise run container:rc --project ray-manaloto/<repo> [--name <tab>] ['first prompt']
+```
+
+starts the guest's Claude as `claude --name <tab> --remote-control <tab>` (default name `<repo>-claude`) in a TTY. It
+registers with Remote Control: the owner's Claude app lists it, and other Claude sessions reach it with `SendMessage`
+by that name. Open a watched agent as a Herdr tab running this task:
+
+```sh
+herdr-app do tab.new --space <id> --name <tab> --folder <worktree> --argv '["mise", "run", "container:rc", "--project", "ray-manaloto/<repo>", "--name", "<tab>"]'
+```
+
+Hand-rolled `docker exec ... claude` or `ssh ... claude` launches skip `--remote-control`, cannot be reached, and are
+unsupported. `mise run doctor:guest-agent-rc` (the `guest-agent-rc` doctor row) lists each guest's live agents and
+fails on one that runs without `--remote-control` or holds no Remote Control bridge.
+
+Remote Control needs a full-scope claude.ai login. The guest's `claude` wrapper injects the long-lived
+`CLAUDE_CODE_OAUTH_TOKEN`, which Claude limits to inference, so the launcher runs the native `~/.local/bin/claude` with
+that token removed from the environment. Credentials are never copied into a guest. The login is a human-only step,
+once per guest, stored on the guest's `-claude` volume (it survives a recreate); `container:rc` prints it and exits 2
+while it is missing:
+
+```sh
+mise run container:shell -p ray-manaloto/<repo> 'env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login'
+```
+
+## C++26 readiness (D45)
+
+Every new project is a C++26 project, and a project guest is ready only when all of these pass inside it,
+as `dev` (the guest `proj-<repo>`, project `ray-manaloto/<repo>`):
+
+1. **Toolchain certification and shipkit acceptance.** From the Mac host, with a shipkit checkout:
+
+   ```sh
+   mise run cpp:cert --target pc --container proj-agent-pipelines --shipkit ~/dev/github/ray-manaloto/shipkit
+   ```
+
+   It runs the cpp-cert probes in the running guest, then the shipkit C++26 preset build and ctest.
+
+2. **Reflection (clang-p2996):** `mise run container:shell --project ray-manaloto/agent-pipelines 'mise -C /workspace run cpp:reflection'`.
+
+3. **The project's own checks** in `/project`:
+   `mise run container:shell --project ray-manaloto/agent-pipelines 'hk check --all'` and then, whatever it returned, `... 'mise doctor project'` (`cpp:guest-accept` runs both and reports each).
+
+4. **An agent builds and tests it.** A headless Claude on subscription auth (never `--bare`) in a git
+   throwaway worktree of `/project`. The task independently builds the same commit in a second clean
+   worktree. Both CTest reports must record the same executed tests, with at least one pass and no
+   failures or errors. Both worktrees are removed afterwards.
+
+   ```sh
+   # Replace project-preset with a configure preset from /project/CMakePresets.json.
+   mise run container:shell --project ray-manaloto/agent-pipelines 'mise -C /workspace run cpp:ready --preset project-preset'
+   ```
+
+A guest that fails any step is not ready for agents; fix the project or the environment in dotfiles-v2.
+
+`cpp:guest-accept` runs the whole contract in one command from the Mac host: `container:sync` of the
+guest to the tip of `--ref` (default `main`; pin a commit with `--sha`), then steps 1 to 4. It runs every check even after one fails, prints
+one `PASS`/`FAIL` line per step and exits 1 unless all pass (a failed sync stops before the checks).
+`--no-sync` checks the guest as it is and refuses `--sha`.
+
+```sh
+MAIN_SHA="$(git -C ~/dev/github/ray-manaloto/dotfiles-v2 rev-parse origin/main)"
+mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset project-preset \
+  --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha "$MAIN_SHA"
+```
+
+### Scoreboard: `mise run ready:table`
+
+`mise run ready:table` (`--json` for the `ReadyTableResponse`) shows, for mac, pc, vm, ctr-pc, ctr-mac and every running
+`proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
+no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
+(launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
+remote-control session is registered. It exits 1 unless every cell is green. A repo with no
+`/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from
+`cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
+then compiles and runs a tiny C++26 program with the pinned clang-p2996 and again with GCC 16, and prints
+`cpp:smoke: READY` only when every step passed. The full D45 sequence for a host or VM is definition B, the follow-up
+L2-4. `mise run env:doctor` carries the same smoke as a warn-only row for mac-host, vm and every container; the pc host is a runtime host (drivers, Docker and runners for containers), so its (a), (c) and (d) cells read `n/a: runtime host` through `runtime_hosts` in `ready-table-policy.json` (D120); a `runtime ready` condition for it is a follow-up. ctr-mac
+reads `held` and is never probed.
+
+Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
+`cpp:guest-accept` in a `proj-<repo>` guest, or `cpp:smoke` in mac, vm or ctr-pc (stale when the guest's `/project`
+HEAD, or the target's dotfiles-v2 checkout HEAD, moved or the receipt is older than
+`max_receipt_age_hours`). Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
+`fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
+
+In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
+the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
+The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
+target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
+
+## Starting a new project
+
+Owner-only steps, once per repository:
+
+1. Create the repository on GitHub.
+2. Add it to the `ray-manaloto-agents` GitHub App installation (Settings → GitHub Apps → Configure →
+   Repository access).
+3. Doppler: nothing new when the guest needs only the App token and the Claude login, which every guest
+   gets from `agent-containers/prd`. A project that needs its own secrets adds them there with
+   `secret:set --owner` (see [secrets.md](secrets.md#owner-only-steps)).
+
+Agent steps:
+
+1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`
+   and ship it, then `mise run pc:sync` so pc's copy has it.
+2. `mise run container:up --project ray-manaloto/agent-pipelines`.
+3. Enter with `mise run container:shell --project ray-manaloto/agent-pipelines`.
+
+## Removing a project guest
+
+```sh
+mise run container:down --project ray-manaloto/agent-pipelines --yes            # container and token folder
+```
+
+Named volumes survive teardown. Passing `--volumes` stops before changing the guest or its registration.
+Docker deletes local volumes by name and provides no way to require a matching ownership label at deletion time.
+
+Older project guests may keep agy data in the container's writable layer. A mount-layout mismatch
+stops bring-up and teardown. Preserve that guest and migrate its state before replacing it.
+
+`container:up` labels the container and each volume it creates `io.dotfiles-v2.project=<owner/repo>`
+(lowercased). It refuses to start, replace or attach a same-named container or volume that carries another
+label, and it never runs git on the host against files a guest can write: the guest's dotfiles-v2
+checkout lives in its workspace volume and is cloned or updated by a throwaway container of the new image.
+`container:up` and `container:down` for one project hold the same lock on pc. `container:down` removes only
+objects with that label, by the container ID it checked, and unregisters the token folder only when it is
+registered for the same repository. A Docker or SSH error, or a same-named object it may not remove, makes
+it exit non-zero and name what was left.
+
+## Parity classes (D103)
+
+An agent's rules, privileges, workflows, tools and review policies are the same on the Mac host, pc, a
+container and the VM. `env-policy-language` fails on environment-keyed policy in agent docs today. G32's `harness-parity` (not yet landed) is to fail on the
+settings, plugin, hook, ship-route, review-route and auth-class classes below unless the difference is a reviewed mechanism with
+one owner and one check.
+
+| Class | Diverges when | Reviewed mechanism (owner) |
+|---|---|---|
+| Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
+| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
+| Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
+| MCP | the MCP server set differs | none |
+| Ship route | an environment lacks `pr:ship` or the READY stop, or has its own merge rule | none |
+| Review route | the review gate or reviewer differs by environment or repository | none |
+| Auth class | the login kind differs | guest Claude token mount and the GitHub App lease (`unix/home/.config/agent-secrets/bin/`) |
+| Limits | a numeric cap differs | subagent cap 16 on the Mac host, 20 elsewhere (D86) |
+| UI | terminal or notification settings differ | `assets/claude/ui-mac.json` (Mac GUI terminal) |
+| Agent docs | policy keyed to an environment | `env-policy: ok <reason>` marker, checked by `env-policy-language` |

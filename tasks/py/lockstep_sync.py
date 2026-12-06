@@ -11,8 +11,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             per-target rc, a leaf with no result counts as failed) rather than going through `report.sh`.
 * `trigger` Called by `pr:land`. Writes the dirty marker and starts a detached runner unless one is already
             running, in which case that runner does exactly one more sync when it finishes (coalescing).
-* `runner`  Internal: the detached loop that holds `runner.lock`, runs `run` per dirty generation under a
-            `gate:slot` lane when one exists, and exits when nothing is dirty. Main CI gate: it syncs a sha only
+* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` per dirty generation, and
+            requests a gate slot for ctr-mac up. Main CI gate: it syncs a sha only
             when `ci.yml`'s push run for exactly that head sha concluded `success` (read-only `gh api`).
             Queued, running, cancelled (superseded) or missing runs are waited on against the newest
             origin/main sha; a red run or a wait timeout writes a `skipped` receipt ("main CI red at <sha>")
@@ -24,8 +24,12 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
-mac (reviewer plugins sync, `mise dot status`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
+proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
+`container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
+guest never blocks the others; a pc hold holds them). A run is `ok` when its only non-ok targets are held (receipt
+`held`); a target that failed only on the doctor's drift row because origin/<ref> moved is retried once at the new tip.
 
 `*:up` runs first when the mise pin fingerprint (Dockerfile mise FROM line and `min_version`) differs from the
 one recorded at the target's last successful sync, and after any sync step that exits 5 (the existing
@@ -55,8 +59,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from image_inputs import copy_sources
+
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
+# Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
+# run time, synced in place with `container:sync --project`, never recreated and never given volumes to lose.
+PROJ_RE = re.compile(r"^proj-[a-z0-9][a-z0-9-]*$")
+PROJ_OWNER = "ray-manaloto"
 DEFAULT_HOLD = (
     "pc",
     "ctr-pc",
@@ -148,6 +159,43 @@ def pin_fingerprint(root: Path, sha: str) -> str:
 # --- hold switch -----------------------------------------------------------------------------------------
 
 
+def is_proj(name: str) -> bool:
+    return bool(PROJ_RE.fullmatch(name))
+
+
+def known_target(name: str) -> bool:
+    return name in TARGETS or is_proj(name)
+
+
+def discover_proj() -> tuple[list[str], str]:
+    """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed."""
+    out = probe(
+        [
+            "docker",
+            "--host",
+            "ssh://pc",
+            "ps",
+            "--filter",
+            "name=^proj-",
+            "--format",
+            "{{.Names}}",
+        ]
+    )
+    if out is None:
+        return (
+            [],
+            "could not list running proj-* guests on pc (docker ps over ssh failed)",
+        )
+    names = set(out.split())
+    odd = sorted(n for n in names if n.startswith("proj-") and not is_proj(n))
+    if odd:  # never silently out of lock-step
+        return sorted(n for n in names if is_proj(n)), (
+            f"running guest(s) {', '.join(odd)} have names lock-step cannot sync "
+            "(letters, digits and - only)"
+        )
+    return sorted(n for n in names if is_proj(n)), ""
+
+
 def held_targets() -> tuple[dict[str, str], str]:
     """Return ({target: reason}, source). A hold file or `DOTFILES_LOCKSTEP_HOLD` holds pc by default.
 
@@ -192,11 +240,24 @@ def held_targets() -> tuple[dict[str, str], str]:
     return held, source
 
 
+def target_name(value: str) -> str:
+    if not known_target(value):
+        raise argparse.ArgumentTypeError(
+            f"unknown target {value!r}; known: {', '.join(TARGETS)}, proj-<repo>"
+        )
+    return value
+
+
 def cmd_hold(args: argparse.Namespace) -> int:
     hold_file = state_dir() / "hold"
     if args.off:
+        had_hold = hold_file.exists()
         hold_file.unlink(missing_ok=True)
         sys.stdout.write("sync:hold: cleared (the next sync includes pc again)\n")
+        if had_hold:
+            # A run counts ok while targets are held, so last-success already sits at the tip: nothing else
+            # would sync them until the next land. Start one catch-up run (CI-gated, coalesced) now.
+            return cmd_trigger(argparse.Namespace(root=args.root, ref="main", sha=""))
         return 0
     if args.on:
         targets = [t for t in args.targets.split(",") if t] or list(DEFAULT_HOLD)
@@ -225,6 +286,29 @@ def cmd_hold(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- deferred recreates ------------------------------------------------------------------------------
+# container:up writes pending-recreate-<key>.json instead of killing a guest that has live sessions.
+PENDING_KEYS = {"ctr-pc": "pc", "ctr-mac": "mac"}
+
+
+def pending_recreates() -> dict[str, dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted(state_dir().glob("pending-recreate-*.json")):
+        data = read_json(path)
+        if isinstance(data, dict):
+            found[path.stem.removeprefix("pending-recreate-")] = data
+    return found
+
+
+def format_age(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+    return f"{seconds // 86400}d{seconds % 86400 // 3600}h"
+
+
 # --- one target ------------------------------------------------------------------------------------------
 
 
@@ -234,15 +318,29 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
         ["--sha", sha] if sha else []
     )  # leaves check out exactly the CI-verified commit
     plugins = root / "unix/home/.config/mise/lib/reviewer_plugins.py"
+    # Dotfiles deploy from the main checkout, so a run launched from a worktree still verifies that one.
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    main_root = Path(common).parent if common else root
     plans: dict[str, dict[str, Any]] = {
         "mac": {
             "up": None,
             "sync": [
+                ("host:trust", ["mise", "-C", str(Path.home()), "run", "host:trust"]),
                 (
                     "reviewer-plugins",
                     [sys.executable, "-I", "-B", str(plugins), "sync"],
                 ),
-                ("dot-status", ["mise", "-C", str(Path.home()), "dot", "status"]),
+                # Apply (never just report) the declared dotfiles, then fail unless none is missing or drifted.
+                (
+                    "dotfiles",
+                    [
+                        "bash",
+                        str(root / "tasks/pr/land-dotfiles"),
+                        "--apply",
+                        "--strict",
+                        str(main_root),
+                    ],
+                ),
             ],
             "doctor": "mac-host",
         },
@@ -277,10 +375,54 @@ def target_plan(name: str, root: Path, ref: str, sha: str = "") -> dict[str, Any
             "doctor": "vm",
         },
     }
+    if is_proj(name):
+        # In place only: no `up` (a guest with a live agent is never recreated and its volumes are never
+        # touched). container:sync pauses/unpauses the guest and holds its own project lock.
+        repo = name.removeprefix("proj-")
+        plans[name] = {
+            "up": None,
+            "sync": [
+                (
+                    "container:sync",
+                    [
+                        *mise,
+                        "container:sync",
+                        "--project",
+                        f"{PROJ_OWNER}/{repo}",
+                        "--target",
+                        "pc",
+                        "--ref",
+                        ref,
+                        *pin,
+                    ],
+                )
+            ],
+            "doctor": None,
+        }
     plan = plans[name]
     if plan["up"]:
         plan["up"] = [*mise, *plan["up"]]
-    plan["doctor"] = ("env:doctor", [*mise, "env:doctor", "--target", plan["doctor"]])
+    if is_proj(name):
+        plan["doctor"] = (
+            "mise doctor project",
+            [
+                "docker",
+                "--host",
+                "ssh://pc",
+                "exec",
+                "-w",
+                "/workspace",
+                name,
+                "mise",
+                "doctor",
+                "project",
+            ],
+        )
+    else:
+        plan["doctor"] = (
+            "env:doctor",
+            [*mise, "env:doctor", "--target", plan["doctor"]],
+        )
     return plan
 
 
@@ -327,6 +469,177 @@ def run_step(argv: list[str], log, cwd: Path) -> int:
         signal.signal(signal.SIGTERM, old)
 
 
+def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
+    """Return conservative repo-root pathspecs. Unknown COPY or context mounts require a build.
+
+    The COPY/ADD sources come from `image_inputs.copy_sources`, the parser CI's path gate
+    (`ci_changes.py`) uses too, so lock-step and CI read one set of inputs.
+    """
+    sources = copy_sources(recipe)
+    if sources is None:
+        return None
+    return [
+        dockerfile,
+        dockerfile + ".dockerignore",
+        ".dockerignore",
+        "tasks/container/up",
+        *sources,
+    ]
+
+
+def probe(argv: list[str]) -> str | None:
+    try:
+        return subprocess.check_output(
+            argv,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+        ).strip()
+    except OSError, subprocess.SubprocessError:
+        return None
+
+
+def docker_target(name: str) -> list[str]:
+    if name == "ctr-mac":
+        return ["env", "-u", "DOCKER_HOST", "docker", "--context", "desktop-linux"]
+    return ["docker", "--host", "ssh://pc"]
+
+
+def image_matches(
+    root: Path,
+    target: str,
+    sha: str,
+    image_id: str | None,
+    record: dict,
+    *,
+    require_running: bool = True,
+) -> bool:
+    """Check a lockstep build against the requested inputs and the running container."""
+    if not image_id or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        return False
+    if record.get("git_check_dirty") is not True:
+        return False
+    meta = record.get("metadata")
+    if (
+        record.get("target") != target
+        or record.get("image_id") != image_id
+        or not isinstance(meta, dict)
+    ):
+        return False
+    manifest = meta.get("containerimage.digest")
+    if not isinstance(manifest, str) or not re.fullmatch(
+        r"sha256:[a-f0-9]{64}", manifest
+    ):
+        return False
+    # The containerd image store reports a manifest/index ID; classic Docker reports the config ID.
+    if image_id != manifest and image_id != meta.get("containerimage.config.digest"):
+        return False
+    try:
+        invocation = meta["buildx.build.provenance"]["invocation"]
+        args = invocation["parameters"]["root"]["request"]["args"]
+        old = args["vcs:revision"]
+        if (
+            old != record.get("sha")
+            or not re.fullmatch(r"[a-f0-9]{40}", old)
+            or args["vcs:localdir:context"] != "."
+        ):
+            return False
+        directory = args["vcs:localdir:dockerfile"]
+        filename = invocation["configSource"]["entryPoint"]
+        dockerfile = str(Path(directory) / filename)
+        if dockerfile != "docker/ubuntu/Dockerfile":
+            return False
+        expected_target = None
+        if require_running or target == "ctr-pc":
+            live = probe(
+                [
+                    *docker_target(target),
+                    "container",
+                    "inspect",
+                    "--format",
+                    '{{.State.Running}}|{{.Image}}|{{index .Config.Labels "io.dotfiles-v2.cuda"}}',
+                    "dotfiles-v2",
+                ]
+            )
+            if not live:
+                return False
+            running, running_image, cuda = live.split("|")
+            if running != "true" or running_image != image_id:
+                return False
+            expected_target = (
+                "pc-cuda" if target == "ctr-pc" and cuda == "true" else None
+            )
+        if args.get("target") != expected_target:
+            return False
+        ssh_config = probe(["ssh", "-G", "pc"])
+        hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
+        if not hostname:
+            return False
+        cache = f"http://{hostname[1]}:3142"
+        available = probe(
+            ["curl", "-fsS", "--noproxy", "*", "--max-time", "2", cache + "/healthz"]
+        )
+        expected = (
+            {"build-arg:DOTFILES_APT_CACHE": cache} if available is not None else {}
+        )
+        recipe = git(root, "show", f"{sha}:{dockerfile}")
+        build_args = {k: v for k, v in args.items() if k.startswith("build-arg:")}
+        # G26: container:up passes the recipe's own digest-pinned apt mirror, or `scratch` when the
+        # host cannot pull it. Both install the same pinned packages (D87), so either matches; any
+        # other mirror image does not.
+        mirror = build_args.pop("build-arg:APT_MIRROR_IMAGE", None)
+        pinned = re.search(r"^ARG APT_MIRROR_IMAGE=(\S+)$", recipe or "", re.M)
+        if mirror is not None and mirror not in {
+            "scratch",
+            pinned[1] if pinned else "scratch",
+        }:
+            return False
+        if build_args != expected:
+            return False
+        paths = image_inputs(recipe, dockerfile) if recipe else None
+        return (
+            paths is not None
+            and git(
+                root,
+                "status",
+                "--porcelain",
+                "--ignored",
+                "--untracked-files=all",
+                "--",
+                *paths,
+            )
+            == ""
+            and git(root, "diff", "--quiet", old, sha, "--", *paths) == ""
+        )
+    except KeyError, TypeError, ValueError, AttributeError:
+        return False
+
+
+def cmd_retry_image(args: argparse.Namespace) -> int:
+    """Return a proven image from a failed Mac up. An empty result requests a fresh build."""
+    record = read_json(state_dir() / "build-ctr-mac.json") or {}
+    root = Path(args.root)
+    sha = git(root, "rev-parse", "HEAD")
+    if sha and record.get("up_failed") is True:
+        image_id = probe(
+            [
+                *docker_target("ctr-mac"),
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "dotfiles-v2:dev",
+            ]
+        )
+        if image_id and image_matches(
+            root, "ctr-mac", sha, image_id, record, require_running=False
+        ):
+            write_json(Path(args.metadata), record["metadata"])
+            sys.stdout.write(image_id + "\n")
+    return 0
+
+
 def cmd_target(args: argparse.Namespace) -> int:
     root = Path(args.root)
     run_dir = Path(args.run_dir)
@@ -335,6 +648,7 @@ def cmd_target(args: argparse.Namespace) -> int:
     started = time.time_ns()
     steps: list[dict] = []
     up_ran = False
+    cleanup_rc = 0
     rc = 0
 
     with log_path.open("w", encoding="utf-8") as log:
@@ -347,12 +661,141 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
             return code
 
-        def up() -> int:
-            nonlocal up_ran
-            up_ran = True
-            return step("up", plan["up"])
+        engine = docker_target(args.name) if args.name in {"ctr-mac", "ctr-pc"} else []
+        image_query = [
+            *engine,
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}}",
+            "dotfiles-v2:dev",
+        ]
+        previous = probe(image_query) if engine else None
+        record_path = state_dir() / f"build-{args.name}.json"
+        eligible = bool(engine) and args.ref == "main" and bool(args.sha)
+        clean_main = (
+            eligible
+            and git(root, "rev-parse", "HEAD") == args.sha
+            and git(root, "status", "--porcelain", "--untracked-files=all") == ""
+        )
 
-        if args.needs_up and plan["up"]:
+        def clean_mac_build() -> int:
+            code = step(
+                "prune build cache",
+                [*engine, "buildx", "prune", "--force", "--max-used-space", "20gb"],
+            )
+            if (
+                code
+                or not previous
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", previous)
+            ):
+                return code
+            dangling = probe(
+                [
+                    *engine,
+                    "image",
+                    "ls",
+                    "--filter",
+                    "dangling=true",
+                    "--no-trunc",
+                    "--quiet",
+                ]
+            )
+            if dangling is None:
+                log.write("sync:all: cannot list dangling images after Mac build\n")
+                steps.append(
+                    {"name": "inspect superseded image", "rc": 1, "seconds": 0}
+                )
+                return 1
+            if previous in dangling.splitlines():
+                return step(
+                    "remove superseded image", [*engine, "image", "rm", previous]
+                )
+            return 0
+
+        def up() -> int:
+            nonlocal up_ran, cleanup_rc
+            up_ran = True
+            argv = plan["up"]
+            if engine:
+                argv = ["env", "BUILDX_GIT_CHECK_DIRTY=1", *argv]
+            if args.name == "ctr-mac" and args.sha:
+                argv.insert(1, f"DOTFILES_LOCKSTEP_EXPECTED_SHA={args.sha}")
+            attempt_meta = run_dir / "mac-build.metadata.json"
+            if clean_main and args.name == "ctr-mac":
+                argv = [
+                    "env",
+                    f"DOTFILES_LOCKSTEP_BUILD_METADATA={attempt_meta}",
+                    *argv,
+                ]
+            if args.name == "ctr-mac" and args.build_slot:
+                argv = [
+                    "mise",
+                    "-C",
+                    str(root),
+                    "run",
+                    "gate:slot",
+                    "--label",
+                    "lockstep-sync",
+                    "--",
+                    *argv,
+                ]
+            code = step("up", argv)
+            if clean_main and (not code or args.name == "ctr-mac"):
+                inventory = state_dir().parent / "inventory"
+                metadata = read_json(
+                    inventory / f"buildx-{args.name.removeprefix('ctr-')}.metadata.json"
+                )
+                if code:
+                    # Only metadata emitted by this attempt can attest a completed build.
+                    metadata = read_json(attempt_meta)
+                image_id = probe(image_query)
+                record = {
+                    "git_check_dirty": True,
+                    "sha": args.sha,
+                    "target": args.name,
+                    "image_id": image_id,
+                    "metadata": metadata,
+                    "up_failed": bool(code),
+                }
+                if prior.get("up_failed") and prior.get("metadata") == metadata:
+                    record["sha"] = prior.get("sha")
+                if image_matches(
+                    root,
+                    args.name,
+                    args.sha,
+                    image_id,
+                    record,
+                    require_running=not code,
+                ):
+                    write_json(record_path, record)
+            if not code and args.name == "ctr-mac":
+                cleanup_rc = clean_mac_build()
+            return code
+
+        prior = read_json(record_path) or {}
+        # A recreate deferred for live sessions must retry, even when the image inputs are unchanged.
+        has_pending = PENDING_KEYS.get(args.name) in pending_recreates()
+        if (
+            clean_main
+            and not has_pending
+            and not prior.get("up_failed")
+            and image_matches(
+                root,
+                args.name,
+                args.sha or f"origin/{args.ref}",
+                previous,
+                prior,
+            )
+        ):
+            steps.append(
+                {
+                    "name": "build skipped: image inputs unchanged since recorded build",
+                    "rc": 0,
+                    "seconds": 0,
+                }
+            )
+        elif (eligible or args.needs_up or has_pending) and plan["up"]:
             rc = up()
         for label, argv in plan["sync"] if rc == 0 else []:
             rc = step(label, argv)
@@ -362,6 +805,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 break
         if rc == 0:
             rc = step(*plan["doctor"])
+        rc = rc or cleanup_rc
 
     result = {
         "status": "ok" if rc == 0 else "failed",
@@ -396,14 +840,15 @@ def make_receipt(
     synced_sha: str = "",
 ) -> dict:
     states = [r["status"] for r in results.values()]
+    held = sorted(n for n, r in results.items() if r["status"] == "held")
     if skipped:
         status = "skipped"
     elif error or "failed" in states:
         status = "failed"
-    elif "held" in states:
-        status = "partial"
+    elif held and "ok" not in states:
+        status = "partial"  # everything was held: nothing synced
     else:
-        status = "ok"
+        status = "ok"  # a deliberately held target never blocks "ok"; `held` names it
     if synced_sha and status in {"ok", "partial"}:
         status = "synced-unverified"  # never record an unverified tip as verified
     receipt = {
@@ -421,6 +866,8 @@ def make_receipt(
         "finished_unix_ns": time.time_ns(),
         "targets": results,
     }
+    if held:
+        receipt["held"] = held
     if error:
         receipt["error"] = error
     if skipped:
@@ -437,8 +884,8 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
-        and set(receipt["targets"]) == set(TARGETS)
-    ):  # a subset or non-main run is never "the last all-target sync"
+        and set(TARGETS) <= set(receipt["targets"])
+    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -479,10 +926,30 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
             "unverified; the runner CI-gates and re-syncs that tip\n"
         )
+    if receipt.get("held"):
+        out.write(
+            f"sync:all: held: {', '.join(receipt['held'])} (not synced; clear with `mise run sync:hold --off`)\n"
+        )
     if receipt["status"] == "partial":
         out.write(
-            "sync:all: WARNING partial sync: held target(s) not synced; clear with `mise run sync:hold --off`\n"
+            "sync:all: WARNING partial sync: every target was held, nothing synced\n"
         )
+
+
+def drift_only(res: dict) -> bool:
+    """True when the target's only failure rows are the doctor's `drift: checkout is ...` row."""
+    if res.get("status") != "failed" or not res.get("steps"):
+        return False
+    if res["steps"][-1].get("name") != "env:doctor" or res["steps"][-1].get("rc") == 0:
+        return False
+    try:
+        text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
+    except KeyError, OSError:
+        return False
+    rows = [ln for ln in text.splitlines() if ln.startswith("FAIL ")]
+    return bool(rows) and all(
+        "drift: checkout is" in ln and ", origin/" in ln for ln in rows
+    )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -515,15 +982,27 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
         publish_receipt(receipt)
         die(receipt["error"])
-    wanted = (
-        [t for t in args.targets.split(",") if t] if args.targets else list(TARGETS)
-    )
-    bad = [t for t in wanted if t not in TARGETS]
+    explicit = bool(args.targets)
+    wanted = [t for t in args.targets.split(",") if t] if explicit else list(TARGETS)
+    bad = [t for t in wanted if not known_target(t)]
     if not wanted:
         die("no targets selected", 2)
     if bad:
-        die(f"unknown target(s) {bad}; known: {', '.join(TARGETS)}", 2)
+        die(
+            f"unknown target(s) {bad}; known: {', '.join(TARGETS)}, proj-<repo>",
+            2,
+        )
     held, _ = held_targets()
+    discovery_error = ""
+    if not explicit and "pc" not in held:
+        # Project guests live on pc: a pc hold holds them too, so there is nothing to discover then.
+        found, discovery_error = discover_proj()
+        wanted += found
+    wanted = list(dict.fromkeys(wanted))
+
+    def hold_reason(name: str) -> str | None:
+        return held.get(name) or (held.get("pc") if is_proj(name) else None)
+
     pin = pin_fingerprint(root, sha)
     recorded = read_json(state_dir() / "targets.json") or {}
     run_dir = state_dir() / "runs" / run_id
@@ -531,62 +1010,102 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     results: dict[str, dict] = {}
     procs: dict[str, subprocess.Popen] = {}
+
+    def spawn(name: str, sha_arg: str, retry: bool = False) -> subprocess.Popen:
+        before = (recorded.get(name) or {}).get("pin")
+        needs_up = bool(before) and before != pin and not retry  # `up` already ran once
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(HERE),
+                "target",
+                "--name",
+                name,
+                "--root",
+                str(root),
+                "--ref",
+                ref,
+                "--run-dir",
+                str(run_dir),
+                "--pin",
+                pin,
+                "--sha",
+                (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
+                *(["--needs-up"] if needs_up else []),
+                *(
+                    ["--build-slot"]
+                    if name == "ctr-mac" and args.gate == "slot"
+                    else []
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+
+    def collect(name: str, proc: subprocess.Popen) -> dict:
+        _, err = proc.communicate()
+        res = read_json(run_dir / f"{name}.json")
+        if res is None:  # fail closed: a leaf that left no result failed
+            res = {
+                "status": "failed",
+                "rc": proc.returncode or EX_LEAF_LOST,
+                "pin": pin,
+                "started": ns_stamp(started),
+                "finished": ns_stamp(),
+                "steps": [],
+                "log": str(run_dir / f"{name}.log"),
+                "error": (err or "leaf produced no result")[-500:],
+            }
+        return res
+
     try:
         for name in wanted:
-            if name in held:
+            reason = hold_reason(name)
+            if reason is not None:
                 results[name] = {
                     "status": "held",
                     "rc": None,
-                    "reason": held[name],
+                    "reason": reason,
                     "pin": pin,
                     "started": ns_stamp(),
                     "finished": ns_stamp(),
                 }
                 continue
-            before = (recorded.get(name) or {}).get("pin")
-            needs_up = bool(before) and before != pin
-            procs[name] = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    str(HERE),
-                    "target",
-                    "--name",
-                    name,
-                    "--root",
-                    str(root),
-                    "--ref",
-                    ref,
-                    "--run-dir",
-                    str(run_dir),
-                    "--pin",
-                    pin,
-                    "--sha",
-                    args.sha,
-                    *(["--needs-up"] if needs_up else []),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
+            procs[name] = spawn(name, args.sha)
         for name, proc in procs.items():
-            _, err = proc.communicate()
-            res = read_json(run_dir / f"{name}.json")
-            if res is None:  # fail closed: a leaf that left no result failed
-                res = {
-                    "status": "failed",
-                    "rc": proc.returncode or EX_LEAF_LOST,
-                    "pin": pin,
-                    "started": ns_stamp(started),
-                    "finished": ns_stamp(),
-                    "steps": [],
-                    "log": str(run_dir / f"{name}.log"),
-                    "error": (err or "leaf produced no result")[-500:],
-                }
-            results[name] = res
+            results[name] = collect(name, proc)
+        # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
+        # retried once at the re-resolved tip; any other failure is real and is never retried.
+        failed = [
+            n for n, r in results.items() if r["status"] == "failed" and drift_only(r)
+        ]
+        if failed:
+            git(root, "fetch", "origin", ref)
+            tip = git(root, "rev-parse", f"origin/{ref}")
+            # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
+            # re-dirty marker below makes the runner gate and sync it.
+            if (
+                tip
+                and tip != sha
+                and (not args.sha or ci_state(root, tip, ref)[0] == "success")
+            ):
+                for n in (
+                    failed
+                ):  # keep the first attempt's output; the leaf rewrites <name>.log
+                    old_log = Path(results[n]["log"])
+                    old_log.replace(old_log.with_suffix(".first.log"))
+                    (run_dir / f"{n}.json").unlink(missing_ok=True)
+                retry = {n: spawn(n, tip, retry=True) for n in failed}
+                procs.update(retry)
+                for name, proc in retry.items():
+                    res = collect(name, proc)
+                    res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
+                    results[name] = res
     finally:
         for proc in procs.values():
             if proc.poll() is None:
@@ -607,7 +1126,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
             os.replace(tmp, dirty_path())
     parity_error = ""
-    if set(wanted) == set(TARGETS) and all(
+    if set(TARGETS) <= set(wanted) and all(
         r["status"] == "ok" for r in ordered.values()
     ):
         # Every target synced to the latest plugins; they must now agree with the Mac host.
@@ -641,7 +1160,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         started,
         ordered,
         args.gate,
-        error=parity_error,
+        error="; ".join(e for e in (discovery_error, parity_error) if e),
         ci_gate=args.ci_gate,
         synced_sha=synced_sha,
     )
@@ -857,22 +1376,9 @@ def run_once(root: Path, ref: str, watch_dirty: bool = False) -> bool:
         "--sha",
         verified_sha,
     ]
-    argv = inner
-    if use_gate:
-        argv = [
-            "mise",
-            "-C",
-            str(root),
-            "run",
-            "gate:slot",
-            "--label",
-            "lockstep-sync",
-            "--",
-            *inner,
-        ]
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()
-    rc = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False).returncode
+    rc = subprocess.run(inner, stdin=subprocess.DEVNULL, check=False).returncode
     if rc == EX_MOVED:
         return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")
@@ -992,6 +1498,27 @@ def warn_lines(root: Path) -> list[str]:
         lines.append(
             "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
         )
+    now = time.time()
+    for key, data in pending_recreates().items():
+        try:
+            sessions = int(data.get("exec_sessions") or 0) + int(
+                data.get("ssh_logins") or 0
+            )
+            since = float(data.get("since_unix") or now)
+        except TypeError, ValueError:
+            sessions, since = 0, now
+        if key in PENDING_KEYS.values():
+            retry = "the next lock-step run retries it once no session is live"
+        else:
+            retry = (
+                "lock-step does not retry project guests: re-run "
+                "`mise run container:up --project <owner>/<repo>` once no session is live"
+            )
+        lines.append(
+            f"recreate deferred: {key} pending {format_age(now - since)} "
+            f"({sessions} live sessions at the last attempt); {retry}, "
+            "or `mise run container:up --allow-active-sessions` forces it"
+        )
     last = read_json(state / "last.json")
     if last and last.get("status") == "failed":
         bad = [
@@ -1025,6 +1552,10 @@ def warn_lines(root: Path) -> list[str]:
     if age_h > max_hours and behind not in (None, "0"):
         lines.append(
             f"last all-target sync is {age_h:.1f}h old and origin/main moved (max {max_hours:g}h)"
+        )
+    if good.get("held"):
+        lines.append(
+            f"last all-target sync counted held target(s) {', '.join(good['held'])} as skipped, not synced"
         )
     return lines
 
@@ -1065,6 +1596,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         for t, res in data["targets"].items():
             sys.stdout.write(f"  {t:8s} {res['status']:7s} rc={res.get('rc')}\n")
+        if data.get("held"):
+            sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
     warn_last(Path(args.root), sys.stdout)
     return 0
 
@@ -1082,7 +1615,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("run", cmd_run)
     p.add_argument("--ref", default="main")
-    p.add_argument("--targets", default="", help="comma list; default all five")
+    p.add_argument(
+        "--targets",
+        default="",
+        help="comma list; default the five base targets plus every running proj-<repo>",
+    )
     p.add_argument("--trigger", default="manual")
     p.add_argument("--gate", default="none")
     p.add_argument("--ci-gate", default="not-checked (manual run)")
@@ -1092,12 +1629,14 @@ def main(argv: list[str] | None = None) -> int:
         help="refuse to run unless origin/<ref> is exactly this sha",
     )
     p = add("target", cmd_target)
-    p.add_argument("--name", required=True, choices=TARGETS)
+    p.add_argument("--build-slot", action="store_true")
+    p.add_argument("--name", required=True, type=target_name)
     p.add_argument("--ref", default="main")
     p.add_argument("--run-dir", required=True)
     p.add_argument("--pin", default="")
     p.add_argument("--sha", default="")
     p.add_argument("--needs-up", action="store_true")
+    add("retry-image", cmd_retry_image).add_argument("--metadata", required=True)
     p = add("trigger", cmd_trigger)
     p.add_argument("--ref", default="main")
     p.add_argument("--sha", default="")

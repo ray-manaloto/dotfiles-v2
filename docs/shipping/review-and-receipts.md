@@ -1,0 +1,203 @@
+# Review and receipts
+
+Status: v2, adopted 2026-11-25 after an adversarial (EGM) review of v1.
+Applies to every agent-authored change in this public repository.
+
+## Decision
+
+- **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
+  then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+  equivalent), under the owner identity. This holds for every task agent in every environment (D103).
+- **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
+  with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
+  repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
+- **Repository auto-merge is disabled** (`allow_auto_merge = false`). Auto-merge would merge on required CI alone, bypassing
+  the local gates and review.
+- Hosted Claude Ship (Code Review, PR Steward) is out of scope: the docs restrict it to Team and Enterprise organizations.
+
+## Roles
+
+| Role                                                   | Does                                                                                             | Never                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
+| Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
+| Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
+| Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
+
+Single writer: one agent owns a worktree until its PR merges or closes.
+
+Lane and worker briefs, and any scratch harness a lane builds, set `MISE_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0`
+(and scope `MISE_CONFIG_DIR` to the scratch directory) before running checks, so a dependency probe can never trigger a live
+`mise` install. A stray auto-install, or a cancelled bulk install, leaves unhardened binaries and orphaned staging dirs that
+fail host doctor.
+
+Briefs state live-write authority explicitly. When the work could touch a live repository or organization setting (Actions
+policy, environment, ruleset), say either "commit only, propose the live call" or "live write authorized". "Implement it" is
+ambiguous and has produced live settings without owner approval.
+
+## Steps
+
+The remaining steps are in [PR finish](pr-finish.md#pr-finish).
+
+1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
+2. **Gates on the exact head**, in order:
+   1. Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit. This runs
+      `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
+      and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
+      The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
+      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
+      During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
+      receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
+      override or a user configuration that disables required checks invalidates the receipt.
+      Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
+      pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
+      CI runs its own gates. A new commit or merge requires new evidence.
+   2. An independent read-only subagent review of `git diff origin/main...HEAD` (Codex uses the [agy reviewer pool](pr-finish.md#pr-finish); no Agent tool, as in a fork or
+      agy: `mise run review:stage1 --head <sha> [--round N]` runs the headless `claude -p` reviewer and fails unless its
+      report holds the block below); fix every CRITICAL, HIGH and MEDIUM finding,
+      then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final report as
+      `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). Its machine-checked part is exactly one fenced block
+      tagged ` ```json stage1-findings ` (schema: `schemas/stage1_findings.schema.json`); prose around it is for humans
+      and is never parsed for findings. Do not hand-write it: `agy-code-review-guard.py --print-template [--head <sha>]
+[--review-report .planning/<PLAN_ID>/reviews/<name>.md]` prints (or, with `--review-report`, writes, never
+      overwriting) a valid skeleton for the head. The block holds `{"schema": "dotfiles-v2/stage1-findings/1", "head":
+"<40-hex>", "reviewer": "...", "rounds": [{"round": 1, "findings": [{"id": "F1", "severity":
+"critical|high|medium|low|nit", "title": "...", "disposition": "fixed|rejected|deferred|open", "file": "<path>",
+"lines": [start, end], "files": ["<paths>"], "file_reason": "<iff file is null>", "sha": "<iff fixed: commit or [commits]>",
+"reason": "<iff rejected or deferred>"}]}]}`. `--record` refuses the report, naming the JSON path, when: the block is
+      missing, duplicated, unterminated, not valid JSON (duplicate keys count) or violates the schema; `head` is not the
+      recorded commit; round numbers do not strictly increase; an id repeats within a round or changes severity between
+      rounds; a `fixed` sha is not a commit that is an ancestor of the reviewed head, or is a merge commit, or does not
+      touch the finding's `file` (below); or a critical/high/medium finding's
+      latest disposition (finding ids are stable across rounds; the last round naming the id wins) is not `fixed` or
+      `rejected` (`deferred` and `open` do not close one). The guard computes the open count from the block; no
+      `Open ...` line is read or needed. Free-text reports (`## Round N`, `- [high] ... -- fixed <sha>`,
+      `Open CRITICAL/HIGH/MEDIUM: 0`) are no longer parsed: they are refused with the one-line `--print-template`
+      command that writes a valid skeleton. Receipts already recorded are not re-checked.
+      **Fixed-sha binding.** A `fixed` finding must say where it was and which commit(s) fixed it, so a citation cannot be
+      an unrelated ancestor:
+      - Every `fixed` finding names `file` (single file) or `files` (a list, for a cross-cutting fix); exactly one of the
+        two. A path is repo-relative at the reviewed head (no leading `/`, `..` or empty parts). With `file`, each cited
+        commit must be a non-merge ancestor of the head that changes it. With `files` (1-20 distinct paths, no `lines`),
+        every listed path must be changed by at least one cited commit and every cited commit must change at least one
+        listed path.
+      - `"file": null` is allowed only on a fixed **low/nit** finding (plus a non-empty `file_reason`; each cited commit
+        then only has to change some file), and on rejected/deferred/open findings of any severity. A fixed
+        critical/high/medium finding may not use it (a null file plus any on-branch commit closed a blocking
+        finding with a sentence, so the location is the evidence). Name the `file`, or list every touched path in `files`.
+      - `sha` is one commit or a list (a fix spread over commits); every listed commit must touch `file`.
+      - Renames: a commit counts when `git diff-tree -M` shows `file` as either the old or the new path, or when the
+        commit is in `git log --follow <head> -- <file>` (so a fix made before a later rename still counts when `file`
+        is the head-time path).
+      - `lines` (`[start, end]`, optional, 1-based, in `file` as the reviewer saw it) is best effort: the file touch is
+        the hard rule. When given, at least one cited commit must have a pre-image hunk (`git diff-tree -p --unified=0`,
+        old-side line numbers, because the reviewer read the code before the fix) within 20 lines of the range. Commits
+        that add the file or touch it only through a `--follow` rename chain have no pre-image and never satisfy `lines`.
+      - When `origin/main` (or `origin/master`) exists and the head is ahead of it, every cited commit must be on the
+        branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. The check is skipped when no `origin/main`/`origin/master` ref exists or the head is already on it. Intervening commits
+        shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
+        Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
+        points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
+      **Research gate (`research`, required).** The block carries a top-level `research` array, the
+      machine-checked form of the `Research checked:` line. Each entry is `{"route", "query", "result", "note"}`:
+      - `route`: all eight must appear exactly once: `local` (repo files/docs), `history` (session/git history),
+        `openwiki`, `ctx7` (Context7 via the `ctx7` CLI), `exa`, `firecrawl`, `last30days`, `github`
+        (issues/PRs/discussions/code). Extra routes you ran may be added (`^[a-z0-9][a-z0-9_-]{0,39}$`).
+      - `result`: `used` (informed the work), `no-hit` (ran, nothing relevant), `failed` (errored), or
+        `not-applicable` (cannot bear on this change).
+      - If any last30days source degrades, keep its actual result and start its note with
+        `Degraded:` and the source error. A failed run or a note marked degraded requires a
+        `browser-browse` entry before every other browser route. If the harness cannot load Browse, record why with
+        `not-applicable` and a `Load blocker: <reason>` note on that entry, then add the browser route actually attempted. In the owner's Chrome profile, use Browse MCP first, Claude in Chrome second where available,
+        then `agent-browser --cdp`. Visit X/Twitter, Hacker News,
+        Reddit, Discord and GitHub issues, PRs and discussions. Record the query, sites or
+        public permalinks visited and outcomes. Keep private channel names and links out of
+        public reports. Use `failed` with the actual blocker for an unsuccessful browser
+        attempt. Only hand login, consent or CAPTCHA steps to the owner. For example:
+        `Research checked: … last30days used (Degraded: Reddit HTTP 402), browser-browse used
+        (visited Reddit search and GitHub issues; …), …`. See the `last30days-browser-fallback` skill.
+      - Rules: at least one of the eight canonical routes is `used` (reading the files you changed counts: `local`); `used`/`no-hit`/`failed`
+        need a `query`; `failed` and `not-applicable` need a `note` (the error and what you did instead, or why the
+        route cannot bear on this change). So a docs-only or tiny change is `local` used plus seven one-line
+        `not-applicable` entries; an all-`not-applicable` list is refused. `--print-template` emits every route with
+        `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
+        `research` is refused with a migration message pointing at `--print-template`. The guard checks the
+        report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
+      **Verification altitude (`verification_altitude`, warn-only while missing).** The block carries a top-level
+        `verification_altitude: {"result", "note"}` object, filled per the `verification-altitude` skill. `result` is one of
+        `checks-only`, `project-code-tests`, `both`, `reduction-step` or `no-verification-change`; `note` names the check or
+        test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO`. A report with no
+        `verification_altitude` draws a stderr warning (migration message pointing at `--print-template`) so in-flight
+        PRs keep shipping; follow-up 2026-12-11: flip it to required once the merge queue drains.
+   3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
+--summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
+      failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
+   - **Stage 2 must be able to fail.** A receipt from a command that cannot exit non-zero proves nothing, so `--verify`
+     classifies each `--run` before running it, in three tiers:
+     1. *Refused* (obvious always-0 shapes, heuristic): a tail of `|| true` / `; exit 0` / `; true` / `&& true`; a
+        pipeline ending in `tail|head|tee|cat|wc|sort|true` without `pipefail`; a bare `true`/`:`/`exit 0`/`echo`; `set
+        +e` with no later `exit`; or `bash <script>` / `./<script>` whose source has no active `set -e`, no
+        `exit <non-zero>` / `|| exit` / `return <non-zero>` and ends in `exit 0`/`true`/`:`/`echo`/`printf`.
+     2. *Accepted as is*: a recognised verifier as the last `&&`/`;` segment (`pytest`, `python -m pytest`, `unittest`,
+        `ruff`, `ty`, `shellcheck`, `hk check`, `mise doctor`, `cargo test`, `go test`, `jouet test`, `test`, `grep`,
+        `diff`, ...; `uv run`/`env`/`python -m` prefixes are peeled), or a script with a failure channel.
+     3. *Everything else* (`python3 tool.py`, `mise run x`, a script with no failure channel but a propagating last
+        command) needs `--red-run "<cmd>"`: the same check against a known-bad input. It runs first, must exit
+        **non-zero**, differ from every `--run`, run the same program as an opaque `--run`, and is stored in the receipt
+        (`verification.red_run`). It is a reviewable red/green record, not a proof: flags such as `--exit-zero` or
+        `--collect-only` on a recognised verifier are not inspected. This is the
+        red/green requirement; tiers 1-2 are the cheap guard against the common mistakes.
+     The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
+     proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
+     the proof.
+
+## Enforcement
+
+Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
+stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review. Three guards now hold the line:
+
+- **hk pre-push `review-receipts`** (`agy-code-review-guard.py --check-push`) reads git's pushed refs. For each
+  `refs/heads/wt/*` head it accepts `pr:ship` (`DOTFILES_PR_SHIP=1`, set on its own push) and the managed
+  `gh stack push` / `gh stack submit` commands. Stack updates must create or fast-forward matching `wt/*` refs.
+  Every head in a stack push and every upper layer shipped with `pr:ship --base` requires a Stage 1 receipt for that
+  exact SHA carrying an unchanged `--review-report` that names it, and a passing Stage 2 receipt with at least one
+  `--run` command. A layer can undo a parent's code change and appear empty against main.
+  For ordinary main-targeting pushes, the guard exempts a branch whose
+  changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.rst`, `.adoc`, `.txt`,
+  ...). Never agent instructions, which are reviewed: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder; paths are matched relative to the repo root), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
+- **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
+  skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
+  `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
+  `git config` of `core.hooksPath` or `hook.*`, a push with git pointed at another config through
+  `GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM`, `HOME` or `XDG_CONFIG_HOME`, and `push --no-verify` aliases) and from setting
+  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `~/.local/bin/dotfiles-sanctioned pr:ship` still pushes, and the
+  owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
+  `wt/*` branch, which the pre-push step gates.
+- **Pre-push parity:** every step of `fastSteps`/`checkSteps` in `hk.pkl` must be in `hooks["pre-push"]` or in the `prePushExcluded` map (step name to reason); anything else makes the config fail to evaluate, so `hk validate` and every hook name the step. Parity is per leaf: a Group counts as one `group/sub-step` key per member, so a sub-step added to a wired group that pre-push lacks fails naming `group/sub-step`, and an excluded group (`hygiene`, `mise`, `shell`, `tombi`, `rumdl`) must list its current members in `prePushExcludedMembers`, so a new member forces a decision (list it as excluded, or wire the group). A pre-push step carrying `profiles`, `profile_condition`, `condition`, `step_condition` or `allow_failure` is refused too, because hk would skip it or let it fail silently. The ship-protocol doctor check additionally holds the three safety gates (`review-receipts`, `betterleaks-commits`, `private-paths-outgoing`) to an allowlist: every evaluated field of each must equal its per-step `GATE_INERT_BASELINE` entry (the required check, stdin, env and exclusivity as wired, plus hk's inert defaults), so any other field (`condition`, `glob`, `check_diff`, `prefix`, `shell`, `env`, `depends`, `fix`, `allow_failure` ...) is refused naming the step and field. `doctor_checks.py gate-baseline [--check]` regenerates (prints one pasteable `GATE_INERT_BASELINE = {...}` literal) or verifies every gated step against the pinned hk and fails if any one differs; `--step <name>` limits it to one step, and an hk bump runs that one command. The same doctor also refuses every other hk skip layer it can see: the user-level hk config (`$HK_CONFIG_DIR/config.pkl`, else `$XDG_CONFIG_HOME/hk/config.pkl`, else `~/.config/hk/config.pkl`, evaluated with pkl) when it sets `skip_steps` covering a gated step, `skip_hooks` covering `pre-push`, `exclude`, or disables the `pre-push` hook; `HK_SKIP_STEPS`/`HK_SKIP_STEP`, `HK_SKIP_HOOK`/`HK_SKIP_HOOKS`, `HK=0`, `HK_FILE` and `HK_EXCLUDE` in the doctor's own environment (it cannot see another shell's environment, which dcg `custom.ship_protocol` covers for agents); `.hkrc.pkl` beside `hk.pkl`; and `git config hk.skip*` in any scope. The git probe fails closed: exit codes other than 0 (found) and 1 (none), a missing `git` or a timeout are errors, not "no skips". Add an exclusion only with a real reason (a fixer or lint that CI `hk check --all` already gates, or a step pre-push replaces, as `private-paths-outgoing` replaces `private-paths` which CI skips).
+- **Case tables for every custom dcg pack:** each `unix/home/.config/dcg/packs/<pack>.yaml` has
+  `tests/fixtures/dcg-cases/<pack>.tsv` (`deny|allow<TAB>command[<TAB>rule]`). The hk `dcg-packs` step replays
+  them through the real `dcg` binary (`tasks/py/dcg_pack_cases.py`, hermetic HOME) and fails when a verdict differs,
+  a pack has no table, a destructive rule blocks no deny row, or a pack with safe patterns has no allow row at all
+  (dcg reports no rule for an allow, so each safe pattern's own allow rows are a review item, not checked). Add rows
+  with every new rule; a row that dcg's built-in packs block first does not count for the custom rule.
+- **Residual risk, by design:** the review report is a file the agent writes, so it is a deliberate speed bump that
+  catches the rushed case, not proof that a separate reviewer ran (the owner chose this over a separate-process
+  reviewer, 2026-11-28). dcg screens shell commands only: file edits (for example to `hk.pkl` or a git-ignored
+  `mise.local.toml`) and branch creation through the GitHub API are outside it; review catches the first, and a PR
+  from such a branch still shows no receipts.
+- **doctor `ship-protocol`** fails if the pre-push step, the `pr:ship` marker or the dcg pack goes missing (host scope:
+  also that `~/.config/dcg/packs/ship-protocol.yaml` is linked; run `mise dot apply && mise -C ~/.config/mise install --locked` after the merge that adds it or bumps `shipkit`).
+
+## Preconditions kept by guards
+
+| Precondition                                                                                                                                                                                                                                                                                                  | Guard                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| No global env var that turns off Claude Code feature-flag fetching (`DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_SHIP`) in mise `[env]`, Dockerfile `ENV` or managed shell start-up files | `config-hygiene` doctor check  |
+| Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell                                                                                                                                                     | `claude-ship-env` doctor check |
+| No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`)                                                                                                                                                                                                         | `config-hygiene`               |
+| Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root                                                                                                                          | `no-repo-skills`               |
+| Repository auto-merge stays off                                                                                                                                                                                                                                                                               | `pr:ship` preflight            |
+| A merged worktree is landed only after its learn review is recorded and nothing unshipped remains                                                                                                                                                                                                             | `pr:land`                      |
+
+Scope telemetry opt-outs to the one command that needs them (for example `DO_NOT_TRACK=1 repowise init`), never globally.

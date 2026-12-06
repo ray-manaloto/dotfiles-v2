@@ -1,10 +1,10 @@
-// hk-config v1.2.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v1.3.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/be984a17e01d35b1984f07238c1b299a03032e4a/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/presets.pkl"
 
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/be984a17e01d35b1984f07238c1b299a03032e4a/helpers.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/helpers.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
 
 recheck_after_fix = true
 
@@ -28,6 +28,9 @@ local const lockfileExcludes =
 // Clear git's repository-local hook variables before running scratch git fixtures/tests.
 local const cleanGitEnv = #"unset $(git rev-parse --local-env-vars);"#
 
+// rr 5.9.0 SHA-256 99e062372a7aa00237495a6c8b53c1c5ac2badd5bb31ad9aca1a12e13b0c2727.
+local const rrUpstream = List("unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream")
+
 // Mise owns formatting for every mise config; tombi lint still validates schemas.
 local const miseConfigGlobs =
   List(
@@ -36,8 +39,10 @@ local const miseConfigGlobs =
     "mise.*.toml",
     "mise/**/mise.toml",
     "mise/**/mise.*.toml",
+    "mise/conf.d/*.toml",
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
+    "unix/home/.config/mise/conf.d/*.toml",
     "unix/home/.config/mise/conf.d/**/*.toml",
   )
 
@@ -59,6 +64,7 @@ local const picked =
 
 local const betterleaksStep = picked["betterleaks"] as Step
 local const githubActionsGroup = helpers.lintSteps()["github-actions"] as Group
+local const hadolintStep = picked["hadolint"] as Step
 local const hygieneGroup = picked["hygiene"] as Group
 local const miseGroup = picked["mise"] as Group
 local const oxfmtStep = picked["oxfmt"] as Step
@@ -89,8 +95,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["zizmor"] = (githubActionsGroup.steps["zizmor"] as Step) {
     depends = List()
   }
+  ["hadolint"] = (hadolintStep) {
+    // hk 2.15 also matches prose such as docs/dockerfile-cache-layers.md.
+    exclude = List(hadolintStep.exclude as String, "docs/**/*.md")
+  }
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) {
-    exclude = lockfileExcludes
+    exclude = lockfileExcludes + rrUpstream
   }
   ["lychee"] = (Builtins.lychee) {
     glob = List("**/*.md", "**/*.markdown")
@@ -108,6 +118,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
               + (
                 if (name == "check-symlinks")
                   List("unix/home/.config/mise/apple-bin/**")
+                else if (name == "trailing-whitespace" || name == "newlines")
+                  rrUpstream
                 else
                   List()
               )
@@ -164,9 +176,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
             "docker/ubuntu/cuda/mise.toml",
             "unix/home/.config/mise/config.toml",
             "unix/home/.config/mise/config.*.toml",
+            "unix/home/.config/mise/conf.d/*.toml",
             "unix/home/.config/mise/conf.d/**/*.toml",
             "mise/**/mise.toml",
             "mise/**/mise.*.toml",
+            "mise/conf.d/*.toml",
           )
         exclude = List()
       }
@@ -184,8 +198,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       }
     }
   }
-  ["ruff"] = Builtins.ruff
-  ["ruff-format"] = Builtins.ruff_format
+  ["ruff"] = (Builtins.ruff) {
+    exclude = (Builtins.ruff.exclude ?? List()) + rrUpstream
+  }
+  ["ruff-format"] = (Builtins.ruff_format) {
+    exclude = (Builtins.ruff_format.exclude ?? List()) + rrUpstream
+  }
   ["ryl"] = (Builtins.ryl) {
     exclude = (Builtins.ryl.exclude ?? List()) + lockfileExcludes
   }
@@ -239,6 +257,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         ".mise.toml",
         ".mise.*.toml",
         "mise/**/mise*.toml",
+        "mise/conf.d/*.toml",
         ".tool-versions",
         "package.json",
         "mise.lock",
@@ -250,6 +269,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "unix/home/.config/mise/mise.lock",
         "unix/home/.config/mise/mise.*.lock",
         "unix/home/.config/mise/locks/**",
@@ -280,6 +302,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py jouet-rules"
   }
+  ["pc-runner-config"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/{runner.json,ghajobs.slice}",
+        "tasks/py/pc_runner_config.py",
+        "hk.pkl",
+      )
+    check = "python3 -I -B tasks/py/pc_runner_config.py"
+  }
   ["pitchfork-config"] = new Step {
     glob = List("pitchfork.toml", "unix/home/.config/pitchfork/config.toml")
     check = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
@@ -287,6 +319,52 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["dockerignore-secret-guard"] = new Step {
     glob = List(".dockerignore", "docker/**")
     check = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
+  }
+  ["apt-mirror-pin"] = new Step {
+    glob =
+      List(
+        "docker/**",
+        "unix/home/.config/mise/assets/container/**",
+        ".github/workflows/apt-mirror.yml",
+        ".github/workflows/ci.yml",
+        "tasks/py/doctor_checks.py",
+        "tasks/py/ghcr_visibility.py",
+        "tasks/deps/apt-mirror",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
+  }
+  // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
+  ["env-policy-language"] = new Step {
+    glob =
+      List(
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/*.md",
+        "docs/shipping/*.md",
+        "unix/home/.agents/AGENTS.md",
+        "unix/home/.agents/review-standards.md",
+        "unix/home/.agents/skills/*/SKILL.md",
+        "unix/home/.agents/skills/*/references/*.md",
+        "unix/home/.claude/CLAUDE.md",
+        "unix/home/.config/opencode/AGENTS.md",
+        "unix/home/.gemini/config/rules/*.md",
+        "tasks/py/env_policy_language_lint.py",
+      )
+    check = "python3 -I -B tasks/py/env_policy_language_lint.py"
+  }
+  ["image-build-cache"] = new Step {
+    glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
+    check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
+  }
+  ["ci-health-contract"] = new Step {
+    glob =
+      List(
+        ".github/workflows/ci.yml",
+        "tasks/py/doctor_checks.py",
+        "tasks/py/ci_image_build_check.py",
+        "unix/home/.config/mise/assets/ci-health/baseline.json",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py ci-health-contract"
   }
   ["mise-version-parity"] = new Step {
     glob =
@@ -309,6 +387,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
+        "mise/conf.d/*.toml",
         "unix/home/.config/herdr-app/programs.json",
         "unix/home/.config/fnox/*.toml",
         "unix/home/.gemini/config/hooks.json",
@@ -320,6 +402,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       List(
         "unix/home/.config/mise/config.container*.toml",
         "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/lib/mise_config_files.py",
         "tasks/py/doctor_checks.py",
       )
     check = "python3 -I -B tasks/py/doctor_checks.py container-apt-pins"
@@ -397,9 +482,48 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/swallowed_lookup_lint.py {{ files }}"
   }
+  // Skill verification-altitude: every doctor check with a known-bad fixture under
+  // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
+  // registered check needs a canary or an entry in that directory's uncovered.txt ratchet.
+  ["check-canaries"] = new Step {
+    glob =
+      List(
+        "tests/fixtures/doctor-canaries/**",
+        "tasks/py/**",
+        "mise/doctor/**",
+        "mise.toml",
+        ".github/workflows/ci.yml",
+        ".dockerignore",
+      )
+    check = "python3 -I -B tasks/py/doctor_canaries.py"
+  }
+  // Skill verification-altitude: prints WARN (exit 0; a pre-push step cannot carry allow_failure) for a test
+  // function added in the diff that reads a real repo config file with no tmp_path fixture. Allow with
+  // `# altitude-ok: <reason>` on the function or the two lines above it.
+  ["test-altitude"] = new Step {
+    glob = List("tests/test_*.py")
+    check = "python3 -I -B tasks/py/altitude_lint.py {{ files }}"
+  }
   // A cyclopts option a mise file task never declares/forwards is unreachable through `mise run` (#234 `--group`).
   // A change to a wrapped cli.py or task-env.sh can break any task, so the check always scans every tracked task.
   // Allow an omission with `usage-parity-ok: --<option> <reason>`.
+  // Agent-facing text must use the pinned launcher: the old `mise run pr:ship` forms prompt the owner (#568).
+  ["sanctioned-forms"] = new Step {
+    glob =
+      List(
+        "AGENTS.md",
+        "docs/**/*.md",
+        "unix/home/.agents/**/*.md",
+        "unix/home/.gemini/config/rules/*.md",
+        "unix/home/.config/dcg/packs/*.yaml",
+        "tasks/py/pr_finish.py",
+        "tasks/py/ref_publish.py",
+        "tasks/py/gate_slot.py",
+        "tasks/pr/*",
+        "tasks/gh/*",
+      )
+    check = "python3 -I -B tasks/py/sanctioned_forms_lint.py {{ files }}"
+  }
   ["usage-flag-parity"] = new Step {
     glob =
       List(
@@ -419,6 +543,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "mise.toml",
+        "mise/**",
         "hk.pkl",
         "tasks/**",
         "docs/**",
@@ -436,8 +561,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["py39-compat"] = new Step {
     glob =
       List(
+        "tasks/offload/oracle/keys",
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
+        "unix/home/.config/mise/lib/project_harness_overrides.py",
+        "unix/home/.config/mise/lib/codex_catalog_warm.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
@@ -446,6 +574,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
+        "tasks/py/ci_changes.py",
+        "tasks/py/image_inputs.py",
+        "unix/home/.local/bin/agent-send",
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
@@ -467,13 +598,75 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py reviewer-plugins"
   }
+  ["pc-updates-current"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
+        ".github/renovate.json5",
+        "tasks/py/pc_update.py",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
+  }
+  ["codex-catalog-warmer"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/config.macos.toml",
+        "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/tasks/codex/catalog-warm",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
+  }
+  // Live host (skipped in CI / DOTFILES_DOCTOR_SCOPE=repo): when anything that feeds Codex hooks changes, re-check
+  // hook trust and report stale-session pids.
+  ["codex-hooks-live"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "unix/home/.config/mise/assets/plugins-tracked.json",
+        "unix/home/.config/mise/assets/hooks/**",
+        "unix/home/.config/mise/assets/foreign-agent-hooks.json",
+        "unix/home/.gemini/config/hooks/**",
+        "schemas/codex_hook_probe.schema.json",
+        "schemas/codex_trust.schema.json",
+        "unix/home/.config/mise/assets/codex/**",
+        "unix/home/.config/mise/assets/claude/**",
+        "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
+        "unix/home/.config/mise/conf.d/*/mise.toml",
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.codex/**",
+        "unix/home/.claude/**",
+        "unix/home/.claude.json",
+        "unix/home/.config/mise/lib/codex_trust/**",
+        "unix/home/.config/mise/tasks/codex/*",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py codex-hook-guard"
+  }
+  // Static guard (repo scope, so pre-push depends only on the branch): the plugin-load allowlist matches its schema,
+  // every entry has a real upstream URL, and it names only plugins declared in reviewer-plugins.json.
+  ["plugin-load-allowlist"] = new Step {
+    glob =
+      List(
+        "schemas/plugin-load-allowlist.schema.json",
+        "unix/home/.config/mise/assets/plugin-load-allowlist.json",
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
         "schemas/mcp-policy.schema.json",
+        "tasks/py/claude_permission_corpus.py",
         "tasks/py/doctor_checks.py",
         "unix/home/.claude.json",
         "unix/home/.claude/**/*.json",
+        "unix/home/.config/mise/assets/claude-permission-corpus.json",
         "unix/home/.config/mise/assets/claude/**",
         "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",
@@ -483,8 +676,32 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
   }
+  // Project-level harness files (.claude/settings*.json, .mcp.json, .codex/config.toml, opencode.json)
+  // must agree with the global baseline; the same script runs as the global doctor check in every project.
+  ["project-harness-overrides"] = new Step {
+    glob =
+      List(
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".mcp.json",
+        ".codex/config.toml",
+        ".gemini/config/mcp_config.json",
+        ".agents/*.json",
+        "opencode.json",
+        "opencode.jsonc",
+        ".opencode/opencode.json*",
+        "unix/home/.config/mise/lib/project_harness_overrides.py",
+        "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/assets/mcp-policy.json",
+        "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "unix/home/.config/mise/assets/claude/settings-common.json",
+      )
+    check =
+      #""$(mise -C "$HOME" which python)" -I -B unix/home/.config/mise/lib/project_harness_overrides.py --root ."#
+  }
   ["private-paths"] = new Step {
-    check = "mise run privacy:scan -- {{ files }}"
+    // The scanner reads the index itself; passing an unbounded changed-file list can exceed argv/env limits.
+    check = "mise run privacy:scan"
   }
   ["no-core-worktree"] = new Step {
     check =
@@ -499,8 +716,27 @@ local const pytestStep: Step = new Step {
     "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py suite"
 }
 
+// Live plugin load health (`claude plugin list --json` notes, the /plugins Errors tab; codex/agy where exposed).
+// Skips with a visible message on CI or when no harness CLI is on PATH; allowlisted notes print WARN. Runs in
+// `hk check`, post-commit (every commit) and, via pluginLoadHealthOnChange, pre-commit when plugin files change.
+local const pluginLoadHealth: Step = new Step {
+  check = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
+}
+local const pluginLoadHealthOnChange: Step = (pluginLoadHealth) {
+  glob =
+    List(
+      "schemas/plugin-load-allowlist.schema.json",
+      "unix/home/.config/mise/assets/plugin-load-allowlist.json",
+      "unix/home/.config/mise/assets/reviewer-plugins.json",
+      "unix/home/.config/mise/assets/codex/**",
+      "unix/home/.config/mise/lib/reviewer_plugins.py",
+      "tasks/py/doctor_checks.py",
+    )
+}
+
 local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
   ["pytest"] = pytestStep
+  ["plugin-load-health"] = pluginLoadHealth
 }
 
 // Pre-push parity (ledger prop-bdba92335bfb, prop-9d843b8f9c5b). pre-push does not inherit fastSteps, so a
@@ -517,9 +753,13 @@ local const checkSteps: Mapping<String, Step | Group> = (fastSteps) {
 // a step carrying `profiles`, `profile_condition`, `condition` or `step_condition` (and `allow_failure`
 // makes its failure non-blocking, `cache` skips an unchanged check, `required` skips on an unset env var), so a pre-push step with any of them is refused as a silent skip.
 local const prePushExcluded: Mapping<String, String> = new {
+  ["codex-hooks-live"] =
+    "live-host trust check: pre-commit and post-merge run it when hook inputs change; pre-push must depend only on the branch (CI skips it)"
   ["betterleaks"] =
     "pre-push scans the pushed commits instead, via betterleaks-commits (push_leak_scan.py reads every pushed ref)"
   ["private-paths"] = "pre-push scans the outgoing commits instead, via private-paths-outgoing"
+  ["plugin-load-health"] =
+    "live host probe (claude, codex, agy CLIs): pre-push stays branch-only, so plugin-load-allowlist covers the committed allowlist at push and post-commit plus mise doctor project run the live check"
   ["hygiene"] =
     "whitespace, newline and symlink hygiene: pre-commit fixes it on commit and CI check --all gates it"
   ["oxfmt"] = "formatter only: pre-commit rewrites the files and CI check --all gates them"
@@ -571,7 +811,21 @@ local const prePushExcludedMembers: Mapping<String, Set<String>> = new {
 local const prePushSteps: Mapping<String, Step | Group> = new {
   ["private-paths-outgoing"] = new Step {
     exclusive = true
-    check = "mise run privacy:scan --outgoing"
+    stdin = "{{hook_stdin}}"
+    check = new CommandSpec {
+      command = new Command {
+        argv =
+          List(
+            "mise",
+            "run",
+            "privacy:scan",
+            "--outgoing",
+            "--hook-args",
+            "{{hook_args}}",
+          )
+      }
+      effect = "read"
+    }
   }
   ["betterleaks-commits"] = (Builtins.betterleaks) {
     scan = "commits"
@@ -633,18 +887,25 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
+  ["check-canaries"] = fastSteps["check-canaries"]
+  ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
+  ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
+  ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
+  ["pc-updates-current"] = fastSteps["pc-updates-current"]
+  ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   ["codegen-check"] = fastSteps["codegen-check"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
   ["pytest"] = (pytestStep) {
     stdin = "{{hook_stdin}}"
     check =
-      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || uv run --offline --locked pytest -n auto"
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || python3 -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
   }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
@@ -652,7 +913,12 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["usage-lint"] = fastSteps["usage-lint"]
   ["jouet-rules"] = fastSteps["jouet-rules"]
   ["pitchfork-config"] = fastSteps["pitchfork-config"]
+  ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
+  ["image-build-cache"] = fastSteps["image-build-cache"]
+  ["ci-health-contract"] = fastSteps["ci-health-contract"]
+  ["env-policy-language"] = fastSteps["env-policy-language"]
+  ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]
@@ -750,7 +1016,7 @@ hooks {
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = fastSteps
+    steps = (fastSteps) { ["plugin-load-health"] = pluginLoadHealthOnChange }
   }
   ["commit-msg"] {
     steps {
@@ -764,6 +1030,9 @@ hooks {
       ["host-sync-advisory"] {
         check = "python3 -I -B tasks/py/doctor_checks.py post-commit-advisory"
       }
+      // Git ignores post-commit exit status: this step surfaces load notes right after every
+      // commit (visible, never blocking). `mise doctor project` is the blocking enforcer.
+      ["plugin-load-health"] = pluginLoadHealth
     }
   }
   ["pre-push"] {
@@ -771,6 +1040,10 @@ hooks {
   }
   ["post-merge"] {
     steps {
+      ["sync-skills"] {
+        glob = List("unix/home/.agents/skills/**")
+        check = "mise run bootstrap:skills"
+      }
       ["host-option-a"] {
         check = "python3 -I -B tasks/py/doctor_checks.py host-option-a --strict-host"
       }

@@ -18,7 +18,7 @@ from agy_learn.ledger import (
     resolve_state_dir,
     write_text_atomic,
 )
-from dotfiles_py.generated import (
+from dotfiles_py.generated.agy_learn_schema import (
     HealFinding,
     HealFindingKind,
     HealReport,

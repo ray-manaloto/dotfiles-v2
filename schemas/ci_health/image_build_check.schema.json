@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/ci_health/image_build_check.schema.json",
+  "title": "ImageBuildCheck",
+  "description": "Per-run Image Build health record (tasks/py/ci_image_build_check.py): each Image Build job's duration and step durations of one CI run, compared with the committed baseline. One JSON line per run attempt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "timestamp",
+    "timestamp_unix_ns",
+    "verdict",
+    "run",
+    "jobs",
+    "thresholds",
+    "reasons",
+    "errors",
+    "returns"
+  ],
+  "properties": {
+    "kind": { "const": "image_build_check" },
+    "timestamp": { "$ref": "../common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "timestamp_unix_ns": { "$ref": "../common/envelope.schema.json#/$defs/UnixTimestampNs" },
+    "verdict": {
+      "type": "string",
+      "description": "pass inside the baseline; warn when a job or step exceeds its baseline threshold (never fails the run); fail only when the measured apt throughput is under the fail rate; error when the check itself broke.",
+      "enum": ["pass", "warn", "fail", "error"]
+    },
+    "run": { "$ref": "#/$defs/Run" },
+    "jobs": { "type": "array", "items": { "$ref": "#/$defs/Job" } },
+    "apt_throughput_bytes_per_s": {
+      "description": "Measured apt download rate of the build, or null when the build does not report one yet.",
+      "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }]
+    },
+    "thresholds": { "$ref": "#/$defs/Thresholds" },
+    "reasons": { "type": "array", "items": { "type": "string" } },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "../common/envelope.schema.json#/$defs/ErrorEntry" }
+    },
+    "returns": {
+      "type": "array",
+      "items": { "$ref": "../common/envelope.schema.json#/$defs/ReturnEntry" }
+    }
+  },
+  "$defs": {
+    "Run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "run_attempt", "event", "ref"],
+      "properties": {
+        "run_id": { "type": "string", "minLength": 1 },
+        "run_attempt": { "type": "string", "minLength": 1 },
+        "event": { "type": "string", "minLength": 1 },
+        "ref": { "type": "string", "minLength": 1 }
+      }
+    },
+    "Step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "duration_s", "over_baseline"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "duration_s": { "type": "number", "minimum": 0 },
+        "over_baseline": { "type": "boolean" }
+      }
+    },
+    "Job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "conclusion", "duration_s", "over_baseline", "steps"],
+      "properties": {
+        "platform": { "type": "string", "enum": ["linux/amd64", "linux/arm64"] },
+        "conclusion": { "type": "string", "minLength": 1 },
+        "duration_s": { "type": "number", "minimum": 0 },
+        "over_baseline": { "type": "boolean" },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/Step" } }
+      }
+    },
+    "Thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_warn_s", "apt_warn_bytes_per_s", "apt_fail_bytes_per_s"],
+      "properties": {
+        "job_warn_s": { "type": "integer", "minimum": 1 },
+        "apt_warn_bytes_per_s": { "type": "integer", "minimum": 0 },
+        "apt_fail_bytes_per_s": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

@@ -7,7 +7,7 @@ set -euo pipefail
 VM_NAME="dotfiles-v2-macos"
 TS_HOSTNAME="dotfiles-v2-vm"
 BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9"
-MISE_VER="2026.12.0"
+MISE_VER="2026.12.2"
 PACKSLIP_VER="v1.11.6"
 PACKSLIP_SHA256_MACOS_ARM64="180c90d84f03824e6b0d08d043bb61a2caceba9b2194d00f2b4c65749bfa7e2d"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
@@ -92,7 +92,7 @@ fi
 ref="$(resolve_ref)"
 gh_token="$(github_token)"
 
-if ! tart list --quiet | grep -Fxq "${VM_NAME}"; then
+if ! tart list --quiet | grep -Fx "${VM_NAME}" >/dev/null; then
 	echo "Cloning ${BASE_IMAGE} -> ${VM_NAME}"
 	tart clone "${BASE_IMAGE}" "${VM_NAME}"
 	tart set "${VM_NAME}" --cpu 4 --memory 8192
@@ -236,7 +236,9 @@ export MISE_YES=1
   --force-dotfiles --yes
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
-/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps uv
+# Trust the checkout once for agy, Codex and Claude Code (vm:sync does the same).
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST
 
 # Wait for non-root launchd tailscaled socket (no sudo, no --operator needed).

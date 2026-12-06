@@ -16,6 +16,9 @@ ROUTES = (
 )
 
 
+ALTITUDE = {"result": "no-verification-change", "note": "guard fixture"}
+
+
 def research(**overrides: dict[str, Any]) -> list[dict[str, Any]]:
     """Every route listed: `local` used, the rest not-applicable. `overrides` patch one route; None drops a key."""
     out = []

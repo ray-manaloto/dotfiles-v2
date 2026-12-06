@@ -11,18 +11,425 @@ group) are legacy: do not extend them. This repository is the source of
 truth for the runner launcher (guest secrets: `docs/secrets.md`).
 
 Run `mise run pc:doctor` to check bootstrap drift, live kernel settings,
-the Docker `--privileged` flag, CDI, pending updates, and runner firewall. The
+the Docker `--privileged` flag (only the D46 development guests may use it), CDI, pending updates, and runner firewall. The
 apt-cache exception is a UFW forward rule under `ufw-user-forward`.
 The pinned mise firewall backend supports host input and output rules.
 Keep the existing forward exception in UFW and use the doctor to verify it.
 
-Before changing the runner firewall, drain and stop the five runner slots,
-apply the reviewed file changes, and recheck the fence before starting the
-slots. The declarations leave service restarts explicit. NVIDIA supplies
+Before changing the runner firewall or launcher, let the guarded `pc:apply-system` task
+check that jobs are idle, stop the active runner slots, apply the reviewed
+file changes, and restore the slots it stopped. Leave services running for
+the task to inventory unless you intend to retire them. Recheck the fence after applying.
+
+A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
+its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (digits only, capped at 330; default 300) for a
+running job, then removes its container. When the drain expires it stops the container first and only then
+retries the deregistration, because GitHub answers 422 while the job container is alive. Each container carries
+`gha-slot.owner-pid`, `gha-slot.owner-start` and `gha-slot.boot-id` labels. The `runner-orphans` doctor check
+fails on any `pc-x86-*` container whose owner process (same boot, same start time, and the container's slot)
+is not alive; a reused PID does not pass. Containers that predate the labels are matched by start order.
+Remove one by hand only after its runner is idle and unregistered.
+The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
 lives under `/run/cdi`.
 
-Drain the slots before changing `gha-slot`, as Bash reads it incrementally.
+## Dedicated toolchains runner
+
+Dotfiles-v2 CI stays on GitHub-hosted runners. The pc runner is reserved for
+the `ray-manaloto/toolchains` repository's compiler build workflow. Its slot is
+`toolchains`, its repository ID is `1479802645`, and its dedicated runner group
+is `toolchains-ci`. The GitHub App cannot register repository-scoped runners;
+the slot uses organization-scope JIT registration with the dedicated group ID.
+That group must select only repository ID `1479802645` and only the main-branch
+build workflow.
+
+The launcher issues a single-use JIT registration after checking the selected
+repository and runner-group policy. The runner-side job-start hook admits only
+`workflow_dispatch` on `refs/heads/main` from
+`ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`. Workflow
+YAML filters are not the admission boundary. The hook checks event, repository,
+ref and workflow identity before checkout. Each registered runner handles one
+job and is removed afterward. The job container has no Docker socket or sudo, <!-- env-policy: ok the job container is isolated by design, a mechanism -->
+uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
+network.
+
+Keep ordinary toolchains builds on GitHub-hosted runners through qualification
+and promotion. The downstream `build.yml` must provide an explicit manual
+qualification opt-in, for example a `workflow_dispatch` boolean input
+`qualify_pc_runner` defaulting to `false`. Only that opt-in path may request
+the dedicated runner, using both group `toolchains-ci` and label
+`toolchains-build-v1`; a normal dispatch must continue to use hosted runners.
+The opt-in path must run the same build job so the positive canary exercises
+the real job. Do not promote normal workflow routing until both scheduler
+canaries pass and the owner approves a separate reviewed workflow change.
+
+Owner rollout sequence:
+
+1. Keep dotfiles-v2 workflows on hosted runners. Confirm the toolchains build
+   workflow is merged and its `workflow_dispatch` path is available on `main`.
+   The current workflow ref must be exactly
+   `ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`; stop
+   here until the file exists on the live repository's main branch.
+
+2. Create or reconcile the GitHub organization runner group. These commands
+   require an owner credential with organization runner-group administration.
+   First inspect existing groups so a repeated rollout does not create a
+   duplicate:
+
+   ```sh
+   gh api --paginate orgs/ray-manaloto/actions/runner-groups --jq \
+     '.runner_groups[] | {id,name,default,visibility}'
+   ```
+
+   For a new group, create it with public-repository and workflow policies
+   already set, then capture the returned numeric ID:
+
+   ```sh
+   GROUP_ID=$(gh api --method POST orgs/ray-manaloto/actions/runner-groups \
+     -f name=toolchains-ci \
+     -f visibility=selected \
+     -F 'selected_repository_ids[]=1479802645' \
+     -F allows_public_repositories=true \
+     -F restricted_to_workflows=true \
+     -f 'selected_workflows[]=ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main' \
+     --jq .id) || exit 1
+   printf 'toolchains-ci runner group ID: %s\n' "$GROUP_ID"
+   ```
+
+   If `toolchains-ci` already exists, do not create a duplicate. Obtain its ID
+   from the organization runner-group list, confirm it is not the `Default`
+   group (ID `1`), then reconcile its policy and complete repository selection:
+
+   ```sh
+   GROUP_ID=$(gh api --paginate orgs/ray-manaloto/actions/runner-groups \
+     --jq '.runner_groups[] | select(.name == "toolchains-ci") | .id') || exit 1
+   case "$GROUP_ID" in
+     ''|1|*[!0-9]*) printf 'expected exactly one non-Default toolchains-ci group ID\n' >&2; exit 1 ;;
+   esac
+   gh api --method PATCH "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID" \
+     -f name=toolchains-ci \
+     -f visibility=selected \
+     -F allows_public_repositories=true \
+     -F restricted_to_workflows=true \
+     -f 'selected_workflows[]=ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main' || exit 1
+   gh api --method PUT "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" \
+     -F 'selected_repository_ids[]=1479802645' || exit 1
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID" --jq \
+     '{id,name,default,visibility,allows_public_repositories,restricted_to_workflows,selected_workflows}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/repositories" --jq \
+     '{total_count,repositories:[.repositories[]|{id,full_name}]}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+     '{total_count,runners:[.runners[]|{id,name,status,busy,labels}]}'
+   ```
+
+   Verify `default` is `false`, `visibility` is `selected`, public
+   repositories are allowed, workflow restriction is enabled with exactly the
+   one workflow ref above, and the repository response has `total_count: 1`
+   with ID `1479802645`. Use this exact group ID in the slot command below.
+   Before the first JIT registration, require the runner endpoint to report
+   `total_count: 0`. If it contains any runner, reconcile and remove every
+   existing member before qualification; do not allow an unqualified member
+   to share this group. Require the group to be empty immediately before each
+   JIT registration and after each one-shot runner is removed. Before
+   production routing, require the verified persistent service runner to be
+   its sole member, online and idle.
+   The launcher repeats these checks against GitHub immediately before JIT
+   registration. The GitHub App needs organization runner registration and
+   read access to both group-policy endpoints. Keep its credentials in the
+   host-side App configuration and out of the job container. <!-- env-policy: ok the GitHub App is configured on the pc host, a mechanism -->
+
+3. During a pc runner maintenance window, sync the reviewed launcher and
+   firewall declarations. Before applying the new slice limit, project the
+   existing active and enabled runner slots plus live container allocations
+   against the intended 32 GiB cap using the synced candidate launcher:
+
+   ```sh
+   mise run pc:sync
+   ssh pc 'sudo -n bash "$HOME/dev/dotfiles-v2/unix/home/.config/mise/assets/pc/gha-slot" budget-check --memory-cap 32g'
+   ```
+
+   This read-only preflight does not start the slice or change service state.
+   Stop rollout if legacy reservations and live allocations exceed 32 GiB;
+   resolve that capacity before installing the cap. Then preview and apply the
+   reviewed runner-affecting changes through the guarded path:
+
+   ```sh
+   mise run pc:apply-system --allow-runner-change
+   mise run pc:apply-system --apply --allow-runner-change
+   ```
+
+   `pc:apply-system` requires the synced remote checkout to be clean, on
+   `main`, contained in `origin/main`, and the runner slots to be idle. It
+   stops active slots for the apply and restores the slots it stopped. On pc,
+   `ghajobs.slice` limits all slot containers together to 12 logical CPUs,
+   32 GiB RAM and zero swap. The installed `budget-check` reads the live cgroup
+   limit when the slice is active and the systemd `MemoryMax` when it is cold;
+   it does not start the slice. Run `mise run pc:doctor` and retain the
+   `runner-memory-budget` result after applying the cap, before qualification,
+   and again before enabling. Its projection includes the stopped `toolchains`
+   slot as well as other active or enabled slots.
+
+   The production slot table is `unix/home/.config/mise/assets/pc/runner.json`.
+   Edit it alongside the enabled services in `config.pc.toml`. Run
+   `hk check --step pc-runner-config --all` before shipping and `mise run pc:doctor`
+   after applying to see each slot's memory, CPU count and service state.
+   The GitHub App private key stays on pc in `/etc/gha-runner/app.pem`.
+
+4. Reserve room for the candidate first. The four production slots currently use
+   all 32 GiB. Qualification requires a reviewed capacity change before adding
+   the disabled slot. Its temporary live configuration will show as drift in
+   `pc:doctor`. Keep the candidate installed while fixing a failed probe or
+   re-qualifying a disabled slot. Applying the production table removes the
+   temporary slot.
+   Add the disabled slot with the verified group ID. Run as the pc operator;
+   the command contacts GitHub to reject a wrong group before atomically
+   changing `/etc/gha-runner/runner.json`. It also dry-runs the candidate
+   config. Inspect the resulting config and run the read-only dry-run:
+
+   ```sh
+   sudo /usr/local/sbin/gha-slot slot add toolchains \
+     --name toolchains --scope org --group-id "$GROUP_ID" \
+     --cpus 4 --memory 8g
+   sudo /usr/local/sbin/gha-slot dry-run toolchains
+   sudo systemctl is-enabled gha-slot@toolchains.service
+   sudo systemctl is-active gha-slot@toolchains.service
+   ```
+
+   The last two commands must report disabled and inactive. Recheck the full
+   projected budget with the candidate slot included before qualification:
+
+   ```sh
+   ssh pc 'sudo -n bash "$HOME/dev/dotfiles-v2/unix/home/.config/mise/assets/pc/gha-slot" budget-check --memory-cap 32g'
+   ```
+
+   Stop if the candidate reservation plus legacy reservations and live
+   allocations exceed the 32 GiB cap. The installed launcher preflight also
+   checks the configured or live slice budget before requesting a JIT token.
+   Manual qualification requires `gha-slot@toolchains.service` to be disabled
+   and inactive. The one-shot path activates `ghajobs.slice` before creating
+   job containers, verifies live CPU, memory, and swap limits, then rechecks
+   the budget against live `memory.max` before requesting JIT registration.
+   Qualification stops if the live limits do not match the reviewed budget.
+   Do not register a runner until the exact group and workflow policy, budget,
+   `toolchains-admit.sh` installation, and network/cgroup checks are all in
+   place.
+
+   Warm the trusted tool cache after provisioning and before qualification:
+
+   ```sh
+   sudo /usr/local/sbin/gha-slot warm toolchains
+   ```
+
+   Cache volumes older than `cache_max_age_days` (default 7) are removed
+   between rounds. If the cache has expired, wipe the old volumes and warm the
+   replacement before qualification; warming an expired volume alone does not
+   reset its age marker:
+
+   ```sh
+   sudo /usr/local/sbin/gha-slot wipe toolchains
+   sudo /usr/local/sbin/gha-slot warm toolchains
+   ```
+
+5. Before registration, verify the group runner inventory is empty. Keep the
+   persistent service stopped and disabled. In one terminal start the
+   one-shot; in a separate terminal use the explicit qualification opt-in to
+   dispatch the same build job on `main`:
+
+   ```sh
+   mise run pc:qualify-once toolchains
+   ```
+
+   ```sh
+   sudo systemctl is-active ghajobs.slice
+   sudo -n /usr/local/sbin/gha-slot budget-check
+   # Copy the exact JIT runner ID printed by pc:qualify-once.
+   RUNNER_ID="123456789"
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
+     | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main \
+     -f qualify_pc_runner=true
+   gh run list --repo ray-manaloto/toolchains --workflow build.yml \
+     --branch main --event workflow_dispatch --limit 20 \
+     --json databaseId,headBranch,headSha,createdAt,status,conclusion
+   # Set POSITIVE_RUN_ID from this exact dispatch (head SHA and dispatch time).
+   POSITIVE_RUN_ID="123456789"
+   gh run watch "$POSITIVE_RUN_ID" --repo ray-manaloto/toolchains --exit-status
+   gh api "repos/ray-manaloto/toolchains/actions/runs/$POSITIVE_RUN_ID/jobs" \
+     --jq '.jobs[] | {id,name,run_id,run_attempt,status,conclusion,runner_id,runner_name,runner_group_name,labels}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" --jq \
+     '{total_count,runners:[.runners[]|{id,name,status,busy,labels}]}'
+   ```
+
+   Attribute qualification to the exact workflow run ID and attempt, build job
+   ID, JIT runner ID/name, `runner_group_name=toolchains-ci`, and
+   `toolchains-build-v1` label. Require the job conclusion to be `success`,
+   verify the job-start hook admitted it, inspect cgroup and network evidence,
+   and verify the runner-group inventory is empty after cleanup. A successful
+   `pc:qualify-once` command alone does not prove that the build job passed or
+   that cleanup succeeded.
+
+6. Run the negative scheduler canary only when a non-main branch contains the
+   same qualification opt-in and build job. Source review must confirm this
+   exact job still requests group `toolchains-ci` and label
+   `toolchains-build-v1`, and is neither skipped nor redirected to hosted CI.
+   Start a fresh one-shot, capture its exact JIT runner ID, and confirm the
+   runner is online and idle before dispatch. Then request qualification on
+   the non-main ref:
+
+   ```sh
+   mise run pc:qualify-once toolchains
+   ```
+
+   ```sh
+   sudo systemctl is-active ghajobs.slice
+   sudo -n /usr/local/sbin/gha-slot budget-check
+   # Copy the exact JIT runner ID printed by pc:qualify-once.
+   RUNNER_ID="123456789"
+   NON_MAIN_REF="existing-non-main-ref"
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
+     | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref "$NON_MAIN_REF" \
+     -f qualify_pc_runner=true
+   gh run list --repo ray-manaloto/toolchains --workflow build.yml \
+     --branch "$NON_MAIN_REF" --event workflow_dispatch --limit 20 \
+     --json databaseId,headBranch,headSha,createdAt,status,conclusion
+   # Set NEGATIVE_RUN_ID from the exact dispatch row; do not select an unrelated latest run.
+   NEGATIVE_RUN_ID="123456789"
+   gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
+   gh api "repos/ray-manaloto/toolchains/actions/runs/$NEGATIVE_RUN_ID/jobs" \
+     --jq '.jobs[] | {id,name,run_id,run_attempt,status,conclusion,runner_id,runner_name,runner_group_name,labels}'
+   gh api "orgs/ray-manaloto/actions/runner-groups/$GROUP_ID/runners" \
+     | jq --argjson id "$RUNNER_ID" '.runners[] | select(.id == $id) | {id,name,status,busy,labels}'
+   gh run cancel "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains
+   gh run view "$NEGATIVE_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,status,conclusion
+   # Repeat the run view until completed/cancelled before dispatching the control.
+   gh workflow run build.yml --repo ray-manaloto/toolchains --ref main \
+     -f qualify_pc_runner=true
+   gh run list --repo ray-manaloto/toolchains --workflow build.yml \
+     --branch main --event workflow_dispatch --limit 20 \
+     --json databaseId,headBranch,headSha,createdAt,status,conclusion
+   # Set POSITIVE_CONTROL_RUN_ID from that exact main-ref dispatch row.
+   POSITIVE_CONTROL_RUN_ID="123456789"
+   gh run view "$POSITIVE_CONTROL_RUN_ID" --repo ray-manaloto/toolchains --json databaseId,headBranch,headSha,status,jobs
+   gh api "repos/ray-manaloto/toolchains/actions/runs/$POSITIVE_CONTROL_RUN_ID/jobs" \
+     --jq '.jobs[] | {id,name,run_id,run_attempt,status,conclusion,runner_id,runner_name,runner_group_name,labels}'
+   ```
+
+   Select each run by exact run ID, attempt, dispatch time, branch and head
+   SHA; do not use an unqualified latest run. Capture the negative build job
+   ID and verify it requested the same group and label as the positive job,
+   is pending for a runner rather than skipped, and leaves the exact runner
+   online with `busy: false`. Record any GitHub policy or eligibility message
+   shown for that job. A generic pending status and an idle runner do not prove
+   that the workflow-group policy withheld assignment; if GitHub exposes no
+   policy-specific evidence, record scheduler enforcement as `UNVERIFIED` and
+   keep production routing disabled. Cancel that exact negative run and poll
+   its run status until it is terminal with `status=completed` and
+   `conclusion=cancelled`; do not dispatch the control while it is cancelling
+   or otherwise active. Then dispatch the positive main-branch control on the
+   same one-shot runner. Require its
+   exact job to succeed on that runner and verify the group inventory is empty
+   after cleanup. If the negative job is skipped, redirected, or does not
+   request the same selector, mark the canary `UNVERIFIED` and keep routing
+   disabled. This tests GitHub's selected-workflow routing; hook refusals for
+   wrong events, refs and workflow identity are covered by fixtures in
+   `tests/test_pc_runner_admission.py`. Never send a deliberately invalid
+   event to a production runner.
+
+7. Keep normal workflow dispatches hosted until the owner accepts both canary
+   records and confirms the group is empty after one-shot cleanup.
+   The persistent toolchains service recreates empty volumes at cache expiry
+   and starts its next round without warming them. With the service disabled
+   and the group empty, run `sudo /usr/local/sbin/gha-slot wipe toolchains`
+   and repeat step 5 without warming. Require this cold build to pass and
+   verify that the group is empty again after cleanup.
+
+   To promote, first merge a reviewed change setting the managed toolchains service in
+   `config.pc.toml` to `state = "running"` and `enabled = true`. Apply it
+   through the guarded path above while ordinary builds still use hosted CI.
+   Verify that `gha-slot@toolchains.service` is enabled and active. Match the
+   service's current JIT runner ID to the sole member of `toolchains-ci` and
+   confirm it is online, idle, and carries `toolchains-build-v1`. Only then
+   merge the separate workflow change routing ordinary builds to this group
+   and label. Keep ordinary builds hosted if any readiness check fails.
+
+   If a later toolchain change requires a cache refresh, first complete the
+   rollback in step 8. That rollback restores hosted selectors for ordinary and
+   qualification dispatches and leaves the persistent service stopped and
+   disabled. Before requalification, merge a reviewed workflow change that
+   restores **manual-only qualification routing**: ordinary builds remain
+   hosted, while only the explicit `workflow_dispatch` with
+   `qualify_pc_runner=true` on `main` selects `toolchains-ci` and
+   `toolchains-build-v1`. Keep the persistent service disabled and the group
+   empty before each one-shot registration. During the run, expect only that
+   one-shot runner in the group; verify the group is empty again after cleanup.
+
+   Refresh and requalify the cache in this order, using the one-shot procedure
+   in step 5 for each run:
+
+   1. Wipe the stale cache and warm its replacement with
+      `sudo /usr/local/sbin/gha-slot wipe toolchains` followed by
+      `sudo /usr/local/sbin/gha-slot warm toolchains`; require the warm-cache
+      qualification to pass and the group to be empty after cleanup.
+   2. Wipe the cache again and do not warm it; require the cold-cache
+      qualification to pass and the group to be empty after cleanup.
+
+   Keep ordinary builds hosted through both runs. Only after both pass, promote
+   in the order above: apply and verify the persistent service first, confirming
+   its sole group member is online and idle, then merge the separate workflow
+   change that routes ordinary builds to this group. Keep ordinary builds hosted
+   if either qualification or any readiness check fails.
+
+8. To roll back, first restore the full previously reviewed hosted `runs-on`
+   selector in every build routing path, removing both the dedicated runner
+   group and label selectors. Verify ordinary and qualification dispatches
+   target hosted runners, then wait for any active dedicated-runner job to
+   finish. If a job cannot finish, cancel that exact run and verify it is no
+   longer active. Removing only the label leaves the group selector able to
+   target the dedicated group. Record the target unit state and
+   runner-group membership. Then stop the target unit explicitly, including
+   when it is disabled: `pc:apply-system` restores every slot that was active
+   when its drain began, so an active target would otherwise be restarted even
+   after the managed declaration changes. In a reviewed change merged to
+   `origin/main`, set the `toolchains` declaration in
+   `unix/home/.config/mise/config.pc.toml` to `state = "stopped"` and
+   `enabled = false`. Then, from the main checkout, run:
+
+   ```sh
+   sudo systemctl stop gha-slot@toolchains.service
+   mise run pc:sync
+   mise run pc:apply-system --allow-runner-change
+   mise run pc:apply-system --apply --allow-runner-change
+   sudo systemctl is-active gha-slot@toolchains.service
+   sudo systemctl is-enabled gha-slot@toolchains.service
+   ```
+
+   `pc:sync` fast-forwards the pc checkout to the merged declaration. Run the
+   apply commands from that clean synced `main` checkout; the preview must
+   show the stopped/disabled declaration before applying it. The final checks
+   must report inactive and disabled. Confirm the dedicated group has no
+   registered runner, and leave the workflow label removed. Do not start the
+   target unit between the explicit stop and completion of the guarded apply.
+   If another cache refresh or qualification is needed, first recheck that
+   ordinary and qualification dispatches still target hosted runners. Then
+   restore the manual-only route described in step 7 before starting a new
+   one-shot: only `workflow_dispatch` with `qualify_pc_runner=true` on `main`
+   may select `toolchains-ci` and `toolchains-build-v1`. Keep ordinary builds
+   hosted until requalification and promotion finish.
+
+The `pc:qualify-once` task shares the maintenance lock used by `pc:sync` and
+`pc:apply-system`. Do not run direct registration commands during maintenance.
+To rotate the workflow or admission policy, restore hosted routing and verify
+no build path selects the dedicated group, wait for active jobs to finish,
+then explicitly stop and disable the persistent service before manual
+qualification. Publish and review the new workflow revision, install its
+reviewed launcher and hook through the guarded apply, repeat the owner
+qualification and both scheduler canaries, then re-enable routing only after
+the owner accepts the results.
+
+Image Build remains hosted. The runner slot has no Docker socket, and its
+network fence blocks access to host daemons. Any disposable BuildKit backend
+requires a separate qualification and resource-budget review.
 
 ## Removing scratch files
 
@@ -34,7 +441,10 @@ restore it. It resolves `~/` and relative paths against the remote home.
 
 It refuses:
 
-- paths outside the remote home
+- paths outside the remote home, `/tmp` and `/var/tmp`
+- `/tmp` and `/var/tmp` themselves, and any path in them where the path or an
+  entry beneath it belongs to another user, is a special file (socket, FIFO,
+  device), or is a symlink whose target leaves `/tmp` and `/var/tmp`
 - top-level entries of the home, such as `~/dev`
 - `~/.ssh`, `~/.gnupg`, `~/.config/fnox`, `~/.config/mise` and `~/.config/dcg`
 - `~/.local/bin`, `~/.local/share/mise` and the Trash
@@ -45,9 +455,36 @@ It refuses:
 Besides `/`, `$HOME` and its top-level entries, only these paths and the
 dotfiles-v2 checkout are protected.
 
-The move is a rename, so it also refuses a path on a different filesystem
-from `~/.local/share/Trash`, such as a bind mount or tmpfs. Nothing is moved
-in that case, and there is no copy fallback. Quote the path. If your shell expands `~` to the local home, the
+A home path is moved by rename, so it is refused when it sits on a different
+filesystem from `~/.local/share/Trash`, such as a bind mount or tmpfs.
+Scratch under `/tmp` and `/var/tmp` (tmpfs on pc) goes into the same home Trash
+with the same `.trashinfo`, as the failsafe the
+[freedesktop Trash spec](https://specifications.freedesktop.org/trash/1.0/)
+allows (section 2, trashing other partitions "into the home trash directory").
+Across filesystems the script copies the tree (mode, times and extended attributes included), compares every entry and file
+byte, and removes the source only after the copy matches; a failed copy leaves
+the source in place. A per-volume `/tmp/.Trash-$uid` would vanish with the
+tmpfs, so it is not used.
+
+The script holds the target by directory file descriptors rather than by path. It
+opens each component from the allowed root (`$HOME`, `/tmp` or `/var/tmp`) with
+`O_DIRECTORY|O_NOFOLLOW` and does every stat, rename, read and unlink with `dir_fd=`
+(`os.fwalk` for the copy and the verify, `os.scandir(fd)` for the removal). It records the device and inode of each
+ancestor and of the target, and re-checks them immediately before the rename and
+before it removes the source after a cross-device copy. If an ancestor or the
+target was swapped in between, it aborts with `identity changed`. The by-name rename is
+itself followed by a check that the arrival in the Trash is the pinned object; if not, it is
+moved back; if that move back fails, the object stays in the Trash with its `.trashinfo` and
+the error names it.
+The rename never overwrites: on Linux it uses `renameat2(RENAME_NOREPLACE)` and fails closed
+where that is unavailable (only non-Linux development machines fall back to a check). A
+cross-device source that changes after the verified copy stays in place and the copy stays in
+the Trash. The removal deletes only entries (by device and inode) that were present when the
+copy started; anything added or replaced afterwards is left and reported as `not part of the
+verified copy`. A concurrent writer can still race the single unlink of an entry between its
+check and its removal; the source tree is not isolated during the copy.
+
+Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
 
 Agents use this task because dcg blocks `ssh pc 'mv ... Trash'`. See
@@ -76,6 +513,10 @@ and desktop alerts and the weekly heartbeat are unavailable.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
 `mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+
+After syncing the merged D46 change, the owner can install and load the pc development
+sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
+The pc doctor checks both the mise-managed fragment and the four effective kernel values.
 
 `mise run pc:apply-system` is the guarded path (`--host` selects another alias):
 
@@ -107,6 +548,36 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
    succeeds. It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
+
+## pc updates
+
+Owner rulings D121-D125 (`docs/decisions/decisions-log.md`): pc exists to carry the latest drivers
+and updates for containers and the GitHub self-hosted runners, updates run automatically in a window
+and are reported after, the pool is drained before a reboot, and release candidates stay on.
+This replaces the earlier rule that upgrading pc needs owner approval each time.
+
+| Piece | What it does |
+|---|---|
+| `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
+| `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
+| `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
+| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
+| doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+
+The schedules are mise-declared systemd user timers <!-- env-policy: ok the supervisor that runs pitchfork cron exists only on the Mac host and VM, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
+`mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).
+
+`/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
+and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`
+(`deps:bulk` carries them). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
+configure-time flag and JIT configuration has no such field, so the pinned `RUNNER_VERSION` is what keeps
+runners current.
+
+Known gaps: `arch-audit` is not installed on pc, so the advisory source reports `unavailable` until it
+is added; Omarchy tags are report-only (a tag newer than the installed package cannot be installed until
+Arch carries it).
 
 ## Disk health
 

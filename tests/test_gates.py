@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 from tasks_py_loader import load_module
 
+from mise_config_files import merged_config, project_config_paths
+
 
 def _load_task_module(name: str):
     return load_module(name)
@@ -180,6 +182,65 @@ def test_doctor_checks_no_project_tools_and_pre_cutover_gate(monkeypatch) -> Non
         strict_errs, _ = doc_mod.check_host_option_a(root, strict_host=True)
         assert any("host-mise-parity" in e for e in strict_errs)
         assert os.path.isdir(fake_home)
+
+
+@pytest.mark.parametrize(
+    ("fragment", "content", "expected"),
+    [
+        ("mise/conf.d/tools.toml", '[tools]\nruff = "0.17.6"\n', "[tools]"),
+        (
+            "mise/conf.d/aliases.toml",
+            '[tool_alias]\npython = "python@3.15"\n',
+            "[tool_alias]",
+        ),
+    ],
+)
+def test_no_project_tools_checks_mise_conf_d_fragments(
+    tmp_path: Path, fragment: str, content: str, expected: str
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    git_env = _clean_git_env()
+    subprocess.run(
+        ["git", "init", str(tmp_path)], env=git_env, check=True, capture_output=True
+    )
+    fragment_path = tmp_path / fragment
+    fragment_path.parent.mkdir(parents=True)
+    fragment_path.write_text(content, encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", fragment],
+        env=git_env,
+        check=True,
+        capture_output=True,
+    )
+
+    errors = doc_mod.check_no_project_tools(tmp_path)
+
+    assert any(fragment in error and expected in error for error in errors), errors
+
+
+@pytest.mark.parametrize(
+    ("content", "diagnostic"),
+    [
+        (b'[tools\nhk = "2.15.0"\n', "line"),
+        (b'[tools]\nhk = "2.15.0"\n\xff', "decode"),
+    ],
+)
+def test_mise_lock_integrity_reports_bad_global_fragment(
+    tmp_path: Path, content: bytes, diagnostic: str
+) -> None:
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_bytes(content)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    errors = _load_task_module("doctor_checks").check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "mise.lock cannot read global mise config" in errors[0]
+    assert str(fragment) in errors[0]
+    assert diagnostic.lower() in errors[0].lower()
 
 
 def test_schema_contract_check_nested_composites_and_doctor_multi_lock_entries(
@@ -638,6 +699,132 @@ def test_check_mise_lock_integrity_accepts_canonical_npm_registry_tool() -> None
         assert any("aube-lock.yaml" in e for e in missing_errs)
 
 
+def test_mise_lock_integrity_reads_flat_and_folder_global_fragments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    folder = mise_dir / "conf.d/runtime"
+    folder.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        '[settings]\nlockfile_platforms = ["macos-arm64"]\n', encoding="utf-8"
+    )
+    (mise_dir / "conf.d/tools.toml").write_text(
+        '[tools]\nripgrep = "14.1.0"\n', encoding="utf-8"
+    )
+    (folder / "mise.toml").write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+    (mise_dir / "mise.lock").write_text(
+        '[[tools.ripgrep]]\nversion = "14.1.0"\n'
+        '[tools.ripgrep."platforms.macos-arm64"]\nurl = "https://example.invalid/ripgrep"\n'
+        '[[tools.uv]]\nversion = "0.9.22"\n'
+        '[tools.uv."platforms.macos-arm64"]\nurl = "https://example.invalid/uv"\n',
+        encoding="utf-8",
+    )
+
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+
+
+def test_mise_lock_integrity_reports_helper_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "mise.lock").write_text("[tools]\n", encoding="utf-8")
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors = doc_mod.check_mise_lock_integrity(tmp_path)
+
+    assert len(errors) == 1
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+
+
+def test_host_mise_parity_reports_shared_reader_value_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+
+    class BrokenReader:
+        @staticmethod
+        def global_config(_path: Path) -> dict[str, object]:
+            raise ValueError("invalid section type in conf.d/bad.toml")
+
+    monkeypatch.setattr(doc_mod, "_mise_config_files", lambda: BrokenReader)
+
+    errors, message = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert "cannot read global mise config" in errors[0]
+    assert "conf.d/bad.toml" in errors[0]
+    assert message == ""
+
+
+def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_live_host_skipped", lambda: False)
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    fragment = mise_dir / "conf.d/runtime/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[settings]\n", encoding="utf-8")
+    fragment.write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(
+        doc_mod,
+        "_is_dotfiles_v2_mise_cutover",
+        lambda _home, repo_root=None: (True, mise_dir),
+    )
+    monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
+    monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
+    tasks = [
+        {
+            "name": f"roll:{sub}",
+            "source": str(mise_dir / "tasks/roll" / sub),
+        }
+        for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
+    ]
+    tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
+    dotfiles_state = {"files": [], "edits": [], "orphaned": []}
+    monkeypatch.setattr(
+        doc_mod.subprocess,
+        "check_output",
+        lambda cmd, **_kw: json.dumps(
+            tool_state if "ls" in cmd else tasks if "tasks" in cmd else dotfiles_state
+        ),
+    )
+
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert not any("uv@0.9.22" in error for error in errors), errors
+    assert not any("roll-ownership" in error for error in errors), errors
+
+    tool_state.clear()
+    errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
+
+    assert any("missing global tool uv@0.9.22" in error for error in errors), errors
+
+
 def test_live_host_gates_ci_skip_and_mise_audit_fixable(monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")
     repo_root = Path(__file__).resolve().parents[1]
@@ -832,7 +1019,9 @@ def test_doctor_online_uv_audit_nested_adverse_and_zcode_failures() -> None:
         assert "FAIL  zcode-doctor" in proc.stderr
 
 
-def test_worktree_rm_common_dir_and_dcg_hardening(monkeypatch) -> None:
+def test_worktree_rm_common_dir_and_dcg_hardening(
+    monkeypatch, empty_herdr_inventory
+) -> None:
     repo_root = Path(__file__).resolve().parents[1]
     worktree_rm = repo_root / "tasks" / "worktree" / "rm"
     harden_task = (
@@ -1348,6 +1537,78 @@ def _load_doctor_checks():
     return repo_root, mod
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
+    import tomllib
+
+    mise_dir = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
+    assets = mise_dir / "assets/codex"
+    profile_file = assets / "profiles/egm-deep.config.toml"
+    profile = tomllib.loads(profile_file.read_text())
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    shutil.copy(profile_file, home)
+    shutil.copytree(assets / "egm-deep", home / "egm-deep")
+    (tmp_path / "managed").symlink_to(mise_dir, target_is_directory=True)
+    stub = tmp_path / "codex"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "for installed in (Path(os.environ['CODEX_HOME']) / 'egm-deep').glob('*.toml'):\n"
+        "    installed.write_text('# synced after launch')\n"
+        "roles = {key: Path(json.loads(value)).read_text() for arg in args "
+        "if '.config_file=' in arg for key, value in [arg.split('=', 1)]}\n"
+        "print(json.dumps([args, roles]))\n"
+    )
+    stub.chmod(0o755)
+    run = subprocess.run(
+        ["managed/tasks/codex/egm-deep"],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "CODEX_HOME": home.name,
+            "CDPATH": str(tmp_path),
+            "usage_prompt": "review",
+            "usage_batch": str(batch).lower(),
+        },
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    args, roles = json.loads(run.stdout)
+    expected = [
+        "--no-daemon",
+        "--profile",
+        "egm-deep",
+        "-s",
+        profile["sandbox_mode"],
+        "-c",
+        "approval_policy=" + profile["approval_policy"],
+        "-m",
+        profile["model"],
+        "-c",
+        "model_reasoning_effort=" + profile["model_reasoning_effort"],
+    ]
+    for name, value in profile["features"]["multi_agent_v2"].items():
+        expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
+    for name, value in profile["agents"].items():
+        if isinstance(value, str):
+            expected.extend(["-c", f"agents.{name}={value}"])
+        else:
+            key = f"agents.{name}.config_file"
+            (arg,) = (arg for arg in args if arg.startswith(key + "="))
+            snapshot = Path(json.loads(arg.split("=", 1)[1]))
+            assert not snapshot.exists()
+            expected.extend(["-c", arg])
+            assert roles[key] == (assets / value["config_file"]).read_text()
+    if batch:
+        expected.append("exec")
+    assert args == [*expected, "--", "review"]
+
+
 def test_codex_managed_config_not_verified_without_codex(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1358,6 +1619,15 @@ def test_codex_managed_config_not_verified_without_codex(
         [],
         "not verified: Codex not installed",
     )
+
+
+def test_codex_managed_config_requires_base_mise_config(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    (tmp_path / "unix/home/.config/mise/assets/codex").mkdir(parents=True)
+
+    errors, _ = doc_mod.check_codex_managed_config(tmp_path)
+
+    assert errors == ["egm-deep: missing required unix/home/.config/mise/config.toml"]
 
 
 def test_codex_managed_config_repo_scope_skips_host_binary(
@@ -1565,16 +1835,17 @@ def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
 
 def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
     monkeypatch,
+    tmp_path,
 ) -> None:
-    import tomllib
 
     repo_root, doc_mod = _load_doctor_checks()
 
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
     )
-    assert "PATH=/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:" in (
-        dockerfile
+    assert (
+        "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:"
+        in (dockerfile)
     )
 
     c_env = (
@@ -1588,17 +1859,27 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         / "dotfiles-v2-env.sh"
     ).read_text(encoding="utf-8")
     assert (
-        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims;"
+        "for _df_p in /home/dev/.local/bin /home/dev/.opencode/bin /opt/mise/shims /home/dev/.config/agent-secrets/bin;"
         in (c_env)
     )
 
-    vm_env = (
-        repo_root / "unix" / "home" / ".config" / "mise" / "assets" / "vm" / "vm-env.sh"
-    ).read_text(encoding="utf-8")
-    assert (
-        'for _df_p in /opt/homebrew/sbin /opt/homebrew/bin /usr/local/bin "${HOME}/.local/bin" "${HOME}/.opencode/bin" "${HOME}/.local/share/mise/shims";'
-        in vm_env
+    vm_env = repo_root / "unix/home/.config/mise/assets/vm/vm-env.sh"
+    path = subprocess.check_output(
+        ["/bin/sh", "-c", '. "$1" && printf %s "$PATH"', "sh", str(vm_env)],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        text=True,
     )
+    assert path.split(":") == [
+        str(tmp_path / ".config/agent-secrets/bin"),
+        str(tmp_path / ".local/share/mise/shims"),
+        str(tmp_path / ".opencode/bin"),
+        str(tmp_path / ".local/bin"),
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/bin",
+        "/bin",
+    ]
 
     env_doctor = (repo_root / "tasks" / "env" / "doctor").read_text(encoding="utf-8")
     assert (
@@ -1606,7 +1887,7 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         in env_doctor
     )
 
-    mise_toml = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+    mise_toml = merged_config(project_config_paths(repo_root))
     assert mise_toml["doctor"]["checks"]["herdr-roll"].get("depends") == "py-deps-fresh"
 
     monkeypatch.delenv("CI", raising=False)
@@ -2275,6 +2556,208 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     assert "use OpenCode v2 mcp.servers for MCP declarations" in errors[1]
 
 
+def test_real_claude_settings_deny_every_direct_push() -> None:
+    """The managed fragment denies each anchored push form, blocks no read-only command, allows no push (D93)."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    deny = data["permissions"]["deny"]
+    assert {"Bash(git push)", "Bash(git push *)", "Bash(git -* push *)"} <= set(deny)
+    assert not [r for r in deny if r.startswith("Bash(*") and "push" in r]
+    assert doc_mod._claude_push_policy_errors(root, "c", data) == []
+    assert doc_mod._claude_permission_rule_errors("c", data) == []
+
+
+def test_claude_push_policy_rejects_the_overbroad_deny() -> None:
+    """Red for #443's `Bash(* push *)`: it blocks `gh run list --event push` and `git log --grep push`."""
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    data["permissions"]["deny"] = [
+        *data["permissions"]["deny"],
+        "Bash(* push *)",
+        "Bash(* push)",
+    ]
+    errors = doc_mod._claude_push_policy_errors(root, "c", data)
+    assert any("opens with `*`" in e for e in errors)
+    assert any(
+        "gh run list --event push" in e and "should be allow" in e for e in errors
+    )
+    assert any("git log --grep push" in e and "should be free" in e for e in errors)
+
+
+def test_claude_push_policy_requires_each_push_form_denied() -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    root = Path(__file__).resolve().parents[1]
+    common = root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    data = json.loads(common.read_text(encoding="utf-8"))
+    for dropped in ("Bash(git -* push *)", "Bash(git push *)"):
+        trimmed = json.loads(json.dumps(data))
+        trimmed["permissions"]["deny"].remove(dropped)
+        errors = doc_mod._claude_push_policy_errors(root, "c", trimmed)
+        assert any("not denied" in e or "should be deny" in e for e in errors), dropped
+    assert doc_mod._claude_push_policy_errors(root, "c", {})
+
+
+def test_claude_permission_model_matches_observed_engine() -> None:
+    """Spot-check the matcher model against behaviour recorded with headless `claude -p` runs."""
+    lib = _load_task_module("claude_permission_corpus")
+    perm = {
+        "deny": [
+            "Bash(git push)",
+            "Bash(git push *)",
+            "Bash(git -* push)",
+            "Bash(git -* push *)",
+        ]
+    }
+    assert lib.verdict(perm, "FOO=1 git push origin x") == "deny"
+    assert lib.verdict(perm, "cd /x && git push") == "deny"
+    assert lib.verdict(perm, "/usr/bin/git push") == "deny"
+    assert lib.verdict(perm, "git stash push") == "free"
+    assert lib.verdict(perm, "git log --grep push") == "free"
+    assert lib.verdict(perm, "git -C /x log --grep push") == "deny"
+
+
+def test_claude_permission_model_allows_a_compound_only_when_every_segment_is() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    perm = {"allow": ["Bash(mise run pr:ship *)"]}
+    assert lib.verdict(perm, "mise run pr:ship --x && mise run pr:ship --y") == "allow"
+    assert lib.verdict(perm, "mise run pr:ship --x && touch f") == "free"
+    assert lib.verdict(perm, "touch f; mise run pr:ship --x") == "free"
+    # Non-string live entries are reported (never a crash, never silently dropped).
+    live = {"permissions": {"allow": [["x"], *lib.SANCTIONED_ALLOWS], "deny": [{}]}}
+    errors = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
+    assert errors and all("not non-empty strings" in e for e in errors)
+
+
+def test_claude_live_drift_reports_missing_managed_rules() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    managed = {
+        "deny": ["Bash(git push)"],
+        "allow": ["Bash(gh run list *)", *lib.SANCTIONED_ALLOWS],
+        "ask": [],
+    }
+    live = {"permissions": {"deny": ["Bash(* push *)"], "allow": []}}
+    errors = lib.live_drift_errors("~/.claude/settings.json", live, managed)
+    assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
+    assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
+    assert any("opens with `*`" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
+    assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
+    # With the corpus, a live ask that blocks a read-only row is reported even when the publish samples pass.
+    real = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    corpus = lib.load_corpus(Path(__file__).resolve().parents[1])
+    assert lib.live_drift_errors("l", {"permissions": real}, real, corpus) == []
+    blocked = {**real, "ask": [*real.get("ask", []), "Bash(gh run list *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": blocked}, real, corpus)
+    assert any("should be allow" in e and "gh run list" in e for e in errors)
+    # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
+    overridden = {**managed, "ask": ["Bash(~/.local/bin/dotfiles-sanctioned *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
+
+
+def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert lib._split("rg 'a && git push' docs") == ["rg 'a && git push' docs"]
+    assert lib._split(r"echo a\;b") == [r"echo a\;b"]
+    assert lib._split('echo "x;y" ; ls') == ['echo "x;y"', "ls"]
+    assert lib._split("echo ok && git push x") == ["echo ok", "git push x"]
+    assert "git push x" in lib._split("echo 'open && git push x")
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash",
+        "Bash(*)",
+        "Bash(git:*)",
+        "Bash(git *)",
+        "Bash(git push)",
+        "Bash(git push:*)",
+        "Bash(git push -u origin *)",
+        "Bash(* push *)",
+        "Bash(git p*sh *)",
+        "Bash(command git push)",
+        "Bash(env A=1 git push upstream topic)",
+        "Bash(env -u GH_TOKEN git -c credential.https://github.com.helper= -c credential.https://github.com.helper='!mise run -q agent:token' push -u origin *)",
+        "Bash(env --unset=NAME A=1 git push upstream topic)",
+        "Bash(exec git push upstream topic)",
+        "Bash(nice -n 5 git push upstream topic)",
+        "Bash(* push)",
+        "Bash(git push --porcelain *)",
+        "Bash(git push origin release-1 *)",
+        "Bash(git -C /repo push upstream topic)",
+        "Bash(git -C x push)",
+        "Bash(git * push)",
+        "Bash(git -c color.ui=false --bare p*sh origin topic)",
+        'Bash(git -C "working tree" --git-dir=repo push origin topic)',
+    ],
+)
+def test_claude_permission_check_rejects_push_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    errors = doc_mod._claude_permission_rule_errors(
+        "c", {"permissions": {"allow": [rule]}}
+    )
+    assert any("allows a direct git push" in e for e in errors)
+    assert all(rule not in e for e in errors)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash(mise run pr:ship)",
+        "Bash(pushd *)",
+        "Bash(git stash push)",
+        "Bash(git log --grep push)",
+        "Bash(echo git push)",
+        "Bash(grep git push)",
+        "Bash(env A=1 echo git push)",
+        "Bash(env -u git echo push)",
+        "Bash(git -C push log)",
+        "Bash(git --namespace push log)",
+        "Bash(git diff --stat)",
+        "Read(/tmp/push)",
+        "Read(**/*.env:*)",
+    ],
+)
+def test_claude_permission_check_keeps_unrelated_allows(rule: str) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    assert (
+        doc_mod._claude_permission_rule_errors("c", {"permissions": {"allow": [rule]}})
+        == []
+    )
+
+
+def test_claude_permission_check_rejects_mixed_wildcard_and_bad_shapes() -> None:
+    """A `*` mixed with the trailing `:*` form is matched literally by Claude Code, so it blocks nothing (#442)."""
+    doc_mod = _load_task_module("doctor_checks")
+    check = doc_mod._claude_permission_rule_errors
+    errors = check("c", {"permissions": {"deny": ["Bash(* push * :*)"]}})
+    assert len(errors) == 1 and "permissions.deny[0] mixes" in errors[0]
+    assert "push" not in errors[0].split("mixes")[0]
+    assert check("c", {"permissions": {"deny": ["Bash(git push:*)"]}}) == []
+    assert check("c", {"permissions": {"deny": "Bash(* push *)"}}) == [
+        "mcp-policy: c: permissions.deny is not a list; fix with `${EDITOR:-vi} c`"
+    ]
+    assert (
+        "permissions.ask[1] is not a string"
+        in check("c", {"permissions": {"ask": ["Read", 3]}})[0]
+    )
+    assert "not an object" in check("c", {"permissions": []})[0]
+
+
 @pytest.mark.parametrize(
     ("edit", "needle"),
     [
@@ -2307,6 +2790,41 @@ def test_reviewer_plugins_repo_scope_rejects_drift(
 
     errs, _ = doc_mod.check_reviewer_plugins(_reviewer_repo(tmp_path, mutate))
     assert any(needle in e for e in errs), errs
+
+
+@pytest.mark.parametrize(
+    ("found", "errs_want"),
+    [
+        (["DEGRADED: codex remote marketplace r unreachable; not verified: p@r"], []),
+        (
+            [
+                "DEGRADED: codex remote marketplace r unreachable; not verified: p@r",
+                "codex plugin missing/disabled: q@local",
+            ],
+            ["reviewer-plugins: codex plugin missing/disabled: q@local"],
+        ),
+    ],
+)
+def test_reviewer_plugins_doctor_reports_a_degraded_read_with_the_pass(
+    monkeypatch, tmp_path, found, errs_want
+) -> None:
+    """G13: a DEGRADED line is advisory in the doctor; real drift beside it still fails."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    root = _reviewer_repo(tmp_path / "repo")
+    lib = doc_mod._load_reviewer_plugins_lib(root)
+    monkeypatch.setattr(doc_mod, "_load_reviewer_plugins_lib", lambda _r: lib)
+    monkeypatch.setattr(lib, "check", lambda *_a, **_k: list(found))
+    errs, msg = doc_mod.check_reviewer_plugins(root)
+    assert errs[: len(errs_want)] == errs_want, errs
+    if errs_want:
+        # Real drift fails, and the advisory stays visible beside it.
+        assert "reviewer-plugins: " + found[0] in errs, errs
+    else:
+        assert msg.endswith("; " + found[0]), msg
 
 
 @pytest.mark.parametrize(("system", "vm"), [("linux", False), ("darwin", True)])
@@ -2357,7 +2875,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -2401,7 +2919,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), set()))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")
@@ -2808,7 +3326,10 @@ def test_config_hygiene_rejects_global_flag_fetch_killers(
     ), errors
 
 
-def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("registry_available", [False, True])
+def test_config_hygiene_flag_fetch_edge_cases(
+    tmp_path, monkeypatch, registry_available
+) -> None:
     """`= false` unsets (allowed); FEATURE_FLAGS, Dockerfile ENV and unparsable fragments are reported."""
     doc_mod = _load_task_module("doctor_checks")
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
@@ -2829,6 +3350,8 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
         "_load_mise_registry_map",
         lambda: (_ for _ in ()).throw(OSError("no mise")),
     )
+    if registry_available:
+        monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
     errors = doc_mod.check_config_hygiene(tmp_path)
     assert not any("DO_NOT_TRACK" in e for e in errors), errors
     assert any("CLAUDE_CODE_DISABLE_FEATURE_FLAGS" in e for e in errors), errors
@@ -2838,7 +3361,9 @@ def test_config_hygiene_flag_fetch_edge_cases(tmp_path, monkeypatch) -> None:
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_TELEMETRY" in e for e in errors
     ), errors
-    assert any("failed to load `mise registry`" in e for e in errors), errors
+    assert any("failed to load `mise registry`" in e for e in errors) == (
+        not registry_available
+    )
     assert any(
         "docker/ubuntu/Dockerfile" in e and "DISABLE_GROWTHBOOK" in e for e in errors
     ), errors
@@ -2950,12 +3475,10 @@ def test_config_hygiene_venv_guard_tolerates_odd_tables(tmp_path, monkeypatch) -
 
 def test_no_repo_skills_allows_claude_runtime_state(tmp_path) -> None:
     """/ship watch timers create .claude/scheduled_tasks.lock; only skill dirs may fail the check."""
-    import tomllib
-
     root = Path(__file__).resolve().parents[1]
-    cmd = tomllib.loads((root / "mise.toml").read_text(encoding="utf-8"))["doctor"][
-        "checks"
-    ]["no-repo-skills"]["run"]
+    cmd = merged_config(project_config_paths(root))["doctor"]["checks"][
+        "no-repo-skills"
+    ]["run"]
 
     def run() -> int:
         return subprocess.run(["bash", "-c", cmd], cwd=tmp_path, check=False).returncode
@@ -3038,7 +3561,7 @@ case "$*" in
     printf '%s\\n' '[{{"number":7}}]' ;;
   "pr view"*)
     head_oid="$(git rev-parse HEAD)"
-    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
   *actions/workflows*)
     python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
   *rules/branches/main*)
@@ -3056,7 +3579,13 @@ case "$*" in
     fi
     printf '%s\\n' '[ [{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"Lint, Gates, and Tests"}},{{"context":"Bootstrap Convergence"}}]}}}}] ]' ;;
   *check-runs*)
+    if [ -n "$FAKE_GH_ACTIONS" ]; then cat "$FAKE_GH_ACTIONS/checks"; exit $?; fi
     python3 -I -c 'import json; rows = [l.split("\\t") for l in open("{tmp_path}/checks.tsv", encoding="utf-8").read().splitlines() if l.strip()]; print(json.dumps([dict(check_runs=[dict(name=r[0], status=r[1], conclusion=(r[2] if len(r) > 2 and r[2] else None)) for r in rows])]))' ;;
+  */actions/jobs/*) cat "$FAKE_GH_ACTIONS/job-${{2##*/}}" ;;
+  */actions/runs/7/attempts/1) cat "$FAKE_GH_ACTIONS/attempt" ;;
+  */actions/runs/7/attempts/1/jobs?per_page=100) cat "$FAKE_GH_ACTIONS/jobs" ;;
+  "run view 7 --repo ray-manaloto/dotfiles-v2 --attempt 1 --job 20 --log")
+    cat "$FAKE_GH_ACTIONS/log" ;;
   *"/comments"*)
     printf '%s\\n' '[]' ;;
   "event listen"*) exit 8 ;;
@@ -3120,6 +3649,59 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     assert needle in proc.stdout + proc.stderr
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("lint", "bootstrap", "changes", "docs_only", "expected"),
+    [
+        ("skipped", "skipped", "success", "true", "READY #7"),
+        ("skipped", "success", "success", "false", "RED"),
+        ("skipped", "skipped", "failure", "true", "RED"),
+        ("success", "success", "success", "false", "READY #7"),
+        ("skipped", "failure", "success", "true", "RED"),
+    ],
+)
+def test_pr_ship_docs_only_skips(
+    tmp_path, lint, bootstrap, changes, docs_only, expected
+):
+    cmd, env = _pr_ship_sandbox(tmp_path, "")
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
+    ).strip()
+    env["FAKE_GH_ACTIONS"] = str(tmp_path)
+    jobs = []
+    for job_id, name, conclusion in (
+        (11, "Lint, Gates, and Tests", lint),
+        (12, "Bootstrap Convergence", bootstrap),
+        (20, "Changes", changes),
+    ):
+        job = dict(
+            id=job_id,
+            name=name,
+            status="completed",
+            conclusion=conclusion,
+            head_sha=head,
+            run_id=7,
+            run_attempt=1,
+        )
+        jobs.append(job)
+        (tmp_path / f"job-{job_id}").write_text(json.dumps(job))
+    checks = [dict(job, app={"slug": "github-actions"}) for job in jobs]
+    (tmp_path / "checks").write_text(json.dumps([{"check_runs": checks}]))
+    (tmp_path / "jobs").write_text(json.dumps([{"jobs": jobs}]))
+    result = "failure" if "failure" in (lint, bootstrap, changes) else "success"
+    attempt = dict(
+        id=7, run_attempt=1, head_sha=head, status="completed", conclusion=result
+    )
+    (tmp_path / "attempt").write_text(json.dumps(attempt))
+    (tmp_path / "log").write_text(
+        f"Changes\tClassify changed paths\t2026-12-03T00:00:00Z docs_only={docs_only}\n"
+    )
+    proc = subprocess.run(
+        cmd, cwd=env["_WORK"], env=env, capture_output=True, text=True, timeout=120
+    )
+    assert proc.returncode == (1 if expected == "RED" else 0), proc.stdout + proc.stderr
+    assert expected in proc.stdout + proc.stderr
 
 
 def test_pr_ship_refuses_disabled_workflow_for_required_check(tmp_path) -> None:
@@ -3819,13 +4401,63 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
     assert doc_mod.check_python_ca_bundle()[0] == []
 
 
+def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
+    """Known-bad case: the exact `mise outdated` warnings that hid http:gcloud (2026-12-04)."""
+    doc_mod = _load_task_module("doctor_checks")
+    bad = (
+        "mise WARN  Error getting latest version for http:gcloud@594.0.1: no latest version found\n"
+        "mise WARN  Error getting latest version for uv@0.13.12: HTTP 403\n"
+        "mise WARN  Could not check 2 tools for updates: http:gcloud@594.0.1, uv@0.13.12\n"
+    )
+    assert doc_mod.parse_outdated_stderr(bad) == (
+        ["http:gcloud@594.0.1"],
+        ["uv@0.13.12"],
+    )
+    assert doc_mod.parse_outdated_stderr("mise WARN  something else\n") == ([], [])
+
+    def fake(rc: int, out: str, err: str):
+        proc = type("P", (), {"returncode": rc, "stdout": out, "stderr": err})()
+        return lambda *a, **k: proc
+
+    msg = doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", bad))[1]
+    assert "http:gcloud@594.0.1" in msg and "WARNING" in msg
+    assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(2, "", "boom"))[0]
+    assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "x", ""))[0]
+    assert (
+        doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", ""))[0] == []
+    )
+    cfg = {
+        "tools": {
+            "http:gcloud": {"version": "594.0.1"},
+            "http:ok": {"version_list_url": "https://example.test/v.json"},
+            "http:tailscale": {"version": "1.106.3"},
+            "uv": "0.13.12",
+        }
+    }
+    assert doc_mod.find_http_tools_without_version_source(cfg) == ["http:gcloud"]
+
+
+def test_mise_outdated_coverage_fails_on_committed_http_tool_without_source(
+    tmp_path,
+) -> None:
+    """Known-bad committed config: an http: tool with no version_list_url fails the check."""
+    doc_mod = _load_task_module("doctor_checks")
+    cfg_dir = tmp_path / "unix/home/.config/mise"
+    cfg_dir.mkdir(parents=True)
+    (tmp_path / "mise.toml").write_text("[tools]\n")
+    (cfg_dir / "config.toml").write_text('[tools."http:gcloud"]\nversion = "1.0.0"\n')
+    proc = type("P", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
+    errors, _ = doc_mod.check_mise_outdated_coverage(tmp_path, run=lambda *a, **k: proc)
+    assert len(errors) == 1 and "http:gcloud has no version_list_url" in errors[0]
+
+
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     """A remote marketplace never appears in `marketplace list`; its installs still count."""
     doc_mod = _load_task_module("doctor_checks")
     lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
     calls: list[list[str]] = []
 
-    def fake_json(argv: list[str]) -> object:
+    def fake_json(argv: list[str], **_: object) -> object:
         calls.append(argv[1:])
         if argv[1:3] == ["plugin", "marketplace"]:
             return {"marketplaces": [{"name": "egm"}]}
@@ -3847,7 +4479,7 @@ def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
     finally:
         lib._json = orig
     assert installed == {"coderabbit@openai-curated-remote", "egm@egm"}
-    assert names == {"egm"} and blocked == set()
+    assert names == {"egm"} and blocked == {}
     assert ["plugin", "list", "-m", "openai-curated-remote", "--json"] in calls
 
 
@@ -3899,6 +4531,9 @@ def test_codex_daemon_guest_warns_only_in_guests(monkeypatch, tmp_path) -> None:
     )
 
     monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # No /proc (as on the macOS Tart VM): every listed daemon is local. Never read the
+    # test host's real /proc, where PIDs 101 and 102 belong to someone else.
+    monkeypatch.setattr(doc, "_PROC", tmp_path / "no-proc")
     warnings, msg = doc.check_codex_daemon_guest(tmp_path)
     assert msg == "" and len(warnings) == 1
     assert "pid 101" in warnings[0] and "pid 102" in warnings[0]
@@ -4274,6 +4909,58 @@ def test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed(
     assert doc_mod.main(["native-status-coverage"]) == 0  # warn-only exit code
 
 
+def test_declared_service_kinds_report_fragment_relative_paths(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    (mise_dir / "conf.d/runtime").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text("[tools]\n", encoding="utf-8")
+    (mise_dir / "conf.d/services.toml").write_text(
+        '[bootstrap.services.flat]\ncommand = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/runtime/mise.toml").write_text(
+        '[bootstrap.macos.launchd.agents.nested]\nprogram = "/usr/bin/true"\n',
+        encoding="utf-8",
+    )
+
+    kinds = doc_mod._declared_service_kinds(tmp_path)
+
+    assert "conf.d/services.toml:flat" in kinds["user-service"]
+    assert "conf.d/runtime/mise.toml:nested" in kinds["launchd-agent"]
+
+
+def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    home_root = tmp_path / "unix/home"
+    (home_root / ".agents/skills/known").mkdir(parents=True)
+    (home_root / ".agents/skills/known/SKILL.md").write_text("known\n")
+    (home_root / ".agents/skills/unlisted").mkdir()
+    (home_root / ".agents/skills/unlisted/SKILL.md").write_text("unlisted\n")
+    (home_root / ".zshenv").write_text("")
+    mise_dir = home_root / ".config/mise"
+    (mise_dir / "conf.d").mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        "[dotfile_groups.skills.entries]\n"
+        '"~/.agents/skills/known" = { source = "known" }\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "conf.d/skills.toml").write_text(
+        '[dotfile_groups.skills]\nroot = ".agents/skills"\n'
+        'target = "~/.agents/skills"\nexclude = ["*"]\n',
+        encoding="utf-8",
+    )
+
+    errors = doc_mod._check_dotfiles_parity(tmp_path, mise_dir, set())
+
+    assert any("dotfile_groups.skills] missing required root" in e for e in errors), (
+        errors
+    )
+    assert any(
+        "unregistered skill directory unix/home/.agents/skills/unlisted" in e
+        for e in errors
+    ), errors
+
+
 def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     tmp_path, monkeypatch
 ) -> None:
@@ -4344,11 +5031,11 @@ def test_agents_config_links_quotes_path_and_flags_dangling_root(
     assert len(errs) == 1 and "AGENTS.md" in errs[0]
 
 
-def _fake_shipkit(tmp_path, *, with_head_wait: bool) -> Path:
-    """A shipkit stand-in that advertises (or not) --head-wait and records its pr ship argv."""
+def _fake_shipkit(tmp_path, *, with_docs_only_skips: bool) -> Path:
+    """A shipkit stand-in that advertises (or not) --allow-docs-only-skips and records its pr ship argv."""
     bindir = tmp_path / "fakebin"
     bindir.mkdir()
-    flag_line = "  --head-wait INT  Seconds to wait\\n" if with_head_wait else ""
+    flag_line = "  --allow-docs-only-skips CHECK\\n" if with_docs_only_skips else ""
     fake = bindir / "shipkit"
     fake.write_text(
         f"""#!/bin/sh
@@ -4376,7 +5063,7 @@ esac
 def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -> None:
     """pr:ship passes shipkit's event-driven --head-wait (default 300, overridable)."""
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    fake_bin = _fake_shipkit(tmp_path, with_head_wait=True)
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=True)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     if usage_head_wait is not None:
@@ -4402,9 +5089,9 @@ def test_pr_ship_forwards_head_wait(tmp_path, usage_head_wait, base, expected) -
     assert expected in argv, argv
 
 
-def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
+def test_pr_ship_refuses_shipkit_without_docs_only_skips(tmp_path) -> None:
     cmd, env = _pr_ship_sandbox(tmp_path, "")
-    fake_bin = _fake_shipkit(tmp_path, with_head_wait=False)
+    fake_bin = _fake_shipkit(tmp_path, with_docs_only_skips=False)
     env["PATH"] = f"{fake_bin}:{env['PATH']}"
     env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
     proc = subprocess.run(
@@ -4417,7 +5104,7 @@ def test_pr_ship_refuses_shipkit_without_head_wait(tmp_path) -> None:
         check=False,
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
-    assert "shipkit >= 0.1.2" in proc.stderr
+    assert "shipkit >= 0.1.3" in proc.stderr
     assert not (tmp_path / "argv.txt").exists()
 
 
@@ -4499,7 +5186,7 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
         )
         assert check.returncode == 0, check.stdout + check.stderr
 
-        fake_bin = _fake_shipkit(case, with_head_wait=True)
+        fake_bin = _fake_shipkit(case, with_docs_only_skips=True)
         env["PATH"] = f"{fake_bin}:{env['PATH']}"
         env["DOTFILES_SHIPKIT_BIN"] = str(fake_bin / "shipkit")
         if explicit_skip:
@@ -4795,7 +5482,7 @@ def test_pr_ship_failed_push_keeps_lane_until_shipkit_exits(tmp_path) -> None:
     fake_shipkit = ship_case / "bin" / "shipkit-push-probe"
     fake_shipkit.write_text(
         "#!/bin/bash\n"
-        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
         'git -C "$FAKE_SHIP_WORK" push origin HEAD:refs/heads/wt/demo\n'
         "git_status=$?\n"
         'python3 -I -B - "$FAKE_GATE_LOCK" "$FAKE_GATE_OBSERVED" <<\'PY\'\n'
@@ -4852,7 +5539,7 @@ def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> No
     nested_seen = tmp_path / "nested-capability"
     fake_shipkit.write_text(
         "#!/bin/bash\n"
-        "if [[ $* == 'pr ship --help' ]]; then echo --head-wait; exit 0; fi\n"
+        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
         "if [[ ${FAKE_NESTED:-0} == 1 ]]; then\n"
         f"  printf '%s|%s|%s\\n' \"${{DOTFILES_GATE_SHIP_HELD:-unset}}\" "
         f'"${{DOTFILES_PR_SHIPKIT_PID:-unset}}" "$$" > \'{nested_seen}\'\n'
@@ -5174,3 +5861,653 @@ def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None
     errs = doc_mod.check_mise_lock_integrity(tmp_path)
     assert any("platforms.macos-arm64" in e for e in errs)
     assert not any("platforms.linux-x64" in e for e in errs)
+
+
+def test_codex_daemon_guest_ignores_host_processes_under_pid_host(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    for pid, ns in (("self", "mnt:[1]"), ("101", "mnt:[1]"), ("102", "mnt:[2]")):
+        (proc / pid / "ns").mkdir(parents=True)
+        (proc / pid / "ns" / "mnt").symlink_to(ns)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 1
+    # 102 lives in another mount namespace (the host or a sibling guest).
+    assert "pid 101" in warnings[0] and "pid 102" not in warnings[0]
+    assert "`kill 101`" in warnings[0] and "pkill" not in warnings[0]
+
+
+def test_codex_daemon_guest_never_advises_killing_an_unverifiable_pid(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    proc = tmp_path / "proc"
+    (proc / "self" / "ns").mkdir(parents=True)
+    (proc / "self" / "ns" / "mnt").symlink_to("mnt:[1]")
+    # pid 101 is ours; pid 102's namespace link is unreadable (no /proc/102 entry).
+    (proc / "101" / "ns").mkdir(parents=True)
+    (proc / "101" / "ns" / "mnt").symlink_to("mnt:[1]")
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, msg = doc.check_codex_daemon_guest(tmp_path)
+    assert msg == "" and len(warnings) == 2
+    assert "`kill 101`" in warnings[0] and "102" not in warnings[0]
+    assert "could not verify" in warnings[1] and "102" in warnings[1]
+    assert "kill 102" not in warnings[1]
+
+    # Only unverifiable daemons: a warning, but no kill advice at all.
+    (proc / "101" / "ns" / "mnt").unlink()
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "kill 10" not in warnings[0]
+
+
+def test_codex_daemon_guest_fails_closed_when_its_own_namespace_is_unreadable(
+    monkeypatch, tmp_path
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doc, "_is_guest", lambda _h: True)
+    # /proc exists but this process's mount namespace link cannot be read (restricted
+    # procfs): no PID may be called ours.
+    proc = tmp_path / "proc"
+    (proc / "self").mkdir(parents=True)
+    monkeypatch.setattr(doc, "_PROC", proc)
+    fake = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout=_PS_ROWS, stderr=""
+    )
+    monkeypatch.setattr(doc.subprocess, "run", lambda *a, **k: fake)
+    warnings, _ = doc.check_codex_daemon_guest(tmp_path)
+    assert len(warnings) == 1 and "could not verify" in warnings[0]
+    assert "101, 102" in warnings[0] and "kill 10" not in warnings[0]
+
+
+def test_bootstrap_file_parent_check_needs_declared_dir_for_same_os(
+    tmp_path: Path,
+) -> None:
+    doc = _load_task_module("doctor_checks")
+    cfg = tmp_path / "config.toml"
+
+    def errors(text: str) -> list[str]:
+        cfg.write_text(text, encoding="utf-8")
+        return doc._check_bootstrap_file_parents(tmp_path, [cfg])
+
+    file_entry = '[bootstrap.files."/usr/local/lib/rr/z.py"]\nos = "linux"\n'
+    assert len(errors(file_entry)) == 1
+    declared = '[bootstrap.directories."/usr/local/lib/rr"]\nos = "linux"\n'
+    assert errors(declared + file_entry) == []
+    # An ancestor of a declared directory is created like mkdir -p.
+    deep = '[bootstrap.directories."/usr/local/lib/rr/sub"]\nos = "linux"\n'
+    assert errors(deep + file_entry) == []
+    # A directory for another OS does not exist on this one.
+    other = '[bootstrap.directories."/usr/local/lib/rr"]\nos = "macos"\n'
+    assert len(errors(other + file_entry)) == 1
+    # A pre-packages file needs a pre-packages directory.
+    phased = file_entry + 'phase = "pre-packages"\n'
+    assert len(errors(declared + phased)) == 1
+
+
+def test_claude_where_line_single_owner_and_mod(tmp_path, monkeypatch) -> None:
+    """Each managed key has one owning fragment and the where-line mod is complete; the real repo passes."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    root = Path(__file__).resolve().parents[1]
+    errors, msg = doc_mod.check_claude_where_line(root)
+    assert errors == [] and "live not probed" in msg
+
+    assets = tmp_path / "unix/home/.config/mise/assets/claude"
+    assets.mkdir(parents=True)
+    (assets / "settings-common.json").write_text('{"statusLine": {"command": "x"}}')
+    (assets / "env-common.json.tera").write_text(
+        '{"env": {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "20", "CLAUDE_CODE_PLUGIN_DIRS": "x"}}'
+    )
+    (assets / "env-mac.json.tera").write_text(
+        '{"env": {"CLAUDE_CODE_PLUGIN_DIRS": "y"}}'
+    )
+    errors, _ = doc_mod.check_claude_where_line(tmp_path)
+    joined = "\n".join(errors)
+    assert "CLAUDE_CODE_PLUGIN_DIRS must be set by exactly one fragment" in joined
+    assert "env-common.json.tera" in joined and "env-mac.json.tera" in joined
+    assert "MAX_CONCURRENT_SUBAGENTS must" not in joined
+    assert "where-line/hooks/register.tsx is missing" in joined
+    assert "claude-where is missing or not executable" in joined
+
+    # The one owning fragment must actually load where-line.
+    (assets / "env-mac.json.tera").unlink()
+    errors, _ = doc_mod.check_claude_where_line(tmp_path)
+    assert any(
+        "sets CLAUDE_CODE_PLUGIN_DIRS without the where-line mod" in e for e in errors
+    )
+
+
+def test_claude_where_line_live_requires_where_line_entry(
+    tmp_path, monkeypatch
+) -> None:
+    """Live settings whose PLUGIN_DIRS omit where-line fail even when every entry is a valid mod."""
+    doc_mod = _load_task_module("doctor_checks")
+    # CI (and the repo scope) skip live probes; this test drives the live half on purpose.
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("MISE_ENV", raising=False)
+    other = tmp_path / "mods/other"
+    (other / ".claude-plugin").mkdir(parents=True)
+    (other / ".claude-plugin/plugin.json").write_text("{}")
+    (tmp_path / ".claude").mkdir()
+    cap = doc_mod._expected_subagent_cap(tmp_path)
+    settings = {
+        "statusLine": {"command": "x"},
+        "env": {
+            "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": cap,
+            "CLAUDE_CODE_PLUGIN_DIRS": str(other),
+        },
+    }
+    (tmp_path / ".claude/settings.json").write_text(json.dumps(settings))
+    root = Path(__file__).resolve().parents[1]
+    errors, _ = doc_mod.check_claude_where_line(root)
+    assert any("does not load the where-line mod" in e for e in errors)
+
+
+def test_expected_subagent_cap(tmp_path, monkeypatch) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("MISE_ENV", raising=False)
+    monkeypatch.setattr(doc_mod.sys, "platform", "darwin")
+    assert doc_mod._expected_subagent_cap(tmp_path) == "16"
+    monkeypatch.setenv("MISE_ENV", "vm")
+    assert doc_mod._expected_subagent_cap(tmp_path) == "20"
+    monkeypatch.setenv("MISE_ENV", "linux,pc")
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    assert doc_mod._expected_subagent_cap(tmp_path) == "20"
+
+
+def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    assert doc_mod.check_image_build_cache(repo_root) == []
+
+    live = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    wf = tmp_path / ".github" / "workflows" / "ci.yml"
+    wf.parent.mkdir(parents=True)
+
+    def errors_for(old: str, new: str) -> list[str]:
+        assert old in live, old
+        wf.write_text(live.replace(old, new), encoding="utf-8")
+        return doc_mod.check_image_build_cache(tmp_path)
+
+    # The pre-fix export (no ignore-error) is the regression this guard exists for.
+    assert any("ignore-error=true" in e for e in errors_for(",ignore-error=true'", "'"))
+    # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
+    assert any(
+        "type=gha" in e
+        for e in errors_for(
+            "cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}",
+            "cache-from: type=gha,scope=${{ matrix.scope }}",
+        )
+    )
+    # A reader that can write, or a second writer.
+    assert any(
+        "exactly once" in e
+        for e in errors_for(
+            "      packages: read  # pull the GHCR layer cache while the package is private\n",
+            "      packages: write\n",
+        )
+    )
+    # A reader that exports, or an exporter that runs on PRs.
+    assert any(
+        "IMAGE_CACHE_EXPORT: 'false'" in e
+        for e in errors_for(
+            "      IMAGE_CACHE_EXPORT: 'false'", "      IMAGE_CACHE_EXPORT: 'true'"
+        )
+    )
+    assert any(
+        "must run only on" in e
+        for e in errors_for(
+            " && github.ref == 'refs/heads/main' && inputs.cache_export)) }}",
+            " && inputs.cache_export)) }}",
+        )
+    )
+    assert any(
+        "mode=max" in e
+        for e in errors_for(",mode=max,image-manifest", ",mode=min,image-manifest")
+    )
+    # A removed or renamed build step fails closed.
+    wf.write_text("jobs: {}\n", encoding="utf-8")
+    assert doc_mod.check_image_build_cache(tmp_path) == [
+        "image-build-cache: expected exactly one `- name: Build docker/ubuntu/Dockerfile` step in ci.yml, found 0"
+    ]
+
+
+def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    assert doc_mod.check_ci_health_contract(repo_root) == []
+    base = "unix/home/.config/mise/assets/ci-health/baseline.json"
+    live_wf = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    old = "      actions: read  # one jobs-API read of this run\n"
+    assert old in live_wf
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / base).parent.mkdir(parents=True)
+    (tmp_path / base).write_text((repo_root / base).read_text(encoding="utf-8"))
+    # Extra write grants, including the contents and actions scopes, all fail.
+    for mutated in (
+        live_wf.replace(old, old + "      packages: write\n"),
+        live_wf.replace(
+            "      actions: read  # one jobs-API",
+            "      actions: write  # one jobs-API",
+        ),
+        live_wf.replace(old, old + "      contents: write\n"),
+    ):
+        (tmp_path / ".github/workflows/ci.yml").write_text(mutated, encoding="utf-8")
+        assert any(
+            "permissions must be exactly" in e
+            for e in doc_mod.check_ci_health_contract(tmp_path)
+        )
+    # A renamed build step silently stops being measured.
+    renamed = live_wf.replace(
+        "- name: Build docker/ubuntu/Dockerfile",
+        "- name: Build docker/ubuntu/Dockerfile now",
+    )
+    (tmp_path / ".github/workflows/ci.yml").write_text(renamed, encoding="utf-8")
+    assert any(
+        "exact step name" in e for e in doc_mod.check_ci_health_contract(tmp_path)
+    )
+
+
+def test_claude_permission_drift_missing_settings_fails_when_claude_installed(
+    tmp_path, monkeypatch
+) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    mod = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(mod.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+    assert mod.check_claude_permission_drift(repo_root)[0] == []
+    (tmp_path / ".local/bin").mkdir(parents=True)
+    (tmp_path / ".local/bin/claude").write_text("", encoding="utf-8")
+    errors, _ = mod.check_claude_permission_drift(repo_root)
+    assert errors and "sanctioned publish allows" in errors[0]
+
+
+_APT_MIRROR_FILES = (
+    "docker/ubuntu/Dockerfile",
+    "docker/apt-mirror/Dockerfile",
+    "unix/home/.config/mise/assets/container/apt-snapshot.conf",
+    "unix/home/.config/mise/assets/container/apt-sources.sh",
+    ".github/workflows/apt-mirror.yml",
+    ".github/workflows/ci.yml",
+)
+
+
+def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
+    """G26/D87: the mirror pin follows APT::Snapshot, every apt RUN uses it, publish checks privacy."""
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    live = {
+        rel: (repo_root / rel).read_text(encoding="utf-8") for rel in _APT_MIRROR_FILES
+    }
+    snap_match = re.search(r'APT::Snapshot "([^"]+)"', live[_APT_MIRROR_FILES[2]])
+    assert snap_match is not None
+    snap = snap_match.group(1)
+    pinned = f"ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:{snap}@sha256:{'ab' * 32}"
+    live["docker/ubuntu/Dockerfile"] = re.sub(
+        r"^ARG APT_MIRROR_IMAGE=\S+$",
+        f"ARG APT_MIRROR_IMAGE={pinned}",
+        live["docker/ubuntu/Dockerfile"],
+        flags=re.MULTILINE,
+    )
+
+    def errors_for(rel: str = "", old: str = "", new: str = "") -> list[str]:
+        for name, text in live.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if name == rel:
+                assert old in text, old
+                text = text.replace(old, new)
+            path.write_text(text, encoding="utf-8")
+        return doc_mod.check_apt_mirror_pin(tmp_path)
+
+    assert errors_for() == []
+    df = "docker/ubuntu/Dockerfile"
+    # A mirror for another snapshot, a floating tag, or the placeholder digest.
+    assert any(
+        "!= APT::Snapshot" in e
+        for e in errors_for(df, f":{snap}@", ":20200101T000000Z@")
+    )
+    assert any("<64 hex>" in e for e in errors_for(df, f"@sha256:{'ab' * 32}", ""))
+    assert any("placeholder" in e for e in errors_for(df, "ab" * 32, "0" * 64))
+    # PR #545 bot findings: the mount only as text after the flags, a FROM-looking heredoc line
+    # that would split the stage, and an unpinned base-image FROM.
+    mount = "RUN --mount=type=bind,from=apt-mirror,target=/mirror \\\n    --mount=type=cache,id=apt-cache-llvm"
+    assert any(
+        "as a RUN flag" in e
+        for e in errors_for(
+            df,
+            mount,
+            "RUN --mount=type=cache,id=apt-cache-llvm \\\n    echo --mount=type=bind,from=apt-mirror,target=/mirror; \\\n",
+        )
+    )
+    base = "FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS development"
+    heredoc = base + "\nRUN <<'EOF'\nFROM scratch\napt-get install -y curl\nEOF"
+    assert any("bind-mount" in e for e in errors_for(df, base, heredoc))
+    # Round 5: a here-string or a shift is not a heredoc, so later stages are still split and checked.
+    for opener in (
+        "RUN cat <<<foo",
+        "RUN echo $((1<<n))",
+        "RUN <<-EOF\n\tFROM x\n\tEOF",
+    ):
+        stages = doc_mod._dockerfile_stages(
+            f"FROM a AS x\n{opener}\nFROM b AS y\nRUN apt-get install z\n"
+        )
+        assert [n for n, _ in stages] == ["x", "y"], opener
+    for unpinned in (
+        "FROM ubuntu:26.10 AS development",
+        "FROM --platform=$BUILDPLATFORM ubuntu AS development",
+        "FROM docker.io/library/ubuntu:26.10 AS development",
+    ):
+        assert any("not digest-pinned" in e for e in errors_for(df, base, unpinned)), (
+            unpinned
+        )
+    # An apt RUN without the mirror mount, without apt-sources.sh, or without --final.
+    assert any(
+        "bind-mount" in e
+        for e in errors_for(df, mount, "RUN --mount=type=cache,id=apt-cache-llvm")
+    )
+    assert any(
+        "select the source" in e
+        for e in errors_for(
+            df,
+            "&& bash /tmp/apt/apt-sources.sh /tmp/apt/apt-snapshot.conf /mirror >/dev/null \\\n",
+            "",
+        )
+    )
+    assert any(
+        "--final" in e
+        for e in errors_for(
+            df,
+            "&& bash /tmp/apt/apt-sources.sh --final /tmp/apt/apt-snapshot.conf >/dev/null \\\n",
+            "",
+        )
+    )
+    # The capture must run on the same base image as the build.
+    assert any(
+        "docker/apt-mirror/Dockerfile ubuntu" in e
+        for e in errors_for(
+            "docker/apt-mirror/Dockerfile",
+            "ubuntu:26.10@sha256:29ac",
+            "ubuntu:26.10@sha256:39ac",
+        )
+    )
+    # Any package-manager RUN counts, whatever its options, case or heredoc form.
+    for extra in (
+        "RUN apt-get -o Acquire::Retries=3 install -y make\n",
+        "run apt install make\n",
+        "RUN apt-get dist-upgrade -y\n",
+        "RUN dpkg -i /tmp/x.deb\n",
+        "RUN <<EOF\nset -e\napt-get install -y make\nEOF\n",
+    ):
+        assert any(
+            "stage apt-mirror apt RUN must bind-mount" in e or "bind-mount" in e
+            for e in errors_for(
+                df,
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
+            )
+        ), extra
+    # Mentions of apt that fetch nothing (paths, cache ids, dpkg queries) do not count.
+    assert (
+        errors_for(
+            df,
+            "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+            "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n"
+            "RUN --mount=type=cache,id=apt-x,target=/var/cache/apt "
+            "dpkg --print-architecture && ls /etc/apt/apt.conf.d\n",
+        )
+        == []
+    )
+    # The publisher checks the package is private in a step before and a step after the push.
+    wf = ".github/workflows/apt-mirror.yml"
+    head, after = live[wf].split("push=true", 1)
+    assert "--expect private" in after
+    want = "a step before and a step after the push"
+    assert any(
+        want in e
+        for e in errors_for(
+            wf, after, after.replace("--expect private", "--expect public")
+        )
+    )
+    before_run = "run: python3 -I -B tasks/py/ghcr_visibility.py"
+    assert before_run in head
+    assert any(want in e for e in errors_for(wf, before_run, "# " + before_run))
+    # ...the after-check runs with always(), and neither check may be skipped or ignored.
+    always = "if: ${{ always() && steps.push.conclusion != 'skipped' }}"
+    assert any("always()" in e for e in errors_for(wf, always, "if: ${{ success() }}"))
+    assert any(
+        "continue on error" in e
+        for e in errors_for(wf, always, always + "\n        continue-on-error: true")
+    )
+    # apt-sources.sh keeps the single pinned stanza and the --print-uris regression check.
+    src = "unix/home/.config/mise/assets/container/apt-sources.sh"
+    assert any(
+        "Snapshot: no" in e for e in errors_for(src, "Snapshot: no", "Snapshot: yes")
+    )
+    # Only fork pull requests may fall back to the snapshot.
+    ci = ".github/workflows/ci.yml"
+    for old, new in (
+        ("policy=require", "policy=fallback"),
+        ("head.repo.full_name != github.repository", "head.repo.full_name != ''"),
+        ('--policy "${policy}"', "--policy fallback"),
+    ):
+        assert any("only forks fall back" in e for e in errors_for(ci, old, new)), old
+    # Round-2 bypasses: the publish job and the resolve step are pinned whole (normalized sha256).
+    vis = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private'
+    for rel, old, new in (
+        (wf, vis + "\n", vis + " || true\n"),  # swallow the before-push check
+        (wf, "    name: Publish\n", "    name: Publish\n    if: false\n"),
+        (
+            wf,
+            "    name: Publish\n",
+            "    name: Publish\n    continue-on-error: true\n",
+        ),
+        (
+            ci,
+            'if [[ "${FORK}" == true ]]; then policy=fallback; fi\n',
+            'if [[ "${FORK}" == true ]]; then policy=fallback; fi\n          policy=fallback\n',
+        ),
+        (ci, '--policy "${policy}")"', '--policy "${policy}" || echo scratch)"'),
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(rel, old, new)
+        ), new
+    # Round 3: the whole workflow is pinned (triggers, permissions, env), and so is the CI build step.
+    pkg = "  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n"
+    for rel, old, new in (
+        (wf, "on:\n", "on:\n  push:\n"),
+        (wf, "permissions: {}\n", "permissions: write-all\n"),
+        (
+            wf,
+            pkg,
+            "  # MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n  MIRROR_PACKAGE: ghcr.io/x/y\n",
+        ),
+        (
+            ci,
+            "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}\n",
+            "build-args: APT_MIRROR_IMAGE=${{ steps.apt-mirror.outputs.image }}\n            APT_MIRROR_IMAGE=scratch\n",
+        ),
+    ):
+        assert any(
+            "changed (normalized sha256" in e for e in errors_for(rel, old, new)
+        ), new
+    # Comments are not part of the pinned text.
+    assert (
+        errors_for(wf, "    name: Publish\n", "    name: Publish\n    # a note\n") == []
+    )
+    # ONBUILD, exec form, and a comment inside a continuation still count as apt RUNs.
+    for extra in (
+        "ONBUILD RUN apt-get install -y make\n",
+        'RUN ["apt-get", "install", "-y", "make"]\n',
+        "RUN echo hi \\\n    # c\n    && apt-get install -y curl\n",
+    ):
+        assert any(
+            "bind-mount" in e
+            for e in errors_for(
+                df,
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n",
+                "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n" + extra,
+            )
+        ), extra
+
+
+@pytest.mark.parametrize("allow", [None, "Bash(mise run pr:ship *)", [1, 2]])
+def test_claude_permission_drift_reports_a_malformed_managed_allow(
+    tmp_path, allow
+) -> None:
+    mod = _load_task_module("doctor_checks")
+    managed = tmp_path / "unix/home/.config/mise/assets/claude/settings-common.json"
+    managed.parent.mkdir(parents=True)
+    managed.write_text(json.dumps({"permissions": {"allow": allow}}), encoding="utf-8")
+    errors, _ = mod.check_claude_permission_drift(tmp_path)
+    assert errors and all("claude-permission-drift" in e for e in errors)
+
+
+def test_claude_permission_splitter_sees_command_substitution_and_line_joins() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+
+    def starts(command: str) -> bool:
+        return any(p.startswith("git push origin x") for p in lib._split(command))
+
+    assert starts('echo "$(true; git push origin x)"')
+    assert starts("echo `true; git push origin x`")
+    assert starts("echo $(git push origin x)")  # a single command, no operator inside
+    assert starts("echo `git push origin x`")
+    assert starts("cat <(git push origin x)")
+    assert starts("git \\\npush origin x")
+    assert lib._split("echo '$x' && git push origin x")[-1] == "git push origin x"
+    assert not starts("echo '$(git push origin x)'")  # single quotes do not expand
+    assert lib._split("echo $((1+2))") == [
+        "echo $((1+2))"
+    ]  # arithmetic is not a command
+    assert (
+        lib._split("a=$(git push x)")[0] == "a=$(git push x)"
+    )  # parens of a substitution stay
+
+
+def test_claude_permission_substitution_in_assignment_stays_one_word() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert lib._strip_wrappers("A=$(echo hi) git push o") == "git push o"
+    assert lib._strip_wrappers("env A=`date +%s` git push o") == "git push o"
+    perms = {"deny": ["Bash(git push *)"], "allow": [], "ask": []}
+    assert lib.verdict(perms, "A=$(echo hi) git push origin topic") == "deny"
+
+
+def test_claude_permission_splitter_keeps_redirections_whole() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    for command in (
+        "git status 2>&1",
+        "git status >&2",
+        "git status <&3",
+        "git status &> /dev/null",
+        "git status 2>&1 | cat",
+    ):
+        assert lib._split(command)[0] == command.split(" |")[0], command
+    assert lib._split("git status >&2 && git push x") == [
+        "git status >&2",
+        "git push x",
+    ]
+    assert lib._split("sleep 1 & git push x") == ["sleep 1", "git push x"]
+
+
+def test_claude_permission_strip_wrappers_reads_quoted_assignments() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert (
+        lib._strip_wrappers("A=\"x y\" B='p q' git push origin x")
+        == "git push origin x"
+    )
+    assert lib._strip_wrappers('env A="x y" git push o t') == "git push o t"
+    assert lib._strip_wrappers('git commit -m "a  b"') == 'git commit -m "a  b"'
+    assert (
+        lib.verdict(
+            {"deny": ["Bash(git push *)"], "allow": [], "ask": []},
+            'GIT_AUTHOR_NAME="a b" git push origin topic',
+        )
+        == "deny"
+    )
+
+
+def test_every_sanctioned_allow_has_a_sample_command() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    for rule in lib.SANCTIONED_ALLOWS:
+        assert any(
+            lib.rule_matches(rule, sample) for sample in lib.SANCTIONED_SAMPLES
+        ), rule
+
+
+def test_claude_permission_lists_are_typed_and_unique() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    assert (
+        lib.permission_list_errors("l", {"allow": ["a"], "ask": [], "deny": ["b"]})
+        == []
+    )
+    assert lib.permission_list_errors("l", {}) == []
+    # JSON null is a malformed list, not an absent one.
+    null = lib.permission_list_errors("l", {"allow": None, "deny": None})
+    assert any("permissions.allow must be a list" in e for e in null)
+    assert any("permissions.deny must be a list" in e for e in null)
+    errors = lib.permission_list_errors(
+        "l", {"allow": "Bash(x)", "ask": [1, " "], "deny": ["a", "a"]}
+    )
+    assert any("permissions.allow must be a list" in e for e in errors)
+    assert any("permissions.ask holds 2 entries" in e for e in errors)
+    assert any("permissions.deny repeats 'a'" in e for e in errors)
+    live = {"permissions": {"allow": ["x", "x"], "deny": [{}]}}
+    got = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
+    assert any("repeats 'x'" in e and "claude-permission-drift" in e for e in got)
+
+
+def test_live_drift_rejects_a_leftover_retired_publish_allow() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    common = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    assert lib.live_drift_errors("l", {"permissions": common}, common) == []
+    stale = {**common, "allow": [*common.get("allow", []), "Bash(mise run pr:ship *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": stale}, common)
+    assert any("retired publish form `mise run pr:ship" in e for e in errors)
+    overridden = {**stale, "ask": [*common.get("ask", []), "Bash(mise run pr:ship *)"]}
+    assert lib.live_drift_errors("l", {"permissions": overridden}, common) == []
+
+
+def test_pc_host_layers_reject_unscoped_toolchain_pins() -> None:
+    """D120: a compiler pin in a layer the minimal pc host reads must be macOS-only."""
+    doc_mod = _load_task_module("doctor_checks")
+    pin = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+    check = doc_mod._pc_host_toolchain_pins
+    bad = {"tools": {pin: {"version": "1"}}}
+    assert check("x/config.linux.toml", "config.linux.toml", bad)
+    both = {"tools": {pin: {"version": "1", "os": ["macos/arm64", "linux/amd64"]}}}
+    assert check("x/config.toml", "config.toml", both)
+    assert check("x/config.pc.toml", "config.pc.toml", {"tools": {"gcc": "16"}})
+    mac_only = {"tools": {pin: {"version": "1", "os": ["macos/arm64"]}}}
+    assert check("x/config.toml", "config.toml", mac_only) == []
+    # Container layers may carry the pin: pc never reads them.
+    assert check("x/config.container.toml", "config.container.toml", bad) == []
+    assert check("x/config.toml", "config.toml", {"tools": {"jq": "1"}}) == []

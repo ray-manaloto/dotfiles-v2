@@ -1,5 +1,6 @@
 """Read-only inventory of pc's bootstrap resources and runtime guards."""
 
+import datetime
 import http.client
 import ipaddress
 import json
@@ -14,11 +15,17 @@ import time
 from pathlib import Path
 from urllib.request import urlopen
 
+# Where the runner-orphans check reads process identity (a test points it at a fixture).
+PROC = Path("/proc")
+CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
 KERNEL = {
     "kernel.kptr_restrict": "0",
+    "kernel.perf_event_paranoid": "-1",
+    "kernel.yama.ptrace_scope": "0",
+    "kernel.io_uring_disabled": "0",
     "kernel.sysrq": "16",
     "kernel.printk": "0\t4\t1\t4",
     "kernel.core_pattern": "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I",
@@ -33,10 +40,15 @@ FENCE = {
         "-A INPUT -i br-gha ! -p ipv6-icmp -m conntrack --ctstate NEW -j DROP",
     ),
 }
+RUNNER_BUDGET_CHECKER = "/usr/local/sbin/gha-slot"
 # Match the names in config.pc.toml. Keep an independent baseline so removing
 # a declaration itself still fails the doctor.
 PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/gha-slot@.service",
+    "file:/etc/systemd/system/ghajobs.slice",
+    "file:/etc/gha-runner/runner.json",
+    "file:/etc/gha-runner/Dockerfile",
+    "file:/etc/gha-runner/toolchains-admit.sh",
     "file:/etc/systemd/system/gha-fence.service",
     "file:/etc/gha-runner/fence.rules",
     "file:/etc/gha-runner/fence6.rules",
@@ -54,7 +66,12 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:/etc/systemd/system/rr-zen.service",
+    "file:/usr/lib/systemd/system-sleep/rr-zen",
+    "file:/usr/local/lib/rr/zen_workaround.py",
+    "service:rr-zen.service",
     "file:/etc/disk-health.conf",
+    "file:/etc/sysctl.d/90-dotfiles-dev.conf",
     "file:/etc/smartd.conf",
     "file:/usr/local/sbin/smartd-notify",
     "file:/etc/systemd/system/scrutiny.service",
@@ -67,9 +84,9 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:ufw",
     "service:gha-slot@glaze",
     "service:gha-slot@cpp-utilities",
-    "service:gha-slot@dotfiles",
     "service:gha-slot@hft-challenges-prototype",
     "service:gha-slot@knowledge-base-v2",
+    "service:gha-slot@toolchains",
     "service:acu-trial.service",
     "service:h1-pump-full.service",
     "service:h1-radfan-curve.service",
@@ -97,6 +114,7 @@ REVIEWER_CLAUDE_PLUGINS = (
     "egm@egm",
     "eli5@claude-community",
     "fleet-agents@ray-manaloto-skills",
+    "gemini-skills@gemini-skills",
     "graphify@graphify",
     "greptile@claude-plugins-official",
     "html-plan@claude-community",
@@ -113,7 +131,7 @@ REVIEWER_CLAUDE_PLUGINS = (
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.
-APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply`"
+APPLY_HINT = "preview with `mise run pc:apply-system`, apply with `mise run pc:apply-system --apply` (protected changes require idle slots and --allow-runner-change)"
 UPDATE = re.compile(r"\S+ \S+ -> \S+(?: \[(?:-?\d+[dhm]){1,2}\])?")
 
 
@@ -252,8 +270,27 @@ def kernel_watch() -> str:
     return f"{len(KERNEL)} kernel settings match"
 
 
+def rr_zen() -> str:
+    run("systemctl", "is-enabled", "--quiet", "rr-zen.service")
+    run("systemctl", "is-active", "--quiet", "rr-zen.service")
+    if not os.access("/usr/lib/systemd/system-sleep/rr-zen", os.X_OK):
+        raise ValueError("rr Zen resume hook missing or not executable")
+    return (
+        "rr-zen.service passed its last MSR readback and the resume hook is installed"
+    )
+
+
+# D46: development guests (container:up, project guests and their candidates,
+# cpp:cert throwaways) run --privileged by design; every other container must not.
+DEV_GUEST_NAME = re.compile(
+    r"/(?:dotfiles-v2|dotfiles-v2-cpp-cert-[A-Za-z0-9_.-]+"
+    r"|proj-[a-z0-9][a-z0-9-]*(?:-candidate-[A-Za-z0-9]+)?)"
+)
+
+
 def privileged() -> str:
     ids = run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
+    guests = 0
     if ids:
         values = run(
             "docker",
@@ -261,19 +298,34 @@ def privileged() -> str:
             "--type",
             "container",
             "--format",
-            "{{.HostConfig.Privileged}}",
+            "{{.Name}} {{.HostConfig.Privileged}}",
             *ids,
         )
-        flags = values.stdout.splitlines()
-        if len(flags) != len(ids) or set(flags) - {"true", "false"}:
+        rows = [line.split(" ") for line in values.stdout.splitlines()]
+        if len(rows) != len(ids) or any(
+            len(row) != 2 or row[1] not in {"true", "false"} for row in rows
+        ):
             raise ValueError(
                 "could not determine the --privileged flag for every running container"
             )
-        if "true" in flags:
+        others = [
+            name.lstrip("/")
+            for name, flag in rows
+            if flag == "true" and not DEV_GUEST_NAME.fullmatch(name)
+        ]
+        if others:
             raise ValueError(
-                f"{flags.count('true')} running containers use --privileged"
+                f"{len(others)} running non-guest containers use --privileged: "
+                + ", ".join(sorted(others))
             )
-    return f"{len(ids)} running containers checked for --privileged"
+        guests = sum(
+            flag == "true" and bool(DEV_GUEST_NAME.fullmatch(name))
+            for name, flag in rows
+        )
+    return (
+        f"{len(ids)} running containers checked for --privileged "
+        f"({guests} D46 development guests allowed)"
+    )
 
 
 def gpu_cdi() -> str:
@@ -463,6 +515,208 @@ def fence_drops() -> str:
     return "each of the 3 fence drops is present once"
 
 
+def runner_config() -> str:
+    installed = "/etc/gha-runner/runner.json"
+    declared = Path.home() / ".config/mise/assets/pc/runner.json"
+    rows = ["slot  memory  cpus  state"]
+    problems = []
+    drift = False
+    try:
+        hashes = run("sudo", "-n", "sha256sum", installed, str(declared)).stdout
+        installed_hash, declared_hash = hashes.splitlines()
+        drift = installed_hash.split(" ", 1)[0] != declared_hash.split(" ", 1)[0]
+    except ValueError as error:
+        problems.append(
+            f"cannot compare runner configs ({error}); fix the comparison probe"
+        )
+    try:
+        inventory = run(
+            "sudo",
+            "-n",
+            "jq",
+            "-er",
+            ".defaults as $d | .slots | to_entries[] | "
+            "[.key, (.value.memory // $d.memory), (.value.cpus // $d.cpus)] | @tsv",
+            installed,
+        )
+        if not inventory.stdout.strip():
+            raise ValueError("empty installed slot inventory")
+        for line in inventory.stdout.splitlines():
+            name, memory, cpus = line.split("\t")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", name):
+                raise ValueError("invalid installed slot name")
+            unit = f"gha-slot@{name}.service"
+            state = run(
+                "systemctl", "show", "--property=UnitFileState", "--value", unit
+            ).stdout.strip()
+            active = run(
+                "systemctl", "show", "--property=ActiveState", "--value", unit
+            ).stdout.strip()
+            rows.append(
+                f"{name}  {memory}  {cpus}  {state or 'unknown'}/{active or 'unknown'}"
+            )
+            if state != "enabled" or active != "active":
+                problems.append(
+                    f"{unit} is not enabled/active; inspect the unit and fix or re-qualify the slot"
+                )
+    except ValueError as error:
+        problems.append(
+            f"cannot inspect installed slots ({error}); fix the inventory or service probe and re-check the candidate"
+        )
+    table = "\n" + "\n".join(rows)
+    if drift:
+        message = "installed runner config differs from source"
+        if not problems:
+            message += "; run mise run pc:apply-system --apply --allow-runner-change"
+        problems.insert(0, message)
+    if problems:
+        raise ValueError(", ".join(problems) + table)
+    return table
+
+
+def runner_memory_budget() -> str:
+    report = run("sudo", "-n", RUNNER_BUDGET_CHECKER, "budget-check").stdout.strip()
+    if not report:
+        raise ValueError("gha-slot budget check returned no report")
+    return report
+
+
+def _process_identity(pid: str) -> tuple[str, int, float] | None:
+    """(boot id, start ticks, start epoch seconds) of a live process, or None.
+
+    The start time is /proc/<pid>/stat field 22 (clock ticks after boot); the command name
+    (field 2) may contain spaces and parentheses, so parse after its closing parenthesis.
+    """
+    try:
+        stat = (PROC / pid / "stat").read_text()
+        boot_id = (PROC / "sys/kernel/random/boot_id").read_text().strip()
+        btime = next(
+            int(line.split()[1])
+            for line in (PROC / "stat").read_text().splitlines()
+            if line.startswith("btime ")
+        )
+        ticks = int(stat.rpartition(")")[2].split()[19])
+    except OSError, ValueError, StopIteration, IndexError:
+        return None
+    return boot_id, ticks, btime + ticks / CLOCK_TICKS
+
+
+def _slot_process_alive(pid: str, slot: str = "") -> bool:
+    try:
+        cmdline = (PROC / pid / "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    if not any(part.endswith(b"gha-slot") for part in cmdline[:3]):
+        return False
+    return not slot or slot.encode() in cmdline
+
+
+def _created_epoch(created: str) -> float | None:
+    """Docker's RFC 3339 `Created` (nanosecond fraction, trailing Z) as epoch seconds."""
+    match = re.fullmatch(
+        r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?Z", str(created or "")
+    )
+    if not match:
+        return None
+    moment = datetime.datetime.fromisoformat(match.group(1) + "+00:00")
+    return moment.timestamp() + float("0." + (match.group(2) or "0"))
+
+
+def _owner_kind(container: dict) -> str:
+    """ "labelled", "legacy" or "" for a running container's owning gha-slot process.
+
+    A PID alone proves nothing: Linux reuses PIDs, so a stale container could match a later
+    round (or, for a warm step, another slot's process). Containers started by a launcher
+    that records the owner carry its boot id and process start time as labels, and both
+    must match the live process; the slot must match its command line. Containers created
+    before those labels existed are accepted only when their owner process started no
+    later than the container was created.
+    """
+    labels = container.get("Config", {}).get("Labels") or {}
+    name = str(container.get("Name", "")).lstrip("/")
+    job = re.fullmatch(r"pc-x86-(.+)-\d{14}", name)
+    warm = re.fullmatch(r"pc-x86-(.+)-warm-(\d+)", name)
+    named = job or warm
+    named_slot = named.group(1) if named else ""
+    slot = labels.get("gha-slot.slot", "")
+    if slot and named_slot and slot != named_slot:
+        return ""
+    slot = slot or named_slot
+    parts = labels.get("gha-slot.round", "").split("-")
+    pid = labels.get("gha-slot.owner-pid", "")
+    if not pid:
+        if job:
+            pid = parts[1] if len(parts) == 3 else ""
+        elif warm:
+            pid = warm.group(2)
+        else:
+            tail = re.fullmatch(r"pc-x86-.+-(\d+)", name)
+            pid = tail.group(1) if tail else ""
+    if not pid.isdigit() or not _slot_process_alive(pid, slot):
+        return ""
+    identity = _process_identity(pid)
+    if identity is None:
+        return ""
+    boot_id, ticks, started = identity
+    recorded_boot = labels.get("gha-slot.boot-id", "")
+    recorded_start = labels.get("gha-slot.owner-start", "")
+    # Legacy matching only when ALL owner-label keys are absent: a container with any of them is
+    # labelled, and a partial set (e.g. only owner-pid) can never pass as one.
+    if any(
+        key in labels
+        for key in ("gha-slot.owner-pid", "gha-slot.boot-id", "gha-slot.owner-start")
+    ):
+        matches = recorded_boot == boot_id and recorded_start == str(ticks)
+        return "labelled" if matches else ""
+    created = _created_epoch(str(container.get("Created", "")))
+    return "legacy" if created is not None and started <= created + 2 else ""
+
+
+def runner_orphans() -> str:
+    """Flag pc-x86-* containers that no live gha-slot process instance owns."""
+    ids = run(
+        "docker", "ps", "-a", "--filter", "name=^pc-x86-", "--format", "{{.ID}}"
+    ).stdout.split()
+    containers: list[dict] = []
+    if ids:
+        # `docker ps --format` flattens .Labels into one string; inspect keeps the label map.
+        # Exit 1 only means a container vanished between the two calls.
+        inspected = run("docker", "inspect", *ids, accepted=(0, 1)).stdout
+        containers = json.loads(inspected or "[]")
+        if not containers:
+            # Every listed container may have finished (a --rm job) before inspect ran: that is zero
+            # containers only when a fresh listing agrees; otherwise inspect itself failed.
+            again = run(
+                "docker", "ps", "-a", "--filter", "name=^pc-x86-", "--format", "{{.ID}}"
+            ).stdout.split()
+            if again:
+                raise ValueError(
+                    "docker inspect returned nothing for existing pc-x86 containers"
+                )
+    orphans: list[str] = []
+    kinds = {"labelled": 0, "legacy": 0}
+    for container in containers:
+        state = container.get("State", {}).get("Status", "")
+        kind = _owner_kind(container) if state == "running" else ""
+        if kind:
+            kinds[kind] += 1
+        else:
+            orphans.append(f"{str(container.get('Name', '')).lstrip('/')} ({state})")
+    if orphans:
+        raise ValueError(
+            "pc-x86 containers without a live gha-slot owner: "
+            + ", ".join(orphans)
+            + "; verify the runner is idle and unregistered, then remove each by hand"
+        )
+    owned = kinds["labelled"] + kinds["legacy"]
+    note = (
+        f" ({kinds['legacy']} predate the owner labels; matched by start order)"
+        if kinds["legacy"]
+        else ""
+    )
+    return f"{owned} pc-x86 container(s), all owned by a live gha-slot process{note}"
+
+
 def apt_cache_route() -> str:
     destination = run(
         "docker",
@@ -520,6 +774,7 @@ def main() -> int:
         ("dead-mise-shims", dead_shims),
         ("reviewer-plugins", reviewer_plugins),
         ("kernel-watch", kernel_watch),
+        ("rr-zen", rr_zen),
         ("docker-privileged-flag", privileged),
         ("gpu-cdi", gpu_cdi),
         ("cooling", cooling),
@@ -529,6 +784,9 @@ def main() -> int:
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),
         ("fence-drops", fence_drops),
+        ("runner-memory-budget", runner_memory_budget),
+        ("runner-orphans", runner_orphans),
+        ("runner-config", runner_config),
         ("apt-cache-route", apt_cache_route),
     )
     ok = True

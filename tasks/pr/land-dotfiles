@@ -2,26 +2,36 @@
 #MISE description="Post-land dotfile drift gate shared by pr:land and land-post: --apply re-applies rendered dotfiles that differ, --check only verifies"
 set -euo pipefail
 
-# Usage: land-dotfiles --apply|--check <main-root>
+# Usage: land-dotfiles --apply|--check [--strict] <main-root>
+# --strict (the mac lock-step leaf and its doctor row): a SKIP is a FAIL, so a host whose ~/.config/mise does
+# not resolve into the main checkout can never read as "dotfiles in sync".
 # Runs only when <main-root> is on `main` and ~/.config/mise resolves into it (mirrors the
 # [bootstrap.hooks.pre-dotfiles] guard, which refuses worktree dotfiles); otherwise it prints SKIP.
-# `differs` and `missing` entries fail; `source_missing` (apply cannot fix it) only warns.
+# `differs` and `missing` entries fail; `source_missing` (apply cannot fix it) only warns, except with --strict (fails).
 # Exit 0: SKIP, OK or APPLIED. Exit 1: drift remains, or status/apply failed.
 mode="${1:-}"
+strict=0
+if [[ ${2:-} == "--strict" ]]; then
+	strict=1
+	shift
+fi
 main_root="${2:-}"
 if [[ ${mode} != "--apply" && ${mode} != "--check" ]] || [[ -z ${main_root} ]]; then
-	echo "usage: land-dotfiles --apply|--check <main-root>" >&2
+	echo "usage: land-dotfiles --apply|--check [--strict] <main-root>" >&2
 	exit 2
 fi
 
 rc=0
 out="$(env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT -u DOTFILES_ALLOW_WORKTREE_DOTFILES \
-	MISE_YES=1 MAIN_ROOT="${main_root}" DOT_MODE="${mode}" python3 -I -B -c '
+	MISE_YES=1 MAIN_ROOT="${main_root}" DOT_MODE="${mode}" DOT_STRICT="${strict}" python3 -I -B -c '
 import json, os, subprocess, sys
 main_root = os.path.realpath(os.environ["MAIN_ROOT"])
 apply = os.environ["DOT_MODE"] == "--apply"
+strict = os.environ["DOT_STRICT"] == "1"
 home = os.path.expanduser("~")
 FAIL_STATES = {"differs", "missing"}
+if strict:
+    FAIL_STATES = FAIL_STATES | {"source_missing"}
 def sh(*cmd, timeout=300):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 def entries():
@@ -30,17 +40,21 @@ def entries():
         raise RuntimeError("dot status failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-200:]))
     data = json.loads(p.stdout)
     return [e for key in ("files", "edits") for e in data.get(key) or []]
+def skip(why):
+    if strict:
+        print("FAIL dotfiles not verified: %s" % why)
+        sys.exit(1)
+    print("SKIP %s; not checking dotfiles" % why)
+    sys.exit(0)
 def named(es, states):
     return sorted("%s=%s" % (e.get("target"), e.get("state")) for e in es if e.get("state") in states)
 try:
     head = sh("git", "-C", main_root, "symbolic-ref", "-q", "HEAD").stdout.strip()
     if head != "refs/heads/main":
-        print("SKIP main checkout is not on main (%s); not checking dotfiles" % (head or "detached HEAD"))
-        sys.exit(0)
+        skip("main checkout is not on main (%s)" % (head or "detached HEAD"))
     cfg = os.path.realpath(os.path.join(home, ".config", "mise"))
     if cfg != main_root and not cfg.startswith(main_root + os.sep):
-        print("SKIP ~/.config/mise does not resolve into the main checkout; not checking dotfiles")
-        sys.exit(0)
+        skip("~/.config/mise does not resolve into the main checkout")
     es = entries()
     for w in named(es, {"source_missing"}):
         print("WARN dotfile source missing (dot apply cannot fix it): %s" % w)

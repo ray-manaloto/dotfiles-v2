@@ -1,0 +1,1 @@
+hub-managed-paths: tasks/hub/up:1 writes ~/.local/bin/vb

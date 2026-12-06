@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/ci_health/baseline.schema.json",
+  "title": "CiHealthBaseline",
+  "description": "Committed CI build-health thresholds (unix/home/.config/mise/assets/ci-health/baseline.json). Over a threshold warns; only an apt rate under the fail rate fails (D89).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "image_build", "apt"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "image_build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["job_warn_s", "step_warn_s"],
+      "properties": {
+        "job_warn_s": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "An Image Build job longer than this many seconds warns."
+        },
+        "step_warn_s": {
+          "type": "object",
+          "description": "Per-step warn thresholds in seconds, keyed by the exact step name in ci.yml.",
+          "minProperties": 1,
+          "patternProperties": { "^.+$": { "type": "integer", "minimum": 1 } },
+          "additionalProperties": false
+        }
+      }
+    },
+    "apt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["warn_bytes_per_s", "fail_bytes_per_s"],
+      "properties": {
+        "warn_bytes_per_s": { "type": "integer", "minimum": 0 },
+        "fail_bytes_per_s": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

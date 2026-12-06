@@ -126,6 +126,9 @@ def run_direct(
     for g, msg in live.problems:
         if g is None or g in asked:
             out.errors.append(_err(AptPinErrorCode.ERR_INDEX_FAILED, msg))
+    for g, msg in live.availability_problems:
+        if g is None or g in asked:
+            out.errors.append(_err(AptPinErrorCode.ERR_PACKAGE_UNAVAILABLE, msg))
 
     # A pin never moves backwards (unless --allow-downgrade); a group with any refusal changes nothing.
     if not allow_downgrade:
@@ -226,11 +229,18 @@ def run_direct(
             ubuntu_snapshot_id=current_id,
             snapshot_view=True,
         )
-        if snap.problems:
+        if snap.problems or snap.availability_problems:
             for _, msg in snap.problems:
                 out.errors.append(
                     _err(
                         AptPinErrorCode.ERR_INDEX_FAILED,
+                        f"snapshot {current_id}: {msg}",
+                    )
+                )
+            for _, msg in snap.availability_problems:
+                out.errors.append(
+                    _err(
+                        AptPinErrorCode.ERR_PACKAGE_UNAVAILABLE,
                         f"snapshot {current_id}: {msg}",
                     )
                 )
@@ -269,7 +279,7 @@ def run_direct(
             ):
                 out.errors.append(
                     _err(
-                        AptPinErrorCode.ERR_INDEX_FAILED,
+                        AptPinErrorCode.ERR_SNAPSHOT_STALE,
                         f"ubuntu pins would change but the archive Date ({target_id}) is not "
                         f"newer than APT::Snapshot {current_id}; refused",
                     )

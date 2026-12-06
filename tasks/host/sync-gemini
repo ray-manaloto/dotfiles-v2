@@ -20,9 +20,7 @@ def git_path(*args: str) -> Path:
     out = subprocess.check_output(["git", *args], text=True).strip()
     return Path(out)
 
-try:
-    import tomllib
-except ImportError:
+if sys.version_info < (3, 11):
     print("host:sync-gemini requires Python >= 3.11 (tomllib)", file=sys.stderr)
     sys.exit(1)
 
@@ -41,7 +39,13 @@ main_src_skills = main_root / "unix" / "home" / ".agents" / "skills"
 
 mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
 mise_cfg_path = mise_dir / "config.toml"
-parsed = tomllib.loads(mise_cfg_path.read_text(encoding="utf-8"))
+if not mise_cfg_path.is_file():
+    raise FileNotFoundError(mise_cfg_path)
+sys.path.insert(0, str(mise_dir / "lib"))
+from gemini_legacy_skills import is_legacy_skill_target, legacy_entries
+from mise_config_files import global_config
+
+parsed = global_config(mise_dir)
 dotfiles_tbl = parsed.get("dotfiles", {})
 groups_tbl = parsed.get("dotfile_groups", {})
 
@@ -143,13 +147,7 @@ repo_hooks = json.loads(repo_hooks_path.read_text(encoding="utf-8"))
 host_hooks_path = host_cfg / "hooks.json"
 
 def _is_legacy_gemini_skill_target(raw_target: str, resolved_target: Path) -> bool:
-    markers = ("/.agents/skills/", "../../.agents/skills/", "/mise/installs/")
-    norm_raw = raw_target.replace("\\", "/")
-    norm_res = str(resolved_target).replace("\\", "/")
-    if any(m in norm_raw or m in norm_res for m in markers):
-        return True
-    agents_root = str(host_agents_skills.resolve(strict=False))
-    return norm_res == agents_root or norm_res.startswith(agents_root + "/")
+    return is_legacy_skill_target(raw_target, resolved_target, host_agents_skills)
 
 
 def _is_legacy_gemini_md_target(raw_target: str, resolved_target: Path) -> bool:
@@ -177,35 +175,8 @@ if check_only:
     ):
         errors.append(f"legacy symlink {legacy_gemini_md} still present")
 
-    gemini_skills = host_cfg / "skills"
-    if gemini_skills.is_symlink():
-        if _is_legacy_gemini_skill_target(
-            os.readlink(gemini_skills), gemini_skills.resolve(strict=False)
-        ):
-            errors.append(
-                f"legacy {gemini_skills} still present (agy discovers ~/.agents/skills natively)"
-            )
-    elif gemini_skills.is_dir():
-        for child in sorted(gemini_skills.iterdir()):
-            if child.name == ".DS_Store":
-                continue
-            if child.is_symlink() and _is_legacy_gemini_skill_target(
-                os.readlink(child), child.resolve(strict=False)
-            ):
-                errors.append(f"legacy {child} still present (agy discovers ~/.agents/skills natively)")
-            elif child.is_dir():
-                sub = [c.name for c in child.iterdir() if c.name != ".DS_Store"]
-                if (
-                    sub == ["SKILL.md"]
-                    and (child / "SKILL.md").is_symlink()
-                    and _is_legacy_gemini_skill_target(
-                        os.readlink(child / "SKILL.md"),
-                        (child / "SKILL.md").resolve(strict=False),
-                    )
-                ):
-                    errors.append(
-                        f"legacy {child} still present (agy discovers ~/.agents/skills natively)"
-                    )
+    for legacy in legacy_entries(host_cfg / "skills", host_agents_skills):
+        errors.append(f"legacy {legacy} still present (agy discovers ~/.agents/skills natively)")
     if host_claude_skills.is_symlink():
         errors.append(f"{host_claude_skills} must be a real directory, not a symlink")
     if host_zcode_skills.is_symlink():

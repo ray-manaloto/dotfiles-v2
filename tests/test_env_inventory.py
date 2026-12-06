@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 import env_inventory.collector as collector_mod
 from dotfiles_py import NANOSECOND_TIMESTAMP_RE
-from dotfiles_py.generated import (
+from dotfiles_py.generated.env_inventory_schema import (
     ContainerOciMetadata,
     EnvInventoryResponse,
     HarnessesInventory,

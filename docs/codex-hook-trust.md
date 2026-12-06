@@ -1,0 +1,124 @@
+# Codex hook trust, live probe and stale sessions
+
+Codex hooks fail in three distinct ways. Each has its own check, and the
+doctor, `hk` and the git hooks all run the same code as the mise tasks.
+
+| Failure | Check | Task |
+| --- | --- | --- |
+| Trust hash drift (modified, untrusted, unmigrated hooks) | doctor `codex-hook-trust` | `mise run codex:hook-trust --check` |
+| A hook no longer runs (missing binary, exit 1, non-JSON, timeout) | explicit live probe | `mise run codex:hook-probe --live` |
+| A running session still holds the old trust | WARN in `codex-hook-trust` | `mise run codex:hook-trust --stale-sessions` |
+
+## Trust model
+
+Codex hashes the plugin bundle on every hook run and compares it with the trust
+it loaded when the process started. After a pin bump or `--repair`, sessions that
+started earlier fail their hooks until restarted.
+
+- `codex:hook-trust --check` is read-only. Its exit code is the verdict, and the
+  doctor reports exactly that verdict (no code filtering, so the two cannot
+  disagree). A non-zero exit with no listed error becomes its own error.
+- A legacy `.hook-trust` baseline that differs from the bundle blocks only while
+  a sibling hook of the same plugin still lacks `trusted_content_hash`. Once every
+  sibling is migrated it is benign.
+- Orphaned `[hooks.state]` entries are advisory findings (WARN, no error).
+- `--repair` re-trusts plugin hooks, prunes orphans and prunes benign legacy
+  baselines, then prints the restart list. Run it on the live host only. <!-- env-policy: ok hook trust state lives where the live Codex runs -->
+  A machine with no human at `/hooks` (a mechanism, not a policy split), so
+  container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
+  trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
+
+## Probe and restart-list guarantees
+
+- Plugin hook drift: `--repair` accepts the installed bundle hash as-is, so confirm the
+  bundle is the pinned, reviewed version first (`codex:plugin-update <plugin>` prints the
+  hook-surface diff). `--repair` and `--stale-sessions` are mutually exclusive.
+- Probe launch mirrors the harness: Codex hooks run under `$SHELL -lc` (fallback `/bin/sh`),
+  Claude hooks under `/bin/sh -c`, in a per-hook scratch directory with
+  `CLAUDE_PROJECT_DIR`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` set explicitly.
+- Hook environments drop Codex's non-inheritable variables and any name containing
+  KEY, SECRET, TOKEN, PASSWORD or CREDENTIAL (and `FNOX_*`, `DOPPLER_*`).
+- Probe errors and JSON never echo hook stdout, stderr or command text.
+- Incomplete `hooks/list` discovery, malformed Claude settings, an unknown `--harness` and
+  an explicit invalid `CODEX_HOME` all fail closed. Claude `disableAllHooks` and
+  `allowManagedHooksOnly`, non-command Codex handlers, and matchers that select no sample
+  tool are reported as unprobed.
+- The restart cutoff is stored per Codex home, only moves forward, is recorded before optional
+  post-processing, and is not advanced by an identical `plugin-update` reapply. A failed `ps`
+  or an unreadable marker is an error, not an empty list. Stale sessions list only the
+  current user's Codex processes (home provenance is not visible to `ps`), with no argv.
+
+## Live probe
+
+`mise run codex:hook-probe --live` runs every Codex hook (from the `hooks/list` RPC, including
+plugin hooks) and every hook in `~/.claude/settings.json`. For each hook it sends
+a sample event payload from an empty scratch cwd and checks:
+
+- the first command token resolves (static check plus runtime rc 127);
+- exit code 0 and completion within the declared timeout (capped at 100s);
+- the stdout JSON contract for the event. Plain text is accepted only for
+  `SessionStart`, `UserPromptSubmit` and `SubagentStart`, and only when it does
+  not start with `{` or `[`.
+
+Hooks Codex would refuse to run (`modified` or `untrusted` trust status) are skipped,
+not executed. Configured hooks otherwise run for real with the live environment and
+`CODEX_HOOK_PROBE=1`, each in its own scratch cwd, so hooks with side effects (ledgers,
+telemetry) may write state; hooks should honor `CODEX_HOOK_PROBE`.
+
+Failures are fail-closed and name the harness, event, hook label and the fix.
+A harness whose home or binary is absent is skipped. Probes run with
+`MISE_AUTO_INSTALL=0` and `MISE_NOT_FOUND_AUTO_INSTALL=0`.
+
+## Stale sessions
+
+`--repair` and `plugin-update --apply` write a per-Codex-home marker
+`$XDG_STATE_HOME/codex-trust/trust-changed-at-<digest>.json` (default
+`~/.local/state`; `<digest>` is the first 12 hex characters of the SHA-256 of the
+resolved Codex home path). `codex:hook-trust --stale-sessions` (read-only) compares it
+with `ps` start times of running Codex TUI, `exec` and `app-server` processes and
+prints `restart these Codex sessions: <pids>`. The doctor shows the same list as
+a WARN. On the Mac host, a successful repair that changed trust, an applied plugin
+update, and a reviewer-plugin sync that changed a Codex plugin or marketplace run `mise run codex:restart-stale`. CI and guest runs use dry-run
+behavior. To preview the decisions on the host, run
+`mise run codex:restart-stale --dry-run --json`.
+
+The task matches stale TUI PIDs to local Herdr foreground processes. It takes the
+resume ID from the process's open rollout in the affected Codex home for that
+cwd. When the launch arguments include a resume ID, the open rollout must match.
+The replacement inherits the selected Codex home.
+It waits for a working turn using `hc wait` and submits `/quit` with
+`hc send --if idle`. A refused send, including a turn starting during the wait,
+leaves the tab pending. A tab must reach `finished` before it can be closed.
+Shared tabs, the calling terminal and the last tab in a space stay open.
+
+The replacement opens in the same space and folder, using the original tab name,
+model, configuration and working-directory flags. The task reads the replacement
+terminal to verify the continuation prompt and check for a plugin-hook failure.
+`--json` includes each tab's status, reason and replacement address when available.
+`--wait 45s` sets the turn/exit wait budget and the replacement verification budget
+(default 30 seconds each). Run the task again to retry pending sessions.
+
+## Wiring
+
+Doctor, the hk pre-commit step `codex-hooks-live`, and post-merge check hook trust.
+Run `mise run codex:hook-probe --live` explicitly to replay configured hooks.
+
+Repair and plugin-update JSON include `restart_tabs` when the restart task reports its results. An empty array means it found no candidates. A restart failure preserves the original mutation details, adds `ERR_RESTART_FAILED`, and sets `rc` to the command exit status.
+
+## Known blocker: hk 2.15.0
+
+The `hk-config` preset amends hk 2.14.0's `Config.pkl`, and the doctor keeps the
+hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version. Bumping hk
+needs a new `hk-config` release and SHA pin first.
+
+## Owner apply steps (live host)
+
+1. `mise run codex:hook-trust --repair`
+2. `mise run codex:hook-trust --stale-sessions`, then restart the listed sessions.
+3. `mise doctor project` and confirm `codex-hook-trust` passes.
+
+## Upgrade and probe notes
+
+- The restart cutoff moved to a per-home file, and the old global marker is not read. After upgrading, restart all Codex sessions that predate your last trust change.
+- The probe points `CLAUDE_PROJECT_DIR` at a scratch directory, so user hooks that call `$CLAUDE_PROJECT_DIR/...` scripts report a missing binary in the probe even when they pass inside a real Claude session.
+- `hook-trust` refuses to detect or prune orphans when `hooks/list` returns no scope entry or reports discovery errors.

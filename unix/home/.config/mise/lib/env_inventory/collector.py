@@ -21,7 +21,7 @@ import orjson
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ValidationError
 
-from dotfiles_py.generated import (
+from dotfiles_py.generated.env_inventory_schema import (
     ContainerOciMetadata,
     EnvInventoryResponse,
     EnvInventorySummary,

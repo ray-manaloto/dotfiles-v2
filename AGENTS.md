@@ -10,12 +10,16 @@ enforced by an `hk` step or a `mise` doctor check.
   under `unix/home/`, orchestration tasks under `tasks/`, and live
   cross-environment diagnostics under `mise/doctor/`. Never put code or
   Dockerfiles under `docs/`.
+- **Vocabulary:** `GLOSSARY.md` defines C++-ready target, ready table, lock-step sync, held target and the other shared terms.
 - **Tool scope:** User/global tools and skills live in
   `unix/home/.config/mise/config.toml`; root `mise.toml` stays tool-free. A tool
   absent from `mise registry` uses an explicit backend and never blocks adoption.
+- **Development guest privileges (D46):** Build the Linux containers and Tart VM
+  for native-equivalent low-level C++ work. Verify the tools as the developer
+  would use them on the corresponding host.
 - **Day-1 3 environments:** `pc` (`ssh://pc`, `ubuntu:26.10` `amd64`), `mac`
   (`docker --context desktop-linux`, `ubuntu:26.10` `arm64`), and `vm` (Tart
-  `dotfiles-v2-macos` `arm64`). Never touch `cs-guest`. Multi-target builds and
+  `dotfiles-v2-macos` `arm64`). Multi-target builds and
   diagnostics (`mise run container:up --target all`,
   `mise run env:doctor --target all`, `mise run env:inventory --target all`)
   must run `mac` and `pc` (and `vm` where applicable) concurrently whenever
@@ -34,8 +38,9 @@ enforced by an `hk` step or a `mise` doctor check.
   - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
     1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
     `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
-    (`dev`) installs locked `[tools]` (including `tailscale = "1.104.7"` with
-    `os = ["linux"]`) and runs `[tasks.bootstrap]` (`bootstrap:claude`,
+    (`dev`) installs locked `[tools]` (including container Tailscale `1.106.3`
+    from the release-candidate channel via the `http:tailscale` alias) and runs
+    `[tasks.bootstrap]` (`bootstrap:claude`,
     `bootstrap:opencode`).
   - Container sync (`container:up` / `container:sync`) and Tart VM
     (`vm:up` / `vm:sync`) run Option A
@@ -44,7 +49,8 @@ enforced by an `hk` step or a `mise` doctor check.
 - **Tailscale SSH & VM boundaries:** Pin Tailscale `>= 1.104.4` (Tailworm
   `TS-2026-014` forwarding fix). Containers run non-root
   `tailscaled --tun=userspace-networking` (`--init`, state dir `0700`) via
-  `mise`'s Linux `aqua:tailscale/tailscale` shim and accept SSH only as `dev`.
+  the `http:tailscale` alias and the release-candidate tarballs configured in
+  `config.container.toml`; accept SSH only as `dev`.
   Source `/etc/profile.d/{dotfiles-v2-env,agent-secrets}.sh` at line 1 of
   `~/.bashrc` (via prepended `line` dotfile edit above Ubuntu's interactive
   guard) so non-login Tailscale SSH (`SSH_SOURCE_BASHRC`) matches login shells
@@ -112,7 +118,7 @@ enforced by an `hk` step or a `mise` doctor check.
   interactive/agent CLIs inside `bash -s` / `docker exec -i` / `tart exec -i`
   heredocs, and avoid creating the container user home directory or `/opt/mise`
   subtrees as `root` before `dev (1000:1000)` exists.
-- **Shipping:** Ship through `mise run pr:ship` per `docs/pr-shipping-protocol.md`
+- **Shipping:** Ship through `~/.local/bin/dotfiles-sanctioned pr:ship` per `docs/pr-shipping-protocol.md`
   and load the `task-agent-brief` skill for the review and receipt steps. The
   `review-receipts`, `betterleaks-commits` and `private-paths-outgoing` pre-push
   steps gate the push.

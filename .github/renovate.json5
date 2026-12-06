@@ -1,26 +1,29 @@
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
-  // group:allNonMajor bundles automergeable patch/minor updates into one daily PR ("all non-major dependencies"),
-  // so a morning run costs one CI run (two image builds) instead of one per update, and the batch is tested
+  // group:allNonMajor bundles automergeable patch/minor updates into one PR ("all non-major dependencies"),
+  // so a run costs one CI run (two image builds) instead of one per update, and the batch is tested
   // together before automerge. It comes first so the shared preset's hk, hk-config, mise and usage groups win.
   // Not grouped: majors, digest/pin-only updates, lockFileMaintenance, the packageRules group below (codex
   // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
   // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
-  // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
+  // Daily, zero-touch updates (docs/deps/renovate.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",
-  schedule: ["before 6am"],
+  timezone: "America/Chicago",
+  schedule: ["* 0-5 * * *"],
+  updateNotScheduled: false,
   // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
   // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
   rebaseWhen: "conflicted",
   lockFileMaintenance: {
     enabled: true,
     automerge: true,
-    schedule: ["before 6am"],
+    // Weekly, not any time: a lock-file PR has no release-age guard, so any-time runs would re-push it all day and cancel CI.
+    schedule: ["before 6am on monday"],
   },
   // Commits by this author do not count as manual edits: the renovate-relock-publish workflow commits the relocked mise.lock
   // and sidecars to renovate/* branches as github-actions[bot], and Renovate must keep rebasing and updating them.
@@ -113,6 +116,53 @@
       matchStrings: [
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
+    },
+    {
+      customType: "regex",
+      description: "Tracks the pc runner image pins (/etc/gha-runner/Dockerfile): actions/runner (RUNNER_VERSION; a JIT runner cannot disable self-update, so keeping the image current is what avoids an in-job update), mise, sccache and uv; deps:bulk ships the bumps together and `gha-slot build` rebuilds the image",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "actions/runner",
+      packageNameTemplate: "actions/runner",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG RUNNER_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks MISE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mise",
+      packageNameTemplate: "jdx/mise",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG MISE_VERSION=(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks SCCACHE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mozilla/sccache",
+      packageNameTemplate: "mozilla/sccache",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG SCCACHE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks UV_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "astral-sh/uv",
+      packageNameTemplate: "astral-sh/uv",
+      matchStrings: ["ARG UV_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
     },
     {
       customType: "regex",
@@ -259,7 +309,7 @@
       automerge: false,
     },
     {
-      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/dependency-updates.md). Remove once #47884 ships in Mend-hosted Renovate.",
+      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/deps/renovate.md#known-behaviours). Remove once #47884 ships in Mend-hosted Renovate.",
       matchManagers: ["mise"],
       matchDepNames: ["/^pypi:/"],
       groupName: null,

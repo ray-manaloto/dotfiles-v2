@@ -95,7 +95,52 @@ def matches(receipt: Path, head: str) -> bool:
         return False
 
 
+SUITE_SLOTTED_ENV = "DOTFILES_SUITE_SLOTTED"
+
+
+def slot_wanted() -> bool:
+    """False on CI and when DOTFILES_GATE_NO_AUTO_SLOT=1 opts out."""
+    return not (
+        os.environ.get("CI") or os.environ.get("DOTFILES_GATE_NO_AUTO_SLOT") == "1"
+    )
+
+
+def slotted(command: list[str]) -> list[str]:
+    """The command run inside a shared gate:slot lane, which caps `-n auto` through PYTEST_XDIST_AUTO_NUM_WORKERS.
+
+    A bare `uv run pytest -n auto` (a targeted `py:test`, a hook) used every core however many other agents were
+    testing: five concurrent runs took the Mac to a load of 120 on 12 cores. Inside a lane that is already held,
+    gate_slot admits a nested call with a cheap exec; a stale marker re-acquires. Unchanged on CI or with
+    DOTFILES_GATE_NO_AUTO_SLOT=1."""
+    if not slot_wanted():
+        return command
+    gate = Path(__file__).resolve().with_name("gate_slot.py")
+    return [sys.executable, "-I", "-B", str(gate), "--label", "py:test", "--", *command]
+
+
+def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
+    """Re-exec `suite` under a lane before the receipt lock is taken, so a queued run never holds that lock.
+    Skipped when the run would only report an existing receipt."""
+    if os.environ.get(SUITE_SLOTTED_ENV) == "1" or not slot_wanted():
+        return
+    if not pytest_args and matches(receipt, clean_head(repo_root)):
+        return
+    os.environ[SUITE_SLOTTED_ENV] = "1"
+    argv = slotted(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).resolve()),
+            "suite",
+            *pytest_args,
+        ]
+    )
+    os.execv(argv[0], argv)
+
+
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
+    enter_slot(receipt, pytest_args, repo_root)
     command = [
         "uv",
         "run",
@@ -106,6 +151,8 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         "pyproject.toml",
         "-n",
         "auto",
+        "--dist",
+        "worksteal",
     ]
     command.extend(pytest_args)
     # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.
@@ -240,6 +287,33 @@ def validate_mutable_hk_inputs(env: dict[str, str], repo_root: Path) -> None:
         sys.exit(f"{hidden}. No local gates receipt may be reused or issued.")
 
 
+def gate_input_environment(
+    repo_root: Path, source_env: dict[str, str] | None = None
+) -> dict[str, str]:
+    """Validate the same effective inputs used for exact-head local gates."""
+    env = dict(os.environ if source_env is None else source_env)
+    for key in (
+        "DOTFILES_DOCTOR_SCOPE",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+    ):
+        env.pop(key, None)
+    for key in (
+        "HK_SKIP_STEP",
+        "HK_SKIP_STEPS",
+        "HK_SKIP_HOOK",
+        "HK_SKIP_HOOKS",
+        "HK_EXCLUDE",
+        "HK_FILE",
+    ):
+        if env.get(key):
+            sys.exit(f"Unset {key} before qualifying the full local gates.")
+    validate_mutable_hk_inputs(env, repo_root)
+    validate_hk_plan(env, repo_root)
+    return env
+
+
 def run_gates(receipt: Path, repo_root: Path) -> int:
     with receipt.with_suffix(".lock").open("a") as lock:
         try:
@@ -251,21 +325,7 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         head = clean_head(repo_root)
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
-        env = os.environ.copy()
-        for key in ("DOTFILES_DOCTOR_SCOPE", "PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
-            env.pop(key, None)
-        for key in (
-            "HK_SKIP_STEP",
-            "HK_SKIP_STEPS",
-            "HK_SKIP_HOOK",
-            "HK_SKIP_HOOKS",
-            "HK_EXCLUDE",
-            "HK_FILE",
-        ):
-            if env.get(key):
-                sys.exit(f"Unset {key} before qualifying the full local gates.")
-        validate_mutable_hk_inputs(env, repo_root)
-        validate_hk_plan(env, repo_root)
+        env = gate_input_environment(repo_root)
         if matches(receipt, head):
             if clean_head(repo_root) != head:
                 sys.exit(
@@ -358,10 +418,14 @@ if __name__ == "__main__":
     arguments = sys.argv[1:]
     if (
         not arguments
-        or arguments[0] not in ("run", "suite", "check", "push")
-        or (arguments[0] != "suite" and len(arguments) != 1)
+        or arguments[0] not in ("run", "suite", "check", "push", "slot")
+        or (arguments[0] not in ("suite", "slot") and len(arguments) != 1)
+        or (arguments[0] == "slot" and len(arguments) < 2)
     ):
-        sys.exit("usage: local_gate_receipt.py run|suite|check|push")
+        sys.exit("usage: local_gate_receipt.py run|suite|check|push|slot <command>...")
+    if arguments[0] == "slot":
+        wrapped = slotted(arguments[1:])
+        os.execvp(wrapped[0], wrapped)
     try:
         sys.exit(main(arguments[0], arguments[1:]))
     except (OSError, subprocess.CalledProcessError, ElementTree.ParseError) as exc:

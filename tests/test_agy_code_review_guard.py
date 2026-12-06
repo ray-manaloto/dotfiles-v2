@@ -16,6 +16,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from stage1_research import ALTITUDE as ALTITUDE_
 from stage1_research import ROUTES as ROUTES_
 from stage1_research import research as stage1_research
 
@@ -896,6 +897,7 @@ def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, A
         "head": head,
         "reviewer": "independent",
         "research": _research(),
+        "verification_altitude": dict(ALTITUDE_),
         "rounds": [
             {"round": idx, "findings": findings}
             for idx, findings in enumerate(rounds, 1)
@@ -1295,6 +1297,7 @@ def test_stage1_the_migration_command_writes_a_report_that_records(repo: Path) -
     end = text.index("\n" + FENCE, start)
     data = json.loads(text[start:end])
     data["research"] = _research()
+    data["verification_altitude"] = dict(ALTITUDE_)
     report.write_text(text[:start] + json.dumps(data) + text[end:], encoding="utf-8")
     recorded = _cli(
         repo, "--record", "--review-report", printed.group(2), "--summary", "s"
@@ -1319,6 +1322,8 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     assert [e["route"] for e in data["research"]] == list(guard.STAGE1_RESEARCH_ROUTES)
     assert all(e["result"] == "TODO" for e in data["research"])
     data["research"] = _research()
+    assert data["verification_altitude"] == {"result": "TODO", "note": "TODO"}
+    data["verification_altitude"] = dict(ALTITUDE_)
     assert guard._check_findings_block("t.md", json.dumps(data), head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
 
@@ -1331,11 +1336,150 @@ def test_stage1_research_is_required_with_a_migration_message(repo: Path) -> Non
         _record(guard, repo, _report(data))
 
 
+@pytest.mark.parametrize(
+    ("altitude", "match"),
+    [
+        (
+            {"result": "TODO", "note": "TODO"},
+            r"verification_altitude: result, note still the TODO",
+        ),
+        (
+            {"result": "unit-tests-banned", "note": "x"},
+            r"verification_altitude\.result",
+        ),
+        ({"result": "checks-only", "note": ""}, r"verification_altitude\.note"),
+    ],
+)
+def test_stage1_verification_altitude_is_required_and_checked(
+    repo: Path, altitude: Any, match: str
+) -> None:
+    data = _block(_head(repo), [])
+    data["verification_altitude"] = altitude
+    with pytest.raises(RuntimeError, match=match):
+        _record(_load_guard(), repo, _report(data))
+
+
+def test_stage1_missing_verification_altitude_only_warns(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _block(_head(repo), [])
+    del data["verification_altitude"]
+    _record(_load_guard(), repo, _report(data))
+    assert "verification_altitude: missing" in capsys.readouterr().err
+
+
 def _research_fails(repo: Path, research: Any, match: str) -> None:
     data = _block(_head(repo), [])
     data["research"] = research
     with pytest.raises(RuntimeError, match=match):
         _record(_load_guard(), repo, _report(data))
+
+
+@pytest.mark.parametrize(
+    ("result", "note", "primary", "cli", "valid"),
+    [
+        ("failed", "Reddit HTTP 402", None, None, False),
+        ("used", "Degraded: Reddit HTTP 403", None, None, False),
+        ("used", "Degraded: GitHub rate limited", None, "used", False),
+        ("failed", "Reddit HTTP 402", "not-applicable", None, False),
+        ("failed", "Reddit HTTP 402", "not-applicable", "used", True),
+        ("failed", "Reddit HTTP 402", "no-hit", None, True),
+        ("used", "Degraded: Reddit HTTP 403", "used", None, True),
+        ("failed", "Reddit HTTP 402", "failed", "failed", True),
+        ("used", "Found relevant discussions", None, None, True),
+    ],
+)
+def test_last30days_browser_fallback(
+    repo: Path,
+    result: str,
+    note: str,
+    primary: str | None,
+    cli: str | None,
+    valid: bool,
+) -> None:
+    entries = _research(
+        last30days={"result": result, "query": "browser tools", "note": note}
+    )
+    for tool, outcome in (("browser-browse", primary), ("browser-agent-browser", cli)):
+        if outcome:
+            entries.append(
+                {
+                    "route": tool,
+                    "query": "Browser tools in the owner profile",
+                    "result": outcome,
+                    "note": {
+                        "failed": "Chrome connection prompt",
+                        "not-applicable": "Load blocker: harness cannot load MCP",
+                        "used": "Found related GitHub issues; see visit log",
+                        "no-hit": "No relevant results in the visited sources",
+                    }[outcome],
+                }
+            )
+    if valid:
+        data = _block(_head(repo), [])
+        data["research"] = entries
+        assert _record(_load_guard(), repo, _report(data))["open"] == 0
+    else:
+        _research_fails(repo, entries, "browser-")
+
+
+@pytest.mark.parametrize(
+    ("browse_result", "cli_first", "valid"),
+    [
+        ("used", False, True),
+        ("used", True, False),
+        ("not-applicable", False, True),
+        ("not-applicable", True, False),
+    ],
+)
+def test_degraded_research_browser_order(
+    repo: Path, browse_result: str, cli_first: bool, valid: bool
+) -> None:
+    entries = _research(
+        last30days={"result": "failed", "query": "browser tools", "note": "HTTP 402"}
+    )
+    browse = {
+        "route": "browser-browse",
+        "result": browse_result,
+        "query": "browser tools",
+        "note": "Load blocker: no MCP support"
+        if browse_result == "not-applicable"
+        else "Read issues",
+    }
+    cli = {
+        "route": "browser-agent-browser",
+        "result": "used",
+        "query": "browser tools",
+        "note": "Read PRs",
+    }
+    entries.extend([cli, browse] if cli_first else [browse, cli])
+    if valid:
+        data = _block(_head(repo), [])
+        data["research"] = entries
+        assert _record(_load_guard(), repo, _report(data))["open"] == 0
+    else:
+        _research_fails(repo, entries, "browser-browse first")
+
+
+@pytest.mark.parametrize("note", ["", "Used the CLI instead", "Load blocker:  "])
+def test_unattempted_browse_requires_its_own_load_blocker(
+    repo: Path, note: str
+) -> None:
+    entries = _research(
+        last30days={"result": "failed", "query": "topic", "note": "HTTP 402"}
+    )
+    entries.extend(
+        [
+            {"route": "browser-browse", "result": "not-applicable", "note": note},
+            {
+                "route": "browser-agent-browser",
+                "query": "topic",
+                "result": "used",
+                "note": "Read PRs",
+            },
+        ]
+    )
+    _research_fails(repo, entries, "browser-browse.*Load blocker")
 
 
 def test_stage1_research_gate_rules(repo: Path) -> None:

@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Apply the repository draft policy to Shipkit's direct PR calls."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def promote(gh, number, repo, view):
+    git = os.environ["DOTFILES_DRAFT_GIT"]
+    head = output(git, "rev-parse", "HEAD")
+    if head != os.environ["DOTFILES_DRAFT_HEAD"]:
+        raise ValueError("pr:ship: local HEAD moved before draft promotion")
+    # Shipkit waits for GitHub to return the pushed head and repeats pr view.
+    if view["headRefOid"] != head:
+        return
+    if (
+        view["isCrossRepository"]
+        or view["state"] != "OPEN"
+        or view["baseRefName"] != os.environ["DOTFILES_PR_BASE"]
+        or view["headRefName"] != output(git, "branch", "--show-current")
+        or view["autoMergeRequest"] is not None
+    ):
+        raise ValueError("pr:ship: draft PR identity or auto-merge state changed")
+    verifier = Path(__file__).resolve().parents[2] / "tasks/py/pr_ship_receipts.py"
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(verifier),
+            "--draft-receipt",
+            "--base",
+            view["baseRefName"],
+        ],
+        check=True,
+    )
+    if output(git, "rev-parse", "HEAD") != head:
+        raise ValueError("local HEAD moved during draft receipt verification")
+    subprocess.run(
+        [gh, "pr", "ready", number, "-R", repo], check=True, stdout=sys.stderr
+    )
+
+
+def main():
+    args = sys.argv[1:]
+    gh = os.environ["DOTFILES_DRAFT_GH"]
+    os.environ["PATH"] = os.pathsep.join(
+        directory
+        for directory in os.get_exec_path()
+        if directory != os.environ["DOTFILES_DRAFT_ADAPTER"]
+    )
+    if str(os.getppid()) == os.environ["DOTFILES_DRAFT_PARENT"]:
+        if args[:2] == ["pr", "create"]:
+            args.append("--draft")
+        elif (
+            len(args) == 7
+            and args[:2] == ["pr", "view"]
+            and args[3:4] == ["-R"]
+            and args[5:6] == ["--json"]
+        ):
+            view = json.loads(
+                output(gh, *args[:-1], args[-1] + ",isDraft,isCrossRepository")
+            )
+            draft = view.pop("isDraft")
+            if type(draft) is not bool or type(view["isCrossRepository"]) is not bool:
+                raise ValueError("gh returned no draft or repository identity")
+            if draft:
+                promote(gh, args[2], args[4], view)
+            view.pop("isCrossRepository")
+            sys.stdout.write(json.dumps(view) + "\n")
+            return
+    os.execv(gh, [gh, *args])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        sys.stderr.write(f"pr:ship: invalid draft promotion state: {exc}\n")
+        sys.exit(4)

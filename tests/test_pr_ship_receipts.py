@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from stage1_research import research
+from stage1_research import ALTITUDE, research
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,6 +118,7 @@ class Repo:
             "head": head,
             "reviewer": "test",
             "research": research(),
+            "verification_altitude": ALTITUDE,
             "rounds": [{"round": 1, "findings": findings}],
         }
         rel = f".planning/{PLAN}/reviews/stage1.md"
@@ -159,6 +160,266 @@ class Repo:
 @pytest.fixture
 def repo(tmp_path: Path) -> Repo:
     return Repo(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("source", "elapsed", "ready"),
+    [
+        ("missing", None, False),
+        ("agy", None, True),
+        ("agy-no-sha", None, False),
+        ("agy-short-sha", None, False),
+        ("agy-short-path", None, False),
+        ("agy-legacy", None, False),
+        ("agy-pending", None, False),
+        ("agy-merge", None, False),
+        ("agy-unreviewed", None, False),
+        ("claude", None, True),
+        ("shell", None, True),
+        ("stage1", None, False),
+        ("stage1", 1800, False),
+        ("stage1", 1801, True),
+    ],
+)
+def test_ship_creates_draft_and_promotes_only_reviewed_head(
+    repo, tmp_path, source, elapsed, ready
+):
+    repo.env["CODEX_THREAD_ID"] = "" if source in {"claude", "shell"} else "test-codex"
+    repo.env["CODEX_SESSION_ID"] = ""
+    head = repo.commit("README.md", "reviewed content")
+    repo.plan(EMPTY_TABLE)
+    if source != "missing":
+        report = Path(repo.report(head, None))
+        if source.startswith("agy"):
+            suffix = head[:8] if source in {"agy-short-path", "agy-legacy"} else head
+            pool_report = report.with_name(f"agy-stage1-{suffix}.md")
+            (repo.work / report).rename(repo.work / pool_report)
+            report = pool_report
+            if source != "agy-pending":
+                queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+                queue.mkdir(parents=True)
+                (queue / f"demo-{head[:8]}.result.json").write_text(
+                    json.dumps(
+                        {
+                            "verdict": "PASS",
+                            **(
+                                {}
+                                if source in {"agy-no-sha", "agy-legacy"}
+                                else {
+                                    "sha": head[:8]
+                                    if source == "agy-short-sha"
+                                    else head
+                                }
+                            ),
+                            "report": str(repo.work / report),
+                        }
+                    )
+                )
+        if source in {"agy-merge", "agy-unreviewed"}:
+            reviewed = head
+            if source == "agy-merge":
+                repo.git("switch", "main")
+                repo.commit("base.txt", "upstream change")
+                repo.git("push", "origin", "main")
+                repo.git("switch", "wt/demo")
+                repo.git("merge", "--no-edit", "origin/main")
+                head = repo.git("rev-parse", "HEAD")
+            else:
+                head = repo.commit("README.md", "unreviewed change")
+            path = repo.work / report
+            path.write_text(path.read_text().replace(reviewed, head))
+        summary = (
+            "round 1 clean"
+            if elapsed is None
+            else f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
+        )
+        repo.guard("--record", "--review-report", str(report), "--summary", summary)
+    calls = tmp_path / "gh.log"
+    gh = tmp_path / "gh"
+    view = {
+        "state": "OPEN",
+        "headRefName": "wt/demo",
+        "headRefOid": head,
+        "baseRefName": "main",
+        "autoMergeRequest": None,
+        "isDraft": True,
+        "isCrossRepository": False,
+    }
+    gh.write_text(
+        "#!/bin/sh\n"
+        + f'echo "$*" >> "{calls}"\n'
+        + f"""if [ "$2" = view ]; then echo '{json.dumps(view)}'; fi\n"""
+    )
+    gh.chmod(0o755)
+    shipkit = tmp_path / "shipkit"
+    shipkit.write_text("""#!/bin/sh
+set -eu
+if [ "$3" = --help ]; then echo --allow-docs-only-skips; exit 0; fi
+gh pr create -R org/repo --base main --head wt/demo --title test --body-file body
+gh pr view 9 -R org/repo --json state,url,headRefName,baseRefName,headRefOid,autoMergeRequest
+echo READY
+""")
+    shipkit.chmod(0o755)
+    result = subprocess.run(
+        [str(ROOT / "tasks/pr/ship")],
+        cwd=repo.work,
+        env={
+            **repo.env,
+            "CLAUDECODE": "1" if source == "claude" else "",
+            "PATH": f"{tmp_path}:{repo.env['PATH']}",
+            "DOTFILES_SHIPKIT_BIN": str(shipkit),
+        },
+        text=True,
+        capture_output=True,
+    )
+    commands = calls.read_text().splitlines()
+    assert commands[0].startswith("pr create ") and "--draft" in commands[0].split()
+    assert commands[1].startswith("pr view ")
+    assert commands[2:] == (["pr ready 9 -R org/repo"] if ready else [])
+    assert result.returncode == (0 if ready else 4), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("depleted", "engine", "record_head", "accepted"),
+    [
+        ({"agy": "2026-12-03T22:50:00Z"}, "codex", "current", True),
+        ({"codex": None}, "agy", "current", True),
+        ({"agy": None, "codex": None}, "claude", "current", True),
+        ({"agy": None}, "claude", "current", False),
+        ({"codex": None}, "codex", "current", False),
+        ({"agy": None}, "codex", "stale", False),
+        ({"agy": None}, "unspecified", "current", False),
+        ({"agy": "unknown"}, "codex", "current", False),
+        ({}, "claude", "current", False),
+    ],
+)
+def test_promotion_checks_depletion_record_and_review_engine(
+    repo, depleted, engine, record_head, accepted
+):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', f'"reviewer": "{engine}"')
+    )
+    repo.guard("--record", "--review-report", report, "--summary", "quota reroute")
+    queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    (queue / f"demo-{head[:8]}.result.json").write_text(
+        json.dumps(
+            {
+                "sha": head if record_head == "current" else "0" * 40,
+                "verdict": "REROUTED",
+                "reason": "quota-depleted",
+                "depleted": depleted,
+            }
+        )
+    )
+    repo.env["CODEX_THREAD_ID"] = "test-codex"
+    result = repo.gate("--draft-receipt")
+    assert result.returncode == (0 if accepted else 4), result.stderr
+
+
+@pytest.mark.parametrize("route", ["timeout", "quota"])
+@pytest.mark.parametrize("damage", ["none", "digest", "missing", "provenance"])
+def test_merge_revalidates_fallback_receipt(repo, route, damage):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', '"reviewer": "codex"')
+    )
+    repo.env["CODEX_THREAD_ID"] = "requester"
+    summary = "independent review"
+    if route == "timeout":
+        elapsed = 1800 if damage == "provenance" else 1801
+        summary = f"review:stage1 fallback: agy request unclaimed for {elapsed} seconds"
+    else:
+        # A fallback reviewer can record the verdict from a separate shell.
+        repo.env.pop("CODEX_THREAD_ID")
+        repo.env.pop("CODEX_SESSION_ID", None)
+        queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+        queue.mkdir(parents=True)
+        reroute = queue / f"demo-{head[:8]}.result.json"
+        reroute.write_text(
+            json.dumps(
+                {
+                    "sha": head,
+                    "verdict": "REROUTED",
+                    "reason": "quota-depleted",
+                    "depleted": {"agy": None},
+                }
+            )
+        )
+    repo.guard("--record", "--review-report", report, "--summary", summary)
+    if damage == "digest":
+        path.write_text(path.read_text() + "changed after recording")
+    elif damage == "missing":
+        path.unlink()
+    # The merger can be running outside the requesting harness.
+    elif route == "quota" and damage == "provenance":
+        reroute.unlink()
+    repo.env.pop("CODEX_THREAD_ID", None)
+    repo.env.pop("CODEX_SESSION_ID", None)
+    result = repo.gate("--merge-receipt", head)
+    assert result.returncode == (0 if damage == "none" else 4), result.stderr
+
+
+@pytest.mark.parametrize("change", ["missing", "changed"])
+def test_merge_requires_quota_record_accepted_at_promotion(repo, change):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', '"reviewer": "codex"')
+    )
+    repo.env.pop("CODEX_THREAD_ID", None)
+    repo.env.pop("CODEX_SESSION_ID", None)
+    repo.guard("--record", "--review-report", report, "--summary", "independent review")
+    queue = Path(repo.env["HOME"]) / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    reroute = queue / f"demo-{head[:8]}.result.json"
+    reroute.write_text(
+        json.dumps(
+            {
+                "verdict": "REROUTED",
+                "sha": head,
+                "reason": "quota-depleted",
+                "depleted": {"agy": None},
+            }
+        )
+    )
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
+    if change == "missing":
+        reroute.unlink()
+    else:
+        reroute.write_text(
+            reroute.read_text().replace("null", '"2026-12-08T10:14:03Z"')
+        )
+    assert repo.gate("--merge-receipt", head).returncode == 4
+
+
+def test_legacy_independent_named_engine_receipt_can_promote_and_merge(repo):
+    head = repo.commit("README.md", "reviewed")
+    repo.plan(EMPTY_TABLE)
+    report = repo.report(head, None)
+    path = repo.work / report
+    path.write_text(
+        path.read_text().replace('"reviewer": "test"', '"reviewer": "claude"')
+    )
+    repo.env.pop("CODEX_THREAD_ID", None)
+    repo.env.pop("CODEX_SESSION_ID", None)
+    repo.guard("--record", "--review-report", report, "--summary", "independent review")
+    ledger = repo.work / ".git/agy-code-review-receipt.json"
+    data = json.loads(ledger.read_text())
+    del data["receipts"][head]["review_report"]["pool_requested"]
+    ledger.write_text(json.dumps(data))
+    assert repo.gate("--draft-receipt").returncode == 0
+    assert repo.gate("--merge-receipt", head).returncode == 0
 
 
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
@@ -478,6 +739,8 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
         "pyproject.toml",
         "-n",
         "auto",
+        "--dist",
+        "worksteal",
         "tests/test_gate_slot.py",
         "-k",
         "grant",
@@ -514,6 +777,8 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
         "pyproject.toml",
         "-n",
         "auto",
+        "--dist",
+        "worksteal",
     ]
     assert not receipt.exists()
 
@@ -765,6 +1030,7 @@ def test_rerecord_hint_names_this_worktrees_plan_not_the_newest_receipt(
         "head": other_head,
         "reviewer": "test",
         "research": research(),
+        "verification_altitude": ALTITUDE,
         "rounds": [{"round": 1, "findings": []}],
     }
     report = f".planning/{OTHER_PLAN}/reviews/stage1.md"
@@ -990,3 +1256,23 @@ def test_unreviewed_commit_that_later_lands_on_origin_main_still_counts(
     mod = load_module("pr_ship_receipts")
     assert mod.unreviewed_commits(repo.work, head, unreviewed) == [unreviewed]
     assert mod.unreviewed_commits(repo.work, unreviewed, head) == ["<unknown>"]
+
+
+def test_push_check_runs_the_trusted_guard_not_the_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under dotfiles-sanctioned the receipt check must not execute an edited guard from the shipped worktree."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pr_ship_receipts_under_test", HELPER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    caller, trusted = tmp_path / "caller", tmp_path / "trusted"
+    for root, verdict in ((caller, 1), (trusted, 0)):
+        guard = root / mod.GUARD_REL
+        guard.parent.mkdir(parents=True)
+        guard.write_text(f"import sys\nsys.exit({verdict})\n")
+    assert mod.push_would_pass(caller, "wt/x", "a" * 40, "main") is False
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(trusted))
+    assert mod.push_would_pass(caller, "wt/x", "a" * 40, "main") is True

@@ -1,0 +1,218 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Publishes the hermetic apt mirror for APT::Snapshot (G26, D87): the only place that reads
+# snapshot.ubuntu.com for image builds.
+#
+# capture (per arch, native runners): `deps:apt-mirror capture` runs the image's real apt work against
+#   the pinned snapshot, keeps every .deb, then verifies the tree (signed InRelease -> index checksums ->
+#   .deb checksums). A cold build of docker/ubuntu/Dockerfile from that tree, with snapshot.ubuntu.com,
+#   archive.ubuntu.com and security.ubuntu.com blocked, proves the mirror is complete.
+# publish: checks the package is PRIVATE (a 404 fails: never create a package implicitly, since one first
+#   pushed by GITHUB_TOKEN from this public repository is created PUBLIC), pushes the multi-arch index
+#   ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:<APT::Snapshot>, checks PRIVATE again, and prints the
+#   `deps:apt-mirror pin --digest` line. Pinned by doctor apt-mirror-pin.
+name: apt-mirror
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref whose apt-snapshot.conf and configs to capture (default the caller's ref)
+        type: string
+        required: false
+        default: ''
+    outputs:
+      digest:
+        description: The published multi-arch index digest (sha256:...)
+        value: ${{ jobs.publish.outputs.digest }}
+
+permissions: {}
+
+concurrency:
+  group: apt-mirror-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror
+
+jobs:
+  capture:
+    name: Capture (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240  # the snapshot crawl took 74+ min, plus capture_retry backoff (retry.sh)
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Install the apt signature tools
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gnupg gpgv
+          gpgv --version | head -1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Set up mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        with:
+          version: 2026.12.2
+          cache: false
+          install: false
+
+      - name: Install locked global tools and project Python environment
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 mise deps uv
+
+      - name: Capture and verify the mirror
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: MISE_YES=1 mise run deps:apt-mirror capture --arch "${ARCH}" --out "${RUNNER_TEMP}/mirror/${ARCH}" </dev/null
+
+      # Completeness proof: a cold image build from the captured tree with every Ubuntu host blocked.
+      - name: Build the image from the mirror with the Ubuntu archives blocked
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker buildx build --progress plain --no-cache --platform "linux/${ARCH}" \
+            -f docker/ubuntu/Dockerfile \
+            --build-arg APT_MIRROR_IMAGE=apt-mirror-local \
+            --build-context "apt-mirror-local=${RUNNER_TEMP}/mirror/${ARCH}" \
+            --add-host snapshot.ubuntu.com:0.0.0.0 \
+            --add-host archive.ubuntu.com:0.0.0.0 \
+            --add-host security.ubuntu.com:0.0.0.0 \
+            --add-host ports.ubuntu.com:0.0.0.0 \
+            --output type=cacheonly . 2>&1 | tee "${RUNNER_TEMP}/build.log"
+          grep -F 'apt-sources: mirror file:/mirror/' "${RUNNER_TEMP}/build.log"
+          if grep -E 'apt-sources: (snapshot|cache) ' "${RUNNER_TEMP}/build.log"; then
+            echo "::error::an apt phase did not use the mirror"
+            exit 1
+          fi
+
+      - name: Upload the verified mirror
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: apt-mirror-${{ matrix.arch }}
+          path: ${{ runner.temp }}/mirror/${{ matrix.arch }}
+          include-hidden-files: true
+          if-no-files-found: error
+          # Public Ubuntu .debs. The package is private to keep it out of the public registry and
+          # never created implicitly, not because the contents are secret; keep the copy short-lived.
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: [capture]
+    # One publish at a time across every ref (the workflow-level group is per ref).
+    concurrency:
+      group: apt-mirror-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write  # push the mirror into the existing PRIVATE package
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Check apt mirror package visibility (before push)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I -B tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private
+
+      - name: Download the verified mirrors
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: apt-mirror-*
+          path: ${{ runner.temp }}/publish
+
+      - name: Check the downloaded trees against their SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/publish"
+          for arch in amd64 arm64; do
+            mv "apt-mirror-${arch}" "${arch}"
+            # Same modes as `deps:apt-mirror publish`, so a local seed and a CI publish build alike.
+            find "${arch}" -type d -exec chmod 0755 {} + && find "${arch}" -type f -exec chmod 0644 {} +
+            (cd "${arch}" && sha256sum --strict -c --quiet SHA256SUMS)
+            listed="$(wc -l < "${arch}/SHA256SUMS")"
+            present="$(find "${arch}" -type f ! -name SHA256SUMS | wc -l)"
+            [[ "${listed}" -eq "${present}" ]] || { echo "::error::${arch}: ${present} files but ${listed} sums"; exit 1; }
+          done
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push the mirror
+        id: push
+        run: |
+          set -euo pipefail
+          pin="$(sed -n 's/^APT::Snapshot "\([^"]*\)";$/\1/p' unix/home/.config/mise/assets/container/apt-snapshot.conf)"
+          [[ "${pin}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+          # The tag may be republished for the same APT::Snapshot (a package added to the image's
+          # configs needs a new mirror). Builds pin the digest, never the tag, so a republish changes
+          # nothing until a pull request pins its digest; the previous digest stays pullable.
+          epoch="$(date -u -d "${pin:0:4}-${pin:4:2}-${pin:6:2}T${pin:9:2}:${pin:11:2}:${pin:13:2}Z" +%s)"
+          SOURCE_DATE_EPOCH="${epoch}" docker buildx build --platform linux/amd64,linux/arm64 \
+            -f docker/apt-mirror/Dockerfile.publish --provenance=false --sbom=false \
+            --output "type=image,name=${MIRROR_PACKAGE}:${pin},push=true,rewrite-timestamp=true,oci-mediatypes=true" \
+            --metadata-file "${RUNNER_TEMP}/meta.json" "${RUNNER_TEMP}/publish"
+          digest="$(python3 -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "${RUNNER_TEMP}/meta.json")"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "${MIRROR_PACKAGE}:${pin}@${digest}"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "### apt mirror published"
+            echo
+            echo "\`${MIRROR_PACKAGE}:${pin}@${digest}\`"
+            echo
+            echo "Pin it: \`mise run deps:apt-mirror pin --digest ${digest}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Check apt mirror package visibility (after push)
+        if: ${{ always() && steps.push.conclusion != 'skipped' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! python3 -I -B tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PACKAGE}" --expect private; then
+            echo "::error::the apt mirror package is not private after the push; set it private now"
+            exit 1
+          fi

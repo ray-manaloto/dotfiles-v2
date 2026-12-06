@@ -1,0 +1,7 @@
+[Unit]
+Description=Shared resource budget for GitHub Actions containers
+
+[Slice]
+CPUQuota=1200%
+MemoryMax=32G
+MemorySwapMax=0

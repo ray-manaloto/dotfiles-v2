@@ -73,6 +73,23 @@ def git(cwd: Path, *cmd: str) -> str:
     ).stdout.strip()
 
 
+def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
+    report = wt / ".planning/PID/stage1.md"
+    report.write_text("independent Stage 1 review")
+    receipt = {
+        "commit_sha": sha,
+        "tree_sha": git(wt, "rev-parse", "HEAD^{tree}"),
+        "summary": "review:stage1 fallback: agy request unclaimed for 1801 seconds",
+        "review_report": {
+            "path": str(report.relative_to(wt)),
+            "sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+        },
+    }
+    (main / ".git/agy-code-review-receipt.json").write_text(
+        json.dumps({"receipts": {sha: receipt}})
+    )
+
+
 def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir(parents=True)
@@ -91,6 +108,7 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
         plan + ("| boom | fixed |\n" if plan_errors else "")
     )
     sha = git(wt, "rev-parse", "HEAD")
+    seed_review_receipt(main, wt, sha)
     fx = tmp_path / "fx"
     fx.mkdir()
     (tmp_path / "state").mkdir()
@@ -156,6 +174,9 @@ case "$*" in
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
   "api"*pulls/9) cat "$FX/premerge.json" ;;
+  "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
+  "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
+  "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
   "pr merge"*) : > "$FX/merged" ;;
@@ -214,6 +235,35 @@ def finish(f: Fx, *extra: str, sha: str = "", env: dict | None = None):
 
 
 NO_NEW = ("--no-new-proposals", "--reason", REASON)
+
+
+@pytest.mark.parametrize("binding", ["missing-sha", "short-sha", "short-path", "exact"])
+def test_merge_rechecks_pool_pass(tmp_path, binding):
+    f = make_fx(tmp_path)
+    home = tmp_path / "home"
+    queue = home / "dev/tmp/agy-review-queue"
+    queue.mkdir(parents=True)
+    suffix = f.sha[:8] if binding == "short-path" else f.sha
+    path = f.wt / f".planning/PID/reviews/agy-stage1-{suffix}.md"
+    path.parent.mkdir()
+    path.write_text("reviewed")
+    record = {"verdict": "PASS", "report": str(path)}
+    if binding != "missing-sha":
+        record["sha"] = f.sha[:8] if binding == "short-sha" else f.sha
+    (queue / f"fixture-{f.sha[:8]}.result.json").write_text(json.dumps(record))
+    receipt = {
+        "commit_sha": f.sha,
+        "tree_sha": git(f.wt, "rev-parse", "HEAD^{tree}"),
+        "review_report": {
+            "path": str(path.relative_to(f.wt)),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        },
+    }
+    (f.main / ".git/agy-code-review-receipt.json").write_text(
+        json.dumps({"receipts": {f.sha: receipt}})
+    )
+    result = finish(f, *NO_NEW, env=env_for(f, HOME=str(home)))
+    assert merged(f) == (binding == "exact"), result.stderr
 
 
 def merged(f: Fx) -> bool:
@@ -437,6 +487,7 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
     git(f.wt, "add", ".shipkit.toml")
     git(f.wt, "commit", "-qm", "declare CI")
     f.sha = git(f.wt, "rev-parse", "HEAD")
+    seed_review_receipt(f.main, f.wt, f.sha)
     view = json.loads((f.fx / "view.json").read_text())
     view.update(baseRefName=parent, headRefOid=f.sha)
     f.put("view.json", view)
@@ -624,8 +675,9 @@ def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
 def test_openai_missing_run_refuses_then_skip_works(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "OpenAI review missing" in r.stderr
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "OpenAI review missing" in r.stdout
+    assert "/dispatches" not in f.log()
     r = finish(f, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
     assert r.returncode == 0, r.stderr
 
@@ -635,7 +687,56 @@ def test_openai_run_for_other_sha_does_not_count(tmp_path):
     runs = json.loads((f.fx / "runs.json").read_text())
     runs["workflow_runs"][0]["head_sha"] = "d" * 40
     f.put("runs.json", runs)
-    assert "OpenAI review missing" in finish(f, *NO_NEW).stderr
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
+
+
+@pytest.mark.parametrize(
+    "existing",
+    ["none", "manual", "legacy", "automatic", "skipped", "skipped-and-manual", "saved"],
+)
+def test_finish_requests_only_missing_review(tmp_path, existing):
+    f = make_fx(tmp_path)
+    completed = {
+        "id": 81,
+        "status": "completed",
+        "conclusion": "success",
+        "head_branch": "main",
+        "display_title": f"OpenAI review PR 9 head {f.sha}",
+    }
+    if existing == "legacy":
+        completed["display_title"] = "Manual OpenAI review"
+    if existing != "automatic":
+        runs = (
+            [completed]
+            if existing in {"manual", "legacy", "skipped-and-manual"}
+            else []
+        )
+        if existing.startswith("skipped"):
+            runs.append(
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "skipped",
+                }
+            )
+        f.put("runs.json", {"workflow_runs": runs})
+        f.put(
+            "artifacts.json",
+            {"artifacts": [{"name": f"openai-review-manual-9-main-{f.sha}-empty"}]},
+        )
+    if existing == "saved":
+        (f.main / ".git" / f"pr-review-9-{f.sha}.run").write_text("81")
+    f.put("dispatch.json", {"workflow_run_id": 81})
+    f.put("dispatched-run.json", completed)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0, r.stderr
+    dispatch = existing in {"none", "skipped"}
+    assert f.log().count("/dispatches") == int(dispatch)
+    assert ("gh:watch-run" in f.log()) == (dispatch or existing == "saved")
+    if dispatch:
+        assert f"inputs[expected_head]={f.sha}" in f.log()
+        assert f.log().index("gh:watch-run") < f.log().index("pr merge")
 
 
 def test_openai_untriaged_artifact_needs_allow(tmp_path):
@@ -688,7 +789,7 @@ def test_openai_agent_instruction_markdown_is_still_reviewed(tmp_path):
     f.put(
         "view.json", {**view, "files": [{"path": "docs/a.md"}, {"path": "AGENTS.md"}]}
     )
-    assert "OpenAI review missing" in finish(f, *NO_NEW).stderr
+    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
 
 
 # ------------------------------------------------------------------ bot comments
@@ -985,14 +1086,35 @@ def test_script_no_longer_names_the_system_python():
     assert "DEFAULT_REPO" not in SCRIPT.read_text()
 
 
-def test_openai_partial_review_is_untriaged(tmp_path):
+@pytest.mark.parametrize(
+    ("section", "clean"),
+    [
+        ("**Not reviewed: 2 changed file(s) were skipped**", False),
+        (
+            "### Skipped files (1)\n\n<pre>\nuv.lock (generated-or-lockfile)\n</pre>",
+            True,
+        ),
+        (
+            "### Skipped files (2)\n\n<pre>\nuv.lock (generated-or-lockfile)\nsource.py (missing-patch)\n</pre>",
+            False,
+        ),
+        (
+            "### Skipped files (2)\n\n<pre>\nuv.lock (generated-or-lockfile)\n</pre>",
+            False,
+        ),
+    ],
+)
+def test_openai_partial_review_is_untriaged(tmp_path, section, clean):
     f = make_fx(tmp_path)
     f.put(
         "issues.json",
-        [advisory(f.sha, [], "\n**Not reviewed: 2 changed file(s) were skipped**")],
+        [advisory(f.sha, [], "\n" + section)],
     )
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "partial review" in r.stderr and not merged(f)
+    if clean:
+        assert r.returncode == 0 and merged(f), r.stderr
+    else:
+        assert r.returncode == 1 and "partial review" in r.stderr and not merged(f)
 
 
 def test_openai_ready_artifact_without_shown_findings_is_untriaged(tmp_path):
@@ -1023,8 +1145,8 @@ def test_openai_artifact_from_another_pr_does_not_satisfy_the_gate(tmp_path):
         {"artifacts": [{"name": f"openai-review-auto-88-main-{f.sha}-empty"}]},
     )
     f.put("issues.json", [])
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "missing" in r.stderr and not merged(f)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "OpenAI review missing" in r.stdout and not merged(f)
 
 
 def test_openai_run_listing_another_pr_is_ignored(tmp_path):
@@ -1044,8 +1166,8 @@ def test_openai_run_listing_another_pr_is_ignored(tmp_path):
             ]
         },
     )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "no openai-pr-review.yml run" in r.stderr
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "no openai-pr-review.yml run" in r.stdout
     assert not merged(f)
 
 
@@ -1103,3 +1225,23 @@ def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
     assert "pr merge" not in f.log()
     assert "learn:record-review" not in f.log()
     assert "mise run pr:land" not in f.log()
+
+
+def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
+    args = type(
+        "A",
+        (),
+        {
+            "pr": 564,
+            "sha": "b" * 40,
+            "skip_openai_review": False,
+            "openai_review_reason": "",
+            "allow_openai_findings": False,
+        },
+    )()
+    with pytest.raises(pf.Fail) as err:
+        pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
+    assert (
+        "dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
+        f"-f expected_head={'b' * 40}" in str(err.value)
+    )
