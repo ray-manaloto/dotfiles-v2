@@ -12,7 +12,11 @@ set -uo pipefail
 
 here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
 reflection="${CPP_SMOKE_REFLECTION:-${here}/reflection}"
-work="$(mktemp -d)"
+work="$(mktemp -d)" || {
+	echo "cpp:smoke: FAIL scratch (mktemp -d failed)" >&2
+	echo "cpp:smoke: NOT READY (failed: scratch)"
+	exit 1
+}
 trap 'rm -rf -- "${work}"' EXIT
 
 # Same hermetic compiler environment cpp:reflection uses: the packaged drivers find their own headers and runtimes.
