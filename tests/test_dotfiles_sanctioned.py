@@ -519,3 +519,139 @@ def test_shim_refuses_a_second_root_after_the_subcommand(
         )
         assert result.returncode == 2 and "after the subcommand" in result.stderr
         assert "ran" not in result.stdout
+
+
+def _gate_module():
+    import importlib.util
+
+    path = REPO / "tasks/py/local_gate_receipt.py"
+    spec = importlib.util.spec_from_file_location("local_gate_receipt_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _real_mise() -> str:
+    import shutil
+
+    found = shutil.which("mise")
+    if not found:
+        pytest.skip("no mise on PATH")
+    return found
+
+
+def test_gates_see_the_caller_config_but_keep_the_trusted_launcher_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = ds.build_env(
+        tmp_path / "export", "/usr/local/bin/mise", tmp_path / "wt", tmp_path
+    )
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    assert os.environ["MISE_IGNORED_CONFIG_PATHS"] == str(tmp_path / "wt")
+    _gate_module().show_caller_config()
+    assert "MISE_IGNORED_CONFIG_PATHS" not in os.environ
+    for kept in (
+        "DOTFILES_TRUSTED_ROOT",
+        "DOTFILES_REAL_MISE",
+        "DOTFILES_CALLER_DIR",
+        "MISE_TRUSTED_CONFIG_PATHS",
+    ):
+        assert os.environ[kept] == env[kept]
+
+
+def test_py_deps_finds_the_callers_deps_provider_once_the_gate_shows_its_config(
+    tmp_path: Path,
+) -> None:
+    # Red-to-green for the `Provider 'uv' not found` failure of hk py-deps under the launcher.
+    mise = _real_mise()
+    caller = tmp_path / "wt"
+    caller.mkdir()
+    (caller / "mise.toml").write_text("[deps.uv]\n", encoding="utf-8")
+    export = tmp_path / "export"
+    export.mkdir()
+    base = ds.build_env(export, mise, caller, tmp_path)
+    base["PATH"] = os.environ["PATH"]
+    base["MISE_TRUSTED_CONFIG_PATHS"] = f"{export}:{caller}"
+    base["MISE_DATA_DIR"] = str(tmp_path / "data")
+    base["MISE_AUTO_INSTALL"] = "0"
+    deps = [mise, "deps", "uv", "--explain"]
+
+    def run(env: dict[str, str]) -> str:
+        proc = subprocess.run(
+            deps, cwd=caller, env=env, capture_output=True, text=True, check=False
+        )
+        return proc.stdout + proc.stderr
+
+    assert "Provider 'uv' not found" in run(
+        base
+    )  # red: the launcher hides the caller config
+    shown = dict(base)
+    shown.pop("MISE_IGNORED_CONFIG_PATHS")  # what show_caller_config does to os.environ
+    assert "Provider 'uv' not found" not in run(shown)  # green
+
+
+def test_showing_the_caller_config_cannot_redirect_a_nested_run(tmp_path: Path) -> None:
+    mise = _real_mise()
+    caller = tmp_path / "wt"
+    export = tmp_path / "export"
+    for root, word in ((caller, "CALLER"), (export, "TRUSTED")):
+        root.mkdir()
+        (root / "mise.toml").write_text(
+            f'[tasks."probe:x"]\nrun = "echo {word}"\n', encoding="utf-8"
+        )
+    env = {
+        "PATH": f"/usr/bin:/bin:{Path(mise).parent}",
+        "HOME": str(tmp_path),
+        "MISE_DATA_DIR": str(tmp_path / "data"),
+        "MISE_TRUSTED_CONFIG_PATHS": f"{export}:{caller}",
+        "DOTFILES_REAL_MISE": mise,
+        "DOTFILES_TRUSTED_ROOT": str(export),
+        "DOTFILES_CALLER_DIR": str(caller),
+    }  # no MISE_IGNORED_CONFIG_PATHS: the caller config is fully visible
+    for argv in (
+        ["run", "probe:x"],
+        ["probe:x"],
+        ["-C", str(caller), "run", "probe:x"],
+    ):
+        proc = subprocess.run(
+            [str(SHIM), *argv],
+            cwd=caller,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert "CALLER" not in proc.stdout, argv
+        assert proc.stdout.strip() == "TRUSTED" or proc.returncode != 0, argv
+
+
+def test_every_gate_entry_point_drops_the_ignored_config_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _gate_module()
+    monkeypatch.setenv("MISE_IGNORED_CONFIG_PATHS", str(tmp_path))
+    seen: dict[str, str | None] = {}
+    monkeypatch.setattr(module, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module, "scrub_git_environment", lambda: None)
+    monkeypatch.setattr(
+        module,
+        "run_gates",
+        lambda *a: (
+            seen.setdefault("run", os.environ.get("MISE_IGNORED_CONFIG_PATHS")) or 0
+        ),
+    )
+    assert module.main("run") == 0
+    assert seen["run"] is None  # red if main() stops dropping the variable
+    monkeypatch.setattr(module, "validate_mutable_hk_inputs", lambda *a: None)
+    monkeypatch.setattr(module, "validate_hk_plan", lambda *a: None)
+    source = {"MISE_IGNORED_CONFIG_PATHS": "x", "PATH": "/usr/bin"}
+    assert "MISE_IGNORED_CONFIG_PATHS" not in module.gate_input_environment(
+        tmp_path, source
+    )
+    text = (REPO / "tasks/py/local_gate_receipt.py").read_text(encoding="utf-8")
+    main_block = text.split('if __name__ == "__main__":')[1]
+    assert main_block.index("show_caller_config()") < main_block.index(
+        'if arguments[0] == "slot":'
+    )
