@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/ready_table_policy.schema.json",
+  "title": "ReadyTablePolicy",
+  "type": "object",
+  "description": "unix/home/.config/mise/assets/ready-table-policy.json: how the cpp-ready-table doctor row treats a red table.",
+  "additionalProperties": false,
+  "required": ["$schema", "doctor_mode", "max_receipt_age_hours", "max_snapshot_age_hours"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "doctor_mode": {
+      "type": "string",
+      "description": "warn prints a WARN line per red cell and passes; fail also exits 1. Flip to fail when the plan's table is green.",
+      "enum": ["warn", "fail"]
+    },
+    "max_receipt_age_hours": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "A stored cpp:guest-accept receipt older than this reads as stale."
+    },
+    "max_snapshot_age_hours": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "A stored ready:table snapshot older than this is reported by the doctor row as stale."
+    },
+    "snapshot": {
+      "type": ["string", "null"],
+      "default": null,
+      "description": "Snapshot path relative to the repo root. Null reads the state-dir snapshot; only the doctor canary sets it."
+    }
+  }
+}
