@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -119,6 +120,28 @@ def test_smoke_row_passes_on_ready_and_ships_reflection_text(tmp_path: Path) -> 
 
     assert "PASS  mac-host  cpp:smoke: READY" in result.stdout
     assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+def test_smoke_row_aborts_before_any_write_when_mktemp_fails(tmp_path: Path) -> None:
+    sentinel = tmp_path / "smoke-ran"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    script = _smoke_script(tmp_path, f'touch "{sentinel}"\necho "cpp:smoke: READY"\n')
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "mktemp").write_text(
+        f"#!/bin/sh\necho {scratch}\nexit 1\n", encoding="utf-8"
+    )
+    (fake / "mktemp").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+
+    result = subprocess.run(
+        ["bash", str(script)], capture_output=True, text=True, env=env, timeout=15
+    )
+
+    assert not sentinel.exists()
+    assert "PASS" not in result.stdout
+    assert list(scratch.iterdir()) == []
 
 
 def test_smoke_row_removes_its_scratch_directory(tmp_path: Path) -> None:

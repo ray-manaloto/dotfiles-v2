@@ -31,6 +31,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
@@ -71,6 +72,17 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 ARGV_PY = r"""
 import os, re
 root = os.environ.get("ARGV_PROC", "/proc")
+# Guests run with --pid host, so /proc lists the HOST's processes too. ARGV_SCOPE=cgroup keeps only processes in
+# this exec's own cgroup (docker places an exec in its container's cgroup); no usable cgroup fails closed.
+scope = None
+if os.environ.get("ARGV_SCOPE") == "cgroup":
+    try:
+        with open(os.path.join(root, "self", "cgroup")) as fh:
+            scope = fh.read().strip()
+    except OSError:
+        scope = ""
+    if not scope or any(ln.rsplit(":", 1)[-1] == "/" for ln in scope.splitlines()):
+        raise SystemExit(3)
 ok = re.compile(r"[A-Za-z0-9._:-]{1,32}")
 bad = re.compile(r"(?i)(gh[pousr]_|github_pat_|sk-|xox[a-z]-|akia|eyj|token|secret|bearer)")
 def safe(v):
@@ -79,6 +91,10 @@ for d in os.listdir(root):
     if not d.isdigit():
         continue
     try:
+        if scope is not None:
+            with open(os.path.join(root, d, "cgroup")) as fh:
+                if fh.read().strip() != scope:
+                    continue
         with open(os.path.join(root, d, "cmdline"), "rb") as fh:
             argv = fh.read().decode("utf-8", "replace").split("\0")
     except OSError:
@@ -391,6 +407,31 @@ def cpp_cell(
         f"{task} READY ({len(receipt['steps'])} steps) {age // 60}m ago",
         age,
     )
+
+
+def parse_accept_result(text: str) -> tuple[list[dict[str, Any]], bool, str]:
+    """(steps, ready, tested sha) from guest-accept's result file; anything off-shape reads as not ready."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return [], False, ""
+    if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
+        return [], False, ""
+    steps: list[dict[str, Any]] = []
+    for item in data["steps"]:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("id"), str)
+            or not re.fullmatch(r"[a-z-]+", item["id"])
+            or not isinstance(item.get("passed"), bool)
+        ):
+            return [], False, ""
+        steps.append({"id": item["id"], "passed": item["passed"]})
+    sha = data.get("tested_sha")
+    ready = (
+        data.get("ready") is True and bool(steps) and all(s["passed"] for s in steps)
+    )
+    return steps, ready, sha if isinstance(sha, str) else ""
 
 
 def parse_guest_accept(text: str) -> tuple[list[dict[str, Any]], bool]:
@@ -750,6 +791,8 @@ def probe_target(
             [
                 *ls.docker_target(name),
                 "exec",
+                "-e",
+                "ARGV_SCOPE=cgroup",
                 CONTAINER_NAME if kind == "container" else name,
                 "python3",
                 "-I",
@@ -915,7 +958,7 @@ def smoke_script(root: Path) -> str:
         return f"cat >\"${{d}}/{name}\" <<'{tag}'\n{body}\n{tag}\n"
 
     return (
-        'd="$(mktemp -d)"\n'
+        'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\n'
         + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
         + file_part("smoke", "CPP_SMOKE_TASK_EOF")
         + 'CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\n'
@@ -1080,36 +1123,31 @@ def refresh_locked(args: argparse.Namespace) -> int:
     ]
     if not args.sync:
         cmd.append("--no-sync")
-    sys.stderr.write(f"ready:table: running {' '.join(cmd[3:])}\n")
-    rc, out, err = run(cmd, timeout=3600)
+    # Steps, verdict and tested sha come back through a file in a private directory only this process and the
+    # acceptance script can write; project check output (which reaches stdout) is never parsed for them.
+    with tempfile.TemporaryDirectory(prefix="ready-accept-") as scratch:
+        result_file = Path(scratch) / "result.json"
+        cmd += ["--result-file", str(result_file)]
+        sys.stderr.write(f"ready:table: running {' '.join(cmd[3:])}\n")
+        rc, out, err = run(cmd, timeout=3600)
+        try:
+            result_text = result_file.read_text(encoding="utf-8")
+        except OSError:
+            result_text = ""
     sys.stderr.write(out + err)
-    steps, ready = parse_guest_accept(out + err)
-    # --sync may move the guest's /project; the receipt must name the sha that was accepted, read afterwards.
-    rc_h, head_after, _ = run(
-        [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
-    )
-    if rc_h != 0 or not HEX40.match(head_after.strip()):
+    steps, ready, reported = parse_accept_result(result_text)
+    # Stamp only the sha cpp:guest-accept itself reports it tested (it reads /project before and after its
+    # checks and prints one only when they agree). Without one, or without a match on a --no-sync run, the
+    # receipt keeps the pre-run sha and is never READY: a moved or unreported HEAD must not look checked.
+    stamped = reported if HEX40.match(reported) else None
+    if stamped is None or (not args.sync and stamped != head.strip()):
         sys.stderr.write(
-            "ready:table: cannot re-read the guest's /project HEAD after the acceptance; no receipt stored\n"
-        )
-        return 2
-    # Stamp only a HEAD that held still. Without --sync it must equal the sha read before the acceptance; with
-    # --sync the sync itself may move it, so two consecutive reads after the acceptance must agree. Otherwise
-    # the receipt names the old sha (the guest has moved on, so the cell reads stale) and is never READY.
-    if args.sync:
-        rc_h2, again, _ = run(
-            [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
-        )
-        stable = rc_h2 == 0 and again.strip() == head_after.strip()
-    else:
-        stable = head_after.strip() == head.strip()
-    if stable:
-        head = head_after
-    else:
-        sys.stderr.write(
-            "ready:table: the guest's /project HEAD moved during the acceptance; storing a stale receipt\n"
+            "ready:table: acceptance did not report a stable tested sha matching this run; storing a not-ready receipt\n"
         )
         ready = False
+        head = head.strip()
+    else:
+        head = stamped
     now = time.time_ns()
     receipt = {
         "version": 1,
