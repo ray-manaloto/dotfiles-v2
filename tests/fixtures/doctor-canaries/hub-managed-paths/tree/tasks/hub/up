@@ -1,0 +1,1 @@
+ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"

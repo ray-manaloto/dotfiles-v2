@@ -1767,6 +1767,74 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+_HUB_WRITER_RE = re.compile(
+    r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
+    r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s(?:-[oO]|--output(?:-document)?)\b|\bof="
+    r"|>>?\s*[\"']?(?:\S*\.local/bin/|\$)"
+)
+
+
+def check_hub_managed_paths(repo_root: Path) -> list[str]:
+    """A hub installer under tasks/hub/ must not write a ~/.local/bin path that [dotfiles] manages."""
+    managed: set[str] = set()
+    errors: list[str] = []
+    for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
+        try:
+            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        except OSError, tomllib.TOMLDecodeError, UnicodeDecodeError:
+            errors.append(
+                f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
+            )
+            continue
+        for target in data.get("dotfiles", {}):
+            if isinstance(target, str) and target.startswith("~/.local/bin/"):
+                managed.add(target.rsplit("/", 1)[1])
+    if not managed:
+        errors.append(
+            "hub-managed-paths: no ~/.local/bin entries under [dotfiles] in unix/home/.config/mise/config*.toml"
+        )
+    hub_dir = repo_root / "tasks/hub"
+    if not hub_dir.is_dir():
+        errors.append("hub-managed-paths: tasks/hub is missing")
+        return errors
+    for script in sorted(p for p in hub_dir.rglob("*") if p.is_file()):
+        try:
+            lines = script.read_text(encoding="utf-8").splitlines()
+        except OSError, UnicodeDecodeError:
+            errors.append(
+                f"hub-managed-paths: cannot read {script.relative_to(repo_root)}"
+            )
+            continue
+        # Variables the script points at a managed path (av_bin="${HOME}/.local/bin/agentsview").
+        aliases: dict[str, str] = {}
+        for line in lines:
+            m = re.match(
+                r"\s*(?:(?:local|readonly|declare|export)\s+)?(\w+)=[\"']?[^\"'\s]*\.local/bin/([\w.-]+)[\"']?\s*$",
+                line,
+            )
+            if m and m.group(2) in managed:
+                aliases[m.group(1)] = m.group(2)
+        for lineno, line in enumerate(lines, 1):
+            if line.lstrip().startswith("#") or not _HUB_WRITER_RE.search(line):
+                continue
+            hits = {
+                name
+                for name in managed
+                if re.search(rf"\.local/bin/{re.escape(name)}(?![\w.-])", line)
+            }
+            hits |= {
+                name
+                for var, name in aliases.items()
+                if re.search(rf"\$\{{?{var}\b", line)
+            }
+            for name in sorted(hits):
+                errors.append(
+                    f"hub-managed-paths: {script.relative_to(repo_root)}:{lineno} writes ~/.local/bin/{name}, "
+                    "a [dotfiles]-managed path (mise dot apply is its only writer)"
+                )
+    return errors
+
+
 _IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
 _IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
 _IMAGE_EXPORT_IF = (
@@ -9142,6 +9210,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("hub-managed-paths")
     sub.add_parser("image-build-cache")
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
@@ -9252,6 +9321,12 @@ def main(argv: list[str] | None = None) -> int:
         if not warnings:
             sys.stdout.write(f"roadmap-drift: {msg}\n")
         return 0
+    if args.cmd == "hub-managed-paths":
+        return _report(
+            "hub-managed-paths",
+            check_hub_managed_paths(repo_root),
+            "hub installers leave [dotfiles]-managed ~/.local/bin paths alone",
+        )
     if args.cmd == "dockerignore-secret-guard":
         return _report(
             "dockerignore-secret-guard",
