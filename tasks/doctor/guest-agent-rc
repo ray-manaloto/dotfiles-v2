@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Fail when a project guest runs a Claude session that other agents and the Claude app cannot reach.
+
+For every registered `proj-*` guest on pc, lists the live interactive Claude sessions (from
+`~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`) and reports whether each started with
+`--remote-control` and holds a Remote Control bridge. A guest with no live agent is ok: the row only
+fails on a reachable-by-nobody agent (launched by hand without `--remote-control`, or Remote Control
+refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc`.
+"""
+
+import re
+import shlex
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+
+INVENTORY = """
+set -eu
+cd "$HOME/.local/state/agent-secrets"
+test -r . && test -x . || exit 1
+for dir in */; do
+    test -d "$dir" || continue
+    test -f "${dir}repo" || continue
+    printf '%s\\n' "${dir%/}"
+done
+"""
+# One line per live interactive session: `<name>|<rc flag yes/no>|<bridge yes/no>`.
+PROBE = r"""
+import json, glob, os
+for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), key=lambda p: p):
+    try:
+        data = json.load(open(path))
+        pid = int(data["pid"])
+        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+    except (OSError, ValueError, KeyError):
+        continue
+    if data.get("kind") != "interactive" or b"claude" not in argv[0]:
+        continue
+    flag = "yes" if any(a == b"--remote-control" or a.startswith(b"--remote-control=") for a in argv) else "no"
+    bridge = "yes" if data.get("bridgeSessionId") else "no"
+    name = str(data.get("name") or "unnamed").replace("|", "_")
+    print(f"agent|{name}|{flag}|{bridge}")
+"""
+
+
+def output(command: list[str]) -> str:
+    return subprocess.run(
+        command, capture_output=True, text=True, timeout=30, check=True
+    ).stdout
+
+
+def judge(report: str) -> tuple[str, list[str]]:
+    """Return (summary, problems) for a probe report; no problems means every live agent is reachable."""
+    agents = [
+        line.split("|") for line in report.splitlines() if line.startswith("agent|")
+    ]
+    if not agents:
+        return "no live agent", []
+    summary, problems = [], []
+    for _, name, flag, bridge in agents:
+        if flag != "yes":
+            problems.append(
+                f"agent {name!r} runs without --remote-control (unreachable): relaunch with container:rc"
+            )
+        elif bridge != "yes":
+            problems.append(
+                f"agent {name!r} has --remote-control but no Remote Control bridge: needs the owner's full-scope claude.ai login in this guest"
+            )
+        else:
+            summary.append(f"agent {name!r} registered for remote control")
+    return "; ".join(summary) or "no reachable agent", problems
+
+
+def inspect_guest(name: str) -> tuple[str, str, list[str]]:
+    command = [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
+        shlex.join(["docker", "exec", "-u", "dev", name, "python3", "-c", PROBE]),
+    ]  # fmt: skip
+    try:
+        summary, problems = judge(output(command))
+        return name, summary, problems
+    except PROBE_ERRORS as error:
+        return name, "", [f"probe failed: {type(error).__name__}"]
+
+
+def main() -> int:
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    try:
+        names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
+    except PROBE_ERRORS:
+        sys.stdout.write("pc registration inventory unavailable\n")
+        return 1
+    guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    failed = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for name, summary, problems in pool.map(inspect_guest, guests):
+            sys.stdout.write(
+                f"{name}: {'; '.join(problems) if problems else summary}\n"
+            )
+            failed += bool(problems)
+    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
