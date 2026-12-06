@@ -59,12 +59,42 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
 # script on stdin, and no value of the environment or of a credential is ever printed.
-# Container-scoped argv with real boundaries: the container's own /proc, one hex line per process.
-ARGV_SCRIPT = (
-    "for f in /proc/[0-9]*/cmdline; do "
-    'h="$(od -An -v -tx1 "$f" </dev/null 2>/dev/null | tr -d \' \\n\')"; '
-    '[ -n "$h" ] && echo "hex:$h"; done; true'
-)
+# Runs INSIDE the guest (its own /proc). It never prints raw argv: only processes whose argv[0] basename is
+# `claude`, reduced to the remote-control flags and a sanitized --name value, then a closing `probe:ok` line.
+ARGV_PY = r"""
+import os, re
+root = os.environ.get("ARGV_PROC", "/proc")
+ok = re.compile(r"[A-Za-z0-9._:-]{1,32}")
+bad = re.compile(r"(?i)(gh[pousr]_|github_pat_|sk-|xox[a-z]-|akia|eyj|token|secret|bearer)")
+def safe(v):
+    return v if ok.fullmatch(v) and not bad.search(v) else "registered"
+for d in os.listdir(root):
+    if not d.isdigit():
+        continue
+    try:
+        with open(os.path.join(root, d, "cmdline"), "rb") as fh:
+            argv = fh.read().decode("utf-8", "replace").split("\0")
+    except OSError:
+        continue
+    if argv and argv[-1] == "":
+        argv.pop()
+    if not argv or os.path.basename(argv[0]) != "claude":
+        continue
+    out = []
+    for i, t in enumerate(argv[1:], 1):
+        if t == "--":
+            break
+        if t in ("--remote-control", "--rc") or (t == "remote-control" and i == 1):
+            out.append(t)
+        elif t.startswith(("--remote-control=", "--rc=")):
+            out.append("--rc=" + safe(t.split("=", 1)[1]))
+        elif t == "--name" and i + 1 < len(argv):
+            out.append("--name=" + safe(argv[i + 1]))
+        elif t.startswith("--name="):
+            out.append("--name=" + safe(t[7:]))
+    print(" ".join(["claude", *out]))
+print("probe:ok")
+"""
 PROBE_SCRIPT = r"""
 p() { printf '@@p:%s=%s\n' "$1" "$2"; }
 if [ -x "$HOME/.local/bin/dotfiles-sanctioned" ]; then p launcher ok; else p launcher missing; fi
@@ -83,13 +113,10 @@ else
 fi
 if [ -f /project/CMakePresets.json ]; then p presets yes; elif [ -d /project ]; then p presets no; else p presets unknown; fi
 p project_head "$(git -C /project rev-parse HEAD </dev/null 2>/dev/null)"
-if [ "$PS_MODE" = 1 ] && [ -r /proc/self/cmdline ]; then
-  for f in /proc/[0-9]*/cmdline; do
-    h="$(od -An -v -tx1 "$f" </dev/null 2>/dev/null | tr -d ' \n')"
-    [ -n "$h" ] && printf '@@p:ps=hex:%s\n' "$h"
-  done
+if [ "$PS_MODE" = 1 ] && [ -r /proc/self/cmdline ] && command -v python3 >/dev/null 2>&1; then
+  python3 -I -c "$ARGV_PY" </dev/null 2>/dev/null | sed -n 's/^\(claude.*\)$/@@p:ps=\1/p'
 elif [ "$PS_MODE" = 1 ]; then
-  ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] == "claude") print "@@p:ps=" $0 }'
+  ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] != "claude") next; o = "claude"; for (i = 2; i <= NF; i++) { t = $i; if (t == "--") break; if (t == "--remote-control" || t == "--rc" || (t == "remote-control" && i == 2)) o = o " " t; else if (t == "--name" && i < NF) { v = $(i + 1); if (v !~ /^[A-Za-z0-9._:-]+$/ || length(v) > 32 || tolower(v) ~ /(gh[pousr]_|github_pat_|sk-|xox|akia|eyj|token|secret|bearer)/) v = "registered"; o = o " --name=" v } else if (t ~ /^--(remote-control|rc|name)=/) { split(t, kv, "="); v = kv[2]; if (v !~ /^[A-Za-z0-9._:-]+$/ || length(v) > 32 || tolower(v) ~ /(gh[pousr]_|github_pat_|sk-|xox|akia|eyj|token|secret|bearer)/) v = "registered"; o = o " " kv[1] "=" v } } print "@@p:ps=" o }'
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
@@ -147,19 +174,9 @@ def remote_control_sessions(lines: list[str]) -> list[str]:
     """
     found: list[str] = []
     for line in lines:
-        if line.startswith("hex:"):
-            # Exact argv from /proc/<pid>/cmdline (NUL-separated): a prompt stays ONE element.
-            try:
-                raw = bytes.fromhex(line[4:].strip())
-            except ValueError:
-                continue
-            tokens = raw.decode("utf-8", "replace").split("\0")
-            if tokens and tokens[-1] == "":
-                tokens.pop()
-        else:
-            tokens = line.split()
-            if tokens and tokens[0].isdigit():
-                tokens = tokens[1:]
+        tokens = line.split()
+        if tokens and tokens[0].isdigit():
+            tokens = tokens[1:]
         if not tokens or tokens[0].rsplit("/", 1)[-1] != "claude":
             continue
         registered = False
@@ -652,7 +669,7 @@ def probe_target(
     started = time.monotonic()
     guest = kind in ("container", "project")
     prelude = (
-        f"GH_MODE={'lease' if guest else 'host'}\nPS_MODE={0 if guest else 1}\n"
+        f"GH_MODE={'lease' if guest else 'host'}\nPS_MODE={0 if guest else 1}\nARGV_PY={shlex.quote(ARGV_PY)}\n"
         f"DOCTOR_DIR={ {'mac': shlex.quote(str(root)), 'pc': '$HOME/dev/dotfiles-v2', 'vm': '$HOME/dev/dotfiles-v2'}.get(name, '/workspace') }\n"
     )
     rc, out, err = run(transport(name, kind, root), prelude + PROBE_SCRIPT)
@@ -676,9 +693,10 @@ def probe_target(
                 *ls.docker_target(name),
                 "exec",
                 CONTAINER_NAME if kind == "container" else name,
-                "sh",
+                "python3",
+                "-I",
                 "-c",
-                ARGV_SCRIPT,
+                ARGV_PY,
             ],
             timeout=60,
         )
@@ -687,10 +705,11 @@ def probe_target(
             reach = cell(
                 "error", f"argv probe failed (rc {rc2}): {err2.strip()[-120:]}"
             )
-        elif not any(x.startswith("hex:") for x in top.splitlines()):
-            # the probe's own sh always has a /proc entry; none means od/tr/proc is unusable: fail closed
+        elif "probe:ok" not in top.splitlines():
+            # the guest script prints probe:ok last; anything else (no python3, no /proc) fails closed
             reach = cell(
-                "error", "argv probe returned no process (od, tr or /proc unusable)"
+                "error",
+                "argv probe did not complete (python3 or /proc unusable in the guest)",
             )
         else:
             reach = reach_cell(kind, remote_control_sessions(top.splitlines()), None)
@@ -811,6 +830,24 @@ def cmd_table(args: argparse.Namespace) -> int:
 
 
 def cmd_refresh(args: argparse.Namespace) -> int:
+    """One refresh per target at a time: overlapping runs could stamp a newer HEAD after a partial check."""
+    import fcntl
+
+    lock_dir = state_dir() / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(args.refresh))
+    with open(lock_dir / f"{name}.lock", "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.stderr.write(
+                f"ready:table: another --refresh of {args.refresh} is running; not starting a second\n"
+            )
+            return 2
+        return refresh_locked(args)
+
+
+def refresh_locked(args: argparse.Namespace) -> int:
     name = args.refresh
     root = Path(args.root)
     if not ls.is_proj(name):
@@ -881,7 +918,23 @@ def cmd_refresh(args: argparse.Namespace) -> int:
             "ready:table: cannot re-read the guest's /project HEAD after the acceptance; no receipt stored\n"
         )
         return 2
-    head = head_after
+    # Stamp only a HEAD that held still. Without --sync it must equal the sha read before the acceptance; with
+    # --sync the sync itself may move it, so two consecutive reads after the acceptance must agree. Otherwise
+    # the receipt names the old sha (the guest has moved on, so the cell reads stale) and is never READY.
+    if args.sync:
+        rc_h2, again, _ = run(
+            [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
+        )
+        stable = rc_h2 == 0 and again.strip() == head_after.strip()
+    else:
+        stable = head_after.strip() == head.strip()
+    if stable:
+        head = head_after
+    else:
+        sys.stderr.write(
+            "ready:table: the guest's /project HEAD moved during the acceptance; storing a stale receipt\n"
+        )
+        ready = False
     now = time.time_ns()
     receipt = {
         "version": 1,
