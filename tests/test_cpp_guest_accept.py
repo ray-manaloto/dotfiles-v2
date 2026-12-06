@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -113,15 +114,23 @@ def test_ready_run_reports_the_sha_it_tested_only_when_head_held_still(
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "tested-sha"
-    _run(tmp_path, no_sync="true", tested_sha_file=str(out))
-    assert out.read_text().strip() == SHA
+    _run(tmp_path, no_sync="true", result_file=str(out))
+    got = json.loads(out.read_text())
+    assert got["tested_sha"] == SHA and got["ready"] is True
+    assert got["steps"][0] == {"id": "cert", "passed": True}
     moved = tmp_path / "moved"
     moved.mkdir()
     out2 = moved / "tested-sha"
-    res, _ = _run(
-        moved, no_sync="true", heads=f"{SHA} {'b' * 40}", tested_sha_file=str(out2)
-    )
-    assert not out2.exists() and "tested-sha" not in res.stdout
+    _run(moved, no_sync="true", heads=f"{SHA} {'b' * 40}", result_file=str(out2))
+    assert json.loads(out2.read_text())["tested_sha"] is None
+
+
+def test_result_file_records_a_failed_step(tmp_path: Path) -> None:
+    out = tmp_path / "result.json"
+    _run(tmp_path, fail="cpp:ready", no_sync="true", result_file=str(out))
+    got = json.loads(out.read_text())
+    assert got["ready"] is False
+    assert {"id": "ready", "passed": False} in got["steps"]
 
 
 def test_failed_check_still_runs_the_rest_and_fails(tmp_path: Path) -> None:

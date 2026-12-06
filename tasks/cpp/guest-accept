@@ -6,7 +6,7 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
 #USAGE flag "--ref <ref>" default="main" help="dotfiles-v2 ref the guest's /workspace is synced to"
 #USAGE flag "--sha <sha>" help="Pin the sync to this commit (40 hex, on origin/<ref>)"
-#USAGE flag "--tested-sha-file <path>" help="Write the sha the checks ran against to this file, only when /project held still (a channel project output cannot write)"
+#USAGE flag "--result-file <path>" help="Write the structured result (per-step passed, ready, tested sha) to this file; ready:table trusts only this, never stdout"
 #USAGE flag "--no-sync" help="Check the guest as it is, without container:sync first"
 # The guest recipe for release-review slug 0g, reused by the guests of later slugs (H-11).
 # docs/project-containers.md "C++26 readiness (D45)" lists the checks; this runs every one of them,
@@ -19,7 +19,7 @@ shipkit="${usage_shipkit:?}"
 host="${usage_host:-pc}"
 ref="${usage_ref:-main}"
 sha="${usage_sha:-}"
-tested_sha_file="${usage_tested_sha_file:-}"
+result_file="${usage_result_file:-}"
 
 if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
 	echo "cpp:guest-accept: --project takes ray-manaloto/<repo> (not dotfiles-v2), got '${project}'" >&2
@@ -82,12 +82,23 @@ guest_head() {
 }
 
 report() {
-	local line tested_after
-	# One sha only when /project held still across every check, written to a file the caller made: project
-	# output on stdout/stderr can print any line it likes, so ready:table never trusts those.
+	local line tested_after tested_json=null steps_json="" id ok
+	# The structured result goes to a file the caller made: project output on stdout/stderr can print any
+	# line it likes, so ready:table never trusts those. The sha is set only when /project held still.
 	tested_after="$(guest_head)"
 	if [[ -n ${tested_before:-} && ${tested_before} == "${tested_after}" ]]; then
-		[[ -z ${tested_sha_file} ]] || printf '%s\n' "${tested_after}" >"${tested_sha_file}"
+		tested_json="\"${tested_after}\""
+	fi
+	if [[ -n ${result_file} ]]; then
+		for line in "${verdicts[@]}"; do
+			id="${line#* }"
+			id="${id%% *}"
+			ok=false
+			[[ ${line} != PASS\ * ]] || ok=true
+			steps_json+="${steps_json:+,}{\"id\":\"${id}\",\"passed\":${ok}}"
+		done
+		printf '{"tested_sha":%s,"ready":%s,"steps":[%s]}\n' "${tested_json}" "$((nfailed == 0 ? 1 : 0))" "${steps_json}" |
+			sed 's/"ready":1/"ready":true/; s/"ready":0/"ready":false/' >"${result_file}"
 	fi
 	for line in "${verdicts[@]}"; do
 		printf 'cpp:guest-accept: %s\n' "${line}"

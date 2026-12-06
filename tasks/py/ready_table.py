@@ -410,6 +410,31 @@ def cpp_cell(
     )
 
 
+def parse_accept_result(text: str) -> tuple[list[dict[str, Any]], bool, str]:
+    """(steps, ready, tested sha) from guest-accept's result file; anything off-shape reads as not ready."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return [], False, ""
+    if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
+        return [], False, ""
+    steps: list[dict[str, Any]] = []
+    for item in data["steps"]:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("id"), str)
+            or not re.fullmatch(r"[a-z-]+", item["id"])
+            or not isinstance(item.get("passed"), bool)
+        ):
+            return [], False, ""
+        steps.append({"id": item["id"], "passed": item["passed"]})
+    sha = data.get("tested_sha")
+    ready = (
+        data.get("ready") is True and bool(steps) and all(s["passed"] for s in steps)
+    )
+    return steps, ready, sha if isinstance(sha, str) else ""
+
+
 def parse_guest_accept(text: str) -> tuple[list[dict[str, Any]], bool]:
     steps = [
         {"id": m.group(2), "passed": m.group(1) == "PASS"}
@@ -1063,19 +1088,19 @@ def refresh_locked(args: argparse.Namespace) -> int:
     ]
     if not args.sync:
         cmd.append("--no-sync")
-    # The tested sha comes back through a file in a private directory only this process and the acceptance
-    # script can write; project check output (which reaches stdout) is never parsed for it.
+    # Steps, verdict and tested sha come back through a file in a private directory only this process and the
+    # acceptance script can write; project check output (which reaches stdout) is never parsed for them.
     with tempfile.TemporaryDirectory(prefix="ready-accept-") as scratch:
-        sha_file = Path(scratch) / "tested-sha"
-        cmd += ["--tested-sha-file", str(sha_file)]
+        result_file = Path(scratch) / "result.json"
+        cmd += ["--result-file", str(result_file)]
         sys.stderr.write(f"ready:table: running {' '.join(cmd[3:])}\n")
         rc, out, err = run(cmd, timeout=3600)
         try:
-            reported = sha_file.read_text(encoding="utf-8").strip()
+            result_text = result_file.read_text(encoding="utf-8")
         except OSError:
-            reported = ""
+            result_text = ""
     sys.stderr.write(out + err)
-    steps, ready = parse_guest_accept(out + err)
+    steps, ready, reported = parse_accept_result(result_text)
     # Stamp only the sha cpp:guest-accept itself reports it tested (it reads /project before and after its
     # checks and prints one only when they agree). Without one, or without a match on a --no-sync run, the
     # receipt keeps the pre-run sha and is never READY: a moved or unreported HEAD must not look checked.

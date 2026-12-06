@@ -294,13 +294,23 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
     assert "--no-sync" in accept and accept[accept.index("--preset") + 1] == "dev"
 
 
-def write_sha_file(argv, sha):
-    if sha and "--tested-sha-file" in argv:
-        Path(argv[argv.index("--tested-sha-file") + 1]).write_text(sha + "\n")
+def write_sha_file(argv, sha, passed=True, ready=True):
+    """What cpp:guest-accept writes to --result-file."""
+    if "--result-file" in argv:
+        steps = [{"id": "pin", "passed": passed}]
+        body = {"tested_sha": sha or None, "ready": ready, "steps": steps}
+        Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(body))
 
 
 def refresh_env(
-    monkeypatch, tmp_path, pre_head, accept_out, accept_rc, sync, tested=None
+    monkeypatch,
+    tmp_path,
+    pre_head,
+    accept_out,
+    accept_rc,
+    sync,
+    tested=None,
+    result=True,
 ):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
@@ -309,7 +319,8 @@ def refresh_env(
     def fake_run(argv, stdin=None, timeout=0):
         if argv[-1] == "HEAD":
             return 0, pre_head + "\n", ""
-        write_sha_file(argv, tested)
+        if result:
+            write_sha_file(argv, tested, **(result if isinstance(result, dict) else {}))
         return accept_rc, accept_out, ""
 
     monkeypatch.setattr(rt, "run", fake_run)
@@ -345,6 +356,45 @@ def test_a_project_check_printing_a_tested_sha_line_cannot_forge_a_receipt(
     assert rt.cmd_refresh(args) == 1
     got = stored_receipt(tmp_path)
     assert got["ready"] is False and got["head"] == HEAD
+
+
+def test_verdict_lines_in_project_output_cannot_make_a_receipt_ready(
+    monkeypatch, tmp_path
+):
+    # no result file at all (acceptance died), yet stdout claims a clean PASS and READY
+    out = accept_text("PASS pin ok", f"tested-sha {HEAD}", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, False, result=False)
+    assert rt.cmd_refresh(args) == 1
+    got = stored_receipt(tmp_path)
+    assert got["ready"] is False and got["steps"] == []
+
+
+def test_a_failed_step_in_the_result_file_beats_a_clean_stdout(monkeypatch, tmp_path):
+    out = accept_text("PASS pin ok", "proj-x READY")
+    args = refresh_env(
+        monkeypatch,
+        tmp_path,
+        HEAD,
+        out,
+        0,
+        False,
+        HEAD,
+        result={"passed": False, "ready": True},
+    )
+    assert rt.cmd_refresh(args) == 1
+    got = stored_receipt(tmp_path)
+    assert got["ready"] is False and got["steps"] == [{"id": "pin", "passed": False}]
+
+
+def test_malformed_result_files_read_as_not_ready():
+    for text in (
+        "",
+        "[]",
+        "{}",
+        '{"steps": [{"id": "A", "passed": true}]}',
+        '{"steps": [{"id": "x", "passed": "true"}], "ready": true}',
+    ):
+        assert rt.parse_accept_result(text)[1] is False
 
 
 def test_refresh_sync_without_a_reported_sha_is_not_ready(monkeypatch, tmp_path):
