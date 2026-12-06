@@ -37,7 +37,7 @@ def argv_of(pid):
     except OSError:
         pass
     # macOS has no /proc: the claude-only filter below keeps this to the agent's own command line.
-    out = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, text=True).stdout
     return out.split()
 for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), key=lambda p: p):
     try:

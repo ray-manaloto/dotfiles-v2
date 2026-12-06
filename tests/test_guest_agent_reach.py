@@ -188,8 +188,9 @@ def test_vm_launch_needs_a_tty() -> None:
     assert result.returncode == 1 and "needs a TTY" in result.stderr
 
 
-def test_vm_launch_without_a_full_login_prints_the_owner_step_and_exits_2(
-    tmp_path: Path,
+@pytest.mark.parametrize(("login_rc", "expected"), [("1", 2), ("4", 1), ("2", 1)])
+def test_vm_launch_exit_2_only_for_a_parsed_not_logged_in_verdict(
+    tmp_path: Path, login_rc: str, expected: int
 ) -> None:
     import os
     import pty
@@ -198,7 +199,7 @@ def test_vm_launch_without_a_full_login_prints_the_owner_step_and_exits_2(
     fake_mise.parent.mkdir()
     # the VM answers the prerequisite probe, but the login probe fails: a token-only login
     fake_mise.write_text(
-        '#!/bin/sh\ncase "$*" in *"command -v jq"*) exit 0;; esac\nexit 1\n'
+        '#!/bin/sh\ncase "$*" in *"command -v jq"*) exit 0;; esac\nexit "${LOGIN_RC:-1}"\n'
     )
     fake_mise.chmod(0o755)
     master, slave = pty.openpty()
@@ -210,14 +211,17 @@ def test_vm_launch_without_a_full_login_prints_the_owner_step_and_exits_2(
             stderr=subprocess.PIPE,
             text=True,
             check=False,
-            env={"PATH": f"{fake_mise.parent}:/usr/bin:/bin"},
+            env={"PATH": f"{fake_mise.parent}:/usr/bin:/bin", "LOGIN_RC": login_rc},
         )
     finally:
         os.close(master)
         os.close(slave)
-    assert result.returncode == 2
-    assert "mise run vm:shell" in result.stderr and "auth login" in result.stderr
+    assert result.returncode == expected
     assert "exec " not in result.stderr  # never launched
+    if expected == 2:
+        assert "mise run vm:shell" in result.stderr and "auth login" in result.stderr
+    else:
+        assert "could not read" in result.stderr and "auth login" not in result.stderr
 
 
 def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None:
