@@ -4,7 +4,7 @@
 # Run through `mise run deps:apt-mirror capture`, which passes the llvm-tarball stage's package list,
 # then verifies the result. The mise and ubuntu digests must equal docker/ubuntu/Dockerfile's
 # (doctor apt-mirror-pin), and the COPY lines mirror its phase 1a inputs.
-FROM ghcr.io/jdx/mise:2026.12.2@sha256:a10cf4151d6a109c4a13279bc05b5008c0b507966bd15c8997ce37bf96649d79 AS mise
+FROM ghcr.io/jdx/mise:2026.12.4@sha256:4a17663483f4ca51d52fb5cee31ad9bff217ea484f4f20739aea8e08b51c29cd AS mise
 
 FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS capture
 ARG LLVM_STAGE_PACKAGES
