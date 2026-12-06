@@ -270,7 +270,7 @@ def test_reflection_rejects_disagreeing_pins(tmp_path: Path) -> None:
 
 def test_repo_pins_agree_across_config_files() -> None:
     mise_dir = REPO / "unix" / "home" / ".config" / "mise"
-    with (mise_dir / "config.linux.toml").open("rb") as stream:
-        linux = tomllib.load(stream)
+    with (mise_dir / "config.container.toml").open("rb") as stream:
+        container = tomllib.load(stream)
     assert global_config(mise_dir)["tools"][TOOL]["version"] == PIN
-    assert linux["tools"][TOOL]["version"] == PIN
+    assert container["tools"][TOOL]["version"] == PIN

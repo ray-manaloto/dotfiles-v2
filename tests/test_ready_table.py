@@ -661,12 +661,12 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
 
     monkeypatch.setattr(rt, "run", fake_run)
     args = SimpleNamespace(
-        refresh="pc", root=str(ROOT), preset="", shipkit="", sync=False
+        refresh="vm", root=str(ROOT), preset="", shipkit="", sync=False
     )
 
     assert rt.cmd_refresh(args) == 1
     stored = json.loads(
-        (tmp_path / "dotfiles-v2/ready-table/receipts/pc.json").read_text()
+        (tmp_path / "dotfiles-v2/ready-table/receipts/vm.json").read_text()
     )
     assert stored["head"] == HEAD and stored["ready"] is False
     # The caller's scripts are recorded apart from the target's head.
@@ -678,6 +678,56 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
     ]
     # The task text itself travels to the target, so it needs no checkout that already has it.
     assert any(x and "cpp:smoke" in x and "CPP_SMOKE_REFLECTION" in x for x in sent)
+
+
+def test_repo_policy_exempts_the_minimal_pc_host(monkeypatch, capsys):
+    policy = rt.load_policy(ROOT)
+    assert policy["runtime_hosts"] == {"pc": "n/a: runtime host"}
+    # No probe or build is needed to read an exempt cell, and refreshing it runs nothing.
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    out = "@@p:launcher=ok\n@@p:doctor_dir=missing\n@@DOCTOR@@\n\n@@END@@\n"
+    monkeypatch.setattr(rt, "run", lambda *a, **k: (0, out, ""))
+    p = rt.probe_target("pc", ROOT, policy, ("ok", ""), NOW)
+    for cond in ("cpp", "ship", "reach"):
+        assert p.cells[cond]["state"] == "exempt"
+        assert p.cells[cond]["detail"] == "n/a: runtime host"
+    assert p.cells["doctor"]["state"] == "error"  # doctor (b) still applies
+
+    def boom(*a, **k):
+        raise AssertionError("an exempt target must not run anything")
+
+    monkeypatch.setattr(rt, "run", boom)
+    args = SimpleNamespace(
+        refresh="pc", root=str(ROOT), preset="", shipkit="", sync=False
+    )
+    assert rt.cmd_refresh(args) == 2
+    assert "runtime host" in capsys.readouterr().err
+
+
+def test_runtime_host_keeps_n_a_cells_when_its_probe_fails(monkeypatch):
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "run", lambda *a, **k: (255, "", "unreachable"))
+    p = rt.probe_target("pc", ROOT, rt.load_policy(ROOT), ("ok", ""), NOW)
+    for cond in ("cpp", "ship", "reach"):
+        assert p.cells[cond]["state"] == "exempt"
+    assert p.cells["doctor"]["state"] == "error"
+
+
+def test_load_policy_rejects_an_exemption_without_a_reason(tmp_path):
+    path = tmp_path / rt.POLICY_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "doctor_mode": "warn",
+                "max_receipt_age_hours": 24,
+                "max_snapshot_age_hours": 24,
+                "runtime_hosts": {"pc": ""},
+            }
+        )
+    )
+    with pytest.raises(SystemExit):
+        rt.load_policy(tmp_path)
 
 
 def test_smoke_script_aborts_before_any_write_when_mktemp_fails(tmp_path):
