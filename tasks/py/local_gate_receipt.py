@@ -303,6 +303,7 @@ def gate_input_environment(
 ) -> dict[str, str]:
     """Validate the same effective inputs used for exact-head local gates."""
     env = dict(os.environ if source_env is None else source_env)
+    env.pop("MISE_IGNORED_CONFIG_PATHS", None)
     for key in (
         "DOTFILES_DOCTOR_SCOPE",
         "PYTEST_ADDOPTS",
@@ -435,6 +436,7 @@ if __name__ == "__main__":
         or (arguments[0] == "slot" and len(arguments) < 2)
     ):
         sys.exit("usage: local_gate_receipt.py run|suite|check|push|slot <command>...")
+    show_caller_config()
     if arguments[0] == "slot":
         wrapped = slotted(arguments[1:])
         os.execvp(wrapped[0], wrapped)

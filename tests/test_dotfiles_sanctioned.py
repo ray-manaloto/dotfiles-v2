@@ -625,3 +625,33 @@ def test_showing_the_caller_config_cannot_redirect_a_nested_run(tmp_path: Path) 
         )
         assert "CALLER" not in proc.stdout, argv
         assert proc.stdout.strip() == "TRUSTED" or proc.returncode != 0, argv
+
+
+def test_every_gate_entry_point_drops_the_ignored_config_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _gate_module()
+    monkeypatch.setenv("MISE_IGNORED_CONFIG_PATHS", str(tmp_path))
+    seen: dict[str, str | None] = {}
+    monkeypatch.setattr(module, "git", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(module, "scrub_git_environment", lambda: None)
+    monkeypatch.setattr(
+        module,
+        "run_gates",
+        lambda *a: (
+            seen.setdefault("run", os.environ.get("MISE_IGNORED_CONFIG_PATHS")) or 0
+        ),
+    )
+    assert module.main("run") == 0
+    assert seen["run"] is None  # red if main() stops dropping the variable
+    monkeypatch.setattr(module, "validate_mutable_hk_inputs", lambda *a: None)
+    monkeypatch.setattr(module, "validate_hk_plan", lambda *a: None)
+    source = {"MISE_IGNORED_CONFIG_PATHS": "x", "PATH": "/usr/bin"}
+    assert "MISE_IGNORED_CONFIG_PATHS" not in module.gate_input_environment(
+        tmp_path, source
+    )
+    text = (REPO / "tasks/py/local_gate_receipt.py").read_text(encoding="utf-8")
+    main_block = text.split('if __name__ == "__main__":')[1]
+    assert main_block.index("show_caller_config()") < main_block.index(
+        'if arguments[0] == "slot":'
+    )
