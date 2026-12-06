@@ -158,6 +158,31 @@ def test_vm_launch_rejects_unsafe_names(name: str) -> None:
     assert result.returncode == 1 and "vm:rc: --name" in result.stderr
 
 
+def test_vm_launch_that_cannot_probe_the_vm_exits_1_not_2(tmp_path: Path) -> None:
+    import os
+    import pty
+
+    fake_mise = tmp_path / "bin/mise"
+    fake_mise.parent.mkdir()
+    fake_mise.write_text("#!/bin/sh\nexit 1\n")  # VM stopped: every vm:shell fails
+    fake_mise.chmod(0o755)
+    master, slave = pty.openpty()
+    try:
+        result = subprocess.run(
+            [str(VM_RC)],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env={"PATH": f"{fake_mise.parent}:/usr/bin:/bin"},
+        )
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert result.returncode == 1 and "vm:up" in result.stderr
+
+
 def test_vm_launch_needs_a_tty() -> None:
     result = _vm_rc({}, stdin=subprocess.DEVNULL)
     assert result.returncode == 1 and "needs a TTY" in result.stderr
@@ -171,9 +196,10 @@ def test_vm_launch_without_a_full_login_prints_the_owner_step_and_exits_2(
 
     fake_mise = tmp_path / "bin/mise"
     fake_mise.parent.mkdir()
+    # the VM answers the prerequisite probe, but the login probe fails: a token-only login
     fake_mise.write_text(
-        "#!/bin/sh\nexit 1\n"
-    )  # the login probe fails: token-only login
+        '#!/bin/sh\ncase "$*" in *"command -v jq"*) exit 0;; esac\nexit 1\n'
+    )
     fake_mise.chmod(0o755)
     master, slave = pty.openpty()
     try:
@@ -207,8 +233,16 @@ def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None
         ["claude", "-c", sleeper, "--remote-control"], executable=sys.executable
     )
     other = subprocess.Popen(["-c", sleeper], executable=sys.executable)
+    # the flag only counts before `--`: a prompt that mentions it must not make the agent look reachable
+    prompt = subprocess.Popen(
+        ["claude", "-c", sleeper, "--", "--remote-control"], executable=sys.executable
+    )
     try:
-        for pid, name in ((agent.pid, "vm-claude"), (other.pid, "not-claude")):
+        for pid, name in (
+            (agent.pid, "vm-claude"),
+            (other.pid, "not-claude"),
+            (prompt.pid, "prompted"),
+        ):
             (sessions / f"{pid}.json").write_text(
                 json.dumps(
                     {
@@ -229,7 +263,11 @@ def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None
     finally:
         agent.kill()
         other.kill()
-    assert done.stdout.splitlines() == ["agent|vm-claude|yes|yes"]
+        prompt.kill()
+    assert sorted(done.stdout.splitlines()) == [
+        "agent|prompted|no|yes",
+        "agent|vm-claude|yes|yes",
+    ]
 
 
 def test_vm_is_inspected_through_tart() -> None:

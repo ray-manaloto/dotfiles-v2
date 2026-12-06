@@ -47,7 +47,8 @@ for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), k
         continue
     if data.get("kind") != "interactive" or not argv or "claude" not in argv[0]:
         continue
-    flag = "yes" if any(a == "--remote-control" or a.startswith("--remote-control=") for a in argv) else "no"
+    flags = argv[: argv.index("--")] if "--" in argv else argv  # past `--` is the prompt
+    flag = "yes" if any(a == "--remote-control" or a.startswith("--remote-control=") for a in flags) else "no"
     bridge = "yes" if data.get("bridgeSessionId") else "no"
     name = str(data.get("name") or "unnamed").replace("|", "_")
     print(f"agent|{name}|{flag}|{bridge}")
@@ -118,15 +119,15 @@ def inspect_guest(name: str) -> tuple[str, str, list[str]]:
 
 def main() -> int:
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    failed = 0
     try:
         names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
     except PROBE_ERRORS:
         sys.stdout.write("pc registration inventory unavailable\n")
-        return 1
+        names, failed = [], 1  # still judge the VM, which does not depend on pc
     guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
     if vm_running():
         guests.append(VM_NAME)
-    failed = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for name, summary, problems in pool.map(inspect_guest, guests):
             sys.stdout.write(

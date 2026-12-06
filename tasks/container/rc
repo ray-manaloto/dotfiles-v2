@@ -53,7 +53,7 @@ guest_rc_need_tty container:rc
 # The one human step: a full-scope claude.ai login in the guest. Never automated here.
 login_args="$(printf '%q ' "${shell_args[@]}")"
 if ! mise run -q container:shell "${shell_args[@]}" "$(guest_rc_login_probe)" </dev/null; then
-	guest_rc_login_missing container:rc "${project}" "mise run container:shell ${login_args}"
+	guest_rc_login_missing container:rc "${project}" "mise run container:shell ${login_args}" "stored on the guest's -claude volume, so it survives a recreate"
 fi
 
 exec mise run -q container:shell "${shell_args[@]}" "${launch}"

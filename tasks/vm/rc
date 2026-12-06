@@ -25,9 +25,17 @@ if [[ ${dry_run} == true ]]; then
 fi
 guest_rc_need_tty vm:rc
 
+# Fail with the real cause (VM stopped, jq or claude missing) before the login probe, so exit 2 always
+# means "not logged in" and never "could not look".
+# shellcheck disable=SC2016 # ${HOME} expands in the VM
+if ! mise run -q vm:shell 'command -v jq >/dev/null && test -x "${HOME}/.local/bin/claude"' </dev/null; then
+	echo "vm:rc: the VM is not running (mise run vm:up) or lacks jq or ~/.local/bin/claude; cannot check the login" >&2
+	exit 1
+fi
+
 # The one human step: a full-scope claude.ai login in the VM. Never automated here.
 if ! mise run -q vm:shell "$(guest_rc_login_probe)" </dev/null; then
-	guest_rc_login_missing vm:rc "the VM" "mise run vm:shell"
+	guest_rc_login_missing vm:rc "the VM" "mise run vm:shell" "stored in the VM user profile"
 fi
 
 exec mise run -q vm:shell "${launch}"

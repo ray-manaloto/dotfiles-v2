@@ -42,11 +42,11 @@ guest_rc_need_tty() {
 	fi
 }
 
-# guest_rc_login_missing <task> <label> <shell-task command line>: print the owner step and exit 2.
+# guest_rc_login_missing <task> <label> <shell-task command line> [where the login is stored]: print the owner step and exit 2.
 guest_rc_login_missing() {
 	{
 		printf '%s: %s has no full-scope claude.ai login, which Remote Control requires.\n' "$1" "$2"
-		printf 'Owner step (human only, once per guest; it persists in the guest):\n'
+		printf 'Owner step (human only, once per guest; %s):\n' "${4:-it persists in the guest}"
 		printf "  %s '%s %s auth login'\n" "$3" "${guest_rc_unset_env}" "${guest_rc_bin}"
 		printf 'Then run this task again.\n'
 	} >&2
