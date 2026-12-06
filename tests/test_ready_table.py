@@ -616,6 +616,31 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
     assert any(x and "cpp:smoke" in x and "CPP_SMOKE_REFLECTION" in x for x in sent)
 
 
+def test_smoke_script_aborts_before_any_write_when_mktemp_fails(tmp_path):
+    import os
+    import subprocess
+
+    root = tmp_path / "root"
+    (root / "tasks/cpp").mkdir(parents=True)
+    sentinel = tmp_path / "smoke-ran"
+    (root / "tasks/cpp/reflection").write_text("echo r\n")
+    (root / "tasks/cpp/smoke").write_text(f'touch "{sentinel}"\n')
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    (fake / "mktemp").write_text("#!/bin/sh\nexit 1\n")
+    (fake / "mktemp").chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["bash", "-c", rt.smoke_script(root)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode != 0 and not sentinel.exists()
+    assert not (tmp_path / "reflection").exists() and not (tmp_path / "smoke").exists()
+
+
 def test_refresh_smoke_refuses_the_held_mac_container(monkeypatch, capsys):
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
     args = SimpleNamespace(

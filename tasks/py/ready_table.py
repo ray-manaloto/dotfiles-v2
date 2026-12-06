@@ -904,7 +904,7 @@ def smoke_script(root: Path) -> str:
         return f"cat >\"${{d}}/{name}\" <<'{tag}'\n{body}\n{tag}\n"
 
     return (
-        'd="$(mktemp -d)"\n'
+        'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\n'
         + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
         + file_part("smoke", "CPP_SMOKE_TASK_EOF")
         + 'CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\n'
