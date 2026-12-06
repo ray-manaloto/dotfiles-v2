@@ -38,7 +38,8 @@ if [[ ${usage_detect:-false} == true ]]; then
 elif [[ ${usage_plan:-false} == true ]]; then
 	pc_run "$host" "${py[@]}" plan <"$helper"
 elif [[ ${usage_resume:-false} == true ]]; then
-	pc_run "$host" "${py[@]}" resume <"$helper"
+	# Resume holds the same lock so a window run cannot start while the host is being put back.
+	pc_run "$host" /usr/bin/env OMARCHY_PATH=/usr/share/omarchy /usr/bin/omarchy-update-lock run "${py[@]}" resume <"$helper"
 else
 	flags=(--drain-cap-minutes "$cap")
 	[[ ${usage_dry_run:-false} == true ]] && flags+=(--dry-run)

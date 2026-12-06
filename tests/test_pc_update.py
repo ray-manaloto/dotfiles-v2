@@ -187,3 +187,121 @@ def test_schema_has_the_two_documents_and_closed_error_codes():
     assert emitted <= set(defs["ErrorCode"]["enum"]), emitted - set(
         defs["ErrorCode"]["enum"]
     )
+
+
+def test_doctor_verdict_red_when_a_detector_source_failed():
+    broken = _state(errors=[{"code": "checkupdates-failed", "detail": "db locked"}])
+    [problem] = pu.evaluate_state(broken, NOW)
+    assert "checkupdates-failed" in problem
+    # a missing advisory tool (arch-audit) is a reported gap, not a red row
+    quiet = _state(errors=[{"code": "advisories-unavailable", "detail": "none"}])
+    assert pu.evaluate_state(quiet, NOW) == []
+
+
+def test_doctor_verdict_fails_closed_on_a_missing_first_seen_stamp():
+    undated = [{"name": "runc", "class": "container-runtime"}]
+    assert pu.evaluate_state(_state(relevant=undated), NOW)
+
+
+class _Host:
+    """Stands in for pc: records the commands the helper runs and answers from a script."""
+
+    def __init__(self, stop_fails_on=None):
+        self.calls = []
+        self.stop_fails_on = stop_fails_on
+
+    def sh(self, argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
+        self.calls.append(list(argv))
+        if argv[:2] == ["docker", "ps"]:
+            return 0, "alpha\nbeta\npc-x86-slot-20261206000000\n"
+        if argv[:2] == ["docker", "stop"] and argv[-1] == self.stop_fails_on:
+            return 1, "stop timed out"
+        if argv[:2] == ["docker", "inspect"]:
+            return 0, "false"
+        return 0, ""
+
+
+def test_a_failed_container_stop_still_leaves_every_name_for_restore(monkeypatch):
+    host = _Host(stop_fails_on="beta")
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+    report = pu.new_report("run", "20261206T000000")
+    assert pu.stop_containers(report, False) is False
+    assert report["stopped_containers"] == ["alpha", "beta"]
+    assert report["errors"][-1]["code"] == "container-stop-failed"
+    pu.restore(report)
+    started = [c[2] for c in host.calls if c[:2] == ["docker", "start"]]
+    assert started == ["alpha", "beta"]
+    assert not any("pc-x86" in " ".join(c) for c in host.calls if "stop" in c)
+
+
+def test_a_drain_cap_miss_reports_drain_cap_and_stops_nothing_busy(monkeypatch):
+    host = _Host()
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "slot_units", lambda: ["gha-slot@a.service"])
+    monkeypatch.setattr(pu, "runner_containers", lambda: [])
+    monkeypatch.setattr(pu, "slot_busy", lambda unit, containers: True)
+    monkeypatch.setattr(pu.time, "sleep", lambda s: None)
+    report = pu.new_report("run", "20261206T000000")
+    assert pu.drain(report, 0, stop=True) is False
+    assert report["errors"][-1]["code"] == "drain-cap"
+    assert report["drained_units"] == []
+    assert not any(c[:3] == ["sudo", "-n", "systemctl"] for c in host.calls)
+
+
+def _run_args(**kw):
+    import argparse
+
+    return argparse.Namespace(
+        **{"dry_run": False, "scheduled": False, "drain_cap_minutes": 1, **kw}
+    )
+
+
+def _patch_run(monkeypatch, tmp_path, host):
+    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(pu, "sh", host.sh)
+    monkeypatch.setattr(pu, "preflight", lambda report, mode: True)
+    state = {
+        "relevant": [{"name": "runc"}],
+        "reboot": {"required": False, "marker": False, "kernel_mismatch": False},
+        "total_pending": 1,
+    }
+    monkeypatch.setattr(pu, "detect", lambda *a, **k: state)
+    monkeypatch.setattr(pu, "drain", lambda report, cap, stop: True)
+    monkeypatch.setattr(pu, "verification", lambda report, checkout: None)
+    monkeypatch.setattr(pu, "refresh_detect", lambda report: None)
+
+
+def test_an_exception_mid_update_restores_what_was_stopped(monkeypatch, tmp_path):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(pu, "live_agent_containers", lambda names: [])
+
+    def boom(report):
+        raise RuntimeError("pacman exploded")
+
+    monkeypatch.setattr(pu, "run_update", boom)
+    assert pu.cmd_run(_run_args()) == pu.EXIT_FAILED
+    started = [c[2] for c in host.calls if c[:2] == ["docker", "start"]]
+    assert started == ["alpha", "beta"]
+    last = json.loads((tmp_path / "last-report.json").read_text())
+    assert last["outcome"] == "failed"
+    assert not (tmp_path / "run.json").exists()
+
+
+def test_a_failed_run_backs_off_the_scheduled_window(monkeypatch, tmp_path):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    (tmp_path / "last-report.json").write_text(json.dumps({"outcome": "failed"}))
+    assert pu.recent_failure(pu.time.time()) is True
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_OK
+    assert not any(c[:2] == ["docker", "stop"] for c in host.calls)
+
+
+def test_an_unfinished_run_refuses_a_new_one(monkeypatch, tmp_path):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    (tmp_path / "run.json").write_text(
+        json.dumps({"phase": "rebooting", "since": pu.time.time(), "report": {}})
+    )
+    assert pu.cmd_run(_run_args()) == pu.EXIT_REFUSED

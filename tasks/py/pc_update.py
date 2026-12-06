@@ -26,6 +26,7 @@ import datetime
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,8 @@ DETECT_STALE_SECONDS = 3 * 3600  # the detector runs hourly
 DEFAULT_DRAIN_CAP_MINUTES = 30
 UPDATE_TIMEOUT_SECONDS = 3 * 3600
 REBOOT_WAIT_SECONDS = 15 * 60
+FAILURE_BACKOFF_SECONDS = 20 * 3600
+STALE_RUN_SECONDS = 4 * 3600
 
 # Exit codes (the pc:apply-system convention): 3 refused, 5 busy, 75 another update holds the lock.
 EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_BUSY, EXIT_LOCKED = 0, 1, 3, 5, 75
@@ -291,21 +294,24 @@ def detect(now_s: int | None = None) -> dict:
     errors, items, build_dates = [], [], {}
     with tempfile.TemporaryDirectory(prefix="pc-update-") as directory:
         env = {**os.environ, "CHECKUPDATES_DB": f"{directory}/db", "LC_ALL": "C"}
-        proc = subprocess.run(
-            ["checkupdates"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            env=env,
-            check=False,
-        )
-        if proc.returncode == 0:
-            items = parse_updates(proc.stdout)
-        elif proc.returncode != 2:
-            errors.append(
-                {"code": "checkupdates-failed", "detail": proc.stderr.strip()[:200]}
+        try:
+            proc = subprocess.run(
+                ["checkupdates"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                env=env,
+                check=False,
             )
+            if proc.returncode == 0:
+                items = parse_updates(proc.stdout)
+            elif proc.returncode != 2:
+                errors.append(
+                    {"code": "checkupdates-failed", "detail": proc.stderr.strip()[:200]}
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append({"code": "checkupdates-failed", "detail": str(exc)[:200]})
         wanted = [i["name"] for i in items if classify(i["name"])]
         if wanted:
             rc, out = sh(
@@ -340,9 +346,21 @@ def detect(now_s: int | None = None) -> dict:
         }
         for line in audit["items"]
     ]
-    first_seen = seed_first_seen(relevant + adv_items, previous, build_dates, now_s)
+    if any(e["code"] == "checkupdates-failed" for e in errors) and isinstance(
+        previous_doc.get("relevant"), list
+    ):
+        # The source failed: keep what was known instead of reporting an empty, healthy-looking list.
+        relevant = [
+            r for r in previous_doc["relevant"] if r.get("class") != "security-advisory"
+        ]
+    # Only the very first run has no history: it dates a pending version by its build date. Afterwards a version
+    # is as old as the first run that saw it, so the doctor never rates an update older than the host knew.
+    seed_dates = build_dates if not previous_doc else {}
+    first_seen = seed_first_seen(relevant + adv_items, previous, seed_dates, now_s)
     for item in relevant + adv_items:
-        item["first_seen_epoch_s"] = first_seen[f"{item['name']}={item['new']}"]
+        item["first_seen_epoch_s"] = first_seen.get(
+            f"{item['name']}={item['new']}", now_s
+        )
     document = {
         "schema_version": SCHEMA_VERSION,
         "kind": "detect",
@@ -374,14 +392,25 @@ def evaluate_state(state, now_s: int) -> list[str]:
         problems.append(
             f"detector state is {age // 3600}h old (hourly detector is not running)"
         )
+    broken = sorted(
+        {
+            e.get("code", "")
+            for e in state.get("errors", [])
+            if e.get("code") in ("checkupdates-failed", "build-date-failed")
+        }
+    )
+    if broken:
+        problems.append(
+            f"detector source failed ({', '.join(broken)}): pending updates cannot be seen"
+        )
     limit = WINDOW_SECONDS + GRACE_SECONDS
     stale = [
         r
         for r in state.get("relevant", [])
-        if now_s - int(r.get("first_seen_epoch_s", now_s)) > limit
+        if now_s - int(r.get("first_seen_epoch_s", 0)) > limit
     ]
     if stale:
-        oldest = max(now_s - int(r["first_seen_epoch_s"]) for r in stale) // 3600
+        oldest = max(now_s - int(r.get("first_seen_epoch_s", 0)) for r in stale) // 3600
         names = ", ".join(sorted({r["name"] for r in stale})[:6])
         problems.append(
             f"{len(stale)} relevant update(s) pending past one window plus grace (oldest {oldest}h): {names}"
@@ -588,37 +617,41 @@ def stop_unit(report: dict, unit: str) -> bool:
     return True
 
 
-def stop_containers(report: dict, dry_run: bool) -> None:
+def stop_containers(report: dict, dry_run: bool) -> bool:
     rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
+    if rc != 0:
+        fail(report, "docker-unavailable", f"docker ps failed: {out.strip()[:200]}")
+        return False
     names = [
         n
         for n in out.split()
-        if rc == 0 and CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
+        if CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
     ]
     agents = live_agent_containers(names)
     report["live_agent_containers"] = agents
-    todo = list(names)
     if dry_run:
         report["stopped_containers"] = []
         step(
             report,
             "containers",
             "would",
-            f"stop {len(todo)} ({', '.join(todo) or 'none'}); {len(agents)} hold a live agent",
+            f"stop {len(names)} ({', '.join(names) or 'none'}); {len(agents)} hold a live agent",
         )
-        return
-    if todo:
-        rc, out = sh(["docker", "stop", "-t", "30", *todo], timeout=60 + 10 * len(todo))
+        return True
+    for name in names:
+        # Recorded first: a stop that fails half way still leaves the name for restore().
+        report["stopped_containers"].append(name)
+        rc, out = sh(["docker", "stop", "-t", "30", name], timeout=90)
         if rc != 0:
-            fail(report, "container-stop-failed", out.strip()[:200])
-            return
-    report["stopped_containers"] = todo
+            fail(report, "container-stop-failed", f"{name}: {out.strip()[:200]}")
+            return False
     step(
         report,
         "containers",
         "ok",
-        f"stopped {len(todo)}; {len(agents)} had a live agent",
+        f"stopped {len(names)}; {len(agents)} had a live agent",
     )
+    return True
 
 
 def restore(report: dict) -> None:
@@ -724,6 +757,27 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
     )
 
 
+def refresh_detect(report: dict) -> None:
+    """Re-read the pending list after the update so verification and the doctor see the new state."""
+    try:
+        state = detect()
+        step(report, "detect", "ok", f"{len(state['relevant'])} relevant pending")
+    except Exception as exc:  # the report must still finish
+        step(report, "detect", "failed", str(exc)[:200])
+
+
+def recent_failure(now_s: float) -> bool:
+    """A scheduled run does not retry for 20 hours after a failed one: every try interrupts runners and containers."""
+    path = os.path.join(STATE_DIR, "last-report.json")
+    last = read_json(path)
+    if not isinstance(last, dict) or last.get("outcome") != "failed":
+        return False
+    try:
+        return now_s - os.stat(path).st_mtime < FAILURE_BACKOFF_SECONDS
+    except OSError:
+        return False
+
+
 def checkout_dir() -> str:
     return os.path.expanduser("~/dev/dotfiles-v2")
 
@@ -776,6 +830,107 @@ def cmd_plan(args) -> int:
     return EXIT_OK
 
 
+def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
+    write_json(
+        state_path,
+        {
+            "phase": "draining",
+            "run_id": report["run_id"],
+            "mode": mode,
+            "report": report,
+            "since": int(time.time()),
+        },
+    )
+    if not drain(report, args.drain_cap_minutes * 60, stop=True):
+        restore(report)
+        capped = bool(report["errors"]) and report["errors"][-1]["code"] == "drain-cap"
+        return finish(
+            report,
+            "busy" if capped else "failed",
+            "pc update aborted: runners did not drain; slots restored"
+            if capped
+            else "pc update failed while draining; slots restored",
+            state_path,
+            True,
+        )
+    if not stop_containers(report, False):
+        restore(report)
+        return finish(
+            report,
+            "failed",
+            "pc update aborted: containers did not stop; everything restored",
+            state_path,
+            True,
+        )
+    if state["relevant"] or not reboot_owed:
+        updated = run_update(report)
+    else:
+        step(
+            report,
+            "omarchy-update",
+            "skipped",
+            "nothing pending; only a reboot is owed",
+        )
+        updated = True
+    reboot = reboot_state(int(time.time()), state["reboot"])
+    report["reboot"] = {
+        "required": reboot["required"],
+        "performed": False,
+        "reason": "marker"
+        if reboot["marker"]
+        else "kernel mismatch"
+        if reboot["kernel_mismatch"]
+        else "",
+    }
+    if updated and reboot["required"]:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
+            boot_id = handle.read().strip()
+        write_json(
+            state_path,
+            {
+                "phase": "rebooting",
+                "run_id": report["run_id"],
+                "mode": mode,
+                "boot_id": boot_id,
+                "report": report,
+                "since": int(time.time()),
+            },
+        )
+        report["reboot"]["performed"] = True
+        step(report, "reboot", "ok", "rebooting; pc-update-resume finishes the run")
+        write_json(
+            state_path,
+            {
+                "phase": "rebooting",
+                "run_id": report["run_id"],
+                "mode": mode,
+                "boot_id": boot_id,
+                "report": report,
+                "since": int(time.time()),
+            },
+        )
+        rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
+        if rc != 0:
+            fail(report, "reboot-failed", out.strip()[:200])
+            report["reboot"]["performed"] = False
+            restore(report)
+            return finish(
+                report, "failed", "pc update: reboot command failed", state_path, True
+            )
+        return EXIT_OK
+    restore(report)
+    refresh_detect(report)
+    verification(report, checkout_dir())
+    ok = updated and not any(v["exit"] for v in report["verification"].values())
+    return finish(
+        report,
+        "ok" if ok else "failed",
+        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps",
+        state_path,
+        True,
+    )
+
+
 def cmd_run(args) -> int:
     mode = "dry-run" if args.dry_run else "run"
     report = new_report(mode, time.strftime("%Y%m%dT%H%M%S"))
@@ -788,11 +943,35 @@ def cmd_run(args) -> int:
             state_path,
             send=not args.dry_run,
         )
+    prior = read_json(state_path)
+    if isinstance(prior, dict) and not args.dry_run:
+        age = time.time() - float(prior.get("since", 0))
+        if prior.get("phase") == "rebooting" or age < STALE_RUN_SECONDS:
+            fail(
+                report,
+                "lock-not-held",
+                f"a previous run is unfinished (phase {prior.get('phase')}); refusing",
+            )
+            return finish(
+                report, "refused", "pc update refused: a run is unfinished", "", False
+            )
+        # An abandoned 'draining' run older than the longest possible update: put back what it stopped.
+        old = prior["report"]
+        fail(old, "update-failed", "abandoned run recovered by the next one")
+        restore(old)
+        finish(old, "failed", "pc update: recovered an abandoned run", state_path, True)
     state = detect()
-    if args.scheduled and not state["relevant"]:
+    reboot_owed = state["reboot"]["required"]
+    if args.scheduled and not state["relevant"] and not reboot_owed:
         step(report, "scheduled", "skipped", "nothing relevant is pending")
         ret(report, "nothing-relevant")
         report["outcome"] = "ok"
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        return EXIT_OK
+    if args.scheduled and recent_failure(time.time()):
+        step(report, "scheduled", "skipped", "backing off after a failed run")
+        report["outcome"] = "deferred"
+        ret(report, "deferred", "backoff")
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
     if args.scheduled:
@@ -839,93 +1018,48 @@ def cmd_run(args) -> int:
         report["finished_at"] = ts_ns()
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
-    write_json(
-        state_path,
-        {
-            "phase": "draining",
-            "run_id": report["run_id"],
-            "mode": mode,
-            "report": report,
-        },
-    )
-    if not drain(report, args.drain_cap_minutes * 60, stop=True):
+
+    def on_term(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, on_term)
+    try:
+        return _run_mutating(args, report, state, state_path, mode, reboot_owed)
+    except (
+        BaseException
+    ) as exc:  # SystemExit from a signal included: never leave slots stopped
+        if report["reboot"]["performed"]:
+            raise  # the host is going down; resume restores after the boot
+        fail(report, "update-failed", f"interrupted: {exc!r}")
         restore(report)
         return finish(
             report,
-            "busy",
-            "pc update aborted: runners did not drain; slots restored",
+            "failed",
+            "pc update failed unexpectedly; restored",
             state_path,
             True,
         )
-    stop_containers(report, False)
-    updated = run_update(report)
-    reboot = reboot_state(int(time.time()), state["reboot"])
-    report["reboot"] = {
-        "required": reboot["required"],
-        "performed": False,
-        "reason": "marker"
-        if reboot["marker"]
-        else "kernel mismatch"
-        if reboot["kernel_mismatch"]
-        else "",
-    }
-    if updated and reboot["required"]:
-        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
-            boot_id = handle.read().strip()
-        write_json(
-            state_path,
-            {
-                "phase": "rebooting",
-                "run_id": report["run_id"],
-                "mode": mode,
-                "boot_id": boot_id,
-                "report": report,
-                "since": int(time.time()),
-            },
-        )
-        report["reboot"]["performed"] = True
-        step(report, "reboot", "ok", "rebooting; pc-update-resume finishes the run")
-        write_json(
-            state_path,
-            {
-                "phase": "rebooting",
-                "run_id": report["run_id"],
-                "mode": mode,
-                "boot_id": boot_id,
-                "report": report,
-                "since": int(time.time()),
-            },
-        )
-        rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
-        if rc != 0:
-            fail(report, "reboot-failed", out.strip()[:200])
-            restore(report)
-            return finish(
-                report, "failed", "pc update: reboot command failed", state_path, True
-            )
-        return EXIT_OK
-    restore(report)
-    verification(report, checkout_dir())
-    ok = updated and not any(v["exit"] for v in report["verification"].values())
-    return finish(
-        report,
-        "ok" if ok else "failed",
-        f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps",
-        state_path,
-        True,
-    )
 
 
 def cmd_resume(args) -> int:
     state_path = os.path.join(STATE_DIR, "run.json")
     state = read_json(state_path)
-    if not isinstance(state, dict) or state.get("phase") != "rebooting":
-        sys.stdout.write(
-            json.dumps(
-                {"kind": "report", "outcome": "ok", "detail": "nothing to resume"}
-            )
-            + "\n"
+    if isinstance(state, dict) and state.get("phase") == "draining":
+        # A run that died before the reboot step (power loss, kill -9): put back what it stopped.
+        report = state["report"]
+        fail(report, "update-failed", "a previous run stopped without finishing")
+        restore(report)
+        return finish(
+            report, "failed", "pc update: recovered an unfinished run", state_path, True
         )
+    if not isinstance(state, dict) or state.get("phase") != "rebooting":
+        report = new_report("run", time.strftime("%Y%m%dT%H%M%S"))
+        step(report, "resume", "skipped", "nothing to resume")
+        ret(report, "nothing-relevant")
+        report["outcome"] = "ok"
+        report["finished_at"] = ts_ns()
+        sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
     report = state["report"]
     with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
@@ -943,12 +1077,20 @@ def cmd_resume(args) -> int:
             )
         return EXIT_OK
     deadline = time.monotonic() + 300
-    while time.monotonic() < deadline and sh(["docker", "info"], timeout=20)[0] != 0:
+    docker_up = False
+    while time.monotonic() < deadline:
+        if sh(["docker", "info"], timeout=20)[0] == 0:
+            docker_up = True
+            break
         time.sleep(5)
     if os.path.isfile(os.path.join(OMARCHY_STATE, "reboot-required")):
         sh(["omarchy-state", "clear", "reboot-required"], timeout=15)
-    step(report, "boot", "ok", "new boot id; docker answers")
+    if docker_up:
+        step(report, "boot", "ok", "new boot id; docker answers")
+    else:
+        fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
     restore(report)
+    refresh_detect(report)
     verification(report, checkout_dir())
     ok = not report["errors"] and not any(
         v["exit"] for v in report["verification"].values()
