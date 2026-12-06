@@ -44,6 +44,10 @@ def _fake_mise(tmp_path: Path) -> Path:
     fake.write_text(
         "#!/usr/bin/env bash\n"
         'printf "%s\\n" "$*" >>"${FAKE_LOG:?}"\n'
+        'if [[ "$*" == *"rev-parse HEAD"* ]]; then\n'
+        '  n="$(cat "${FAKE_LOG}.n" 2>/dev/null || echo 0)"; echo $((n + 1)) | tee "${FAKE_LOG}.n" >/dev/null\n'
+        '  read -r -a heads <<<"${FAKE_HEADS:-}"; echo "${heads[$((n % ${#heads[@]}))]}"; exit 0\n'
+        "fi\n"
         "for word in ${FAKE_FAIL:-}; do\n"
         '  [[ "$*" == *"${word}"* ]] && exit 3\n'
         "done\n"
@@ -55,7 +59,11 @@ def _fake_mise(tmp_path: Path) -> Path:
 
 
 def _run(
-    tmp_path: Path, *, fail: str = "", **flags: str
+    tmp_path: Path,
+    *,
+    fail: str = "",
+    heads: str = f"{SHA} {SHA}",
+    **flags: str,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     log = tmp_path / "calls.log"
     shipkit = tmp_path / "shipkit"
@@ -65,6 +73,7 @@ def _run(
         "HOME": str(tmp_path),
         "FAKE_LOG": str(log),
         "FAKE_FAIL": fail,
+        "FAKE_HEADS": heads,
         "usage_project": "ray-manaloto/Cpp-Core",
         "usage_preset": "gcc16-debug",
         "usage_shipkit": str(shipkit),
@@ -76,7 +85,8 @@ def _run(
         [SHELL, str(TASK)], env=env, capture_output=True, text=True, check=False
     )
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-    return res, calls
+    # the two /project HEAD reads around the checks are not steps
+    return res, [c for c in calls if "rev-parse HEAD" not in c]
 
 
 def test_all_steps_pass_reports_ready(tmp_path: Path) -> None:
@@ -97,6 +107,17 @@ def test_all_steps_pass_reports_ready(tmp_path: Path) -> None:
     assert calls[3].endswith("hk check --all")
     assert calls[4].endswith("mise doctor project")
     assert calls[5].endswith("mise -C /workspace run cpp:ready --preset gcc16-debug")
+
+
+def test_ready_run_reports_the_sha_it_tested_only_when_head_held_still(
+    tmp_path: Path,
+) -> None:
+    res, _ = _run(tmp_path, no_sync="true")
+    assert f"cpp:guest-accept: tested-sha {SHA}\n" in res.stdout
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    res, _ = _run(moved, no_sync="true", heads=f"{SHA} {'b' * 40}")
+    assert "tested-sha" not in res.stdout
 
 
 def test_failed_check_still_runs_the_rest_and_fails(tmp_path: Path) -> None:
