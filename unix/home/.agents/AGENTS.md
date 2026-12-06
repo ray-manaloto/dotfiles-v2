@@ -148,7 +148,9 @@ provider authentication. The fnox Doppler provider reads secrets. Manage Doppler
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
 new name, which refuses an existing one; `set --replace` to change an existing
-name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
+name, `delete` with owner approval, `list`, and `doctor`). Check names
+in any config with `secret:list --project <p> --config <c>` (names only;
+`--has <NAME>` exits 0/1/2), never `doppler` directly. `secret:set` fails
 closed: any run aborts on an unreadable Doppler names listing, and `--replace`
 also refuses a missing name, an unreadable current value, or a `${...}`
 reference (change that at the referenced config). Only the owner's terminal may

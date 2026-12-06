@@ -78,6 +78,22 @@ write that word into commit text through a file. Any `secret:` task or task glob
 with quotes or backslashes (`usage_own""er`) and shell options that take a value
 (`bash -o pipefail set`) are not caught: the guard is a screen on honest agent commands, not a sandbox.
 
+## Checking names: `secret:list`
+
+`mise run secret:list` prints the names in a Doppler config, never values. The default is
+`dotfiles/dev_personal`. `--project <p> --config <c>` picks another config, and `--has <NAME>` prints
+nothing and exits 0 when the config has NAME, 1 when it does not, and 2 when the names cannot be read.
+Use it, not `doppler` directly, which dcg blocks (`custom.mise_protect:doppler-secret-printing`). Example:
+`mise run secret:list --project agent-containers --config prd --has PRIVATE_PATTERNS_TXT`.
+
+The doppler command line is fixed: names only, and project, config and NAME must be Doppler slugs or an
+UPPER_SNAKE name, so no value can become a doppler option. `agent-containers/prd` is read with this
+host's read-only service token from `~/.config/fnox/doppler-agents.env`, the one the fnox `agents`
+profile uses. It reaches doppler through its environment, never argv. Every other config uses the global
+Doppler CLI login (or a `DOPPLER_TOKEN` already in the environment, as before), so a config that
+identity cannot read fails with Doppler's own error on stderr. The task never
+uses the owner's personal login and has no `--owner`.
+
 ## `secret:set --replace` fails closed
 
 `secret:set` lists the config's names first and aborts on any listing error or malformed JSON. With
