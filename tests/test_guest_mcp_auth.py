@@ -97,15 +97,41 @@ def test_probe_with_no_files_at_all_still_demands_the_expected_servers(
     assert out.splitlines() == ["state=ok", f"needs={CODERABBIT}", f"needs={GRAPHIFY}"]
 
 
-def test_probe_cache_entry_with_a_token_under_a_shorter_name_does_not_stick(
-    tmp_path,
-) -> None:
+def test_probe_bare_signed_name_clears_its_plugin_form(tmp_path) -> None:
     both = {
         f"{n}|h": {"serverName": n, "accessToken": FAKE_TOKEN}
-        for n in (CODERABBIT, GRAPHIFY)
+        for n in ("coderabbit", "graphify")
     }
-    out = _probe(tmp_path, {"mcpOAuth": both}, {"plugin:x:graphify": {"timestamp": 1}})
+    out = _probe(tmp_path, {"mcpOAuth": both}, None)
     assert out == "state=ok\n"
+
+
+def test_probe_same_tail_under_another_plugin_does_not_hide_the_expected_server(
+    tmp_path,
+) -> None:
+    other = {
+        "plugin:x:graphify|h": {
+            "serverName": "plugin:x:graphify",
+            "accessToken": FAKE_TOKEN,
+        }
+    }
+    out = _probe(tmp_path, {"mcpOAuth": other}, None)
+    assert f"needs={GRAPHIFY}" in out.splitlines()
+
+
+def test_probe_non_object_credentials_are_unreadable(tmp_path) -> None:
+    root = tmp_path / ".claude"
+    root.mkdir()
+    (root / ".credentials.json").write_text("[]")
+    env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(root), "PATH": os.defpath}
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", DOCTOR["probe_source"]()],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out == "state=unreadable\n"
 
 
 def test_probe_adds_a_flagged_server_that_is_not_expected(tmp_path) -> None:

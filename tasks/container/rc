@@ -82,8 +82,8 @@ if [[ ${target} == pc && ${project} != dotfiles-v2 ]]; then
 	if [[ ${mcp_report} == *" needs login: "* ]]; then
 		printf '%s\n' "${mcp_report}" >&2
 		printf '%s\n' "container:rc: OWNER STEP - run the login line(s) above, once per server (human only; the doctor check guest-mcp-auth fails until done)." >&2
-	elif [[ -n ${mcp_report} && ${mcp_report} != *": ok"* ]]; then
-		printf '%s\n' "container:rc: WARNING - could not read this guest's MCP login state: ${mcp_report}" >&2
+	elif [[ ${mcp_report} != *"needing mcp login=0"* ]]; then
+		printf '%s\n' "container:rc: WARNING - could not read this guest's MCP login state: $(printf '%s' "${mcp_report}" | head -3)" >&2
 	fi
 fi
 

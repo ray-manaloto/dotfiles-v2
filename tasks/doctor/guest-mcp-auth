@@ -42,7 +42,7 @@ EXPECTED = ("plugin:coderabbit:coderabbit", "plugin:graphify:graphify")
 # Runs in the guest. Prints `needs=<server>` per server with no access token and `state=ok|unreadable`; booleans
 # and server names only (the credentials file is read for key names and whether a token exists, never printed).
 # The credentials file is the authority: a server is signed in when any mcpOAuth entry for it holds an access
-# token, whatever the cache says; the cache only adds servers Claude flagged that are not in EXPECTED.
+# token, whatever the cache says (a signed bare name such as `graphify` also clears its plugin form); the cache only adds servers Claude flagged that are not in EXPECTED.
 GUEST_PROBE = r"""
 import json, os, sys
 EXPECTED = __EXPECTED__
@@ -53,7 +53,9 @@ def load(name):
             data = json.load(fh)
     except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        raise ValueError(name)
+    return data
 try:
     creds = load('.credentials.json').get('mcpOAuth') or {}
     flagged = set(load('mcp-needs-auth-cache.json')) | set(EXPECTED)
@@ -64,10 +66,10 @@ try:
         flagged.add(name)
         if entry.get('accessToken'):
             signed.add(name)
-    tails = {name.rsplit(':', 1)[-1] for name in signed}
+    bare = {name for name in signed if ':' not in name}
     print('state=ok')
     for name in sorted(flagged):
-        if name not in signed and name.rsplit(':', 1)[-1] not in tails:
+        if name not in signed and name.rsplit(':', 1)[-1] not in bare:
             print('needs=' + name)
 except Exception:
     print('state=unreadable')
