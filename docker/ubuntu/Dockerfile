@@ -5,7 +5,7 @@
 # snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
 ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:47ee2346dda62ac222ac55b231436cecf79b265c0365d66205f7dffe895049d6
 
-FROM ghcr.io/jdx/mise:2026.12.2@sha256:a10cf4151d6a109c4a13279bc05b5008c0b507966bd15c8997ce37bf96649d79 AS mise
+FROM ghcr.io/jdx/mise:2026.12.4@sha256:4a17663483f4ca51d52fb5cee31ad9bff217ea484f4f20739aea8e08b51c29cd AS mise
 
 # hadolint ignore=DL3006
 FROM ${APT_MIRROR_IMAGE} AS apt-mirror
