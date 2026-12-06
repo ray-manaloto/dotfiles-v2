@@ -1,0 +1,12 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Dispatch one allowlisted workflow_dispatch workflow in dotfiles-v2 (allowlisted input keys and values only; refuses everything else with exit 2)"
+#USAGE flag "--workflow <file>" required=#true help="Workflow file name from gh-dispatch-allowlist.json (for example openai-pr-review.yml)"
+#USAGE flag "--ref <ref>" default="main" help="Ref to dispatch on; must match the workflow's ref_pattern (main)"
+#USAGE flag "-f --field <key=value>" var=#true help="Workflow input; key and value must match the allowlist (repeatable)"
+set -euo pipefail
+
+# The sanctioned way for an agent to start a workflow run: the managed Claude permissions deny raw
+# `gh workflow run` and `gh api .../actions/workflows` writes. Arguments are validated in Python.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec python3 -I -B "${root}/tasks/py/gh_dispatch.py" "$@"

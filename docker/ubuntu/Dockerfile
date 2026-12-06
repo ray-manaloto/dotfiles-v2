@@ -215,12 +215,13 @@ COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1b/tasks/host/harden-bins
 
+# UV_LINK_MODE=copy: the uv cache mount and /opt/mise installs are different filesystems, so uv cannot hardlink.
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
     --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
     chmod 0644 /tmp/phase1b/mise*.lock \
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* \
-    && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b \
+    && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b UV_LINK_MODE=copy \
     && bash /tmp/phase1b/lib/retry-on-download-mismatch.sh mise -E container,linux install --locked \
     && mise -E container,linux run bootstrap \
     && ln -s "${DOTFILES_V2_ROOT}/unix/home/.config/mise" /home/dev/.config/mise \

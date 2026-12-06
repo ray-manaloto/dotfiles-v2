@@ -38,7 +38,6 @@ DIFF_PATH_CHUNK_SIZE = 200
 IMAGE_TRIGGERS = (
     "docker/",
     "unix/home/.config/mise/",
-    ".github/scripts/buildkit-cache-mount-budget.sh",
     ".dockerignore",
     ".github/workflows/ci.yml",
     "tasks/py/ci_changes.py",

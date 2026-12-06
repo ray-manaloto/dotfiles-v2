@@ -34,6 +34,8 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
+# dotfiles-sanctioned runs tasks from a pinned copy of origin/main; the caller worktree is the task cwd (data).
+dir = "{{ get_env(name='DOTFILES_CALLER_DIR', default=config_root) }}"
 
 [tasks."py:codegen"]
 description = "Generate Pydantic v2 models from schemas/**/*.schema.json (or verify with --check)"
@@ -176,7 +178,7 @@ done
 hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
-description = "Claude allow rules for container:sync stay limited to the in-place pc --sha form"
+description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the one pinned dotfiles-sanctioned launcher (the sanctioned publish tasks are never allowed as worktree-resolved mise run forms)"
 timeout = "30s"
 run = '''
 set -eu
@@ -185,7 +187,10 @@ jq -e '
   ([.permissions.allow[] | select(test("container:"))] | sort) ==
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
-  and ([.permissions.allow[] | select(test("^Bash\\((MISE_YES=1 )?mise( run)? "))] | length == 2)
+  and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)] | length == 0)
+  and ([.permissions.allow[] | select(test("pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply"))] | length == 0)
+  and ([.permissions.allow[] | select(test("dotfiles-sanctioned"))] == ["Bash(~/.local/bin/dotfiles-sanctioned *)"])
+  and (["Edit(~/.local/share/dotfiles-v2/trusted/**)","Edit(~/.local/bin/dotfiles-sanctioned)"] - .permissions.deny | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
   and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)"]
     - .permissions.ask | length == 0)' "$settings" >/dev/null
@@ -312,11 +317,23 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.env-policy-language]
+description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/env_policy_language_lint.py"
+hint = "Rewrite the flagged line as one environment-neutral rule, or keep a real technical difference as a mechanism and mark the line `env-policy: ok <reason>`. See `docs/project-containers.md` Parity classes (D103)."
+
 [doctor.checks.image-build-cache]
 description = "CI Image Build reads the per-arch GHCR layer cache; only image-build-export (main push or cache_export dispatch) writes it, with mode=max and ignore-error=true"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
+
+[doctor.checks.ci-image-warnings]
+description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the mise install RUN sets UV_LINK_MODE=copy (live runs: `mise run ci:warnings`)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
+hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy in docker/ubuntu/Dockerfile. Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
 
 [doctor.checks.apt-mirror-pin]
 description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"
@@ -797,7 +814,7 @@ hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.p
 description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
-hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
+hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
@@ -914,10 +931,16 @@ timeout = "60s"
 hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."
 
 [doctor.checks.mcp-policy]
-description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, always deny direct pushes, and never allow one"
+description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, deny every anchored direct git push form without blocking a read-only command in the claude-permission-corpus (D93) and never allow a push"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in unix/home/.config/mise/assets/mcp-policy.json, Claude permission fixes go in the settings fragment the diagnostic names."
+
+[doctor.checks.claude-permission-drift]
+description = "The live ~/.claude/settings.json carries every managed Claude permission allow, ask and deny rule, so a stale over-broad deny cannot outlive its fix (D93)"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
+hint = "Apply the managed settings on this host with `mise dotfiles apply`."
 
 [doctor.checks.skills-6harness-parity]
 description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Claude, ZCode, and Hermes"

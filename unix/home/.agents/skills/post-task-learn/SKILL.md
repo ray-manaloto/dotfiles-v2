@@ -31,7 +31,7 @@ files before explicit user approval.
   `Errors Encountered`, commands failed and needed retries, a multi-step
   workflow was discovered, or global `~/.gemini/config/` / `AGENTS.md` files
   changed without verifying local Mac host sync.
-- **Host sync check**: Whenever `dotfiles-v2` modifies global `.gemini/config/**`
+- **Host sync check**: Whenever `dotfiles-v2` modifies global `.gemini/config/**` <!-- env-policy: ok a sync check name, not an environment branch -->
   files, verify host symlinks and `~/.gemini/config/hooks.json` match before
   closing the task.
 - **Valid `0`-survivor review**: If the completed task had zero reusable

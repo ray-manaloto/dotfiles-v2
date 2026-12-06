@@ -1813,7 +1813,7 @@ _APT_MIRROR_WORKFLOW_SHA256 = (
     "bb34edd9b193c9900ae4dee8c211c112ca0ba927b694e273a19d06c1e671ec43"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "d7fc606005ff05a38b5f6ccd6e9877d193d6cf7be8d1ab17736828da34810370"
+    "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
 )
 
 
@@ -2157,22 +2157,6 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: ci.yml's Build docker/ubuntu/Dockerfile step must pass APT_MIRROR_IMAGE from the resolve step"
         )
-    # A block_snapshot proof must start from empty mount caches, or a restored .deb stands in for
-    # the mirror and the proof no longer shows the mirror holds every package.
-    for s in (
-        s
-        for job in re.findall(r"^  ([\w-]+):\s*$", ci_txt, re.MULTILINE)
-        for s in _workflow_job_steps(ci_txt, job)
-        if "buildkit-cache-dance@" in s["body"]
-    ):
-        if (
-            "!(github.event_name == 'workflow_dispatch' && inputs.block_snapshot)"
-            not in s.get("if", "")
-        ):
-            errors.append(
-                f"{label}: ci.yml's {s.get('name', 'buildkit-cache-dance')} step must be skipped on a "
-                "block_snapshot dispatch (restored .debs would stand in for the mirror)"
-            )
     # Allowlist backstop: the whole apt-mirror workflow (triggers, permissions, env, every job) and
     # ci.yml's resolve and build steps are pinned, so no edit (an `|| true`, a new trigger, a job
     # `if:`, a second push, another package, a forced policy or build-arg) slips past the checks above.
@@ -2259,6 +2243,94 @@ def check_ci_health_contract(repo_root: Path) -> list[str]:
             f"{label}: image-build-health must run tasks/py/ci_image_build_check.py"
         )
     return errors
+
+
+def check_ci_image_warnings(repo_root: Path) -> list[str]:
+    """Image Build stays warning-clean by construction (the live run is `mise run ci:warnings`).
+
+    Each needle below removed one recurring CI warning: a bare buildx build with no exporter
+    ("No output specified with docker-container driver"), actions/cache or buildkit-cache-dance
+    saving BuildKit mount stores that are empty on this image path ("Path Validation Error: Path(s)
+    specified in the action for caching do(es) not exist"), and uv hardlinking across the cache
+    mount's filesystem ("Failed to hardlink files").
+    """
+    label = "ci-image-warnings"
+    ci = repo_root / ".github" / "workflows" / "ci.yml"
+    dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
+    if not ci.is_file() or not dockerfile.is_file():
+        return [
+            f"{label}: .github/workflows/ci.yml or docker/ubuntu/Dockerfile is missing"
+        ]
+    text = ci.read_text(encoding="utf-8")
+    errors: list[str] = []
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    if "outputs: type=image,push=false" not in code:
+        errors.append(
+            f"{label}: the Build docker/ubuntu/Dockerfile step needs `outputs: type=image,push=false` "
+            "(buildx warns `No output specified with docker-container driver` otherwise)"
+        )
+    for needle in ("actions/cache", "buildkit-cache-dance"):
+        if needle in code:
+            errors.append(
+                f"{label}: ci.yml uses {needle}; the mirror-fed image build leaves its BuildKit mount "
+                "stores empty, so every save step warns `Path Validation Error` (the GHCR layer cache is the cache)"
+            )
+    for command in _joined_commands(code.splitlines()):
+        if re.search(r"docker (?:buildx )?build\b", command) and not re.search(
+            r"(?:^|\s)(?:--output\b|--load\b|--push\b|-o\b)", command
+        ):
+            errors.append(
+                f"{label}: ci.yml runs `{command.strip()}`; a build needs an explicit "
+                "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
+            )
+    docker_lines = [
+        line
+        for line in dockerfile.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    env_set = False
+    seen_install = False
+    for instruction in _joined_commands(docker_lines):
+        head = instruction.lstrip()
+        if head.upper().startswith("FROM "):
+            env_set = False
+        elif head.upper().startswith("ENV ") and "UV_LINK_MODE=copy" in head:
+            env_set = True
+        elif (
+            head.upper().startswith("RUN ")
+            and "uv-cache" in head
+            and re.search(r"\bmise\b.*\binstall\b", head)
+        ):
+            seen_install = True
+            before_install = re.split(r"\bmise\b[^&]*\binstall\b", head, maxsplit=1)[0]
+            if not env_set and not re.search(r"\bUV_LINK_MODE=copy\b", before_install):
+                errors.append(
+                    f"{label}: docker/ubuntu/Dockerfile's mise install RUN (the one mounting the uv cache) "
+                    "must set UV_LINK_MODE=copy in the same RUN before the install, or in an earlier ENV of "
+                    "its stage (the uv cache mount and the install target are different filesystems: "
+                    "`Failed to hardlink files`)"
+                )
+    if not seen_install:
+        errors.append(
+            f"{label}: docker/ubuntu/Dockerfile has no mise install RUN mounting the uv cache; update this check"
+        )
+    return errors
+
+
+def _joined_commands(lines: list[str]) -> list[str]:
+    """Logical commands: backslash-continued lines joined into one."""
+    commands: list[str] = []
+    current = ""
+    for line in lines:
+        stripped = line.rstrip()
+        if stripped.endswith("\\"):
+            current += stripped[:-1] + " "
+            continue
+        commands.append(current + stripped)
+        current = ""
+    if current:
+        commands.append(current)
+    return commands
 
 
 def check_image_build_cache(repo_root: Path) -> list[str]:
@@ -5855,7 +5927,7 @@ def check_codex_daemon_guest(home: Path | None = None) -> tuple[list[str], str]:
             f"codex-daemon-guest: codex app-server daemon running ({listed}); it re-syncs plugins and "
             "can invalidate Codex /hooks trust. Stop it with `codex app-server daemon stop` and "
             f"`kill {kill}` (this guest's processes only; guests share the host PID namespace), "
-            "then start guest Codex with `codex --no-daemon`."
+            "then start Codex with `codex --no-daemon`."
         )
     if unverifiable:
         # Never advise killing a process that may belong to the host or a sibling guest.
@@ -6622,7 +6694,6 @@ def _mcp_live_fix(harness: str, kind: str, name: str, label: str) -> str:
     return f"${{EDITOR:-vi}} {label}"
 
 
-_CLAUDE_PUSH_DENIES = ("Bash(* push *)", "Bash(* push)")
 # Command lines a direct push can take; an allow rule matching any of them re-opens pushing.
 _CLAUDE_PUSH_SAMPLES = (
     "git push",
@@ -6733,7 +6804,7 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
             if rule.startswith("Bash(") and rule.endswith(":*)") and "*" in rule[:-3]:
                 errors.append(
                     f"mcp-policy: {label}: {where} mixes `*` with the trailing `:*` prefix "
-                    "syntax and is matched literally; use `*` alone (e.g. `Bash(* push *)`); "
+                    "syntax and is matched literally; use `*` alone (e.g. `Bash(git push *)`); "
                     f"{fix}"
                 )
             if kind == "allow" and (
@@ -6747,16 +6818,32 @@ def _claude_permission_rule_errors(label: str, data: dict) -> list[str]:
     return errors
 
 
-def _claude_push_policy_errors(label: str, data: dict) -> list[str]:
-    """The canonical settings fragment denies direct pushes with and without arguments."""
+def _load_permission_corpus():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "claude_permission_corpus",
+        Path(__file__).resolve().with_name("claude_permission_corpus.py"),
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("tasks/py/claude_permission_corpus.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _claude_push_policy_errors(repo_root: Path, label: str, data: dict) -> list[str]:
+    """Every direct-push form is denied and no read-only corpus command is blocked (D93)."""
     permissions = data.get("permissions")
-    deny = permissions.get("deny") if isinstance(permissions, dict) else None
-    deny = deny if isinstance(deny, list) else []
+    permissions = permissions if isinstance(permissions, dict) else {}
+    try:
+        lib = _load_permission_corpus()
+        corpus = lib.load_corpus(repo_root)
+    except (OSError, ImportError, ValueError) as exc:
+        return [f"mcp-policy: cannot load the permission corpus: {exc}"]
     return [
-        f"mcp-policy: {label}: permissions.deny is missing {rule!r}; "
-        f"fix with `${{EDITOR:-vi}} {label}`"
-        for rule in _CLAUDE_PUSH_DENIES
-        if rule not in deny
+        *lib.corpus_errors(label, permissions, corpus),
+        *lib.known_gap_errors(label, permissions, corpus),
     ]
 
 
@@ -6833,7 +6920,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                 f"fix with `${{EDITOR:-vi}} {label}`"
             )
         if path == permissions:
-            errors.extend(_claude_push_policy_errors(label, data))
+            errors.extend(_claude_push_policy_errors(repo_root, label, data))
             deny_entries = data.get("deniedMcpServers", [])
             denied = (
                 {
@@ -6933,6 +7020,72 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         if path.exists():
             scan(path, f"~/{rel}", harness, live=True)
     return errors, "MCP policy checked against managed and live configurations"
+
+
+def check_claude_permission_drift(repo_root: Path) -> tuple[list[str], str]:
+    """The live ~/.claude/settings.json carries every managed permission rule (D93)."""
+    managed_path = (
+        repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    )
+    if managed_path.is_file():
+        try:
+            managed_perm = json.loads(managed_path.read_text(encoding="utf-8")).get(
+                "permissions", {}
+            )
+            if not isinstance(managed_perm, dict):
+                raise ValueError("permissions is not an object")
+            shape = _load_permission_corpus().permission_list_errors(
+                "managed settings-common.json", managed_perm, "claude-permission-drift"
+            )
+            if shape or not isinstance(managed_perm.get("allow"), list):
+                return shape or [
+                    "claude-permission-drift: managed permissions.allow must be a list of strings"
+                ], ""
+            managed_allow = managed_perm["allow"]
+            sanctioned = _load_permission_corpus().SANCTIONED_ALLOWS
+        except (OSError, ImportError, ValueError, AttributeError) as exc:
+            return [
+                f"claude-permission-drift: cannot read the managed settings: {exc}"
+            ], ""
+        missing = [rule for rule in sanctioned if rule not in managed_allow]
+        if missing:
+            return [
+                f"claude-permission-drift: managed settings lack sanctioned allow {rule!r}; "
+                "add it to settings-common.json so agents can publish without owner approval"
+                for rule in missing
+            ], ""
+    if _live_host_skipped():
+        return [], _skip_reason("Claude permission drift is a live-host check")
+    live_settings = Path.home() / ".claude/settings.json"
+    if not live_settings.exists():
+        if shutil.which("claude") or (Path.home() / ".local/bin/claude").exists():
+            return [
+                "claude-permission-drift: ~/.claude/settings.json is missing while `claude` is installed; "
+                "apply the managed settings (`mise dotfiles apply`) so the sanctioned publish allows exist"
+            ], ""
+        return [], "no live ~/.claude/settings.json on this host"
+    try:
+        lib = _load_permission_corpus()
+        managed_path = (
+            repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+        )
+        managed = json.loads(managed_path.read_text(encoding="utf-8")).get(
+            "permissions", {}
+        )
+        live = json.loads(live_settings.read_text(encoding="utf-8"))
+        if not isinstance(live, dict):
+            raise ValueError("live settings are not a JSON object")
+        corpus = lib.load_corpus(repo_root)
+    except (OSError, ImportError, ValueError, AttributeError) as exc:
+        return [
+            f"claude-permission-drift: cannot compare live Claude permissions: {exc}"
+        ], ""
+    label = "~/.claude/settings.json"
+    # Presence is not enough: a stray live ask or deny beats an allow, so the whole corpus is evaluated on the live rules.
+    errors = lib.live_drift_errors(label, live, managed, corpus)
+    return list(dict.fromkeys(errors)), (
+        "live Claude permissions carry every managed rule and the sanctioned publish allows"
+    )
 
 
 def check_reviewer_plugins(repo_root: Path) -> tuple[list[str], str]:
@@ -8951,6 +9104,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ADVISORY_CHECKS:
         sub.add_parser(name)
     sub.add_parser("mcp-policy")
+    sub.add_parser("claude-permission-drift")
     sub.add_parser("claude-ship-env")
     sub.add_parser("claude-model-routing")
     sub.add_parser("claude-where-line")
@@ -8980,6 +9134,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("dockerignore-secret-guard")
     sub.add_parser("image-build-cache")
     sub.add_parser("ci-health-contract")
+    sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
@@ -9098,6 +9253,12 @@ def main(argv: list[str] | None = None) -> int:
             "apt-mirror-pin",
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
+        )
+    if args.cmd == "ci-image-warnings":
+        return _report(
+            "ci-image-warnings",
+            check_ci_image_warnings(repo_root),
+            "Image Build has an exporter, no mount-cache saves and UV_LINK_MODE=copy",
         )
     if args.cmd == "image-build-cache":
         return _report(
@@ -9241,6 +9402,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "mcp-policy":
         errs, msg = check_mcp_policy(repo_root)
         return _report("mcp-policy", errs, msg)
+    if args.cmd == "claude-permission-drift":
+        errs, msg = check_claude_permission_drift(repo_root)
+        return _report("claude-permission-drift", errs, msg)
     if args.cmd == "claude-ship-env":
         errs, msg = check_claude_ship_env(repo_root)
         return _report("claude-ship-env", errs, msg)

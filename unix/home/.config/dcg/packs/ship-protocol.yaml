@@ -4,7 +4,7 @@ name: dotfiles-v2 Ship Protocol Guardrails
 version: 1.0.0
 description: Keeps agents on the pr:ship path; blocks skipping push hooks and forging the pr:ship or owner-push markers.
 
-# dcg screens the agent's own command line, not the commands a mise task runs, so `mise run pr:ship`
+# dcg screens the agent's own command line, not the commands a mise task runs, so `~/.local/bin/dotfiles-sanctioned pr:ship`
 # (which sets the pr:ship marker on its own `git push`) still works. The owner's terminal is not
 # screened: the owner pushes as usual or sets the owner-push marker. See docs/pr-shipping-protocol.md.
 keywords:
@@ -29,7 +29,7 @@ destructive_patterns:
     description: Blocking `git push --no-verify`, which skips the hk pre-push gates.
     explanation: >-
       The pre-push hook runs the leak scan, the gates and the review-receipts
-      check. Ship a wt/* branch with `mise run pr:ship`; fix a failing hook
+      check. Ship a wt/* branch with `~/.local/bin/dotfiles-sanctioned pr:ship`; fix a failing hook
       instead of skipping it.
   - name: push-hooks-path-override
     pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s(?:-c\s*|--config-env[=\s])["']?core\.hookspath=[^|;&\n]*\spush\b
@@ -37,27 +37,27 @@ destructive_patterns:
     description: Blocking `git -c core.hooksPath=... push`, which bypasses the pre-push hook.
     explanation: >-
       Overriding core.hooksPath for a push skips every pre-push gate. Use
-      `mise run pr:ship` (fetches with an overridden hooks path stay allowed).
+      `~/.local/bin/dotfiles-sanctioned pr:ship` (fetches with an overridden hooks path stay allowed).
   - name: push-hook-config-override
     pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\s(?:-c\s*|--config-env[=\s])["']?hook\.[^|;&\n]*\spush\b
     severity: critical
     description: Blocking `git -c hook.<name>.command=... push`, which replaces the pre-push hooks.
     explanation: >-
       The pre-push hooks are configured as git `hook.*` entries; overriding
-      one for a push skips the gates. Use `mise run pr:ship`.
+      one for a push skips the gates. Use `~/.local/bin/dotfiles-sanctioned pr:ship`.
   - name: push-hk-skip-env
     pattern: (?:^|[;&|(\s])(?:export\s+|env\s+(?:-\S+\s+)*)?HK(?:_SKIP_[A-Z_]+)?=[^\s;&|]*\s+(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*\s+)*git\b[^|;&\n]*\spush\b
     severity: critical
     description: Blocking `HK=0 git push` (or HK_SKIP_*), which disables hk's pre-push gates.
     explanation: >-
-      hk's pre-push steps are the shipping gate. Ship with `mise run pr:ship`.
+      hk's pre-push steps are the shipping gate. Ship with `~/.local/bin/dotfiles-sanctioned pr:ship`.
   - name: git-config-env-injection
     pattern: (?:^|[;&|(\s'"])(?:export\s+)?GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)=
     severity: critical
     description: Blocking GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS, which inject git config (hooks) without -c.
     explanation: >-
       These variables can replace core.hooksPath or hook.* for a push and skip
-      the gates. Ship with `mise run pr:ship`.
+      the gates. Ship with `~/.local/bin/dotfiles-sanctioned pr:ship`.
   - name: persistent-hooks-path
     pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b(?![^|;&\n]*\s(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l)\b)[^|;&\n]*\s["']?(?:core\.hookspath|hook\.[\w.-]+|hook)["']?(?:\s|$)
     severity: critical
@@ -71,18 +71,18 @@ destructive_patterns:
     description: Blocking a push with git pointed at another global/system config (GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM, HOME, XDG_CONFIG_HOME), which drops the ~/.gitconfig hook.* pre-push hooks.
     explanation: >-
       The pre-push hooks are hook.* entries in ~/.gitconfig; pointing git at
-      another config for a push skips them. Ship with `mise run pr:ship`.
+      another config for a push skips them. Ship with `~/.local/bin/dotfiles-sanctioned pr:ship`.
   - name: push-alias-skip-hooks
     pattern: (?i)(?:^|[;&|(\s])git\b[^|;&\n]*\sconfig\b[^|;&\n]*\salias\.\S+[^|;&\n]*push[^|;&\n]*--no-v
     severity: critical
     description: Blocking a git alias that pushes with --no-verify.
     explanation: >-
       An alias such as `alias.p = push --no-verify` skips the pre-push gates on
-      every later `git p`. Ship with `mise run pr:ship`.
+      every later `git p`. Ship with `~/.local/bin/dotfiles-sanctioned pr:ship`.
   - name: ship-marker-forgery
     pattern: (?:^|[;&|(\s'"])(?:export\s+)?(?:DOTFILES_PR_SHIP|DOTFILES_OWNER_PUSH)=
     severity: critical
     description: Blocking agents from setting the pr:ship or owner-push markers by hand.
     explanation: >-
-      The pr:ship marker is set only by `mise run pr:ship`, and the owner-push
-      marker only by the owner in their own terminal. Run `mise run pr:ship`.
+      The pr:ship marker is set only by `~/.local/bin/dotfiles-sanctioned pr:ship`, and the owner-push
+      marker only by the owner in their own terminal. Run `~/.local/bin/dotfiles-sanctioned pr:ship`.
