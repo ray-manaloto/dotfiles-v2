@@ -50,13 +50,24 @@ def receipt(**kw) -> dict:
 
 def test_remote_control_ignores_wrappers_and_other_executables():
     lines = [
-        "11 /usr/local/bin/claude --remote-control build-tab",
-        "12 docker exec -i x claude --remote-control wrapped",
+        "11 /usr/local/bin/claude --remote-control --name build-tab",
+        "12 docker exec -i x claude --remote-control --name wrapped",
         "13 bash -lc claude --remote-control quoted",
         "14 claude --resume abc",
         "claude --rc",
     ]
-    assert rt.remote_control_sessions(lines) == ["build-tab", "(unnamed)"]
+    assert rt.remote_control_sessions(lines) == ["build-tab", "registered"]
+
+
+def test_remote_control_never_echoes_positional_prompt_text():
+    lines = [
+        "1 claude --remote-control sk-not-a-real-token-123",
+        "2 claude --rc=named --name other",
+        "3 claude --remote-control=eq-name",
+    ]
+    out = rt.remote_control_sessions(lines)
+    assert "sk-not-a-real-token-123" not in out
+    assert out == ["registered", "other", "eq-name"]
 
 
 def test_parse_probe_reads_facts_doctor_and_ps():
@@ -71,15 +82,19 @@ def test_parse_probe_reads_facts_doctor_and_ps():
 
 
 def test_doctor_cell_requires_zero_failures_and_permission_drift():
-    ok = rt.doctor_cell(doctor(a="pass", claude_permission_drift="pass"), "")
+    ok = rt.doctor_cell(doctor(a="pass", claude_permission_drift="pass"), "", "0")
     assert ok["state"] == "ok"
     assert (
-        rt.doctor_cell(doctor(a="fail", claude_permission_drift="pass"), "")["state"]
+        rt.doctor_cell(doctor(a="fail", claude_permission_drift="pass"), "", "0")[
+            "state"
+        ]
         == "fail"
     )
-    assert "claude-permission-drift" in rt.doctor_cell(doctor(a="pass"), "")["detail"]
-    assert rt.doctor_cell(None, "boom")["state"] == "error"
-    assert rt.doctor_cell({"errors": ["x"], "checks": []}, "")["state"] == "fail"
+    assert (
+        "claude-permission-drift" in rt.doctor_cell(doctor(a="pass"), "", "0")["detail"]
+    )
+    assert rt.doctor_cell(None, "boom", "0")["state"] == "error"
+    assert rt.doctor_cell({"errors": ["x"], "checks": []}, "", "0")["state"] == "fail"
 
 
 GOOD = {"launcher": "ok", "mise": "ok", "git": "ok", "gh": "ok", "lease_age": "60"}
@@ -300,6 +315,22 @@ def test_missing_doctor_dir_is_an_error_not_a_green(monkeypatch):
     monkeypatch.setattr(rt, "run", lambda *a, **k: (0, out, ""))
     p = rt.probe_target("pc", ROOT, {"max_receipt_age_hours": 24}, ("ok", ""), NOW)
     assert p.cells["doctor"]["state"] == "error"
+
+
+def test_nonzero_doctor_exit_is_red_whatever_the_json_says():
+    good = doctor(a="pass", claude_permission_drift="pass")
+    assert rt.doctor_cell(good, "", "0")["state"] == "ok"
+    assert rt.doctor_cell(good, "", "1")["state"] == "fail"
+    assert rt.doctor_cell(good, "", "?")["state"] == "fail"
+
+
+def test_receipt_step_passed_must_be_bool_true():
+    facts = {"presets": "yes", "project_head": HEAD}
+    for bad in ("false", "true", 1, None):
+        r = receipt(steps=[{"id": "pin", "passed": bad}])
+        assert rt.cpp_cell("project", facts, r, NOW, 24)["state"] != "ok"
+    r = receipt(steps=[{"id": "pin", "passed": False}])
+    assert rt.cpp_cell("project", facts, r, NOW, 24)["state"] == "fail"
 
 
 def test_corrupt_or_future_receipt_is_never_green():

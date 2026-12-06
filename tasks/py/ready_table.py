@@ -141,15 +141,29 @@ def remote_control_sessions(lines: list[str]) -> list[str]:
             tokens = tokens[1:]
         if not tokens or tokens[0].rsplit("/", 1)[-1] != "claude":
             continue
+        registered = False
+        name = ""
         for i, tok in enumerate(tokens[1:], 1):
             if tok in ("--remote-control", "--rc", "remote-control"):
-                nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
-                found.append(nxt if nxt and not nxt.startswith("-") else "(unnamed)")
-                break
+                registered = True
+            elif tok.startswith(("--remote-control=", "--rc=")):
+                registered = True
+                name = name or tok.split("=", 1)[1]
+            elif tok == "--name" and i + 1 < len(tokens):
+                name = tokens[i + 1]
+            elif tok.startswith("--name="):
+                name = tok.split("=", 1)[1]
+        if registered:
+            # Only flag values name a session; positional text may be a prompt or a token, never echo it.
+            found.append(name if name and not name.startswith("-") else "registered")
     return found
 
 
-def doctor_cell(doctor: dict[str, Any] | None, probe_error: str) -> dict[str, Any]:
+def doctor_cell(
+    doctor: dict[str, Any] | None, probe_error: str, rc: str
+) -> dict[str, Any]:
+    if rc != "0" and doctor is not None:
+        return cell("fail", f"mise doctor project exited {rc}, not 0")
     if doctor is None:
         return cell(
             "error", probe_error or "mise doctor project printed no parseable JSON"
@@ -256,7 +270,7 @@ def cpp_cell(
             HEX40.match(str(receipt["head"])) is not None
             and isinstance(receipt["steps"], list)
             and all(
-                isinstance(x, dict) and "id" in x and "passed" in x
+                isinstance(x, dict) and "id" in x and isinstance(x.get("passed"), bool)
                 for x in receipt["steps"]
             )
             and isinstance(receipt["ready"], bool)
@@ -663,6 +677,7 @@ def probe_target(
         else doctor_cell(
             doctor,
             f"mise doctor project gave no JSON (rc {facts.get('doctor_rc', '?')})",
+            facts.get("doctor_rc", "?"),
         ),
         "ship": ship_cell(kind, facts, route),
         "reach": reach,
