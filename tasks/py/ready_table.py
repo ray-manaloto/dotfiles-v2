@@ -1,0 +1,800 @@
+#!/usr/bin/env python3
+"""C++-ready scoreboard: four conditions per target from live probes (`mise run ready:table`).
+
+For mac, pc, vm, ctr-pc, ctr-mac and every running proj-<repo> guest on pc it reports
+
+* (a) cpp     the D45 C++26 readiness checks, read from the stored `cpp:guest-accept` receipt and its age
+              (project guests only; a repo with no /project/CMakePresets.json is exempt),
+* (b) doctor  `mise doctor project` has no failure and `claude-permission-drift` passed,
+* (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git, the
+              GitHub credential route, and for guests the G32-0 `guest-ship-route` check),
+* (d) reach   a Claude remote-control session or a messaging route is registered for the target.
+
+Read-only by default: no sync, no recreate, no build. `--refresh <proj-target>` is the one exception: it runs
+`cpp:guest-accept` (which builds) and stores the receipt later tables read. ctr-mac is held by the owner: it is
+shown as `held` and never probed. mac, pc, vm and the guests are probed concurrently, each with its own buffered
+log, and the exit status is 1 unless every cell is green.
+
+`doctor` is the `cpp-ready-table` doctor row: it reads the stored snapshot and never probes (the row runs inside
+`mise doctor project`, which `ready:table` itself runs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parents[2] / "unix/home/.config/mise/lib"))
+import lockstep_sync as ls  # noqa: E402  (reused: target discovery, holds, docker engines, timestamps)
+
+POLICY_PATH = "unix/home/.config/mise/assets/ready-table-policy.json"
+GREEN = frozenset({"ok", "exempt"})
+CONDITIONS = ("cpp", "doctor", "ship", "reach")
+CONTAINER_NAME = "dotfiles-v2"  # the singleton ctr-pc / ctr-mac guest
+VM_NAME = "dotfiles-v2-macos"
+PROBE_TIMEOUT_S = 420
+LEASE_MAX_AGE_S = 2 * 3600  # the host rewrites the 1-hour App token every 30 minutes
+DOCTOR_START, DOCTOR_END = "@@DOCTOR@@", "@@END@@"
+FACT = re.compile(r"^@@p:([a-z_]+)=(.*)$")
+VERDICT = re.compile(r"^cpp:guest-accept: (PASS|FAIL) ([a-z-]+)")
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+
+# One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
+# script on stdin, and no value of the environment or of a credential is ever printed.
+PROBE_SCRIPT = r"""
+p() { printf '@@p:%s=%s\n' "$1" "$2"; }
+if [ -x "$HOME/.local/bin/dotfiles-sanctioned" ]; then p launcher ok; else p launcher missing; fi
+if [ -x /usr/local/bin/mise ] || [ -x "$HOME/.local/bin/mise" ]; then p mise ok; else p mise missing; fi
+if command -v git >/dev/null 2>&1; then p git ok; else p git missing; fi
+if [ "$GH_MODE" = lease ]; then
+  lease=none
+  for d in ${AGENT_SECRETS_DIR:-} /run/agent-secrets; do
+    for f in "$d/gh-token.env" "$d/gh-token"; do
+      if [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ]; then lease="$(( $(date +%s) - $(stat -c %Y "$f" </dev/null) ))"; break 2; fi
+    done
+  done
+  p lease_age "$lease"
+else
+  if gh auth status </dev/null >/dev/null 2>&1; then p gh ok; else p gh unauthenticated; fi
+fi
+if [ -f /project/CMakePresets.json ]; then p presets yes; elif [ -d /project ]; then p presets no; else p presets unknown; fi
+p project_head "$(git -C /project rev-parse HEAD </dev/null 2>/dev/null)"
+if [ "$PS_MODE" = 1 ]; then
+  ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] == "claude") print "@@p:ps=" $0 }'
+fi
+cd "$DOCTOR_DIR" 2>/dev/null || p doctor_dir missing
+json="$(mise doctor project -J </dev/null 2>/dev/null)"
+p doctor_rc "$?"
+echo @@DOCTOR@@
+printf '%s\n' "$json"
+echo @@END@@
+"""
+
+
+# ---------------------------------------------------------------------------------------------------- pure logic
+
+
+def cell(state: str, detail: str, age: int | None = None) -> dict[str, Any]:
+    return {"state": state, "detail": detail, "receipt_age_seconds": age}
+
+
+def is_green(c: dict[str, Any]) -> bool:
+    return c["state"] in GREEN
+
+
+def parse_probe(text: str) -> tuple[dict[str, str], dict[str, Any] | None, list[str]]:
+    """Facts, the doctor JSON (None when absent or unparsable) and the `claude` process lines of a probe."""
+    facts: dict[str, str] = {}
+    ps: list[str] = []
+    for line in text.splitlines():
+        m = FACT.match(line)
+        if not m:
+            continue
+        if m.group(1) == "ps":
+            ps.append(m.group(2))
+        else:
+            facts[m.group(1)] = m.group(2).strip()
+    doctor = None
+    if DOCTOR_START in text and DOCTOR_END in text:
+        body = text.split(DOCTOR_START, 1)[1].split(DOCTOR_END, 1)[0]
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("checks"), list):
+            doctor = parsed
+    return facts, doctor, ps
+
+
+def remote_control_sessions(lines: list[str]) -> list[str]:
+    """Names of live `claude ... --remote-control` sessions in `pid args` (docker top) or `args` (ps) lines.
+
+    Only the executable counts, so a wrapper that merely mentions claude (`docker exec ... claude ...`,
+    `bash -lc "... claude ..."`) never makes a false green.
+    """
+    found: list[str] = []
+    for line in lines:
+        tokens = line.split()
+        if tokens and tokens[0].isdigit():
+            tokens = tokens[1:]
+        if not tokens or tokens[0].rsplit("/", 1)[-1] != "claude":
+            continue
+        for i, tok in enumerate(tokens[1:], 1):
+            if tok in ("--remote-control", "--rc", "remote-control"):
+                nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+                found.append(nxt if nxt and not nxt.startswith("-") else "(unnamed)")
+                break
+    return found
+
+
+def doctor_cell(doctor: dict[str, Any] | None, probe_error: str) -> dict[str, Any]:
+    if doctor is None:
+        return cell(
+            "error", probe_error or "mise doctor project printed no parseable JSON"
+        )
+    if doctor.get("errors"):
+        return cell("fail", f"doctor reported errors: {str(doctor['errors'])[:160]}")
+    checks = {
+        c.get("name"): c.get("status") for c in doctor["checks"] if isinstance(c, dict)
+    }
+    failed = sorted(n for n, s in checks.items() if s not in ("pass", "skipped"))
+    if failed:
+        return cell("fail", f"{len(failed)} failing: {', '.join(failed[:6])}")
+    drift = checks.get("claude-permission-drift")
+    if drift != "pass":
+        return cell("fail", f"claude-permission-drift is {drift or 'absent'}, not pass")
+    passed = sum(1 for s in checks.values() if s == "pass")
+    return cell("ok", f"0 failed, {passed} passed, claude-permission-drift pass")
+
+
+def ship_cell(
+    kind: str, facts: dict[str, str], guest_route: tuple[str, str]
+) -> dict[str, Any]:
+    """(c) cheap probe of the launcher, mise, git and the credential route; guests also need G32-0."""
+    for key, why in (
+        ("launcher", "~/.local/bin/dotfiles-sanctioned is missing"),
+        ("mise", "no standalone mise (/usr/local/bin/mise or ~/.local/bin/mise)"),
+        ("git", "git is not on PATH"),
+    ):
+        if facts.get(key) != "ok":
+            return cell("fail", why)
+    guest = kind in ("container", "project")
+    if guest:
+        age = facts.get("lease_age", "none")
+        if not age.isdigit():
+            return cell(
+                "fail", "no GitHub App lease file mounted (gh-token.env / gh-token)"
+            )
+        if int(age) > LEASE_MAX_AGE_S:
+            return cell(
+                "fail",
+                f"GitHub App lease is {int(age) // 60} minutes old (host refreshes every 30)",
+            )
+        state, why = guest_route
+        if state != "ok":
+            return cell(state, why)
+    elif facts.get("gh") != "ok":
+        return cell("fail", "gh is not authenticated on this host")
+    return cell(
+        "ok",
+        "launcher, mise, git and the credential route are present"
+        + (", guest-ship-route passes" if guest else ""),
+    )
+
+
+def reach_cell(kind: str, sessions: list[str], hc_agents: int | None) -> dict[str, Any]:
+    if kind == "host" and hc_agents is not None:
+        if hc_agents > 0:
+            return cell(
+                "ok",
+                f"{hc_agents} live Claude tab(s) registered with herdr (SendMessage names)",
+            )
+        return cell("not_yet", "herdr lists no live Claude tab on this Mac")
+    if kind in ("container", "project", "vm"):
+        if sessions:
+            return cell(
+                "ok", "remote-control session: " + ", ".join(sorted(set(sessions)))
+            )
+        return cell(
+            "not_yet",
+            "no Claude remote-control session in the target (container:rc rebuild pending)",
+        )
+    return cell(
+        "not_yet",
+        "no registered session or messaging route (agents run in guests, not on this host)",
+    )
+
+
+def cpp_cell(
+    kind: str,
+    facts: dict[str, str],
+    receipt: dict[str, Any] | None,
+    now_ns: int,
+    max_age_hours: int,
+) -> dict[str, Any]:
+    if kind != "project":
+        return cell(
+            "undefined",
+            "D45 and cpp:guest-accept are defined for proj-<repo> guests only; no definition for this target yet",
+        )
+    presets = facts.get("presets", "unknown")
+    if presets == "no":
+        return cell("exempt", "no /project/CMakePresets.json (not a C++ repo)")
+    if presets != "yes":
+        return cell("error", "could not tell whether /project has CMakePresets.json")
+    if receipt is None:
+        return cell(
+            "missing",
+            "no stored cpp:guest-accept receipt (run `ready:table --refresh <target>`)",
+        )
+    age = max(0, (now_ns - int(receipt["timestamp_unix_ns"])) // 1_000_000_000)
+    if receipt["head"] != facts.get("project_head"):
+        return cell(
+            "stale",
+            f"receipt is for /project {receipt['head'][:12]}, the guest is at {facts.get('project_head', '?')[:12]}",
+            age,
+        )
+    if age > max_age_hours * 3600:
+        return cell(
+            "stale", f"receipt is {age // 3600}h old (limit {max_age_hours}h)", age
+        )
+    failed = [s["id"] for s in receipt["steps"] if not s["passed"]]
+    if not receipt["ready"] or failed:
+        return cell(
+            "fail",
+            "cpp:guest-accept NOT READY"
+            + (
+                f" (failed: {' '.join(failed)})" if failed else f" (rc {receipt['rc']})"
+            ),
+            age,
+        )
+    return cell(
+        "ok",
+        f"cpp:guest-accept READY ({len(receipt['steps'])} steps) {age // 60}m ago",
+        age,
+    )
+
+
+def parse_guest_accept(text: str) -> tuple[list[dict[str, Any]], bool]:
+    steps = [
+        {"id": m.group(2), "passed": m.group(1) == "PASS"}
+        for line in text.splitlines()
+        if (m := VERDICT.match(line))
+    ]
+    return steps, any(
+        re.match(r"^cpp:guest-accept: \S+ READY$", line) for line in text.splitlines()
+    )
+
+
+def first_configure_preset(presets_json: str) -> str | None:
+    try:
+        data = json.loads(presets_json)
+    except ValueError:
+        return None
+    for preset in data.get("configurePresets", []):
+        if (
+            isinstance(preset, dict)
+            and not preset.get("hidden")
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", str(preset.get("name", "")))
+        ):
+            return str(preset["name"])
+    return None
+
+
+def held_cells(reason: str) -> dict[str, dict[str, Any]]:
+    return {c: cell("held", reason) for c in CONDITIONS}
+
+
+def render(response: dict[str, Any]) -> str:
+    rows = [
+        ("TARGET", "KIND", "(a) cpp26", "(b) doctor", "(c) ship", "(d) reach", "READY")
+    ]
+    for t in response["targets"]:
+        cells = []
+        for c in CONDITIONS:
+            age = t[c]["receipt_age_seconds"]
+            cells.append(
+                t[c]["state"] + (f" ({age // 60}m)" if age is not None else "")
+            )
+        rows.append((t["target"], t["kind"], *cells, "yes" if t["ready"] else "no"))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    lines = [
+        "  ".join(v.ljust(widths[i]) for i, v in enumerate(r)).rstrip() for r in rows
+    ]
+    reasons = [
+        f"  {t['target']} {c}: {t[c]['state']} - {t[c]['detail']}"
+        for t in response["targets"]
+        for c in CONDITIONS
+        if not is_green(t[c])
+    ]
+    s = response["summary"]
+    lines += [
+        "",
+        f"{s['ready_targets']}/{s['targets']} targets ready, {s['red_cells']} red cell(s)",
+    ]
+    if reasons:
+        lines += ["", "Why not green:", *reasons]
+    return "\n".join(lines) + "\n"
+
+
+def snapshot_findings(
+    snap: dict[str, Any] | None, now_ns: int, max_age_hours: int
+) -> list[str]:
+    """Doctor-row lines for a stored snapshot; an empty list means every cell is green and the snapshot is fresh."""
+    if snap is None:
+        return ["no ready:table snapshot yet (run `mise run ready:table`)"]
+    out: list[str] = []
+    age = max(0, (now_ns - int(snap.get("timestamp_unix_ns", 0))) // 1_000_000_000)
+    if age > max_age_hours * 3600:
+        out.append(
+            f"snapshot is {age // 3600}h old (limit {max_age_hours}h); rerun `mise run ready:table`"
+        )
+    for t in snap.get("targets", []):
+        for c in CONDITIONS:
+            cl = t.get(c, {})
+            if cl.get("state") not in GREEN:
+                out.append(
+                    f"{t.get('target')} {c} {cl.get('state')}: {cl.get('detail')}"
+                )
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------ I/O
+
+
+def state_dir() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "dotfiles-v2" / "ready-table"
+
+
+def write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def load_policy(root: Path) -> dict[str, Any]:
+    policy = read_json(root / POLICY_PATH)
+    if policy is None or policy.get("doctor_mode") not in ("warn", "fail"):
+        raise SystemExit(f"cpp-ready-table: {POLICY_PATH} is missing or invalid")
+    for key in ("max_receipt_age_hours", "max_snapshot_age_hours"):
+        if not isinstance(policy.get(key), int) or policy[key] < 1:
+            raise SystemExit(
+                f"cpp-ready-table: {POLICY_PATH} {key} must be a positive integer"
+            )
+    return policy
+
+
+def run(
+    argv: list[str], stdin: str | None = None, timeout: int = PROBE_TIMEOUT_S
+) -> tuple[int, str, str]:
+    try:
+        res = subprocess.run(
+            argv,
+            input=stdin,
+            stdin=None if stdin is not None else subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {timeout}s: {argv[0]}"
+    except OSError as exc:
+        return 127, "", f"cannot start {argv[0]}: {exc}"
+    return res.returncode, res.stdout, res.stderr
+
+
+def transport(name: str, kind: str, root: Path) -> list[str]:
+    """argv that reads a bash script on stdin inside the target (login shell, one connection)."""
+    if name == "mac":
+        return ["zsh", "-l", "-s"]
+    if name == "pc":
+        return [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=15",
+            "pc",
+            "bash -ls",
+        ]
+    if name == "vm":
+        return ["tart", "exec", "-i", VM_NAME, "/bin/bash", "-ls"]
+    container = CONTAINER_NAME if kind == "container" else name
+    return [
+        *ls.docker_target(name),
+        "exec",
+        "-i",
+        "-u",
+        "dev",
+        "-w",
+        "/workspace",
+        container,
+        "bash",
+        "-ls",
+    ]
+
+
+def head_of_main(root: Path) -> str | None:
+    return ls.git(root, "rev-parse", "origin/main")
+
+
+def guest_route_state(root: Path, deep: bool) -> tuple[str, str]:
+    """G32-0 `guest-ship-route`: is the deep check on origin/main, and (with --deep) does it pass."""
+    text = ls.git(root, "show", "origin/main:mise/doctor/mise.toml") or ""
+    if "[doctor.checks.guest-ship-route]" not in text:
+        return (
+            "not_yet",
+            "the guest-ship-route check (G32-0) is not on origin/main, so no guest has a verified ship route",
+        )
+    if not deep:
+        return (
+            "missing",
+            "guest-ship-route is on origin/main; rerun with --deep to run `mise -C mise/doctor doctor project`",
+        )
+    rc, out, err = run(
+        ["mise", "-C", str(root / "mise/doctor"), "doctor", "project", "-J"],
+        timeout=900,
+    )
+    try:
+        rows = {c["name"]: c for c in json.loads(out)["checks"]}
+    except ValueError, KeyError, TypeError:
+        return (
+            "error",
+            f"deep doctor printed no parseable JSON (rc {rc}): {err.strip()[:120]}",
+        )
+    row = rows.get("guest-ship-route")
+    if row is None:
+        return "error", "deep doctor has no guest-ship-route row"
+    if row.get("status") == "pass":
+        return "ok", "guest-ship-route passes"
+    return (
+        "fail",
+        f"guest-ship-route {row.get('status')}: {str(row.get('message'))[:140]}",
+    )
+
+
+class Probed:
+    """One target's probe outcome (a plain class: DTOs belong in schemas/, this never leaves the process)."""
+
+    def __init__(
+        self, name: str, kind: str, cells: dict[str, dict[str, Any]], log: list[str]
+    ) -> None:
+        self.name = name
+        self.kind = kind
+        self.cells = cells
+        self.log = log
+
+
+def hc_claude_tabs() -> int | None:
+    rc, out, _ = run(["hc", "ls", "--json"], timeout=30)
+    if rc != 0:
+        return None
+    try:
+        terms = json.loads(out).get("terminals", [])
+    except ValueError, AttributeError:
+        return None
+    return sum(
+        1
+        for t in terms
+        if isinstance(t, dict)
+        and t.get("agent") == "claude-code"
+        and t.get("state") == "live"
+    )
+
+
+def kind_of(name: str) -> str:
+    return {
+        "mac": "host",
+        "pc": "host",
+        "vm": "vm",
+        "ctr-pc": "container",
+        "ctr-mac": "container",
+    }.get(name, "project")
+
+
+def probe_target(
+    name: str, root: Path, policy: dict[str, Any], route: tuple[str, str], now_ns: int
+) -> Probed:
+    kind = kind_of(name)
+    log: list[str] = []
+    held, _src = ls.held_targets()
+    if name in held:
+        log.append(f"held: {held[name] or 'hold file'} (not probed)")
+        return Probed(
+            name, kind, held_cells(f"held: {held[name] or 'lock-step hold'}"), log
+        )
+    started = time.monotonic()
+    guest = kind in ("container", "project")
+    prelude = (
+        f"GH_MODE={'lease' if guest else 'host'}\nPS_MODE={1 if kind == 'vm' else 0}\n"
+        f"DOCTOR_DIR={ {'mac': str(root), 'pc': '$HOME/dev/dotfiles-v2', 'vm': '$HOME/dev/dotfiles-v2'}.get(name, '/workspace') }\n"
+    )
+    rc, out, err = run(transport(name, kind, root), prelude + PROBE_SCRIPT)
+    facts, doctor, ps = parse_probe(out)
+    log.append(f"probe rc={rc} {time.monotonic() - started:.1f}s facts={sorted(facts)}")
+    if err.strip():
+        log.append("stderr: " + err.strip()[-400:])
+    probe_error = (
+        f"probe could not run (rc {rc}): {err.strip()[-160:]}"
+        if rc != 0 or not facts
+        else ""
+    )
+    if probe_error:
+        cells = {c: cell("error", probe_error) for c in CONDITIONS}
+        return Probed(name, kind, cells, log)
+    sessions = remote_control_sessions(ps)
+    hc_agents = None
+    if kind in ("container", "project"):
+        rc2, top, err2 = run(
+            [
+                *ls.docker_target(name),
+                "top",
+                CONTAINER_NAME if kind == "container" else name,
+                "-eo",
+                "pid,args",
+            ],
+            timeout=60,
+        )
+        if rc2 != 0:
+            log.append(f"docker top failed: {err2.strip()[-200:]}")
+            reach = cell(
+                "error", f"docker top failed (rc {rc2}): {err2.strip()[-120:]}"
+            )
+        else:
+            reach = reach_cell(kind, remote_control_sessions(top.splitlines()), None)
+    else:
+        if name == "mac":
+            hc_agents = hc_claude_tabs()
+            if hc_agents is None:
+                log.append("hc ls --json failed")
+        reach = (
+            cell("error", "hc ls --json failed (herdr not reachable)")
+            if name == "mac" and hc_agents is None
+            else reach_cell(kind, sessions, hc_agents)
+        )
+    receipt = read_json(state_dir() / "receipts" / f"{name}.json")
+    cells = {
+        "cpp": cpp_cell(kind, facts, receipt, now_ns, policy["max_receipt_age_hours"]),
+        "doctor": doctor_cell(
+            doctor,
+            f"mise doctor project gave no JSON (rc {facts.get('doctor_rc', '?')})",
+        ),
+        "ship": ship_cell(kind, facts, route),
+        "reach": reach,
+    }
+    return Probed(name, kind, cells, log)
+
+
+def build_response(
+    probed: list[Probed], root: Path, errors: list[dict[str, Any]]
+) -> dict[str, Any]:
+    now = time.time_ns()
+    targets: list[dict[str, Any]] = [
+        {
+            "target": p.name,
+            "kind": p.kind,
+            **p.cells,
+            "ready": all(is_green(p.cells[c]) for c in CONDITIONS),
+        }
+        for p in probed
+    ]
+    red = sum(1 for t in targets for c in CONDITIONS if not is_green(t[c]))
+    ready = sum(1 for t in targets if t["ready"])
+    all_ready = bool(targets) and ready == len(targets) and not errors
+    return {
+        "version": 1,
+        "timestamp": ls.ns_stamp(now),
+        "timestamp_unix_ns": now,
+        "main_sha": head_of_main(root),
+        "targets": targets,
+        "summary": {"targets": len(targets), "ready_targets": ready, "red_cells": red},
+        "all_ready": all_ready,
+        "errors": errors,
+        "returns": [
+            {
+                "code": "RET_OK" if all_ready else "RET_PARTIAL",
+                "message": f"{ready}/{len(targets)} targets ready",
+            }
+        ],
+    }
+
+
+def validate(response: dict[str, Any]) -> None:
+    """Fail closed on a response the generated model would reject (needs the project venv)."""
+    from dotfiles_py.generated.ready_table_schema import ReadyTableResponse
+
+    ReadyTableResponse.model_validate(response)
+
+
+def cmd_table(args: argparse.Namespace) -> int:
+    root = Path(args.root)
+    policy = load_policy(root)
+    errors: list[dict[str, Any]] = []
+    proj, proj_err = ls.discover_proj()
+    if proj_err:
+        errors.append({"code": "ERR_PRECONDITION_FAILED", "message": proj_err})
+        sys.stderr.write(f"ready:table: {proj_err}\n")
+    names = ["mac", "pc", "vm", "ctr-pc", "ctr-mac", *proj]
+    if args.targets:
+        wanted = [t.strip() for t in args.targets.split(",") if t.strip()]
+        unknown = [t for t in wanted if t not in names]
+        if unknown:
+            sys.stderr.write(
+                f"ready:table: unknown or not running target(s): {', '.join(unknown)}\n"
+            )
+            return 64
+        names = [n for n in names if n in wanted]
+    route = guest_route_state(root, args.deep)
+    now = time.time_ns()
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+        futures = [
+            pool.submit(probe_target, n, root, policy, route, now) for n in names
+        ]
+        probed = [f.result() for f in futures]
+    for p in probed:  # buffered per target, printed in table order
+        for line in p.log:
+            sys.stderr.write(f"[{p.name}] {line}\n")
+    response = build_response(probed, root, errors)
+    validate(response)
+    if not args.targets and not args.no_save:
+        write_json(state_dir() / "latest.json", response)
+    sys.stdout.write(
+        json.dumps(response, indent=2, sort_keys=True) + "\n"
+        if args.json
+        else render(response)
+    )
+    return 0 if response["all_ready"] else 1
+
+
+def cmd_refresh(args: argparse.Namespace) -> int:
+    name = args.refresh
+    root = Path(args.root)
+    if not ls.is_proj(name):
+        sys.stderr.write(
+            "ready:table: --refresh takes a proj-<repo> guest; D45 has no receipt source for other targets\n"
+        )
+        return 64
+    held, _ = ls.held_targets()
+    if name in held:
+        sys.stderr.write(f"ready:table: {name} is held; refusing to touch it\n")
+        return 2
+    running, err = ls.discover_proj()
+    if err or name not in running:
+        sys.stderr.write(
+            f"ready:table: {name} is not a running guest on pc{': ' + err if err else ''}\n"
+        )
+        return 2
+    docker = [*ls.docker_target(name), "exec", "-u", "dev", name]
+    rc, head, _ = run(
+        [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
+    )
+    if rc != 0 or not HEX40.match(head.strip()):
+        sys.stderr.write("ready:table: cannot read the guest's /project HEAD\n")
+        return 2
+    preset = args.preset
+    if not preset:
+        rc, text, _ = run([*docker, "cat", "/project/CMakePresets.json"], timeout=60)
+        if rc != 0:
+            sys.stderr.write(
+                f"ready:table: {name} has no /project/CMakePresets.json (exempt; nothing to refresh)\n"
+            )
+            return 2
+        preset = first_configure_preset(text)
+        if not preset:
+            sys.stderr.write(
+                "ready:table: no visible configure preset; pass --preset\n"
+            )
+            return 2
+    shipkit = args.shipkit or str(Path.home() / "dev/github/ray-manaloto/shipkit")
+    cmd = [
+        "mise",
+        "-C",
+        str(root),
+        "run",
+        "cpp:guest-accept",
+        "--project",
+        f"{ls.PROJ_OWNER}/{name.removeprefix('proj-')}",
+        "--preset",
+        preset,
+        "--shipkit",
+        shipkit,
+    ]
+    if not args.sync:
+        cmd.append("--no-sync")
+    sys.stderr.write(f"ready:table: running {' '.join(cmd[3:])}\n")
+    rc, out, err = run(cmd, timeout=3600)
+    sys.stderr.write(out + err)
+    steps, ready = parse_guest_accept(out + err)
+    now = time.time_ns()
+    receipt = {
+        "version": 1,
+        "target": name,
+        "timestamp": ls.ns_stamp(now),
+        "timestamp_unix_ns": now,
+        "head": head.strip(),
+        "steps": steps,
+        "ready": ready and rc == 0,
+        "rc": rc,
+    }
+    from dotfiles_py.generated.ready_table_schema import ReadyCppReceipt
+
+    ReadyCppReceipt.model_validate(receipt)
+    write_json(state_dir() / "receipts" / f"{name}.json", receipt)
+    sys.stdout.write(
+        f"{name}: receipt stored ({'READY' if receipt['ready'] else 'NOT READY'}, {len(steps)} steps, rc {rc})\n"
+    )
+    return 0 if receipt["ready"] else 1
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    root = Path(args.root)
+    policy = load_policy(root)
+    override = policy.get("snapshot")
+    if override:
+        snap = read_json(root / override)
+    else:
+        if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
+            sys.stdout.write("cpp-ready-table: skipped (repo scope or CI)\n")
+            return 0
+        if not state_dir().parent.is_dir():
+            sys.stdout.write(
+                "cpp-ready-table: not applicable (this host keeps no dotfiles-v2 state)\n"
+            )
+            return 0
+        snap = read_json(state_dir() / "latest.json")
+    lines = snapshot_findings(snap, time.time_ns(), policy["max_snapshot_age_hours"])
+    mode = policy["doctor_mode"]
+    for line in lines:
+        sys.stdout.write(
+            f"{'FAIL' if mode == 'fail' else 'WARN'}  cpp-ready-table: {line}\n"
+        )
+    if not lines:
+        sys.stdout.write("cpp-ready-table: every target is C++-ready\n")
+    return 1 if lines and mode == "fail" else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    root = str(HERE.parents[2])
+    t = sub.add_parser("table")
+    t.add_argument("--root", default=root)
+    t.add_argument("--json", action="store_true")
+    t.add_argument("--targets", default="")
+    t.add_argument("--deep", action="store_true")
+    t.add_argument("--no-save", action="store_true")
+    t.add_argument("--refresh", default="")
+    t.add_argument("--preset", default="")
+    t.add_argument("--shipkit", default="")
+    t.add_argument("--sync", action="store_true")
+    d = sub.add_parser("doctor")
+    d.add_argument("--root", default=os.getcwd())
+    args = parser.parse_args(argv)
+    if args.cmd == "doctor":
+        return cmd_doctor(args)
+    return cmd_refresh(args) if args.refresh else cmd_table(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
