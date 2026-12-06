@@ -24,6 +24,12 @@ hosts, Linux containers, and macOS VMs.
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
   checks in `docs/project-containers.md` pass inside it (D45).
+- **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
+  which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
+  Every task agent takes its PR to READY with `pr:ship` and stops; the lead merges with `pr:finish` (or the repo's
+  equivalent) under the owner identity. A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
+  on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
+  `env-policy-language` fails on policy keyed to an environment.
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
   pull request, or claiming completion on a non-documentation change, load the
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
@@ -52,17 +58,17 @@ hosts, Linux containers, and macOS VMs.
   `antigravity-cli` sessions; run the agy-history-fallback skill only when
   AgentsView misses something known to be agy-only, such as `brain/` artifacts).
   Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
-  for Node 26 CLI TLS, and on Env 2-4 guests use
+  for Node 26 CLI TLS, and any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
   (`mise run doctor:explain mcp-policy`).
 - **Schemas and verification:** Declare public `$schema` / `#:schema` headers on
-  supported config files. Prefer `mise doctor project` and `hk` checks/hooks
-  over unit tests for upstream tools, git hooks, or config/setup verification
-  (reserve unit tests for project code), and always inspect current docs or
-  source before acting.
+  supported config files. Place every verification with the
+  `verification-altitude` skill (doctor check or hk step for facts about repo
+  files, unit tests for logic in our own code), and always inspect current docs
+  or source before acting.
 - **Schema-first Python & dual-sink logging:** In schema-first Python repos,
   declare all DTOs, enums, requests, and responses in Draft 2020-12 JSON Schema
   (`schemas/**/*.schema.json`) and generate Pydantic v2 models via

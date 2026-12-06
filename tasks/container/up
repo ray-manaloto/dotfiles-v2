@@ -245,6 +245,10 @@ run_phase2_bootstrap() {
 			echo "container:up: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
+		# A guest has no human to approve hooks in Codex /hooks: trust the pinned plugin hooks and the
+		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flag.
+		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --trust-managed-user-hooks </dev/null ||
+			echo "WARN  codex:hook-trust --repair failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${rollback}"
 }
@@ -678,12 +682,19 @@ if [[ -n ${apt_cache_url} ]]; then
 	build_args+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache_url}")
 fi
 
+# G26: print the digest-pinned apt mirror ref when this docker client (the command prefix in "$@")
+# can pull it, else `scratch` and a warning: apt then installs from the pinned snapshot (D87).
+apt_mirror_image() {
+	bash "${root}/docker/ubuntu/apt-mirror-image.sh" --policy fallback "$@"
+}
+
 up_pc() {
 	pending_key="pc"
 	[[ -z ${project_repo} ]] || pending_key="${name}"
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local old_id=none launch_name="${name}" launch=(run -d)
 	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
+	local apt_mirror_image
 	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
 		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
@@ -732,6 +743,10 @@ up_pc() {
 		exit 1
 	fi
 	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${remote_dir}" false "${pc_docker[@]}" || return 1
+	# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
+	# Probed before the temp files below exist, so a refusal leaves nothing behind.
+	apt_mirror_image="$(apt_mirror_image "${pc_docker[@]}")" || return 1
+	pc_build+=(--build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}")
 
 	mkdir -p "${inventory_state_dir}"
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
@@ -919,8 +934,11 @@ up_mac() {
 		want_image="$(python3 -I -B "${root}/tasks/py/lockstep_sync.py" retry-image --root "${root}" --metadata "${meta_tmp}")" || return 1
 	fi
 	if [[ -z ${want_image} ]]; then
+		local apt_mirror_image
+		# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
+		apt_mirror_image="$(apt_mirror_image env -u DOCKER_HOST docker --context desktop-linux)" || return 1
 		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
-		if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
+		if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
 			rm -f "${iid_tmp}"
 			exit 1
 		fi

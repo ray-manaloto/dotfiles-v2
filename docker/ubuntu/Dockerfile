@@ -1,4 +1,14 @@
+# Hermetic apt inputs (G26, D87): the private, digest-pinned apt mirror for APT::Snapshot (verbatim signed
+# InRelease, its indexes and every .deb this build installs), published by the apt-mirror workflow and
+# pinned with `mise run deps:apt-mirror pin`; the tag must equal APT::Snapshot (doctor apt-mirror-pin).
+# Builds without package access (forks) pass APT_MIRROR_IMAGE=scratch and install from the pinned
+# snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
+ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:47ee2346dda62ac222ac55b231436cecf79b265c0365d66205f7dffe895049d6
+
 FROM ghcr.io/jdx/mise:2026.12.2@sha256:a10cf4151d6a109c4a13279bc05b5008c0b507966bd15c8997ce37bf96649d79 AS mise
+
+# hadolint ignore=DL3006
+FROM ${APT_MIRROR_IMAGE} AS apt-mirror
 
 # Install the LLVM 23 toolchain from the checksum-pinned official release tarball (llvm/llvm-project
 # GitHub release asset digests), not apt.llvm.org: that suite keeps only the newest build, so exact apt
@@ -16,13 +26,22 @@ ENV DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 COPY --from=mise /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY unix/home/.config/mise/assets/container/apt-snapshot.conf \
+    unix/home/.config/mise/assets/container/apt-sources.sh \
+    /tmp/apt/
 
+# apt-sources.sh pins the only apt source to the mirror (or, without one, the snapshot) for APT::Snapshot.
 # hadolint ignore=DL3008
-RUN --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+RUN --mount=type=bind,from=apt-mirror,target=/mirror \
+    --mount=type=cache,id=apt-cache-llvm-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-llvm-${TARGETARCH},target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
+    && bash /tmp/apt/apt-sources.sh /tmp/apt/apt-snapshot.conf /mirror >/dev/null \
     && apt-get update -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 -o APT::Update::Error-Mode=any \
-    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 ca-certificates curl zstd \
+        -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60 \
+        -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt ca-certificates curl zstd \
+    && bash /tmp/apt/apt-sources.sh --final /tmp/apt/apt-snapshot.conf >/dev/null \
     && rm -rf /var/lib/apt/lists/* \
     && case "${TARGETARCH}" in \
         amd64) t="LLVM-${LLVM_VER}-Linux-X64" h="${LLVM_SHA256_AMD64}" ;; \
@@ -98,8 +117,10 @@ COPY unix/home/.config/mise/config.container-cpp.toml \
 COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf
 COPY unix/home/.config/mise/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh
 COPY unix/home/.config/mise/assets/container/apt-snapshot-guard.sh /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh
+COPY unix/home/.config/mise/assets/container/apt-sources.sh /tmp/phase1-cpp/assets/container/apt-sources.sh
 
-RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+RUN --mount=type=bind,from=apt-mirror,target=/mirror \
+    --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean /etc/apt/sources.list.d/mise-*.sources \
     && export HOME=/tmp/phase1-home \
@@ -112,11 +133,14 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
       MISE_CONFIG_DIR=/tmp/phase1-cpp \
       MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1-cpp \
     && mise --version \
+    && apt_mode="$(bash /tmp/phase1-cpp/assets/container/apt-sources.sh /tmp/phase1-cpp/assets/container/apt-snapshot.conf /mirror)" \
     && envs="container-cpp" \
-    && if [ -n "${DOTFILES_APT_CACHE}" ]; then envs="${envs},ubuntu-cache"; \
+    && if [ "${apt_mode}" = cache ]; then envs="${envs},ubuntu-cache"; \
+       elif [ "${apt_mode}" = mirror ]; then echo "apt: digest-pinned mirror, no snapshot preflight"; \
        else bash /tmp/phase1-cpp/assets/container/apt-snapshot-preflight.sh /tmp/phase1-cpp/assets/container/apt-snapshot.conf; fi \
     && APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1-cpp/assets/container/apt-snapshot-guard.sh \
        /tmp/phase1-cpp/assets/container/apt-snapshot.conf mise -E "${envs}" bootstrap --only packages,files --yes \
+    && bash /tmp/phase1-cpp/assets/container/apt-sources.sh --final /tmp/phase1-cpp/assets/container/apt-snapshot.conf >/dev/null \
     && if [ -x /usr/bin/perf ]; then setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf; fi \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1-cpp /tmp/phase1-home /tmp/phase1-mise
@@ -150,7 +174,8 @@ COPY unix/home/.config/mise/config.container-prune-ubuntu.toml \
     /tmp/phase1/
 COPY unix/home/.config/mise/assets/container/ /tmp/phase1/assets/container/
 
-RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+RUN --mount=type=bind,from=apt-mirror,target=/mirror \
+    --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean \
     && export HOME=/tmp/phase1-home \
@@ -164,11 +189,15 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
       MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1 \
     && mise --version \
     && mise -E container-prune-ubuntu bootstrap --only accounts --yes \
+    && rm -f /etc/apt/sources.list.d/mise-*.sources \
+    && apt_mode="$(bash /tmp/phase1/assets/container/apt-sources.sh /tmp/phase1/assets/container/apt-snapshot.conf /mirror)" \
     && envs="container,linux" \
-    && if [ -n "${DOTFILES_APT_CACHE}" ]; then rm -f /etc/apt/sources.list.d/mise-*.sources && envs="${envs},ubuntu-cache"; \
+    && if [ "${apt_mode}" = cache ]; then envs="${envs},ubuntu-cache"; \
+       elif [ "${apt_mode}" = mirror ]; then echo "apt: digest-pinned mirror, no snapshot preflight"; \
        else bash /tmp/phase1/assets/container/apt-snapshot-preflight.sh /tmp/phase1/assets/container/apt-snapshot.conf; fi \
     && APT_SNAPSHOT_DEADLINE="${DOTFILES_APT_DEADLINE}" bash /tmp/phase1/assets/container/apt-snapshot-guard.sh \
        /tmp/phase1/assets/container/apt-snapshot.conf mise -E "${envs}" bootstrap --only accounts,packages,files --yes \
+    && bash /tmp/phase1/assets/container/apt-sources.sh --final /tmp/phase1/assets/container/apt-snapshot.conf >/dev/null \
     && visudo -cf /etc/sudoers.d/dev \
     && rm -rf /etc/apt/apt.conf.d/01proxy /etc/apt/apt.conf.d/39-apt-cache-proxy /etc/apt/apt.conf.d/40-apt-cache-routes \
        /tmp/phase1 /tmp/phase1-home /tmp/phase1-mise
@@ -186,12 +215,13 @@ COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1b/tasks/host/harden-bins
 
+# UV_LINK_MODE=copy: the uv cache mount and /opt/mise installs are different filesystems, so uv cannot hardlink.
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
     --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
     chmod 0644 /tmp/phase1b/mise*.lock \
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* \
-    && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b \
+    && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b UV_LINK_MODE=copy \
     && bash /tmp/phase1b/lib/retry-on-download-mismatch.sh mise -E container,linux install --locked \
     && mise -E container,linux run bootstrap \
     && ln -s "${DOTFILES_V2_ROOT}/unix/home/.config/mise" /home/dev/.config/mise \

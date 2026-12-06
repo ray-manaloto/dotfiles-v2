@@ -22,9 +22,13 @@ file changes, and restore the slots it stopped. Leave services running for
 the task to inventory unless you intend to retire them. Recheck the fence after applying.
 
 A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
-its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (300) for a running job, then removes its
-container. The `runner-orphans` doctor check fails on any `pc-x86-*` container that no live
-slot process owns; remove one by hand only after its runner is idle and unregistered.
+its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (digits only, capped at 330; default 300) for a
+running job, then removes its container. When the drain expires it stops the container first and only then
+retries the deregistration, because GitHub answers 422 while the job container is alive. Each container carries
+`gha-slot.owner-pid`, `gha-slot.owner-start` and `gha-slot.boot-id` labels. The `runner-orphans` doctor check
+fails on any `pc-x86-*` container whose owner process (same boot, same start time, and the container's slot)
+is not alive; a reused PID does not pass. Containers that predate the labels are matched by start order.
+Remove one by hand only after its runner is idle and unregistered.
 The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
 lives under `/run/cdi`.
@@ -45,7 +49,7 @@ repository and runner-group policy. The runner-side job-start hook admits only
 `ray-manaloto/toolchains/.github/workflows/build.yml@refs/heads/main`. Workflow
 YAML filters are not the admission boundary. The hook checks event, repository,
 ref and workflow identity before checkout. Each registered runner handles one
-job and is removed afterward. The job container has no Docker socket or sudo,
+job and is removed afterward. The job container has no Docker socket or sudo, <!-- env-policy: ok the job container is isolated by design, a mechanism -->
 uses the `ghajobs.slice` resource budget, and runs behind the isolated jobs
 network.
 
@@ -132,7 +136,7 @@ Owner rollout sequence:
    The launcher repeats these checks against GitHub immediately before JIT
    registration. The GitHub App needs organization runner registration and
    read access to both group-policy endpoints. Keep its credentials in the
-   host-side App configuration and out of the job container.
+   host-side App configuration and out of the job container. <!-- env-policy: ok the GitHub App is configured on the pc host, a mechanism -->
 
 3. During a pc runner maintenance window, sync the reviewed launcher and
    firewall declarations. Before applying the new slice limit, project the

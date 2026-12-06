@@ -320,9 +320,51 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List(".dockerignore", "docker/**")
     check = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
   }
+  ["apt-mirror-pin"] = new Step {
+    glob =
+      List(
+        "docker/**",
+        "unix/home/.config/mise/assets/container/**",
+        ".github/workflows/apt-mirror.yml",
+        ".github/workflows/ci.yml",
+        "tasks/py/doctor_checks.py",
+        "tasks/py/ghcr_visibility.py",
+        "tasks/deps/apt-mirror",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
+  }
+  // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
+  ["env-policy-language"] = new Step {
+    glob =
+      List(
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/*.md",
+        "docs/shipping/*.md",
+        "unix/home/.agents/AGENTS.md",
+        "unix/home/.agents/review-standards.md",
+        "unix/home/.agents/skills/*/SKILL.md",
+        "unix/home/.agents/skills/*/references/*.md",
+        "unix/home/.claude/CLAUDE.md",
+        "unix/home/.config/opencode/AGENTS.md",
+        "unix/home/.gemini/config/rules/*.md",
+        "tasks/py/env_policy_language_lint.py",
+      )
+    check = "python3 -I -B tasks/py/env_policy_language_lint.py"
+  }
   ["image-build-cache"] = new Step {
     glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
+  }
+  ["ci-health-contract"] = new Step {
+    glob =
+      List(
+        ".github/workflows/ci.yml",
+        "tasks/py/doctor_checks.py",
+        "tasks/py/ci_image_build_check.py",
+        "unix/home/.config/mise/assets/ci-health/baseline.json",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py ci-health-contract"
   }
   ["mise-version-parity"] = new Step {
     glob =
@@ -440,9 +482,48 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/swallowed_lookup_lint.py {{ files }}"
   }
+  // Skill verification-altitude: every doctor check with a known-bad fixture under
+  // tests/fixtures/doctor-canaries/ must fail on it (a check that cannot fail proves nothing), and each
+  // registered check needs a canary or an entry in that directory's uncovered.txt ratchet.
+  ["check-canaries"] = new Step {
+    glob =
+      List(
+        "tests/fixtures/doctor-canaries/**",
+        "tasks/py/**",
+        "mise/doctor/**",
+        "mise.toml",
+        ".github/workflows/ci.yml",
+        ".dockerignore",
+      )
+    check = "python3 -I -B tasks/py/doctor_canaries.py"
+  }
+  // Skill verification-altitude: prints WARN (exit 0; a pre-push step cannot carry allow_failure) for a test
+  // function added in the diff that reads a real repo config file with no tmp_path fixture. Allow with
+  // `# altitude-ok: <reason>` on the function or the two lines above it.
+  ["test-altitude"] = new Step {
+    glob = List("tests/test_*.py")
+    check = "python3 -I -B tasks/py/altitude_lint.py {{ files }}"
+  }
   // A cyclopts option a mise file task never declares/forwards is unreachable through `mise run` (#234 `--group`).
   // A change to a wrapped cli.py or task-env.sh can break any task, so the check always scans every tracked task.
   // Allow an omission with `usage-parity-ok: --<option> <reason>`.
+  // Agent-facing text must use the pinned launcher: the old `mise run pr:ship` forms prompt the owner (#568).
+  ["sanctioned-forms"] = new Step {
+    glob =
+      List(
+        "AGENTS.md",
+        "docs/**/*.md",
+        "unix/home/.agents/**/*.md",
+        "unix/home/.gemini/config/rules/*.md",
+        "unix/home/.config/dcg/packs/*.yaml",
+        "tasks/py/pr_finish.py",
+        "tasks/py/ref_publish.py",
+        "tasks/py/gate_slot.py",
+        "tasks/pr/*",
+        "tasks/gh/*",
+      )
+    check = "python3 -I -B tasks/py/sanctioned_forms_lint.py {{ files }}"
+  }
   ["usage-flag-parity"] = new Step {
     glob =
       List(
@@ -570,9 +651,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "schemas/mcp-policy.schema.json",
+        "tasks/py/claude_permission_corpus.py",
         "tasks/py/doctor_checks.py",
         "unix/home/.claude.json",
         "unix/home/.claude/**/*.json",
+        "unix/home/.config/mise/assets/claude-permission-corpus.json",
         "unix/home/.config/mise/assets/claude/**",
         "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/assets/mcp-policy.json",
@@ -793,7 +876,10 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["no-installs-clobber"] = fastSteps["no-installs-clobber"]
   // Files in the pushed range only (hk pre-push selection), like ruff/ty; the pytest tree test is the whole-tree backstop.
   ["swallowed-lookup-lint"] = fastSteps["swallowed-lookup-lint"]
+  ["check-canaries"] = fastSteps["check-canaries"]
+  ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
+  ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
@@ -807,7 +893,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pytest"] = (pytestStep) {
     stdin = "{{hook_stdin}}"
     check =
-      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || uv run --offline --locked pytest -n auto"
+      "\(cleanGitEnv) unset DOTFILES_PR_SHIP; python3 -I -B tasks/py/local_gate_receipt.py push || python3 -I -B tasks/py/local_gate_receipt.py slot uv run --offline --locked pytest -n auto"
   }
   // Wired for parity (each was in pre-commit/check only): policy gates that sit outside pytest.
   ["hk"] = fastSteps["hk"]
@@ -818,6 +904,9 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["pc-runner-config"] = fastSteps["pc-runner-config"]
   ["dockerignore-secret-guard"] = fastSteps["dockerignore-secret-guard"]
   ["image-build-cache"] = fastSteps["image-build-cache"]
+  ["ci-health-contract"] = fastSteps["ci-health-contract"]
+  ["env-policy-language"] = fastSteps["env-policy-language"]
+  ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]

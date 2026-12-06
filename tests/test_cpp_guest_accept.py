@@ -1,0 +1,214 @@
+"""cpp:guest-accept runs every D45 readiness check on a project guest and fails closed."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+TASK = REPO / "tasks" / "cpp" / "guest-accept"
+SHA = "a" * 40
+# macOS ships Bash 3.2, where an empty array under `set -u` is an unbound variable; run the stock one.
+SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+COMPILER_SHIMS = (
+    "clang++",
+    "gcc-15",
+    "x86_64-linux-gnu-g++-14",
+    "cc",
+    "clang-23",
+    "clang-cpp-18",
+    "x86_64-linux-gnu-cc",
+    "x86_64-linux-gnu-c++",
+    "x86_64-apple-darwin23.5.0-clang++",
+)
+# Compiler-adjacent tools a project may pin: the driver exclusion must not catch them.
+LOOKALIKE_SHIMS = (
+    "clang-format",
+    "clang-tidy",
+    "ccache",
+    "gcc-ar",
+    "cpplint",
+    "x86_64-linux-gnu-gcc-ar",
+)
+
+
+def _fake_mise(tmp_path: Path) -> Path:
+    """A mise stand-in that logs each call and fails the calls named in FAKE_FAIL."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "mise"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >>"${FAKE_LOG:?}"\n'
+        "for word in ${FAKE_FAIL:-}; do\n"
+        '  [[ "$*" == *"${word}"* ]] && exit 3\n'
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bindir
+
+
+def _run(
+    tmp_path: Path, *, fail: str = "", **flags: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    log = tmp_path / "calls.log"
+    shipkit = tmp_path / "shipkit"
+    shipkit.mkdir(exist_ok=True)
+    env = {
+        "PATH": f"{_fake_mise(tmp_path)}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_LOG": str(log),
+        "FAKE_FAIL": fail,
+        "usage_project": "ray-manaloto/Cpp-Core",
+        "usage_preset": "gcc16-debug",
+        "usage_shipkit": str(shipkit),
+        "usage_host": "pc",
+        "usage_ref": "main",
+    }
+    env.update({f"usage_{k}": v for k, v in flags.items()})
+    res = subprocess.run(
+        [SHELL, str(TASK)], env=env, capture_output=True, text=True, check=False
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return res, calls
+
+
+def test_all_steps_pass_reports_ready(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, sha=SHA)
+    assert res.returncode == 0, res.stderr
+    assert "cpp:guest-accept: proj-cpp-core READY" in res.stdout
+    assert [c.split(" run ")[1].split()[0] for c in calls] == [
+        "container:sync",
+        "cpp:cert",
+        "container:shell",
+        "container:shell",
+        "container:shell",
+        "container:shell",
+    ]
+    assert f"--project ray-manaloto/cpp-core --ref main --sha {SHA}" in calls[0]
+    assert "--container proj-cpp-core --shipkit" in calls[1]
+    assert calls[2].endswith("mise -C /workspace run cpp:reflection")
+    assert calls[3].endswith("hk check --all")
+    assert calls[4].endswith("mise doctor project")
+    assert calls[5].endswith("mise -C /workspace run cpp:ready --preset gcc16-debug")
+
+
+def test_failed_check_still_runs_the_rest_and_fails(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, fail="cpp:ready")
+    assert res.returncode == 1
+    assert len(calls) == 6
+    for line in (
+        "PASS sync",
+        "PASS cert",
+        "PASS reflection",
+        "PASS project-hk",
+        "PASS project-doctor",
+    ):
+        assert f"cpp:guest-accept: {line}\n" in res.stdout
+    assert "cpp:guest-accept: FAIL ready (exit 3)" in res.stdout
+    assert "proj-cpp-core NOT READY (failed: ready)" in res.stdout
+
+
+def test_failed_sync_stops_before_the_checks(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, fail="container:sync")
+    assert res.returncode == 1
+    assert len(calls) == 1
+    assert "NOT READY (failed: sync)" in res.stdout
+
+
+def test_no_sync_checks_the_guest_as_is(tmp_path: Path) -> None:
+    res, calls = _run(tmp_path, no_sync="true")
+    assert res.returncode == 0, res.stderr
+    assert not any("container:sync" in c for c in calls)
+    assert "PASS sync" not in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ({"project": "ray-manaloto/dotfiles-v2"}, "--project takes"),
+        ({"project": "someone-else/cpp-core"}, "--project takes"),
+        ({"preset": "x; touch /tmp/pwned"}, "--preset must be"),
+        ({"sha": "abc"}, "--sha needs"),
+        ({"sha": SHA, "no_sync": "true"}, "--sha needs a sync"),
+        ({"host": "-oProxyCommand=x"}, "--host and --ref"),
+        ({"ref": "--upload-pack=x"}, "--host and --ref"),
+        ({"shipkit": "/nonexistent/shipkit"}, "is not a directory"),
+    ],
+)
+def test_bad_input_is_refused_before_any_call(
+    tmp_path: Path, flags: dict[str, str], message: str
+) -> None:
+    res, calls = _run(tmp_path, **flags)
+    assert res.returncode == 64
+    assert message in res.stderr
+    assert calls == []
+
+
+def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) -> None:
+    """In a project guest, shims for /project's own tools are active there, not stray (B2)."""
+    probes_sh = REPO / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    shims = tmp_path / "mise" / "shims"
+    shims.mkdir(parents=True)
+    for name in (*COMPILER_SHIMS, *LOOKALIKE_SHIMS, "projtool", "orphan"):
+        (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (shims / name).chmod(0o755)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("cut", "grep", "mktemp", "rm", "tr", "wc", "readlink", "cat"):
+        resolved = shutil.which(tool)
+        if resolved:
+            (bindir / tool).symlink_to(resolved)
+    # `mise which` finds every tool but orphan from the project checkout; nothing is active elsewhere.
+    fake = bindir / "mise"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'[[ "$1" == -C && "$2" == "{project}" && "$3" == which && "$4" != orphan ]] && exit 0\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {
+        "PATH": f"{bindir}:{shims}",
+        "HOME": str(tmp_path),
+        "CPP_CERT_PROJECT": str(project),
+    }
+    res = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "B2"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
+    stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
+    # Compiler drivers never qualify, even when the project pins them.
+    assert sorted(stray) == sorted((*COMPILER_SHIMS, "orphan")), line
+
+    # Without a project checkout the same shim is stray again.
+    (project / ".git").rmdir()
+    res = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "B2"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
+    assert sorted(line.split("stray shims:", 1)[1].split(";", 1)[0].split()) == sorted(
+        (*COMPILER_SHIMS, *LOOKALIKE_SHIMS, "orphan", "projtool")
+    )

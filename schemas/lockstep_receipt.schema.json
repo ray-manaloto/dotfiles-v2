@@ -6,8 +6,8 @@
   "$defs": {
     "LockstepTargetName": {
       "type": "string",
-      "description": "A lock-step sync target.",
-      "enum": ["mac", "pc", "ctr-pc", "ctr-mac", "vm"]
+      "description": "A lock-step sync target: one of the five fixed targets or a running project guest proj-<repo>.",
+      "pattern": "^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$"
     },
     "LockstepTargetStatus": {
       "type": "string",
@@ -16,7 +16,7 @@
     },
     "LockstepRunStatus": {
       "type": "string",
-      "description": "Outcome of a run: ok (all targets synced), partial (some target held), failed (a target failed), skipped (main CI was not green, nothing synced).",
+      "description": "Outcome of a run: ok (every target synced or deliberately held), partial (every target held, nothing synced), failed (a target failed), skipped (main CI was not green, nothing synced).",
       "enum": ["ok", "partial", "failed", "skipped", "synced-unverified"]
     },
     "LockstepStep": {
@@ -53,7 +53,11 @@
         "steps": { "type": "array", "items": { "$ref": "#/$defs/LockstepStep" } },
         "log": { "type": "string" },
         "reason": { "type": "string", "description": "Why the target was held." },
-        "error": { "type": "string" }
+        "error": { "type": "string" },
+        "retried": {
+          "type": "string",
+          "description": "Set when the target failed only on origin/<ref> drift and was retried once at the newer tip."
+        }
       }
     },
     "LockstepReceipt": {
@@ -93,15 +97,18 @@
         "finished_unix_ns": { "type": "integer", "minimum": 0 },
         "targets": {
           "type": "object",
-          "description": "Per-target results, keyed by target name; a target outside the run is absent.",
+          "description": "Per-target results, keyed by target name (the five fixed targets or proj-<repo>); a target outside the run is absent.",
           "additionalProperties": false,
-          "properties": {
-            "mac": { "$ref": "#/$defs/LockstepTargetResult" },
-            "pc": { "$ref": "#/$defs/LockstepTargetResult" },
-            "ctr-pc": { "$ref": "#/$defs/LockstepTargetResult" },
-            "ctr-mac": { "$ref": "#/$defs/LockstepTargetResult" },
-            "vm": { "$ref": "#/$defs/LockstepTargetResult" }
+          "patternProperties": {
+            "^(mac|pc|ctr-pc|ctr-mac|vm|proj-[a-z0-9][a-z0-9-]*)$": {
+              "$ref": "#/$defs/LockstepTargetResult"
+            }
           }
+        },
+        "held": {
+          "type": "array",
+          "description": "Targets deliberately held by the pause switch and not synced; they do not stop a run from being ok.",
+          "items": { "$ref": "#/$defs/LockstepTargetName" }
         },
         "synced_sha": {
           "type": "string",

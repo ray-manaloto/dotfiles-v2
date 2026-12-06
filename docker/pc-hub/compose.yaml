@@ -49,7 +49,7 @@ services:
       start_period: 10s
 
   docker-socket-proxy:
-    image: tecnativa/docker-socket-proxy:3.4@sha256:027f9fa5ee70be5836eeaa10ce889d7a83f34a8db16a7f412818b92997e0beab
+    image: tecnativa/docker-socket-proxy:3.4@sha256:176254e4ac5b6d95baa498748b832b7473708154724c5208fbb788efa38a5c28
     container_name: pc-hub-docker-socket-proxy
     restart: unless-stopped
     ports:
@@ -85,7 +85,7 @@ services:
       - ${PC_HUB_STATE_DIR:-./state}/beszel_agent_data:/var/lib/beszel-agent
 
   valkey:
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     container_name: pc-hub-valkey
     restart: unless-stopped
     networks:

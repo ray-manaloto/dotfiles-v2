@@ -52,8 +52,6 @@ EXTRA_IMAGE_TRIGGERS = (
     "docker/",
     # Filters the build context: it decides which files the COPY lines can see.
     ".dockerignore",
-    # Copied into the Image Build job's cache-budget context.
-    ".github/scripts/buildkit-cache-mount-budget.sh",
     # Defines the Image Build and compose jobs, so any edit must prove them.
     ".github/workflows/ci.yml",
     # The classifier and the Dockerfile parser it imports decide whether the image builds.

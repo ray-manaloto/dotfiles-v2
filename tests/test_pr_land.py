@@ -301,6 +301,11 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
     notification_failure = tmp_path / "fail-notice"
     if case == "self-notify":
         notification_failure.touch()
+    docker = (
+        bin_dir / "docker"
+    )  # the lock-step run lists proj-* guests; never ask the real pc
+    docker.write_text("#!/bin/sh\nexit 0\n")
+    docker.chmod(0o755)
     sender = bin_dir / "agent-send"
     sender.write_text(
         f'#!/bin/sh\ntest "$2" = --file && test -f "$3" || exit 1\n'

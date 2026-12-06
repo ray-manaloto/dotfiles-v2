@@ -44,8 +44,14 @@ key=""
 case "$task" in
   pc:sync|pc:up) key=pc ;;
   vm:sync|vm:up) key=vm ;;
-  container:sync|container:up) [ "$1" = --target ] && key="ctr-$2" ;;
-  env:doctor) exit 0 ;;
+  container:sync|container:up)
+    if [ "$1" = --target ]; then key="ctr-$2"; elif [ "$1" = --project ]; then key="proj-${2#*/}"; fi ;;
+  env:doctor)
+    if [ -e "$FAKE_DIR/drift-$2" ] && mkdir "$FAKE_DIR/drifted-$2" 2>/dev/null; then
+      echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
+      exit 1
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 if [ "$task" = container:up ]; then
@@ -118,7 +124,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}|false" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -317,6 +323,54 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
         labels = [step["name"] for step in result["steps"]]
         assert "container:sync" in labels
         assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+@pytest.mark.parametrize(
+    "mirror_arg,rebuild",
+    [
+        ("pinned", False),  # the recipe's own digest-pinned apt mirror (G26)
+        (
+            "scratch",
+            False,
+        ),  # no package access: the same pinned packages from the snapshot
+        ("ghcr.io/x/other@sha256:" + "c" * 64, True),  # any other mirror is a new input
+    ],
+)
+def test_apt_mirror_build_arg_reuse(lk: Env, mirror_arg: str, rebuild: bool) -> None:
+    pinned = (
+        "ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:"
+        + "b" * 64
+    )
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        f"ARG APT_MIRROR_IMAGE={pinned}\n"
+        + recipe.read_text()
+        + "FROM ${APT_MIRROR_IMAGE} AS apt-mirror\n"
+        "FROM mise AS build\n"
+        "RUN --mount=type=bind,from=apt-mirror,target=/mirror true\n"
+    )
+    git(lk.root, "add", "docker/ubuntu/Dockerfile")
+    git(lk.root, "commit", "-qm", "mirror recipe")
+    lk.record_build()
+    for target in ("pc",):
+        path = lk.state / f"dotfiles-v2/inventory/buildx-{target}.metadata.json"
+        meta = json.loads(path.read_text())
+        meta["buildx.build.provenance"]["invocation"]["parameters"]["root"]["request"][
+            "args"
+        ]["build-arg:APT_MIRROR_IMAGE"] = (
+            pinned if mirror_arg == "pinned" else mirror_arg
+        )
+        path.write_text(json.dumps(meta))
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"]
+    with (lk.root / "README.md").open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", "README.md")
+    git(lk.root, "commit", "-qm", "docs only")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-pc").returncode == 0
+    assert lk.last()["targets"]["ctr-pc"]["up_ran"] is rebuild
 
 
 @pytest.mark.parametrize("target,key", [("ctr-pc", "pc"), ("ctr-mac", "mac")])
@@ -541,7 +595,8 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
     assert proc.returncode == 0, proc.stdout + proc.stderr
     receipt = lk.last()
     LockstepReceipt.model_validate(receipt)
-    assert receipt["status"] == "partial"
+    assert receipt["status"] == "ok"  # held targets never block ok; `held` names them
+    assert receipt["held"] == ["ctr-pc", "pc"]
     assert receipt["targets"]["pc"]["status"] == "held"
     assert (
         receipt["targets"]["ctr-pc"]["status"] == "held"
@@ -550,8 +605,11 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
         receipt["targets"][t]["status"] == "ok" for t in ("mac", "ctr-mac", "vm")
     )
     assert not any("pc:sync" in c or "pc:up" in c or "pc-host" in c for c in lk.calls())
-    assert "WARNING partial sync" in proc.stdout
-    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+    assert "held: ctr-pc, pc" in proc.stdout
+    assert (
+        lk.last("last-success")["run_id"] == receipt["run_id"]
+    )  # held-aware: it advances
+    assert "held: ctr-pc, pc" in lk.run("status", **extra).stdout
     assert "HELD" in lk.run("doctor", **extra).stdout
 
 
@@ -561,7 +619,19 @@ def test_hold_task_roundtrip(lk: Env) -> None:
     assert "HELD" in lk.run("hold").stdout
     assert lk.run("hold", "--on", "--targets", "bogus").returncode == 2
     assert lk.run("hold", "--off").returncode == 0
+    lk.idle()  # clearing a hold starts one catch-up run
     assert "not held" in lk.run("hold").stdout
+
+
+def test_clearing_a_hold_syncs_the_targets_that_were_held(lk: Env) -> None:
+    assert lk.run("hold", "--on").returncode == 0
+    assert lk.run("run").returncode == 0  # ok, with pc and ctr-pc held
+    assert lk.last("last-success")["held"] == ["ctr-pc", "pc"]
+    assert not any("pc:sync" in c for c in lk.calls())
+    assert lk.run("hold", "--off").returncode == 0
+    lk.idle()
+    assert any("pc:sync" in c for c in lk.calls())
+    assert "held" not in lk.last()
 
 
 def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
@@ -1244,3 +1314,132 @@ def test_status_tolerates_a_malformed_pending_recreate(lk: Env) -> None:
     result = lk.run("doctor")
     assert result.returncode == 0
     assert "recreate deferred: mac pending" in result.stdout + lk.run("status").stdout
+
+
+def _proj_calls(lk: Env) -> list[str]:
+    return [c for c in lk.calls() if "container:sync --project" in c]
+
+
+def test_running_proj_guests_are_synced_in_place_concurrently(lk: Env) -> None:
+    # pc, ctr-pc, ctr-mac, vm and both guests wait for each other: only a concurrent dispatcher passes.
+    proc = lk.run(
+        "run", FAKE_HANDSHAKE="6", FAKE_PROJ="proj-alpha,proj-beta-2,not-proj"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "ok"
+    assert set(receipt["targets"]) == {
+        "mac", "pc", "ctr-pc", "ctr-mac", "vm", "proj-alpha", "proj-beta-2"
+    }  # fmt: skip
+    syncs = _proj_calls(lk)
+    assert len(syncs) == 2
+    assert any(
+        "--project ray-manaloto/alpha --target pc --ref main" in c for c in syncs
+    )
+    assert not any("container:up --project" in c for c in lk.calls())  # never recreated
+    exec_calls = (lk.fake / "docker_exec").read_text(encoding="utf-8")
+    assert "exec -w /workspace proj-alpha mise doctor project" in exec_calls
+    assert lk.last("last-success")["run_id"] == receipt["run_id"]
+
+
+def test_one_failing_proj_guest_does_not_block_the_others(lk: Env) -> None:
+    (lk.fake / "rc-proj-alpha").write_text("9")
+    proc = lk.run("run", FAKE_PROJ="proj-alpha,proj-beta")
+    assert proc.returncode == 1, proc.stdout
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "failed"
+    assert receipt["targets"]["proj-alpha"]["status"] == "failed"
+    assert receipt["targets"]["proj-alpha"]["rc"] == 9
+    assert receipt["targets"]["proj-beta"]["status"] == "ok"
+    assert receipt["targets"]["vm"]["status"] == "ok"
+    assert (
+        "=== sync:all [proj-alpha] failed" in proc.stdout
+    )  # per-target buffered output
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
+def test_proj_discovery_failure_fails_closed_but_the_rest_still_sync(lk: Env) -> None:
+    # `docker ps` over ssh failing is not "no guests": the receipt says so and the run is failed.
+    bindir = Path(lk.env["PATH"].split(os.pathsep)[0])
+    docker = bindir / "docker"
+    docker.write_text('#!/bin/sh\ncase "$*" in *" ps "*) exit 1 ;; esac\n')
+    proc = lk.run("run")
+    assert proc.returncode == 1, proc.stdout
+    receipt = lk.last()
+    assert receipt["status"] == "failed"
+    assert "proj-*" in receipt["error"]
+    assert receipt["targets"]["vm"]["status"] == "ok"
+
+
+def test_pc_hold_holds_proj_guests_and_skips_discovery(lk: Env) -> None:
+    (lk.state / "dotfiles-v2/lockstep").mkdir(parents=True)
+    proc = lk.run("run", DOTFILES_LOCKSTEP_HOLD="1", FAKE_PROJ="proj-alpha")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not _proj_calls(lk)
+    explicit = lk.run("run", "--targets", "proj-alpha,mac", DOTFILES_LOCKSTEP_HOLD="1")
+    assert explicit.returncode == 0
+    receipt = lk.last()
+    assert receipt["targets"]["proj-alpha"]["status"] == "held"
+    assert receipt["held"] == ["proj-alpha"]
+
+
+def test_unknown_target_names_are_rejected(lk: Env) -> None:
+    assert lk.run("run", "--targets", "proj-").returncode == 2
+    assert lk.run("run", "--targets", "projx").returncode == 2
+
+
+def test_status_names_the_held_targets_and_last_success_advances(lk: Env) -> None:
+    (lk.state / "dotfiles-v2/lockstep").mkdir(parents=True)
+    (lk.state / "dotfiles-v2/lockstep/hold").write_text(
+        json.dumps({"targets": ["ctr-mac"], "reason": "mac docker down"})
+    )
+    assert lk.run("run").returncode == 0
+    receipt = lk.last()
+    assert receipt["status"] == "ok" and receipt["held"] == ["ctr-mac"]
+    status = lk.run("status").stdout
+    assert "held: ctr-mac" in status
+    assert lk.last("last-success")["run_id"] == receipt["run_id"]
+
+
+def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) -> None:
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
+    new = git(lk.root, "rev-parse", "HEAD")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    (lk.fake / "advance").write_text(new)  # the first pc sync moves origin/main
+    (lk.fake / "drift-pc-host").write_text("")
+    proc = lk.run("run", "--targets", "pc")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    assert receipt["targets"]["pc"]["status"] == "ok"
+    assert receipt["targets"]["pc"]["retried"].startswith("drift:")
+    syncs = [c for c in lk.calls() if c.endswith("pc:sync") or " pc:sync" in c]
+    assert len(syncs) == 2  # exactly one retry
+    assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
+
+
+def test_a_real_failure_is_never_retried(lk: Env) -> None:
+    (lk.fake / "rc-pc").write_text("3")
+    assert lk.run("run", "--targets", "pc").returncode == 1
+    assert sum(" pc:sync" in c for c in lk.calls()) == 1
+
+
+def test_a_real_failure_next_to_a_drift_failure_retries_only_the_drift_one(
+    lk: Env,
+) -> None:
+    git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
+    new = git(lk.root, "rev-parse", "HEAD")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD~1")
+    (lk.fake / "advance").write_text(new)
+    (lk.fake / "drift-pc-host").write_text("")
+    (lk.fake / "rc-vm").write_text("3")
+    assert lk.run("run", "--targets", "pc,vm").returncode == 1
+    receipt = lk.last()
+    assert (
+        receipt["targets"]["pc"]["status"] == "ok"
+        and "retried" in receipt["targets"]["pc"]
+    )
+    assert receipt["targets"]["vm"]["status"] == "failed"
+    assert "retried" not in receipt["targets"]["vm"]
+    assert sum(" vm:sync" in c for c in lk.calls()) == 1

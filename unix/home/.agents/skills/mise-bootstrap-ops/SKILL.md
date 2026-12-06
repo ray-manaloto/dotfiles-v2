@@ -54,7 +54,7 @@ description: >-
   official `agentsview-finding-history` installed by `bootstrap:skills` via
   `agentsview skills install --harness agents --force`),
   preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run` for Node 26 CLIs, and on
-  Env 2-4 guests use `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
+  any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
 
 ## 4. Non-Root macOS LaunchAgents
 
@@ -78,9 +78,8 @@ description: >-
 - For headless `zcode-app-cli`, invoke `zcode login --oauth --no-browser`
   without a positional `zai` arg (`classifyZaiOAuthInvocation`) and pass
   `--prompt=...` rather than `-p --model ...`.
-- Skip unit tests for upstream CLI behavior, git hooks, or doctor shell
-  snippets; verify toolchain/config invariants via `mise doctor project` and
-  `hk check` (reserve unit tests for project code).
+- Place toolchain/config verification with the `verification-altitude` skill
+  (`mise doctor project` and `hk check` for facts about repo files).
 
 ## 6. Global Skills Sync, Lockfiles & Tailscale PacketFilter
 

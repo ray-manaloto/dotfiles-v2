@@ -1,0 +1,5 @@
+# The published apt mirror image (G26): files only, one manifest per architecture. The context is a
+# directory holding amd64/ and arm64/, each a tree that `deps:apt-mirror verify` accepted.
+FROM scratch
+ARG TARGETARCH
+COPY ${TARGETARCH}/ /

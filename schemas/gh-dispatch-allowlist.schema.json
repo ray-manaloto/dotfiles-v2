@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/gh-dispatch-allowlist.schema.json",
+  "title": "GhDispatchAllowlist",
+  "description": "Workflows `mise run gh:dispatch` may dispatch in the pinned repository, with the input keys, value patterns and refs each accepts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "repository", "workflows"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "repository": {
+      "type": "string",
+      "const": "ray-manaloto/dotfiles-v2",
+      "description": "OWNER/REPO every dispatch targets (pinned, never taken from the command line)"
+    },
+    "workflows": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9-]*\\.yml$": { "$ref": "#/$defs/DispatchWorkflow" }
+      }
+    }
+  },
+  "$defs": {
+    "DispatchWorkflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref_pattern", "inputs"],
+      "properties": {
+        "ref_pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regular expression a whole --ref value must match"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Allowed input keys, each with the regular expression a whole value must match",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]*$": { "$ref": "#/$defs/DispatchInput" }
+          }
+        }
+      }
+    },
+    "DispatchInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pattern"],
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regular expression a whole input value must match"
+        }
+      }
+    }
+  }
+}

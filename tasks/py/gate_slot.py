@@ -885,6 +885,297 @@ def direct_ship_invocation(cmd: list[str]) -> bool:
     )
 
 
+EX_PUBLISH = 2
+GIT_PUBLISH = frozenset({"push", "send-pack", "http-push"})
+GIT_VALUE_OPTS = frozenset(
+    {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
+)
+GH_WRITE_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+GH_WRITE_ROUTES = (
+    "git/refs",
+    "/contents/",
+    "actions/secrets",
+    "actions/workflows",
+    "dispatches",
+    "/merges",
+    "/merge",
+    "/releases",
+)
+
+
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+# wrapper -> options that consume a value, for wrappers whose trailing argv is a command (possibly one quoted string)
+WRAPPER_VALUE_OPTS = {
+    "watch": frozenset({"-n", "--interval"}),
+    "xargs": frozenset({"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "nohup": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+}
+SSH_VALUE_OPTS = frozenset("BbcDEeFIiJLlmOopQRSWw")
+
+
+def _shell_strings(argv: list[str], i: int) -> list[str]:
+    """Strings that the command at argv[i] hands to a shell or runs as a command line (fixed wrapper list only)."""
+    name = Path(argv[i]).name
+    rest = argv[i + 1 :]
+    out: list[str] = []
+    if name in SHELLS or name == "eval":
+        if name == "eval":
+            return [" ".join(rest)] if rest else []
+        for j, tok in enumerate(rest):
+            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*|--command", tok):
+                k = j + 1
+                while k < len(rest):
+                    if rest[k] == "--":
+                        k += 1
+                        break
+                    if rest[k][:1] in "-+" and len(rest[k]) > 1:
+                        k += 2 if rest[k] in ("-o", "+o", "-O", "+O") else 1
+                    else:
+                        break
+                if k < len(rest):
+                    out.append(rest[k])
+            elif tok.startswith("--command="):
+                out.append(tok.split("=", 1)[1])
+    elif name == "env":
+        for j, tok in enumerate(rest):
+            if tok.startswith("--split-string="):
+                out.append(tok.split("=", 1)[1])
+            elif tok == "--split-string" and j + 1 < len(rest):
+                out.append(rest[j + 1])
+            elif re.fullmatch(r"-[A-Za-z]*S.*", tok) and not tok.startswith("--"):
+                tail = tok.split("S", 1)[1]
+                if tail:
+                    out.append(tail)
+                elif j + 1 < len(rest):
+                    out.append(rest[j + 1])
+    elif name == "ssh":
+        j = 0
+        host_seen = False
+        cmd: list[str] = []
+        while j < len(rest):
+            tok = rest[j]
+            if host_seen:
+                cmd.append(tok)
+            elif tok.startswith("-") and len(tok) > 1:
+                j += 1 if tok[1] not in SSH_VALUE_OPTS or len(tok) > 2 else 2
+                continue
+            else:
+                host_seen = True
+            j += 1
+        if cmd:
+            out.append(" ".join(cmd))
+    elif name in WRAPPER_VALUE_OPTS:
+        value_opts = WRAPPER_VALUE_OPTS[name]
+        j = 0
+        while j < len(rest):
+            tok = rest[j]
+            if tok in value_opts:
+                j += 2
+            elif tok.startswith("-") or re.fullmatch(
+                r"(?i)(\d[\d.]*|\.\d[\d.]*)(e[+-]?\d+)?[smhd]?|inf(inity)?|nan", tok
+            ):
+                j += 1
+            else:
+                out.append(" ".join(rest[j:]) if name == "xargs" else tok)
+                break
+    return out
+
+
+def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
+    """The argv plus the commands inside the shell strings of a fixed list of wrappers (sh -c, env -S, ssh, eval,
+    watch, xargs, timeout, nice, nohup, stdbuf, time). Every other literal argument stays literal."""
+    segs = [list(argv)]
+    if depth >= 3:
+        return segs
+    for i in range(len(argv)):
+        for arg in _shell_strings(argv, i):
+            if not re.search(r"[\s;&|()`]", arg):
+                continue
+            arg = arg.replace("`", " ; ")
+            try:
+                lex = shlex.shlex(arg, posix=True, punctuation_chars=True)
+                lex.whitespace_split = True
+                toks = list(lex)
+            except ValueError:
+                toks = arg.split()
+            cur: list[str] = []
+            for tok in toks:
+                if tok and set(tok) <= set(";&|()"):
+                    if cur:
+                        segs.extend(_segments(cur, depth + 1))
+                    cur = []
+                else:
+                    cur.append(tok)
+            if cur:
+                segs.extend(_segments(cur, depth + 1))
+    return segs
+
+
+def _git_reason(rest: list[str]) -> str | None:
+    j = 0
+    while j < len(rest):
+        tok = rest[j]
+        if tok == "-c" or (tok.startswith("-c") and len(tok) > 2):
+            val = rest[j + 1] if tok == "-c" and j + 1 < len(rest) else tok[2:]
+            if re.match(r"(?i)alias\.", val) or re.search(r"(?i)\bpush\b", val):
+                return "a git -c override that defines an alias or names push"
+            j += 2 if tok == "-c" else 1
+        elif tok == "--config-env" or tok.startswith("--config-env="):
+            return "a git --config-env override"
+        elif tok in GIT_VALUE_OPTS:
+            j += 2
+        elif tok.startswith("-"):
+            j += 1
+        else:
+            break
+    else:
+        return None
+    sub_cmd, tail = rest[j], rest[j + 1 :]
+    if sub_cmd in GIT_PUBLISH:
+        return f"git {sub_cmd}"
+    if sub_cmd == "subtree" and "push" in tail:
+        return "git subtree push"
+    if sub_cmd in ("svn", "lfs") and any(t in ("dcommit", "push") for t in tail):
+        return f"git {sub_cmd} publish"
+    if sub_cmd == "submodule" and "foreach" in tail:
+        return "git submodule foreach"
+    if sub_cmd == "rebase" and any(
+        t in ("-x", "--exec") or t.startswith("--exec=") for t in tail
+    ):
+        return "git rebase --exec"
+    return None
+
+
+GH_API_VALUE_OPTS = frozenset(
+    {
+        "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header",
+        "--input", "-q", "--jq", "-t", "--template", "--cache", "--hostname",
+        "-p", "--preview", "-R", "--repo",
+    }
+)  # fmt: skip
+GH_API_BODY_OPTS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
+
+
+def _gh_api_writes(rest: list[str]) -> bool:
+    """True when the gh api call can write. Options come from an option table, so a value such as a file
+    name never counts as an option; a repeated or conflicting method, or one without a value, fails closed."""
+    methods: list[str] = []
+    body = False
+    i = 0
+    while i < len(rest):
+        t = rest[i]
+        i += 1
+        if t in GH_API_VALUE_OPTS:
+            if i >= len(rest):
+                return True  # a value-taking option with no value is ambiguous
+            value = rest[i]
+            i += 1
+            if t in ("-X", "--method"):
+                methods.append(value.upper())
+            elif t in GH_API_BODY_OPTS:
+                body = True
+        elif t.startswith("--method="):
+            methods.append(t[len("--method=") :].upper())
+        elif t.startswith("-X") and len(t) > 2:
+            methods.append(t[2:].upper())
+        elif re.fullmatch(r"-[A-Za-z]{2,}.*", t) and not t.startswith("--"):
+            # A short-flag cluster such as -iXPOST or -ifk=v: boolean letters (i, s, v) are skipped, the first
+            # value-taking letter owns the rest of the token (or the next argument when nothing follows it).
+            for j, ch in enumerate(t[1:], 1):
+                if ch in "isv":
+                    continue
+                tail = t[j + 1 :]
+                if ch == "X":
+                    if not tail:
+                        if i >= len(rest):
+                            return True
+                        tail = rest[i]
+                        i += 1
+                    methods.append(tail.upper())
+                elif ch in "fF":
+                    body = True
+                    if not tail:
+                        i += 1
+                elif ch in "HqtpR":
+                    if not tail:
+                        i += 1
+                else:
+                    return True  # an unknown letter is ambiguous
+                break
+        elif t.startswith(GH_WRITE_FLAGS) and t != "--":
+            body = True  # attached -fk=v, -Fk=v, --field=k=v, --input=file
+    if len(set(methods)) > 1 or len(methods) > 1:
+        return True
+    if methods:
+        return methods[0] not in ("GET", "HEAD")
+    return body
+
+
+def _gh_reason(rest: list[str]) -> str | None:
+    # Global flags such as -R <repo> come before the group; skip them and their values.
+    words: list[str] = []
+    skip = False
+    for t in rest:
+        if skip:
+            skip = False
+        elif t in ("-R", "--repo", "--hostname"):
+            skip = True
+        elif not t.startswith("-"):
+            words.append(t)
+    if not words:
+        return None
+    group, tail = words[0], words[1:]
+    if group == "release" and any(
+        v in tail for v in ("create", "upload", "edit", "delete")
+    ):
+        return "gh release write"
+    if group == "workflow" and "run" in tail:
+        return "gh workflow run"
+    if group == "secret":
+        return "gh secret"
+    if group == "pr" and "merge" in tail:
+        return "gh pr merge"
+    if (
+        group == "api"
+        and _gh_api_writes(rest)
+        and any(h in " ".join(rest) for h in (*GH_WRITE_ROUTES, "graphql"))
+    ):
+        return "gh api write"
+    return None
+
+
+def publish_reason(cmd: list[str]) -> str | None:
+    """Why this payload publishes refs (git push family, gh release/workflow/secret/admin merge, gh api writes), or
+    None. Exactly the `pr:ship` or `pr:finish` mise task (reached through the launcher) is the sanctioned publisher and is exempt."""
+    probe = cmd
+    if len(probe) >= 3 and probe[1] in ("-C", "--cd") and not probe[2].startswith("-"):
+        probe = [probe[0], *probe[3:]]
+    if (
+        len(probe) >= 3
+        and Path(probe[0]).name == "mise"
+        and probe[1] == "run"
+        and probe[2] in ("pr:ship", "pr:finish")
+    ):
+        return None
+    if any(re.match(r"GIT_CONFIG_(KEY|VALUE|COUNT|PARAMETERS)", t) for t in cmd):
+        return "a GIT_CONFIG_* alias override"
+    for seg in _segments(cmd):
+        for i, tok in enumerate(seg):
+            name = Path(tok).name
+            reason = None
+            if name == "git":
+                reason = _git_reason(seg[i + 1 :])
+            elif name == "gh":
+                reason = _gh_reason(seg[i + 1 :])
+            if reason:
+                return reason
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     if args.status and (args.grant is not None or args.revoke or args.cmd):
@@ -892,6 +1183,13 @@ def main(argv: list[str] | None = None) -> int:
             EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
         )
     if not args.status and args.grant is None and not args.revoke and args.cmd:
+        why = publish_reason(args.cmd)
+        if why is not None:
+            die(
+                EX_PUBLISH,
+                f"refusing a payload that publishes refs ({why}); only `~/.local/bin/dotfiles-sanctioned pr:ship` and "
+                "`~/.local/bin/dotfiles-sanctioned pr:finish` publish",
+            )
         if shutil.which(args.cmd[0]) is None:
             die(127, f"command not found: {args.cmd[0]}")
         # The disk guard comes first: before the lock dir is created (that write fails on a full disk) and before

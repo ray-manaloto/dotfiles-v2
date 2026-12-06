@@ -5,8 +5,9 @@ Applies to every agent-authored change in this public repository.
 
 ## Decision
 
-- **Option A**: the lead agent gates, pushes a `wt/*` branch, opens the PR, waits on GitHub events, and merges with the
-  owner-sanctioned merge form. Run it with `mise run pr:ship`.
+- **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
+  then stops at READY. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+  equivalent), under the owner identity. This holds for every task agent in every environment (D103).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
@@ -18,7 +19,8 @@ Applies to every agent-authored change in this public repository.
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Lead agent                                             | edits in its own worktree, runs gates, pushes `wt/*`, opens PRs, merges with the sanctioned form | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
+| Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
@@ -44,7 +46,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
-      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently.
+      for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
       receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.
@@ -122,6 +124,12 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         `"query": "TODO", "result": "TODO"`, and the guard refuses a `TODO` until it is replaced. A report with no
         `research` is refused with a migration message pointing at `--print-template`. The guard checks the
         report is complete, not that the research was thorough; the reviewer and PR body are still where quality is judged.
+      **Verification altitude (`verification_altitude`, warn-only while missing).** The block carries a top-level
+        `verification_altitude: {"result", "note"}` object, filled per the `verification-altitude` skill. `result` is one of
+        `checks-only`, `project-code-tests`, `both`, `reduction-step` or `no-verification-change`; `note` names the check or
+        test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO`. A report with no
+        `verification_altitude` draws a stderr warning (migration message pointing at `--print-template`) so in-flight
+        PRs keep shipping; follow-up 2026-12-11: flip it to required once the merge queue drains.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
@@ -163,7 +171,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
   `git config` of `core.hooksPath` or `hook.*`, a push with git pointed at another config through
   `GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM`, `HOME` or `XDG_CONFIG_HOME`, and `push --no-verify` aliases) and from setting
-  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `mise run pr:ship` still pushes, and the
+  either marker by hand. The pre-push hooks are `hook.*` entries in `~/.gitconfig`. dcg screens the agent's own command line, so `~/.local/bin/dotfiles-sanctioned pr:ship` still pushes, and the
   owner's terminal is not screened. `gh pr create` stays allowed (other repos need it); in this repo a PR needs a pushed
   `wt/*` branch, which the pre-push step gates.
 - **Pre-push parity:** every step of `fastSteps`/`checkSteps` in `hk.pkl` must be in `hooks["pre-push"]` or in the `prePushExcluded` map (step name to reason); anything else makes the config fail to evaluate, so `hk validate` and every hook name the step. Parity is per leaf: a Group counts as one `group/sub-step` key per member, so a sub-step added to a wired group that pre-push lacks fails naming `group/sub-step`, and an excluded group (`hygiene`, `mise`, `shell`, `tombi`, `rumdl`) must list its current members in `prePushExcludedMembers`, so a new member forces a decision (list it as excluded, or wire the group). A pre-push step carrying `profiles`, `profile_condition`, `condition`, `step_condition` or `allow_failure` is refused too, because hk would skip it or let it fail silently. The ship-protocol doctor check additionally holds the three safety gates (`review-receipts`, `betterleaks-commits`, `private-paths-outgoing`) to an allowlist: every evaluated field of each must equal its per-step `GATE_INERT_BASELINE` entry (the required check, stdin, env and exclusivity as wired, plus hk's inert defaults), so any other field (`condition`, `glob`, `check_diff`, `prefix`, `shell`, `env`, `depends`, `fix`, `allow_failure` ...) is refused naming the step and field. `doctor_checks.py gate-baseline [--check]` regenerates (prints one pasteable `GATE_INERT_BASELINE = {...}` literal) or verifies every gated step against the pinned hk and fails if any one differs; `--step <name>` limits it to one step, and an hk bump runs that one command. The same doctor also refuses every other hk skip layer it can see: the user-level hk config (`$HK_CONFIG_DIR/config.pkl`, else `$XDG_CONFIG_HOME/hk/config.pkl`, else `~/.config/hk/config.pkl`, evaluated with pkl) when it sets `skip_steps` covering a gated step, `skip_hooks` covering `pre-push`, `exclude`, or disables the `pre-push` hook; `HK_SKIP_STEPS`/`HK_SKIP_STEP`, `HK_SKIP_HOOK`/`HK_SKIP_HOOKS`, `HK=0`, `HK_FILE` and `HK_EXCLUDE` in the doctor's own environment (it cannot see another shell's environment, which dcg `custom.ship_protocol` covers for agents); `.hkrc.pkl` beside `hk.pkl`; and `git config hk.skip*` in any scope. The git probe fails closed: exit codes other than 0 (found) and 1 (none), a missing `git` or a timeout are errors, not "no skips". Add an exclusion only with a real reason (a fixer or lint that CI `hk check --all` already gates, or a step pre-push replaces, as `private-paths-outgoing` replaces `private-paths` which CI skips).

@@ -14,6 +14,17 @@ import shlex
 from pathlib import Path
 
 
+def _stage_bind(mount: str, stages: set[str]) -> bool:
+    """A bind mount of an earlier stage of the same recipe (G26's digest-pinned apt mirror).
+
+    That stage's content is fixed by the recipe's own FROM line (an image pinned by digest), and
+    the recipe is already an input, so the mount adds no input of its own. A bind from the build
+    context, or from a stage not defined above, stays unknown.
+    """
+    opts = dict(opt.split("=", 1) for opt in mount.split(",") if "=" in opt)
+    return opts.get("type") == "bind" and opts.get("from", "") in stages
+
+
 def copy_sources(recipe: str) -> list[str] | None:
     """Return the repo-root COPY/ADD sources of ``recipe``, or None when they cannot be proven.
 
@@ -35,7 +46,7 @@ def copy_sources(recipe: str) -> list[str] | None:
         if op == "FROM":
             stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
         if op == "RUN" and any(
-            not mount.startswith("type=cache,")
+            not mount.startswith("type=cache,") and not _stage_bind(mount, stages)
             for mount in re.findall(r"--mount=(\S+)", rest)
         ):
             return None

@@ -3,7 +3,7 @@
 Use a `wt/*` branch for each layer. Ship the bottom layer to main first. After its branch is available on origin,
 fetch it and review the next layer with `mise run review:stage1 --head <sha> --base refs/remotes/origin/wt/<parent>`.
 Record Stage 1 and Stage 2 on that exact head. Give each layer a distinct report path when working in one checkout.
-Run `mise run pr:ship --base wt/<parent>` from the upper branch. Its receipt preflight counts only commits beyond
+Run `~/.local/bin/dotfiles-sanctioned pr:ship --base wt/<parent>` from the upper branch. Its receipt preflight counts only commits beyond
 that parent. Regular pull-request CI runs on both main and stack bases with read-only permissions.
 
 The lead can finish the upper PR with `pr:finish --base wt/<parent>` and the usual head, learn and comment arguments.
