@@ -3,7 +3,14 @@
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+)
 
 
 class DoctorMode(StrEnum):
@@ -13,6 +20,9 @@ class DoctorMode(StrEnum):
 
     WARN = "warn"
     FAIL = "fail"
+
+
+type RuntimeHostsPatternProperty = Annotated[StrictStr, Field(min_length=1)]
 
 
 class ReadyTablePolicy(BaseModel):
@@ -41,4 +51,13 @@ class ReadyTablePolicy(BaseModel):
     snapshot: StrictStr | None = None
     """
     Snapshot path relative to the repo root. Null reads the state-dir snapshot; only the doctor canary sets it.
+    """
+    runtime_hosts: dict[
+        Annotated[
+            str, StringConstraints(pattern=r"^(mac|pc|vm|ctr-pc|ctr-mac)$", strict=True)
+        ],
+        RuntimeHostsPatternProperty,
+    ] = {}
+    """
+    Runtime hosts: targets whose cpp (a), ship (c) and reach (d) cells read `n/a: runtime host` with the given reason. A runtime host (pc) provides drivers, Docker and runners for containers; it carries no compilers and ships no PRs. Doctor (b) still applies.
     """

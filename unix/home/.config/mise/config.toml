@@ -88,7 +88,7 @@ node = "26.14.0"
 "npm:zcode-app-cli" = { version = "4.0.0-51", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
 oxfmt = "0.81.0"
-# Pin Linux builds in config.linux.toml (pc host and containers), where libxml2.so.16 is provided.
+# Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "macos/arm64",
 ] }

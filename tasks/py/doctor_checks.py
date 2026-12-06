@@ -3497,6 +3497,38 @@ def _check_bootstrap_file_parents(
     return errors
 
 
+_PC_HOST_LAYERS = ("config.toml", "config.linux.toml", "config.pc.toml")
+_TOOLCHAIN_PIN = re.compile(r"clang|gcc|llvm|p2996|/toolchains/", re.IGNORECASE)
+
+
+def _pc_host_toolchain_pins(rel: str, name: str, cfg_data: dict[str, Any]) -> list[str]:
+    """Flag a compiler pin in a layer the minimal pc host reads (D120).
+
+    The pc host carries no compilers, so a toolchain in `config.toml`, `config.linux.toml`
+    or `config.pc.toml` must be scoped to macOS only; Linux toolchains live in container layers.
+    A host-layer pin needs a host-requirements probe (shared libraries) first.
+    """
+    if name not in _PC_HOST_LAYERS or not isinstance(cfg_data.get("tools"), dict):
+        return []
+    errors: list[str] = []
+    for key, spec in cfg_data["tools"].items():
+        if not _TOOLCHAIN_PIN.search(str(key)):
+            continue
+        os_val = spec.get("os") if isinstance(spec, dict) else None
+        scoped = [os_val] if isinstance(os_val, str) else os_val
+        if (
+            isinstance(scoped, list)
+            and scoped
+            and all(isinstance(o, str) and o.split("/")[0] == "macos" for o in scoped)
+        ):
+            continue
+        errors.append(
+            f"config-hygiene: {rel}: toolchain pin `{key}` is read by the minimal pc host (D120); "
+            "scope it to macOS or move it to a container layer (config.container.toml)"
+        )
+    return errors
+
+
 def check_config_hygiene(repo_root: Path) -> list[str]:
     """Validate registry short names, hyphenated npm prerelease, wrapper flags, programs.json, and [dotfiles] paths."""
     errors: list[str] = []
@@ -3549,6 +3581,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
                 f"config-hygiene: {rel}: remove [settings] paranoid; it breaks trust-once for "
                 "linked ~/.config/mise and worktrees (docs/harness-trust.md)"
             )
+        errors.extend(_pc_host_toolchain_pins(rel, cfg_file.name, cfg_data))
         tools_tbl = cfg_data.get("tools")
         if isinstance(tools_tbl, dict):
             for tool_key, spec in tools_tbl.items():

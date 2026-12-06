@@ -18,3 +18,20 @@ url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
 [tools."http:tailscale"."platforms.linux-x64"]
 checksum = "sha256:ac5448a454988d2463aca4676ba90a930d4c810169c1fd691c20c046692435e2"
 url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
+
+[[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"]]
+version = "21.20261103.0"
+backend = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+specifiers = ["21.20261103.0"]
+
+[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"."platforms.linux-arm64"]
+checksum = "sha256:d3482e31fb35daaa2bb2c9fe346b3638757b37790b69b4f2c07d5ff667a0afa7"
+url = "https://github.com/ray-manaloto/toolchains/releases/download/clang-p2996-v21.20261103.0/clang-p2996-562409c7-linux-arm64.tar.zst"
+signer = "sigstore-oidc:https://github.com/ray-manaloto/toolchains/.github/workflows/publish.yml"
+repository_ids = { repository = "1479802645" }
+
+[tools."packslip:github.com/ray-manaloto/toolchains/clang-p2996"."platforms.linux-x64"]
+checksum = "sha256:59965bc757dfed3cefcb08a8d87aaeb6777ea6c7654119372a69864964528772"
+url = "https://github.com/ray-manaloto/toolchains/releases/download/clang-p2996-v21.20261103.0/clang-p2996-562409c7-linux-amd64.tar.zst"
+signer = "sigstore-oidc:https://github.com/ray-manaloto/toolchains/.github/workflows/publish.yml"
+repository_ids = { repository = "1479802645" }
