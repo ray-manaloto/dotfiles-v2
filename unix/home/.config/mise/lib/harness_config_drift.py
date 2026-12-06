@@ -180,6 +180,17 @@ def reviewer_owned(manifest: dict) -> tuple[dict, dict[str, str]]:
     return tree, markets
 
 
+def _registry_source_differs(entry: Any, want: str) -> bool:
+    """True when a registry entry is malformed or is a github source other than `want`.
+
+    A non-github source (a local directory marketplace) is the deferred G32-3 case, as in settings.json.
+    """
+    src = entry.get("source") if isinstance(entry, dict) else None
+    if not isinstance(src, dict):
+        return True
+    return src.get("source") == "github" and _marketplace_repo(entry) != want
+
+
 def _registry_failures(
     home: Path, env: Mapping[str, str], markets: dict[str, str]
 ) -> list[str]:
@@ -203,14 +214,26 @@ def _registry_failures(
             f"value {shown}: the marketplace registry is absent, but reviewer-plugins.json declares "
             f"{len(markets)} marketplaces; {fix}"
         ]
-    registry = _load_json(path)
+    try:
+        registry = _load_json(path)
+    except DriftError:
+        return [
+            f"value {shown}: the marketplace registry is unreadable or not valid JSON; {fix}"
+        ]
     if not isinstance(registry, dict):
         return [f"value {shown}: the marketplace registry is not a JSON object; {fix}"]
-    return [
-        f"value {shown}: marketplace {name} is not registered, but reviewer-plugins.json declares it; {fix}"
-        for name in markets
-        if name not in registry
-    ]
+    out = []
+    for name, want in markets.items():
+        if name not in registry:
+            out.append(
+                f"value {shown}: marketplace {name} is not registered, but reviewer-plugins.json declares it; {fix}"
+            )
+        elif _registry_source_differs(registry[name], want):
+            out.append(
+                f"value {shown}: marketplace {name} is not the github source {want} that "
+                f"reviewer-plugins.json declares; {fix}"
+            )
+    return out
 
 
 def dot_status(home: Path) -> dict:
