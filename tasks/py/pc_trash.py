@@ -713,8 +713,10 @@ def _trash_pinned(
     home: Path,
     now_ns: int,
     mover: Callable[[Pinned, int, str], None],
+    trash_dir: Path | None = None,
 ) -> Path:
-    trash_dir = home / ".local/share/Trash"
+    # container:trash (guest_trash.py) passes a per-volume `.Trash-<uid>` next to the item.
+    trash_dir = trash_dir or home / ".local/share/Trash"
     files, info = trash_dir / "files", trash_dir / "info"
     for folder in (files, info):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)

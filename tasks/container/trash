@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+#MISE description="Soft-delete a scratch path inside a guest container (pc:trash for guests), or purge its Trash for real"
+#USAGE flag "--target <target>" default="pc" help="Target container: pc or mac"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
+#USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace in the dotfiles-v2 container (dotfiles-v2, kb-v2, cpp-core), or owner/repo for its project guest proj-<repo> (pc)"
+#USAGE flag "--purge" help="Delete Trash entries older than --keep-days for real (this is what frees space); takes no path"
+#USAGE flag "--keep-days <days>" default="7" help="With --purge: minimum age in days; 0 deletes everything in the Trash now"
+#USAGE flag "--all-guests" help="With --purge: every running guest on the target (dotfiles-v2 and proj-*), not only --project"
+#USAGE flag "--scheduled" help="Daily cron entry: purge every guest on pc and, on a Mac, mac; skips inside a container"
+#USAGE flag "--dry-run" help="Describe the move or the purge without changing anything"
+#USAGE arg "[path]" help="Absolute guest path to trash: strictly inside /tmp, /var/tmp or /build (never /, home, /project, /workspace or a mount point)"
+set -euo pipefail
+unset DOCKER_CONTEXT BUILDX_BUILDER
+
+target="${usage_target:-pc}"
+host="${usage_host:-pc}"
+project="${usage_project:-dotfiles-v2}"
+path="${usage_path:-}"
+purge="${usage_purge:-false}"
+keep_days="${usage_keep_days:-7}"
+all_guests="${usage_all_guests:-false}"
+scheduled="${usage_scheduled:-false}"
+dry_run="${usage_dry_run:-false}"
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+if [[ ${scheduled} == true ]]; then
+	# A guest has no supervisor and the host runs this, so a container run is a no-op.
+	if [[ -f /.dockerenv || ${container:-} == docker ]]; then
+		echo "container:trash --scheduled: inside a container, skipping"
+		exit 0
+	fi
+	rc=0
+	args=(--purge --all-guests --keep-days "${keep_days}")
+	[[ ${dry_run} != true ]] || args+=(--dry-run)
+	mise run container:trash --target pc --host "${host}" "${args[@]}" || rc=1
+	if [[ $(uname -s) == Darwin ]] && docker --context desktop-linux info >/dev/null 2>&1; then
+		mise run container:trash --target mac "${args[@]}" || rc=1
+	fi
+	exit "${rc}"
+fi
+
+if [[ ${purge} == true ]]; then
+	[[ -z ${path} ]] || {
+		echo "container:trash: --purge takes no path" >&2
+		exit 2
+	}
+	[[ ${keep_days} =~ ^[0-9]+([.][0-9]+)?$ ]] || {
+		echo "container:trash: --keep-days must be a number of days, got '${keep_days}'" >&2
+		exit 2
+	}
+else
+	[[ -n ${path} ]] || {
+		echo "container:trash: give a path to trash, or --purge" >&2
+		exit 2
+	}
+	if [[ ${path} == *[[:cntrl:]]* ]]; then
+		echo "container:trash: refusing a path with control characters (newline, tab, DEL, ...)" >&2
+		exit 1
+	fi
+	[[ ${path} == /* ]] || {
+		echo "container:trash: give an absolute guest path (got '${path}')" >&2
+		exit 1
+	}
+fi
+
+case "${target}" in
+pc)
+
+	# shellcheck source=tasks/lib/pc-docker.sh
+	source "${taskdir}/../lib/pc-docker.sh"
+	dcmd=("${pc_docker[@]}")
+	;;
+mac)
+	if [[ "$(uname -s)" != "Darwin" ]]; then
+		echo "mac Docker Desktop target must run on macOS" >&2
+		exit 1
+	fi
+	dcmd=(env -u DOCKER_HOST docker --context desktop-linux)
+	;;
+*)
+	echo "unknown target '${target}' (expected pc or mac)" >&2
+	exit 1
+	;;
+esac
+
+# Containers to act on: "<id> <name>" lines.
+guests=()
+if [[ ${all_guests} == true ]]; then
+	[[ ${purge} == true ]] || {
+		echo "container:trash: --all-guests only applies to --purge" >&2
+		exit 2
+	}
+	listing="$("${dcmd[@]}" container ls --filter status=running --format '{{.ID}} {{.Names}}')" || {
+		echo "container:trash: could not list containers on ${target}" >&2
+		exit 1
+	}
+	while read -r id cname; do
+		[[ ${cname} =~ ^(dotfiles-v2|proj-[a-z0-9-]+)$ ]] && guests+=("${id} ${cname}")
+	done <<<"${listing}"
+else
+	name="dotfiles-v2"
+	case "${project}" in
+	dotfiles-v2 | kb-v2 | knowledge-base-v2 | cpp-core) ;;
+	*/*)
+		project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+		if [[ ${target} != pc || ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+			echo "project guests run on pc and take ray-manaloto/<repo> (not dotfiles-v2: use -p dotfiles-v2), got '${project}' (--target ${target})" >&2
+			exit 1
+		fi
+		name="proj-${project#*/}"
+		;;
+	*)
+		echo "unknown project '${project}' (expected dotfiles-v2, kb-v2, cpp-core, or owner/repo)" >&2
+		exit 1
+		;;
+	esac
+	ids="$("${dcmd[@]}" container ls --no-trunc --filter "name=^/${name}$" --format '{{.ID}}')" || {
+		echo "could not list containers for ${name}" >&2
+		exit 1
+	}
+	if [[ -z ${ids} || ${ids} == *$'\n'* ]]; then
+		echo "no single running ${name} container; start it with: mise run container:up --project ${project}" >&2
+		exit 1
+	fi
+	if [[ ${name} == proj-* ]]; then
+		# Same label check as container:shell: act only in the guest container:up made for this project.
+		label="$("${dcmd[@]}" container inspect --format '{{index .Config.Labels "io.dotfiles-v2.project"}}' "${ids}")" || exit 1
+		if [[ ${label} != "${project}" ]]; then
+			echo "${name} is not labelled io.dotfiles-v2.project=${project} (has '${label}'); refusing to act in it" >&2
+			exit 1
+		fi
+	fi
+	guests+=("${ids} ${name}")
+fi
+
+if [[ ${purge} == true ]]; then
+	op=(purge --keep-days "${keep_days}")
+	[[ ${dry_run} != true ]] || op+=(--dry-run)
+else
+	op=(trash "${path}")
+	if [[ ${dry_run} == true ]]; then
+		echo "container:trash dry-run (${target} ${guests[0]#* }): move ${path} into <root>/.Trash-<uid>/files/ (same filesystem, no copy); nothing is freed until a purge"
+		exit 0
+	fi
+fi
+
+# One payload for every guest: pc_trash.py without its __main__ block, then guest_trash.py.
+payload="$(
+	sed '/^if __name__ == "__main__":$/,$d' "${taskdir}/../py/pc_trash.py"
+	cat "${taskdir}/../py/guest_trash.py"
+)"
+rc=0
+for entry in "${guests[@]}"; do
+	id="${entry%% *}"
+	cname="${entry#* }"
+	echo "container:trash: ${cname} (${target})"
+	# local-python-ok: this runs inside the guest, which has its own /usr/bin/python3
+	printf '%s\n' "${payload}" | "${dcmd[@]}" exec -i "${id}" /usr/bin/python3 -I -B - "${op[@]}" || rc=1
+done
+exit "${rc}"

@@ -490,6 +490,42 @@ task maps it back to the remote home. Add `--dry-run` to preview the move.
 Agents use this task because dcg blocks `ssh pc 'mv ... Trash'`. See
 [dcg upstream report drafts](dcg-upstream-reports.md).
 
+## Removing scratch files in a guest
+
+`mise run container:trash [--target pc|mac] [--host H] [-p PROJECT] <abs-path>`
+soft-deletes a scratch path inside a guest container (`dotfiles-v2`, or a project
+guest with `-p ray-manaloto/<repo>`; the flags match `container:shell`). A guest has
+no trash tool of its own, so this is the sanctioned route. It streams
+[`pc_trash.py`](../tasks/py/pc_trash.py) (minus its `__main__`) and
+[`guest_trash.py`](../tasks/py/guest_trash.py) into the guest with `docker exec -i`, so
+the fd-pinned, never-overwrite rename is the one `pc:trash` uses. One code path serves
+every guest kind (`dotfiles-v2`, `proj-*`) and never recreates a container.
+
+It accepts only a path strictly inside `/tmp`, `/var/tmp` or `/build`. It refuses `/`, the
+guest home, `/project`, `/workspace`, the scratch roots themselves, any mount point (and
+any path that contains one, or sits on another filesystem than its root), anything inside a
+`.Trash-<uid>`, relative paths and paths with control characters.
+
+The item is renamed to `<root>/.Trash-<uid>/files/<name>.<timestamp>` with a matching
+`info/*.trashinfo` (freedesktop per-volume Trash), on the same filesystem. Nothing is copied.
+
+### When space is reclaimed
+
+- **Trashing frees nothing.** It is a rename on the same disk, so the bytes move under
+  `.Trash-<uid>` and a trashed 17 GB tree still holds 17 GB.
+- **Purging frees it.** `mise run container:trash --purge [--keep-days N]` deletes
+  entries whose `DeletionDate` is old enough for real (default 7 days; `--keep-days 0`
+  deletes everything in that guest's Trash at once; `--dry-run` previews) and prints each
+  root's free space before and after. `--purge --all-guests` covers every running guest on
+  the target.
+- **The timer.** The `container-trash-purge` pitchfork daemon
+  (`unix/home/.config/pitchfork/config.toml`, daily 04:53 on the Mac host) runs
+  `container:trash --scheduled`, which purges every running guest on pc and on mac. A
+  stopped guest is purged on the first run after it starts.
+- **`pc:trash` has no purge.** It moves into `~/.local/share/Trash` and nothing ever
+  empties it, so an item trashed on pc keeps its bytes until someone deletes them by hand.
+  `container:trash` does not copy that gap.
+
 ## Cooling and hardware monitoring
 
 The `linux,pc` bootstrap declares the NCT6775 module-load file, the NZXT H1

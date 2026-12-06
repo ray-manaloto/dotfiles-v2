@@ -18,6 +18,14 @@ run = "mise -C ~ run host:reclaim --scheduled"
 mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
 
+# Daily guest Trash purge at 04:53 (6-field cron, docs/pc-machine-bootstrap.md "Removing scratch files in a guest").
+# `container:trash` only renames into <root>/.Trash-<uid>; this entry is what really deletes entries older than 7 days
+# in every running guest on pc and mac, and so what frees the disk. `--scheduled` skips inside dev containers.
+[daemons.container-trash-purge]
+run = "mise -C ~ run container:trash --scheduled"
+mise = true
+cron = { schedule = "0 53 4 * * *", retrigger = "finish" }
+
 # Daily cold-data offload to Google Drive at 05:11 (6-field cron, docs/offload.md).
 # `--scheduled` runs on Mac/pc fleet hosts only, skips dev containers/VM and unprovisioned creds, and verifies checksums before any delete.
 [daemons.drive-offload]
