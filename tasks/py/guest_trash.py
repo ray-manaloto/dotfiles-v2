@@ -19,6 +19,7 @@ Where it differs from pc:trash, on purpose:
 
 import contextlib
 import os
+import re
 import shutil
 import stat
 import sys
@@ -56,8 +57,8 @@ def mount_points(mountinfo: str | None = None) -> frozenset[Path]:
     for line in mountinfo.splitlines():
         fields = line.split()
         if len(fields) > 4:
-            raw = fields[4].replace("\\040", " ").replace("\\011", "\t")
-            points.add(Path(raw.replace("\\134", "\\")))
+            raw = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+            points.add(Path(raw))
     return frozenset(points)
 
 
@@ -79,7 +80,7 @@ def refuse(
     """Return the scratch root that holds *src*, or raise ValueError saying why it is refused."""
     if src == Path(src.anchor):
         raise ValueError(f"{src}: refusing to trash the filesystem root")
-    for never in (home, *NEVER_TRASH):
+    for never in (home, *NEVER_TRASH, *(n.resolve() for n in NEVER_TRASH)):
         if src == never or src.is_relative_to(never) or never.is_relative_to(src):
             raise ValueError(
                 f"{src}: protected path {never} (home, /project, /workspace)"
@@ -159,8 +160,8 @@ def _bytes_at(parent_fd: int, name: str) -> int:
     return total
 
 
-def _deleted_at(record: Path) -> float | None:
-    for line in record.read_text(encoding="utf-8").splitlines():
+def _deleted_at(text: str) -> float | None:
+    for line in text.splitlines():
         if line.startswith("DeletionDate="):
             try:
                 return datetime.fromisoformat(
@@ -171,6 +172,68 @@ def _deleted_at(record: Path) -> float | None:
     return None
 
 
+def _open_private_dir(name: str, dir_fd: int | None) -> int:
+    """Open a directory without following a symlink (it must be a real directory)."""
+    return os.open(
+        name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd
+    )
+
+
+def _purge_root(
+    root: Path,
+    uid: int,
+    now_ns: int,
+    keep_days: float,
+    dry_run: bool,
+    done: list[tuple[Path, int]],
+    problems: list[str],
+) -> None:
+    trash_dir = root / f"{TRASH_PREFIX}{uid}"
+    if not os.path.lexists(trash_dir):
+        return
+    secure_trash_dir(root, uid)
+    top_fd = _open_private_dir(str(trash_dir), None)
+    try:
+        files_fd = _open_private_dir("files", top_fd)
+        info_fd = _open_private_dir("info", top_fd)
+    except FileNotFoundError:
+        os.close(top_fd)
+        return
+    try:
+        for entry in sorted(os.listdir(info_fd)):
+            if not entry.endswith(".trashinfo"):
+                continue
+            name = entry.removesuffix(".trashinfo")
+            if "/" in name or name in {"", ".", ".."}:
+                continue
+            where = trash_dir / "files" / name
+            try:
+                record = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=info_fd)
+                with os.fdopen(record, encoding="utf-8") as fh:
+                    when = _deleted_at(fh.read())
+                if when is None:
+                    problems.append(f"{where}: no readable DeletionDate, kept")
+                    continue
+                if now_ns / NS - when < keep_days * DAY_S:
+                    continue
+                try:
+                    size = _bytes_at(files_fd, name)
+                except FileNotFoundError:
+                    size = -1
+                if not dry_run:
+                    if size >= 0:
+                        _rm_tree_at(files_fd, name, None)
+                    os.unlink(entry, dir_fd=info_fd)
+                done.append((where, max(size, 0)))
+            except FileNotFoundError:
+                continue  # another purge removed it first
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                problems.append(f"{where}: {exc}, kept")
+    finally:
+        for fd in (files_fd, info_fd, top_fd):
+            os.close(fd)
+
+
 def purge(
     now_ns: int,
     keep_days: float,
@@ -178,37 +241,21 @@ def purge(
     roots: tuple[Path, ...] = SCRATCH_ROOTS,
     uid: int | None = None,
     dry_run: bool = False,
-) -> list[tuple[Path, int]]:
-    """Really delete Trash entries at least *keep_days* old; return (entry, bytes) per entry."""
+) -> tuple[list[tuple[Path, int]], list[str]]:
+    """Really delete Trash entries at least *keep_days* old.
+
+    Returns ((entry, bytes) per deleted entry, problems). One bad entry or root never stops
+    the others: it is listed in the problems and the entry is kept.
+    """
     uid = os.geteuid() if uid is None else uid
     done: list[tuple[Path, int]] = []
+    problems: list[str] = []
     for root in roots:
-        trash_dir = root / f"{TRASH_PREFIX}{uid}"
-        if not trash_dir.is_dir() or trash_dir.is_symlink():
-            continue
-        secure_trash_dir(root, uid)
-        files, info = trash_dir / "files", trash_dir / "info"
-        if not files.is_dir() or not info.is_dir():
-            continue
-        files_fd = os.open(files, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
-            for record in sorted(info.glob("*.trashinfo")):
-                name = record.name.removesuffix(".trashinfo")
-                when = _deleted_at(record)
-                if when is None or "/" in name or name in {"", ".", ".."}:
-                    continue
-                if now_ns / NS - when < keep_days * DAY_S:
-                    continue
-                present = os.path.lexists(files / name)
-                size = _bytes_at(files_fd, name) if present else 0
-                if not dry_run:
-                    if present:
-                        _rm_tree_at(files_fd, name, None)
-                    record.unlink()
-                done.append((files / name, size))
-        finally:
-            os.close(files_fd)
-    return done
+            _purge_root(root, uid, now_ns, keep_days, dry_run, done, problems)
+        except (OSError, ValueError) as exc:
+            problems.append(f"{root}: {exc}, root skipped")
+    return done, problems
 
 
 def _human(count: int) -> str:
@@ -256,11 +303,7 @@ def main(argv: list[str]) -> int:
             sys.stderr.write(usage)
             return 2
         before = _free(SCRATCH_ROOTS)
-        try:
-            done = purge(time.time_ns(), keep, dry_run=dry)
-        except (OSError, ValueError) as exc:
-            sys.stderr.write(f"container:trash: purge failed: {exc}\n")
-            return 1
+        done, problems = purge(time.time_ns(), keep, dry_run=dry)
         verb = "would delete" if dry else "deleted"
         for entry, size in done:
             sys.stdout.write(f"container:trash: {verb} {entry} ({_human(size)})\n")
@@ -270,10 +313,13 @@ def main(argv: list[str]) -> int:
         )
         if not dry:
             for root, free in _free(SCRATCH_ROOTS).items():
+                was = _human(before[root]) if root in before else "n/a"
                 sys.stdout.write(
-                    f"container:trash: free on {root}: {_human(before[root])} -> {_human(free)}\n"
+                    f"container:trash: free on {root}: {was} -> {_human(free)}\n"
                 )
-        return 0
+        for problem in problems:
+            sys.stderr.write(f"container:trash: purge problem: {problem}\n")
+        return 1 if problems else 0
     sys.stderr.write(usage)
     return 2
 

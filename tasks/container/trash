@@ -29,6 +29,12 @@ if [[ ${scheduled} == true ]]; then
 		echo "container:trash --scheduled: inside a container, skipping"
 		exit 0
 	fi
+	# Same host identity as host:reclaim (docs/fleet-registry.md): only the bare-metal Mac runs this; the VM and any
+	# other guest skip.
+	if [[ $(uname -s) != Darwin || $(sysctl -n kern.hv_vmm_present 2>/dev/null || echo 1) != 0 ]]; then
+		echo "container:trash --scheduled: not the bare-metal Mac host, skipping"
+		exit 0
+	fi
 	rc=0
 	args=(--purge --all-guests --keep-days "${keep_days}")
 	[[ ${dry_run} != true ]] || args+=(--dry-run)
@@ -90,13 +96,20 @@ if [[ ${all_guests} == true ]]; then
 		echo "container:trash: --all-guests only applies to --purge" >&2
 		exit 2
 	}
-	listing="$("${dcmd[@]}" container ls --filter status=running --format '{{.ID}} {{.Names}}')" || {
+	listing="$("${dcmd[@]}" container ls --filter status=running --format '{{.ID}} {{.Names}} {{.Label "io.dotfiles-v2.project"}}')" || {
 		echo "container:trash: could not list containers on ${target}" >&2
 		exit 1
 	}
-	while read -r id cname; do
-		[[ ${cname} =~ ^(dotfiles-v2|proj-[a-z0-9-]+)$ ]] && guests+=("${id} ${cname}")
+	while read -r id cname label; do
+		# A project guest counts only with the label container:up put on it (as the single-guest path checks).
+		if [[ ${cname} == dotfiles-v2 ]] || [[ ${cname} =~ ^proj-[a-z0-9-]+$ && ${label} == "ray-manaloto/${cname#proj-}" ]]; then
+			guests+=("${id} ${cname}")
+		fi
 	done <<<"${listing}"
+	if ((${#guests[@]} == 0)); then
+		echo "container:trash: no running guests on ${target}"
+		exit 0
+	fi
 else
 	name="dotfiles-v2"
 	case "${project}" in

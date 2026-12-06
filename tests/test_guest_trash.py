@@ -202,7 +202,8 @@ def test_purge_keeps_young_entries_and_deletes_old_ones(
         home=guest["home"],
         uid=UID,
     )
-    done = gt.purge(NOW_NS, 7, roots=roots(guest), uid=UID)
+    done, problems = gt.purge(NOW_NS, 7, roots=roots(guest), uid=UID)
+    assert problems == []
     assert [entry for entry, _ in done] == [dest]
     assert done[0][1] >= 100_000  # allocated bytes of the deleted tree
     assert not dest.exists() and young_dest.exists()
@@ -215,10 +216,10 @@ def test_purge_dry_run_deletes_nothing_and_keep_zero_empties(
     gt: ModuleType, guest: dict[str, Path]
 ) -> None:
     dest = trashed_at(gt, guest, NOW_NS)
-    assert gt.purge(NOW_NS, 7, roots=roots(guest), uid=UID) == []
-    assert gt.purge(NOW_NS, 0, roots=roots(guest), uid=UID, dry_run=True)
+    assert gt.purge(NOW_NS, 7, roots=roots(guest), uid=UID) == ([], [])
+    assert gt.purge(NOW_NS, 0, roots=roots(guest), uid=UID, dry_run=True)[0]
     assert dest.exists()
-    assert gt.purge(NOW_NS, 0, roots=roots(guest), uid=UID)
+    assert gt.purge(NOW_NS, 0, roots=roots(guest), uid=UID)[0]
     assert not dest.exists()
 
 
@@ -271,3 +272,61 @@ def test_task_rejects_bad_input_before_touching_docker(
     )
     assert run.returncode == code
     assert text in run.stderr
+
+
+def test_one_bad_entry_never_blocks_the_rest_of_the_purge(
+    gt: ModuleType, guest: dict[str, Path]
+) -> None:
+    dest = trashed_at(gt, guest, NOW_NS - 9 * DAY_NS)
+    info = guest["tmp"] / f".Trash-{UID}/info"
+    (info / "a-bad.trashinfo").write_bytes(b"\xff\xfe")  # sorts first; not UTF-8
+    (info / "b-nodate.trashinfo").write_text("[Trash Info]\nPath=/x\n")
+    (info / "c-dir.trashinfo").mkdir()
+    done, problems = gt.purge(NOW_NS, 7, roots=roots(guest), uid=UID)
+    assert [entry for entry, _ in done] == [dest]
+    assert not dest.exists()
+    assert len(problems) == 3
+    assert any("no readable DeletionDate" in p for p in problems)
+
+
+def test_a_foreign_or_unsafe_trash_dir_skips_only_its_root(
+    gt: ModuleType, guest: dict[str, Path]
+) -> None:
+    dest = trashed_at(gt, guest, NOW_NS - 9 * DAY_NS)
+    (guest["vartmp"] / f".Trash-{UID}").mkdir(mode=0o755)
+    (guest["vartmp"] / f".Trash-{UID}").chmod(0o755)
+    done, problems = gt.purge(NOW_NS, 7, roots=(guest["vartmp"], guest["tmp"]), uid=UID)
+    assert [entry for entry, _ in done] == [dest]
+    assert len(problems) == 1 and "root skipped" in problems[0]
+
+
+def test_purge_never_follows_a_symlinked_files_dir(
+    gt: ModuleType, guest: dict[str, Path]
+) -> None:
+    victim = guest["home"] / "victim"
+    victim.mkdir()
+    (victim / "keep").write_text("precious")
+    trash_dir = guest["tmp"] / f".Trash-{UID}"
+    (trash_dir / "info").mkdir(parents=True, mode=0o700)
+    trash_dir.chmod(0o700)
+    (trash_dir / "files").symlink_to(victim)
+    (trash_dir / "info/keep.trashinfo").write_text(
+        "[Trash Info]\nDeletionDate=2000-01-01T00:00:00\n"
+    )
+    done, problems = gt.purge(NOW_NS, 0, roots=roots(guest), uid=UID)
+    assert (victim / "keep").read_text() == "precious"
+    assert done == [] and problems
+
+
+def test_never_trash_follows_symlinks(
+    gt: ModuleType, guest: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (guest["build"] / "ws").mkdir()
+    (guest["workspace"].parent / "wslink").symlink_to(guest["build"] / "ws")
+    monkeypatch.setattr(gt, "NEVER_TRASH", (guest["workspace"].parent / "wslink",))
+    with pytest.raises(ValueError, match="protected"):
+        do_trash(gt, guest, guest["build"] / "ws")
+
+
+def test_mount_points_decodes_any_octal_escape(gt: ModuleType) -> None:
+    assert gt.mount_points("1 2 0:1 / /a\\012b rw - tmpfs t rw\n") == {Path("/a\nb")}
