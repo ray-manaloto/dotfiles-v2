@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from proc_group import run_in_group
 from stage1_research import ALTITUDE, research
 from tasks_py_loader import load_module
 
@@ -755,13 +756,10 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
     )
     assert not receipt.exists()
     env["UV_WORKING_DIR"] = str(repo.work / "tests")
-    proc = subprocess.run(
+    proc = run_in_group(
         ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), "suite"],
         cwd=repo.work,
         env=env,
-        text=True,
-        capture_output=True,
-        check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert Path(env["SUITE_CWD_LOG"]).read_text().splitlines() == [
@@ -813,13 +811,10 @@ def test_suite_falls_back_when_git_cache_is_unwritable(
         "SUITE_LOG": str(count),
         "SUITE_CWD_LOG": str(tmp_path / "uv-cwd"),
     }
-    proc = subprocess.run(
+    proc = run_in_group(
         ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), "suite"],
         cwd=repo.work,
         env=env,
-        text=True,
-        capture_output=True,
-        check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert count.read_text().splitlines() == ["run"]
@@ -855,7 +850,7 @@ def test_suite_succeeds_when_receipt_write_fails_after_pytest(
         "SUITE_LOG": str(count),
     }
     try:
-        proc = subprocess.run(
+        proc = run_in_group(
             [
                 "python3",
                 "-I",
@@ -865,9 +860,6 @@ def test_suite_succeeds_when_receipt_write_fails_after_pytest(
             ],
             cwd=repo.work,
             env=env,
-            text=True,
-            capture_output=True,
-            check=False,
         )
     finally:
         cache_dir.chmod(0o755)
