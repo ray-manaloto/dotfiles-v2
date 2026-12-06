@@ -246,7 +246,13 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
             return 0, HEAD + "\n", ""
         if argv[-1].endswith("CMakePresets.json"):
             return 0, json.dumps({"configurePresets": [{"name": "dev"}]}), ""
-        return 0, "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: proj-x READY\n", ""
+        return (
+            0,
+            "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: tested-sha "
+            + HEAD
+            + "\ncpp:guest-accept: proj-x READY\n",
+            "",
+        )
 
     monkeypatch.setattr(rt, "run", fake_run)
     args = SimpleNamespace(
@@ -265,16 +271,15 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
     assert "--no-sync" in accept and accept[accept.index("--preset") + 1] == "dev"
 
 
-def refresh_env(monkeypatch, tmp_path, heads, sync):
+def refresh_env(monkeypatch, tmp_path, pre_head, accept_out, accept_rc, sync):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
     monkeypatch.setattr(rt.ls, "discover_proj", lambda: (["proj-x"], ""))
-    it = iter(heads)
 
     def fake_run(argv, stdin=None, timeout=0):
         if argv[-1] == "HEAD":
-            return 0, next(it) + "\n", ""
-        return 0, "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: proj-x READY\n", ""
+            return 0, pre_head + "\n", ""
+        return accept_rc, accept_out, ""
 
     monkeypatch.setattr(rt, "run", fake_run)
     return SimpleNamespace(
@@ -288,16 +293,31 @@ def stored_receipt(tmp_path):
     )
 
 
-def test_refresh_records_the_sha_read_after_a_stable_sync(monkeypatch, tmp_path):
-    after = "b" * 40
-    args = refresh_env(monkeypatch, tmp_path, [HEAD, after, after], True)
+def accept_text(*lines):
+    return "".join(f"cpp:guest-accept: {x}\n" for x in lines)
+
+
+def test_refresh_sync_stamps_the_sha_acceptance_reports(monkeypatch, tmp_path):
+    tested = "b" * 40
+    out = accept_text("PASS pin ok", f"tested-sha {tested}", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, True)
     assert rt.cmd_refresh(args) == 0
-    assert stored_receipt(tmp_path)["head"] == after
+    assert stored_receipt(tmp_path)["head"] == tested
 
 
-def test_refresh_head_that_moves_is_stale_and_never_ready(monkeypatch, tmp_path):
+def test_refresh_sync_without_a_reported_sha_is_not_ready(monkeypatch, tmp_path):
+    # a newer HEAD that merely held still must not be stamped: acceptance never said it tested it
+    out = accept_text("PASS pin ok", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, True)
+    assert rt.cmd_refresh(args) == 1
+    got = stored_receipt(tmp_path)
+    assert got["head"] == HEAD and got["ready"] is False
+
+
+def test_refresh_no_sync_with_a_different_tested_sha_is_stale(monkeypatch, tmp_path):
     after = "b" * 40
-    args = refresh_env(monkeypatch, tmp_path, [HEAD, after], False)
+    out = accept_text("PASS pin ok", f"tested-sha {after}", "proj-x READY")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 0, False)
     assert rt.cmd_refresh(args) == 1
     got = stored_receipt(tmp_path)
     assert got["head"] == HEAD and got["ready"] is False
@@ -305,10 +325,20 @@ def test_refresh_head_that_moves_is_stale_and_never_ready(monkeypatch, tmp_path)
     assert rt.cpp_cell("project", facts, got, NOW, 24 * 10**6)["state"] == "stale"
 
 
+def test_failed_acceptance_overwrites_a_previous_ready_receipt(monkeypatch, tmp_path):
+    out = accept_text("FAIL cert (exit 1)", "proj-x NOT READY (failed: cert)")
+    args = refresh_env(monkeypatch, tmp_path, HEAD, out, 1, False)
+    path = tmp_path / "dotfiles-v2/ready-table/receipts/proj-x.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"version": 1, "ready": True, "head": HEAD}))
+    assert rt.cmd_refresh(args) == 1
+    assert stored_receipt(tmp_path)["ready"] is False
+
+
 def test_second_refresh_of_one_target_is_refused(monkeypatch, tmp_path):
     import fcntl
 
-    args = refresh_env(monkeypatch, tmp_path, [HEAD, HEAD], False)
+    args = refresh_env(monkeypatch, tmp_path, HEAD, "", 0, False)
     lock_dir = tmp_path / "dotfiles-v2/ready-table/locks"
     lock_dir.mkdir(parents=True)
     with open(lock_dir / "proj-x.lock", "w") as held:
@@ -351,6 +381,38 @@ def test_guest_argv_probe_never_prints_a_credential(tmp_path):
         "registered",
         "registered",
     ] or sorted(rt.remote_control_sessions(lines)) == ["real-tab", "registered"]
+
+
+def test_guest_argv_probe_ignores_host_processes_outside_its_cgroup(tmp_path):
+    import subprocess
+
+    ctr, host = "0::/system.slice/docker-abc.scope", "0::/user.slice/session-1.scope"
+    (tmp_path / "self").mkdir()
+    (tmp_path / "self/cgroup").write_text(ctr + "\n")
+    for pid, cg, argv in (
+        ("21", ctr, ["claude", "--rc", "--name", "in-ctr"]),
+        ("22", host, ["claude", "--rc", "--name", "on-host"]),
+    ):
+        d = tmp_path / pid
+        d.mkdir()
+        (d / "cgroup").write_text(cg + "\n")
+        (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+
+    def probe(scope_env):
+        return subprocess.run(
+            [sys.executable, "-I", "-c", rt.ARGV_PY],
+            env={"ARGV_PROC": str(tmp_path), **scope_env},
+            capture_output=True,
+            text=True,
+        )
+
+    done = probe({"ARGV_SCOPE": "cgroup"})
+    assert rt.remote_control_sessions(done.stdout.splitlines()) == ["in-ctr"]
+    assert "on-host" not in done.stdout
+    # a root cgroup cannot separate guest from host: fail closed, no probe:ok
+    (tmp_path / "self/cgroup").write_text("0::/\n")
+    bad = probe({"ARGV_SCOPE": "cgroup"})
+    assert bad.returncode != 0 and "probe:ok" not in bad.stdout
 
 
 def test_remote_control_subcommand_only_at_argv_position_one():

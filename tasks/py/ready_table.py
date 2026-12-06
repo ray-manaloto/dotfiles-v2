@@ -56,6 +56,7 @@ DOCTOR_START, DOCTOR_END = "@@DOCTOR@@", "@@END@@"
 FACT = re.compile(r"^@@p:([a-z_]+)=(.*)$")
 VERDICT = re.compile(r"^cpp:guest-accept: (PASS|FAIL) ([a-z-]+)")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+TESTED = re.compile(r"^cpp:guest-accept: tested-sha ([0-9a-f]{40})$", re.M)
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
 # script on stdin, and no value of the environment or of a credential is ever printed.
@@ -64,6 +65,17 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 ARGV_PY = r"""
 import os, re
 root = os.environ.get("ARGV_PROC", "/proc")
+# Guests run with --pid host, so /proc lists the HOST's processes too. ARGV_SCOPE=cgroup keeps only processes in
+# this exec's own cgroup (docker places an exec in its container's cgroup); no usable cgroup fails closed.
+scope = None
+if os.environ.get("ARGV_SCOPE") == "cgroup":
+    try:
+        with open(os.path.join(root, "self", "cgroup")) as fh:
+            scope = fh.read().strip()
+    except OSError:
+        scope = ""
+    if scope in ("", "0::/"):
+        raise SystemExit(3)
 ok = re.compile(r"[A-Za-z0-9._:-]{1,32}")
 bad = re.compile(r"(?i)(gh[pousr]_|github_pat_|sk-|xox[a-z]-|akia|eyj|token|secret|bearer)")
 def safe(v):
@@ -72,6 +84,10 @@ for d in os.listdir(root):
     if not d.isdigit():
         continue
     try:
+        if scope is not None:
+            with open(os.path.join(root, d, "cgroup")) as fh:
+                if fh.read().strip() != scope:
+                    continue
         with open(os.path.join(root, d, "cmdline"), "rb") as fh:
             argv = fh.read().decode("utf-8", "replace").split("\0")
     except OSError:
@@ -692,6 +708,8 @@ def probe_target(
             [
                 *ls.docker_target(name),
                 "exec",
+                "-e",
+                "ARGV_SCOPE=cgroup",
                 CONTAINER_NAME if kind == "container" else name,
                 "python3",
                 "-I",
@@ -909,32 +927,19 @@ def refresh_locked(args: argparse.Namespace) -> int:
     rc, out, err = run(cmd, timeout=3600)
     sys.stderr.write(out + err)
     steps, ready = parse_guest_accept(out + err)
-    # --sync may move the guest's /project; the receipt must name the sha that was accepted, read afterwards.
-    rc_h, head_after, _ = run(
-        [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
-    )
-    if rc_h != 0 or not HEX40.match(head_after.strip()):
+    # Stamp only the sha cpp:guest-accept itself reports it tested (it reads /project before and after its
+    # checks and prints one only when they agree). Without one, or without a match on a --no-sync run, the
+    # receipt keeps the pre-run sha and is never READY: a moved or unreported HEAD must not look checked.
+    tested = TESTED.findall(out + err)
+    stamped = tested[-1] if len(tested) == 1 else None
+    if stamped is None or (not args.sync and stamped != head.strip()):
         sys.stderr.write(
-            "ready:table: cannot re-read the guest's /project HEAD after the acceptance; no receipt stored\n"
-        )
-        return 2
-    # Stamp only a HEAD that held still. Without --sync it must equal the sha read before the acceptance; with
-    # --sync the sync itself may move it, so two consecutive reads after the acceptance must agree. Otherwise
-    # the receipt names the old sha (the guest has moved on, so the cell reads stale) and is never READY.
-    if args.sync:
-        rc_h2, again, _ = run(
-            [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
-        )
-        stable = rc_h2 == 0 and again.strip() == head_after.strip()
-    else:
-        stable = head_after.strip() == head.strip()
-    if stable:
-        head = head_after
-    else:
-        sys.stderr.write(
-            "ready:table: the guest's /project HEAD moved during the acceptance; storing a stale receipt\n"
+            "ready:table: acceptance did not report a stable tested sha matching this run; storing a not-ready receipt\n"
         )
         ready = False
+        head = head.strip()
+    else:
+        head = stamped
     now = time.time_ns()
     receipt = {
         "version": 1,
