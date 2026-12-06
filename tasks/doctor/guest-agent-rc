@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Fail when a project guest runs a Claude session that other agents and the Claude app cannot reach.
+"""Fail when a guest runs a Claude session that other agents and the Claude app cannot reach.
 
-For every registered `proj-*` guest on pc, lists the live interactive Claude sessions (from
-`~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`) and reports whether each started with
+For every registered `proj-*` guest on pc, and for the Tart VM when it is running, lists the live
+interactive Claude sessions (from `~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`, or `ps` on
+macOS, which has no /proc) and reports whether each started with
 `--remote-control` and holds a Remote Control bridge. A guest with no live agent is ok: the row only
 fails on a reachable-by-nobody agent (launched by hand without `--remote-control`, or Remote Control
-refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc`.
+refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc` (or `vm:rc` for the VM).
 """
 
 import re
@@ -15,6 +16,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+VM_NAME = "dotfiles-v2-macos"
 
 INVENTORY = """
 set -eu
@@ -28,17 +30,24 @@ done
 """
 # One line per live interactive session: `<name>|<rc flag yes/no>|<bridge yes/no>`.
 PROBE = r"""
-import json, glob, os
+import json, glob, os, subprocess
+def argv_of(pid):
+    try:
+        return open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "replace").split("\0")
+    except OSError:
+        pass
+    # macOS has no /proc: the claude-only filter below keeps this to the agent's own command line.
+    out = subprocess.run(["ps", "-p", str(pid), "-o", "args="], capture_output=True, text=True).stdout
+    return out.split()
 for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), key=lambda p: p):
     try:
         data = json.load(open(path))
-        pid = int(data["pid"])
-        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+        argv = argv_of(int(data["pid"]))
     except (OSError, ValueError, KeyError):
         continue
-    if data.get("kind") != "interactive" or b"claude" not in argv[0]:
+    if data.get("kind") != "interactive" or not argv or "claude" not in argv[0]:
         continue
-    flag = "yes" if any(a == b"--remote-control" or a.startswith(b"--remote-control=") for a in argv) else "no"
+    flag = "yes" if any(a == "--remote-control" or a.startswith("--remote-control=") for a in argv) else "no"
     bridge = "yes" if data.get("bridgeSessionId") else "no"
     name = str(data.get("name") or "unnamed").replace("|", "_")
     print(f"agent|{name}|{flag}|{bridge}")
@@ -62,7 +71,7 @@ def judge(report: str) -> tuple[str, list[str]]:
     for _, name, flag, bridge in agents:
         if flag != "yes":
             problems.append(
-                f"agent {name!r} runs without --remote-control (unreachable): relaunch with container:rc"
+                f"agent {name!r} runs without --remote-control (unreachable): relaunch with container:rc or vm:rc"
             )
         elif bridge != "yes":
             problems.append(
@@ -73,11 +82,33 @@ def judge(report: str) -> tuple[str, list[str]]:
     return "; ".join(summary) or "no reachable agent", problems
 
 
-def inspect_guest(name: str) -> tuple[str, str, list[str]]:
-    command = [
+def guest_command(name: str) -> list[str]:
+    if name == VM_NAME:
+        script = f'export PATH="$HOME/.local/share/mise/shims:/usr/bin:$PATH"; python3 -I -c {shlex.quote(PROBE)}'
+        return ["tart", "exec", VM_NAME, "/bin/zsh", "-lc", script]
+    return [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
         shlex.join(["docker", "exec", "-u", "dev", name, "python3", "-c", PROBE]),
     ]  # fmt: skip
+
+
+def vm_running() -> bool:
+    """True only when tart is installed and the VM answers; a stopped or absent VM has no agent to judge."""
+    try:
+        subprocess.run(
+            ["tart", "exec", VM_NAME, "true"],
+            capture_output=True,
+            timeout=30,
+            check=True,
+            stdin=subprocess.DEVNULL,
+        )
+    except PROBE_ERRORS:
+        return False
+    return True
+
+
+def inspect_guest(name: str) -> tuple[str, str, list[str]]:
+    command = guest_command(name)
     try:
         summary, problems = judge(output(command))
         return name, summary, problems
@@ -93,6 +124,8 @@ def main() -> int:
         sys.stdout.write("pc registration inventory unavailable\n")
         return 1
     guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    if vm_running():
+        guests.append(VM_NAME)
     failed = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for name, summary, problems in pool.map(inspect_guest, guests):
@@ -100,7 +133,7 @@ def main() -> int:
                 f"{name}: {'; '.join(problems) if problems else summary}\n"
             )
             failed += bool(problems)
-    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    sys.stdout.write(f"guests={len(guests)} failing={failed}\n")
     return int(bool(failed))
 
 

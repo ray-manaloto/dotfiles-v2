@@ -36,7 +36,7 @@ cpp-core)
 esac
 
 tty_flags=(-i)
-if [[ -z ${cmd} && -t 0 && -t 1 ]]; then
+if [[ -t 0 && -t 1 ]]; then
 	tty_flags=(-it)
 fi
 

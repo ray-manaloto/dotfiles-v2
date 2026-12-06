@@ -110,3 +110,129 @@ def test_hostkey_recreated_guest_is_refreshed_and_stale_one_refused(
     text = known_hosts.read_text()
     assert f"proj-x-pc {KEY_A}" in text and f"proj-x-pc {KEY_B}" not in text
     assert f"other-host {KEY_B}" in text  # other hosts untouched
+
+
+VM_RC = REPO_ROOT / "tasks/vm/rc"
+
+
+def _vm_rc(env: dict[str, str], **kwargs):
+    return subprocess.run(
+        [str(VM_RC)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin", **env},
+        **kwargs,
+    )
+
+
+def test_vm_launch_defaults_to_vm_claude_and_shares_the_container_command() -> None:
+    result = _vm_rc({"usage_dry_run": "true", "usage_prompt": "a b; c"})
+    assert result.returncode == 0, result.stderr
+    assert "--name vm-claude --remote-control vm-claude" in result.stdout
+    assert (
+        "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN"
+        in result.stdout
+    )
+    assert r"a\ b\;\ c" in result.stdout
+    # D103: one launcher. The command line is the container launcher's, minus the project plumbing.
+    container = subprocess.run(
+        [str(RC)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "usage_project": "ray-manaloto/x",
+            "usage_name": "vm-claude",
+            "usage_dry_run": "true",
+            "usage_prompt": "a b; c",
+        },
+    )
+    assert result.stdout.splitlines()[-1] == container.stdout.splitlines()[-1]
+
+
+@pytest.mark.parametrize("name", ["bad name", "a;b", "-x"])
+def test_vm_launch_rejects_unsafe_names(name: str) -> None:
+    result = _vm_rc({"usage_dry_run": "true", "usage_name": name})
+    assert result.returncode == 1 and "vm:rc: --name" in result.stderr
+
+
+def test_vm_launch_needs_a_tty() -> None:
+    result = _vm_rc({}, stdin=subprocess.DEVNULL)
+    assert result.returncode == 1 and "needs a TTY" in result.stderr
+
+
+def test_vm_launch_without_a_full_login_prints_the_owner_step_and_exits_2(
+    tmp_path: Path,
+) -> None:
+    import os
+    import pty
+
+    fake_mise = tmp_path / "bin/mise"
+    fake_mise.parent.mkdir()
+    fake_mise.write_text(
+        "#!/bin/sh\nexit 1\n"
+    )  # the login probe fails: token-only login
+    fake_mise.chmod(0o755)
+    master, slave = pty.openpty()
+    try:
+        result = subprocess.run(
+            [str(VM_RC)],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env={"PATH": f"{fake_mise.parent}:/usr/bin:/bin"},
+        )
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert result.returncode == 2
+    assert "mise run vm:shell" in result.stderr and "auth login" in result.stderr
+    assert "exec " not in result.stderr  # never launched
+
+
+def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None:
+    """No /proc on macOS: the probe reads `ps`, and still ignores a process that is not claude."""
+    import json
+    import sys
+
+    sessions = tmp_path / ".claude/sessions"
+    sessions.mkdir(parents=True)
+    sleeper = "import time; time.sleep(30)"
+    # argv[0] is `claude`, so ps (and /proc on Linux) shows a Claude agent started with --remote-control.
+    agent = subprocess.Popen(
+        ["claude", "-c", sleeper, "--remote-control"], executable=sys.executable
+    )
+    other = subprocess.Popen(["-c", sleeper], executable=sys.executable)
+    try:
+        for pid, name in ((agent.pid, "vm-claude"), (other.pid, "not-claude")):
+            (sessions / f"{pid}.json").write_text(
+                json.dumps(
+                    {
+                        "pid": pid,
+                        "kind": "interactive",
+                        "name": name,
+                        "bridgeSessionId": "b",
+                    }
+                )
+            )
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", DOCTOR["PROBE"]],
+            env={"HOME": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    finally:
+        agent.kill()
+        other.kill()
+    assert done.stdout.splitlines() == ["agent|vm-claude|yes|yes"]
+
+
+def test_vm_is_inspected_through_tart() -> None:
+    command = DOCTOR["guest_command"]("dotfiles-v2-macos")
+    assert command[:3] == ["tart", "exec", "dotfiles-v2-macos"]
+    assert DOCTOR["guest_command"]("proj-x")[0] == "ssh"

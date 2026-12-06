@@ -38,11 +38,11 @@ run = "mise -C ../.. run doctor:guest-gh-lease-readers"
 timeout = "3m"
 
 [doctor.checks.guest-agent-rc]
-description = "Every live Claude agent in a project guest was launched with --remote-control and holds a Remote Control bridge, so the Claude app and other sessions can reach it"
+description = "Every live Claude agent in a project guest or the Tart VM was launched with --remote-control and holds a Remote Control bridge, so the Claude app and other sessions can reach it"
 os = "macos"
 run = "mise -C ../.. run doctor:guest-agent-rc"
 timeout = "2m"
-hint = "Relaunch the agent with `mise run container:rc --project ray-manaloto/<repo>`. Remote Control needs a full-scope claude.ai login in that guest (a human-only step; container:rc prints it). Details: docs/project-containers.md."
+hint = "Relaunch the agent with `mise run container:rc --project ray-manaloto/<repo>` (or `mise run vm:rc` in the VM). Remote Control needs a full-scope claude.ai login in that guest (a human-only step; container:rc and vm:rc print it). Details: docs/project-containers.md."
 
 [doctor.checks.guest-identity-env]
 description = "Every project guest has the owner's noreply git identity and a usable VCPKG_ROOT in login and non-login shells"
