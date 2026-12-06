@@ -3,7 +3,7 @@
 
 For mac, pc, vm, ctr-pc, ctr-mac and every running proj-<repo> guest on pc it reports
 
-* (a) cpp     C++26 readiness, read from a stored receipt and its age: `cpp:guest-accept` for a project guest (a repo
+* (a) cpp     C++26 readiness (a runtime host such as pc reads `n/a: runtime host`), read from a stored receipt and its age: `cpp:guest-accept` for a project guest (a repo
               with no /project/CMakePresets.json is exempt), `cpp:smoke` for mac, vm and ctr-pc (pc is a runtime host: `runtime_hosts` in the policy),
 * (b) doctor  `mise doctor project` has no failure and `claude-permission-drift` passed,
 * (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git, the
@@ -941,7 +941,7 @@ def caller_scripts(root: Path) -> tuple[str, bool]:
 
 
 def cmd_refresh_smoke(name: str, root: Path) -> int:
-    """Run cpp:smoke inside mac, pc, vm or ctr-pc and store the receipt `cpp_cell` reads for them."""
+    """Run cpp:smoke inside mac, vm or ctr-pc and store the receipt `cpp_cell` reads for them."""
     held, _ = ls.held_targets()
     reason = effective_hold(name, held)
     if reason is not None:
@@ -1012,8 +1012,10 @@ def refresh_locked(args: argparse.Namespace) -> int:
     root = Path(args.root)
     exempt_reason = load_policy(root).get("runtime_hosts", {}).get(name)
     if exempt_reason:
-        sys.stdout.write(f"ready:table: {name} is exempt from (a): {exempt_reason}\n")
-        return 0
+        sys.stderr.write(
+            f"ready:table: {name} is a runtime host, nothing to refresh ({exempt_reason})\n"
+        )
+        return 2
     if name in SMOKE_TARGETS or name == "ctr-mac":
         return cmd_refresh_smoke(name, root)
     if not ls.is_proj(name):

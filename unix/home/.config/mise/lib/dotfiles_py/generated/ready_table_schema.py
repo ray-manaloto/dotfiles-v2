@@ -113,7 +113,7 @@ class ReadyStep(BaseModel):
 
 class ReadyCppReceipt(BaseModel):
     """
-    Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept (project guests) or cpp:smoke (mac, pc, vm, ctr-pc), read back by later tables with its age.
+    Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept (project guests) or cpp:smoke (mac, vm, ctr-pc), read back by later tables with its age.
     """
 
     model_config = ConfigDict(

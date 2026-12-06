@@ -91,7 +91,7 @@
     },
     "ReadyCppReceipt": {
       "type": "object",
-      "description": "Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept (project guests) or cpp:smoke (mac, pc, vm, ctr-pc), read back by later tables with its age.",
+      "description": "Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept (project guests) or cpp:smoke (mac, vm, ctr-pc), read back by later tables with its age.",
       "additionalProperties": false,
       "required": [
         "version",

@@ -570,8 +570,8 @@ def test_repo_policy_exempts_the_minimal_pc_host(monkeypatch, capsys):
     args = SimpleNamespace(
         refresh="pc", root=str(ROOT), preset="", shipkit="", sync=False
     )
-    assert rt.cmd_refresh(args) == 0
-    assert "exempt" in capsys.readouterr().out
+    assert rt.cmd_refresh(args) == 2
+    assert "runtime host" in capsys.readouterr().err
 
 
 def test_load_policy_rejects_an_exemption_without_a_reason(tmp_path):
