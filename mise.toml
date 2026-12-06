@@ -178,7 +178,7 @@ done
 hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
-description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the one pinned dotfiles-sanctioned launcher (the sanctioned publish tasks are never allowed as worktree-resolved mise run forms)"
+description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the pinned dotfiles-sanctioned launcher and its owner-approved agents:launch form (the sanctioned tasks are never allowed as worktree-resolved mise run forms, and no rule allows herdr tab.new directly)"
 timeout = "30s"
 run = '''
 set -eu
@@ -189,7 +189,8 @@ jq -e '
      "Bash(mise run container:sync --target pc --sha *)"]
   and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)] | length == 0)
   and ([.permissions.allow[] | select(test("pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply"))] | length == 0)
-  and ([.permissions.allow[] | select(test("dotfiles-sanctioned"))] == ["Bash(~/.local/bin/dotfiles-sanctioned *)"])
+  and ([.permissions.allow[] | select(test("dotfiles-sanctioned"))] == ["Bash(~/.local/bin/dotfiles-sanctioned *)", "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)"])
+  and ([.permissions.allow[] | select(test("tab\\.new"))] | length == 0)
   and (["Edit(~/.local/share/dotfiles-v2/trusted/**)","Edit(~/.local/bin/dotfiles-sanctioned)"] - .permissions.deny | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
   and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)"]
@@ -941,6 +942,16 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-cache"
 timeout = "30s"
 hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the warmer with `mise run host:services` (Mac) or `mise run vm:up` (VM), or run `mise run codex:catalog-warm` once. Details: `mise run doctor:explain codex-catalog-cache`."
+
+# Mixed severity like agent-tab-health: fails only on the repo fact (the managed Claude defaultMode that
+# agents:launch launches with is an allowed mode); live herdr tab findings are WARN lines (exit 0), so live state
+# never blocks a gate, and CI or repo scope skips them. Reads `foreground.cwd` and `foreground.argv` from
+# `hc get --json` (top-level `cwd` is the folder a tab was opened in). docs/agent-streams.md.
+[doctor.checks.agent-tabs-launched-right]
+description = "Mixed severity: fails when the managed Claude defaultMode is not an allowed agents:launch mode; warns (printed by doctor:matrix and doctor:explain) when a live local agent tab (lead and shepherd excepted) is not in a wt/ worktree by foreground.cwd, a Claude tab lacks --name or runs bypassPermissions, dontAsk or a skip-permissions flag, or a non-agent pane sits inside a wt/ worktree"
+run = "python3 -I -B tasks/py/doctor_checks.py agent-tabs-launched-right"
+timeout = "60s"
+hint = "Relaunch the named tab with `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (it opens the tab in its worktree with --name and the managed mode); cd a plain shell out of the worktree or close it. Details: `mise run doctor:explain agent-tabs-launched-right`."
 
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]

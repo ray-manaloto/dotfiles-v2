@@ -1,0 +1,79 @@
+# Launching agent streams
+
+One stream is one task agent working in its own `wt/<slug>` worktree. The shepherd starts a queued stream with one
+command and no owner step:
+
+```sh
+~/.local/bin/dotfiles-sanctioned agents:launch <slug>            # launch
+~/.local/bin/dotfiles-sanctioned agents:launch <slug> --dry-run  # check every precondition, print the tab.new argv
+```
+
+The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)`, owner
+decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
+hand-built launch goes through the auto-mode classifier like any other unlisted command.
+
+## What the shepherd prepares
+
+The roster lives in `$DOTFILES_AGENT_ROSTER` (default `~/.local/state/dotfiles-v2/agent-streams/`):
+
+| File | Written by | Content |
+|---|---|---|
+| `queue.json` | shepherd | `{"queued": [{"slug": "<slug>", "handoff": "<absolute path of the handoff>"}]}` |
+| `prompts/<slug>.md` | shepherd | the stream's prompt; it must name its handoff path |
+| `launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged |
+
+The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
+
+## What the launcher refuses
+
+`agents:launch` exits 2 and prints one `agents:launch: refused: <reason>` line per failing precondition:
+
+- the slug is not `[a-z0-9][a-z0-9_-]*`, is not queued, has no prompt, or its prompt does not name an existing handoff;
+- no `wt/<slug>` worktree of the caller's repository exists, or it pins no PLAN_ID;
+- a live tab is already named `<slug>`, or a live tab's `foreground.cwd` is already inside that worktree;
+- the Mac agent-tab cap (5) is reached. It counts local `claude-code`, `codex`, `antigravity` and `opencode` tabs
+  whose status is not `done`, and the refusal lists them;
+- the gate slots do not admit work or have no free lane (`gate:slot --status`; an unrecognised status fails closed),
+  or the 1-minute load is over 2x the core count;
+- the managed `permissions.defaultMode` (settings-common.json) is not `auto`, `default`, `acceptEdits` or `plan`
+  (`bypassPermissions` and `dontAsk` are always refused), or the live `~/.claude/settings.json` carries another mode;
+- no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given.
+
+It accepts no pass-through arguments: the mode and the argv are fixed.
+
+## What a launch does
+
+It runs, as a subprocess (the caller's working directory never changes):
+
+```sh
+herdr-app do tab.new --space <space> --name <slug> --folder <worktree> --focus false \
+  --argv '["claude","--name","<slug>","--permission-mode","<managed mode>","Read and execute <prompt> ..."]'
+```
+
+It then waits up to 60 s until the new terminal's `foreground.cwd` is the worktree and `hc read` shows the prompt
+pointer, and appends the record to `launches.jsonl`. An unverified launch exits 1 and is still logged. After it
+succeeds, confirm the session in `ListAgents` under `<slug>`.
+
+## Reading herdr state: `foreground.cwd`, not `cwd`
+
+In `hc get <t> --json`, the top-level `cwd` is the folder the tab was opened in. The directory the tab is in now is
+`foreground.cwd`, and the running command is `foreground.argv` (a resumed Claude shows its real flags there).
+The launcher and the doctor row read the `foreground` fields. A plain shell that was `cd`-ed into a worktree keeps
+`pr:land` from removing it, so the launcher never types `cd` into any terminal.
+
+## Doctor row `agent-tabs-launched-right`
+
+Mixed severity (`mise run doctor:explain agent-tabs-launched-right`). It fails only when the managed
+`permissions.defaultMode` is not an allowed launch mode (a repo fact). On live tabs it prints WARN lines and
+passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree (the lead and shepherd tabs excepted), every Claude tab without `--name`
+or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
+and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.
+A mode switched inside a running session does not show in its argv, so the row cannot see it.
+
+## Known limits
+
+- Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
+  not checked by the launcher; the doctor row reports it afterwards.
+- The plain `mise run agents:launch` form runs the copy of the task in the caller's own checkout (`[task_config]`
+  includes `unix/home/.config/mise/tasks`), so it is never allowed; only the sanctioned form, which runs the pinned
+  export of `origin/main`, is (tests/test_dotfiles_sanctioned.py shows both).

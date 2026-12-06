@@ -1,0 +1,486 @@
+"""agents:launch (unix/home/.config/mise/lib/agents_launch.py): one red case per precondition, the launch itself
+against fake herdr/hc, and the agent-tabs-launched-right audit. Never touches the real herdr or ~/.claude."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+LIB = REPO / "unix/home/.config/mise/lib"
+MODULE = LIB / "agents_launch.py"
+sys.path.insert(0, str(LIB))
+import agents_launch as al  # noqa: E402
+
+GIT_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "HK": "0",
+}
+GATE_OPEN = (
+    "slots dir: /x (load 1.0 (0.1/core, advisory), cpu idle+nice 90%; disk / 50% used (fail at 95%); "
+    "admission: open; 3 lanes)\ns1: free\ns2: busy pr:ship [open by pids [1]]\ns3: free\n"
+)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> dict:
+    """A main checkout with worktree wt/demo (PLAN_ID pinned), a roster queueing demo, and managed/live settings."""
+    main = tmp_path / "repo"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "main")
+    (main / "f").write_text("x\n", encoding="utf-8")
+    _git(main, "add", "f")
+    _git(main, "commit", "-q", "-m", "one")
+    worktree = tmp_path / "repo-demo"
+    _git(main, "worktree", "add", "-q", "-b", "wt/demo", str(worktree))
+    (worktree / "mise.local.toml").write_text(
+        '[env]\nPLAN_ID = "2026-12-06-demo"\n', encoding="utf-8"
+    )
+    roster = tmp_path / "roster"
+    (roster / "prompts").mkdir(parents=True)
+    handoff = tmp_path / "handoffs/demo.md"
+    handoff.parent.mkdir()
+    handoff.write_text("# demo\n", encoding="utf-8")
+    (roster / "queue.json").write_text(
+        json.dumps({"queued": [{"slug": "demo", "handoff": str(handoff)}]}),
+        encoding="utf-8",
+    )
+    (roster / "prompts/demo.md").write_text(
+        f"Do the work in {handoff}.\n", encoding="utf-8"
+    )
+    managed = tmp_path / "managed.json"
+    live = tmp_path / "live.json"
+    for path in (managed, live):
+        path.write_text(
+            json.dumps({"permissions": {"defaultMode": "auto"}}), encoding="utf-8"
+        )
+    return {
+        "main": main,
+        "worktree": worktree,
+        "roster": roster,
+        "handoff": handoff,
+        "managed": managed,
+        "live": live,
+        "terminals": [
+            {
+                "address": "t1",
+                "agent": "claude-code",
+                "state": "live",
+                "status": "working",
+                "where": "sp / agent-shepherd",
+            },
+            {"address": "t2", "agent": "zsh", "state": "live", "where": "sp / shell"},
+        ],
+        "details": {
+            "t1": {
+                "cwd": str(main),
+                "foreground": {"cwd": str(main)},
+                "labels": {"herdr.space": "spc1"},
+            },
+            "t2": {"cwd": str(tmp_path), "foreground": {"cwd": str(tmp_path)}},
+        },
+        "gate": GATE_OPEN,
+    }
+
+
+def _runner(world: dict, calls: list | None = None) -> Callable:
+    def runner(argv):
+        argv = list(argv)
+        if calls is not None:
+            calls.append(argv)
+        if argv[0] == "git":
+            proc = subprocess.run(
+                argv, env=GIT_ENV, capture_output=True, text=True, check=False
+            )
+            return proc.returncode, proc.stdout
+        if argv[:2] == ["hc", "ls"]:
+            return 0, json.dumps({"terminals": world["terminals"]})
+        if argv[:2] == ["hc", "get"]:
+            detail = world["details"].get(argv[2])
+            return (0, json.dumps(detail)) if detail else (1, "")
+        if argv[:2] == ["hc", "read"]:
+            return 0, world.get("screen", "")
+        if argv[-1:] == ["--status"]:
+            return 0, world["gate"]
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            return world.get(
+                "tab_new", (0, json.dumps({"terminal": "t9", "tab": "tb9"}))
+            )
+        raise AssertionError(f"unexpected command {argv}")
+
+    return runner
+
+
+def _check(world: dict, slug: str = "demo", calls: list | None = None, **kw) -> al.Plan:
+    kw.setdefault("load", 1.0)
+    kw.setdefault("cores", 8)
+    kw.setdefault("space", "")
+    return al.check(
+        slug,
+        caller=world["main"],
+        runner=_runner(world, calls),
+        roster=world["roster"],
+        managed_settings=world["managed"],
+        live_settings=world["live"],
+        **kw,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _scrub(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "HC_TERMINAL_ID",
+        "HC_TERMINAL_SOCKET",
+        "HC_SCOPE",
+        "DOTFILES_AGENT_ROSTER",
+        "DOTFILES_GATE_LOAD",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_all_preconditions_hold_and_the_argv_is_pinned(
+    world: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HC_TERMINAL_ID", "t1")
+    plan = _check(world)
+    assert plan.reasons == []
+    assert plan.space == "spc1"
+    assert plan.plan_id == "2026-12-06-demo"
+    argv = al.tab_new_argv(plan)
+    assert argv[:3] == ["herdr-app", "do", "tab.new"]
+    assert argv[argv.index("--folder") + 1] == str(world["worktree"])
+    claude = json.loads(argv[argv.index("--argv") + 1])
+    assert claude[:5] == ["claude", "--name", "demo", "--permission-mode", "auto"]
+    assert str(world["roster"] / "prompts/demo.md") in claude[5]
+
+
+def _refusal(plan: al.Plan, needle: str) -> None:
+    assert any(needle in r for r in plan.reasons), plan.reasons
+
+
+@pytest.mark.parametrize("slug", ["Demo", "../x", "-x", "a b"])
+def test_refuses_a_bad_slug(world: dict, slug: str) -> None:
+    _refusal(_check(world, slug, space="spc1"), "must match")
+
+
+def test_refuses_a_stream_that_is_not_queued(world: dict) -> None:
+    (world["roster"] / "queue.json").write_text('{"queued": []}', encoding="utf-8")
+    _refusal(_check(world, space="spc1"), "is not queued")
+
+
+def test_refuses_a_missing_handoff(world: dict) -> None:
+    world["handoff"].unlink()
+    _refusal(_check(world, space="spc1"), "names no existing handoff")
+
+
+def test_refuses_a_missing_prompt(world: dict) -> None:
+    (world["roster"] / "prompts/demo.md").unlink()
+    _refusal(_check(world, space="spc1"), "is missing or empty")
+
+
+def test_refuses_a_prompt_that_does_not_name_its_handoff(world: dict) -> None:
+    (world["roster"] / "prompts/demo.md").write_text(
+        "Do something.\n", encoding="utf-8"
+    )
+    _refusal(_check(world, space="spc1"), "does not name its handoff")
+
+
+def test_refuses_without_a_wt_worktree(world: dict) -> None:
+    _git(world["main"], "worktree", "remove", "--force", str(world["worktree"]))
+    _refusal(_check(world, space="spc1"), "no worktree on branch wt/demo")
+
+
+def test_refuses_a_worktree_without_a_plan_id(world: dict) -> None:
+    (world["worktree"] / "mise.local.toml").write_text("[env]\n", encoding="utf-8")
+    _refusal(_check(world, space="spc1"), "pins no PLAN_ID")
+
+
+def test_refuses_a_duplicate_tab_name(world: dict) -> None:
+    world["terminals"].append(
+        {"address": "t3", "agent": "zsh", "state": "live", "where": "sp / demo"}
+    )
+    _refusal(_check(world, space="spc1"), "already named demo")
+
+
+def test_refuses_when_a_tab_already_sits_in_the_worktree_by_foreground_cwd(
+    world: dict,
+) -> None:
+    # Top-level cwd is where the tab was opened; foreground.cwd is where it is now (retro t4dr).
+    world["details"]["t2"] = {
+        "cwd": str(world["main"]),
+        "foreground": {"cwd": str(world["worktree"])},
+    }
+    _refusal(_check(world, space="spc1"), "already sits in")
+
+
+def test_refuses_at_the_agent_tab_cap_and_lists_the_counted_tabs(world: dict) -> None:
+    for i in range(5):
+        world["terminals"].append(
+            {
+                "address": f"c{i}",
+                "agent": "codex",
+                "state": "live",
+                "status": "idle",
+                "where": f"sp / c{i}",
+            }
+        )
+    world["terminals"].append(
+        {
+            "address": "d",
+            "agent": "claude-code",
+            "state": "live",
+            "status": "done",
+            "where": "sp / d",
+        }
+    )
+    plan = _check(world, space="spc1")
+    _refusal(plan, "cap 5 reached")
+    counted = next(r for r in plan.reasons if "cap 5" in r)
+    assert (
+        "c0 (c0, idle)" in counted
+        and "sp / d" not in counted
+        and " d (d," not in counted
+    )
+
+
+def test_refuses_without_a_herdr_space(world: dict) -> None:
+    _refusal(_check(world), "no herdr space")
+
+
+def test_refuses_when_hc_is_unavailable(world: dict) -> None:
+    runner = _runner(world)
+
+    def broken(argv):
+        return (127, "") if list(argv)[:2] == ["hc", "ls"] else runner(argv)
+
+    plan = al.check("demo", caller=world["main"], runner=broken, roster=world["roster"], space="spc1",
+                    managed_settings=world["managed"], live_settings=world["live"], load=1.0, cores=8)  # fmt: skip
+    _refusal(plan, "hc ls --json")
+
+
+@pytest.mark.parametrize(
+    ("gate", "needle"),
+    [
+        (
+            GATE_OPEN.replace("admission: open", "admission: cpu pressure"),
+            "do not admit work",
+        ),
+        (
+            GATE_OPEN.replace("s1: free", "s1: busy x").replace(
+                "s3: free", "s3: busy y"
+            ),
+            "no free gate slot",
+        ),
+        ("something else entirely\n", "not recognised"),
+        (GATE_OPEN.split("\n")[0] + "\n", "listed no lanes"),
+    ],
+)
+def test_refuses_when_the_gate_slots_do_not_admit_work(
+    world: dict, gate: str, needle: str
+) -> None:
+    world["gate"] = gate
+    _refusal(_check(world, space="spc1"), needle)
+
+
+def test_refuses_under_high_load(world: dict) -> None:
+    _refusal(_check(world, space="spc1", load=40.0, cores=8), "exceeds 2x 8 cores")
+
+
+@pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", "", "yolo"])
+def test_refuses_a_managed_mode_that_is_not_allowed(world: dict, mode: str) -> None:
+    for path in (world["managed"], world["live"]):
+        path.write_text(
+            json.dumps({"permissions": {"defaultMode": mode}}), encoding="utf-8"
+        )
+    _refusal(_check(world, space="spc1"), "is not an allowed launch mode")
+
+
+def test_refuses_when_the_live_settings_drift_from_the_managed_mode(
+    world: dict,
+) -> None:
+    world["live"].write_text(
+        json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}),
+        encoding="utf-8",
+    )
+    _refusal(_check(world, space="spc1"), "differs from the managed")
+
+
+def test_reports_every_failing_precondition_not_only_the_first(world: dict) -> None:
+    (world["roster"] / "prompts/demo.md").unlink()
+    (world["worktree"] / "mise.local.toml").write_text("[env]\n", encoding="utf-8")
+    assert len(_check(world).reasons) == 3  # prompt, PLAN_ID, space
+
+
+def test_the_real_gate_status_output_parses(tmp_path: Path) -> None:
+    """A format change in gate_slot.py --status must break this test, not the launcher."""
+    (tmp_path / "slots").mkdir(mode=0o700)
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "DOTFILES_GATE_SLOTS_DIR": str(tmp_path / "slots"),
+           "DOTFILES_GATE_LOAD": "0.5"}  # fmt: skip
+    proc = subprocess.run([sys.executable, "-I", "-B", str(al.GATE_SLOT), "--status"], env=env,
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    ok, why = al.parse_gate_status(proc.stdout)
+    assert ok or "do not admit work" in why, why
+
+
+def test_the_managed_settings_default_mode_is_an_allowed_launch_mode() -> None:
+    assert al.managed_mode() in al.ALLOWED_MODES
+    assert al.managed_mode() not in al.REFUSED_MODES
+
+
+def test_launch_verifies_foreground_cwd_and_logs_the_record(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_ROSTER", str(world["roster"]))
+    plan = _check(world, space="spc1")
+    assert plan.reasons == []
+    world["details"]["t9"] = {
+        "cwd": str(world["worktree"]),
+        "foreground": {"cwd": str(world["worktree"])},
+    }
+    world["screen"] = "> Read and execute .../prompts/demo.md"
+    calls: list = []
+    before = os.getcwd()
+    assert al.launch(plan, runner=_runner(world, calls), verify_seconds=0) == 0
+    assert os.getcwd() == before  # the launcher never changes its caller's directory
+    assert any(c[:3] == ["herdr-app", "do", "tab.new"] for c in calls)
+    record = json.loads(
+        (world["roster"] / "launches.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert (
+        record["slug"] == "demo"
+        and record["terminal"] == "t9"
+        and record["mode"] == "auto"
+    )
+    assert record["verified"] is True and record["settings_unchanged"] is True
+    assert len(record["prompt_sha256"]) == 64 and record["session_name"] == "demo"
+
+
+def test_launch_fails_when_the_tab_is_not_in_the_worktree(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_ROSTER", str(world["roster"]))
+    plan = _check(world, space="spc1")
+    world["details"]["t9"] = {
+        "cwd": str(world["worktree"]),
+        "foreground": {"cwd": str(world["main"])},
+    }
+    assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
+    record = json.loads(
+        (world["roster"] / "launches.jsonl").read_text(encoding="utf-8")
+    )
+    assert record["verified"] is False and "is not" in record["detail"]
+
+
+def test_launch_fails_when_tab_new_fails(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_ROSTER", str(world["roster"]))
+    plan = _check(world, space="spc1")
+    world["tab_new"] = (1, "boom")
+    assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
+
+
+def test_cli_dry_run_refuses_with_exit_2_and_never_runs_herdr(tmp_path: Path) -> None:
+    """The process form: a fake herdr-app that records any call proves --dry-run and refusals never launch."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "herdr-called"
+    (bin_dir / "herdr-app").write_text(
+        f"#!/bin/sh\necho called >> {marker}\nexit 1\n", encoding="utf-8"
+    )
+    (bin_dir / "hc").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    for name in ("herdr-app", "hc"):
+        (bin_dir / name).chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_AGENT_ROSTER": str(tmp_path / "r"),
+           "DOTFILES_CALLER_DIR": str(tmp_path)}  # fmt: skip
+    proc = subprocess.run([sys.executable, "-I", "-B", str(MODULE), "demo", "--dry-run"], env=env, cwd=tmp_path,
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)  # fmt: skip
+    assert proc.returncode == al.EX_REFUSED
+    assert "agents:launch: refused: demo is not queued" in proc.stderr
+    assert not marker.exists()
+
+
+# --- audit (doctor row agent-tabs-launched-right) ------------------------------------------------------------------
+
+
+def _branch(mapping: dict) -> Callable:
+    return lambda cwd: mapping.get(cwd, ("", ""))
+
+
+def test_audit_flags_tabs_by_foreground_cwd_name_and_mode() -> None:
+    terminals = [
+        {"address": "a", "agent": "claude-code", "where": "sp / good"},
+        {"address": "b", "agent": "claude-code", "where": "sp / shipkit-claude"},
+        {"address": "c", "agent": "claude-code", "where": "sp / skipper"},
+        {"address": "d", "agent": "claude-code", "where": "sp / agent-shepherd"},
+        {"address": "e", "agent": "zsh", "where": "sp / owner-shell"},
+        {"address": "f", "agent": "codex", "where": "sp / codex-tab"},
+    ]
+    details = {
+        "a": {"argv": ["claude", "--name", "good"], "foreground": {"cwd": "/w/good", "argv": ["claude", "--permission-mode", "auto"]}},
+        # Opened in a worktree, but its foreground is now the main checkout: foreground.cwd wins.
+        "b": {"cwd": "/w/good", "argv": ["claude", "--name", "shipkit-claude"], "foreground": {"cwd": "/main", "pid": 7}},
+        "c": {"argv": ["claude"], "foreground": {"cwd": "/w/good", "argv": ["claude", "--dangerously-skip-permissions", "--resume", "x"]}},
+        "d": {"argv": ["claude", "--name", "agent-shepherd", "--permission-mode=dontAsk"], "foreground": {"cwd": "/main"}},
+        "e": {"cwd": "/main", "foreground": {"cwd": "/w/good/sub", "pid": 42}},
+        "f": {"foreground": {"cwd": "/w/good"}},
+    }  # fmt: skip
+    branches = {
+        "/w/good": ("wt/good", "/w/good"),
+        "/w/good/sub": ("wt/good", "/w/good"),
+        "/main": ("main", "/main"),
+    }
+    warnings = al.audit(terminals, lambda a: details[a], _branch(branches))
+    text = "\n".join(warnings)
+    assert not any(w.startswith("good ") for w in warnings), text
+    assert (
+        "shipkit-claude (b, pid 7): foreground.cwd /main is not a wt/ worktree" in text
+    )
+    assert "skipper (c, pid None): Claude was started without --name" in text
+    assert (
+        "skipper (c, pid None): Claude runs in refused mode --dangerously-skip-permissions"
+        in text
+    )
+    assert "agent-shepherd (d, pid None): Claude runs in refused mode dontAsk" in text
+    assert (
+        "agent-shepherd (d, pid None): foreground.cwd" not in text
+    )  # coordinators work from the main checkout
+    assert "owner-shell (e, pid 42): non-agent pane occupies worktree /w/good" in text
+    assert "codex-tab" not in text
+    assert len(warnings) == 5, text
+
+
+def test_audit_live_skips_without_hc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(al, "run", lambda argv, timeout=60.0: (127, ""))
+    assert al.audit_live() == ([], "agent-tabs-launched-right skipped (hc unavailable)")
+
+
+def test_module_parses_on_the_oldest_system_python() -> None:
+    # The sanctioned launcher's fixed PATH can resolve macOS /usr/bin/python3 (3.9).
+    import ast
+
+    ast.parse(MODULE.read_text(encoding="utf-8"), feature_version=(3, 9))
