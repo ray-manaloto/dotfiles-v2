@@ -180,6 +180,39 @@ def reviewer_owned(manifest: dict) -> tuple[dict, dict[str, str]]:
     return tree, markets
 
 
+def _registry_failures(
+    home: Path, env: Mapping[str, str], markets: dict[str, str]
+) -> list[str]:
+    """Declared marketplaces must be registered with Claude (`<config dir>/plugins/known_marketplaces.json`).
+
+    settings.json `extraKnownMarketplaces` is not the registry: a registered marketplace need not appear there.
+    """
+    if not markets:
+        return []
+    moved = env.get("CLAUDE_CONFIG_DIR")
+    path = (
+        Path(moved) if moved else home / ".claude"
+    ) / "plugins/known_marketplaces.json"
+    try:
+        shown = f"~/{path.relative_to(home)}"
+    except ValueError:
+        shown = str(path)
+    fix = "run `mise run bootstrap:reviewer-plugins` (or drop it from the manifest)"
+    if not path.exists():
+        return [
+            f"value {shown}: the marketplace registry is absent, but reviewer-plugins.json declares "
+            f"{len(markets)} marketplaces; {fix}"
+        ]
+    registry = _load_json(path)
+    if not isinstance(registry, dict):
+        return [f"value {shown}: the marketplace registry is not a JSON object; {fix}"]
+    return [
+        f"value {shown}: marketplace {name} is not registered, but reviewer-plugins.json declares it; {fix}"
+        for name in markets
+        if name not in registry
+    ]
+
+
 def dot_status(home: Path) -> dict:
     try:
         proc = subprocess.run(
@@ -193,8 +226,9 @@ def dot_status(home: Path) -> dict:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DriftError(f"`mise dot status --json` did not run: {exc}") from exc
     if proc.returncode != 0:
+        # Never relay the child's stderr: it can carry resolved config values, and this check logs key paths only.
         raise DriftError(
-            f"`mise dot status --json` exited {proc.returncode}: {proc.stderr.strip()[:300]}"
+            f"`mise dot status --json` exited {proc.returncode}; run `mise dot status` locally for its diagnostics"
         )
     try:
         return json.loads(proc.stdout)
@@ -303,6 +337,7 @@ def check(
             live_markets = live.get("extraKnownMarketplaces") or {}
             if not isinstance(live_markets, dict):
                 live_markets = {}  # reported as `(not an object)` by walk()
+            failures += _registry_failures(home, env, markets)
             for name, entry in live_markets.items():
                 want = markets.get(name)
                 if want is None or _marketplace_repo(entry) == want:
