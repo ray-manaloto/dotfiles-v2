@@ -22,6 +22,7 @@ class ErrorCode(StrEnum):
     OMARCHY_MISSING = "omarchy-missing"
     SUDO_UNAVAILABLE = "sudo-unavailable"
     LOCK_NOT_HELD = "lock-not-held"
+    REBOOT_PENDING = "reboot-pending"
     SLOT_INVENTORY_FAILED = "slot-inventory-failed"
     SLOT_STATE_UNKNOWN = "slot-state-unknown"
     SLOT_STOP_FAILED = "slot-stop-failed"

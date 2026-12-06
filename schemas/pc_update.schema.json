@@ -15,6 +15,7 @@
         "omarchy-missing",
         "sudo-unavailable",
         "lock-not-held",
+        "reboot-pending",
         "slot-inventory-failed",
         "slot-state-unknown",
         "slot-stop-failed",

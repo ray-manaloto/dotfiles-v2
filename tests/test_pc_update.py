@@ -298,10 +298,54 @@ def test_a_failed_run_backs_off_the_scheduled_window(monkeypatch, tmp_path):
     assert not any(c[:2] == ["docker", "stop"] for c in host.calls)
 
 
-def test_an_unfinished_run_refuses_a_new_one(monkeypatch, tmp_path):
+def test_a_just_issued_reboot_refuses_a_new_run(monkeypatch, tmp_path):
     host = _Host()
     _patch_run(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(pu, "read_boot_id", lambda: "boot-1")
     (tmp_path / "run.json").write_text(
-        json.dumps({"phase": "rebooting", "since": pu.time.time(), "report": {}})
+        json.dumps(
+            {
+                "phase": "rebooting",
+                "boot_id": "boot-1",
+                "since": pu.time.time(),
+                "report": {},
+            }
+        )
     )
     assert pu.cmd_run(_run_args()) == pu.EXIT_REFUSED
+
+
+def test_a_dead_draining_run_is_recovered_at_once_not_after_hours(
+    monkeypatch, tmp_path
+):
+    host = _Host()
+    _patch_run(monkeypatch, tmp_path, host)
+    dead = pu.new_report("run", "20261206T010000")
+    dead["stopped_containers"] = ["alpha"]
+    (tmp_path / "run.json").write_text(
+        json.dumps({"phase": "draining", "since": pu.time.time(), "report": dead})
+    )
+    pu.cmd_run(_run_args())
+    started = [c[2] for c in host.calls if c[:2] == ["docker", "start"]]
+    assert started == ["alpha"]
+    assert not (tmp_path / "run.json").exists()
+
+
+def test_a_termination_signal_waits_for_omarchy_update_to_finish(monkeypatch):
+    import signal
+
+    monkeypatch.setenv("OMARCHY_UPDATE_LOCK_FD", "3")
+    seen = {}
+
+    def fake_sh(argv, **kw):
+        # the signal arrives while the child runs: the handler must record it, not raise
+        signal.raise_signal(signal.SIGTERM)
+        seen["child_finished"] = True
+        return 0, "done"
+
+    monkeypatch.setattr(pu, "sh", fake_sh)
+    report = pu.new_report("run", "20261206T000000")
+    with pytest.raises(SystemExit):
+        pu.run_update(report)
+    assert seen["child_finished"] is True
+    assert signal.getsignal(signal.SIGTERM) is not signal.SIG_IGN

@@ -687,12 +687,26 @@ def run_update(report: dict) -> bool:
         "OMARCHY_UPDATE_UNATTENDED": "1",
         "MISE_YES": "1",
     }
-    rc, out = sh(
-        ["omarchy-update", "-y"],
-        timeout=UPDATE_TIMEOUT_SECONDS,
-        env=env,
-        pass_fds=(fd,),
-    )
+    # A termination signal must not make subprocess.run SIGKILL the update half way through a pacman
+    # transaction: note it, let the update finish, then raise once the child has exited.
+    pending: list[int] = []
+    old = {
+        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        rc, out = sh(
+            ["omarchy-update", "-y"],
+            timeout=UPDATE_TIMEOUT_SECONDS,
+            env=env,
+            pass_fds=(fd,),
+        )
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+    if pending:
+        step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc}")
+        raise SystemExit(128 + pending[0])
     tail = " | ".join(out.strip().splitlines()[-3:])
     step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc} {tail}")
     if rc != 0:
@@ -945,21 +959,19 @@ def cmd_run(args) -> int:
         )
     prior = read_json(state_path)
     if isinstance(prior, dict) and not args.dry_run:
-        age = time.time() - float(prior.get("since", 0))
-        if prior.get("phase") == "rebooting" or age < STALE_RUN_SECONDS:
-            fail(
-                report,
-                "lock-not-held",
-                f"a previous run is unfinished (phase {prior.get('phase')}); refusing",
-            )
+        # This run holds Omarchy's lock, so no other run is alive: a leftover run.json is a dead run. Only a
+        # reboot that was just issued is still in flight.
+        in_flight = (
+            prior.get("phase") == "rebooting"
+            and read_boot_id() == prior.get("boot_id")
+            and time.time() - float(prior.get("since", 0)) < REBOOT_WAIT_SECONDS
+        )
+        if in_flight:
+            fail(report, "reboot-pending", "a reboot was just issued; refusing")
             return finish(
-                report, "refused", "pc update refused: a run is unfinished", "", False
+                report, "refused", "pc update refused: a reboot is pending", "", False
             )
-        # An abandoned 'draining' run older than the longest possible update: put back what it stopped.
-        old = prior["report"]
-        fail(old, "update-failed", "abandoned run recovered by the next one")
-        restore(old)
-        finish(old, "failed", "pc update: recovered an abandoned run", state_path, True)
+        return cmd_resume(args)
     state = detect()
     reboot_owed = state["reboot"]["required"]
     if args.scheduled and not state["relevant"] and not reboot_owed:
@@ -1031,6 +1043,8 @@ def cmd_run(args) -> int:
     ) as exc:  # SystemExit from a signal included: never leave slots stopped
         if report["reboot"]["performed"]:
             raise  # the host is going down; resume restores after the boot
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
         fail(report, "update-failed", f"interrupted: {exc!r}")
         restore(report)
         return finish(
@@ -1040,6 +1054,14 @@ def cmd_run(args) -> int:
             state_path,
             True,
         )
+
+
+def read_boot_id() -> str:
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
 
 
 def cmd_resume(args) -> int:
@@ -1062,8 +1084,7 @@ def cmd_resume(args) -> int:
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
     report = state["report"]
-    with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
-        boot_id = handle.read().strip()
+    boot_id = read_boot_id()
     if boot_id == state.get("boot_id"):
         if time.time() - state.get("since", 0) > REBOOT_WAIT_SECONDS:
             fail(report, "reboot-missing", "the host did not reboot within 15 minutes")
