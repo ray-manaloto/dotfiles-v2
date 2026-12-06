@@ -10,6 +10,7 @@ enforced by an `hk` step or a `mise` doctor check.
   under `unix/home/`, orchestration tasks under `tasks/`, and live
   cross-environment diagnostics under `mise/doctor/`. Never put code or
   Dockerfiles under `docs/`.
+- **Vocabulary:** `GLOSSARY.md` defines C++-ready target, ready table, lock-step sync, held target and the other shared terms.
 - **Tool scope:** User/global tools and skills live in
   `unix/home/.config/mise/config.toml`; root `mise.toml` stays tool-free. A tool
   absent from `mise registry` uses an explicit backend and never blocks adoption.
