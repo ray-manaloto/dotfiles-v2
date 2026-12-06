@@ -1767,34 +1767,50 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
-_HUB_WRITER_RE = re.compile(r"\b(?:ln|cp|install|mv|tee)\b|>\s*\S*\.local/bin/")
+_HUB_WRITER_RE = re.compile(
+    r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
+    r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s-[oO]\b|\bof="
+    r"|>>?\s*[\"']?(?:\S*\.local/bin/|\$)"
+)
 
 
 def check_hub_managed_paths(repo_root: Path) -> list[str]:
     """A hub installer under tasks/hub/ must not write a ~/.local/bin path that [dotfiles] manages."""
     managed: set[str] = set()
+    errors: list[str] = []
     for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
         try:
             data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError:
+        except OSError, tomllib.TOMLDecodeError, UnicodeDecodeError:
+            errors.append(
+                f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
+            )
             continue
         for target in data.get("dotfiles", {}):
             if isinstance(target, str) and target.startswith("~/.local/bin/"):
                 managed.add(target.rsplit("/", 1)[1])
-    errors: list[str] = []
+    if not managed:
+        errors.append(
+            "hub-managed-paths: no ~/.local/bin entries under [dotfiles] in unix/home/.config/mise/config*.toml"
+        )
     hub_dir = repo_root / "tasks/hub"
-    for script in sorted(hub_dir.iterdir()) if hub_dir.is_dir() else []:
-        if not script.is_file():
-            continue
+    if not hub_dir.is_dir():
+        errors.append("hub-managed-paths: tasks/hub is missing")
+        return errors
+    for script in sorted(p for p in hub_dir.rglob("*") if p.is_file()):
         try:
             lines = script.read_text(encoding="utf-8").splitlines()
         except OSError, UnicodeDecodeError:
+            errors.append(
+                f"hub-managed-paths: cannot read {script.relative_to(repo_root)}"
+            )
             continue
         # Variables the script points at a managed path (av_bin="${HOME}/.local/bin/agentsview").
         aliases: dict[str, str] = {}
         for line in lines:
             m = re.match(
-                r"\s*(\w+)=[\"']?[^\"'\s]*\.local/bin/([\w.-]+)[\"']?\s*$", line
+                r"\s*(?:(?:local|readonly|declare|export)\s+)?(\w+)=[\"']?[^\"'\s]*\.local/bin/([\w.-]+)[\"']?\s*$",
+                line,
             )
             if m and m.group(2) in managed:
                 aliases[m.group(1)] = m.group(2)

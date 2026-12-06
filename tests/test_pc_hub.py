@@ -698,8 +698,8 @@ def test_hub_up_script_invariants() -> None:
     # ~/.local/bin/agentsview and ~/.local/bin/vb are [dotfiles]-managed wrappers (sole writer: mise dot
     # apply). hub:up installs and verifies the pinned AgentsView binary but never links over the wrapper.
     assert 'av_ver="0.49.1"' in up_text
-    assert 'av_out="$("${av_dir}/agentsview" version </dev/null' in up_text
-    assert "is not the pinned ${av_ver} binary" in up_text
+    assert 'av_out="$("${av_bin}" version </dev/null' in up_text
+    assert "does not resolve to the pinned agentsview ${av_ver}" in up_text
     assert "if [[ ! -x ${av_bin} ]]; then" in up_text
     assert "run mise run pc:sync first" in up_text
     assert 'ln -sfn "${av_dir}/agentsview"' not in up_text
