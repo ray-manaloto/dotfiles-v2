@@ -45,7 +45,7 @@ bin='${HOME}/.local/bin/claude'
 unset_env='env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN'
 launch="exec ${unset_env} ${bin} --name ${name} --remote-control ${name}"
 if [[ -n ${prompt} ]]; then
-	launch+=" $(printf '%q' "${prompt}")"
+	launch+=" -- $(printf '%q' "${prompt}")"
 fi
 
 shell_args=(--target "${target}" --host "${host}" -p "${project}")
@@ -64,11 +64,12 @@ fi
 # The one human step: a full-scope claude.ai login in the guest. Never automated here.
 # shellcheck disable=SC2016
 login_probe="${unset_env} ${bin} auth status 2>/dev/null | jq -er '.loggedIn == true and .authMethod != \"oauth_token\"' >/dev/null"
+login_args="$(printf '%q ' "${shell_args[@]}")"
 if ! mise run -q container:shell "${shell_args[@]}" "${login_probe}" </dev/null; then
 	cat >&2 <<EOF
 container:rc: ${project} has no full-scope claude.ai login, which Remote Control requires.
 Owner step (human only, once per guest; it lives on the guest's -claude volume):
-  mise run container:shell -p ${project} '${unset_env} ${bin} auth login'
+  mise run container:shell ${login_args} '${unset_env} ${bin} auth login'
 Then run this task again.
 EOF
 	exit 2
