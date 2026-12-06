@@ -75,6 +75,10 @@ INPUT_PATHS = (
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.container.toml",
     "unix/home/.config/mise/config.container-cpp.toml",
+    "unix/home/.config/mise/config.linux.toml",
+    "unix/home/.config/mise/config.macos.toml",
+    "unix/home/.config/mise/config.vm.toml",
+    "unix/home/.config/mise/locks",
     "unix/home/.config/mise/mise.lock",
     "unix/home/.config/mise/mise.container.lock",
 )
@@ -1066,7 +1070,7 @@ def caller_inputs_hash(root: Path) -> str:
 
 
 def caller_scripts(root: Path) -> tuple[str, bool, str]:
-    """HEAD of the checkout the smoke scripts come from, whether tasks/cpp matches it (no edits or untracked files),
+    """HEAD of the checkout the smoke scripts come from, whether its smoke inputs match it (no edits or untracked files),
     and the content hash of its smoke inputs.
 
     `cpp_cell` reads a smoke receipt as evidence for the target only when the inputs hash equals the target's and
@@ -1080,7 +1084,7 @@ def caller_scripts(root: Path) -> tuple[str, bool, str]:
         stdin=subprocess.DEVNULL,
     ).stdout.strip()
     dirty = subprocess.run(
-        [*git, "status", "--porcelain", "--", "tasks/cpp"],
+        [*git, "status", "--porcelain", "--", *INPUT_PATHS],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
@@ -1118,30 +1122,45 @@ def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
     if reason is not None:
         sys.stdout.write(f"{name}: held ({reason}); receipt left alone\n")
         return 0
-    _, target_inputs = target_head_and_inputs(
-        name, root, transport(name, kind_of(name), root)
-    )
-    if not HEX40.match(target_inputs):
-        sys.stderr.write(f"ready:table: cannot hash the smoke inputs of {name}\n")
-        return 2
-    stored = read_json(state_dir() / "receipts" / f"{name}.json")
-    _, script_clean, script_inputs = caller_scripts(root)
-    current = (
-        isinstance(stored, dict)
-        and stored.get("inputs_hash") == target_inputs
-        and stored.get("script_inputs_hash") == target_inputs
-        and stored.get("script_clean") is True
-        and isinstance(stored.get("timestamp_unix_ns"), int)
-        and time.time_ns() - stored["timestamp_unix_ns"]
-        <= load_policy(root)["max_receipt_age_hours"] * 3600 * 1_000_000_000
-    )
-    if current and script_inputs == target_inputs and script_clean:
-        sys.stdout.write(
-            f"{name}: smoke inputs unchanged ({target_inputs[:12]}); receipt kept\n"
+    with refresh_lock(name) as got:
+        if not got:
+            sys.stdout.write(f"{name}: another refresh is running; left to it\n")
+            return 0
+        _, target_inputs = target_head_and_inputs(
+            name, root, transport(name, kind_of(name), root)
         )
-        return 0
-    args.refresh = name
-    return cmd_refresh(args)
+        if not HEX40.match(target_inputs):
+            sys.stderr.write(f"ready:table: cannot hash the smoke inputs of {name}\n")
+            return 2
+        _, script_clean, script_inputs = caller_scripts(root)
+        if script_inputs != target_inputs or not script_clean:
+            # A smoke run from this checkout would store a receipt the table reads as stale (the scripts that ran
+            # are not the target's inputs), so rerunning it every sync would cost the smoke and gain nothing.
+            sys.stdout.write(
+                f"{name}: this checkout's smoke inputs are "
+                f"{'edited' if not script_clean else "not the target's"}; "
+                "refresh skipped (sync from the target's commit with a clean tree)\n"
+            )
+            return 0
+        stored = read_json(state_dir() / "receipts" / f"{name}.json")
+        max_age_ns = load_policy(root)["max_receipt_age_hours"] * 3600 * 1_000_000_000
+        current = (
+            isinstance(stored, dict)
+            and stored.get("ready")
+            is True  # a failed smoke is retried: the sync may have fixed the target
+            and stored.get("inputs_hash") == target_inputs
+            and stored.get("script_inputs_hash") == target_inputs
+            and stored.get("script_clean") is True
+            and isinstance(stored.get("timestamp_unix_ns"), int)
+            and time.time_ns() - stored["timestamp_unix_ns"] <= max_age_ns
+        )
+        if current:
+            sys.stdout.write(
+                f"{name}: smoke inputs unchanged ({target_inputs[:12]}); receipt kept\n"
+            )
+            return 0
+        args.refresh = name
+        return refresh_locked(args)
 
 
 def cmd_refresh_smoke(name: str, root: Path) -> int:
@@ -1190,17 +1209,27 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
     return 0 if receipt["ready"] else 1
 
 
-def cmd_refresh(args: argparse.Namespace) -> int:
-    """One refresh per target at a time: overlapping runs could stamp a newer HEAD after a partial check."""
+@contextlib.contextmanager
+def refresh_lock(target: str):
+    """Hold the per-target refresh lock; yields False when another refresh of it is running."""
     import fcntl
 
     lock_dir = state_dir() / "locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(args.refresh))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(target))
     with open(lock_dir / f"{name}.lock", "w") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            yield False
+            return
+        yield True
+
+
+def cmd_refresh(args: argparse.Namespace) -> int:
+    """One refresh per target at a time: overlapping runs could stamp a newer HEAD after a partial check."""
+    with refresh_lock(args.refresh) as got:
+        if not got:
             sys.stderr.write(
                 f"ready:table: another --refresh of {args.refresh} is running; not starting a second\n"
             )

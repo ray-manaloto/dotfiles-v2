@@ -906,7 +906,7 @@ def _refresh_if_changed(monkeypatch, tmp_path, stored, target_inputs, caller):
         rt.write_json(rt.state_dir() / "receipts" / "vm.json", stored)
     refreshed = []
     monkeypatch.setattr(
-        rt, "cmd_refresh", lambda args: refreshed.append(args.refresh) or 0
+        rt, "refresh_locked", lambda args: refreshed.append(args.refresh) or 0
     )
     args = SimpleNamespace(refresh_if_changed="vm", root=str(ROOT), refresh="")
     return rt.cmd_refresh_if_changed(args), refreshed
@@ -924,8 +924,15 @@ def _refresh_if_changed(monkeypatch, tmp_path, stored, target_inputs, caller):
             True,
         ),  # a pin or smoke script changed on the target
         (smoke_receipt(inputs_hash=INP2, script_inputs_hash=INP2), INP, INP, True),
-        (smoke_receipt(), INP, INP2, True),  # the caller's scripts are not the target's
+        # A checkout whose inputs are not the target's cannot produce a receipt that counts: skip, never loop.
+        (smoke_receipt(), INP, INP2, False),
         (smoke_receipt(script_clean=False), INP, INP, True),
+        (
+            smoke_receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
+            INP,
+            INP,
+            True,
+        ),
         (receipt(), INP, INP, True),  # a pre-hash receipt
         # past max_receipt_age_hours the table reads it as stale whatever the hash says
         (smoke_receipt(timestamp_unix_ns=1), INP, INP, True),

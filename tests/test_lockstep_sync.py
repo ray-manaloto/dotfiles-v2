@@ -1470,8 +1470,30 @@ def test_sync_refreshes_ready_receipts_of_synced_smoke_targets_only(tmp_path):
     assert spec and spec.loader
     ls = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ls)
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
     outcome = ls.refresh_ready_receipts(tmp_path, results, launch=Fake)
     assert outcome == {"mac": "rc 0"}
     assert len(launched) == 1
     assert launched[0][-2:] == ["--refresh-if-changed", "mac"]
     assert launched[0][3].endswith("tasks/py/ready_table.py")
+
+
+def test_sync_ready_refresh_survives_a_failed_launch_and_needs_the_venv(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_refresh2", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    def boom(*a, **k):
+        raise FileNotFoundError("no python")
+
+    results = {"mac": {"status": "ok"}}
+    # without a repo venv the child would die on the pydantic import after the smoke ran: do not start it
+    assert ls.refresh_ready_receipts(tmp_path, results, launch=boom) == {}
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    out = ls.refresh_ready_receipts(tmp_path, results, launch=boom)
+    assert out == {"mac": "not started (FileNotFoundError)"}

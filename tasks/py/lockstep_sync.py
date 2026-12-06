@@ -950,6 +950,16 @@ def drift_only(res: dict) -> bool:
 SMOKE_RECEIPT_TARGETS = ("mac", "vm", "ctr-pc")
 
 
+def venv_python(root: Path) -> Path | None:
+    """The repo venv's python (it has pydantic, which the ready:table receipt model needs), as tasks/ready/table finds it."""
+    candidates = [root / ".venv/bin/python"]
+    common = git(root, "rev-parse", "--git-common-dir")
+    if common:
+        base = Path(common) if Path(common).is_absolute() else root / common
+        candidates.append(base.resolve().parent / ".venv/bin/python")
+    return next((c for c in candidates if c.is_file()), None)
+
+
 def refresh_ready_receipts(
     root: Path, results: dict[str, dict], launch=subprocess.Popen
 ) -> dict[str, str]:
@@ -959,38 +969,51 @@ def refresh_ready_receipts(
     were not synced (held, failed, not requested) are skipped, so a held target stays untouched.
     """
     script = root / "tasks/py/ready_table.py"
+    python = venv_python(root)
+    if python is None:
+        sys.stdout.write("ready:table receipts: no .venv python; refresh skipped\n")
+        return {}
     started = {}
+    outcome: dict[str, str] = {}
     for name in SMOKE_RECEIPT_TARGETS:
         if results.get(name, {}).get("status") != "ok":
             continue
-        started[name] = launch(
-            [
-                "python3",
-                "-I",
-                "-B",
-                str(script),
-                "table",
-                "--root",
-                str(root),
-                "--refresh-if-changed",
-                name,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-    outcome = {}
+        try:
+            started[name] = launch(
+                [
+                    str(python),
+                    "-I",
+                    "-B",
+                    str(script),
+                    "table",
+                    "--root",
+                    str(root),
+                    "--refresh-if-changed",
+                    name,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as error:
+            outcome[name] = f"not started ({type(error).__name__})"
+            sys.stdout.write(f"ready:table receipt {name}: {outcome[name]}\n")
     for name, proc in started.items():
         try:
-            out, _ = proc.communicate(timeout=1200)
+            out, _ = proc.communicate(timeout=1800)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            out = "timed out after 1200s"
-        outcome[name] = f"rc {proc.returncode}"
-        tail = (out or "").strip().splitlines()[-1:] or [""]
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            out, _ = proc.communicate()
+            outcome[name] = "timed out"
+        else:
+            outcome[name] = f"rc {proc.returncode}"
+        lines = (out or "").strip().splitlines()
+        shown = lines if proc.returncode else lines[-1:]
         sys.stdout.write(
-            f"ready:table receipt {name}: rc {proc.returncode}; {tail[0]}\n"
+            f"ready:table receipt {name}: {outcome[name]}; {' | '.join(shown)}\n"
         )
     return outcome
 
