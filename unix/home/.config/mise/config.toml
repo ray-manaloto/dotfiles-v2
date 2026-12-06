@@ -653,6 +653,14 @@ os = "linux"
 run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
 hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
 
+# Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
+# tools read them. Checks the link target, mode and size; never reads or prints the patterns.
+[doctor.checks.agent-private-patterns]
+description = "In guests, ~/.config/agents/private-patterns.txt links to the delivered private-patterns, mode 600 and nonempty"
+run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do [ -d "$d" ] || continue; p="$HOME/.config/agents/private-patterns.txt"; m="$(stat -L -c %a "$p" 2>/dev/null || stat -L -f %Lp "$p" 2>/dev/null)"; if [ -L "$p" ] && [ "$(readlink "$p")" = "$d/private-patterns" ] && [ -s "$p" ] && [ "$m" = 600 ]; then exit 0; fi; echo "agent-private-patterns: ~/.config/agents/private-patterns.txt is not a nonempty mode-600 link to $d/private-patterns (mode ${m:-missing})" >&2; exit 1; done'''
+hint = "On the host serving this guest, run `mise run agents:secrets-write --only <guest> --force` (PRIVATE_PATTERNS_TXT in Doppler agent-containers/prd), then open a new shell: ~/.config/agent-secrets/env.sh creates the link. Move aside any other file or link at that path first."
+timeout = "15s"
+
 [settings]
 # mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true

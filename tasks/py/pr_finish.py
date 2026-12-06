@@ -38,6 +38,9 @@ from datetime import datetime
 from pathlib import Path
 
 OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
+# The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
+# running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
+TRUSTED_ROOT = Path(__file__).resolve().parents[2]
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 PROPOSAL_KEYS = (
     "dedup_key",
@@ -173,8 +176,14 @@ def load_proposals(path: str) -> list:
     return data
 
 
+def mise_run(*args: str) -> list:
+    """`mise run` pinned to TRUSTED_ROOT. A task's working directory is the caller's worktree (`[task_config] dir`),
+    so a bare nested `mise run` would resolve the task from code the caller can edit."""
+    return ["mise", "-C", str(TRUSTED_ROOT), "run", *args]
+
+
 def propose_argv(item: dict, plan_path: str) -> list:
-    argv = ["mise", "run", "learn:propose"]
+    argv = mise_run("learn:propose")
     merged = dict(item)
     merged.setdefault("plan_path", plan_path)
     for key in PROPOSAL_KEYS:
@@ -232,9 +241,7 @@ def review_argv(
 ) -> list:
     """`plan_key` is the absolute task_plan.md path; it is also passed as --plan-path."""
     argv = [
-        "mise",
-        "run",
-        "learn:record-review",
+        *mise_run("learn:record-review"),
         "--plan-key",
         plan_key,
         "--plan-path",
@@ -267,9 +274,7 @@ def review_argv(
 
 def mark_shipped_argv(proposal_id: str, merge_sha: str, pr: int) -> list:
     return [
-        "mise",
-        "run",
-        "learn:mark",
+        *mise_run("learn:mark"),
         "--proposal-id",
         proposal_id,
         "--status",
@@ -680,9 +685,7 @@ def wait_for_review(args, repo, run_id):
     say(f"waiting for OpenAI review run {run_id} of {args.sha[:12]}")
     run(
         [
-            "mise",
-            "run",
-            "gh:watch-run",
+            *mise_run("gh:watch-run"),
             "--repo",
             repo["name"],
             "--run-id",
@@ -1083,7 +1086,7 @@ def finish(args) -> int:
                 + (f" (in {cwd})" if cwd else "")
             )
             return ""
-        say("running: " + label if label else "running: " + " ".join(argv[:4]))
+        say("running: " + label if label else "running: " + " ".join(argv[:5]))
         return run(argv, cwd=cwd)
 
     if not merged:
@@ -1199,7 +1202,7 @@ def finish(args) -> int:
     if args.base != "main":
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
-    step(["mise", "run", "pr:land", "--pr", str(args.pr)], cwd=root, label="pr:land")
+    step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
 
     # The worktree is gone after a real land; read everything from the main checkout.
     if args.dry_run:

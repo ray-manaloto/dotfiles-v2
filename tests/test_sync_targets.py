@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from proc_group import run_in_group
 
 ROOT = Path(__file__).resolve().parents[1]
 MISE = ROOT / "unix/home/.config/mise"
@@ -90,11 +91,11 @@ def stubs(tmp_path: Path, **bodies: str) -> Path:
 def run_payload(
     script: str, tmp_path: Path, bindir: Path, **env: str
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    # Payloads run fake tools (a fake git execs REAL_GIT): their own session keeps any loop or straggler from
+    # outliving the test, and the timeout bounds a payload that never returns.
+    return run_in_group(
         ["bash", "-euo", "pipefail"],
         input=script,
-        text=True,
-        capture_output=True,
         env={
             **CLEAN_ENV,
             **GIT_ENV,
