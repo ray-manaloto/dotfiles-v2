@@ -454,18 +454,28 @@ def guest_lease_age(root: Path = AGENT_SECRETS, now: float | None = None) -> str
         return "no guest registrations"
     now = time.time() if now is None else now
     checked, stale = 0, []
-    for reg in sorted(root.iterdir()):
-        # A dot folder is a pending --register; a symlink is refused by the writer itself.
-        if reg.name.startswith(".") or reg.is_symlink() or not (reg / "repo").is_file():
-            continue
-        checked += 1
-        try:
-            age = now - (reg / "gh-token").stat().st_mtime
-        except FileNotFoundError:
-            stale.append(f"{reg.name} (no gh-token)")
-            continue
-        if age >= LEASE_MAX_AGE:
-            stale.append(f"{reg.name} ({int(age // 60)} min)")
+    try:
+        for reg in sorted(root.iterdir()):
+            # A dot folder is a pending --register; a symlink is refused by the writer itself.
+            if (
+                reg.name.startswith(".")
+                or reg.is_symlink()
+                or not (reg / "repo").is_file()
+            ):
+                continue
+            checked += 1
+            try:
+                age = now - (reg / "gh-token").stat().st_mtime
+            except FileNotFoundError:
+                stale.append(f"{reg.name} (no gh-token)")
+                continue
+            if age >= LEASE_MAX_AGE:
+                stale.append(f"{reg.name} ({int(age // 60)} min)")
+    except OSError as error:
+        # Fail closed as a row (main() reports ValueError) instead of aborting the remaining rows.
+        raise ValueError(
+            f"cannot read guest registrations ({type(error).__name__})"
+        ) from error
     if stale:
         raise ValueError(
             f"guest leases older than {LEASE_MAX_AGE // 60} min: {', '.join(stale)}; check "

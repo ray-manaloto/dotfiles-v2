@@ -412,6 +412,13 @@ def test_guest_lease_age_turns_red_before_a_lease_expires(
         and "unregistered" not in message
     )
     assert "fixture" not in message
+    # An unreadable registration root is a red row, not a traceback that hides the later rows.
+    root.chmod(0)
+    try:
+        with pytest.raises(ValueError, match="cannot read guest registrations"):
+            check(root, now)
+    finally:
+        root.chmod(0o700)
 
 
 @pytest.mark.parametrize("check", ["status", "plan"])
