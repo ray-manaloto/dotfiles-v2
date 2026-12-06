@@ -193,11 +193,42 @@ mise run container:shell --project ray-manaloto/agent-pipelines            # int
 mise run container:shell --project ray-manaloto/agent-pipelines 'gh pr list'
 ```
 
-That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. Over Tailscale SSH,
-as `dev`: `ssh dev@proj-<repo>-pc`, then `cd /project`. A Herdr tab for an agent:
+That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. With a command,
+`container:shell` also allocates a TTY whenever its own stdin and stdout are terminals, so interactive programs
+(`claude`, `htop`) work; piped use stays non-TTY. Over Tailscale SSH, as `dev`: `ssh dev@proj-<repo>-pc`, then
+`cd /project`.
+
+A recreated guest has new Tailscale SSH host keys. `container:up --project` then runs `container:hostkey`, which reads
+the guest's own host key (`ssh-keygen -y` through `docker exec`) and replaces the stale `proj-<repo>-pc` line in
+`~/.ssh/known_hosts`. Without a recreate, a key that differs from the one on file is refused, never replaced. Run it by
+hand with `mise run container:hostkey --project ray-manaloto/<repo> [--recreated]`.
+
+### Launching a guest agent the Claude app and other sessions can reach
 
 ```sh
-herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude --name <repo>"]'
+mise run container:rc --project ray-manaloto/<repo> [--name <tab>] ['first prompt']
+```
+
+starts the guest's Claude as `claude --name <tab> --remote-control <tab>` (default name `<repo>-claude`) in a TTY. It
+registers with Remote Control: the owner's Claude app lists it, and other Claude sessions reach it with `SendMessage`
+by that name. Open a watched agent as a Herdr tab running this task:
+
+```sh
+herdr-app do tab.new --space <id> --name <tab> --folder <worktree> --argv '["mise", "run", "container:rc", "--project", "ray-manaloto/<repo>", "--name", "<tab>"]'
+```
+
+Hand-rolled `docker exec ... claude` or `ssh ... claude` launches skip `--remote-control`, cannot be reached, and are
+unsupported. `mise run doctor:guest-agent-rc` (the `guest-agent-rc` doctor row) lists each guest's live agents and
+fails on one that runs without `--remote-control` or holds no Remote Control bridge.
+
+Remote Control needs a full-scope claude.ai login. The guest's `claude` wrapper injects the long-lived
+`CLAUDE_CODE_OAUTH_TOKEN`, which Claude limits to inference, so the launcher runs the native `~/.local/bin/claude` with
+that token removed from the environment. Credentials are never copied into a guest. The login is a human-only step,
+once per guest, stored on the guest's `-claude` volume (it survives a recreate); `container:rc` prints it and exits 2
+while it is missing:
+
+```sh
+mise run container:shell -p ray-manaloto/<repo> 'env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login'
 ```
 
 ## C++26 readiness (D45)
