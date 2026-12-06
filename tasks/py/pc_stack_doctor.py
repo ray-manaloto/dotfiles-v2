@@ -517,9 +517,11 @@ def declared_timers() -> dict[str, str]:
         raise ValueError(
             f"cannot read config.pc.toml ({type(error).__name__})"
         ) from error
-    units = (
-        config.get("bootstrap", {}).get("linux", {}).get("systemd", {}).get("units", {})
-    )
+    units: object = config
+    for key in ("bootstrap", "linux", "systemd", "units"):
+        units = units.get(key, {}) if isinstance(units, dict) else None
+        if not isinstance(units, dict):
+            raise ValueError(f"config.pc.toml: `{key}` is not a table")
     timers: dict[str, str] = {}
     for name, body in units.items():
         if not name.endswith("-timer"):

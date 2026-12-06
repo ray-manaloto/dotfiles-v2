@@ -1466,12 +1466,17 @@ def test_timer_health_passes_when_clean_and_follows_the_declaration(
         pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=25 * 60
     )
     message = pc_stack_doctor.timer_health()
-    assert "4 declared timers" in message and "2 guest leases" in message
-    shown = {c[3] for c in calls if c[3].endswith(".service")}
-    assert shown == {
-        f"dev.mise.{n}.service"
-        for n in ("agents-secrets", "host-reclaim", "drive-offload", "harness-upgrade")
+    declared = {
+        name[: -len("-timer")]
+        for name in tomllib.loads(
+            (pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml").read_text()
+        )["bootstrap"]["linux"]["systemd"]["units"]
+        if name.endswith("-timer")
     }
+    assert len(declared) >= 4  # the declared set grows; the check follows it
+    assert f"{len(declared)} declared timers" in message and "2 guest leases" in message
+    shown = {c[3] for c in calls if c[3].endswith(".service")}
+    assert {f"dev.mise.{n}.service" for n in declared} <= shown
     # a later declaration is checked without touching the doctor: the list comes from config.pc.toml
     cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
     cfg.write_text(
@@ -1526,6 +1531,9 @@ def test_timer_health_flags_an_unreadable_manager_and_bad_declarations(
         '[bootstrap.linux.systemd.units.oops-timer]\non_unit_active_sec = "1h"\n'
     )
     with pytest.raises(ValueError, match="oops-timer has no `unit`"):
+        pc_stack_doctor.timer_health()
+    cfg.write_text('bootstrap = "oops"\n')
+    with pytest.raises(ValueError, match="`bootstrap` is not a table"):
         pc_stack_doctor.timer_health()
     cfg.write_text("")
     with pytest.raises(ValueError, match="declares no systemd user timers"):
