@@ -205,6 +205,27 @@ The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project
 registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
 or whose `host:trust --check` or `codex:hook-trust --check` fails. It also fails when no guest is registered.
 
+### First launch with no interstitial prompt, and the one human step
+
+A fresh guest's first `claude` reaches the REPL with nothing to click once the managed config and `host:trust` have
+run: onboarding done (`hasCompletedOnboarding`), `/project` trusted, `tui: "fullscreen"` (D126, which also ends the
+fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise run container:firstrun-probe
+[--ref <ref>]` proves it without touching live state: it applies the ref's `unix/home` and `host:trust` into a scratch
+HOME inside the guest, launches the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
+`SHELL=/bin/sh` (the guest's `~/.zshenv` would otherwise point it back at live state), and exits non-zero when a launch
+stops at the theme picker, the trust prompt, the fullscreen upsell or the MCP sign-in notice. `--ref origin/main` is
+the red run.
+
+What stays human, once per guest, kept on the guest's `-claude` volume (survives a recreate):
+
+1. `mise run container:rc` prints the full-scope `claude auth login` step when it is missing (Remote Control rejects
+   the long-lived token).
+2. Each OAuth MCP server (`plugin:coderabbit:coderabbit`, `plugin:graphify:graphify`) needs `claude mcp login
+   "<server>" --no-browser` in the guest (D128). The host keeps its tokens in the macOS Keychain and a login is never
+   copied into a guest, so the guest's `.credentials.json` holds only stub `mcpOAuth` entries. `container:rc` prints
+   every server still needing it, and the `guest-mcp-auth` doctor check
+   (`mise run doctor:guest-mcp-auth [--guest proj-<repo>]`) fails until each holds an access token.
+
 ## Entering a project guest
 
 From the Mac host (or any machine with the repo and Docker over SSH to pc):

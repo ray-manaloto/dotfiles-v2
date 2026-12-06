@@ -1,0 +1,56 @@
+# shellcheck shell=bash
+# Guest side of the first-run probe. Reads the repo tarball from /tmp/zt-probe.tar. Everything lives under one scratch dir:
+# scratch HOME, scratch CLAUDE_CONFIG_DIR, env -i for claude. Never touches /home/dev state.
+set -u
+S=/tmp/zt-probe-scratch
+mkdir -p "$S"
+find "$S" -mindepth 1 -delete
+echo "SCRATCH=$S"
+mkdir -p "$S/src" "$S/.config" "$S/.claude" "$S/.local/share" "$S/.local/state" "$S/.cache"
+tar -x -C "$S/src" -f /tmp/zt-probe.tar || {
+	echo "tar failed"; exit 3
+}
+git -C "$S/src" init -q
+ln -s "$S/src/home/.config/mise" "$S/.config/mise"
+MENV="env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$S CLAUDE_CONFIG_DIR=$S/.claude XDG_CONFIG_HOME=$S/.config XDG_DATA_HOME=$S/.local/share XDG_STATE_HOME=$S/.local/state XDG_CACHE_HOME=$S/.cache MISE_DATA_DIR=$S/.local/share/mise MISE_STATE_DIR=$S/.local/state/mise MISE_CACHE_DIR=$S/.cache/mise MISE_CONFIG_DIR=$S/.config/mise MISE_ENV=container,linux MISE_YES=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_TRUSTED_CONFIG_PATHS=$S/src:/project:$S/.config/mise DOTFILES_V2_ROOT=$S/src"
+cd "$S" || exit 4
+echo "-- mise dot apply (scratch HOME)"
+timeout 150 "$MENV" /usr/local/bin/mise dot apply >"$S/apply.log" 2>&1
+echo "apply exit=$?"
+tail -3 "$S/apply.log" | cut -c1-160
+echo "-- managed keys in scratch settings.json"
+jq -c '{tui, autoCompactWindow, theme, env: (.env|{CLAUDE_CODE_AUTO_COMPACT_WINDOW})}' "$S/.claude/settings.json" 2>&1
+echo "-- scratch .claude.json after apply"
+jq -c '{hasCompletedOnboarding, projects: (.projects|keys?)}' "$S/.claude/.claude.json" 2>&1
+echo "-- host:trust (scratch)"
+cd /project || exit 5
+timeout 120 "$MENV" /usr/local/bin/mise -C "$S/.config/mise" run -q host:trust </dev/null >"$S/trust.log" 2>&1
+echo "trust exit=$?"
+tail -3 "$S/trust.log" | cut -c1-160
+jq -c '{hasCompletedOnboarding, trusted: ((.projects//{})|with_entries(select(.value.hasTrustDialogAccepted==true))|keys)}' "$S/.claude/.claude.json" 2>&1
+echo "-- launch claude (bootstrap-style: env -i, native binary) and capture first screen"
+BIN=$(find /home/dev/.local/share/claude/versions -mindepth 1 -maxdepth 1 | sort -V | tail -1)
+strip() { sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\x1b[()][A-Z0-9]//g' | tr -d '\r' | grep -v '^\s*$' | cut -c1-150 | head -"${1:-24}"; }
+export SHELL=/bin/sh
+launch() { (sleep 12) | timeout 15 script -q -c "stty rows 50 cols 140; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$S CLAUDE_CONFIG_DIR=$S/.claude XDG_CONFIG_HOME=$S/.config XDG_DATA_HOME=$S/.local/share XDG_STATE_HOME=$S/.local/state XDG_CACHE_HOME=$S/.cache TERM=xterm-256color DISABLE_AUTOUPDATER=1 $BIN" /dev/null 2>&1 | strip 24 >"$1"; }
+launch "$S/screen1.txt"
+launch "$S/screen2.txt"
+verdict=GREEN
+for n in 1 2; do
+	echo "-- launch $n first lines"
+	head -3 "$S/screen$n.txt" | LC_ALL=C cut -c1-150
+	flat=$(tr -d "[:space:]" <"$S/screen$n.txt")
+	if printf "%s" "$flat" | grep -qiE "trustthisfolder|Choosethetextstyle|Welcometo.*Claude.*Let.sgetstarted|fullscreenrenderer|Autocompactnowdefaults|needauthentication"; then
+		verdict=RED
+		echo "launch $n: interstitial present"
+	fi
+	if ! printf "%s" "$flat" | grep -q "ClaudeCode"; then
+		verdict=RED
+		echo "launch $n: no REPL banner"
+	fi
+done
+echo "VERDICT=$verdict"
+echo "-- leak check: any mention of live state in scratch claude debug?"
+ls /home/dev/.claude/.claude.json >/dev/null 2>&1 && stat -c 'live .claude.json mtime=%y' /home/dev/.claude/.claude.json
+echo "SCRATCH_LEFT=$S"
+[ "$verdict" = GREEN ]

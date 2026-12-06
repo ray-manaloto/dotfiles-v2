@@ -16,7 +16,7 @@
 # to inference only, so this runs the native binary with the token variables removed. The login is
 # never copied into a guest: it is one human step per guest (browser OAuth), stored on the guest's
 # -claude volume, so it survives a recreate. When it is missing this task prints that step and
-# exits 2 instead of working around it.
+# exits 2 instead of working around it. MCP servers that still need their own login are printed the same way.
 set -euo pipefail
 
 target="${usage_target:-pc}"
@@ -73,6 +73,14 @@ Owner step (human only, once per guest; it lives on the guest's -claude volume):
 Then run this task again.
 EOF
 	exit 2
+fi
+
+# MCP servers (coderabbit, graphify) log in per guest too: the host's token never reaches a guest. Print each
+# one still needing it as an owner step, loudly, before the session starts; the agent still launches without them.
+if [[ ${target} == pc && ${project} != dotfiles-v2 ]]; then
+	if ! mise run -q doctor:guest-mcp-auth --guest "proj-${repo}" >&2; then
+		printf '%s\n' "container:rc: OWNER STEP - the MCP servers above need a login in this guest (human only; the doctor check guest-mcp-auth fails until done)." >&2
+	fi
 fi
 
 exec mise run -q container:shell "${shell_args[@]}" "${launch}"

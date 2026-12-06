@@ -1,0 +1,106 @@
+"""guest-mcp-auth: a project guest's OAuth MCP servers each hold a completed login (owner ruling 2026-12-06)."""
+
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+
+from test_container_up_preflight import REPO_ROOT
+
+DOCTOR = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-mcp-auth"))
+judge = DOCTOR["judge"]
+owner_step = DOCTOR["owner_step"]
+CODERABBIT = "plugin:coderabbit:coderabbit"
+GRAPHIFY = "plugin:graphify:graphify"
+# Build the fake token from pieces so secret scanners see no literal.
+FAKE_TOKEN = "not" + "-a-real-token"
+
+
+def test_ok_report_has_no_problems() -> None:
+    assert judge("state=ok\n", "proj-shipkit") == []
+
+
+def test_each_server_needing_login_gets_its_own_owner_step() -> None:
+    problems = judge(
+        f"state=ok\nneeds={CODERABBIT}\nneeds={GRAPHIFY}\n", "proj-shipkit"
+    )
+    assert len(problems) == 2
+    assert f'claude mcp login "{CODERABBIT}" --no-browser' in problems[0]
+    assert "--project ray-manaloto/shipkit" in problems[0]
+    # The native binary with the long-lived token variables removed, like container:rc.
+    assert "env -u CLAUDE_CODE_OAUTH_TOKEN" in problems[1]
+
+
+def test_silent_or_unreadable_probe_fails_closed() -> None:
+    assert judge("", "proj-x")
+    assert judge("state=unreadable\n", "proj-x")
+
+
+def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
+    step = owner_step("x; rm -rf /", "proj-x")
+    assert "rm -rf" not in step
+    assert "/mcp" in step
+
+
+def _probe(tmp_path, creds: dict | None, cache: dict | None) -> str:
+    root = tmp_path / ".claude"
+    root.mkdir()
+    if creds is not None:
+        (root / ".credentials.json").write_text(json.dumps(creds))
+    if cache is not None:
+        (root / "mcp-needs-auth-cache.json").write_text(json.dumps(cache))
+    env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(root), "PATH": os.defpath}
+    return subprocess.run(
+        [sys.executable, "-I", "-c", DOCTOR["GUEST_PROBE"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def test_probe_red_stub_login_and_flagged_cache_need_login(tmp_path) -> None:
+    stub = {"serverName": GRAPHIFY, "accessToken": "", "discoveryState": {}}
+    out = _probe(
+        tmp_path,
+        {"mcpOAuth": {f"{GRAPHIFY}|abc": stub}},
+        {CODERABBIT: {"timestamp": 1}},
+    )
+    assert out.splitlines() == ["state=ok", f"needs={CODERABBIT}", f"needs={GRAPHIFY}"]
+
+
+def test_probe_green_when_every_flagged_server_holds_a_token(tmp_path) -> None:
+    done = {"serverName": GRAPHIFY, "accessToken": FAKE_TOKEN}
+    other = {"serverName": CODERABBIT, "accessToken": FAKE_TOKEN}
+    out = _probe(
+        tmp_path,
+        {"mcpOAuth": {f"{GRAPHIFY}|a": done, f"{CODERABBIT}|b": other}},
+        {CODERABBIT: {"timestamp": 1}},
+    )
+    assert out == "state=ok\n"
+    assert FAKE_TOKEN not in out
+
+
+def test_probe_with_no_credentials_file_reports_only_the_flagged_servers(
+    tmp_path,
+) -> None:
+    out = _probe(tmp_path, None, {GRAPHIFY: {}})
+    assert out.splitlines() == ["state=ok", f"needs={GRAPHIFY}"]
+
+
+def test_probe_unreadable_credentials_say_so(tmp_path) -> None:
+    root = tmp_path / ".claude"
+    root.mkdir()
+    (root / ".credentials.json").write_text("{not json")
+    env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(root), "PATH": os.defpath}
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", DOCTOR["GUEST_PROBE"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out == "state=unreadable\n"
