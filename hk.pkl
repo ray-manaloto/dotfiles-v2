@@ -574,6 +574,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
+        "tasks/py/ci_changes.py",
+        "tasks/py/image_inputs.py",
         "unix/home/.local/bin/agent-send",
       )
     check =
