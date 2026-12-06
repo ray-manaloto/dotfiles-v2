@@ -153,31 +153,35 @@ def _config(tmp_path: Path, perms: dict) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("perms", "rc", "needle"),
+    ("installation", "rc", "needle"),
     [
-        (DECLARED, 0, "lease tables, installation and App agree"),
+        (INSTALLATION, 0, "lease tables, installation and App agree"),
+        # The App and installation gained a grant no lease requests yet (issues on main before this change).
         (
-            {k: v for k, v in DECLARED.items() if k != "issues"},
+            {**INSTALLATION, "pages": "read"},
             1,
-            "(b) the installation grants issues=read",
+            "(b) the installation grants pages=read",
         ),
     ],
 )
 def test_live_reports_red_for_a_dropped_grant(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    perms: dict,
+    installation: dict,
     rc: int,
     needle: str,
 ) -> None:
     def gh(path: str) -> dict:
         if path.startswith("/orgs/"):
-            return {"installations": [{"id": 7, "permissions": INSTALLATION}]}
-        return {"permissions": INSTALLATION}
+            return {"installations": [{"id": 7, "permissions": installation}]}
+        return {"permissions": installation}
 
     assert (
         glp.run_live(
-            _config(tmp_path, perms), tmp_path / "none", gh=gh, fetch=lambda u, t: 200
+            _config(tmp_path, DECLARED),
+            tmp_path / "none",
+            gh=gh,
+            fetch=lambda u, t: 200,
         )
         == rc
     )
@@ -216,20 +220,72 @@ def test_live_warns_on_an_unreadable_app_or_missing_gh(
 
     def gh(path: str) -> dict:
         if path.startswith("/orgs/"):
-            return {"installations": [{"id": 7, "permissions": INSTALLATION}]}
+            return {
+                "installations": [
+                    {"id": 7, "permissions": {**INSTALLATION, "pages": "read"}}
+                ]
+            }
         raise error
 
-    lacking = {k: v for k, v in DECLARED.items() if k != "issues"}
     rc = glp.run_live(
-        _config(tmp_path, lacking), tmp_path / "none", gh=gh, fetch=lambda u, t: 200
+        _config(tmp_path, DECLARED), tmp_path / "none", gh=gh, fetch=lambda u, t: 200
     )
     out = capsys.readouterr()
     assert "App permissions unreadable" in out.out
     # (b) still fails: an unreadable App never downgrades the installation layers to a pass.
-    assert rc == 1 and "(b) the installation grants issues=read" in out.err
+    assert rc == 1 and "(b) the installation grants pages=read" in out.err
 
 
 def test_guests_skip_the_writers_own_dot_folders(tmp_path: Path) -> None:
     _guest(tmp_path, ".register.abcdefgh", "ray-manaloto/pending", None)
     errors, passed = glp.check_guests(tmp_path, DECLARED, lambda u, t: 200)
     assert errors == [] and passed == []
+
+
+def test_layers_flag_an_installation_level_above_the_leases() -> None:
+    """A write grant the leases only read is as silently unused as a missing key."""
+    raised = {**INSTALLATION, "issues": "write"}
+    errors = glp.check_layers(DECLARED, raised, raised, "7")
+    assert len(errors) == 1
+    assert (
+        "(b) the installation grants issues=write but the leases request read"
+        in errors[0]
+    )
+
+
+def test_live_runs_the_static_rule_and_says_when_layers_are_unverified(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path, DECLARED)
+    config.write_text(
+        config.read_text()
+        + '[leases.gh-kb]\ntype = "github-app"\napp_id = "1"\ninstallation_id = "7"\n'
+        + '[leases.gh-kb.permissions]\ncontents = "write"\n'
+    )
+
+    def unreadable(path: str) -> dict:
+        raise RuntimeError("HTTP 403")
+
+    assert (
+        glp.run_live(config, tmp_path / "none", gh=unreadable, fetch=lambda u, t: 200)
+        == 1
+    )
+    assert (
+        "[leases.gh-kb.permissions] missing issues = 'read'" in capsys.readouterr().err
+    )
+    assert (
+        glp.run_live(
+            _config(tmp_path, DECLARED),
+            tmp_path / "none",
+            gh=unreadable,
+            fetch=lambda u, t: 200,
+        )
+        == 0
+    )
+    assert "installation and App NOT verified" in capsys.readouterr().out
+
+
+def test_guests_skip_a_registration_removed_mid_scan(tmp_path: Path) -> None:
+    reg = _guest(tmp_path, "proj-gone", "ray-manaloto/gone", None)
+    (reg / "repo").unlink()
+    assert glp.check_guests(tmp_path, DECLARED, lambda u, t: 200) == ([], [])

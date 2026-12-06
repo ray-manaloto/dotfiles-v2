@@ -124,10 +124,17 @@ def check_layers(
                 "every mint fails with 422 until the App and installation grant it"
             )
     for key, level in sorted(installation.items()):
-        if key not in IMPLICIT and key not in declared:
+        if key in IMPLICIT:
+            continue
+        if key not in declared:
             errors.append(
                 f"{LABEL}: (b) the installation grants {key}={level} but no lease requests it; "
                 f"add it to every [leases.gh-*.permissions] table in {CONFIG_REL} or remove it from the App"
+            )
+        elif LEVELS.get(level, 0) > LEVELS.get(declared[key], 0):
+            errors.append(
+                f"{LABEL}: (b) the installation grants {key}={level} but the leases request {declared[key]}; "
+                f"raise every [leases.gh-*.permissions] table in {CONFIG_REL} or lower it on the App"
             )
     if app is not None and app != installation:
         errors.append(
@@ -151,10 +158,10 @@ def check_guests(
         for p in state.iterdir()
         if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
     ):
-        repo_file = reg / "repo"
-        if not repo_file.is_file():
-            continue
-        repo = repo_file.read_text(encoding="utf-8").strip()
+        try:
+            repo = (reg / "repo").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue  # not a registration, or unregistered while this check ran
         lease = f"gh-{repo.split('/', 1)[-1]}"
         try:
             side = json.loads((reg / SIDECAR).read_text(encoding="utf-8"))
@@ -260,6 +267,9 @@ def run_live(
     config: Path, state: Path, gh: GhApi = gh_api, fetch: Fetch = http_status
 ) -> int:
     leases, errors = load_leases(config)
+    # The live half also holds the tables to the static rule: a drifted non-reference lease fails here
+    # even while its guest still carries a token and sidecar from an earlier mint.
+    errors = errors or check_static(leases)
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
         return 1
@@ -303,7 +313,12 @@ def run_live(
         if passed
         else "no registered guests here"
     )
-    sys.stdout.write(f"{LABEL}: lease tables, installation and App agree; {guests}\n")
+    layers = (
+        "lease tables agree; installation and App NOT verified (see WARN)"
+        if notes
+        else "lease tables, installation and App agree"
+    )
+    sys.stdout.write(f"{LABEL}: {layers}; {guests}\n")
     return 0
 
 
