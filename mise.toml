@@ -311,6 +311,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
 hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
 
+[doctor.checks.hub-managed-paths]
+description = "No tasks/hub/ installer writes a ~/.local/bin path that [dotfiles] manages (it would replace the managed wrapper)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py hub-managed-paths"
+hint = "Let `mise dot apply` own the path; have the hub install the pinned mise tool and verify it instead. Details: `mise run doctor:explain hub-managed-paths`."
+
 [doctor.checks.dockerignore-secret-guard]
 description = ".dockerignore excludes *.local.*, __pycache__, *.pyc, and .DS_Store from Docker build context"
 timeout = "60s"
