@@ -4815,6 +4815,16 @@ def check_agy_rc_health(
     return [], "agy-rc-health: Antigravity Remote Control daemon and token healthy"
 
 
+def _gemini_legacy_skills() -> ModuleType:
+    """Load the legacy-mirror predicate shared with `host:sync-gemini`."""
+    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib_dir))
+    try:
+        return importlib.import_module("gemini_legacy_skills")
+    finally:
+        sys.path.remove(str(lib_dir))
+
+
 def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     """Verify canonical ~/.agents/skills coverage across Codex, OpenCode, AGY, Claude, ZCode, and Hermes."""
     errors: list[str] = []
@@ -4868,9 +4878,9 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
     claude_skills = home / ".claude" / "skills"
-    if gemini_skills.exists() or gemini_skills.is_symlink():
+    for legacy in _gemini_legacy_skills().legacy_entries(gemini_skills, agents_skills):
         errors.append(
-            f"skills-6harness-parity: legacy {gemini_skills} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
+            f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
         )
     if shutil.which("agentsview"):
         av_skill = agents_skills / "agentsview-finding-history"

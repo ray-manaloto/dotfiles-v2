@@ -1952,7 +1952,7 @@ def render_systemd_units(
 ) -> dict[str, str]:
     """Render user-level systemd unit definitions for pc Hub services."""
     av_exec = agentsview_bin or f"{home_dir}/.local/bin/agentsview"
-    ollama_exec = ollama_bin or f"{home_dir}/.local/bin/ollama"
+    ollama_exec = ollama_bin or f"{home_dir}/.local/share/mise/shims/ollama"
     ollama_port = DEFAULT_PORTS["ollama"]
     qmd_exec = qmd_bin or f"{home_dir}/.local/bin/qmd"
     board_mjs = board_server_mjs or f"{home_dir}/.local/state/pc-hub/board/server.mjs"
