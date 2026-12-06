@@ -1,0 +1,252 @@
+{
+  "$id": "https://dotfiles-v2.local/schemas/pc_update.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PcUpdateDocument",
+  "description": "The two documents tasks/py/pc_update.py writes on pc under ~/.local/state/dotfiles-v2/pc-update/: the hourly detector state (detect.json, read by the pc-updates-current doctor row) and a per-run report (last-report.json). Errors and returns are closed codes.",
+  "oneOf": [{ "$ref": "#/$defs/DetectState" }, { "$ref": "#/$defs/RunReport" }],
+  "$defs": {
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "checkupdates-failed",
+        "build-date-failed",
+        "advisories-unavailable",
+        "advisories-failed",
+        "omarchy-missing",
+        "sudo-unavailable",
+        "lock-not-held",
+        "slot-inventory-failed",
+        "slot-state-unknown",
+        "slot-stop-failed",
+        "drain-cap",
+        "docker-unavailable",
+        "container-stop-failed",
+        "update-failed",
+        "reboot-failed",
+        "reboot-missing",
+        "notify-failed"
+      ]
+    },
+    "ReturnCode": {
+      "type": "string",
+      "enum": ["updated", "dry-run", "nothing-relevant", "deferred", "aborted", "refused", "failed"]
+    },
+    "ErrorEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "detail"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ErrorCode" },
+        "detail": { "type": "string" }
+      }
+    },
+    "ReturnEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "detail"],
+      "properties": {
+        "code": { "$ref": "#/$defs/ReturnCode" },
+        "detail": { "type": "string" }
+      }
+    },
+    "Timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "PendingClass": {
+      "type": "string",
+      "enum": [
+        "kernel-firmware-driver",
+        "container-runtime",
+        "tooling",
+        "omarchy",
+        "security-advisory"
+      ]
+    },
+    "PendingUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "old", "new", "class", "first_seen_epoch_s"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "old": { "type": "string" },
+        "new": { "type": "string" },
+        "class": { "$ref": "#/$defs/PendingClass" },
+        "first_seen_epoch_s": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "RebootState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "marker",
+        "kernel_mismatch",
+        "mismatch_since_epoch_s",
+        "pending_since_epoch_s",
+        "required"
+      ],
+      "properties": {
+        "marker": { "type": "boolean" },
+        "kernel_mismatch": { "type": "boolean" },
+        "mismatch_since_epoch_s": { "type": ["integer", "null"] },
+        "pending_since_epoch_s": { "type": ["integer", "null"] },
+        "required": { "type": "boolean" }
+      }
+    },
+    "SourceStatus": { "type": "string", "enum": ["ok", "failed", "unavailable"] },
+    "DetectState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "generated_at",
+        "generated_epoch_s",
+        "total_pending",
+        "relevant",
+        "first_seen",
+        "advisories",
+        "omarchy_tag",
+        "runner_release",
+        "reboot",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "kind": { "const": "detect" },
+        "generated_at": { "$ref": "#/$defs/Timestamp" },
+        "generated_epoch_s": { "type": "integer", "minimum": 0 },
+        "total_pending": { "type": "integer", "minimum": 0 },
+        "relevant": { "type": "array", "items": { "$ref": "#/$defs/PendingUpdate" } },
+        "first_seen": {
+          "type": "object",
+          "description": "Epoch seconds a package version was first seen pending, keyed name=version.",
+          "patternProperties": { "^[^=]+=.+$": { "type": "integer", "minimum": 0 } },
+          "additionalProperties": false
+        },
+        "advisories": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "items", "detail"],
+          "properties": {
+            "status": { "$ref": "#/$defs/SourceStatus" },
+            "items": { "type": "array", "items": { "type": "string" } },
+            "detail": { "type": "string" }
+          }
+        },
+        "omarchy_tag": {
+          "type": "object",
+          "description": "Report-only: a tag newer than the installed package is not installable until Arch carries it.",
+          "additionalProperties": false,
+          "required": ["status", "installed", "latest", "newer"],
+          "properties": {
+            "status": { "$ref": "#/$defs/SourceStatus" },
+            "installed": { "type": ["string", "null"] },
+            "latest": { "type": ["string", "null"] },
+            "newer": { "type": "boolean" }
+          }
+        },
+        "runner_release": {
+          "type": "object",
+          "description": "Report-only: the actions/runner release against RUNNER_VERSION in the installed runner Dockerfile.",
+          "additionalProperties": false,
+          "required": ["status", "pinned", "latest", "newer"],
+          "properties": {
+            "status": { "$ref": "#/$defs/SourceStatus" },
+            "pinned": { "type": ["string", "null"] },
+            "latest": { "type": ["string", "null"] },
+            "newer": { "type": "boolean" },
+            "detail": { "type": "string" }
+          }
+        },
+        "reboot": { "$ref": "#/$defs/RebootState" },
+        "errors": { "type": "array", "items": { "$ref": "#/$defs/ErrorEntry" } },
+        "returns": { "type": "array", "items": { "$ref": "#/$defs/ReturnEntry" } }
+      }
+    },
+    "CommandResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit", "tail"],
+      "properties": { "exit": { "type": "integer" }, "tail": { "type": "string" } }
+    },
+    "Step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status", "detail", "at"],
+      "properties": {
+        "name": { "type": "string" },
+        "status": { "type": "string", "enum": ["ok", "would", "skipped", "failed"] },
+        "detail": { "type": "string" },
+        "at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "RunReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "run_id",
+        "mode",
+        "started_at",
+        "finished_at",
+        "outcome",
+        "steps",
+        "drained_units",
+        "stopped_containers",
+        "live_agent_containers",
+        "reboot",
+        "verification",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "kind": { "const": "report" },
+        "run_id": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}$" },
+        "mode": { "type": "string", "enum": ["plan", "dry-run", "run"] },
+        "started_at": { "$ref": "#/$defs/Timestamp" },
+        "finished_at": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] },
+        "outcome": {
+          "type": "string",
+          "enum": ["running", "ok", "failed", "busy", "refused", "deferred"]
+        },
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/Step" } },
+        "drained_units": { "type": "array", "items": { "type": "string" } },
+        "stopped_containers": { "type": "array", "items": { "type": "string" } },
+        "live_agent_containers": {
+          "type": "array",
+          "description": "Containers stopped (or that a plan would stop) while an agent process ran inside them.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["container", "agents"],
+            "properties": {
+              "container": { "type": "string" },
+              "agents": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "reboot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["required", "performed", "reason"],
+          "properties": {
+            "required": { "type": "boolean" },
+            "performed": { "type": "boolean" },
+            "reason": { "type": "string" }
+          }
+        },
+        "verification": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "pc-doctor": { "$ref": "#/$defs/CommandResult" },
+            "ready-table": { "$ref": "#/$defs/CommandResult" }
+          }
+        },
+        "errors": { "type": "array", "items": { "$ref": "#/$defs/ErrorEntry" } },
+        "returns": { "type": "array", "items": { "$ref": "#/$defs/ReturnEntry" } }
+      }
+    }
+  }
+}

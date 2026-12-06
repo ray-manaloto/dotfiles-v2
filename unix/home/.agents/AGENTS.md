@@ -158,9 +158,11 @@ select the personal login with `--owner --project dotfiles --config pc`.
 - **Mac Spotlight:** `~/dev` is excluded from Spotlight (`~/dev/tmp/<task>` for
   scratch); outside `~/dev`, place bulky clones, caches, and build trees inside
   directories ending in `.noindex`.
-- **Remote Linux host (`pc`) upgrades:** Upgrade `pc` only with owner approval
-  via `OMARCHY_PATH=/usr/share/omarchy omarchy update -y` instead of
-  `pacman -Syu`.
+- **Remote Linux host (`pc`) upgrades (D121-D125):** `pc` updates itself
+  automatically in a nightly window and the owner is told afterwards (D123,
+  superseding the earlier owner-approval rule). The wrapper is `mise run pc:update`
+  (drain runners, stop containers, `omarchy update -y`, reboot only when required);
+  never run `pacman -Syu`.
 - **Sunset repositories:** `ray-manaloto/cpp-standard` and
   `ray-manaloto/dotfiles-legacy` are archived. File and fix in `dotfiles-v2`.
 - **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see

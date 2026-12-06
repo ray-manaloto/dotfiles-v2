@@ -1,0 +1,48 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Update pc (Omarchy) in a drained, lock-held window: detect relevant updates, drain the gha-slot runners, stop containers, omarchy update -y, reboot only when required, verify, report"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
+#USAGE flag "--detect" help="Only run the relevance detector and write its state file (the hourly timer runs this)"
+#USAGE flag "--plan" help="Non-mutating: print what a run would do now (busy slots, containers, live agents)"
+#USAGE flag "--dry-run" help="Take the update lock and report the drain, container stop, update and reboot it would do; stops, updates and reboots nothing"
+#USAGE flag "--scheduled" help="Nightly-window mode: do nothing unless a relevant update is pending, and defer when a runner job is active"
+#USAGE flag "--resume" help="After a reboot: bring docker, the containers and the runners back, verify, write the report (the boot-time unit runs this)"
+#USAGE flag "--drain-cap-minutes <minutes>" default="30" help="How long to wait for running jobs before the run aborts and restores the slots"
+# The update is always `omarchy update -y` (OMARCHY_PATH=/usr/share/omarchy); this task never calls pacman to change
+# the system. The run holds Omarchy's own update lock (`omarchy-update-lock run`), so a concurrent `omarchy update` is
+# refused and the inner update inherits the lock. Exit codes: 0 ok (a scheduled run with nothing to do or a busy slot
+# also exits 0), 1 failed, 3 refused at preflight, 4 host offline, 5 runners did not drain within the cap; an update
+# already holding the lock makes omarchy-update-lock print so and exit 1. Report: ~/.local/state/dotfiles-v2/pc-update/last-report.json on pc, summary through hw-notify.
+set -euo pipefail
+
+host="${usage_host:-pc}"
+cap="${usage_drain_cap_minutes:-30}"
+[[ $cap =~ ^[0-9]{1,3}$ ]] || {
+	echo "pc:update: --drain-cap-minutes must be whole minutes" >&2
+	exit 2
+}
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tasks/lib/pc-host.sh
+source "$taskdir/../lib/pc-host.sh"
+helper="$taskdir/../py/pc_update.py"
+
+if ! pc_on_host && ! ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" true </dev/null >/dev/null 2>&1; then
+	echo "pc:update: ${host} is offline (ssh connect failed); nothing done" >&2
+	exit 4
+fi
+
+# local-python-ok: the payload runs on the pc host (locally there, over ssh elsewhere), never on this machine's mise python
+py=(/usr/bin/python3 -I -B -)
+if [[ ${usage_detect:-false} == true ]]; then
+	pc_run "$host" "${py[@]}" detect <"$helper"
+elif [[ ${usage_plan:-false} == true ]]; then
+	pc_run "$host" "${py[@]}" plan <"$helper"
+elif [[ ${usage_resume:-false} == true ]]; then
+	pc_run "$host" "${py[@]}" resume <"$helper"
+else
+	flags=(--drain-cap-minutes "$cap")
+	[[ ${usage_dry_run:-false} == true ]] && flags+=(--dry-run)
+	[[ ${usage_scheduled:-false} == true ]] && flags+=(--scheduled)
+	# Hold the Omarchy update lock for the whole run; the helper refuses to run without the inherited lock fd.
+	pc_run "$host" /usr/bin/env OMARCHY_PATH=/usr/share/omarchy /usr/bin/omarchy-update-lock run "${py[@]}" run "${flags[@]}" <"$helper"
+fi
