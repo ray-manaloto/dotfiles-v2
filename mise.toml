@@ -375,7 +375,7 @@ hint = "Run `mise run sync:all` (or wait for the background sync after the next 
 description = "Warn-only (doctor_mode in assets/ready-table-policy.json flips it to fail): the last `mise run ready:table` snapshot has a red cell (cpp26, doctor, pr:ship route or remote-control) or is older than the policy limit; skipped in CI and repo scope"
 run = "python3 -I -B tasks/py/ready_table.py doctor"
 timeout = "30s"
-hint = "Run `mise run ready:table` for the live table; `mise run doctor:explain cpp-ready-table` lists every red cell and why."
+hint = "Warn-only rows exit 0, so mise hides their lines: run `mise run doctor:explain cpp-ready-table` for every red cell and why, and `mise run ready:table` for the live table."
 
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"

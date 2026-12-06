@@ -22,12 +22,16 @@ log, and the exit status is 1 unless every cell is green.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -39,6 +43,10 @@ import lockstep_sync as ls  # noqa: E402  (reused: target discovery, holds, dock
 
 POLICY_PATH = "unix/home/.config/mise/assets/ready-table-policy.json"
 GREEN = frozenset({"ok", "exempt"})
+ALWAYS_HELD = {
+    "ctr-mac": "held by the owner (per-merge Mac rebuild risk); read-only, never touched"
+}
+REQUIRED_TARGETS = ("mac", "pc", "vm", "ctr-pc", "ctr-mac")
 CONDITIONS = ("cpp", "doctor", "ship", "reach")
 CONTAINER_NAME = "dotfiles-v2"  # the singleton ctr-pc / ctr-mac guest
 VM_NAME = "dotfiles-v2-macos"
@@ -72,9 +80,13 @@ p project_head "$(git -C /project rev-parse HEAD </dev/null 2>/dev/null)"
 if [ "$PS_MODE" = 1 ]; then
   ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] == "claude") print "@@p:ps=" $0 }'
 fi
-cd "$DOCTOR_DIR" 2>/dev/null || p doctor_dir missing
-json="$(mise doctor project -J </dev/null 2>/dev/null)"
-p doctor_rc "$?"
+if cd "$DOCTOR_DIR" 2>/dev/null; then
+  json="$(mise doctor project -J </dev/null 2>/dev/null)"
+  p doctor_rc "$?"
+else
+  p doctor_dir missing
+  json=""
+fi
 echo @@DOCTOR@@
 printf '%s\n' "$json"
 echo @@END@@
@@ -193,6 +205,8 @@ def ship_cell(
 
 
 def reach_cell(kind: str, sessions: list[str], hc_agents: int | None) -> dict[str, Any]:
+    if kind == "host" and sessions:
+        return cell("ok", "remote-control session: " + ", ".join(sorted(set(sessions))))
     if kind == "host" and hc_agents is not None:
         if hc_agents > 0:
             return cell(
@@ -237,6 +251,26 @@ def cpp_cell(
             "missing",
             "no stored cpp:guest-accept receipt (run `ready:table --refresh <target>`)",
         )
+    try:
+        ok_shape = (
+            HEX40.match(str(receipt["head"])) is not None
+            and isinstance(receipt["steps"], list)
+            and all(
+                isinstance(x, dict) and "id" in x and "passed" in x
+                for x in receipt["steps"]
+            )
+            and isinstance(receipt["ready"], bool)
+            and isinstance(receipt["timestamp_unix_ns"], int)
+        )
+    except KeyError, TypeError:
+        ok_shape = False
+    if not ok_shape:
+        return cell(
+            "error",
+            "the stored receipt is corrupt; rerun `ready:table --refresh <target>`",
+        )
+    if int(receipt["timestamp_unix_ns"]) > now_ns + 60 * 1_000_000_000:
+        return cell("stale", "the stored receipt is dated in the future")
     age = max(0, (now_ns - int(receipt["timestamp_unix_ns"])) // 1_000_000_000)
     if receipt["head"] != facts.get("project_head"):
         return cell(
@@ -249,6 +283,8 @@ def cpp_cell(
             "stale", f"receipt is {age // 3600}h old (limit {max_age_hours}h)", age
         )
     failed = [s["id"] for s in receipt["steps"] if not s["passed"]]
+    if not receipt["steps"]:
+        return cell("fail", "the stored receipt records no steps", age)
     if not receipt["ready"] or failed:
         return cell(
             "fail",
@@ -334,14 +370,36 @@ def snapshot_findings(
     if snap is None:
         return ["no ready:table snapshot yet (run `mise run ready:table`)"]
     out: list[str] = []
-    age = max(0, (now_ns - int(snap.get("timestamp_unix_ns", 0))) // 1_000_000_000)
+    ts = snap.get("timestamp_unix_ns")
+    if not isinstance(ts, int) or isinstance(ts, bool):
+        return [
+            "the stored snapshot is corrupt (no timestamp); rerun `mise run ready:table`"
+        ]
+    age = (now_ns - ts) // 1_000_000_000
     if age > max_age_hours * 3600:
         out.append(
             f"snapshot is {age // 3600}h old (limit {max_age_hours}h); rerun `mise run ready:table`"
         )
-    for t in snap.get("targets", []):
+    elif age < -60:
+        out.append("the stored snapshot is dated in the future")
+    targets = snap.get("targets")
+    if not isinstance(targets, list) or not all(isinstance(t, dict) for t in targets):
+        return [
+            *out,
+            "the stored snapshot is corrupt (targets); rerun `mise run ready:table`",
+        ]
+    present = {t.get("target") for t in targets}
+    out += [
+        f"{r} is missing from the snapshot"
+        for r in REQUIRED_TARGETS
+        if r not in present
+    ]
+    if snap.get("errors"):
+        out.append(f"the table run reported errors: {str(snap['errors'])[:160]}")
+    for t in targets:
         for c in CONDITIONS:
-            cl = t.get(c, {})
+            cl = t.get(c)
+            cl = cl if isinstance(cl, dict) else {}
             if cl.get("state") not in GREEN:
                 out.append(
                     f"{t.get('target')} {c} {cl.get('state')}: {cl.get('detail')}"
@@ -377,7 +435,11 @@ def load_policy(root: Path) -> dict[str, Any]:
     if policy is None or policy.get("doctor_mode") not in ("warn", "fail"):
         raise SystemExit(f"cpp-ready-table: {POLICY_PATH} is missing or invalid")
     for key in ("max_receipt_age_hours", "max_snapshot_age_hours"):
-        if not isinstance(policy.get(key), int) or policy[key] < 1:
+        if (
+            not isinstance(policy.get(key), int)
+            or isinstance(policy[key], bool)
+            or policy[key] < 1
+        ):
             raise SystemExit(
                 f"cpp-ready-table: {POLICY_PATH} {key} must be a positive integer"
             )
@@ -388,20 +450,25 @@ def run(
     argv: list[str], stdin: str | None = None, timeout: int = PROBE_TIMEOUT_S
 ) -> tuple[int, str, str]:
     try:
-        res = subprocess.run(
+        proc = subprocess.Popen(
             argv,
-            input=stdin,
-            stdin=None if stdin is not None else subprocess.DEVNULL,
-            capture_output=True,
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        return 124, "", f"timed out after {timeout}s: {argv[0]}"
     except OSError as exc:
         return 127, "", f"cannot start {argv[0]}: {exc}"
-    return res.returncode, res.stdout, res.stderr
+    try:
+        out, err = proc.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=5)
+        return 124, "", f"timed out after {timeout}s: {argv[0]}"
+    return proc.returncode, out, err
 
 
 def transport(name: str, kind: str, root: Path) -> list[str]:
@@ -442,7 +509,13 @@ def head_of_main(root: Path) -> str | None:
 def guest_route_state(root: Path, deep: bool) -> tuple[str, str]:
     """G32-0 `guest-ship-route`: is the deep check on origin/main, and (with --deep) does it pass."""
     text = ls.git(root, "show", "origin/main:mise/doctor/mise.toml") or ""
-    if "[doctor.checks.guest-ship-route]" not in text:
+    try:
+        present = "guest-ship-route" in tomllib.loads(text).get("doctor", {}).get(
+            "checks", {}
+        )
+    except tomllib.TOMLDecodeError:
+        present = False
+    if not present:
         return (
             "not_yet",
             "the guest-ship-route check (G32-0) is not on origin/main, so no guest has a verified ship route",
@@ -513,22 +586,32 @@ def kind_of(name: str) -> str:
     }.get(name, "project")
 
 
+def effective_hold(name: str, held: dict[str, str]) -> str | None:
+    """Reason a target must not be touched, or None. ctr-mac is held by the owner whatever the hold file says."""
+    if name == "ctr-mac":
+        return held.get("ctr-mac") or ALWAYS_HELD["ctr-mac"]
+    if name in held:
+        return held[name] or "lock-step hold"
+    if kind_of(name) == "project" and "pc" in held:
+        return f"pc is held ({held['pc'] or 'lock-step hold'})"
+    return None
+
+
 def probe_target(
     name: str, root: Path, policy: dict[str, Any], route: tuple[str, str], now_ns: int
 ) -> Probed:
     kind = kind_of(name)
     log: list[str] = []
     held, _src = ls.held_targets()
-    if name in held:
-        log.append(f"held: {held[name] or 'hold file'} (not probed)")
-        return Probed(
-            name, kind, held_cells(f"held: {held[name] or 'lock-step hold'}"), log
-        )
+    reason = effective_hold(name, held)
+    if reason is not None:
+        log.append(f"held: {reason} (not probed)")
+        return Probed(name, kind, held_cells(f"held: {reason}"), log)
     started = time.monotonic()
     guest = kind in ("container", "project")
     prelude = (
-        f"GH_MODE={'lease' if guest else 'host'}\nPS_MODE={1 if kind == 'vm' else 0}\n"
-        f"DOCTOR_DIR={ {'mac': str(root), 'pc': '$HOME/dev/dotfiles-v2', 'vm': '$HOME/dev/dotfiles-v2'}.get(name, '/workspace') }\n"
+        f"GH_MODE={'lease' if guest else 'host'}\nPS_MODE={0 if guest else 1}\n"
+        f"DOCTOR_DIR={ {'mac': shlex.quote(str(root)), 'pc': '$HOME/dev/dotfiles-v2', 'vm': '$HOME/dev/dotfiles-v2'}.get(name, '/workspace') }\n"
     )
     rc, out, err = run(transport(name, kind, root), prelude + PROBE_SCRIPT)
     facts, doctor, ps = parse_probe(out)
@@ -568,15 +651,16 @@ def probe_target(
             hc_agents = hc_claude_tabs()
             if hc_agents is None:
                 log.append("hc ls --json failed")
-        reach = (
-            cell("error", "hc ls --json failed (herdr not reachable)")
-            if name == "mac" and hc_agents is None
-            else reach_cell(kind, sessions, hc_agents)
-        )
+        reach = reach_cell(kind, sessions, hc_agents)
     receipt = read_json(state_dir() / "receipts" / f"{name}.json")
     cells = {
         "cpp": cpp_cell(kind, facts, receipt, now_ns, policy["max_receipt_age_hours"]),
-        "doctor": doctor_cell(
+        "doctor": cell(
+            "error",
+            "the target has no dotfiles-v2 checkout to run mise doctor project in",
+        )
+        if facts.get("doctor_dir") == "missing"
+        else doctor_cell(
             doctor,
             f"mise doctor project gave no JSON (rc {facts.get('doctor_rc', '?')})",
         ),
@@ -627,6 +711,16 @@ def validate(response: dict[str, Any]) -> None:
     ReadyTableResponse.model_validate(response)
 
 
+def safe_result(future: Any, name: str) -> Probed:
+    try:
+        return future.result()
+    except Exception as exc:
+        why = f"probe crashed: {type(exc).__name__}: {str(exc)[:120]}"
+        return Probed(
+            name, kind_of(name), {c: cell("error", why) for c in CONDITIONS}, [why]
+        )
+
+
 def cmd_table(args: argparse.Namespace) -> int:
     root = Path(args.root)
     policy = load_policy(root)
@@ -651,7 +745,7 @@ def cmd_table(args: argparse.Namespace) -> int:
         futures = [
             pool.submit(probe_target, n, root, policy, route, now) for n in names
         ]
-        probed = [f.result() for f in futures]
+        probed = [safe_result(f, n) for f, n in zip(futures, names, strict=True)]
     for p in probed:  # buffered per target, printed in table order
         for line in p.log:
             sys.stderr.write(f"[{p.name}] {line}\n")
@@ -752,7 +846,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     policy = load_policy(root)
     override = policy.get("snapshot")
     if override:
-        snap = read_json(root / override)
+        target = (root / override).resolve()
+        snap = read_json(target) if target.is_relative_to(root.resolve()) else None
     else:
         if os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo" or os.environ.get("CI"):
             sys.stdout.write("cpp-ready-table: skipped (repo scope or CI)\n")

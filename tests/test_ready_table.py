@@ -173,7 +173,7 @@ def test_snapshot_findings_and_render():
             }
         ],
     }
-    assert rt.snapshot_findings(snap, NOW, 24) == ["mac ship not_yet: why"]
+    assert "mac ship not_yet: why" in rt.snapshot_findings(snap, NOW, 24)
     assert rt.snapshot_findings({**snap, "targets": []}, NOW + 25 * 3600 * 10**9, 24)[
         0
     ].startswith("snapshot is 25h old")
@@ -282,3 +282,68 @@ def test_doctor_row_modes(tmp_path, monkeypatch):
     policy.write_text("{}")
     with pytest.raises(SystemExit):
         rt.cmd_doctor(args)
+
+
+def test_ctr_mac_and_pc_guests_are_held_whatever_the_hold_file_says():
+    assert rt.effective_hold("ctr-mac", {}) is not None
+    assert rt.effective_hold("proj-x", {"pc": "maintenance"}) is not None
+    assert rt.effective_hold("proj-x", {}) is None
+    assert rt.effective_hold("mac", {}) is None
+
+
+def test_missing_doctor_dir_is_an_error_not_a_green(monkeypatch):
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    out = (
+        "@@p:launcher=ok\n@@p:mise=ok\n@@p:git=ok\n@@p:gh=ok\n@@p:presets=unknown\n@@p:doctor_dir=missing\n"
+        "@@DOCTOR@@\n\n@@END@@\n"
+    )
+    monkeypatch.setattr(rt, "run", lambda *a, **k: (0, out, ""))
+    p = rt.probe_target("pc", ROOT, {"max_receipt_age_hours": 24}, ("ok", ""), NOW)
+    assert p.cells["doctor"]["state"] == "error"
+
+
+def test_corrupt_or_future_receipt_is_never_green():
+    facts = {"presets": "yes", "project_head": HEAD}
+    assert rt.cpp_cell("project", facts, {"head": HEAD}, NOW, 24)["state"] == "error"
+    future = receipt(timestamp_unix_ns=NOW + 10**15)
+    assert rt.cpp_cell("project", facts, future, NOW, 24)["state"] == "stale"
+    assert rt.cpp_cell("project", facts, receipt(steps=[]), NOW, 24)["state"] == "fail"
+
+
+def test_snapshot_findings_catch_empty_corrupt_and_errored_snapshots():
+    ok = {"state": "ok", "detail": ""}
+    row = lambda n: {"target": n, "cpp": ok, "doctor": ok, "ship": ok, "reach": ok}  # noqa: E731
+    full = [row(n) for n in rt.REQUIRED_TARGETS]
+    assert (
+        rt.snapshot_findings({"timestamp_unix_ns": NOW, "targets": full}, NOW, 24) == []
+    )
+    assert rt.snapshot_findings({"timestamp_unix_ns": NOW, "targets": []}, NOW, 24)
+    assert any(
+        "errors" in f
+        for f in rt.snapshot_findings(
+            {"timestamp_unix_ns": NOW, "targets": full, "errors": [{"code": "x"}]},
+            NOW,
+            24,
+        )
+    )
+    assert rt.snapshot_findings({"timestamp_unix_ns": NOW, "targets": "x"}, NOW, 24)
+    assert rt.snapshot_findings({"timestamp_unix_ns": NOW, "targets": [1]}, NOW, 24)
+    assert rt.snapshot_findings({"targets": full}, NOW, 24)
+
+
+def test_run_kills_the_whole_process_group_on_timeout():
+    rc, _, err = rt.run(["sh", "-c", "sleep 30 & sleep 30"], timeout=1)
+    assert rc == 124 and "timed out" in err
+
+
+def test_a_crashing_probe_becomes_error_cells():
+    class Boom:
+        def result(self):
+            raise RuntimeError("boom")
+
+    p = rt.safe_result(Boom(), "proj-x")
+    assert {c["state"] for c in p.cells.values()} == {"error"}
+
+
+def test_host_reach_accepts_a_remote_control_session():
+    assert rt.reach_cell("host", ["a"], 0)["state"] == "ok"
