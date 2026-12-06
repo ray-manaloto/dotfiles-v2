@@ -200,3 +200,32 @@ def test_live_warns_when_the_installation_is_unreadable(
         "WARN guest-lease-permissions: installation permissions unreadable"
         in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize(
+    "error", [FileNotFoundError("gh"), RuntimeError("HTTP 403: Must be an org owner")]
+)
+def test_live_warns_on_an_unreadable_app_or_missing_gh(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], error: Exception
+) -> None:
+    """A missing gh is a WARN, not a traceback; the installation layers still run without the App."""
+
+    def gh(path: str) -> dict:
+        if path.startswith("/orgs/"):
+            return {"installations": [{"id": 7, "permissions": INSTALLATION}]}
+        raise error
+
+    lacking = {k: v for k, v in DECLARED.items() if k != "issues"}
+    rc = glp.run_live(
+        _config(tmp_path, lacking), tmp_path / "none", gh=gh, fetch=lambda u, t: 200
+    )
+    out = capsys.readouterr()
+    assert "App permissions unreadable" in out.out
+    # (b) still fails: an unreadable App never downgrades the installation layers to a pass.
+    assert rc == 1 and "(b) the installation grants issues=read" in out.err
+
+
+def test_guests_skip_the_writers_own_dot_folders(tmp_path: Path) -> None:
+    _guest(tmp_path, ".register.abcdefgh", "ray-manaloto/pending", None)
+    errors, passed = glp.check_guests(tmp_path, DECLARED, lambda u, t: 200)
+    assert errors == [] and passed == []

@@ -843,7 +843,7 @@ esac
     patterns = guest / "private-patterns"
     if patterns_status == "0":
         assert result.returncode == 0, result.stderr
-        assert patterns.read_text() == "fixture-one\nfixture-two"
+        assert patterns.read_text() == "fixture-one\nfixture-two\n"
         assert patterns.stat().st_mode & 0o777 == 0o600
         assert "fixture-one" not in result.stdout + result.stderr
     else:

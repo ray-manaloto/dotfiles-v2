@@ -137,7 +137,12 @@ def check_guests(
     passed: list[str] = []
     if not state.is_dir():
         return errors, passed
-    for reg in sorted(p for p in state.iterdir() if p.is_dir() and not p.is_symlink()):
+    # Dot entries are the writer's own (pending `.register.*` folders, caches), not registered guests.
+    for reg in sorted(
+        p
+        for p in state.iterdir()
+        if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
+    ):
         repo_file = reg / "repo"
         if not repo_file.is_file():
             continue
@@ -220,6 +225,25 @@ def gh_api(path: str) -> dict:
     return data
 
 
+def read_permissions(
+    gh: GhApi,
+    path: str,
+    pick: Callable[[dict], object],
+    notes: list[str],
+    warning: str,
+) -> dict | None:
+    """One gh API read; an unreadable layer is a WARN note (None), never a crash or a silent pass."""
+    try:
+        perms = pick(gh(path))
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        notes.append(f"WARN {LABEL}: {warning} ({type(exc).__name__}: {exc})")
+        return None
+    if not isinstance(perms, dict):
+        notes.append(f"WARN {LABEL}: {warning} (no permissions in {path})")
+        return None
+    return perms
+
+
 def run_live(
     config: Path, state: Path, gh: GhApi = gh_api, fetch: Fetch = http_status
 ) -> int:
@@ -232,33 +256,29 @@ def run_live(
     declared: dict = perms if isinstance(perms, dict) else {}
     installation_id = str(ref.get("installation_id", ""))
     notes: list[str] = []
-    try:
-        installs = gh(f"/orgs/{ORG}/installations")
-        match = [
-            i
-            for i in (installs.get("installations") or [])
-            if str(i.get("id")) == installation_id
-        ]
-        if not match:
-            raise RuntimeError(f"installation {installation_id} not listed")
-        installation = match[0].get("permissions") or {}
-        try:
-            app = gh(f"/apps/{APP_SLUG}").get("permissions") or {}
-        except (
-            RuntimeError,
-            ValueError,
-            AttributeError,
-            subprocess.TimeoutExpired,
-        ) as exc:
-            app = None
-            notes.append(
-                f"WARN {LABEL}: App permissions unreadable ({exc}); layer (c) not checked"
-            )
-        errors += check_layers(declared, installation, app, installation_id)
-    except (RuntimeError, ValueError, AttributeError, subprocess.TimeoutExpired) as exc:
-        notes.append(
-            f"WARN {LABEL}: installation permissions unreadable ({exc}); layers (a)-(c) need an org-owner gh login"
+    installation = read_permissions(
+        gh,
+        f"/orgs/{ORG}/installations",
+        lambda d: next(
+            (
+                i.get("permissions")
+                for i in d.get("installations") or []
+                if str(i.get("id")) == installation_id
+            ),
+            None,
+        ),
+        notes,
+        "installation permissions unreadable; layers (a)-(c) need an org-owner gh login",
+    )
+    if installation is not None:
+        app = read_permissions(
+            gh,
+            f"/apps/{APP_SLUG}",
+            lambda d: d.get("permissions"),
+            notes,
+            "App permissions unreadable; layer (c) not checked",
         )
+        errors += check_layers(declared, installation, app, installation_id)
     guest_errors, passed = check_guests(state, declared, fetch)
     errors += guest_errors
     for note in notes:
