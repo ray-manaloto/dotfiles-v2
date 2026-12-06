@@ -895,7 +895,10 @@ def smoke_script(root: Path) -> str:
 
 
 def caller_scripts(root: Path) -> tuple[str, bool]:
-    """HEAD of the checkout the smoke scripts come from, and whether tasks/cpp matches it (no edits or untracked files)."""
+    """HEAD of the checkout the smoke scripts come from, and whether tasks/cpp matches it (no edits or untracked files).
+
+    `cpp_cell` reads a smoke receipt as evidence for the target's commit only when these equal the receipt's head.
+    """
     git = ["git", "-C", str(root)]
     head = subprocess.run(
         [*git, "rev-parse", "HEAD"],
