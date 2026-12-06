@@ -227,8 +227,18 @@ def test_first_configure_preset_follows_includes():
     # a cycle ends, and an include that leaves the project is never read
     loop = {"a.json": json.dumps({"include": ["a.json", "../x.json", "/etc/y"]})}
     seen.clear()
-    assert rt.first_configure_preset(loop["a.json"], loop.get, "") is None
+    assert rt.first_configure_preset(loop["a.json"], loop.get) is None
     assert "../x.json" not in seen and "/etc/y" not in seen
+    # a diamond or self-include is read once per file, a NUL include is skipped, "..x.json" is in-project
+    calls: list[str] = []
+    wide = json.dumps({"include": ["a.json"] * 3 + ["b\u0000c.json", "..x.json"]})
+
+    def counting(path: str) -> str | None:
+        calls.append(path)
+        return json.dumps({"include": ["a.json"] * 3}) if path == "a.json" else None
+
+    assert rt.first_configure_preset(wide, counting) is None
+    assert calls == ["a.json", "..x.json"]
 
 
 def test_snapshot_findings_and_render():
