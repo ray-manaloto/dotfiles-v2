@@ -6093,6 +6093,42 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     ]
 
 
+def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    assert doc_mod.check_ci_health_contract(repo_root) == []
+    base = "unix/home/.config/mise/assets/ci-health/baseline.json"
+    live_wf = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    old = "      actions: read  # one jobs-API read of this run\n"
+    assert old in live_wf
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / base).parent.mkdir(parents=True)
+    (tmp_path / base).write_text((repo_root / base).read_text(encoding="utf-8"))
+    # Extra write grants, including the contents and actions scopes, all fail.
+    for mutated in (
+        live_wf.replace(old, old + "      packages: write\n"),
+        live_wf.replace(
+            "      actions: read  # one jobs-API",
+            "      actions: write  # one jobs-API",
+        ),
+        live_wf.replace(old, old + "      contents: write\n"),
+    ):
+        (tmp_path / ".github/workflows/ci.yml").write_text(mutated, encoding="utf-8")
+        assert any(
+            "permissions must be exactly" in e
+            for e in doc_mod.check_ci_health_contract(tmp_path)
+        )
+    # A renamed build step silently stops being measured.
+    renamed = live_wf.replace(
+        "- name: Build docker/ubuntu/Dockerfile",
+        "- name: Build docker/ubuntu/Dockerfile now",
+    )
+    (tmp_path / ".github/workflows/ci.yml").write_text(renamed, encoding="utf-8")
+    assert any(
+        "exact step name" in e for e in doc_mod.check_ci_health_contract(tmp_path)
+    )
+
+
 def test_claude_permission_drift_missing_settings_fails_when_claude_installed(
     tmp_path, monkeypatch
 ) -> None:
@@ -6458,3 +6494,20 @@ def test_live_drift_rejects_a_leftover_retired_publish_allow() -> None:
     assert any("retired publish form `mise run pr:ship" in e for e in errors)
     overridden = {**stale, "ask": [*common.get("ask", []), "Bash(mise run pr:ship *)"]}
     assert lib.live_drift_errors("l", {"permissions": overridden}, common) == []
+
+
+def test_pc_host_layers_reject_unscoped_toolchain_pins() -> None:
+    """D120: a compiler pin in a layer the minimal pc host reads must be macOS-only."""
+    doc_mod = _load_task_module("doctor_checks")
+    pin = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+    check = doc_mod._pc_host_toolchain_pins
+    bad = {"tools": {pin: {"version": "1"}}}
+    assert check("x/config.linux.toml", "config.linux.toml", bad)
+    both = {"tools": {pin: {"version": "1", "os": ["macos/arm64", "linux/amd64"]}}}
+    assert check("x/config.toml", "config.toml", both)
+    assert check("x/config.pc.toml", "config.pc.toml", {"tools": {"gcc": "16"}})
+    mac_only = {"tools": {pin: {"version": "1", "os": ["macos/arm64"]}}}
+    assert check("x/config.toml", "config.toml", mac_only) == []
+    # Container layers may carry the pin: pc never reads them.
+    assert check("x/config.container.toml", "config.container.toml", bad) == []
+    assert check("x/config.toml", "config.toml", {"tools": {"jq": "1"}}) == []

@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import http.client
 import importlib
+import importlib.util
 import json
 import os
 import platform
@@ -1767,6 +1768,74 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+_HUB_WRITER_RE = re.compile(
+    r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
+    r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s(?:-[oO]|--output(?:-document)?)\b|\bof="
+    r"|>>?\s*[\"']?(?:\S*\.local/bin/|\$)"
+)
+
+
+def check_hub_managed_paths(repo_root: Path) -> list[str]:
+    """A hub installer under tasks/hub/ must not write a ~/.local/bin path that [dotfiles] manages."""
+    managed: set[str] = set()
+    errors: list[str] = []
+    for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
+        try:
+            data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+        except OSError, tomllib.TOMLDecodeError, UnicodeDecodeError:
+            errors.append(
+                f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
+            )
+            continue
+        for target in data.get("dotfiles", {}):
+            if isinstance(target, str) and target.startswith("~/.local/bin/"):
+                managed.add(target.rsplit("/", 1)[1])
+    if not managed:
+        errors.append(
+            "hub-managed-paths: no ~/.local/bin entries under [dotfiles] in unix/home/.config/mise/config*.toml"
+        )
+    hub_dir = repo_root / "tasks/hub"
+    if not hub_dir.is_dir():
+        errors.append("hub-managed-paths: tasks/hub is missing")
+        return errors
+    for script in sorted(p for p in hub_dir.rglob("*") if p.is_file()):
+        try:
+            lines = script.read_text(encoding="utf-8").splitlines()
+        except OSError, UnicodeDecodeError:
+            errors.append(
+                f"hub-managed-paths: cannot read {script.relative_to(repo_root)}"
+            )
+            continue
+        # Variables the script points at a managed path (av_bin="${HOME}/.local/bin/agentsview").
+        aliases: dict[str, str] = {}
+        for line in lines:
+            m = re.match(
+                r"\s*(?:(?:local|readonly|declare|export)\s+)?(\w+)=[\"']?[^\"'\s]*\.local/bin/([\w.-]+)[\"']?\s*$",
+                line,
+            )
+            if m and m.group(2) in managed:
+                aliases[m.group(1)] = m.group(2)
+        for lineno, line in enumerate(lines, 1):
+            if line.lstrip().startswith("#") or not _HUB_WRITER_RE.search(line):
+                continue
+            hits = {
+                name
+                for name in managed
+                if re.search(rf"\.local/bin/{re.escape(name)}(?![\w.-])", line)
+            }
+            hits |= {
+                name
+                for var, name in aliases.items()
+                if re.search(rf"\$\{{?{var}\b", line)
+            }
+            for name in sorted(hits):
+                errors.append(
+                    f"hub-managed-paths: {script.relative_to(repo_root)}:{lineno} writes ~/.local/bin/{name}, "
+                    "a [dotfiles]-managed path (mise dot apply is its only writer)"
+                )
+    return errors
+
+
 _IMAGE_BUILD_STEP = "- name: Build docker/ubuntu/Dockerfile"
 _IMAGE_CACHE_REPO = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
 _IMAGE_EXPORT_IF = (
@@ -2180,6 +2249,68 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
                 "the package stays private before and after every push and that only forks fall "
                 "back to the snapshot, then update the pinned digest in tasks/py/doctor_checks.py"
             )
+    return errors
+
+
+def check_ci_health_contract(repo_root: Path) -> list[str]:
+    """Pin the per-run Image Build health check (D89) to its baseline and workflow job.
+
+    The baseline must parse with sane thresholds, every step it names must exist in
+    ci.yml, and the `image-build-health` job must call the script with read-only
+    `actions: read` so a slow build can only warn.
+    """
+    label = "ci-health-contract"
+    baseline_path = repo_root / "unix/home/.config/mise/assets/ci-health/baseline.json"
+    workflow = repo_root / ".github" / "workflows" / "ci.yml"
+    if not baseline_path.is_file() or not workflow.is_file():
+        return [f"{label}: baseline.json or ci.yml is missing"]
+    try:
+        data = json.loads(baseline_path.read_text(encoding="utf-8"))
+        job_warn = data["image_build"]["job_warn_s"]
+        steps = data["image_build"]["step_warn_s"]
+        warn, fail = data["apt"]["warn_bytes_per_s"], data["apt"]["fail_bytes_per_s"]
+    except (ValueError, KeyError, TypeError) as exc:
+        return [f"{label}: baseline.json is malformed ({exc!r})"]
+    errors: list[str] = []
+    if data.get("schema_version") != 1:
+        errors.append(f"{label}: baseline schema_version must be 1")
+    if not isinstance(job_warn, int) or job_warn < 1:
+        errors.append(f"{label}: image_build.job_warn_s must be a positive integer")
+    if not isinstance(steps, dict) or not steps:
+        errors.append(f"{label}: image_build.step_warn_s must name at least one step")
+        steps = {}
+    if not (isinstance(warn, int) and isinstance(fail, int) and 0 <= fail <= warn):
+        errors.append(f"{label}: apt rates must be integers with 0 <= fail <= warn")
+    text = workflow.read_text(encoding="utf-8")
+    build_job = re.search(r"^  image-build:\n(.*?)(?=^  \S)", text, re.M | re.S)
+    build_body = build_job.group(1) if build_job else ""
+    for name in steps:
+        if not re.search(rf"(?m)^\s+- name: {re.escape(name)}\s*$", build_body):
+            errors.append(
+                f"{label}: baseline step `{name}` is not an exact step name in the image-build job of ci.yml"
+            )
+    block = re.search(r"^  image-build-health:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)
+    if block is None:
+        return [*errors, f"{label}: ci.yml has no image-build-health job"]
+    body = block.group(1)
+    perms = re.search(
+        r"(?m)^    permissions:[ \t]*(\S.*)?\n((?:      .*\n|[ \t]*\n)*)", body
+    )
+    granted: dict[str, str] = {}
+    if perms is not None and not (perms.group(1) or "").strip():
+        for raw in perms.group(2).splitlines():
+            key, sep, value = raw.split("#", 1)[0].partition(":")
+            if sep and key.strip():
+                granted[key.strip()] = value.strip()
+    if granted != {"contents": "read", "actions": "read"}:
+        errors.append(
+            f"{label}: image-build-health permissions must be exactly contents: read and "
+            f"actions: read, got {granted or 'none'}"
+        )
+    if "tasks/py/ci_image_build_check.py" not in body:
+        errors.append(
+            f"{label}: image-build-health must run tasks/py/ci_image_build_check.py"
+        )
     return errors
 
 
@@ -3366,6 +3497,38 @@ def _check_bootstrap_file_parents(
     return errors
 
 
+_PC_HOST_LAYERS = ("config.toml", "config.linux.toml", "config.pc.toml")
+_TOOLCHAIN_PIN = re.compile(r"clang|gcc|llvm|p2996|/toolchains/", re.IGNORECASE)
+
+
+def _pc_host_toolchain_pins(rel: str, name: str, cfg_data: dict[str, Any]) -> list[str]:
+    """Flag a compiler pin in a layer the minimal pc host reads (D120).
+
+    The pc host carries no compilers, so a toolchain in `config.toml`, `config.linux.toml`
+    or `config.pc.toml` must be scoped to macOS only; Linux toolchains live in container layers.
+    A host-layer pin needs a host-requirements probe (shared libraries) first.
+    """
+    if name not in _PC_HOST_LAYERS or not isinstance(cfg_data.get("tools"), dict):
+        return []
+    errors: list[str] = []
+    for key, spec in cfg_data["tools"].items():
+        if not _TOOLCHAIN_PIN.search(str(key)):
+            continue
+        os_val = spec.get("os") if isinstance(spec, dict) else None
+        scoped = [os_val] if isinstance(os_val, str) else os_val
+        if (
+            isinstance(scoped, list)
+            and scoped
+            and all(isinstance(o, str) and o.split("/")[0] == "macos" for o in scoped)
+        ):
+            continue
+        errors.append(
+            f"config-hygiene: {rel}: toolchain pin `{key}` is read by the minimal pc host (D120); "
+            "scope it to macOS or move it to a container layer (config.container.toml)"
+        )
+    return errors
+
+
 def check_config_hygiene(repo_root: Path) -> list[str]:
     """Validate registry short names, hyphenated npm prerelease, wrapper flags, programs.json, and [dotfiles] paths."""
     errors: list[str] = []
@@ -3418,6 +3581,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
                 f"config-hygiene: {rel}: remove [settings] paranoid; it breaks trust-once for "
                 "linked ~/.config/mise and worktrees (docs/harness-trust.md)"
             )
+        errors.extend(_pc_host_toolchain_pins(rel, cfg_file.name, cfg_data))
         tools_tbl = cfg_data.get("tools")
         if isinstance(tools_tbl, dict):
             for tool_key, spec in tools_tbl.items():
@@ -4753,6 +4917,16 @@ def check_agy_rc_health(
     return [], "agy-rc-health: Antigravity Remote Control daemon and token healthy"
 
 
+def _gemini_legacy_skills() -> ModuleType:
+    """Load the legacy-mirror predicate shared with `host:sync-gemini`."""
+    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib_dir))
+    try:
+        return importlib.import_module("gemini_legacy_skills")
+    finally:
+        sys.path.remove(str(lib_dir))
+
+
 def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     """Verify canonical ~/.agents/skills coverage across Codex, OpenCode, AGY, Claude, ZCode, and Hermes."""
     errors: list[str] = []
@@ -4806,9 +4980,9 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
     claude_skills = home / ".claude" / "skills"
-    if gemini_skills.exists() or gemini_skills.is_symlink():
+    for legacy in _gemini_legacy_skills().legacy_entries(gemini_skills, agents_skills):
         errors.append(
-            f"skills-6harness-parity: legacy {gemini_skills} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
+            f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
         )
     if shutil.which("agentsview"):
         av_skill = agents_skills / "agentsview-finding-history"
@@ -8927,6 +9101,120 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
     return errors
 
 
+PC_UPDATE_UNITS = {
+    "pc-update-detect": "pc:update --detect",
+    "pc-update-window": "pc:update --scheduled",
+    "pc-update-resume": "pc:update --resume",
+}
+PC_UPDATE_STATE = "~/.local/state/dotfiles-v2/pc-update/detect.json"
+
+
+def _load_pc_update_module(repo_root: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "pc_update_logic", repo_root / "tasks/py/pc_update.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("tasks/py/pc_update.py is not loadable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _pc_update_declared(repo_root: Path) -> list[str]:
+    """Committed facts: the three timers and units, the tracked runner Dockerfile and its Renovate coverage."""
+    label = "pc-updates-current"
+    path = repo_root / "unix/home/.config/mise/config.pc.toml"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"{label}: cannot read {path.name}: {exc}"]
+    units = (
+        data.get("bootstrap", {}).get("linux", {}).get("systemd", {}).get("units", {})
+    )
+    errors: list[str] = []
+    for unit, task in PC_UPDATE_UNITS.items():
+        spec = units.get(unit) if isinstance(units, dict) else None
+        if not isinstance(spec, dict) or task not in str(spec.get("exec_start", "")):
+            errors.append(
+                f"{label}: [bootstrap.linux.systemd.units.{unit}] must run `mise run {task}` in {path.name}; "
+                "pc would stop receiving drivers and container-runtime updates"
+            )
+        elif unit != "pc-update-resume" and not (
+            isinstance(units.get(f"{unit}-timer"), dict)
+            and isinstance(units[f"{unit}-timer"].get("on_calendar"), str)
+        ):
+            errors.append(
+                f"{label}: {unit}-timer needs an on_calendar schedule in {path.name}"
+            )
+    dockerfile = repo_root / "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
+    renovate = repo_root / ".github/renovate.json5"
+    if not dockerfile.is_file():
+        errors.append(
+            f"{label}: unix/home/.config/mise/assets/pc/gha-runner.Dockerfile is not tracked; "
+            "the runner image pins escape Renovate and deps:bulk"
+        )
+    elif not re.search(
+        r"gha-runner\\+\.Dockerfile",
+        renovate.read_text(encoding="utf-8") if renovate.is_file() else "",
+    ):
+        errors.append(
+            f"{label}: .github/renovate.json5 has no manager for gha-runner.Dockerfile"
+        )
+    return errors
+
+
+def _pc_update_state_text() -> tuple[str | None, str]:
+    """The detector's state file: read locally on pc, over ssh elsewhere. (None, why) when it cannot be read."""
+    if "pc" in os.environ.get("MISE_ENV", "").split(","):
+        try:
+            return Path(PC_UPDATE_STATE).expanduser().read_text(encoding="utf-8"), ""
+        except OSError:
+            return "", ""
+    proc = subprocess.run(
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "pc",
+            f"cat {PC_UPDATE_STATE}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode == 255:
+        return None, "pc is unreachable over ssh"
+    return proc.stdout, ""
+
+
+def check_pc_updates_current(repo_root: Path) -> list[str]:
+    """pc is current: no relevant update pending past one nightly window plus grace, no reboot owed for 24 h."""
+    errors = _pc_update_declared(repo_root)
+    if errors or _live_host_skipped():
+        return errors
+    try:
+        text, why = _pc_update_state_text()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stdout.write(f"pc-updates-current: skipped, cannot read pc state ({exc})\n")
+        return []
+    if text is None:
+        sys.stdout.write(f"pc-updates-current: skipped, {why}\n")
+        return []
+    try:
+        state = json.loads(text) if text.strip() else None
+    except ValueError:
+        state = None
+    logic = _load_pc_update_module(repo_root)
+    return [
+        f"pc-updates-current: {p}"
+        for p in logic.evaluate_state(state, int(time.time()))
+    ]
+
+
 def _report(label: str, errors: list[str], ok_msg: str) -> int:
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
@@ -9051,6 +9339,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
+    sub.add_parser("pc-updates-current")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
         "gate-baseline",
@@ -9070,7 +9359,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("hub-managed-paths")
     sub.add_parser("image-build-cache")
+    sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
     sub.add_parser("git-index-locks")
@@ -9179,6 +9470,12 @@ def main(argv: list[str] | None = None) -> int:
         if not warnings:
             sys.stdout.write(f"roadmap-drift: {msg}\n")
         return 0
+    if args.cmd == "hub-managed-paths":
+        return _report(
+            "hub-managed-paths",
+            check_hub_managed_paths(repo_root),
+            "hub installers leave [dotfiles]-managed ~/.local/bin paths alone",
+        )
     if args.cmd == "dockerignore-secret-guard":
         return _report(
             "dockerignore-secret-guard",
@@ -9202,6 +9499,12 @@ def main(argv: list[str] | None = None) -> int:
             "image-build-cache",
             check_image_build_cache(repo_root),
             "Image Build reads the per-arch GHCR cache; only image-build-export writes it, with ignore-error",
+        )
+    if args.cmd == "ci-health-contract":
+        return _report(
+            "ci-health-contract",
+            check_ci_health_contract(repo_root),
+            "the Image Build health baseline is well formed and its job is read-only and wired to the script",
         )
     if args.cmd == "packslip-mise-pin":
         pin_errors, pin_warnings = check_packslip_mise_pin(repo_root)
@@ -9353,6 +9656,12 @@ def main(argv: list[str] | None = None) -> int:
         if not warnings:
             sys.stdout.write(f"codex-daemon-guest: {msg}\n")
         return 0
+    if args.cmd == "pc-updates-current":
+        return _report(
+            "pc-updates-current",
+            check_pc_updates_current(repo_root),
+            "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
+        )
     if args.cmd == "codex-catalog-warmer":
         return _report(
             "codex-catalog-warmer",

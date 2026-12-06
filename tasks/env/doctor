@@ -53,6 +53,38 @@ reflection_row() {
 	printf 'WARN  %-6s  clang-p2996 reflection probe failed: %s: %s\n' "${label}" "${reason}" "${out:-no diagnostic}"
 }
 
+# C++26 smoke row (definition A of the C++-ready target): one script, every target. It sends the reflection helper and
+# the smoke task as text because a guest has no checkout to run them from. WARN-only like the reflection row.
+# Target timeout is 110s plus 5s to SIGKILL; transport 130s plus 5s, so the target deadline expires first.
+smoke_row() {
+	local label="$1" dir out status reason script
+	shift
+	dir="$(dirname "${BASH_SOURCE[0]}")/../cpp"
+	if [[ ! -r ${dir}/smoke || ! -r ${dir}/reflection ]]; then
+		printf 'WARN  %-6s  cpp:smoke unavailable: cannot read %s\n' "${label}" "${dir}"
+		return 0
+	fi
+	# shellcheck disable=SC2016 # the guest shell expands these.
+	script="$(printf 'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\ncat >"${d}/reflection" <<'"'"'CPP_SMOKE_REFLECTION_EOF'"'"'\n%s\nCPP_SMOKE_REFLECTION_EOF\ncat >"${d}/smoke" <<'"'"'CPP_SMOKE_TASK_EOF'"'"'\n%s\nCPP_SMOKE_TASK_EOF\nCPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\nrc=$?\nrm -rf "${d}"\nexit "${rc}"\n' "$(cat "${dir}/reflection")" "$(cat "${dir}/smoke")")"
+	if out="$(timeout -k 5 130 "$@" "${script}" </dev/null 2>&1)"; then
+		status=0
+	else
+		status=$?
+	fi
+	if [[ ${status} -eq 0 && ${out##*$'\n'} == 'cpp:smoke: READY' ]]; then
+		pass_row "${label}" "cpp:smoke: READY (reflection, clang-p2996 and GCC 16 each compile and run C++26)"
+		return
+	fi
+	out="${out//$'\n'/; }"
+	case "${status}" in
+	124) reason="timed out (exit status 124)" ;;
+	137) reason="exited with status 137 (possible SIGKILL)" ;;
+	0) reason="returned an unexpected result (exit status 0)" ;;
+	*) reason="exited with status ${status}" ;;
+	esac
+	printf 'WARN  %-6s  cpp:smoke failed: %s: %s\n' "${label}" "${reason}" "${out:-no diagnostic}"
+}
+
 # Warn-only rows never change the exit code. `mise doctor project` hides passing checks' output,
 # so guest warnings (codex-daemon-guest) are surfaced here as their own WARN rows.
 warn_rows() {
@@ -290,6 +322,7 @@ check_container() {
 		return
 	fi
 	reflection_row "${label}" "${dcmd[@]}" exec -e container=docker "${name}" timeout -k 5 55 bash -c
+	smoke_row "${label}" "${dcmd[@]}" exec -e container=docker "${name}" timeout -k 5 110 bash -c
 
 	ts_bin="$("${dcmd[@]}" exec "${name}" which tailscale 2>/dev/null || true)"
 	tsd_bin="$("${dcmd[@]}" exec "${name}" which tailscaled 2>/dev/null || true)"
@@ -529,6 +562,7 @@ check_vm() {
 	# The login shell supplies the guest PATH for timeout and mise.
 	# shellcheck disable=SC2016 # $1 is the probe argument in the guest shell.
 	reflection_row vm tart exec "${vm_name}" /bin/bash -lc 'exec timeout -k 5 55 /bin/bash -c "$1"' bash
+	smoke_row vm tart exec "${vm_name}" /bin/bash -lc 'exec timeout -k 5 110 /bin/bash -c "$1"' bash
 
 	if ! out="$(
 		tart exec -i "${vm_name}" env SMOKE="${smoke}" SKIP_CLAUDE="${skip_claude}" SKIP_OPENCODE="${skip_opencode}" SKIP_ZCODE="${skip_zcode}" ZCODE_SMOKE_MODEL="${ZCODE_SMOKE_MODEL:-}" /bin/bash -euo pipefail <<'GUEST'
@@ -708,6 +742,7 @@ check_mac_host() {
 	fi
 	local co have
 	reflection_row mac-host timeout -k 5 55 bash -c
+	smoke_row mac-host timeout -k 5 110 bash -c
 	co="$(main_checkout)"
 	# Each git call is checked: a failed `git status` must not read as "0 changes".
 	have="$(b="$(git -C "${co}" rev-parse --abbrev-ref HEAD 2>/dev/null)" &&

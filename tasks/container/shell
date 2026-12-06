@@ -79,7 +79,9 @@ cpp-core)
 esac
 
 tty_flags=(-i)
-if [[ -z ${cmd} && -t 0 && -t 1 ]]; then
+# A TTY whenever this shell has one, with or without a command, so interactive programs (claude, htop)
+# work; piped or non-TTY use stays -i so output and exit codes pass through unchanged.
+if [[ -t 0 && -t 1 ]]; then
 	tty_flags=(-it)
 fi
 

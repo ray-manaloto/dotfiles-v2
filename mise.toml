@@ -311,6 +311,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
 hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
 
+[doctor.checks.hub-managed-paths]
+description = "No tasks/hub/ installer writes a ~/.local/bin path that [dotfiles] manages (it would replace the managed wrapper)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py hub-managed-paths"
+hint = "Let `mise dot apply` own the path; have the hub install the pinned mise tool and verify it instead. Details: `mise run doctor:explain hub-managed-paths`."
+
 [doctor.checks.dockerignore-secret-guard]
 description = ".dockerignore excludes *.local.*, __pycache__, *.pyc, and .DS_Store from Docker build context"
 timeout = "60s"
@@ -368,6 +374,14 @@ description = "Warn-only: the last all-target (D20) lock-step sync is behind ori
 run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
+
+# Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
+# inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.
+[doctor.checks.cpp-ready-table]
+description = "Warn-only (doctor_mode in assets/ready-table-policy.json flips it to fail): the last `mise run ready:table` snapshot has a red cell (cpp26, doctor, pr:ship route or remote-control) or is older than the policy limit; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/ready_table.py doctor"
+timeout = "30s"
+hint = "Warn-only rows exit 0, so mise hides their lines: run `mise run doctor:explain cpp-ready-table` for every red cell and why, and `mise run ready:table` for the live table."
 
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
@@ -902,6 +916,12 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
+
+[doctor.checks.pc-updates-current]
+description = "pc is current (D121-D125): the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
+timeout = "60s"
+hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
 
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"

@@ -5,7 +5,7 @@ upgrade.auto_prune = true
 upgrade.prune_after = "24h"
 
 # Declared so `mise prune` and upgrade.auto_prune keep it while the hub service is stopped (#117).
-# hub:up links ~/.local/bin/ollama to this version; keep the two in step.
+# hub:up runs the ollama-hub unit from this version's install path; keep the two in step.
 [tools]
 ollama = "0.40.21"
 
@@ -48,6 +48,13 @@ source = "assets/pc/runner.json"
 owner = "root"
 group = "root"
 mode = "0600"
+
+[bootstrap.files."/etc/gha-runner/Dockerfile"]
+os = "linux"
+source = "assets/pc/gha-runner.Dockerfile"
+owner = "root"
+group = "root"
+mode = "0644"
 
 [bootstrap.files."/etc/gha-runner/toolchains-admit.sh"]
 os = "linux"
@@ -388,6 +395,49 @@ description = "Run host:reclaim once a day"
 on_boot_sec = "30min"
 on_unit_active_sec = "1d"
 unit = "host-reclaim"
+
+# Automatic pc updates (D121-D125, docs/pc-machine-bootstrap.md "pc updates"). pc has no pitchfork supervisor, so
+# systemd user timers run the three steps: an hourly relevance detector, a nightly-window runner (02:00-05:30; it
+# defers while a runner job is active and does nothing unless a relevant update is pending), and a boot-time resume
+# that finishes a run interrupted by its own reboot. All three call `mise run pc:update`, which wraps
+# `omarchy update -y` and never calls pacman.
+[bootstrap.linux.systemd.units.pc-update-detect]
+description = "Detect relevant pending pc updates (pc:update --detect)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run pc:update --detect"
+working_directory = "~/dev/dotfiles-v2"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.pc-update-detect-timer]
+description = "Run the pc update detector every hour"
+on_calendar = "*-*-* *:07:00"
+persistent = true
+unit = "pc-update-detect"
+
+[bootstrap.linux.systemd.units.pc-update-window]
+description = "Update pc in the nightly window when a relevant update is pending (pc:update --scheduled)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run pc:update --scheduled"
+working_directory = "~/dev/dotfiles-v2"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.pc-update-window-timer]
+description = "Try the pc update every 30 minutes between 02:00 and 05:30"
+on_calendar = "*-*-* 02..05:00/30:00"
+unit = "pc-update-window"
+
+[bootstrap.linux.systemd.units.pc-update-resume]
+description = "Finish a pc update run after its reboot (pc:update --resume)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run pc:update --resume"
+working_directory = "~/dev/dotfiles-v2"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = ["default.target"]
 
 # Daily cold-data offload to Google Drive (copy-only on pc, docs/offload.md).
 [bootstrap.linux.systemd.units.drive-offload]
