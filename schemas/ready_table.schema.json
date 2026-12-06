@@ -134,6 +134,15 @@
         },
         "rc": {
           "type": "integer"
+        },
+        "script_head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "cpp:smoke only: HEAD of the checkout whose scripts the run executed (the caller), recorded apart from `head` (the target's checkout)."
+        },
+        "script_clean": {
+          "type": "boolean",
+          "description": "cpp:smoke only: the caller's tasks/cpp scripts matched script_head (no local edits) when the run started."
         }
       }
     },

@@ -52,6 +52,10 @@ def test_sync_gemini_reads_positive_global_conf_d_declarations(
         REPO_ROOT / "unix/home/.config/mise/lib/mise_config_files.py",
         mise_lib / "mise_config_files.py",
     )
+    shutil.copy2(
+        REPO_ROOT / "unix/home/.config/mise/lib/gemini_legacy_skills.py",
+        mise_lib / "gemini_legacy_skills.py",
+    )
     gemini_config = repo / "unix/home/.gemini/config"
     gemini_config.mkdir(parents=True)
     (gemini_config / "hooks.json").write_text("{}\n", encoding="utf-8")

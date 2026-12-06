@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,6 +47,10 @@ def receipt(**kw) -> dict:
         "rc": 0,
     }
     return {**base, **kw}
+
+
+def smoke_receipt(**kw) -> dict:
+    return receipt(**{"script_head": HEAD, "script_clean": True, **kw})
 
 
 def test_remote_control_ignores_wrappers_and_other_executables():
@@ -138,11 +143,25 @@ def test_reach_cell():
         ("host", {}, None, "error"),
         ("host", {"dotfiles_head": HEAD}, None, "missing"),
         ("vm", {"dotfiles_head": "b" * 40}, receipt(), "stale"),
-        ("container", {"dotfiles_head": HEAD}, receipt(), "ok"),
+        ("container", {"dotfiles_head": HEAD}, smoke_receipt(), "ok"),
+        # The smoke runs the caller's scripts: a receipt is red unless they were the target's commit, unedited.
+        ("container", {"dotfiles_head": HEAD}, receipt(), "stale"),
+        (
+            "container",
+            {"dotfiles_head": HEAD},
+            smoke_receipt(script_head="c" * 40),
+            "stale",
+        ),
+        (
+            "container",
+            {"dotfiles_head": HEAD},
+            smoke_receipt(script_clean=False),
+            "stale",
+        ),
         (
             "host",
             {"dotfiles_head": HEAD},
-            receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
+            smoke_receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
             "fail",
         ),
         ("project", {"presets": "no"}, None, "exempt"),
@@ -270,8 +289,101 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
         and stored["head"] == HEAD
         and stored["steps"] == [{"id": "pin", "passed": True}]
     )
-    accept = calls[-1]
+    accept = next(c for c in calls if "cpp:guest-accept" in c)
     assert "--no-sync" in accept and accept[accept.index("--preset") + 1] == "dev"
+
+
+def refresh_env(monkeypatch, tmp_path, heads, sync):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt.ls, "discover_proj", lambda: (["proj-x"], ""))
+    it = iter(heads)
+
+    def fake_run(argv, stdin=None, timeout=0):
+        if argv[-1] == "HEAD":
+            return 0, next(it) + "\n", ""
+        return 0, "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: proj-x READY\n", ""
+
+    monkeypatch.setattr(rt, "run", fake_run)
+    return SimpleNamespace(
+        refresh="proj-x", root=str(ROOT), preset="dev", shipkit="/sk", sync=sync
+    )
+
+
+def stored_receipt(tmp_path):
+    return json.loads(
+        (tmp_path / "dotfiles-v2/ready-table/receipts/proj-x.json").read_text()
+    )
+
+
+def test_refresh_records_the_sha_read_after_a_stable_sync(monkeypatch, tmp_path):
+    after = "b" * 40
+    args = refresh_env(monkeypatch, tmp_path, [HEAD, after, after], True)
+    assert rt.cmd_refresh(args) == 0
+    assert stored_receipt(tmp_path)["head"] == after
+
+
+def test_refresh_head_that_moves_is_stale_and_never_ready(monkeypatch, tmp_path):
+    after = "b" * 40
+    args = refresh_env(monkeypatch, tmp_path, [HEAD, after], False)
+    assert rt.cmd_refresh(args) == 1
+    got = stored_receipt(tmp_path)
+    assert got["head"] == HEAD and got["ready"] is False
+    facts = {"presets": "yes", "project_head": after}
+    assert rt.cpp_cell("project", facts, got, NOW, 24 * 10**6)["state"] == "stale"
+
+
+def test_second_refresh_of_one_target_is_refused(monkeypatch, tmp_path):
+    import fcntl
+
+    args = refresh_env(monkeypatch, tmp_path, [HEAD, HEAD], False)
+    lock_dir = tmp_path / "dotfiles-v2/ready-table/locks"
+    lock_dir.mkdir(parents=True)
+    with open(lock_dir / "proj-x.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert rt.cmd_refresh(args) == 2
+
+
+def test_wrong_shape_presets_give_no_preset_not_a_traceback():
+    for text in ("[]", '"x"', "null", '{"configurePresets": {"a": 1}}', "{"):
+        assert rt.first_configure_preset(text) is None
+    assert rt.first_configure_preset('{"configurePresets":[{"name":"dev"}]}') == "dev"
+
+
+def test_guest_argv_probe_never_prints_a_credential(tmp_path):
+    import subprocess
+
+    secret = "ghp_" + "NOTAREALTOKEN123"
+    procs = {
+        "11": ["claude", "--rc", "--name", "real-tab"],
+        "12": ["curl", "-H", f"Authorization: Bearer {secret}", "https://x"],
+        "13": ["claude", "-p", f"use {secret} and --rc", "--name", secret + " x"],
+        "14": ["/usr/bin/claude", f"--remote-control={secret}"],
+    }
+    for pid, argv in procs.items():
+        d = tmp_path / pid
+        d.mkdir()
+        (d / "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", rt.ARGV_PY],
+        env={"ARGV_PROC": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert secret not in done.stdout and "curl" not in done.stdout
+    assert done.stdout.splitlines()[-1] == "probe:ok"
+    lines = done.stdout.splitlines()[:-1]
+    assert sorted(rt.remote_control_sessions(lines)) == [
+        "real-tab",
+        "registered",
+        "registered",
+    ] or sorted(rt.remote_control_sessions(lines)) == ["real-tab", "registered"]
+
+
+def test_remote_control_subcommand_only_at_argv_position_one():
+    assert rt.remote_control_sessions(["claude -p remote-control"]) == []
+    assert rt.remote_control_sessions(["claude remote-control"]) == ["registered"]
 
 
 def test_doctor_row_modes(tmp_path, monkeypatch):
@@ -427,6 +539,9 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
         (tmp_path / "dotfiles-v2/ready-table/receipts/pc.json").read_text()
     )
     assert stored["head"] == HEAD and stored["ready"] is False
+    # The caller's scripts are recorded apart from the target's head.
+    assert re.fullmatch("[0-9a-f]{40}", stored["script_head"])
+    assert isinstance(stored["script_clean"], bool)
     assert stored["steps"] == [
         {"id": "reflection", "passed": True},
         {"id": "gcc", "passed": False},

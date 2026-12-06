@@ -151,6 +151,14 @@ class ReadyCppReceipt(BaseModel):
     cpp:guest-accept printed READY and exited 0.
     """
     rc: StrictInt
+    script_head: Annotated[StrictStr | None, Field(pattern="^[0-9a-f]{40}$")] = None
+    """
+    cpp:smoke only: HEAD of the checkout whose scripts the run executed (the caller), recorded apart from `head` (the target's checkout).
+    """
+    script_clean: StrictBool | None = None
+    """
+    cpp:smoke only: the caller's tasks/cpp scripts matched script_head (no local edits) when the run started.
+    """
 
 
 class ReadyTableTotals(BaseModel):

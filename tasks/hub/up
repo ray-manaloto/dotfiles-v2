@@ -224,7 +224,9 @@ if [[ -z ${mac_ssh} ]]; then
 		echo "hub:up: no --mac-ssh given and no Mac entry yet; wiring the hub:mac-pull-key alias ${mac_ssh}" >&2
 	fi
 fi
-printf -v bins_cmd 'env REMOTE_HOME=%q MAC_SSH=%q MAC_INTERVAL=%q HUB_REMOTE_B64=%q /bin/bash -euo pipefail' "${remote_home}" "${mac_ssh}" "${mac_interval}" "${hub_remote_b64}"
+# Ollama pin (loopback embeddings server for AgentsView semantic search); keep in step with config.pc.toml.
+ollama_ver="0.40.21"
+printf -v bins_cmd 'env REMOTE_HOME=%q MAC_SSH=%q MAC_INTERVAL=%q HUB_REMOTE_B64=%q OLLAMA_VER=%q /bin/bash -euo pipefail' "${remote_home}" "${mac_ssh}" "${mac_interval}" "${hub_remote_b64}" "${ollama_ver}"
 ssh -o BatchMode=yes "${host}" "${bins_cmd}" <<'REMOTE_BINS'
 qmd_prefix="${REMOTE_HOME}/.local/share/pc-hub/qmd"
 qmd_bin="${qmd_prefix}/node_modules/.bin/qmd"
@@ -247,29 +249,22 @@ mise_floor_guard() {
 }
 mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up
 # mise-floor-guard:end
-# codebase-memory-mcp is mise-installed (pc is linux-amd64 with no global mise config, so the portable asset is pinned
-# inline; mise verifies the GitHub release attestation, replacing the old hand-pinned sha256). The CLI-only
-# ~/.local/bin entry is a COPY of the binary, not a link: with no config tracking the install, a later
-# `mise prune` would otherwise dangle a link. A regular file left by the old tarball install is simply replaced.
+# codebase-memory-mcp is mise-installed (pc is linux-amd64, so the portable asset is pinned inline; mise verifies
+# the GitHub release attestation). The global mise config declares the same tool, so ~/.local/share/mise/shims
+# serves it: hub:up leaves nothing in ~/.local/bin, which would shadow the shim (mise-doctor-clean warns on that).
 cbm_ver="0.12.1"
-cbm_bin="${REMOTE_HOME}/.local/bin/codebase-memory-mcp"
-cbm_ldd=""
-cbm_out=""
-if [[ -x ${cbm_bin} ]]; then
-	cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"
-	cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"
+MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}" >/dev/null
+cbm_dir="$(mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}")"
+cbm_out="$( ("${cbm_dir}/codebase-memory-mcp" --version) 2>/dev/null || true)"
+if [[ ! -x "${cbm_dir}/codebase-memory-mcp" ]] || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
+	echo "hub:up: missing or wrong-version codebase-memory-mcp binary in ${cbm_dir}" >&2
+	exit 1
 fi
-# Replace a missing, dynamically linked (non-portable) or wrong-version binary.
-if [[ ! -x ${cbm_bin} ]] || ! grep -Eq "not a dynamic|statically linked" <<<"${cbm_ldd}" || ! grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then
-	MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}" >/dev/null
-	cbm_dir="$(mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}")"
-	if [[ ! -x "${cbm_dir}/codebase-memory-mcp" ]]; then
-		echo "hub:up: missing codebase-memory-mcp binary in ${cbm_dir}" >&2
-		exit 1
-	fi
-	mkdir -p "${REMOTE_HOME}/.local/bin"
-	install -m 0755 "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}.new"
-	mv -f "${cbm_bin}.new" "${cbm_bin}"
+# Retire the copy an older hub:up left in ~/.local/bin (soft delete, never rm).
+stale_trash="${REMOTE_HOME}/.local/share/Trash/files"
+if [[ -e ${REMOTE_HOME}/.local/bin/codebase-memory-mcp || -L ${REMOTE_HOME}/.local/bin/codebase-memory-mcp ]]; then
+	mkdir -p "${stale_trash}"
+	mv "${REMOTE_HOME}/.local/bin/codebase-memory-mcp" "${stale_trash}/codebase-memory-mcp.hub-up-$(date +%Y%m%dT%H%M%S)"
 fi
 av_ver="0.49.1"
 av_bin="${REMOTE_HOME}/.local/bin/agentsview"
@@ -306,16 +301,12 @@ if [[ ${av_actual} != ${av_expected} ]] ||
 	exit 1
 fi
 # Ollama (loopback embeddings server for AgentsView semantic search). The release tarball
-# ships lib/ollama/cuda_* beside bin/ollama, so link the binary in place rather than copying it.
-ollama_ver="0.40.21"
-if [[ $(readlink "${REMOTE_HOME}/.local/bin/ollama" 2>/dev/null) != */ollama/${ollama_ver}/bin/ollama ]]; then
-	MISE_YES=1 mise -C "${REMOTE_HOME}" install "ollama@${ollama_ver}" >/dev/null
-	ollama_dir="$(mise -C "${REMOTE_HOME}" where "ollama@${ollama_ver}")"
-	if [[ ! -x "${ollama_dir}/bin/ollama" || ! -d "${ollama_dir}/lib/ollama" ]]; then
-		echo "hub:up: missing ollama binary or lib/ollama in ${ollama_dir}" >&2
-		exit 1
-	fi
-	ln -sfn "${ollama_dir}/bin/ollama" "${REMOTE_HOME}/.local/bin/ollama"
+# ships lib/ollama/cuda_* beside bin/ollama, so the unit runs the binary in place from the mise install path.
+MISE_YES=1 mise -C "${REMOTE_HOME}" install "ollama@${OLLAMA_VER}" >/dev/null
+ollama_dir="$(mise -C "${REMOTE_HOME}" where "ollama@${OLLAMA_VER}")"
+if [[ ! -x "${ollama_dir}/bin/ollama" || ! -d "${ollama_dir}/lib/ollama" ]]; then
+	echo "hub:up: missing ollama binary or lib/ollama in ${ollama_dir}" >&2
+	exit 1
 fi
 mkdir -p "${REMOTE_HOME}/.local/share/pc-hub/ollama/models"
 board_prefix="${REMOTE_HOME}/.local/share/pc-hub/board"
@@ -358,6 +349,7 @@ if [[ ${skip_systemd} != "true" ]]; then
 	node_bin="$(ssh -o BatchMode=yes "${host}" 'command -v node || command -v /usr/bin/node')"
 	av_bin="$(ssh -o BatchMode=yes "${host}" 'if [[ -x "$HOME/.local/bin/agentsview" ]]; then printf "%s/.local/bin/agentsview" "$HOME"; else command -v agentsview || printf "%s/.local/bin/agentsview" "$HOME"; fi')"
 	qmd_bin="${remote_home}/.local/bin/qmd"
+	ollama_bin="$(ssh -o BatchMode=yes "${host}" "mise -C \"\$HOME\" where ollama@${ollama_ver}")/bin/ollama"
 	# Always stage this checkout's server.mjs: pc's own ~/.config/mise checkout can lag main.
 	board_mjs="${state_dir}/board/server.mjs"
 	ssh -o BatchMode=yes "${host}" "mkdir -p '${state_dir}/board'"
@@ -372,19 +364,27 @@ if [[ ${skip_systemd} != "true" ]]; then
 		--agentsview-bin "${av_bin}" \
 		--qmd-bin "${qmd_bin}" \
 		--board-server-mjs "${board_mjs}" \
-		--ollama-bin "${remote_home}/.local/bin/ollama" \
+		--ollama-bin "${ollama_bin}" \
 		--out-dir "${units_dir_tmp}"
 	ssh -o BatchMode=yes "${host}" "mkdir -p '${remote_home}/.config/systemd/user'"
 	COPYFILE_DISABLE=1 tar -C "${units_dir_tmp}" -cf - . | ssh -o BatchMode=yes "${host}" "tar -C '${remote_home}/.config/systemd/user' -xf - && find '${remote_home}/.config/systemd/user' -maxdepth 1 -name '._dev.mise.*.service' -type f -delete"
 	# Ollama restarts only when its unit file or binary changed (or it is down), so a long embedding
 	# build that is streaming requests to it is not interrupted by a routine hub:up.
 	ssh -o BatchMode=yes "${host}" /bin/bash -euo pipefail <<'REMOTE_UNITS'
+# Retire the ollama link an older hub:up left in ~/.local/bin (it shadows the mise shim); only a link
+# into a mise install is ours, anything else stays. The units
+# just uploaded no longer point at it, so this is safe now (soft delete, never rm).
+if [[ -L ${HOME}/.local/bin/ollama && "$(readlink "${HOME}/.local/bin/ollama")" == */installs/ollama/* ]]; then
+	mkdir -p "${HOME}/.local/share/Trash/files"
+	mv "${HOME}/.local/bin/ollama" "${HOME}/.local/share/Trash/files/ollama.hub-up-$(date +%Y%m%dT%H%M%S)"
+fi
 systemctl --user daemon-reload
 systemctl --user enable --now dev.mise.vercel-board.service dev.mise.agentsview-hub.service dev.mise.qmd-hub.service dev.mise.ollama-hub.service
 systemctl --user restart dev.mise.vercel-board.service dev.mise.agentsview-hub.service dev.mise.qmd-hub.service
 unit="${HOME}/.config/systemd/user/dev.mise.ollama-hub.service"
 stamp="${HOME}/.local/state/pc-hub/ollama-hub.stamp"
-want="$(sha256sum "${unit}" | cut -d' ' -f1) $(readlink -f "${HOME}/.local/bin/ollama")"
+exec_bin="$(sed -n 's/^ExecStart=\(.*\) serve$/\1/p' "${unit}")"
+want="$(sha256sum "${unit}" | cut -d' ' -f1) $(readlink -f "${exec_bin}")"
 if [[ "$(cat "${stamp}" 2>/dev/null)" == "${want}" ]] && systemctl --user is-active --quiet dev.mise.ollama-hub.service; then
 	echo "hub:up: ollama-hub unchanged, not restarted"
 else
