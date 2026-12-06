@@ -208,7 +208,7 @@ USER 1000:1000
 # `postinstall` hook tasks (bootstrap:skills, host:harden-bins), `bootstrap:*` and what they source.
 # Keep this list narrow so a merge that touches nothing here does not rebuild the image
 # (tests/test_dockerfile_phase1b_inputs.py guards it). `unix/home/.config/mise/` stays out on purpose.
-COPY --chown=1000:1000 unix/home/.config/mise/config.toml unix/home/.config/mise/config.container.toml unix/home/.config/mise/config.linux.toml unix/home/.config/mise/miserc.toml unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.container.lock /tmp/phase1b/
+COPY --chown=1000:1000 unix/home/.config/mise/config.toml unix/home/.config/mise/config.container.toml unix/home/.config/mise/config.linux.toml unix/home/.config/mise/miserc.toml unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.container.lock unix/home/.config/mise/mise.linux.lock /tmp/phase1b/
 COPY --chown=1000:1000 unix/home/.config/mise/locks/ /tmp/phase1b/locks/
 COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py /tmp/phase1b/lib/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/

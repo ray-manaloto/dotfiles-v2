@@ -54,7 +54,7 @@
         },
         "cpp": {
           "$ref": "#/$defs/ReadyCell",
-          "description": "(a) the D45 C++26 readiness checks, from the stored cpp:guest-accept receipt."
+          "description": "(a) C++26 readiness, from the stored cpp:guest-accept or cpp:smoke receipt."
         },
         "doctor": {
           "$ref": "#/$defs/ReadyCell",
@@ -76,7 +76,7 @@
     },
     "ReadyStep": {
       "type": "object",
-      "description": "One verdict line printed by cpp:guest-accept.",
+      "description": "One verdict line printed by cpp:guest-accept or cpp:smoke.",
       "additionalProperties": false,
       "required": ["id", "passed"],
       "properties": {
@@ -91,7 +91,7 @@
     },
     "ReadyCppReceipt": {
       "type": "object",
-      "description": "Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept, read back by later tables with its age.",
+      "description": "Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept (project guests) or cpp:smoke (mac, pc, vm, ctr-pc), read back by later tables with its age.",
       "additionalProperties": false,
       "required": [
         "version",
@@ -134,6 +134,15 @@
         },
         "rc": {
           "type": "integer"
+        },
+        "script_head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "cpp:smoke only: HEAD of the checkout whose scripts the run executed (the caller), recorded apart from `head` (the target's checkout)."
+        },
+        "script_clean": {
+          "type": "boolean",
+          "description": "cpp:smoke only: the caller's tasks/cpp scripts matched script_head (no local edits) when the run started."
         }
       }
     },
