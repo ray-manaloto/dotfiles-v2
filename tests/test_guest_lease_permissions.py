@@ -23,6 +23,9 @@ DECLARED = {
     "pull_requests": "write",
     "workflows": "write",
     "issues": "read",
+    "actions": "read",
+    "checks": "read",
+    "statuses": "read",
 }
 INSTALLATION = {**DECLARED, "metadata": "read"}
 # Split so secret scanners never see a token-shaped literal.
@@ -47,13 +50,13 @@ def test_static_accepts_identical_tables_and_names_drift() -> None:
     drifted = {
         "gh-dotfiles-v2": _lease(DECLARED),
         "gh-kb": _lease(
-            {**DECLARED, "actions": "read", "issues": "write"}, duration="2h"
+            {**DECLARED, "administration": "read", "issues": "write"}, duration="2h"
         ),
         "gh-old": _lease({k: v for k, v in DECLARED.items() if k != "issues"}),
     }
     errors = "\n".join(glp.check_static(drifted))
     assert "[leases.gh-kb] duration = '2h'" in errors
-    assert "[leases.gh-kb.permissions] extra actions = 'read'" in errors
+    assert "[leases.gh-kb.permissions] extra administration = 'read'" in errors
     assert "[leases.gh-kb.permissions] issues = 'write' (expected 'read')" in errors
     assert "[leases.gh-old.permissions] missing issues = 'read'" in errors
 
@@ -79,7 +82,7 @@ def test_layers_flag_each_disagreement() -> None:
     assert len(dropped) == 1 and "(b) the installation grants issues=read" in dropped[0]
     # (c) the App changed but the installation has not accepted: a Review request is pending.
     pending = glp.check_layers(
-        DECLARED, INSTALLATION, {**INSTALLATION, "checks": "read"}, "7"
+        DECLARED, INSTALLATION, {**INSTALLATION, "pages": "read"}, "7"
     )
     assert len(pending) == 1 and "(c)" in pending[0]
     assert "settings/installations/7" in pending[0]
@@ -122,17 +125,18 @@ def test_guests_need_a_matching_sidecar_and_a_working_token(tmp_path: Path) -> N
     assert "proj-missing: no readable gh-token.permissions.json" in text
     assert "proj-stale: the last mint requested a different set" in text
     assert (
-        "proj-blocked: its own token reads ray-manaloto/blocked issues with HTTP 403"
+        "proj-blocked: its own token reads ray-manaloto/blocked with issues HTTP 403, actions HTTP 403"
         in text
     )
     assert (
         "proj-wrong: gh-token.permissions.json does not describe lease gh-wrong" in text
     )
     # Only guests whose sidecar matches are probed, each with its own token.
-    assert sorted(u for u, _ in seen) == [
-        "https://api.github.com/repos/ray-manaloto/blocked/issues?per_page=1",
-        "https://api.github.com/repos/ray-manaloto/good/issues?per_page=1",
-    ]
+    assert sorted(u for u, _ in seen) == sorted(
+        f"https://api.github.com/repos/ray-manaloto/{repo}/{path}"
+        for repo in ("blocked", "good")
+        for path in glp.PROBES.values()
+    )
     assert {t for _, t in seen} == {FAKE_TOKEN}
     assert FAKE_TOKEN not in text
 

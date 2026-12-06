@@ -1,5 +1,5 @@
 #:schema https://fnox.jdx.dev/schema.json
-# Known-bad canary: one guest lease lacks issues = "read".
+# Known-bad canary: one guest lease lacks issues = "read" that the reference lease grants.
 
 [leases.gh-dotfiles-v2]
 type = "github-app"
@@ -12,6 +12,9 @@ duration = "1h"
 [leases.gh-dotfiles-v2.permissions]
 contents = "write"
 issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
 
 [leases.gh-two]
 type = "github-app"
@@ -23,3 +26,6 @@ duration = "1h"
 
 [leases.gh-two.permissions]
 contents = "write"
+actions = "read"
+checks = "read"
+statuses = "read"

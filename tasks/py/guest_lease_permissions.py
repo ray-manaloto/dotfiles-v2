@@ -5,13 +5,13 @@ asks for more than the installation grants. Three layers must therefore agree: t
 installation (accepted by an org owner), and the per-lease tables in unix/home/.config/fnox/agents.toml.
 
 - `static` (mise doctor project, offline): every `[leases.gh-*]` has the reference lease's app_id, installation_id
-  and duration and the same permissions table, which grants at least issues=read (lead ruling 2026-12-06).
+  and duration and the same permissions table, which grants at least REQUIRED (lead rulings 2026-12-06).
 - `live` (mise run doctor:online, needs an org-owner gh login for the installation layer):
   (a) the declared set asks for no more than the installation grants (else every mint fails with 422);
   (b) the installation grants nothing the declared set omits (else the grant is silently dropped);
   (c) the App's permissions equal the installation's (else a Review request is pending);
   (d) each registered guest's gh-token.permissions.json (written by agents:secrets-write after a successful mint)
-      equals the declared set, and the guest's own token reads issues (HTTP 200).
+      equals the declared set, and the guest's own token reads each PROBES endpoint (HTTP 200).
 Tokens are read from files and sent only in a request header; nothing here prints a token or a pattern.
 """
 
@@ -29,7 +29,15 @@ from pathlib import Path
 
 CONFIG_REL = "unix/home/.config/fnox/agents.toml"
 REFERENCE_LEASE = "gh-dotfiles-v2"
-REQUIRED = {"issues": "read"}
+# Lead rulings 2026-12-06: guests read issues, and the Actions runs, check runs and commit statuses pr:ship waits on.
+REQUIRED = {"issues": "read", "actions": "read", "checks": "read", "statuses": "read"}
+# One real read per required capability, made with each guest's own token (path under repos/<owner>/<repo>/).
+PROBES = {
+    "issues": "issues?per_page=1",
+    "actions": "actions/runs?per_page=1",
+    "checks": "commits/HEAD/check-runs?per_page=1",
+    "statuses": "commits/HEAD/status",
+}
 SAME_FIELDS = ("type", "app_id", "installation_id", "env_var", "duration")
 APP_SLUG = "ray-manaloto-agents"
 ORG = "ray-manaloto"
@@ -132,7 +140,7 @@ def check_layers(
 def check_guests(
     state: Path, declared: dict, fetch: Fetch
 ) -> tuple[list[str], list[str]]:
-    """(d) Every registered guest's sidecar equals the declared set, and its own token reads issues."""
+    """(d) Every registered guest's sidecar equals the declared set, and its own token reads each probe."""
     errors: list[str] = []
     passed: list[str] = []
     if not state.is_dir():
@@ -173,7 +181,8 @@ def check_guests(
                 f"the host's agents.toml lags the repo, or rerun agents:secrets-write --only {reg.name} --force"
             )
             continue
-        if "issues" in declared:
+        probes = [(k, p) for k, p in PROBES.items() if k in declared]
+        if probes:
             try:
                 token = (reg / "gh-token").read_text(encoding="utf-8").strip()
             except OSError as exc:
@@ -181,12 +190,15 @@ def check_guests(
                     f"{LABEL}: (d) {reg.name}: cannot read gh-token ({type(exc).__name__})"
                 )
                 continue
-            code = fetch(
-                f"https://api.github.com/repos/{repo}/issues?per_page=1", token
-            )
-            if code != 200:
+            failed = [
+                f"{key} HTTP {code}"
+                for key, path in probes
+                if (code := fetch(f"https://api.github.com/repos/{repo}/{path}", token))
+                != 200
+            ]
+            if failed:
                 errors.append(
-                    f"{LABEL}: (d) {reg.name}: its own token reads {repo} issues with HTTP {code} (expected 200)"
+                    f"{LABEL}: (d) {reg.name}: its own token reads {repo} with {', '.join(failed)} (expected 200)"
                 )
                 continue
         passed.append(reg.name)
@@ -287,7 +299,7 @@ def run_live(
         sys.stderr.write("\n".join(errors) + "\n")
         return 1
     guests = (
-        f"{len(passed)} registered guest(s) mint and read issues"
+        f"{len(passed)} registered guest(s) mint and read with their own tokens"
         if passed
         else "no registered guests here"
     )
@@ -320,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.write("\n".join(errors) + "\n")
             return 1
         sys.stdout.write(
-            f"{LABEL}: {len(leases)} guest leases grant the same permissions, including issues=read\n"
+            f"{LABEL}: {len(leases)} guest leases grant the same permissions, including issues, actions, checks and statuses read\n"
         )
         return 0
     config = args.config or Path(__file__).resolve().parents[2] / CONFIG_REL
