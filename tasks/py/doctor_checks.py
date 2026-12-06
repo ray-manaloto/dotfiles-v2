@@ -1769,7 +1769,7 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
 
 _HUB_WRITER_RE = re.compile(
     r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
-    r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s-[oO]\b|\bof="
+    r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s(?:-[oO]|--output(?:-document)?)\b|\bof="
     r"|>>?\s*[\"']?(?:\S*\.local/bin/|\$)"
 )
 

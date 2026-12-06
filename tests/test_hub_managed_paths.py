@@ -39,10 +39,16 @@ def test_literal_and_aliased_writes_fail(tmp_path: Path) -> None:
         'ln -sfn "${a}" "${HOME}/.local/bin/vb"\n'
         'cat "${a}" > "${vb_bin}"\n'
         'curl -o "${vb_bin}" https://example.invalid/vb\n'
+        'curl --output "${vb_bin}" https://example.invalid/vb\n'
         '# ln -sfn "${a}" "${HOME}/.local/bin/vb"\n'
     )
     errors = _check(_repo(tmp_path, script))
-    assert [e.split(" writes")[0].rsplit(":", 1)[1] for e in errors] == ["2", "3", "4"]
+    assert [e.split(" writes")[0].rsplit(":", 1)[1] for e in errors] == [
+        "2",
+        "3",
+        "4",
+        "5",
+    ]
 
 
 def test_degraded_input_fails_closed(tmp_path: Path) -> None:
