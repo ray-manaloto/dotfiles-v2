@@ -1,15 +1,24 @@
-"""Fail on a nested `mise run` in launcher-run code that does not name the trusted root.
+"""Fail on a `mise` call in launcher-run code that could run a task without naming the trusted root.
 
 `~/.local/bin/dotfiles-sanctioned` runs a sanctioned task from a pinned, verified export of origin/main. A task the
-launcher runs has its working directory in the caller's worktree (`[task_config] dir`), so a bare nested
-`mise run <task>` would resolve <task> from that worktree, which the agent being confined can edit. Every nested call
-therefore pins the root explicitly: `mise -C <root> run <task>` (Python: `["mise", "-C", root, "run", ...]`, normally
-through `pr_finish.mise_run`). This replaces the old `libexec/sanctioned/mise` PATH shim (LR6): the call sites are pinned
-by construction and this step keeps them pinned.
+launcher runs has its working directory in the caller's worktree (`[task_config] dir`), so a nested `mise run <task>`
+(or the implicit `mise <task>`, or `mise -y run <task>`) would resolve <task> from that worktree, which the agent being
+confined can edit. Every nested call therefore pins the root first: `mise -C <root> ...` (Python:
+`["mise", "-C", root, ...]`, normally through `pr_finish.mise_run`). This replaces the old `libexec/sanctioned/mise`
+PATH shim (LR6): the call sites are pinned by construction and this step keeps them pinned.
 
-Python files: a list literal `"mise", "run"` (any whitespace between the two items) is unpinned.
-Shell files: a command-position `mise run` or `mise r` (at line start, after `exec`, `;`, `&&`, `||`, `|`, `$(` or env
-assignments) outside a comment is unpinned.
+The rule is an allowlist, so new spellings fail closed: a `mise` call passes only when its first argument is `-C` /
+`--cd` or a subcommand that never runs a task (`which`, `doctor`, `deps`, ...). Everything else (`run`, `r`, a task
+name, a global flag such as `-y` or `--env` before the subcommand) is flagged.
+
+- Python: a list literal whose first item is the string `"mise"` (or a path ending in `/mise`), and a `"mise", "run"`
+  pair anywhere in a list (a payload after `--`).
+- Shell: a `mise` word (a bare `mise`, a path ending in `/mise`, or `${MISE...}`) in command position: at line start
+  or after `;`, `&`, `|`, `(`, `!`, `$(`, a backtick, env assignments, or a prefix command (`exec`, `command`, `env`,
+  `time`, `nohup`, `sudo`, `xargs`, `timeout N`, `if`, `then`, `do`, ...), outside a comment.
+
+Known limits: a Python list that starts with a variable naming mise, and `subprocess` strings with `shell=True`, are
+not followed; launcher-run code uses neither.
 
 Usage: sanctioned_pinned_mise_lint.py <file>...
 """
@@ -20,11 +29,42 @@ import re
 import sys
 from pathlib import Path
 
-PY_UNPINNED = re.compile(r"""["']mise["']\s*,\s*["'](?:run|r)["']""")
-SH_UNPINNED = re.compile(
-    r"""(?:^|[;&|(]\s*|\bexec\s+|\$\(\s*)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\S*/)?mise\s+(?:run|r)\b"""
+SAFE_SUBCOMMANDS = frozenset(
+    {
+        "-C",
+        "--cd",
+        "which",
+        "where",
+        "doctor",
+        "deps",
+        "ls",
+        "ls-remote",
+        "current",
+        "env",
+        "settings",
+        "config",
+        "trust",
+        "version",
+        "--version",
+        "-v",
+        "help",
+        "--help",
+        "tasks",
+        "registry",
+        "outdated",
+        "fmt",
+    }
 )
-HINT = "pin the trusted root: `mise -C <root> run <task>` (Python: pr_finish.mise_run)"
+PY_MISE_LIST = re.compile(
+    r"""\[\s*(?P<m>["'](?:[^"'\s]*/)?mise["'])\s*(?:,\s*["']([^"']*)["'])?"""
+)
+# `"mise", "run"` anywhere in a list (a payload after `--`, as in the launcher's gate:slot argv).
+PY_MISE_RUN = re.compile(r"""["'](?:[^"'\s]*/)?mise["']\s*,\s*["'](?:run|r)["']""")
+SH_MISE = re.compile(
+    r"""(?:^|[;&|(!`]\s*|\$\(\s*|\b(?:exec|command|env|time|nohup|sudo|xargs|then|else|do|if|elif|while|until)\s+"""
+    r"""|\btimeout\s+\S+\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"?(?:\$\{MISE[^}\s]*\}|[^\s=;&|()"'`]*/mise|mise)"?(?:\s+(\S+)|\s*$)"""
+)
+HINT = "name the trusted root first: `mise -C <root> run <task>` (Python: pr_finish.mise_run)"
 
 
 def is_python(path: Path, text: str) -> bool:
@@ -32,20 +72,29 @@ def is_python(path: Path, text: str) -> bool:
     return path.suffix == ".py" or (first.startswith("#!") and "python" in first)
 
 
+def unsafe(first_arg: str | None) -> bool:
+    return first_arg is None or first_arg.strip("'\"") not in SAFE_SUBCOMMANDS
+
+
 def scan(path: Path, name: str) -> list[str]:
     text = path.read_text(errors="replace")
     out = []
     if is_python(path, text):
-        for hit in PY_UNPINNED.finditer(text):
-            line = text.count("\n", 0, hit.start()) + 1
-            out.append(f"{name}:{line}: unpinned nested `mise run`; {HINT}")
-        return out
+        starts = {
+            hit.start("m")
+            for hit in PY_MISE_LIST.finditer(text)
+            if unsafe(hit.group(2))
+        } | {hit.start() for hit in PY_MISE_RUN.finditer(text)}
+        lines = sorted({text.count("\n", 0, start) + 1 for start in starts})
+        return [f"{name}:{line}: unpinned nested `mise` call; {HINT}" for line in lines]
     for number, line in enumerate(text.splitlines(), 1):
         code = line.lstrip()
         if code.startswith("#"):
             continue
-        if SH_UNPINNED.search(code):
-            out.append(f"{name}:{number}: unpinned nested `mise run`; {HINT}")
+        for hit in SH_MISE.finditer(code):
+            if unsafe(hit.group(1)):
+                out.append(f"{name}:{number}: unpinned nested `mise` call; {HINT}")
+                break
     return out
 
 

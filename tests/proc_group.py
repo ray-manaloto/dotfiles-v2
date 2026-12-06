@@ -32,6 +32,8 @@ def run_in_group(
     **kwargs,
 ) -> subprocess.CompletedProcess:
     """`subprocess.run(argv, capture_output=True, check=False)` in a new session whose group is always killed."""
+    if input is not None and "stdin" in kwargs:
+        raise ValueError("stdin and input arguments may not both be used.")
     stdin = (
         subprocess.PIPE
         if input is not None
@@ -50,7 +52,9 @@ def run_in_group(
             out, err = proc.communicate(input, timeout=timeout)
         except subprocess.TimeoutExpired:
             kill_group(proc.pid)
-            proc.communicate()
+            # Bounded: a descendant that left the group (setsid) may still hold the pipes.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=10)
             raise
         finally:
             kill_group(proc.pid)

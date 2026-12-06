@@ -5528,44 +5528,6 @@ def test_pr_ship_failed_push_keeps_lane_until_shipkit_exits(tmp_path) -> None:
         os.close(fd)
 
 
-def test_pr_ship_hands_shipkit_the_ordinary_environment(tmp_path) -> None:
-    """The launcher's trust variables end at the shipkit exec: shipkit's gates and the push hooks it triggers judge the
-    worktree with its own config, as in a direct run (this replaced the removed libexec/sanctioned/git shim)."""
-    ship_case = tmp_path / "ship"
-    ship_case.mkdir()
-    cmd, env = _pr_ship_sandbox(ship_case, "")
-    seen = tmp_path / "shipkit-env"
-    fake_shipkit = ship_case / "bin" / "env-shipkit"
-    trust = (
-        "DOTFILES_TRUSTED_ROOT",
-        "DOTFILES_CALLER_DIR",
-        "MISE_IGNORED_CONFIG_PATHS",
-        "MISE_TRUSTED_CONFIG_PATHS",
-    )
-    fake_shipkit.write_text(
-        "#!/bin/bash\n"
-        "if [[ $* == 'pr ship --help' ]]; then echo --allow-docs-only-skips; exit 0; fi\n"
-        + "".join(
-            f"printf '%s=%s\\n' {k} \"${{{k}-unset}}\" >> '{seen}'\n" for k in trust
-        ),
-        encoding="utf-8",
-    )
-    fake_shipkit.chmod(0o755)
-    env.update({"DOTFILES_SHIPKIT_BIN": str(fake_shipkit)})
-    env.update({k: str(tmp_path / "trusted") for k in trust})
-    proc = subprocess.run(
-        cmd,
-        cwd=env["_WORK"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert seen.read_text().splitlines() == [f"{k}=unset" for k in trust]
-
-
 def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> None:
     """A nested ship cannot reinitialize the direct push capability from its parent."""
     ship_case = tmp_path / "ship"

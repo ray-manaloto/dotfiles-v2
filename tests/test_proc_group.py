@@ -47,7 +47,10 @@ def _loop_fixture(tmp_path: Path) -> tuple[list[str], dict[str, str]]:
 
 
 def _group_alive(pgid: int, settle: float = 5.0) -> bool:
-    """Whether any process is left in the group, after giving SIGKILL and the reaper `settle` seconds."""
+    """Whether any process is left in the group, after giving SIGKILL and the reaper `settle` seconds.
+
+    A killed process stays a zombie group member until PID 1 reaps it: this assumes a reaping init (launchd on macOS,
+    `--init` in the dotfiles-v2 containers)."""
     deadline = time.monotonic() + settle
     while True:
         try:
