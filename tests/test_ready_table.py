@@ -261,8 +261,54 @@ def test_refresh_stores_receipt_with_stubbed_accept(monkeypatch, tmp_path):
         and stored["head"] == HEAD
         and stored["steps"] == [{"id": "pin", "passed": True}]
     )
-    accept = calls[-1]
+    accept = next(c for c in calls if "cpp:guest-accept" in c)
     assert "--no-sync" in accept and accept[accept.index("--preset") + 1] == "dev"
+
+
+def test_refresh_records_the_sha_read_after_the_sync(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt.ls, "discover_proj", lambda: (["proj-x"], ""))
+    after = "b" * 40
+    heads = iter([HEAD + "\n", after + "\n"])
+
+    def fake_run(argv, stdin=None, timeout=0):
+        if argv[-1] == "HEAD":
+            return 0, next(heads), ""
+        return 0, "cpp:guest-accept: PASS pin ok\ncpp:guest-accept: proj-x READY\n", ""
+
+    monkeypatch.setattr(rt, "run", fake_run)
+    args = SimpleNamespace(
+        refresh="proj-x", root=str(ROOT), preset="dev", shipkit="/sk", sync=True
+    )
+    assert rt.cmd_refresh(args) == 0
+    stored = json.loads(
+        (tmp_path / "dotfiles-v2/ready-table/receipts/proj-x.json").read_text()
+    )
+    assert stored["head"] == after
+
+
+def test_wrong_shape_presets_give_no_preset_not_a_traceback():
+    for text in ("[]", '"x"', "null", '{"configurePresets": {"a": 1}}', "{"):
+        assert rt.first_configure_preset(text) is None
+    assert rt.first_configure_preset('{"configurePresets":[{"name":"dev"}]}') == "dev"
+
+
+def hexline(*argv):
+    return "hex:" + "\0".join(argv).encode().hex() + "00"
+
+
+def test_argv_boundaries_keep_a_prompt_mentioning_rc_from_registering():
+    lines = [
+        hexline("claude", "-p", "please use --rc and --remote-control to connect"),
+        hexline("claude", "-p", "x", "--", "--rc"),
+        hexline("claude", "--rc", "--name", "real tab"),
+    ]
+    assert rt.remote_control_sessions(lines) == ["real tab"]
+    # the old whitespace split could not tell the prompt from the flag
+    assert rt.remote_control_sessions(["claude -p please use --rc to connect"]) == [
+        "registered"
+    ]
 
 
 def test_doctor_row_modes(tmp_path, monkeypatch):

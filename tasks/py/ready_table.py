@@ -59,6 +59,12 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
 # script on stdin, and no value of the environment or of a credential is ever printed.
+# Container-scoped argv with real boundaries: the container's own /proc, one hex line per process.
+ARGV_SCRIPT = (
+    "for f in /proc/[0-9]*/cmdline; do "
+    'h="$(od -An -v -tx1 "$f" </dev/null 2>/dev/null | tr -d \' \\n\')"; '
+    '[ -n "$h" ] && echo "hex:$h"; done; true'
+)
 PROBE_SCRIPT = r"""
 p() { printf '@@p:%s=%s\n' "$1" "$2"; }
 if [ -x "$HOME/.local/bin/dotfiles-sanctioned" ]; then p launcher ok; else p launcher missing; fi
@@ -77,7 +83,12 @@ else
 fi
 if [ -f /project/CMakePresets.json ]; then p presets yes; elif [ -d /project ]; then p presets no; else p presets unknown; fi
 p project_head "$(git -C /project rev-parse HEAD </dev/null 2>/dev/null)"
-if [ "$PS_MODE" = 1 ]; then
+if [ "$PS_MODE" = 1 ] && [ -r /proc/self/cmdline ]; then
+  for f in /proc/[0-9]*/cmdline; do
+    h="$(od -An -v -tx1 "$f" </dev/null 2>/dev/null | tr -d ' \n')"
+    [ -n "$h" ] && printf '@@p:ps=hex:%s\n' "$h"
+  done
+elif [ "$PS_MODE" = 1 ]; then
   ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] == "claude") print "@@p:ps=" $0 }'
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
@@ -136,14 +147,26 @@ def remote_control_sessions(lines: list[str]) -> list[str]:
     """
     found: list[str] = []
     for line in lines:
-        tokens = line.split()
-        if tokens and tokens[0].isdigit():
-            tokens = tokens[1:]
+        if line.startswith("hex:"):
+            # Exact argv from /proc/<pid>/cmdline (NUL-separated): a prompt stays ONE element.
+            try:
+                raw = bytes.fromhex(line[4:].strip())
+            except ValueError:
+                continue
+            tokens = raw.decode("utf-8", "replace").split("\0")
+            if tokens and tokens[-1] == "":
+                tokens.pop()
+        else:
+            tokens = line.split()
+            if tokens and tokens[0].isdigit():
+                tokens = tokens[1:]
         if not tokens or tokens[0].rsplit("/", 1)[-1] != "claude":
             continue
         registered = False
         name = ""
         for i, tok in enumerate(tokens[1:], 1):
+            if tok == "--":
+                break
             if tok in ("--remote-control", "--rc", "remote-control"):
                 registered = True
             elif tok.startswith(("--remote-control=", "--rc=")):
@@ -331,7 +354,10 @@ def first_configure_preset(presets_json: str) -> str | None:
         data = json.loads(presets_json)
     except ValueError:
         return None
-    for preset in data.get("configurePresets", []):
+    presets = data.get("configurePresets") if isinstance(data, dict) else None
+    if not isinstance(presets, list):
+        return None
+    for preset in presets:
         if (
             isinstance(preset, dict)
             and not preset.get("hidden")
@@ -646,17 +672,18 @@ def probe_target(
         rc2, top, err2 = run(
             [
                 *ls.docker_target(name),
-                "top",
+                "exec",
                 CONTAINER_NAME if kind == "container" else name,
-                "-eo",
-                "pid,args",
+                "sh",
+                "-c",
+                ARGV_SCRIPT,
             ],
             timeout=60,
         )
         if rc2 != 0:
-            log.append(f"docker top failed: {err2.strip()[-200:]}")
+            log.append(f"argv probe failed: {err2.strip()[-200:]}")
             reach = cell(
-                "error", f"docker top failed (rc {rc2}): {err2.strip()[-120:]}"
+                "error", f"argv probe failed (rc {rc2}): {err2.strip()[-120:]}"
             )
         else:
             reach = reach_cell(kind, remote_control_sessions(top.splitlines()), None)
@@ -838,6 +865,16 @@ def cmd_refresh(args: argparse.Namespace) -> int:
     rc, out, err = run(cmd, timeout=3600)
     sys.stderr.write(out + err)
     steps, ready = parse_guest_accept(out + err)
+    # --sync may move the guest's /project; the receipt must name the sha that was accepted, read afterwards.
+    rc_h, head_after, _ = run(
+        [*docker, "git", "-C", "/project", "rev-parse", "HEAD"], timeout=60
+    )
+    if rc_h != 0 or not HEX40.match(head_after.strip()):
+        sys.stderr.write(
+            "ready:table: cannot re-read the guest's /project HEAD after the acceptance; no receipt stored\n"
+        )
+        return 2
+    head = head_after
     now = time.time_ns()
     receipt = {
         "version": 1,
