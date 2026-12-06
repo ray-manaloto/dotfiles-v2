@@ -734,7 +734,14 @@ def probe_target(
         else ""
     )
     if probe_error:
-        cells = {c: cell("error", probe_error) for c in CONDITIONS}
+        # A runtime host's n/a cells are policy, not probe results; its doctor cell still reports the failure.
+        n_a = policy.get("runtime_hosts", {}).get(name)
+        cells = {
+            c: cell("exempt", n_a)
+            if n_a and c in ("cpp", "ship", "reach")
+            else cell("error", probe_error)
+            for c in CONDITIONS
+        }
         return Probed(name, kind, cells, log)
     sessions = remote_control_sessions(ps)
     hc_agents = None

@@ -574,6 +574,15 @@ def test_repo_policy_exempts_the_minimal_pc_host(monkeypatch, capsys):
     assert "runtime host" in capsys.readouterr().err
 
 
+def test_runtime_host_keeps_n_a_cells_when_its_probe_fails(monkeypatch):
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "run", lambda *a, **k: (255, "", "unreachable"))
+    p = rt.probe_target("pc", ROOT, rt.load_policy(ROOT), ("ok", ""), NOW)
+    for cond in ("cpp", "ship", "reach"):
+        assert p.cells[cond]["state"] == "exempt"
+    assert p.cells["doctor"]["state"] == "error"
+
+
 def test_load_policy_rejects_an_exemption_without_a_reason(tmp_path):
     path = tmp_path / rt.POLICY_PATH
     path.parent.mkdir(parents=True)
