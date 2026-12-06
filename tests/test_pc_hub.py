@@ -246,7 +246,7 @@ def test_render_env_systemd_and_launchd_plists() -> None:
     ollama_unit = units["dev.mise.ollama-hub.service"]
     assert "Environment=OLLAMA_HOST=127.0.0.1:11434" in ollama_unit
     assert "Environment=OLLAMA_NO_CLOUD=1" in ollama_unit
-    assert "ExecStart=/home/dev/.local/bin/ollama serve" in ollama_unit
+    assert "ExecStart=/home/dev/.local/share/mise/shims/ollama serve" in ollama_unit
     assert (
         f"Description=dotfiles-v2 Ollama v{OLLAMA_VERSION} local embeddings server"
         in ollama_unit
@@ -720,14 +720,17 @@ def test_hub_up_script_invariants() -> None:
         'mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}"'
         in up_text
     )
-    assert (
-        'install -m 0755 "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}.new"' in up_text
-    )
+    # Nothing hub-owned lands in ~/.local/bin for tools the global mise config also declares: a copy or
+    # link there shadows the mise shim and fails mise-doctor-clean.
+    assert 'install -m 0755 "${cbm_dir}/codebase-memory-mcp"' not in up_text
     assert 'ln -sfn "${cbm_dir}/codebase-memory-mcp"' not in up_text
-    assert '"not a dynamic|statically linked" <<<"${cbm_ldd}"' in up_text
-    assert 'cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"' in up_text
-    assert 'cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"' in up_text
-    assert 'grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then' in up_text
+    assert 'ln -sfn "${ollama_dir}/bin/ollama"' not in up_text
+    assert '--ollama-bin "${ollama_bin}"' in up_text
+    assert (
+        'cbm_out="$( ("${cbm_dir}/codebase-memory-mcp" --version) 2>/dev/null || true)"'
+        in up_text
+    )
+    assert 'grep -Fq "${cbm_ver}" <<<"${cbm_out}"' in up_text
     assert (
         'mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}"'
         in up_text
