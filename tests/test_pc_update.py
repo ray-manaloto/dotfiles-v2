@@ -416,3 +416,23 @@ def test_a_refusal_keeps_the_last_real_report_for_the_backoff(monkeypatch, tmp_p
         json.loads((tmp_path / "last-report.json").read_text())["outcome"] == "failed"
     )
     assert pu.recent_failure(pu.time.time()) is True
+
+
+def test_finish_keeps_the_recovery_record_when_a_restore_failed(monkeypatch, tmp_path):
+    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
+    state_path = str(tmp_path / "run.json")
+    report = pu.new_report("run", "20261206T000001")
+    pu.fail(report, "restore-failed", "alpha: no such container")
+    pu.write_json(state_path, {"phase": "rebooting", "report": report})
+    pu.finish(report, "failed", "restore failed", state_path, False)
+    kept = pu.read_json(state_path)
+    assert kept["phase"] == "draining"
+
+
+def test_finish_removes_the_recovery_record_after_a_clean_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
+    state_path = str(tmp_path / "run.json")
+    report = pu.new_report("run", "20261206T000002")
+    pu.write_json(state_path, {"phase": "draining", "report": report})
+    pu.finish(report, "ok", "done", state_path, False)
+    assert not Path(state_path).exists()

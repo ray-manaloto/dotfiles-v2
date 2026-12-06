@@ -9139,8 +9139,9 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
                 f"{label}: [bootstrap.linux.systemd.units.{unit}] must run `mise run {task}` in {path.name}; "
                 "pc would stop receiving drivers and container-runtime updates"
             )
-        elif unit != "pc-update-resume" and not isinstance(
-            units.get(f"{unit}-timer", {}).get("on_calendar"), str
+        elif unit != "pc-update-resume" and not (
+            isinstance(units.get(f"{unit}-timer"), dict)
+            and isinstance(units[f"{unit}-timer"].get("on_calendar"), str)
         ):
             errors.append(
                 f"{label}: {unit}-timer needs an on_calendar schedule in {path.name}"

@@ -772,7 +772,14 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
         # A refusal changed nothing: it must not erase the last real run, whose failure drives the backoff.
         write_json(os.path.join(STATE_DIR, "last-report.json"), report)
     if os.path.exists(state_path):
-        os.unlink(state_path)
+        if any(e.get("code") == "restore-failed" for e in report["errors"]):
+            # Workloads are still stopped: keep the record so the next resume retries the restore.
+            kept = read_json(state_path)
+            if isinstance(kept, dict):
+                kept["phase"] = "draining"
+                write_json(state_path, kept)
+        else:
+            os.unlink(state_path)
     if send:
         notify(report, text)
         write_json(path, report)

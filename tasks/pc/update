@@ -21,6 +21,10 @@ cap="${usage_drain_cap_minutes:-30}"
 	echo "pc:update: --drain-cap-minutes must be whole minutes" >&2
 	exit 2
 }
+if [[ ${usage_resume:-false} == true ]] && [[ ${usage_dry_run:-false} == true || ${usage_scheduled:-false} == true || ${usage_detect:-false} == true || ${usage_plan:-false} == true ]]; then
+	echo "pc:update: --resume cannot be combined with --dry-run, --scheduled, --detect or --plan" >&2
+	exit 2
+fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tasks/lib/pc-host.sh
 source "$taskdir/../lib/pc-host.sh"
