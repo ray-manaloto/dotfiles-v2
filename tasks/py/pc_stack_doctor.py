@@ -22,6 +22,7 @@ CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 # Where timer-health reads the declared units and the lease writer (tests point both at fixtures).
 MISE_CONFIG_DIR = Path.home() / ".config/mise"
 AGENT_SECRETS_STATE = Path.home() / ".local/state/agent-secrets"
+NEVER_FIRED_GRACE_S = 3600  # a timer active longer than this with no trigger is stuck
 UNIT_PREFIX = (
     "dev.mise."  # mise bootstrap installs every declared user unit under this prefix
 )
@@ -519,11 +520,13 @@ def declared_timers() -> dict[str, str]:
     units = (
         config.get("bootstrap", {}).get("linux", {}).get("systemd", {}).get("units", {})
     )
-    timers = {
-        f"{UNIT_PREFIX}{name}.timer": f"{UNIT_PREFIX}{body['unit']}.service"
-        for name, body in units.items()
-        if isinstance(body, dict) and isinstance(body.get("unit"), str)
-    }
+    timers: dict[str, str] = {}
+    for name, body in units.items():
+        if not name.endswith("-timer"):
+            continue
+        if not (isinstance(body, dict) and isinstance(body.get("unit"), str)):
+            raise ValueError(f"declared timer {name} has no `unit` to start")
+        timers[f"{UNIT_PREFIX}{name}.timer"] = f"{UNIT_PREFIX}{body['unit']}.service"
     if not timers:
         raise ValueError("config.pc.toml declares no systemd user timers")
     return timers
@@ -533,7 +536,9 @@ def lease_refresh_seconds() -> int:
     """The writer's own refresh interval (its max_age), so the doctor never hard-codes it."""
     script = MISE_CONFIG_DIR / "tasks/agents/secrets-write"
     try:
-        match = re.search(r"^max_age=(\d+)$", script.read_text(), re.MULTILINE)
+        match = re.search(
+            r"^max_age=(\d+)\s*(?:#.*)?$", script.read_text(), re.MULTILINE
+        )
     except OSError as error:
         raise ValueError(
             f"cannot read {script.name} ({type(error).__name__})"
@@ -543,28 +548,55 @@ def lease_refresh_seconds() -> int:
     return int(match.group(1))
 
 
+def unit_facts(unit: str, *props: str) -> dict[str, str]:
+    """`systemctl --user show` properties of one unit as a dict; any unreadable manager is a failure."""
+    args = [item for prop in props for item in ("-p", prop)]
+    out = run("systemctl", "--user", "show", unit, *args).stdout
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
 def timer_health() -> str:
     """Every declared user timer is active with a successful last run, and no guest lease is over 2x its refresh."""
     problems: list[str] = []
     timers = declared_timers()
     for timer, service in sorted(timers.items()):
         try:
-            if (
-                run(
-                    "systemctl", "--user", "is-active", timer, accepted=(0, 3)
-                ).stdout.strip()
-                != "active"
-            ):
-                problems.append(f"{timer} is not active")
-            result = run(
-                "systemctl", "--user", "show", service, "-p", "Result", "--value"
-            ).stdout.strip()
+            timer_facts = unit_facts(
+                timer,
+                "LoadState",
+                "ActiveState",
+                "LastTriggerUSec",
+                "ActiveEnterTimestampMonotonic",
+            )
+            service_facts = unit_facts(service, "LoadState", "Result")
         except ValueError as error:
             problems.append(f"{timer}: {error}")
             continue
-        if result != "success":
+        for unit, facts in ((timer, timer_facts), (service, service_facts)):
+            if facts.get("LoadState") != "loaded":
+                problems.append(
+                    f"{unit} is not loaded (LoadState={facts.get('LoadState')})"
+                )
+        if timer_facts.get("ActiveState") != "active":
+            problems.append(f"{timer} is not active")
+        elif timer_facts.get("LoadState") == "loaded" and timer_facts.get(
+            "LastTriggerUSec"
+        ) in ("", "n/a", "0"):
+            # Never fired: red once it has been active past the grace window (on_boot_sec timers fire soon after boot).
+            active_s = (
+                time.clock_gettime(time.CLOCK_MONOTONIC)
+                - int(timer_facts.get("ActiveEnterTimestampMonotonic") or 0) / 1e6
+            )
+            if active_s > NEVER_FIRED_GRACE_S:
+                problems.append(
+                    f"{timer} has been active {int(active_s) // 60} min and never fired"
+                )
+        if (
+            service_facts.get("LoadState") == "loaded"
+            and service_facts.get("Result") != "success"
+        ):
             problems.append(
-                f"{service} last run failed (Result={result}; journalctl --user -u {service})"
+                f"{service} last run failed (Result={service_facts.get('Result')}; journalctl --user -u {service})"
             )
     limit = 2 * lease_refresh_seconds()
     now = time.time()

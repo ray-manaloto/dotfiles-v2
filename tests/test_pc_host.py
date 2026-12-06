@@ -1402,6 +1402,8 @@ def _timer_fixture(
     *,
     failed: set[str],
     lease_age_s: int,
+    missing: frozenset[str] = frozenset(),
+    never_fired: frozenset[str] = frozenset(),
 ) -> list[tuple[str, ...]]:
     """Real declared units and writer script, a state dir with two guests, and a faked systemctl."""
     mise = tmp_path / "mise"
@@ -1423,10 +1425,16 @@ def _timer_fixture(
 
     def fake_run(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
         calls.append(args)
-        out = "active"
-        if args[2] == "show":
-            out = "exit-code" if args[3] in failed else "success"
-        return subprocess.CompletedProcess(args, 0, out + "\n", "")
+        unit = args[3]
+        if unit in missing:
+            body = "LoadState=not-found\nResult=success\nActiveState=inactive\nLastTriggerUSec=n/a\n"
+        elif unit.endswith(".timer"):
+            trigger = "n/a" if unit in never_fired else "Sun 2026-12-06 12:14:38 CST"
+            body = f"LoadState=loaded\nActiveState=active\nLastTriggerUSec={trigger}\nActiveEnterTimestampMonotonic=1\n"
+        else:
+            result = "exit-code" if unit in failed else "success"
+            body = f"LoadState=loaded\nResult={result}\n"
+        return subprocess.CompletedProcess(args, 0, body, "")
 
     monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
     return calls
@@ -1459,7 +1467,7 @@ def test_timer_health_passes_when_clean_and_follows_the_declaration(
     )
     message = pc_stack_doctor.timer_health()
     assert "4 declared timers" in message and "2 guest leases" in message
-    shown = {c[3] for c in calls if c[2] == "show"}
+    shown = {c[3] for c in calls if c[3].endswith(".service")}
     assert shown == {
         f"dev.mise.{n}.service"
         for n in ("agents-secrets", "host-reclaim", "drive-offload", "harness-upgrade")
@@ -1472,20 +1480,53 @@ def test_timer_health_passes_when_clean_and_follows_the_declaration(
     )
     calls.clear()
     pc_stack_doctor.timer_health()
-    assert "dev.mise.extra.service" in {c[3] for c in calls if c[2] == "show"}
+    assert "dev.mise.extra.service" in {c[3] for c in calls}
 
 
-def test_timer_health_flags_an_inactive_timer_and_a_missing_declaration(
+def test_timer_health_fails_closed_on_never_run_missing_and_malformed(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # a not-found service reports Result=success; a never-fired timer reports no trigger: both must be red
+    _timer_fixture(
+        pc_stack_doctor,
+        monkeypatch,
+        tmp_path,
+        failed=set(),
+        lease_age_s=60,
+        missing=frozenset({"dev.mise.host-reclaim.service"}),
+        never_fired=frozenset({"dev.mise.drive-offload-timer.timer"}),
+    )
+    monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 10_000.0)
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.timer_health()
+    text = str(error.value)
+    assert "dev.mise.host-reclaim.service is not loaded" in text
+    assert "dev.mise.drive-offload-timer.timer has been active" in text
+    assert "never fired" in text
+    # inside the grace window after boot a never-fired timer is not red
+    monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 100.0)
+    with pytest.raises(ValueError) as error:
+        pc_stack_doctor.timer_health()
+    assert "never fired" not in str(error.value)
+
+
+def test_timer_health_flags_an_unreadable_manager_and_bad_declarations(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
 
-    def inactive(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args, 3, "inactive\n", "")
+    def broken(*args: str, **_: object) -> subprocess.CompletedProcess[str]:
+        raise ValueError("systemctl --user show exited 1")
 
-    monkeypatch.setattr(pc_stack_doctor, "run", inactive)
-    with pytest.raises(ValueError, match="is not active"):
+    monkeypatch.setattr(pc_stack_doctor, "run", broken)
+    with pytest.raises(ValueError, match="exited 1"):
         pc_stack_doctor.timer_health()
-    (pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml").write_text("")
+    cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
+    cfg.write_text(
+        '[bootstrap.linux.systemd.units.oops-timer]\non_unit_active_sec = "1h"\n'
+    )
+    with pytest.raises(ValueError, match="oops-timer has no `unit`"):
+        pc_stack_doctor.timer_health()
+    cfg.write_text("")
     with pytest.raises(ValueError, match="declares no systemd user timers"):
         pc_stack_doctor.timer_health()
