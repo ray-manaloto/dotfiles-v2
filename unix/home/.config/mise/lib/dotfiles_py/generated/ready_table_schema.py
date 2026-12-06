@@ -77,7 +77,7 @@ class ReadyTarget(BaseModel):
     kind: ReadyTargetKind
     cpp: ReadyCell
     """
-    (a) the D45 C++26 readiness checks, from the stored cpp:guest-accept receipt.
+    (a) C++26 readiness, from the stored cpp:guest-accept or cpp:smoke receipt.
     """
     doctor: ReadyCell
     """
@@ -99,7 +99,7 @@ class ReadyTarget(BaseModel):
 
 class ReadyStep(BaseModel):
     """
-    One verdict line printed by cpp:guest-accept.
+    One verdict line printed by cpp:guest-accept or cpp:smoke.
     """
 
     model_config = ConfigDict(
@@ -113,7 +113,7 @@ class ReadyStep(BaseModel):
 
 class ReadyCppReceipt(BaseModel):
     """
-    Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept, read back by later tables with its age.
+    Stored result of one `ready:table --refresh <target>` run of cpp:guest-accept (project guests) or cpp:smoke (mac, pc, vm, ctr-pc), read back by later tables with its age.
     """
 
     model_config = ConfigDict(

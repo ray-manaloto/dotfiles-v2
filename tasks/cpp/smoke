@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+#MISE description="C++26 toolchain smoke on this machine: clang-p2996 reflection, then a compiled C++26 program with clang-p2996 and with GCC 16; prints one verdict line per step"
+# Definition A of "C++-ready target" (docs/project-containers.md, "C++26 readiness of a host, VM or singleton container").
+# One task, every target: it takes no flag that depends on where it runs. Each step is a real compile and run, never a
+# version string. It runs every step even after one fails, prints `cpp:smoke: PASS|FAIL <id>` per step and a last line
+# `cpp:smoke: READY` or `cpp:smoke: NOT READY (failed: ...)`, and exits 1 unless every step passed. `ready:table`
+# parses those lines into the receipt that cell (a) reads.
+# Platform mechanisms (one owner: this file, one check: the steps below):
+#   macOS links clang with Apple ld (GCC already does), not lld (lld 21 cannot read the macOS 27 SDK .tbd files), and Apple's dsymutil must come
+#   first on PATH (Homebrew's and the tarball's die with SIGILL on -g builds). Homebrew's prefix supplies GCC 16 there.
+set -uo pipefail
+
+here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+reflection="${CPP_SMOKE_REFLECTION:-${here}/reflection}"
+work="$(mktemp -d)"
+trap 'rm -rf -- "${work}"' EXIT
+
+# Same hermetic compiler environment cpp:reflection uses: the packaged drivers find their own headers and runtimes.
+unset CPATH CPLUS_INCLUDE_PATH LIBRARY_PATH SDKROOT LD_LIBRARY_PATH DYLD_LIBRARY_PATH
+ld_flags=()
+if [[ "$(uname -s)" == Darwin ]]; then
+	mkdir -p "${work}/apple-bin"
+	ln -s "$(xcrun -f dsymutil 2>/dev/null || echo /usr/bin/dsymutil)" "${work}/apple-bin/dsymutil"
+	PATH="${work}/apple-bin:${PATH}:/opt/homebrew/bin"
+	ld_flags=(-fuse-ld=ld)
+fi
+
+# C++26 language features that are not reflection: pack indexing (P2662) and placeholder names (P2169).
+cat >"${work}/sample.cpp" <<'CPP'
+#include <cstdio>
+
+template <typename... Ts>
+constexpr auto last_of(Ts... ts) { return ts...[sizeof...(Ts) - 1]; }
+
+static_assert(__cplusplus > 202302L, "the translation unit is not C++26");
+
+int main() {
+  auto _ = 1;
+  auto _ = 2;
+  constexpr int v = last_of(1, 2, 42);
+  std::printf("%d\n", v);
+  return v == 42 ? 0 : 1;
+}
+CPP
+
+failed=()
+verdicts=()
+nfailed=0
+
+record() { # <id> <rc> <detail>
+	if (($2 == 0)); then
+		verdicts+=("PASS $1")
+		printf 'cpp:smoke %s: %s\n' "$1" "$3" >&2
+	else
+		verdicts+=("FAIL $1")
+		failed+=("$1")
+		nfailed=$((nfailed + 1))
+		printf 'cpp:smoke %s: FAILED: %s\n' "$1" "$3" >&2
+	fi
+}
+
+# compile_run <id> <compiler> <flags...>: build sample.cpp with -g (so the dsymutil path is exercised), run it, expect 42.
+compile_run() {
+	local id="$1" cxx="$2" out rc=0
+	shift 2
+	if ! out="$("${cxx}" -std=c++26 -g "$@" -o "${work}/${id}.bin" "${work}/sample.cpp" 2>&1 </dev/null)"; then
+		record "${id}" 1 "compile failed: ${out//$'\n'/; }"
+		return
+	fi
+	out="$("${work}/${id}.bin" 2>&1 </dev/null)" || rc=$?
+	if ((rc != 0)) || [[ ${out} != 42 ]]; then
+		record "${id}" 1 "the program returned '${out}' (exit ${rc}), expected 42"
+		return
+	fi
+	record "${id}" 0 "$("${cxx}" --version 2>/dev/null </dev/null | head -1) built and ran a C++26 program"
+}
+
+# reflection: the pinned clang-p2996 compiles and runs a ^^ program (cpp:reflection owns the pin resolution).
+if out="$(bash "${reflection}" 2>&1 </dev/null)"; then
+	record reflection 0 "${out##*$'\n'}"
+else
+	record reflection 1 "${out//$'\n'/; }"
+fi
+
+# clang: the same pinned compiler builds ordinary C++26.
+if clangxx="$(bash "${reflection}" --print-cxx 2>/dev/null </dev/null)" && [[ -x ${clangxx} ]]; then
+	compile_run clang "${clangxx}" -freflection-latest "${ld_flags[@]}"
+else
+	record clang 1 "the pinned clang-p2996 compiler is unavailable (see the reflection step)"
+fi
+
+# gcc: GCC 16 builds ordinary C++26 (g++-16 where the distribution versions the name, g++ where it is GCC 16).
+gxx=""
+for cand in g++-16 g++; do
+	if path="$(command -v "${cand}" 2>/dev/null)" && [[ "$("${path}" -dumpversion 2>/dev/null </dev/null)" == 16* ]]; then
+		gxx="${path}"
+		break
+	fi
+done
+if [[ -n ${gxx} ]]; then
+	compile_run gcc "${gxx}"
+else
+	record gcc 1 "no GCC 16 g++ (g++-16 or a g++ whose -dumpversion starts with 16) on PATH"
+fi
+
+for line in "${verdicts[@]}"; do
+	printf 'cpp:smoke: %s\n' "${line}"
+done
+if ((nfailed > 0)); then
+	printf 'cpp:smoke: NOT READY (failed: %s)\n' "${failed[*]}"
+	exit 1
+fi
+printf 'cpp:smoke: READY\n'

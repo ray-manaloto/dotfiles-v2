@@ -12,7 +12,7 @@ mise_config_dir="${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/mise}"
 # overrides cannot hide even a correctly installed pin.
 version="" prefix="" pin_source=""
 shopt -s nullglob
-config_files=("${mise_config_dir}/config.toml" "${mise_config_dir}/config.container.toml")
+config_files=("${mise_config_dir}/config.toml" "${mise_config_dir}/config.container.toml" "${mise_config_dir}/config.linux.toml")
 config_files+=("${mise_config_dir}"/conf.d/*.toml)
 config_files+=("${mise_config_dir}"/conf.d/*/mise.toml)
 for candidate in "${config_files[@]}"; do
@@ -45,7 +45,7 @@ for candidate in "${config_files[@]}"; do
 	' <<<"${installed}")"
 done
 if [[ -z ${version} ]]; then
-	echo "clang-p2996: no pin in ${mise_config_dir}/config.toml, config.container.toml, or conf.d fragments" >&2
+	echo "clang-p2996: no pin in ${mise_config_dir}/config.toml, config.container.toml, config.linux.toml, or conf.d fragments" >&2
 	exit 1
 fi
 if [[ -z ${prefix} ]]; then
@@ -56,6 +56,12 @@ cxx="${prefix}/.mise-bins/clang++"
 if [[ ! -x ${cxx} ]]; then
 	echo "clang-p2996@${version}: missing executable ${cxx}" >&2
 	exit 1
+fi
+
+# cpp:smoke reuses this pin resolution for its ordinary C++26 build.
+if [[ ${1:-} == --print-cxx ]]; then
+	printf '%s\n' "${cxx}"
+	exit 0
 fi
 
 dir="$(mktemp -d)"

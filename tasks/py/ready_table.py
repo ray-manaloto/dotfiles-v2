@@ -3,15 +3,16 @@
 
 For mac, pc, vm, ctr-pc, ctr-mac and every running proj-<repo> guest on pc it reports
 
-* (a) cpp     the D45 C++26 readiness checks, read from the stored `cpp:guest-accept` receipt and its age
-              (project guests only; a repo with no /project/CMakePresets.json is exempt),
+* (a) cpp     C++26 readiness, read from a stored receipt and its age: `cpp:guest-accept` for a project guest (a repo
+              with no /project/CMakePresets.json is exempt), `cpp:smoke` for mac, pc, vm and ctr-pc,
 * (b) doctor  `mise doctor project` has no failure and `claude-permission-drift` passed,
 * (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git, the
               GitHub credential route, and for guests the G32-0 `guest-ship-route` check),
 * (d) reach   a Claude remote-control session or a messaging route is registered for the target.
 
-Read-only by default: no sync, no recreate, no build. `--refresh <proj-target>` is the one exception: it runs
-`cpp:guest-accept` (which builds) and stores the receipt later tables read. ctr-mac is held by the owner: it is
+Read-only by default: no sync, no recreate, no build. `--refresh <target>` is the one exception: it runs
+`cpp:guest-accept` in a proj-<repo> guest, or `cpp:smoke` in mac, pc, vm or ctr-pc, (both build) and stores the receipt later
+tables read. ctr-mac is held by the owner: it is
 shown as `held` and never probed. mac, pc, vm and the guests are probed concurrently, each with its own buffered
 log, and the exit status is 1 unless every cell is green.
 
@@ -54,7 +55,14 @@ PROBE_TIMEOUT_S = 420
 LEASE_MAX_AGE_S = 2 * 3600  # the host rewrites the 1-hour App token every 30 minutes
 DOCTOR_START, DOCTOR_END = "@@DOCTOR@@", "@@END@@"
 FACT = re.compile(r"^@@p:([a-z_]+)=(.*)$")
-VERDICT = re.compile(r"^cpp:guest-accept: (PASS|FAIL) ([a-z-]+)")
+VERDICT = re.compile(r"^cpp:(?:guest-accept|smoke): (PASS|FAIL) ([a-z-]+)")
+READY_LINE = re.compile(r"^cpp:(?:guest-accept: \S+|smoke:) READY$")
+SMOKE_TARGETS = (
+    "mac",
+    "pc",
+    "vm",
+    "ctr-pc",
+)  # the hosts, the VM and the singleton container: no /project
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
@@ -81,6 +89,7 @@ if [ "$PS_MODE" = 1 ]; then
   ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] == "claude") print "@@p:ps=" $0 }'
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
+  p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
   p doctor_rc "$?"
 else
@@ -250,20 +259,31 @@ def cpp_cell(
     now_ns: int,
     max_age_hours: int,
 ) -> dict[str, Any]:
-    if kind != "project":
-        return cell(
-            "undefined",
-            "D45 and cpp:guest-accept are defined for proj-<repo> guests only; no definition for this target yet",
+    # A project guest is judged by cpp:guest-accept at its /project commit; a host, the VM and the singleton
+    # container have no /project, so they are judged by cpp:smoke at the commit of their dotfiles-v2 checkout.
+    if kind == "project":
+        task, head_key, subject = "cpp:guest-accept", "project_head", "/project"
+        presets = facts.get("presets", "unknown")
+        if presets == "no":
+            return cell("exempt", "no /project/CMakePresets.json (not a C++ repo)")
+        if presets != "yes":
+            return cell(
+                "error", "could not tell whether /project has CMakePresets.json"
+            )
+    else:
+        task, head_key, subject = (
+            "cpp:smoke",
+            "dotfiles_head",
+            "the dotfiles-v2 checkout",
         )
-    presets = facts.get("presets", "unknown")
-    if presets == "no":
-        return cell("exempt", "no /project/CMakePresets.json (not a C++ repo)")
-    if presets != "yes":
-        return cell("error", "could not tell whether /project has CMakePresets.json")
+        if not HEX40.match(facts.get(head_key, "")):
+            return cell(
+                "error", "could not read the HEAD of the target's dotfiles-v2 checkout"
+            )
     if receipt is None:
         return cell(
             "missing",
-            "no stored cpp:guest-accept receipt (run `ready:table --refresh <target>`)",
+            f"no stored {task} receipt (run `ready:table --refresh <target>`)",
         )
     try:
         ok_shape = (
@@ -286,10 +306,10 @@ def cpp_cell(
     if int(receipt["timestamp_unix_ns"]) > now_ns + 60 * 1_000_000_000:
         return cell("stale", "the stored receipt is dated in the future")
     age = max(0, (now_ns - int(receipt["timestamp_unix_ns"])) // 1_000_000_000)
-    if receipt["head"] != facts.get("project_head"):
+    if receipt["head"] != facts.get(head_key):
         return cell(
             "stale",
-            f"receipt is for /project {receipt['head'][:12]}, the guest is at {facts.get('project_head', '?')[:12]}",
+            f"receipt is for {subject} {receipt['head'][:12]}, the target is at {facts.get(head_key, '?')[:12]}",
             age,
         )
     if age > max_age_hours * 3600:
@@ -302,7 +322,7 @@ def cpp_cell(
     if not receipt["ready"] or failed:
         return cell(
             "fail",
-            "cpp:guest-accept NOT READY"
+            f"{task} NOT READY"
             + (
                 f" (failed: {' '.join(failed)})" if failed else f" (rc {receipt['rc']})"
             ),
@@ -310,7 +330,7 @@ def cpp_cell(
         )
     return cell(
         "ok",
-        f"cpp:guest-accept READY ({len(receipt['steps'])} steps) {age // 60}m ago",
+        f"{task} READY ({len(receipt['steps'])} steps) {age // 60}m ago",
         age,
     )
 
@@ -321,9 +341,7 @@ def parse_guest_accept(text: str) -> tuple[list[dict[str, Any]], bool]:
         for line in text.splitlines()
         if (m := VERDICT.match(line))
     ]
-    return steps, any(
-        re.match(r"^cpp:guest-accept: \S+ READY$", line) for line in text.splitlines()
-    )
+    return steps, any(READY_LINE.match(line) for line in text.splitlines())
 
 
 def first_configure_preset(presets_json: str) -> str | None:
@@ -611,6 +629,15 @@ def effective_hold(name: str, held: dict[str, str]) -> str | None:
     return None
 
 
+def doctor_dir(name: str, root: Path) -> str:
+    """The target's dotfiles-v2 checkout, as a shell word."""
+    return {
+        "mac": shlex.quote(str(root)),
+        "pc": "$HOME/dev/dotfiles-v2",
+        "vm": "$HOME/dev/dotfiles-v2",
+    }.get(name, "/workspace")
+
+
 def probe_target(
     name: str, root: Path, policy: dict[str, Any], route: tuple[str, str], now_ns: int
 ) -> Probed:
@@ -625,7 +652,7 @@ def probe_target(
     guest = kind in ("container", "project")
     prelude = (
         f"GH_MODE={'lease' if guest else 'host'}\nPS_MODE={0 if guest else 1}\n"
-        f"DOCTOR_DIR={ {'mac': shlex.quote(str(root)), 'pc': '$HOME/dev/dotfiles-v2', 'vm': '$HOME/dev/dotfiles-v2'}.get(name, '/workspace') }\n"
+        f"DOCTOR_DIR={doctor_dir(name, root)}\n"
     )
     rc, out, err = run(transport(name, kind, root), prelude + PROBE_SCRIPT)
     facts, doctor, ps = parse_probe(out)
@@ -776,12 +803,81 @@ def cmd_table(args: argparse.Namespace) -> int:
     return 0 if response["all_ready"] else 1
 
 
+def smoke_script(root: Path) -> str:
+    """cpp:reflection and cpp:smoke as one stdin script: a target needs no checkout that already has them.
+
+    Both are written to a scratch directory and the smoke runs from there with stdin closed, so nothing in it
+    can read the rest of this script.
+    """
+    cpp = root / "tasks" / "cpp"
+
+    def file_part(name: str, tag: str) -> str:
+        body = (cpp / name).read_text(encoding="utf-8").rstrip("\n")
+        return f"cat >\"${{d}}/{name}\" <<'{tag}'\n{body}\n{tag}\n"
+
+    return (
+        'd="$(mktemp -d)"\n'
+        + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
+        + file_part("smoke", "CPP_SMOKE_TASK_EOF")
+        + 'CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\n'
+        + 'rc=$?\nrm -rf "${d}"\nexit "${rc}"\n'
+    )
+
+
+def cmd_refresh_smoke(name: str, root: Path) -> int:
+    """Run cpp:smoke inside mac, pc, vm or ctr-pc and store the receipt `cpp_cell` reads for them."""
+    held, _ = ls.held_targets()
+    reason = effective_hold(name, held)
+    if reason is not None:
+        sys.stderr.write(
+            f"ready:table: {name} is held ({reason}); refusing to touch it\n"
+        )
+        return 2
+    argv = transport(name, kind_of(name), root)
+    rc, head, _ = run(
+        argv,
+        f"cd {doctor_dir(name, root)} && git rev-parse HEAD </dev/null\n",
+        timeout=120,
+    )
+    head = head.strip().splitlines()[-1] if head.strip() else ""
+    if rc != 0 or not HEX40.match(head):
+        sys.stderr.write(
+            f"ready:table: cannot read the HEAD of {name}'s dotfiles-v2 checkout\n"
+        )
+        return 2
+    sys.stderr.write(f"ready:table: running cpp:smoke in {name}\n")
+    rc, out, err = run(argv, smoke_script(root), timeout=900)
+    sys.stderr.write(out + err)
+    steps, ready = parse_guest_accept(out + err)
+    now = time.time_ns()
+    receipt = {
+        "version": 1,
+        "target": name,
+        "timestamp": ls.ns_stamp(now),
+        "timestamp_unix_ns": now,
+        "head": head,
+        "steps": steps,
+        "ready": ready and rc == 0,
+        "rc": rc,
+    }
+    from dotfiles_py.generated.ready_table_schema import ReadyCppReceipt
+
+    ReadyCppReceipt.model_validate(receipt)
+    write_json(state_dir() / "receipts" / f"{name}.json", receipt)
+    sys.stdout.write(
+        f"{name}: receipt stored ({'READY' if receipt['ready'] else 'NOT READY'}, {len(steps)} steps, rc {rc})\n"
+    )
+    return 0 if receipt["ready"] else 1
+
+
 def cmd_refresh(args: argparse.Namespace) -> int:
     name = args.refresh
     root = Path(args.root)
+    if name in SMOKE_TARGETS or name == "ctr-mac":
+        return cmd_refresh_smoke(name, root)
     if not ls.is_proj(name):
         sys.stderr.write(
-            "ready:table: --refresh takes a proj-<repo> guest; D45 has no receipt source for other targets\n"
+            "ready:table: --refresh takes mac, pc, vm, ctr-pc or a proj-<repo> guest\n"
         )
         return 64
     held, _ = ls.held_targets()

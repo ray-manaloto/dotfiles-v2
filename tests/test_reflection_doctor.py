@@ -87,6 +87,60 @@ def test_target_hard_stops_precede_the_client_deadline() -> None:
     assert all("timeout -k 5 55 " in line for line in calls)
 
 
+def _smoke_script(tmp_path: Path, smoke_body: str | None) -> Path:
+    source = DOCTOR.read_text(encoding="utf-8")
+    start = source.index("smoke_row() {")
+    end = source.index("\n}\n", start) + 3
+    env_dir = tmp_path / "tasks" / "env"
+    cpp_dir = tmp_path / "tasks" / "cpp"
+    env_dir.mkdir(parents=True)
+    cpp_dir.mkdir(parents=True)
+    if smoke_body is not None:
+        (cpp_dir / "smoke").write_text(smoke_body, encoding="utf-8")
+        (cpp_dir / "reflection").write_text("echo reflection-text\n", encoding="utf-8")
+    script = env_dir / "doctor"
+    script.write_text(
+        "#!/bin/bash\nset -euo pipefail\n"
+        'pass_row() { printf \'PASS  %s  %s\\n\' "$1" "$2"; }\n'
+        + source[start:end]
+        + "\nsmoke_row mac-host bash -c\nprintf 'FOLLOWUP-CHECK-RAN\\n'\n",
+        encoding="utf-8",
+    )
+    return script
+
+
+def test_smoke_row_passes_on_ready_and_ships_reflection_text(tmp_path: Path) -> None:
+    script = _smoke_script(
+        tmp_path,
+        'grep -q reflection-text "${CPP_SMOKE_REFLECTION}"\necho "cpp:smoke: READY"\n',
+    )
+
+    result = _run(script)
+
+    assert "PASS  mac-host  cpp:smoke: READY" in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+def test_smoke_row_warns_with_the_failing_verdict(tmp_path: Path) -> None:
+    script = _smoke_script(
+        tmp_path,
+        'echo "cpp:smoke: NOT READY (failed: gcc)"\nexit 1\n',
+    )
+
+    result = _run(script)
+
+    assert "WARN  mac-host  cpp:smoke failed: exited with status 1" in result.stdout
+    assert "NOT READY (failed: gcc)" in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+def test_smoke_row_warns_when_the_task_is_unreadable(tmp_path: Path) -> None:
+    result = _run(_smoke_script(tmp_path, None))
+
+    assert "WARN  mac-host  cpp:smoke unavailable" in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
 def test_reflection_success_remains_a_pass_row(tmp_path: Path) -> None:
     script = _doctor_function(
         tmp_path, helper="printf 'clang-p2996@21: reflection returned 42\\n'\n"
