@@ -3,7 +3,14 @@
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+)
 
 
 class DoctorMode(StrEnum):
@@ -13,6 +20,9 @@ class DoctorMode(StrEnum):
 
     WARN = "warn"
     FAIL = "fail"
+
+
+type CppExemptPatternProperty = Annotated[StrictStr, Field(min_length=1)]
 
 
 class ReadyTablePolicy(BaseModel):
@@ -37,6 +47,15 @@ class ReadyTablePolicy(BaseModel):
     max_snapshot_age_hours: Annotated[StrictInt, Field(ge=1)]
     """
     A stored ready:table snapshot older than this is reported by the doctor row as stale.
+    """
+    cpp_exempt: dict[
+        Annotated[
+            str, StringConstraints(pattern=r"^(mac|pc|vm|ctr-pc|ctr-mac)$", strict=True)
+        ],
+        CppExemptPatternProperty,
+    ] = {}
+    """
+    Targets whose C++26 (a) cell reads exempt, each with its reason. A minimal host that carries no compiler belongs here, never in a toolchain pin.
     """
     snapshot: StrictStr | None = None
     """

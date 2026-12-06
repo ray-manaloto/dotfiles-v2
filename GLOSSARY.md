@@ -17,7 +17,7 @@ A guest that runs the agents of one project repository other than dotfiles-v2, n
 _Avoid_: Project container, project box
 
 **C++-ready target**:
-A target that passes its C++26 readiness checks and project health checks, where an agent can ship its own pull request through the sanctioned task and other agents can message it. A non-C++ project target is exempt from the C++26 checks. For mac, pc, vm and ctr-pc, which have no project, the check is `cpp:smoke` (D119); the full D45 sequence for them is follow-up L2-4.
+A target that passes its C++26 readiness checks and project health checks, where an agent can ship its own pull request through the sanctioned task and other agents can message it. A non-C++ project target is exempt from the C++26 checks. For mac, vm and ctr-pc, which have no project, the check is `cpp:smoke` (D119); the full D45 sequence for them is follow-up L2-4. The pc host is exempt from it (D120).
 _Avoid_: Green target, done target
 
 **Ready table**:

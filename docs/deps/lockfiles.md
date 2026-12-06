@@ -10,8 +10,8 @@ Mend-hosted Renovate cannot run `postUpgradeTasks`, and its `mise lock` runs wit
   `contents: read`: it installs the pinned `uv`, runs the isolated `mise lock --global`
   that the `mise-lock-fresh` doctor check also runs, requires `mise lock --check --global`
   to pass, and uploads a patch of `mise.lock`, the env locks and `locks/`.
-- Env locks: `mise.linux.lock` (clang-p2996, shared by pc and containers), `mise.container.lock` and `mise.pc.lock` hold the shared Linux, container-only and pc-only
-  pins (tailscale, ollama). `MISE_ENV` selects which lock a `mise lock --global`
+- Env locks: `mise.container.lock` and `mise.pc.lock` hold the container-only and pc-only
+  pins (tailscale, clang-p2996, ollama). `MISE_ENV` selects which lock a `mise lock --global`
   run writes, so the relock runs it once for the base config and once per env, read from
   `python3 -I -B tasks/py/doctor_checks.py mise-lock-envs` (every `config.<env>.toml` that
   declares `[tools]`, plus every committed `mise.<env>.lock`), so a new env needs no workflow

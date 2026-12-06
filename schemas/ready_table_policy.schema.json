@@ -26,6 +26,18 @@
       "minimum": 1,
       "description": "A stored ready:table snapshot older than this is reported by the doctor row as stale."
     },
+    "cpp_exempt": {
+      "type": "object",
+      "default": {},
+      "description": "Targets whose C++26 (a) cell reads exempt, each with its reason. A minimal host that carries no compiler belongs here, never in a toolchain pin.",
+      "patternProperties": {
+        "^(mac|pc|vm|ctr-pc|ctr-mac)$": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "snapshot": {
       "type": ["string", "null"],
       "default": null,
