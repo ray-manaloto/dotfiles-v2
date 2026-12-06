@@ -5349,6 +5349,11 @@ HK_SHADOW_CONFIGS = (
     "hk.json",
 )
 HK_TOP_LEVEL_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
+# The pre-push hook's env must be exactly this: dotfiles-sanctioned hides the caller worktree's mise config
+# (MISE_IGNORED_CONFIG_PATHS) from the task it runs, and the push hooks judge that worktree, so they read its config as
+# a direct push does (docs/shipping/pr-finish.md). Any other hook-level value could carry an owner-push marker past
+# review-receipts.
+PRE_PUSH_HOOK_ENV = {"MISE_IGNORED_CONFIG_PATHS": ""}
 HK_TOP_LEVEL_KEYS = frozenset(
     {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
 )
@@ -5522,7 +5527,7 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
             for k, v in hook.items()
             if (
                 k not in ("steps", "enabled", "fail_on_fix")
-                and not (k == "env" and v == {})
+                and not (k == "env" and v == PRE_PUSH_HOOK_ENV)
             )
             or (k == "fail_on_fix" and v is not False)
         )
@@ -5530,6 +5535,12 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
             return (
                 None,
                 f'hooks["pre-push"] sets {", ".join(odd)} (it must run the plain check path)',
+            )
+        if hook.get("env") != PRE_PUSH_HOOK_ENV:
+            return (
+                None,
+                f'hooks["pre-push"] env must be exactly {PRE_PUSH_HOOK_ENV} (the hooks read the pushed worktree\'s '
+                "mise config even inside dotfiles-sanctioned pr:ship)",
             )
         steps = hook["steps"]
     except (
