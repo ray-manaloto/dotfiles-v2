@@ -34,6 +34,17 @@ def scrub_git_environment() -> None:
         os.environ.pop(name, None)
 
 
+def show_caller_config() -> None:
+    """Let the gates see the caller's own mise config.
+
+    dotfiles-sanctioned hides the caller worktree's config from the trusted task (MISE_IGNORED_CONFIG_PATHS) so it
+    cannot redirect which task runs. Every subprocess here (hk, pytest, doctor) judges that worktree and must read its
+    config exactly as a direct run does. Only this variable is dropped: DOTFILES_TRUSTED_ROOT and the `mise` shim stay,
+    so a nested `mise run` still resolves its task from the trusted export.
+    """
+    os.environ.pop("MISE_IGNORED_CONFIG_PATHS", None)
+
+
 def hidden_input_error(cwd: Path) -> str:
     """Name any state that changes what gates read but that a clean status cannot show."""
     flagged = [
@@ -381,6 +392,7 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
 
 def main(mode: str, pytest_args: list[str] | None = None) -> int:
     scrub_git_environment()
+    show_caller_config()
     repo_root = Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd())).resolve()
     receipt = Path(
         git(
