@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from proc_group import run_in_group
 
 REPO = Path(__file__).resolve().parents[1]
 SYNC = REPO / "tasks/container/sync"
@@ -268,7 +269,8 @@ def _run(
         "--target pc --host pc --project ray-manaloto/cpp-core",
         "false",
     ]
-    proc = subprocess.run(
+    # The fake git execs REAL_GIT; its own session keeps any loop or straggler from outliving the test.
+    proc = run_in_group(
         ["/bin/bash", "-euo", "pipefail", "-c", script, "bash", *args],
         env={
             **env,
@@ -278,11 +280,7 @@ def _run(
             "REAL_GIT": shutil.which("git") or "git",
             "STALE_CALLS": str(stale_calls),
         },
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
         timeout=60,
-        check=False,
     )
     calls = (
         (fake / "mise-calls").read_text().splitlines()
