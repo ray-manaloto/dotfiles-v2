@@ -63,7 +63,6 @@ no-repo-skills
 packslip-mise-pin
 pc-hub-config
 pitchfork-config
-plugin-drift
 plugin-load-health
 port-ledger
 post-task-learn
