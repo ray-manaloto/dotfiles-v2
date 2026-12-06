@@ -30,6 +30,7 @@ fi
 case "$*" in
 *"--only-names --json"*)
 	printf '%s' "${SHIM_JSON_OUT-}"
+	[ "${SHIM_RC:-0}" = 0 ] || echo 'Doppler Error: shim access denied' >&2
 	exit "${SHIM_RC:-0}"
 	;;
 *"--only-names"*)
@@ -50,6 +51,7 @@ def run_task(
     token_line: str | None = None,
     json_out: str = '{"FOO_BAR":{}}',
     rc: int = 0,
+    ambient_token: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -80,6 +82,7 @@ def run_task(
         ("usage_project", project),
         ("usage_config", config),
         ("usage_has", has),
+        ("DOPPLER_TOKEN", ambient_token),
     ):
         if value is not None:
             env[key] = value
@@ -111,6 +114,19 @@ def test_default_lists_dotfiles_dev_personal_with_the_cli_login(tmp_path: Path) 
         f"DOPPLER_TOKEN={FAKE_TOKEN}",
         f'export DOPPLER_TOKEN="{FAKE_TOKEN}"',
         f"  DOPPLER_TOKEN='{FAKE_TOKEN}'",
+        f"DOPPLER_TOKEN={FAKE_TOKEN}\r",
+        f'export DOPPLER_TOKEN="{FAKE_TOKEN}"\r',
+        f"# DOPPLER_TOKEN=commented-out\nDOPPLER_TOKEN={FAKE_TOKEN}",
+        f"DOPPLER_TOKEN={FAKE_TOKEN}\nDOPPLER_TOKEN=second-line-ignored",
+    ],
+    ids=[
+        "plain",
+        "export-quoted",
+        "indented-single",
+        "crlf",
+        "export-crlf",
+        "comment-first",
+        "first-wins",
     ],
 )
 def test_agent_containers_prd_uses_the_host_read_only_token_in_env_only(
@@ -171,6 +187,9 @@ def test_other_configs_use_the_cli_login_not_the_agents_token(tmp_path: Path) ->
         (None, "-c", None),
         (None, None, "lower_case"),
         (None, None, "--json"),
+        ("dotfiles", "prd\n--scope=/x", None),
+        ("agent-containers\n-x", None, None),
+        (None, None, "FOO_BAR\n--json"),
     ],
 )
 def test_non_slug_values_never_reach_doppler(
@@ -202,6 +221,32 @@ def test_has_prints_nothing_and_exits_by_presence(
         calls[0]
         == "secrets --only-names --json -p dotfiles -c dev_personal --no-check-version"
     )
+
+
+def test_has_passes_doppler_errors_through_on_stderr(tmp_path: Path) -> None:
+    result, _ = run_task(tmp_path, has="FOO_BAR", json_out="", rc=1)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "Doppler Error: shim access denied" in result.stderr
+    assert "cannot list the Doppler names in dotfiles/dev_personal" in result.stderr
+
+
+def test_agents_token_file_overrides_an_ambient_token_for_agent_containers_prd(
+    tmp_path: Path,
+) -> None:
+    _, calls = run_task(
+        tmp_path,
+        project="agent-containers",
+        config="prd",
+        token_line=f"DOPPLER_TOKEN={FAKE_TOKEN}",
+        ambient_token="ambient" + "-not-real",
+    )
+    assert calls[1] == "token=match"
+
+
+def test_ambient_token_still_applies_to_other_configs(tmp_path: Path) -> None:
+    _, calls = run_task(tmp_path, ambient_token="ambient" + "-not-real")
+    assert calls[1] == "token=other"
 
 
 def test_no_path_uses_the_owner_scope(tmp_path: Path) -> None:

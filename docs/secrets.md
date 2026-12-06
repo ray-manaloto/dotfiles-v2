@@ -90,7 +90,8 @@ The doppler command line is fixed: names only, and project, config and NAME must
 UPPER_SNAKE name, so no value can become a doppler option. `agent-containers/prd` is read with this
 host's read-only service token from `~/.config/fnox/doppler-agents.env`, the one the fnox `agents`
 profile uses. It reaches doppler through its environment, never argv. Every other config uses the global
-Doppler CLI login, so a config that login cannot read fails with Doppler's access error. The task never
+Doppler CLI login (or a `DOPPLER_TOKEN` already in the environment, as before), so a config that
+identity cannot read fails with Doppler's own error on stderr. The task never
 uses the owner's personal login and has no `--owner`.
 
 ## `secret:set --replace` fails closed
