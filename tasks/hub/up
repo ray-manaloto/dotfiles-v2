@@ -371,9 +371,10 @@ if [[ ${skip_systemd} != "true" ]]; then
 	# Ollama restarts only when its unit file or binary changed (or it is down), so a long embedding
 	# build that is streaming requests to it is not interrupted by a routine hub:up.
 	ssh -o BatchMode=yes "${host}" /bin/bash -euo pipefail <<'REMOTE_UNITS'
-# Retire the ollama link an older hub:up left in ~/.local/bin (it shadows the mise shim). The units
+# Retire the ollama link an older hub:up left in ~/.local/bin (it shadows the mise shim); only a link
+# into a mise install is ours, anything else stays. The units
 # just uploaded no longer point at it, so this is safe now (soft delete, never rm).
-if [[ -e ${HOME}/.local/bin/ollama || -L ${HOME}/.local/bin/ollama ]]; then
+if [[ -L ${HOME}/.local/bin/ollama && "$(readlink "${HOME}/.local/bin/ollama")" == */installs/ollama/* ]]; then
 	mkdir -p "${HOME}/.local/share/Trash/files"
 	mv "${HOME}/.local/bin/ollama" "${HOME}/.local/share/Trash/files/ollama.hub-up-$(date +%Y%m%dT%H%M%S)"
 fi
