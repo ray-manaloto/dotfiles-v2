@@ -45,6 +45,12 @@ def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
     assert "/mcp" in step
 
 
+def test_expected_servers_are_the_policy_plugins() -> None:
+    policy = (REPO_ROOT / "unix/home/.config/mise/assets/mcp-policy.json").read_text()
+    for server in DOCTOR["EXPECTED"]:
+        assert server.split(":")[1] in policy
+
+
 def _probe(tmp_path, creds: dict | None, cache: dict | None) -> str:
     root = tmp_path / ".claude"
     root.mkdir()
@@ -54,7 +60,7 @@ def _probe(tmp_path, creds: dict | None, cache: dict | None) -> str:
         (root / "mcp-needs-auth-cache.json").write_text(json.dumps(cache))
     env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(root), "PATH": os.defpath}
     return subprocess.run(
-        [sys.executable, "-I", "-c", DOCTOR["GUEST_PROBE"]],
+        [sys.executable, "-I", "-c", DOCTOR["probe_source"]()],
         env=env,
         capture_output=True,
         text=True,
@@ -84,11 +90,28 @@ def test_probe_green_when_every_flagged_server_holds_a_token(tmp_path) -> None:
     assert FAKE_TOKEN not in out
 
 
-def test_probe_with_no_credentials_file_reports_only_the_flagged_servers(
+def test_probe_with_no_files_at_all_still_demands_the_expected_servers(
     tmp_path,
 ) -> None:
-    out = _probe(tmp_path, None, {GRAPHIFY: {}})
-    assert out.splitlines() == ["state=ok", f"needs={GRAPHIFY}"]
+    out = _probe(tmp_path, None, None)
+    assert out.splitlines() == ["state=ok", f"needs={CODERABBIT}", f"needs={GRAPHIFY}"]
+
+
+def test_probe_cache_entry_with_a_token_under_a_shorter_name_does_not_stick(
+    tmp_path,
+) -> None:
+    both = {
+        f"{n}|h": {"serverName": n, "accessToken": FAKE_TOKEN}
+        for n in (CODERABBIT, GRAPHIFY)
+    }
+    out = _probe(tmp_path, {"mcpOAuth": both}, {"plugin:x:graphify": {"timestamp": 1}})
+    assert out == "state=ok\n"
+
+
+def test_probe_adds_a_flagged_server_that_is_not_expected(tmp_path) -> None:
+    extra = "plugin:repowise:repowise"
+    out = _probe(tmp_path, None, {extra: {}})
+    assert f"needs={extra}" in out.splitlines()
 
 
 def test_probe_unreadable_credentials_say_so(tmp_path) -> None:
@@ -97,7 +120,7 @@ def test_probe_unreadable_credentials_say_so(tmp_path) -> None:
     (root / ".credentials.json").write_text("{not json")
     env = {"HOME": str(tmp_path), "CLAUDE_CONFIG_DIR": str(root), "PATH": os.defpath}
     out = subprocess.run(
-        [sys.executable, "-I", "-c", DOCTOR["GUEST_PROBE"]],
+        [sys.executable, "-I", "-c", DOCTOR["probe_source"]()],
         env=env,
         capture_output=True,
         text=True,

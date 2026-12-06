@@ -12,20 +12,42 @@ tar -x -C "$S/src" -f /tmp/zt-probe.tar || {
 }
 git -C "$S/src" init -q
 ln -s "$S/src/home/.config/mise" "$S/.config/mise"
-MENV="env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$S CLAUDE_CONFIG_DIR=$S/.claude XDG_CONFIG_HOME=$S/.config XDG_DATA_HOME=$S/.local/share XDG_STATE_HOME=$S/.local/state XDG_CACHE_HOME=$S/.cache MISE_DATA_DIR=$S/.local/share/mise MISE_STATE_DIR=$S/.local/state/mise MISE_CACHE_DIR=$S/.cache/mise MISE_CONFIG_DIR=$S/.config/mise MISE_ENV=container,linux MISE_YES=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0 MISE_TRUSTED_CONFIG_PATHS=$S/src:/project:$S/.config/mise DOTFILES_V2_ROOT=$S/src"
+MENV=(
+	"env"
+	"-i"
+	"PATH=/usr/local/bin:/usr/bin:/bin"
+	"HOME=$S"
+	"CLAUDE_CONFIG_DIR=$S/.claude"
+	"XDG_CONFIG_HOME=$S/.config"
+	"XDG_DATA_HOME=$S/.local/share"
+	"XDG_STATE_HOME=$S/.local/state"
+	"XDG_CACHE_HOME=$S/.cache"
+	"MISE_DATA_DIR=$S/.local/share/mise"
+	"MISE_STATE_DIR=$S/.local/state/mise"
+	"MISE_CACHE_DIR=$S/.cache/mise"
+	"MISE_CONFIG_DIR=$S/.config/mise"
+	"MISE_ENV=container,linux"
+	"MISE_YES=1"
+	"MISE_AUTO_INSTALL=0"
+	"MISE_NOT_FOUND_AUTO_INSTALL=0"
+	"MISE_TRUSTED_CONFIG_PATHS=$S/src:/project:$S/.config/mise"
+	"DOTFILES_V2_ROOT=$S/src"
+)
 cd "$S" || exit 4
 echo "-- mise dot apply (scratch HOME)"
-timeout 150 "$MENV" /usr/local/bin/mise dot apply >"$S/apply.log" 2>&1
-echo "apply exit=$?"
+timeout 150 "${MENV[@]}" /usr/local/bin/mise dot apply >"$S/apply.log" 2>&1
+apply=$?
+echo "apply exit=$apply"
 tail -3 "$S/apply.log" | cut -c1-160
 echo "-- managed keys in scratch settings.json"
-jq -c '{tui, autoCompactWindow, theme, env: (.env|{CLAUDE_CODE_AUTO_COMPACT_WINDOW})}' "$S/.claude/settings.json" 2>&1
+jq -c '{tui, theme, env: (.env|{CLAUDE_CODE_AUTO_COMPACT_WINDOW})}' "$S/.claude/settings.json" 2>&1
 echo "-- scratch .claude.json after apply"
 jq -c '{hasCompletedOnboarding, projects: (.projects|keys?)}' "$S/.claude/.claude.json" 2>&1
 echo "-- host:trust (scratch)"
 cd /project || exit 5
-timeout 120 "$MENV" /usr/local/bin/mise -C "$S/.config/mise" run -q host:trust </dev/null >"$S/trust.log" 2>&1
-echo "trust exit=$?"
+timeout 120 "${MENV[@]}" /usr/local/bin/mise -C "$S/.config/mise" run -q host:trust </dev/null >"$S/trust.log" 2>&1
+trust=$?
+echo "trust exit=$trust"
 tail -3 "$S/trust.log" | cut -c1-160
 jq -c '{hasCompletedOnboarding, trusted: ((.projects//{})|with_entries(select(.value.hasTrustDialogAccepted==true))|keys)}' "$S/.claude/.claude.json" 2>&1
 echo "-- launch claude (bootstrap-style: env -i, native binary) and capture first screen"
@@ -36,6 +58,10 @@ launch() { (sleep 12) | timeout 15 script -q -c "stty rows 50 cols 140; env -i P
 launch "$S/screen1.txt"
 launch "$S/screen2.txt"
 verdict=GREEN
+[ "$apply" = 0 ] && [ "$trust" = 0 ] || {
+	verdict=RED
+	echo "managed config or host:trust failed in scratch"
+}
 for n in 1 2; do
 	echo "-- launch $n first lines"
 	head -3 "$S/screen$n.txt" | LC_ALL=C cut -c1-150

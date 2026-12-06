@@ -35,32 +35,48 @@ for dir in */; do
 done
 """
 
+# OAuth MCP servers every guest must hold a login for (the plugins declared in assets/mcp-policy.json). A fresh
+# guest has no credentials file and no needs-auth cache yet, so the expected set is declared, not inferred.
+EXPECTED = ("plugin:coderabbit:coderabbit", "plugin:graphify:graphify")
+
 # Runs in the guest. Prints `needs=<server>` per server with no access token and `state=ok|unreadable`; booleans
-# and server names only (the credentials file is read for key names and the length of the token, never printed).
+# and server names only (the credentials file is read for key names and whether a token exists, never printed).
+# The credentials file is the authority: a server is signed in when any mcpOAuth entry for it holds an access
+# token, whatever the cache says; the cache only adds servers Claude flagged that are not in EXPECTED.
 GUEST_PROBE = r"""
 import json, os, sys
+EXPECTED = __EXPECTED__
 root = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
 def load(name):
     try:
         with open(os.path.join(root, name), encoding='utf-8') as fh:
-            return json.load(fh)
+            data = json.load(fh)
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError):
-        print('state=unreadable')
-        sys.exit(0)
-creds = load('.credentials.json').get('mcpOAuth') or {}
-flagged = set(load('mcp-needs-auth-cache.json'))
-signed = set()
-for key, entry in creds.items():
-    entry = entry or {}
-    flagged.add(entry.get('serverName') or key.split('|')[0])
-    if entry.get('accessToken'):
-        signed.add(entry.get('serverName') or key.split('|')[0])
-print('state=ok')
-for name in sorted(flagged - signed):
-    print('needs=' + name)
+    return data if isinstance(data, dict) else {}
+try:
+    creds = load('.credentials.json').get('mcpOAuth') or {}
+    flagged = set(load('mcp-needs-auth-cache.json')) | set(EXPECTED)
+    signed = set()
+    for key, entry in creds.items():
+        entry = entry if isinstance(entry, dict) else {}
+        name = entry.get('serverName') or str(key).split('|')[0]
+        flagged.add(name)
+        if entry.get('accessToken'):
+            signed.add(name)
+    tails = {name.rsplit(':', 1)[-1] for name in signed}
+    print('state=ok')
+    for name in sorted(flagged):
+        if name not in signed and name.rsplit(':', 1)[-1] not in tails:
+            print('needs=' + name)
+except Exception:
+    print('state=unreadable')
 """
+
+
+def probe_source() -> str:
+    return GUEST_PROBE.replace("__EXPECTED__", repr(EXPECTED))
+
 
 UNSET = "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN"
 LOGIN = '${HOME}/.local/bin/claude mcp login "SERVER" --no-browser'
@@ -101,7 +117,7 @@ def owner_step(server: str, project: str | None) -> str:
 def inspect_guest(name: str) -> tuple[str, list[str]]:
     command = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
-        shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", GUEST_PROBE]),
+        shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", probe_source()]),
     ]  # fmt: skip
     try:
         return name, judge(output(command, timeout=60), name)
@@ -116,7 +132,11 @@ def inspect_guest(name: str) -> tuple[str, list[str]]:
 def main(argv: list[str]) -> int:
     only = None
     if "--guest" in argv:
-        only = argv[argv.index("--guest") + 1]
+        index = argv.index("--guest") + 1
+        if index >= len(argv):
+            sys.stdout.write("--guest needs a value (proj-<repo>)\n")
+            return 2
+        only = argv[index]
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
     try:
         names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
@@ -125,7 +145,12 @@ def main(argv: list[str]) -> int:
         return 1
     guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
     if only:
-        guests = [g for g in guests if g == only]
+        if only not in guests:
+            sys.stdout.write(
+                f"{only} is not a registered project guest on pc; no verdict\n"
+            )
+            return 1
+        guests = [only]
     if not guests:
         sys.stdout.write("no registered project guests found on pc; no verdict\n")
         return 1

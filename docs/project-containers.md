@@ -213,8 +213,9 @@ fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise ru
 [--ref <ref>]` proves it without touching live state: it applies the ref's `unix/home` and `host:trust` into a scratch
 HOME inside the guest, launches the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
 `SHELL=/bin/sh` (the guest's `~/.zshenv` would otherwise point it back at live state), and exits non-zero when a launch
-stops at the theme picker, the trust prompt, the fullscreen upsell or the MCP sign-in notice. `--ref origin/main` is
-the red run.
+stops at the theme picker, the trust prompt or the fullscreen upsell, or when the managed config fails to apply.
+`--ref origin/main` is the red run. It cannot log in, so it does not cover the MCP sign-in notice (the
+`guest-mcp-auth` check does) or the autocompact offer (not yet proven; D127).
 
 What stays human, once per guest, kept on the guest's `-claude` volume (survives a recreate):
 

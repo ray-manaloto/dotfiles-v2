@@ -6,8 +6,9 @@
 # (`mise dot apply`) and trust (`host:trust`) into a scratch HOME inside the guest, launches the guest's
 # native claude the way bootstrap would (env -i, scratch CLAUDE_CONFIG_DIR, SHELL=/bin/sh, so the guest's
 # ~/.zshenv cannot point it back at live state), twice, and fails when either launch stops at the theme
-# picker, the folder-trust prompt, the fullscreen upsell or the MCP sign-in notice. It cannot log in: the
-# autocompact offer and the login stay the human step. Exit 0 = both launches reached the REPL.
+# picker, the folder-trust prompt or the fullscreen upsell, or when the managed config does not apply. It cannot
+# log in, so it cannot show the MCP sign-in notice or the autocompact offer (the guest-mcp-auth doctor check
+# covers MCP; the autocompact offer needs a logged-in session). The login stays the human step. Exit 0 = both launches reached the REPL.
 set -euo pipefail
 
 project="${usage_project:-ray-manaloto/cpp-core}"
@@ -25,4 +26,3 @@ cd "${root}"
 
 git archive --format=tar --prefix=home/ "${ref}:unix/home" | ssh -o BatchMode=yes pc "docker exec -i ${guest} sh -c 'cat > /tmp/zt-probe.tar'"
 ssh -o BatchMode=yes pc "docker exec -i ${guest} bash -s" <unix/home/.config/mise/assets/container/firstrun-probe-guest.sh
-exit
