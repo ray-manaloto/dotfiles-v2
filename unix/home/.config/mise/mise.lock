@@ -1375,10 +1375,10 @@ uv = { path = "locks/pypi-gcovr/8.9~04848359", digest = "sha256:1c810ed3ca10401e
 python = "3.14"
 
 [[tools."pypi:google-colab-cli"]]
-version = "0.8.0"
+version = "0.8.1"
 backend = "pypi:google-colab-cli"
-specifiers = ["0.8.0"]
-uv = { path = "locks/pypi-google-colab-cli/0.8.0~42ecaac5", digest = "sha256:3037bd70c8055abed0dbc7cd19256375eb35b151895bf82cb3d6eeb102ac97d1" }
+specifiers = ["0.8.1"]
+uv = { path = "locks/pypi-google-colab-cli/0.8.1~42ecaac5", digest = "sha256:32aef753c07ba319ae07bb8951cc9580780567b1a9cb4581f4a24a5c8ea115b2" }
 
 [tools."pypi:google-colab-cli".options]
 python = "3.13"
