@@ -6,6 +6,7 @@ archive; mise 2026.12.0 fixed that path (jdx/mise#16283), so only the packslip s
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -46,6 +47,7 @@ def _run(
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f'n=$(($(cat "{counter}") + 1)); echo "$n" > "{counter}"\n'
+        f'echo "${{MISE_URL_REPLACEMENTS:-unset}}" >> "{counter}.env"\n'
         f'if [ "$n" -le {fail_times} ]; then echo "{message}" >&2; exit 7; fi\n'
         "echo ok\n",
         encoding="utf-8",
@@ -118,6 +120,18 @@ def test_invalid_retry_settings_fail_closed(tmp_path: Path) -> None:
         assert res.returncode == 2
 
 
+@pytest.mark.parametrize(
+    ("status", "fail_times", "expected_rc", "calls"),
+    [(404, 1, 0, 2), (410, 1, 0, 2), (404, 2, 7, 2), (403, 1, 7, 1)],
+)
+def test_tailscale_rc_promotion(
+    tmp_path: Path, status: int, fail_times: int, expected_rc: int, calls: int
+) -> None:
+    url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+    result, count = _run(tmp_path, fail_times, f"HTTP {status} for url ({url})")
+    assert (result.returncode, count) == (expected_rc, calls)
+
+
 def test_leading_zero_delay_is_decimal_not_octal(tmp_path: Path) -> None:
     marker = tmp_path / "seen"
     stub = tmp_path / "stub.sh"
@@ -143,3 +157,47 @@ def test_leading_zero_delay_is_decimal_not_octal(tmp_path: Path) -> None:
     assert res.returncode == 0
     assert "value too great" not in res.stderr
     assert "retrying in 8s" in res.stderr
+
+
+def test_tailscale_rc_promotion_retries_through_the_stable_mirror(
+    tmp_path: Path,
+) -> None:
+    url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+    result, count = _run(tmp_path, 1, f"HTTP 404 for url ({url})")
+    assert (result.returncode, count) == (0, 2)
+    first, second = (tmp_path / "count.env").read_text().splitlines()
+    assert first == "unset"
+    assert json.loads(second) == {
+        "https://pkgs.tailscale.com/release-candidate/": "https://pkgs.tailscale.com/stable/"
+    }
+
+
+def test_tailscale_rc_promotion_keeps_a_caller_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counter = tmp_path / "count"
+    counter.write_text("0", encoding="utf-8")
+    stub = tmp_path / "stub.sh"
+    url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'n=$(($(cat "{counter}") + 1)); echo "$n" > "{counter}"\n'
+        f'echo "HTTP 404 for url ({url})" >&2; exit 7\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    res = subprocess.run(
+        ["bash", str(SCRIPT), str(stub)],
+        env={
+            "PATH": os.environ["PATH"],
+            "DOWNLOAD_RETRY_DELAY": "0",
+            "DOWNLOAD_RETRY_ATTEMPTS": "4",
+            "MISE_URL_REPLACEMENTS": '{"x":"y"}',
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # A caller-supplied mirror policy is never overridden, so no promotion retry.
+    assert res.returncode == 7
+    assert counter.read_text(encoding="utf-8").strip() == "1"

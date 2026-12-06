@@ -7,15 +7,15 @@
   // marketplaces), held deps ("Keep held deps out" rule), agentsview, ollama and mise `pypi:` tools (own PRs,
   // see the rules below), which would otherwise gate the whole group.
   extends: ["group:allNonMajor", "github>ray-manaloto/renovate-config#v1.2.1"],
-  // Daily, zero-touch updates (docs/dependency-updates.md). This repo has allow_auto_merge=false and no branch
+  // Daily, zero-touch updates (docs/deps/renovate.md). This repo has allow_auto_merge=false and no branch
   // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
   // the branch is green (`ignoreTests` stays unset).
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",
-  // Any time: the old "before 6am" window was UTC (no timezone), so PRs sat in Awaiting Schedule for hours (#376).
-  // minimumReleaseAge ("1 hour", from the preset) is the settling guard instead of a time window.
-  schedule: ["at any time"],
+  timezone: "America/Chicago",
+  schedule: ["* 0-5 * * *"],
+  updateNotScheduled: false,
   // Rebase a Renovate branch only when it conflicts. The default ("auto") force-pushes every time main moves (about
   // 15 pushes per PR in 6h), and each push cancels the in-flight CI run (`cancel-in-progress` in ci.yml).
   rebaseWhen: "conflicted",
@@ -116,6 +116,53 @@
       matchStrings: [
         "ghcr\\.io/jdx/mise:(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})",
       ],
+    },
+    {
+      customType: "regex",
+      description: "Tracks the pc runner image pins (/etc/gha-runner/Dockerfile): actions/runner (RUNNER_VERSION; a JIT runner cannot disable self-update, so keeping the image current is what avoids an in-job update), mise, sccache and uv; deps:bulk ships the bumps together and `gha-slot build` rebuilds the image",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "actions/runner",
+      packageNameTemplate: "actions/runner",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG RUNNER_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks MISE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mise",
+      packageNameTemplate: "jdx/mise",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG MISE_VERSION=(?<currentValue>[0-9]{4}\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks SCCACHE_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "mozilla/sccache",
+      packageNameTemplate: "mozilla/sccache",
+      extractVersionTemplate: "^v(?<version>.+)$",
+      matchStrings: ["ARG SCCACHE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
+    },
+    {
+      customType: "regex",
+      description: "Tracks UV_VERSION in the pc runner image Dockerfile",
+      managerFilePatterns: [
+        "/^unix\\/home\\/\\.config\\/mise\\/assets\\/pc\\/gha-runner\\.Dockerfile$/",
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "astral-sh/uv",
+      packageNameTemplate: "astral-sh/uv",
+      matchStrings: ["ARG UV_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"],
     },
     {
       customType: "regex",
@@ -262,7 +309,7 @@
       automerge: false,
     },
     {
-      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/dependency-updates.md). Remove once #47884 ships in Mend-hosted Renovate.",
+      description: "All mise pypi: tools: Renovate runs `mise lock` without uv, so mise skips the tool's uv dependency graph (WARN, exit 0), prunes the old locks/pypi-* sidecar and `mise install --locked` fails in CI (renovatebot/renovate#47884 is open). Keep them out of the all-non-major group and never automerge; relock the branch with uv on PATH (docs/deps/renovate.md#known-behaviours). Remove once #47884 ships in Mend-hosted Renovate.",
       matchManagers: ["mise"],
       matchDepNames: ["/^pypi:/"],
       groupName: null,

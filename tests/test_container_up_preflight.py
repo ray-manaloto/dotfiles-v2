@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -15,6 +16,20 @@ PC_IMAGE_ID = "sha256:" + "a" * 64
 MAC_IMAGE_ID = "sha256:" + "b" * 64
 OLD_IMAGE_ID = "sha256:" + "c" * 64
 PC_STANDARD_IMAGE_ID = "sha256:" + "d" * 64
+# D46 host-equivalent guest flags, in launch order (tasks/lib/guest-run-flags.sh).
+MAC_GUEST_FLAGS = (
+    "--init -e container=docker --privileged"
+    " --security-opt seccomp=unconfined --security-opt apparmor=unconfined"
+    " --pid host --ipc host --network host --cgroupns host"
+    " --ulimit memlock=-1 --ulimit nofile=1048576 --ulimit core=-1 --ulimit rtprio=99"
+)
+PC_GUEST_FLAGS = (
+    MAC_GUEST_FLAGS
+    + " --mount type=bind,src=/sys/kernel/tracing,dst=/sys/kernel/tracing"
+    " --mount type=bind,src=/sys/kernel/debug,dst=/sys/kernel/debug"
+    " --mount type=bind,src=/sys/fs/bpf,dst=/sys/fs/bpf"
+    " --mount type=bind,src=/sys/kernel/btf,dst=/sys/kernel/btf,readonly"
+)
 
 
 def _write_executable(path: Path, content: str) -> None:
@@ -41,8 +56,21 @@ def _harness(
     _write_executable(
         tools / "docker",
         """#!/bin/sh
-printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "$*" >>"$DOCKER_LOG"
+# One log line is one critical section: printf flushes a line over the stdio buffer size (1 KiB)
+# in several write calls, and the concurrent mac and pc daemons would interleave them.
+log_line() {
+  tries=0
+  until mkdir "$DOCKER_LOG.lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100000 ] || { echo 'fake docker: stale docker.log lock' >&2; exit 97; }
+  done
+  printf '%s\\t%s\\n' "$1" "$2" >>"$DOCKER_LOG"
+  rmdir "$DOCKER_LOG.lock"
+}
+log_line "${DOCKER_HOST:-desktop}" "$*"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
+[ -z "${DOCKER_CONTEXT:-}" ] || exit 98
+if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
 case " $* " in
   *' buildx build '*)
   metadata= iidfile= image_id=
@@ -67,7 +95,7 @@ case " $* " in
     fi
   fi
   printf '%s\\n' "$image_id" >"$TAG_STATE"
-  printf '%s\\tBUILD_DONE %s\\n' "${DOCKER_HOST:-desktop}" "$image_id" >>"$DOCKER_LOG"
+  log_line "${DOCKER_HOST:-desktop}" "BUILD_DONE $image_id"
   printf '%s\\t%s\\n' "${DOCKER_HOST:-desktop}" "${BUILDX_BUILDER:-unset}" >>"$BUILDX_LOG"
   [ "$image_id" != "$PC_IMAGE_ID" ] || : >"$CUDA_BUILD_DONE"
   exit 0
@@ -84,24 +112,57 @@ if [ "${1:-}" = container ] && [ "${2:-}" = ls ]; then
   exit 0
 fi
 if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
+  if [ "${ACTIVE_EXECS:-false}" = true ] && [ "${4:-}" = '{{len .ExecIDs}}' ]; then printf '2\\n'; exit 0; fi
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ -f "$SINGLETON_STATE" ]; then
     IFS='|' read -r singleton_id singleton_cuda singleton_running singleton_image <"$SINGLETON_STATE"
     if [ "$singleton_id" != none ]; then
       case "${4:-}" in
+        '{{json .Mounts}}') printf '%s\\n' "$FIXTURE_MOUNTS"; exit 0 ;;
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
+        '{{len .ExecIDs}}')
+          [ "${EXECIDS_FAIL:-false}" = true ] && exit 1
+          if [ -e "$PAUSED_STATE" ]; then
+            [ "${PAUSED_QUERY_FAIL:-false}" = true ] && exit 1
+            [ "${EXEC_APPEARS_ON_PAUSE:-false}" = true ] && { printf '1\\n'; exit 0; }
+          fi
+          printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
+        '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
         '{{.State.Running}}')
           printf '%s\\n' "$singleton_running"
           # The snapshot is complete only after its last read.
           if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
           exit 0 ;;
-        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf 'dotfiles-v2-codex\\n'; exit 0 ;;
+        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf '%s\\n' "${CODEX_VOLUME:-dotfiles-v2-codex}"; exit 0 ;;
         '{{json .HostConfig}}') printf '{}\\n'; exit 0 ;;
+        '{{index .Config.Labels "io.dotfiles-v2.project"}}') [ -n "${PROJECT_LABEL+x}" ] || exit 1; printf '%s\\n' "$PROJECT_LABEL"; exit 0 ;;
       esac
     fi
   fi
   exit 1
+fi
+if [ "${1:-}" = top ]; then
+  # Like Docker, a ps column list without pid is an error.
+  case "$*" in *pid*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
+  printf 'PID COMMAND\\n1 sleep\\n'
+  if [ "${ACTIVE_SESSIONS:-false}" = true ] || { [ -e "$PAUSED_STATE" ] && [ "${SSH_APPEARS_ON_PAUSE:-false}" = true ]; }; then
+    printf '2 tailscaled be-child ssh --login-shell=/bin/bash\\n'
+  fi
+  exit 0
+fi
+if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
+if [ "${1:-}" = pause ]; then
+  [ "${PAUSE_FAIL:-false}" = true ] && exit 1
+  # The daemon applied the pause but the client saw an error (dropped ssh, timeout).
+  [ "${PAUSE_APPLIED_BUT_ERRORS:-false}" = true ] && { : >"$PAUSED_STATE"; exit 1; }
+  [ ! -e "$PAUSED_STATE" ] || exit 1
+  : >"$PAUSED_STATE"; exit 0
+fi
+if [ "${1:-}" = unpause ]; then
+  [ "${UNPAUSE_FAIL:-false}" != true ] || exit 1
+  [ -e "$PAUSED_STATE" ] || exit 1
+  rm -f "$PAUSED_STATE"; exit 0
 fi
 if [ "${1:-}" = rm ]; then
   # Like Docker, removing a container that is already gone fails. Exactly one
@@ -113,7 +174,8 @@ if [ "${1:-}" = rm ]; then
   tmp_state="${SINGLETON_STATE}.tmp.$$"
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
-  printf '%s\\tREMOVED %s\\n' "${DOCKER_HOST:-desktop}" "${3:-}" >>"$DOCKER_LOG"
+  log_line "${DOCKER_HOST:-desktop}" "REMOVED ${3:-}"
+  rm -f "$PAUSED_STATE"
   exit 0
 fi
 if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
@@ -172,6 +234,7 @@ exec {real_git} "$@"
         "CUDA_RUN_DONE": str(cuda_run_done),
         "STANDARD_SNAPSHOT_DONE": str(standard_snapshot_done),
         "SINGLETON_STATE": str(singleton_state),
+        "PAUSED_STATE": str(tmp_path / "paused-state"),
         "KEYS": str(keys),
         "PC_IMAGE_ID": PC_IMAGE_ID,
         "PC_STANDARD_IMAGE_ID": PC_STANDARD_IMAGE_ID,
@@ -180,18 +243,60 @@ exec {real_git} "$@"
         "OLD_CONTAINER_ID": "existing-container-id",
         "usage_allow_drift": "true",
         "BUILDX_BUILDER": "caller-selected",
+        "FIXTURE_MOUNTS": json.dumps(
+            [
+                {
+                    "Type": "volume",
+                    "Name": f"dotfiles-v2-{suffix}",
+                    "RW": True,
+                    "Destination": dst,
+                }
+                for suffix, dst in (
+                    ("board", "/home/dev/.config/board"),
+                    ("build", "/build"),
+                    ("claude", "/home/dev/.claude"),
+                    ("codex", "/home/dev/.codex"),
+                    ("opencode", "/home/dev/.local/share/opencode"),
+                    ("zcode", "/home/dev/.zcode"),
+                    ("tailscale", "/home/dev/.local/state/tailscale"),
+                )
+            ]
+            + [
+                {
+                    "Type": "bind",
+                    "Source": str(keys),
+                    "Destination": "/run/agent-secrets",
+                    "RW": False,
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/tmp/pc-home/dev/containers/dotfiles-v2",
+                    "Destination": "/workspace",
+                    "RW": True,
+                },
+            ]
+        ),
     }
     env.pop("DOCKER_HOST", None)
-    env.pop("DOCKER_CONTEXT", None)
+    env["DOCKER_CONTEXT"] = "caller-selected"
     if preflight_fails:
         env["PREFLIGHT_FAIL"] = "true"
     return env, log
 
 
-def _run(target: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run(
+    target: str, env: dict[str, str], cwd: Path = REPO_ROOT
+) -> subprocess.CompletedProcess[str]:
+    if target == "mac":
+        env = {
+            **env,
+            "FIXTURE_MOUNTS": env["FIXTURE_MOUNTS"].replace(
+                "/tmp/pc-home", env["HOME"]
+            ),
+        }
     return subprocess.run(
         ["/bin/bash", str(CONTAINER_UP)],
-        cwd=REPO_ROOT,
+        cwd=cwd,
         env={**env, "usage_target": target},
         text=True,
         capture_output=True,
@@ -205,6 +310,88 @@ def _records(log: Path) -> list[tuple[str, str]]:
         daemon, command = line.split("\t", 1)
         records.append((daemon, command))
     return records
+
+
+@pytest.mark.parametrize(
+    ("target", "drift", "build"),
+    [
+        ("mac", "", True),
+        ("pc", "", False),
+        ("mac", "source", False),
+        ("mac", "mode", False),
+        ("mac", "volume", False),
+        ("mac", "extra", False),
+    ],
+)
+def test_desktop_inspect_mounts_before_build(tmp_path, target, drift, build):
+    env, log = _harness(tmp_path)
+    # Captured from desktop-linux inspect; only the private host home was replaced.
+    mounts = json.loads((REPO_ROOT / "tests/fixtures/desktop-mounts.json").read_text())
+    for mount in mounts:
+        if mount["Destination"] == "/workspace":
+            workspace = (
+                tmp_path / "dev/containers/dotfiles-v2"
+                if target == "mac"
+                else Path("/tmp/pc-home/dev/containers/dotfiles-v2")
+            )
+            mount["Source"] = "/host_mnt" + str(workspace)
+            if drift == "source":
+                mount["Source"] += "-other"
+        if mount["Destination"] == "/run/agent-secrets":
+            mount["Source"] = "/host_mnt" + env["KEYS"]
+            mount["RW"] = drift == "mode"
+        if drift == "volume" and mount["Type"] == "volume":
+            mount["Name"] += "-other"
+    if drift == "extra":
+        mounts.append(mounts[0])
+    env.update(SIMULATE_EXISTING="true", FIXTURE_MOUNTS=json.dumps(mounts))
+    proc = _run(target, env)
+    commands = [command for _, command in _records(log)]
+    assert any("buildx build" in c for c in commands) is build
+    if not build:
+        assert proc.returncode and "unexpected persistent mounts" in proc.stderr
+        assert not any("rm -f" in c for c in commands)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) -> None:
+    env, log = _harness(tmp_path)
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", *args], cwd=repo, env=env, text=True
+        ).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    for path in (
+        "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/apt-mirror-image.sh",
+        "docker/ubuntu/guest-ports.jq",
+        "docker/ubuntu/guest-ports.json",
+        "tasks/lib/guest-run-flags.sh",
+        "tasks/lib/pc-docker.sh",
+        "tasks/lib/project-lock.sh",
+        "tasks/lib/project-workspace.sh",
+    ):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_bytes((REPO_ROOT / path).read_bytes())
+        git("add", path)
+    git("commit", "-qm", "selected")
+    env["DOTFILES_LOCKSTEP_EXPECTED_SHA"] = git("rev-parse", "HEAD")
+    git("remote", "add", "origin", str(repo))
+    if moved:
+        git("commit", "-qm", "next", "--allow-empty")
+    env["usage_allow_drift"] = "false"
+    log.touch()
+    result = _run("mac", env, repo)
+    assert ("checkout moved after lockstep selected" in result.stderr) is moved
+    assert any("buildx build" in cmd for _, cmd in _records(log)) is not moved
+    if moved:
+        assert result.returncode != 0
 
 
 def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
@@ -226,39 +413,44 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     pc_iid = pc_build.split("--iidfile ", 1)[1].split()[0]
     mac_iid = mac_build.split("--iidfile ", 1)[1].split()[0]
     assert pc_iid != mac_iid
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(".buildx-*.metadata.*"))
 
     pc_preflight = next(args for args in pc if "run --rm" in args)
     mac_preflight = next(args for args in mac if "run --rm" in args)
     pc_launch = next(args for args in pc if "run -d" in args)
     mac_launch = next(args for args in mac if "run -d" in args)
-    # One private validated copy, never the editable working-tree file.
-    profiles = {
-        command.split("--security-opt seccomp=", 1)[1].split()[0]
-        for command in (pc_preflight, pc_launch, mac_preflight, mac_launch)
-    }
-    assert len(profiles) == 1
-    private_profile = profiles.pop()
-    assert private_profile.endswith("/seccomp.json")
-    assert private_profile != f"{REPO_ROOT}/docker/ubuntu/seccomp.json"
-    expected_profile = f"seccomp={private_profile}"
-    for command, image_id in (
-        (pc_preflight, PC_IMAGE_ID),
-        (pc_launch, PC_IMAGE_ID),
-        (mac_preflight, MAC_IMAGE_ID),
-        (mac_launch, MAC_IMAGE_ID),
+    assert "-v dotfiles-v2-build:/build" in pc_launch
+    assert "-v dotfiles-v2-build:/build" in mac_launch
+    # D46: the exact host-equivalent flag block, kernel-fs binds on pc only.
+    for command, image_id, flags in (
+        (pc_preflight, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (pc_launch, PC_IMAGE_ID, PC_GUEST_FLAGS),
+        (mac_preflight, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
+        (mac_launch, MAC_IMAGE_ID, MAC_GUEST_FLAGS),
     ):
         assert image_id in command
-        assert "--ipc private" in command
-        assert f"--security-opt {expected_profile}" in command
-        assert "--cap-add SYS_PTRACE" in command
-        assert "--cap-add PERFMON" in command
+        assert f" {flags} " in command, command
+        assert command.count("--privileged") == 1
+        assert "--cap-add" not in command
+        assert "seccomp=/" not in command
+    assert "/sys/kernel" not in mac_preflight + mac_launch
+    # Launched guests resolve their own name; the preflight sets no hostname.
+    for command, host in (
+        (pc_launch, "dotfiles-v2-pc"),
+        (mac_launch, "dotfiles-v2-mac"),
+    ):
+        assert f" --hostname {host} --add-host {host}:127.0.1.1 " in command, command
+    for command in (pc_preflight, mac_preflight):
+        assert "--hostname" not in command and "--add-host" not in command
     assert '--gpus device=0,"capabilities=compute,utility"' in pc_preflight
     assert "nvidia-smi -L" in pc_preflight
     assert "--gpus" not in mac_preflight
     assert "/usr/bin/true" in mac_preflight
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
     assert "ssh://pc\tunset" in builder_records
-    assert "desktop\tcaller-selected" in builder_records
+    assert "desktop\tunset" in builder_records
+    assert "--builder desktop-linux" in mac_build
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
@@ -273,6 +465,8 @@ def test_failed_policy_preflight_keeps_existing_container(
     assert any("run --rm" in command for command in commands)
     assert not any("rm -f" in command or "run -d" in command for command in commands)
     assert sum("run --rm" in command for command in commands) == 1
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
+    assert not list(state.glob(f".buildx-{target}.metadata.*"))
 
 
 def test_successful_preflight_removes_the_simulated_existing_container(
@@ -290,6 +484,72 @@ def test_successful_preflight_removes_the_simulated_existing_container(
     removal_index = next(i for i, args in enumerate(commands) if "rm -f" in args)
     assert preflight_index < removal_index
     assert "existing-container-id" in commands[removal_index]
+
+
+def _pending(env: dict[str, str], key: str) -> Path:
+    return (
+        Path(env["XDG_STATE_HOME"])
+        / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
+    )
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS"])
+def test_recreate_defers_for_a_guest_with_live_sessions(
+    tmp_path: Path, target: str, allow: bool, kind: str
+) -> None:
+    env, log = _harness(tmp_path)
+    # A bare docker exec shows only in .ExecIDs; an SSH login only in docker top.
+    extra = {"SIMULATE_EXISTING": "true", kind: "true"}
+    if allow:
+        extra["usage_allow_active_sessions"] = "true"
+    result = _run(target, {**env, **extra})
+
+    removed = any("rm -f" in args for _, args in _records(log))
+    marker = _pending(env, target)
+    if allow:
+        assert removed
+        assert not marker.exists()
+    else:
+        assert result.returncode == 0
+        assert "WARN recreate deferred: " in result.stderr
+        assert not removed
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        assert data["key"] == target
+        assert data["exec_sessions"] + data["ssh_logins"] > 0
+
+
+def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    deferred = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "ACTIVE_SESSIONS": "true"}
+    )
+    assert deferred.returncode == 0
+    marker = _pending(env, "pc")
+    first = json.loads(marker.read_text(encoding="utf-8"))["since_unix"]
+    assert not any("rm -f" in args for _, args in _records(log))
+
+    # Still busy: the deferral keeps its original start so the status age keeps growing.
+    again = _run("pc", {**env, "SIMULATE_EXISTING": "true", "ACTIVE_SESSIONS": "true"})
+    assert again.returncode == 0
+    assert json.loads(marker.read_text(encoding="utf-8"))["since_unix"] == first
+
+    # Idle now: the recreate proceeds (the launch stub stops it after the removal).
+    _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    assert any("rm -f" in args for _, args in _records(log))
+    assert not marker.exists()
+
+
+def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "EXECIDS_FAIL": "true"})
+
+    assert result.returncode != 0
+    assert "live sessions cannot be ruled out" in result.stderr
+    assert "WARN" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert not _pending(env, "pc").exists()
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
@@ -355,14 +615,17 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
         == PC_STANDARD_IMAGE_ID
     )
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
-    assert "ssh://pc\tcaller-selected" in builder_records
-    assert "ssh://pc\tunset" in builder_records
+    assert builder_records.count("ssh://pc\tunset") == 2
 
     standard_runs = [args for args in records if "run --rm" in args or "run -d" in args]
-    assert any(
-        "run --rm" in args and PC_STANDARD_IMAGE_ID in args for args in standard_runs
-    )
-    assert any("run --rm" in args and PC_IMAGE_ID in args for args in standard_runs)
+    # A stale caller can now fail at ID-bound inspection before preflight.
+    preflight_images = {
+        args.split()[-2]
+        for args in standard_runs
+        if "run --rm" in args and "--gpus" not in args
+    }
+    assert preflight_images <= {PC_STANDARD_IMAGE_ID}
+    assert any("run --rm" in args for args in standard_runs)
     # The singleton snapshot lets exactly one overlapping invocation replace the
     # container; the other refuses. The winner launches its own build's image.
     launches = [args for args in standard_runs if "run -d" in args]
@@ -430,7 +693,10 @@ def test_overlapping_flagless_pc_up_aborts_when_cuda_replaces_its_snapshot(
 
 
 def _function_source(name: str) -> str:
-    lines = CONTAINER_UP.read_text(encoding="utf-8").splitlines()
+    lines = (
+        CONTAINER_UP.read_text()
+        + (REPO_ROOT / "tasks/lib/project-workspace.sh").read_text()
+    ).splitlines()
     start = lines.index(f"{name}() {{")
     end = next(i for i in range(start, len(lines)) if lines[i] == "}")
     return "\n".join(lines[start : end + 1])
@@ -484,3 +750,147 @@ esac
     else:
         assert proc.returncode == 0, proc.stderr
         assert "start checked-id" in recorded
+
+
+def _verbs(log: Path) -> list[str]:
+    verbs = []
+    for _, args in _records(log):
+        words = args.split()
+        if words[:2] == ["--context", "desktop-linux"]:
+            words = words[2:]
+        if words:
+            verbs.append(words[0])
+    return verbs
+
+
+def test_idle_guest_is_paused_while_it_is_rechecked_then_removed(
+    tmp_path: Path,
+) -> None:
+    # The session count is a snapshot; pausing blocks docker exec and tailscaled so a
+    # session cannot start between the final count and the removal.
+    env, log = _harness(tmp_path)
+    _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    verbs = _verbs(log)
+    assert "pause" in verbs and "unpause" not in verbs
+    assert verbs.index("pause") < next(
+        i for i, a in enumerate(_records(log)) if "rm -f" in a[1]
+    )
+    assert not Path(env["PAUSED_STATE"]).exists()  # removed, so nothing stays frozen
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+def test_a_session_appearing_during_the_pause_unpauses_and_defers(
+    tmp_path: Path, target: str, kind: str
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true", kind: "true"})
+
+    assert result.returncode == 0
+    assert "WARN recreate deferred: " in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    verbs = _verbs(log)
+    assert verbs.count("pause") == 1 and verbs.count("unpause") == 1
+    assert not Path(env["PAUSED_STATE"]).exists()
+    assert _pending(env, target).exists()
+
+
+def test_an_error_during_the_pause_unpauses_and_never_removes(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "PAUSED_QUERY_FAIL": "true"}
+    )
+
+    assert result.returncode != 0
+    assert "live sessions cannot be ruled out" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "unpause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+    assert not _pending(env, "pc").exists()
+
+
+def test_a_guest_that_cannot_be_paused_is_never_removed(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "PAUSE_FAIL": "true"})
+
+    assert result.returncode != 0
+    assert "could not pause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_failure_after_the_pause_unpauses_the_guest(tmp_path: Path) -> None:
+    # The Codex volume check runs after the pause and can refuse; the guest must not stay frozen.
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "CODEX_VOLUME": "unrelated-volume"}
+    )
+
+    assert result.returncode != 0
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "pause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_a_pause_the_daemon_applied_but_reported_as_failed_is_still_thawed(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc", {**env, "SIMULATE_EXISTING": "true", "PAUSE_APPLIED_BUT_ERRORS": "true"}
+    )
+
+    assert result.returncode != 0
+    assert "could not pause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+    assert "unpause" in _verbs(log)
+    assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_a_guest_left_paused_by_an_earlier_run_is_refused_with_a_hint(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "ALREADY_PAUSED": "true"})
+
+    assert result.returncode != 0
+    assert "already paused" in result.stderr
+    assert "docker unpause" in result.stderr
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_failed_unpause_still_records_the_deferral(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "EXEC_APPEARS_ON_PAUSE": "true",
+            "UNPAUSE_FAIL": "true",
+        },
+    )
+
+    assert "could not unpause" in result.stderr
+    assert _pending(env, "pc").exists()
+    assert not any("rm -f" in args for _, args in _records(log))
+
+
+def test_a_pause_that_cannot_be_thawed_keeps_the_guest_tracked_for_the_exit_trap(
+    tmp_path: Path,
+) -> None:
+    env, log = _harness(tmp_path)
+    result = _run(
+        "pc",
+        {
+            **env,
+            "SIMULATE_EXISTING": "true",
+            "PAUSE_APPLIED_BUT_ERRORS": "true",
+            "UNPAUSE_FAIL": "true",
+        },
+    )
+
+    assert result.returncode != 0
+    assert "run: docker unpause" in result.stderr
+    # Two tries in the failure path and two more in the EXIT trap.
+    assert _verbs(log).count("unpause") >= 4
+    assert not any("rm -f" in args for _, args in _records(log))

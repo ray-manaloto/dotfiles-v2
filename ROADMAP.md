@@ -1,5 +1,60 @@
 # dotfiles-v2 Roadmap
 
+- [ ] **Milestone (C++-ready targets, 2026-12-06; D107-D118):** Every target is
+  C++-ready, shown by one command-produced ready table (`mise run ready:table`,
+  item S1), not a hand-kept list. Targets: `mac`, `pc`, `vm`, `ctr-pc`, every
+  `proj-*` container, and `ctr-mac`, whose hold is lifted last.
+  - **Definition of done:** a target is C++-ready when all four hold:
+    - (a) the D45 C++26 readiness checks pass (the non-C++ repos `proj-skills`
+      and `proj-knowledge-base-v2` are exempt from (a));
+    - (b) `mise doctor project` and `claude-permission-drift` are green;
+    - (c) an agent there ships its own PR through `dotfiles-sanctioned pr:ship`;
+    - (d) other agents can message it.
+  - **Critical path, three lanes:**
+    - L1 ship (moves (b) and (c)):
+      - [ ] 1. #567 G32-1 harness-config drift (owner action pending).
+      - [ ] 2. G32-0 guest-ship-route, plus the D102/D105/D106 rows.
+      - [ ] 3. Ship proof: one real PR from each guest through the launcher.
+    - L2 measure (the scoreboard, process and (a)):
+      - [ ] 1. S1 `ready:table`: (a) to (d) per target from real probes, with a
+        doctor row that fails on any red.
+      - [ ] 2. G44: stop rule in `pr:finish`, D-id gate, missing-D-id doctor row (D100).
+      - [ ] 3. D45 receipts: `cpp:guest-accept` in each C++ guest (`ctr-pc`,
+        `proj-cpp-core`, `proj-shipkit`), plus the VM C++26 readiness definition and run.
+    - L3 reach (moves (b) and (d)):
+      - [ ] 1. `container:rc` rebuilt from scratch (replaces #547), plus G39
+        known_hosts/TTY.
+      - [ ] 2. Harness parity triage results: #431/#433 and `wt/guest-harness-trust`.
+      - [ ] 3. Relaunch guest agents with remote control (the knowledge-base lead first).
+    - [ ] End: lift the `ctr-mac` hold, sync, then confirm the full table green.
+  - **Side lanes:**
+    - Keep CI green: the shepherd's ci-warnings follow-up; Renovate PRs red
+      because of pin parity (#575, #582, #514) go in one bulk PR only if main's
+      checks need them.
+    - Already READY, merge without new rounds: #566 and #551 (image build health
+      and triggers).
+    - Triage (one agent, read-only first): stale PRs #440, #430, #431, #433,
+      #315; the 22 unpushed worktrees (each folds into the plan or gets a git
+      bundle and is closed or parked); the cpp-core bulk Renovate PR.
+    - Housekeeping: fast-forward main and rerun `sync:all`; `GLOSSARY.md`.
+  - **Backlog (frozen until the table is green):** G26c (hermetic apt, D101), G42
+    (Tailscale RC, D99), G30, G37, G41 test reduction, #464, #466, #572 lows,
+    #568, #576, #569 probe, sibling Renovate (except the cpp-core bulk PR), the
+    `/learn` backlog, #546, and the #362-#395 tracking set.
+  - **Operating rules:**
+    - Freeze, but keep CI green: work that moves no row waits in the backlog;
+      anything that turns main's checks red is fixed immediately.
+    - WIP cap of 3: at most 3 PRs in flight on the critical path, plus the
+      keep-CI-green lane.
+    - Stop rule: 2 review rounds per PR; after that only critical and high
+      findings get commits. Bot and AI reviews are advisory and a depleted service
+      never blocks (G44 enforces this in `pr:finish`).
+    - Planned work only: the shepherd ticks against this plan; nothing starts
+      outside it.
+    - Owner queue: one list, sent to the owner only when it changes. Open items:
+      an owner-typed line so #567 ships, and a claude.ai login inside each guest
+      once `container:rc` is ready (a human-only step).
+    - Home: this milestone on `main`, mirrored to a private page.
 - [x] **Step 0:** Bare repo (`ray-manaloto/dotfiles-v2`), `mise 2026.11.12` (historical; the current pin lives in `docker/ubuntu/Dockerfile`),
   `hk-config`, `renovate-config`, clean `AGENTS.md`, `unix/home/` root.
 - [x] **Step 1:** Bare Ubuntu 26.10 container (`docker/ubuntu/Dockerfile`,
@@ -296,9 +351,109 @@
     review only.
   - [ ] Lift the lockstep sync hold after the wave (pc stays held while the
     AgentsView embedding runs).
-  - [ ] Resume the paused Mac compiler build; clean up leaked Mac helper
-    processes (fleet session).
+  - [ ] Clean up leaked Mac helper processes (fleet session). The paused Mac
+    `clang-p2996` build is retired: both `arm64` tarballs match the published
+    release, and its sources are bundled on `pc` (2026-12-02).
   - [ ] Delete the toolchain build volumes on pc after the toolchain archives
     publish (fleet registry now marks them persistent).
   - [ ] `vm-disk`: the `dotfiles-v2-macos` Tart VM disk is 82% full.
   - [ ] Owner decision: delete the superseded `review-pipeline-drift` branch.
+- [ ] **Backlog (2026-12-03 lead tracker):**
+  - [ ] `codex-auto-restart` (PR `#398`, in progress): `codex:restart-stale`
+    restarts Codex sessions that hold a stale plugin-hook snapshot after a
+    plugin update ("Hook failed: plugin contents changed"). It restarts at a
+    turn-safe point via `hc send --if idle`, and runs after `codex:hook-trust
+    --repair`, `codex:plugin-update` and post-merge.
+
+  - [ ] `dcg-secret-path-anchor`: anchor the `custom.doppler_owner` rules
+    (`secret-set-obfuscated` and its siblings) to the repo's `tasks/secret/`
+    directory. Today they fire on any globbed path containing `secret/`, such
+    as the `dotfiles-v2-telemetry-hop-secret` worktree, and on grouped paths
+    containing `agent-secrets`. This has recurred at least 3 times, so it
+    needs a `/learn` escalation. (`#467` fixed only the inline `bash -c 'set …'`
+    form.) To reproduce (2026-12-03): a read-only
+    `ls -t …/dotfiles-v2-telemetry-hop-secret/*.log` was blocked as
+    `custom.doppler_owner:secret-set-obfuscated`. The rule should match only
+    the repo's own `tasks/secret/` path, not any `*secret/*` glob.
+
+  - [x] `pr-ship-docs-only-flaky`: `pr:ship`'s verdict on docs-only PRs
+    depends on timing. Its required-check verdict comes from shipkit 0.1.2,
+    which reads `skipped` required jobs inconsistently:
+    - `#471` and `#475` went RED (`required … failed: Lint, Gates, and Tests;
+      Bootstrap Convergence`) while GitHub reported them `MERGEABLE CLEAN`.
+    - `#476` went READY.
+
+    Shipkit `v0.1.3` verifies that the same run's `Changes` job succeeded
+    with `docs_only=true` before accepting a skipped job on the allowlist.
+    - [ ] shipkit: print skipped (docs-only) per accepted job (pr_ship.cpp:357)
+
+  - [ ] `codex-brief-plan-format`: new Codex tabs repeatedly fail the
+    `pwf-worktree-plan` pre-commit right after `worktree:new` (3 times). State
+    the native `## Phases` / `### Phase N:` / `**Status:**` format and the
+    `attest-plan.sh --target` step in `task-agent-brief`.
+
+  - [ ] `guest-mise-floor`: when the `mise` `min_version` rises (`#468`), the
+    running guests fail lockstep before bootstrap. Running containers and the
+    VM need a sanctioned no-rebuild upgrade path, the digest-pinned packslip
+    install that `tasks/pc/up` and `tasks/vm/up` use, inside `container:sync`
+    and `vm:sync`, so no ad-hoc `dcg allow-once` is needed. The project
+    containers (`proj-*`) are included.
+
+  - [x] `proj-gh-shim-shadow`: the project containers on `pc` warn that the
+    `gh` shim is shadowed by `~/.config/agent-secrets/bin/gh`. Cleared by
+    `#469`: the lockstep sync after it reported all 5 targets ok.
+
+  - [ ] `deps-bulk-resolver-timeout` (follow-up from `#479`, advisory F2,
+    lead-accepted): bound the `deps:bulk` resolver timeout when a detached
+    descendant holds stdout. A 0.5 s timeout returned only after 5.03 s.
+    Terminate the managed process group, bound the final pipe drain, and close
+    the local captured pipes.
+
+  - [ ] `sec-runner-fixture-quoting` (follow-up from `#473`, advisory
+    `7383761537`, owner-accepted). Two problems in the budget test fixture,
+    neither in runtime code:
+    - (low) The fixture puts its mock `systemctl` and `docker` paths into
+      shell source unquoted, so the planned-cap replay fails under a spaced
+      temp directory. To reproduce:
+      `pytest --basetemp '/tmp/budget fixture' tests/test_pc_runner_budget.py::test_planned_memory_cap_projects_current_fleet_before_slice_deployment`.
+    - (medium) The Linux fixture also runs the Bash-compatibility rewrite for
+      associative arrays. It should run the native script on Linux and
+      rewrite only on macOS's Bash 3.2. The native Linux replay passes 35/35.
+
+  - [ ] `project-containers-followups` (from `#462`, accepted by the lead):
+    - [ ] [#464](https://github.com/ray-manaloto/dotfiles-v2/issues/464)
+      `tasks/cpp/ready`: pass the build configuration to both
+      `cmake --build --config` and `ctest -C`, so multi-config generators find
+      the test binaries (OpenAI advisory `7378564300` F2).
+    - [ ] Document migrating a legacy-mount guest: back up the writable-layer
+      state, verify its identity under the project lock, and retire it while
+      keeping its named volumes (`docs/project-containers.md`; CodeRabbit
+      `4783917378`).
+    - [ ] `container:down`: when a volume-label check fails, print the volume
+      name and the expected project label (CodeRabbit `4783917383`).
+    - [ ] `container:up` help: say that confirming a backup cannot bypass the
+      persistent-mount migration check (CodeRabbit `4783917396`).
+    - [ ] `tests/test_container_up_preflight.py`: make the Docker stub require
+      the requested inspect ID, and assert that a stale caller neither removes
+      nor launches a guest (CodeRabbit `4783917423`).
+    - [ ] `tests/test_container_up_preflight.py`: assert that each recorded
+      preflight and launch uses the image for its own GPU flags (CodeRabbit
+      `4783917431`).
+    - [ ] Retire legacy non-owner bindings (OpenAI advisory `7385051986` F3).
+      `agents:register` now accepts only `ray-manaloto/<repo>`, and its
+      `--unregister` path applies the same check. So does
+      `agents:secrets-write --unregister`. A guest registered earlier under
+      another owner therefore can't be unregistered. Keep the owner
+      restriction for new registrations. For removal, validate the stored
+      binding's repository and accept it, so legacy bindings can be retired.
+      Add a test that a legacy non-owner binding unregisters cleanly and a new
+      non-owner registration is still refused.
+- [ ] **Follow-up (#285 CI build health and Ubuntu-mirror canary, D88-D92):** Detect
+  build slowdowns and snapshot degradation against a baseline.
+  - [ ] PR 1: hosted `snapshot-canary.yml` (15-minute probe on amd64 and arm64,
+    rolling tracking issue; `docs/ci-snapshot-canary.md`).
+  - [ ] PR 2: per-run check in Image Build (`APT_SNAPSHOT_RATE` markers,
+    `baseline.json`, generated Pydantic models).
+  - [ ] PR 3: pc collector under pitchfork (`ci-health-data` branch, B2 hub
+    metrics, Grafana alert, board notice).
+  - [ ] PR 4: weekly trend step in `health.yml` (DuckDB query, job summary).

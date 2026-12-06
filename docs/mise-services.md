@@ -11,14 +11,15 @@ listed at the end of this page.
 | mise's own watchers (`mise dot watch`, tool auto-update) | `[bootstrap.services.<name>]` with `builtin = "history-watch"` or `"tool-update"` | same |
 | A unit a package ships (ufw, nvidia-cdi-refresh) | `[bootstrap.services.<unit>]` with `state` and `enabled` | nothing; it starts and enables the unit |
 | launchd-only features (calendar schedule, own PATH, log paths) | `[bootstrap.macos.launchd.agents.<name>]` | `~/Library/LaunchAgents/dev.mise.<name>.plist` |
-| systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
+| systemd-only features (timers, `Type=`, env files) | `[bootstrap.linux.systemd.units.<name>]` (pc schedules, including the `pc:update` timers) | `~/.config/systemd/user/dev.mise.<name>.{service,timer}` |
 | A daemon or cron job that should run while the machine is up | `~/.config/pitchfork/config.toml` (`boot_start = true` or `cron = {...}`) | supervised by the login pitchfork supervisor (Mac host and VM only) |
 
 ## Applying and checking
 
-- **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`.
-- **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies
-  `[bootstrap.services]` and the launchd agents, then prints their status.
+- **pc** applies services only through `mise run pc:apply-system --apply` (`pc:sync` runs just `dotfiles,tools,task`, and `pc:up` only installs mise then runs `pc:sync`). **The VM** applies them as part of its full bootstrap, `vm:up`. <!-- env-policy: ok pc applies services through its own system task, a mechanism -->
+- **Mac host:** nothing there runs a full bootstrap, so run `mise run host:services`. It applies <!-- env-policy: ok the Mac host has no full bootstrap command -->
+  `[bootstrap.services]` and the launchd agents, then prints their status. It previews `[bootstrap.files]` and
+  `[bootstrap.packages]`; `--apply-files` applies them too.
 - **Drift check:** `mise run host:services --check` changes nothing and exits 1 when a declared
   service is missing or differs from its declaration.
 - **Idempotent:** a second apply of an unchanged declaration restarts nothing. Checked live on
@@ -80,6 +81,12 @@ Two details matter:
 | The lock-step sync runner (`sync:all --trigger`, started by `pr:land`) | A transient child of one land, not a service or timer: it holds a kernel `flock` for its life, exits when nothing is dirty, and a missed run is re-triggered by the next land. Nothing is written to launchd, systemd or crontab. State and hold switch: `~/.local/state/dotfiles-v2/lockstep/` (`mise run sync:hold`). |
 | Claude session crons and cloud scheduled tasks | They run a model, so they live in Claude, not on a host. |
 
+## monit disk watch (Mac host)
+
+`dev.mise.monit` is declared in `config.macos.toml` with its 0600 monitrc (`[bootstrap.files]`) and `brew:monit`
+(`[bootstrap.packages]`); `host:services --apply-files` applies all three on the Mac host. In the Tart VM the agent exits 0. See
+`docs/disk-watch.md`.
+
 ## beszel-agent (Mac host and VM)
 
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
@@ -90,3 +97,33 @@ missing, so a fresh bootstrap leaves it stopped instead of retrying.
 
 The remaining hand-installed services (pc's four hub user units and the compose stacks) are being
 moved under mise one group at a time.
+
+## Codex catalog warmer (Mac host and VM)
+
+`dev.mise.codex-catalog-warmer` is declared in `config.macos.toml`. Codex caches the ~120 MB `openai-curated-remote`
+plugin catalog (`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` field) for 3 hours, and
+`codex plugin list -m openai-curated-remote` refetches it synchronously when it is older: about 140 s, longer than the
+lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Codex has no flag to force a refresh, so
+every 10 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
+181 minutes old (just past the TTL; the run then fetches and writes the cache, so the stale window is at most ~13 minutes), takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
+`fetched_at` is read by streaming the top-level keys of the file (read in 1 MiB chunks, never loaded whole), so it is found wherever
+it sits. A failed fetch (error, timeout, no Codex) backs the warmer off: 10, 20, 40 ... minutes, capped at 3 h, kept in
+`backoff.json` and logged as `backoff:`; a fresh cache or a successful run clears it.
+Log, lock, backoff and launchd output: `~/.local/state/dotfiles-v2/codex-catalog-warm/`. Doctor: `codex-catalog-warmer` (the
+declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only; names the backoff and its failure count). Apply with
+`mise run host:services` on the Mac and `vm:up` in the VM.
+
+## Weekly GitHub Actions audit
+
+Pitchfork refreshes the read-only snapshot every Monday at 06:11 using the
+checkout that provides the installed mise configuration. Run
+`mise run gh:actions-audit --json` for a fresh inventory or add `--check`
+to inspect the saved weekly snapshot.
+
+`mise run gh:actions-audit --prune-closed-pr-caches` deletes merged PR caches
+after checking each PR immediately before deletion. Closed-unmerged caches
+require the additional `--include-closed-unmerged` flag and confirmation in
+an interactive terminal. A closed-unmerged PR can reopen between the check
+and the deletion. The weekly timer only collects data. JSON prune results
+identify deleted, skipped, failed and unattempted cache IDs. Usage totals
+describe the collection before pruning.

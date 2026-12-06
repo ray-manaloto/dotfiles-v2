@@ -1,5 +1,10 @@
 #:schema https://raw.githubusercontent.com/crate-ci/typos/master/config.schema.json
 
 # The owner's verbatim quotes in docs/decisions/ keep their original spelling.
+[default]
+extend-ignore-re = ["dont fully copy it, i want to control how implemen tit"]
+
 [default.extend-words]
 dilligence = "dilligence"
+# BuildKit SolveStatus JSON field name.
+vertexes = "vertexes"

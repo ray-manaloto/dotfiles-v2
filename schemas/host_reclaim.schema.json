@@ -58,6 +58,20 @@
           "type": ["string", "null"],
           "minLength": 1,
           "default": null
+        },
+        "output_tail": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "default": [],
+          "description": "Last lines of the command's stderr then stdout when it failed (each cut to 300 characters), so a failure keeps its real error and not only the tool's footer line."
+        },
+        "freed_bytes": {
+          "type": ["integer", "null"],
+          "default": null,
+          "description": "Change in the data volume's free space across this action, in bytes (negative when something else wrote meanwhile); null when not applied or not measurable."
         }
       }
     },
@@ -100,6 +114,11 @@
             }
           ],
           "default": null
+        },
+        "freed_bytes": {
+          "type": ["integer", "null"],
+          "default": null,
+          "description": "disk_after.free_bytes minus disk_before.free_bytes on an applied run (negative when the volume filled meanwhile); null on a dry run or when either reading is missing."
         }
       }
     },

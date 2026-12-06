@@ -1,5 +1,6 @@
 *
 !docker/ubuntu/Dockerfile
+!docker/ubuntu/start-tailscaled
 !docker/ubuntu/cuda/mise.toml
 !unix/home/.config/mise/**
 **/*.local.*

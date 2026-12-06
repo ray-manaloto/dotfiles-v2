@@ -9,6 +9,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+import yaml
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +17,31 @@ ci = load_module("ci_changes")
 pr_finish = load_module("pr_finish")
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 CI_SCRIPT = (ROOT / "tasks/py/ci_changes.py").read_text(encoding="utf-8")
+IMAGE_INPUTS = (ROOT / "tasks/py/image_inputs.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "openai-pr-autofix.yml"])
+def test_hk_runs_the_only_full_suite_in_ci(workflow):
+    config = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())
+    steps = [
+        step.get("run", "") for job in config["jobs"].values() for step in job["steps"]
+    ]
+    commands = [line.strip() for step in steps for line in step.splitlines()]
+    checks = [line for line in commands if line.startswith("hk check --all")]
+    assert len(checks) == 1 and "--junit-xml" in checks[0]
+    assert not any("mise run py:test" in line for line in commands)
+
+
+def test_openai_review_runs_on_transition_from_draft():
+    config = yaml.safe_load(
+        (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
+    )
+    assert set(config[True]) == {"pull_request_target", "workflow_dispatch"}
+    assert set(config[True]["pull_request_target"]["types"]) == {
+        "opened",
+        "ready_for_review",
+    }
+    assert "!github.event.pull_request.draft" in config["jobs"]["review"]["if"]
 
 
 def test_docs_only_skips_everything_heavy():
@@ -31,6 +57,12 @@ def test_agent_markdown_is_not_docs():
 def test_mixed_docs_and_dockerfile_builds_image():
     r = ci.classify(["ROADMAP.md", "docker/ubuntu/Dockerfile"])
     assert r == {**r, "docs_only": False, "image": True}
+
+
+def test_workflow_keeps_merge_group_and_never_forces_a_cold_build():
+    assert "merge_group:\n    types: [checks_requested]" in WORKFLOW
+    assert "no-cache: true" not in WORKFLOW
+    assert "no-cache-filters:" not in WORKFLOW
 
 
 def test_python_only_change_skips_image_but_runs_gates():
@@ -83,17 +115,77 @@ def _dockerfile_sources():
     return sources
 
 
+MISE = "unix/home/.config/mise"
+# Lock-step's own extras on top of the COPY sources (see lockstep_sync.image_inputs): the recipe, its
+# per-recipe ignore file, the shared ignore file and the up task whose flags shape the build.
+LOCKSTEP_EXTRAS = {
+    "docker/ubuntu/Dockerfile",
+    "docker/ubuntu/Dockerfile.dockerignore",
+    ".dockerignore",
+    "tasks/container/up",
+}
+
+
+def _triggers():
+    triggers = ci.image_triggers(ROOT)
+    assert triggers, "image triggers could not be derived from the Dockerfile"
+    return triggers
+
+
 def test_every_dockerfile_copy_source_is_an_image_trigger():
     sources = _dockerfile_sources()
     assert sources, "no COPY sources parsed"
     for s in sources:
-        assert ci.is_image_trigger(s), (
-            f"COPY source {s} is not covered by IMAGE_TRIGGERS"
+        assert ci.is_image_trigger(s, _triggers()), (
+            f"COPY source {s} is not covered by the image triggers"
         )
-    assert ci.is_image_trigger("docker/ubuntu/Dockerfile")
+    assert ci.is_image_trigger("docker/ubuntu/Dockerfile", _triggers())
 
 
-def test_every_dockerignore_allowlist_entry_is_an_image_trigger():
+def test_lockstep_accepts_only_binds_of_an_earlier_stage():
+    lockstep = load_module("lockstep_sync")
+    head = (
+        "FROM ghcr.io/x/m@sha256:" + "a" * 64 + " AS apt-mirror\nFROM ubuntu AS base\n"
+    )
+    stage_bind = "RUN --mount=type=bind,from=apt-mirror,target=/mirror true\n"
+    assert lockstep.image_inputs(head + stage_bind, "D") is not None
+    for mount in (
+        "type=bind,target=/src",  # the build context: an unknown input
+        "type=bind,from=elsewhere,target=/x",  # not a stage of this recipe
+        "type=secret,id=t",
+    ):
+        assert lockstep.image_inputs(head + f"RUN --mount={mount} true\n", "D") is None
+
+
+def test_lockstep_covers_each_source_in_the_build_recipe():
+    recipe = "docker/ubuntu/Dockerfile"
+    lockstep = load_module("lockstep_sync")
+    inputs = lockstep.image_inputs((ROOT / recipe).read_text(), recipe)
+    assert inputs and set(_dockerfile_sources()) <= set(inputs)
+    assert recipe in inputs and ".dockerignore" in inputs
+
+
+def test_ci_image_triggers_and_lockstep_image_inputs_do_not_drift():
+    """CI's Changes job and lock-step sync read one COPY set: derived from the Dockerfile."""
+    recipe = "docker/ubuntu/Dockerfile"
+    lockstep = load_module("lockstep_sync")
+    inputs = set(lockstep.image_inputs((ROOT / recipe).read_text(), recipe))
+    triggers = set(_triggers())
+    extras = set(ci.EXTRA_IMAGE_TRIGGERS)
+    assert triggers - extras == inputs - LOCKSTEP_EXTRAS
+    # Everything lock-step rebuilds on, CI also runs Image Build on (tasks/container/up only
+    # shapes the Mac build flags, which CI's Image Build does not run).
+    for path in inputs - {"tasks/container/up"}:
+        assert ci.is_image_trigger(path, _triggers()), path
+
+
+def test_every_extra_image_trigger_names_a_real_path():
+    for t in ci.EXTRA_IMAGE_TRIGGERS:
+        assert (ROOT / t).exists(), t
+
+
+def test_dockerignore_allowlist_entries_are_triggers_except_the_mise_context_glob():
+    """.dockerignore admits the whole mise dir to the context; only the COPY sources are read."""
     entries = [
         ln[1:].strip()
         for ln in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
@@ -101,14 +193,80 @@ def test_every_dockerignore_allowlist_entry_is_an_image_trigger():
     ]
     assert entries
     for e in entries:
-        assert ci.is_image_trigger(e.replace("**", "x")), (
+        if (
+            e == f"{MISE}/**"
+        ):  # context admission, not a read: narrowed by the COPY list
+            continue
+        assert ci.is_image_trigger(e.replace("**", "x"), _triggers()), (
             f"allowlisted {e} is not an image trigger"
         )
 
 
 def test_every_compose_file_is_an_image_trigger():
     for f in (ROOT / "docker").glob("*/compose.yaml"):
-        assert ci.is_image_trigger(str(f.relative_to(ROOT)))
+        assert ci.is_image_trigger(str(f.relative_to(ROOT)), _triggers())
+
+
+def test_mise_tasks_only_change_does_not_run_image_build(monkeypatch):
+    """Red before the derived triggers: any file under the mise dir ran a 45 minute image build."""
+    monkeypatch.chdir(ROOT)
+    for path in (
+        f"{MISE}/tasks/codex/hook-probe",
+        f"{MISE}/config.macos.toml",
+        f"{MISE}/assets/mcp-policy.json",
+        f"{MISE}/conf.d/example/mise.toml",
+    ):
+        result = ci.classify([path])
+        assert result["image"] is False, path
+        assert result["docs_only"] is False, path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"{MISE}/config.toml",
+        f"{MISE}/mise.lock",
+        f"{MISE}/config.container.toml",
+        f"{MISE}/locks/example.lock",
+        f"{MISE}/tasks/bootstrap/claude",
+        f"{MISE}/tasks/host/harden-bins",
+        f"{MISE}/lib/reviewer_plugins.py",
+        "docker/ubuntu/Dockerfile",
+        "docker/ubuntu/start-tailscaled",
+        "docker/pc-hub/compose.yaml",
+        ".dockerignore",
+        ".github/workflows/ci.yml",
+        "tasks/py/image_inputs.py",
+    ],
+)
+def test_image_inputs_still_run_image_build(monkeypatch, path):
+    monkeypatch.chdir(ROOT)
+    assert ci.classify([path])["image"] is True
+
+
+@pytest.mark.parametrize("source", [".", "./", "./a", "/abs", "../a", "a/*", ""])
+def test_copy_sources_refuses_sources_it_cannot_turn_into_a_prefix(source):
+    """A whole-context or relative-dot COPY source is unprovable: callers must fail open to a build."""
+    images = load_module("image_inputs")
+    assert images.copy_sources(f"FROM a\nCOPY {source} /x\n") is None
+
+
+def test_a_root_markdown_the_dockerfile_copies_is_an_image_input_not_docs(tmp_path):
+    dockerfile = tmp_path / "docker/ubuntu/Dockerfile"
+    dockerfile.parent.mkdir(parents=True)
+    dockerfile.write_text("FROM scratch\nCOPY NOTES.md /notes.md\n", encoding="utf-8")
+    out = ci.classify(["NOTES.md"], root=tmp_path)
+    assert out["image"] is True
+    assert out["docs_only"] is False
+    other = ci.classify(["ROADMAP.md"], root=tmp_path)
+    assert other["docs_only"] is True
+    assert other["image"] is False
+
+
+def test_an_unreadable_dockerfile_fails_open(tmp_path):
+    result = ci.classify([f"{MISE}/tasks/codex/hook-probe"], root=tmp_path)
+    assert result["image"] is True
+    assert "cannot derive" in result["reason"]
 
 
 def test_workflow_wires_the_gate():
@@ -146,7 +304,10 @@ def test_rename_out_of_dockerfile_is_seen(tmp_path, monkeypatch):
 
 def test_gate_job_requires_changes_and_accepts_skipped():
     gate = WORKFLOW.split("image-build-gate:")[1]
-    assert "needs: [changes, image-build, compose-config]" in gate
+    assert (
+        "needs: [changes, image-build, image-build-export, image-cache-leak-scan, compose-config]"
+        in gate
+    )
     assert '"${r}" == "skipped"' in gate
 
 
@@ -280,6 +441,7 @@ def test_changes_step_runs_base_classifier_not_pr_copy(tmp_path):
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / "docker/ubuntu").mkdir(parents=True)
     (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / "tasks/py/image_inputs.py").write_text(IMAGE_INPUTS, encoding="utf-8")
     (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
     (tmp_path / "docker/ubuntu/Dockerfile").write_text("FROM x\n", encoding="utf-8")
     (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
@@ -305,6 +467,7 @@ def test_changes_step_forces_full_run_on_workflow_edit_only(tmp_path):
     (tmp_path / "tasks/py").mkdir(parents=True)
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / "tasks/py/image_inputs.py").write_text(IMAGE_INPUTS, encoding="utf-8")
     (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
     (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
     git("add", "-A")
@@ -320,6 +483,45 @@ def test_changes_step_forces_full_run_on_workflow_edit_only(tmp_path):
     out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
     assert out["docs_only"] == "false"
     assert out["image"] == "true"
+
+
+@pytest.mark.parametrize(
+    "changed,image",
+    [
+        (f"{MISE}/tasks/codex/hook-probe", "false"),
+        (f"{MISE}/config.macos.toml", "false"),
+        (f"{MISE}/config.toml", "true"),
+        (f"{MISE}/tasks/bootstrap/claude", "true"),
+        ("docker/pc-hub/compose.yaml", "true"),
+    ],
+)
+def test_changes_step_decides_image_build_from_the_derived_inputs(
+    tmp_path, changed, image
+):
+    """Drives the real `Classify changed paths` step: the Dockerfile's COPY set decides Image Build."""
+    git, env = _init_repo(tmp_path)
+    for rel, text in (
+        ("tasks/py/ci_changes.py", CI_SCRIPT),
+        ("tasks/py/image_inputs.py", IMAGE_INPUTS),
+        (".github/workflows/ci.yml", WORKFLOW),
+        (
+            "docker/ubuntu/Dockerfile",
+            (ROOT / "docker/ubuntu/Dockerfile").read_text(encoding="utf-8"),
+        ),
+        (changed, "before\n"),
+    ):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base_sha = git("rev-parse", "HEAD")
+
+    (tmp_path / changed).write_text("after\n", encoding="utf-8")
+    git("commit", "-qam", "change")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "false"
+    assert out["image"] == image, out
 
 
 def test_changes_step_fails_open_when_classifier_missing_on_base(tmp_path):
@@ -342,11 +544,31 @@ def test_changes_step_fails_open_when_classifier_missing_on_base(tmp_path):
     assert out["image"] == "true"
 
 
+def test_changes_step_fails_open_when_parser_missing_on_base(tmp_path):
+    """The first PR after this lands has a base classifier but no image_inputs.py."""
+    git, env = _init_repo(tmp_path)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base with classifier only")
+    base_sha = git("rev-parse", "HEAD")
+
+    (tmp_path / "tasks/py/image_inputs.py").write_text(IMAGE_INPUTS, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "add parser")
+
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == "false"
+    assert out["image"] == "true"
+
+
 def test_changes_step_uses_base_classifier_for_light_docs_pr(tmp_path):
     git, env = _init_repo(tmp_path)
     (tmp_path / "tasks/py").mkdir(parents=True)
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
+    (tmp_path / "tasks/py/image_inputs.py").write_text(IMAGE_INPUTS, encoding="utf-8")
     (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
     (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- [ ] task\n", encoding="utf-8")
     git("add", "-A")
@@ -380,30 +602,53 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(tmp_path):
             "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.docs_only == 'true') }}"
             in job
         ), job_id
-    for job_id in ("image-build", "compose-config"):
-        job = _job_block(job_id)
-        assert (
-            "if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false') }}"
-            in job
-        ), job_id
+    image_skip = "!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
+    assert f"if: ${{{{ {image_skip} }}}}" in _job_block("compose-config")
+    for job_id in ("image-build", "image-build-export"):
+        assert f"if: ${{{{ {image_skip} && " in _job_block(job_id), job_id
 
     gate_script = _workflow_step_run(
         "Require every image build and compose check to pass"
     )
-    failed_changes = subprocess.run(
-        ["bash", "-c", gate_script],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "CHANGES": "failure",
-            "IMAGE": "",
-            "BUILD": "success",
+
+    def gate(**overrides: str) -> int:
+        env = {
+            "CHANGES": "success",
+            "IMAGE": "true",
+            "READ_BUILD": "success",
+            "EXPORT_BUILD": "skipped",
+            "LEAK_SCAN": "skipped",
             "COMPOSE": "success",
-        },
-        capture_output=True,
-        text=True,
+            **overrides,
+        }
+        return subprocess.run(
+            ["bash", "-c", gate_script],
+            cwd=tmp_path,
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+        ).returncode
+
+    assert gate() == 0
+    assert gate(CHANGES="failure") != 0
+    # Exactly one of the reader and exporter builds must run and pass.
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success") == 0
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="failure") != 0
+    assert gate(READ_BUILD="success", EXPORT_BUILD="success") != 0
+    assert gate(READ_BUILD="failure") != 0
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="skipped") != 0
+    assert (
+        gate(
+            READ_BUILD="skipped",
+            EXPORT_BUILD="skipped",
+            COMPOSE="skipped",
+            IMAGE="false",
+        )
+        == 0
     )
-    assert failed_changes.returncode != 0
+    # A failed leak scan fails the gate; a skipped one (no cache_export dispatch) passes.
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success", LEAK_SCAN="failure") != 0
+    assert gate(READ_BUILD="skipped", EXPORT_BUILD="success", LEAK_SCAN="success") == 0
 
 
 def test_root_markdown_plain_edit_stays_docs_only(tmp_path, monkeypatch):
@@ -532,6 +777,47 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
     assert ci.classify(many, base="HEAD~1")["docs_only"] is False
 
 
+def test_image_cache_only_exports_from_the_export_job():
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert (
+        "\n  merge_group:\n    types: [checks_requested]"
+        in workflow.split("\njobs:")[0]
+    )
+    job = workflow.split("\n  image-build:\n", 1)[1].split("\n  compose-config:", 1)[0]
+    matrix, steps = job.split("\n    steps: &image-build-steps", 1)
+    rows = matrix.split("          - platform: ")
+    assert {
+        (row.splitlines()[0], row.split("scope: ", 1)[1].splitlines()[0])
+        for row in rows[1:]
+    } == {("linux/amd64", "image-amd64"), ("linux/arm64", "image-arm64")}
+    assert "IMAGE_CACHE_EXPORT: 'false'" in matrix
+    exporter = _job_block("image-build-export")
+    assert "steps: *image-build-steps" in exporter
+    assert "strategy: *image-build-strategy" in exporter
+    assert "IMAGE_CACHE_EXPORT: 'true'" in exporter
+    build = steps.split("uses: docker/build-push-action@", 1)[1].split("\n      - ", 1)[
+        0
+    ]
+    inputs = [line.strip() for line in build.splitlines()]
+    ref = "ghcr.io/ray-manaloto/dotfiles-v2-buildcache"
+    assert f"cache-from: type=registry,ref={ref}:${{{{ matrix.scope }}}}" in inputs
+    assert (
+        sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
+        == 1
+    )
+    export_condition = "env.IMAGE_CACHE_EXPORT == 'true'"
+    assert [line for line in inputs if line.startswith("cache-to:")] == [
+        "cache-to: ${{ "
+        + export_condition
+        + " && format('type=registry,ref="
+        + ref
+        + ":{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}"
+    ]
+    history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
+    assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history
+    assert '--cache-export-configured "${CACHE_EXPORT_CONFIGURED}"' in history
+
+
 def test_push_runs_never_cancel_each_other():
     """A skipped docs-only push must not supersede an unverified code push."""
     wf = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -619,3 +905,12 @@ def test_root_markdown_reference_destination_only_edit_runs_lint(tmp_path, monke
     monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
     assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
     assert "docs_only=false" in out_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["ci_changes", "image_inputs"])
+def test_classifier_modules_parse_as_python_39(name):
+    """The Changes job runs the base's copies under the runner's bare python3."""
+    import ast
+
+    path = ROOT / "tasks/py" / f"{name}.py"
+    ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=(3, 9))

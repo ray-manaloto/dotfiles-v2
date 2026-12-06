@@ -1,0 +1,2 @@
+[bootstrap.linux.systemd.units.pc-update-detect]
+exec_start = "/usr/local/bin/mise run host:reclaim"

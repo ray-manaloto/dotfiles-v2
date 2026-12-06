@@ -71,7 +71,7 @@ resolve_hub_credentials() {
 
 install_darwin_agent_binary() {
 	local dest="$1" tmp_dir checksums expected
-	if [[ -x ${dest} ]] && "${dest}" -v 2>/dev/null | grep -Fq "${beszel_ver}"; then
+	if [[ -x ${dest} ]] && "${dest}" -v 2>/dev/null | grep -F "${beszel_ver}" >/dev/null; then
 		return 0
 	fi
 	tmp_dir="$(mktemp -d)"

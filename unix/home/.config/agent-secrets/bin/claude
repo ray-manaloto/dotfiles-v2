@@ -1,0 +1,14 @@
+#!/bin/sh
+# Re-read the mounted login for each guest launch, including long-lived shells.
+dir=/run/agent-secrets
+if [ "${container:-}" != docker ] && [ "$(uname -s)" = Darwin ]; then
+	dir="/Volumes/My Shared Files/agent-secrets"
+fi
+file="${dir}/claude-oauth-token"
+if [ ! -f "${file}" ] || [ -L "${file}" ] ||
+	! CLAUDE_CODE_OAUTH_TOKEN="$(cat "${file}")" || [ -z "${CLAUDE_CODE_OAUTH_TOKEN}" ]; then
+	echo "claude: guest Claude login unavailable" >&2
+	exit 1
+fi
+export CLAUDE_CODE_OAUTH_TOKEN
+exec "${HOME}/.local/bin/claude" "$@"

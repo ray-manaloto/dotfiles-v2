@@ -46,10 +46,38 @@ if [[ -x ${shipkit_bin} ]]; then
 	"${shipkit_bin}" worktree audit --doctor --repo "${repo_root}" </dev/null | grep '^WARNING' >&2 || true
 fi
 
-# Advisory checks (reviewer-plugins-auth, main-checkout-plan-pin, apt-snapshot-age, native-status-coverage, landed-plan-open-phases, host-dns, stale-workaround) always pass, so print their WARN lines once.
-for advisory in reviewer-plugins-auth main-checkout-plan-pin apt-snapshot-age native-status-coverage landed-plan-open-phases host-dns stale-workaround; do
-	(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py "${advisory}" </dev/null) | grep '^WARN' >&2 || true
-done
+# `list-advisories` returns both warn-only and mixed-severity checks (such as
+# `agent-tab-health`). Because `mise doctor project` hides passing stdout,
+# replay each check once here to surface its `^WARN` lines on exit 0, while
+# propagating any non-zero exit (for example hook/cwd failures, or exit 124 when
+# the check outlives its configured doctor timeout) as a matrix failure.
+# Bash 3.2 on macOS has no mapfile, so read one check per line.
+# Command substitution removes trailing newlines. Preserve them with a sentinel so
+# a trailing blank row from list-advisories remains visible to the loop below.
+advisory_output="$(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py list-advisories </dev/null && printf '\034')"
+advisory_output="${advisory_output%$'\034'}"
+advisory_output="${advisory_output%$'\n'}"
+if [[ -z ${advisory_output} ]]; then
+	echo "doctor:matrix: list-advisories returned no checks" >&2
+	exit 1
+fi
+while IFS= read -r advisory; do
+	if [[ -z ${advisory} ]]; then
+		echo "doctor:matrix: list-advisories returned a blank check" >&2
+		failed=1
+		continue
+	fi
+	local_output=""
+	# run-advisory applies the check's [doctor.checks.*].timeout, as mise doctor would.
+	if local_output="$(cd "${repo_root}" && python3 -I -B tasks/py/doctor_checks.py run-advisory "${advisory}" </dev/null 2>&1)"; then
+		printf '%s\n' "${local_output}" | grep '^WARN' >&2 || true
+	else
+		advisory_rc=$?
+		printf 'doctor:matrix: advisory %s failed with exit %s\n' "${advisory}" "${advisory_rc}" >&2
+		printf '%s\n' "${local_output}" >&2
+		failed=1
+	fi
+done <<<"${advisory_output}"
 # port-ledger is advisory too and lives in `ports:check --warn-only` (WARN lines are indented).
 (cd "${repo_root}" && mise run -q ports:check --warn-only </dev/null) | grep 'WARN:' >&2 || true
 

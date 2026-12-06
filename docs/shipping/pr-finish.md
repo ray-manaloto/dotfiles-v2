@@ -1,0 +1,174 @@
+# PR finish
+
+Start with [review and receipts](review-and-receipts.md#steps). The [lock-step sync](lockstep-sync.md#lock-step-sync), [stacked pull requests](stacked-prs.md#stacked-pull-requests), and [shared gate slots](gate-slots.md#shared-gate-slots) have their own pages.
+
+3. **Ship**: `~/.local/bin/dotfiles-sanctioned --slot pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
+   preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
+   find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
+   Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
+   exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
+   Drafts run the normal CI path classification and required checks on open and update. OpenAI review runs on
+   non-draft open and ready-for-review events. Batch review fixes into one push per reviewed head.
+   Managed Claude settings deny direct git pushes with rules anchored on the command (`git push`, `git -* push`,
+   `HK=0 git push`, `bash -c`, `mise exec --`; D93), so the word `push` in a `pr:ship --title`, `gh run list --event push`
+   or `git log --grep push` is not blocked. Agents publish refs only through `pr:ship`,
+   `proof:publish --worktree <dir> --branch <name>-proof` (throwaway branch, hooks on) and
+   `release:tag --repo <key> --tag <vX.Y.Z>` (allowlisted repository), each started as
+   `~/.local/bin/dotfiles-sanctioned [--slot] <task> <flags>` (see "Pinned sanctioned tasks" below). The `mcp-policy` check
+   (claude-permission-corpus) and `claude-permission-drift` keep this true.
+   **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
+   - For the standing agy reviewer, write `<slug>-<sha8>.json` in `$HOME/dev/tmp/agy-review-queue/`.
+     Include `worktree`, full `sha`, `base`, `plan_id`, `requester_tab` and `brief`. All Codex pre-push
+     reviews go to the two standing agy tabs. Each handles up to three requests concurrently. Discover
+     the live tabs and ring an available reviewer's one-line doorbell. Before starting, the reviewer
+     atomically renames the request to `<slug>-<sha8>.claimed-<tab>.json`, checks HEAD, writes
+     `.planning/<plan_id>/reviews/agy-stage1-<full-sha>.md` and returns a sibling `<slug>-<sha8>.result.json`
+     with the verdict, full 40-character `sha`, report path and severity counts. Promotion and merge both
+     check the full SHA, the recorded report digest and its full-SHA path. A legacy PASS requires a fresh review.
+     Record the passing pool report with its original filename. Promotion requires a review of the current head,
+     including after a clean merge. If the request remains unclaimed for **over 30 minutes**, the shepherd may
+     route it to `mise run review:stage1`. Record that report with
+     `--summary 'review:stage1 fallback: agy request unclaimed for N seconds'`, replacing N with the
+     observed elapsed seconds. A claimed review continues in the pool unless its engine is depleted.
+     Under the D24 amendment, quota or subscription depletion has its own route. The lead or shepherd records
+     `verdict: REROUTED`, `reason: quota-depleted`, the full `sha` and a `depleted` object in the sibling result
+     file. Each depleted engine maps to its known reset time (ISO 8601 with a time zone), or JSON `null` if unknown.
+     For example, `{"agy":null}` selects Codex, `{"codex":null}` selects agy, and both keys select Claude.
+     The independent fallback reviewer sets the findings block's `reviewer` to exactly `codex`, `agy`, or
+     `claude`. Recording the passing report stores that engine in the receipt. Promotion checks the selected
+     engine and full SHA against the reroute. At merge, the gate rechecks the receipt commit, tree and
+     report digest, then verifies the recorded timeout or the depleted engines and selected reviewer.
+     Promotion binds the accepted quota result's SHA-256 digest to the Stage 1 receipt. The same result
+     must still be present at merge, including when a different harness finishes the PR.
+   - *Stale receipt after a merge*: when HEAD has no Stage 1 (or no Stage 2) receipt but an ancestor does, which is normal right after `git merge origin/main`, `pr:ship` refuses up front. When every commit after the receipt's head is a clean merge of `origin/main` (no merge-only conflict resolution), it prints the exact commands: bump the report's `head` (`perl -pi -e 's/<old>/<new>/g' <report>`), `--record --review-report <path> --summary '<recorded summary>'`, and `--verify --run '<recorded run>' [--red-run ...] --proof ...`, reusing what the receipt stored. When this branch has any non-merge commit (or a merge with its own changes) after the receipt's head, it prints no bump command and says a fresh review round is required, because a bumped `head` would attach the old verdict to unreviewed code. A docs-only branch the pre-push step passes is not refused.
+   - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
+   - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.
+4. **Wait** (inside `pr:ship`): a directly gated `~/.local/bin/dotfiles-sanctioned --slot pr:ship` releases its lane when the push
+   succeeds, including when the remote branch is already up to date. Shipping reads the required checks for the head commit, runs
+   `gh event listen --resource <PR> --event ...check_suite.status.changed.v1,...head.changed.v1,...state.changed.v1 --timeout 10m`,
+   then reads state again. Events are not replayed, so state is always re-read after a wait or timeout. The task stops on a
+   red required check (exit 1), on a moved head (exit 3), after `--max-waits` (exit 2; re-run to resume), or when the GitHub
+   API fails three times in a row (exit 4). It refuses up front (exit 3) when a workflow that produces a required check is
+   `disabled_manually` or `disabled_inactivity` (such a check can never start), and a required check with no check run on the head
+   after the waits is reported as `NOT STARTED`, distinct from a failed one. No sleep loops; if event streams are unavailable it falls back to a 60 s re-read.
+5. **Bot sweep**: read every bot line comment once; fix real findings by going back to step 2. At most three pushes for one
+   cause; after that, report to the owner.
+6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
+   `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
+   allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
+   **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
+   `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
+   from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
+   worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
+   `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each id is in `--ack-comments`);
+   the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
+   The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
+   on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
+   To dispatch it by hand (agents cannot run raw `gh workflow run`), use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
+   it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
+   To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
+   (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints in `ray-manaloto/dotfiles-v2`,
+   reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path and refuses everything else with exit 2. Raw `gh api ... -f` and
+   `gh issue comment` still prompt the owner.
+   If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
+   A queued or in-progress review has no override. The gate refuses open critical/high/medium
+   or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
+   `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
+   still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
+   Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
+   It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review
+   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
+   twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
+   and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns each refusal into a warning and prints the rest.
+   A re-run after a late failure skips the merge and the gates, and does not record the review twice.
+7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
+   (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
+   nothing survives). The retro is this step: corrections, failed attempts and bot findings become ledger proposals.
+8. **Land** (no owner prompt): `mise run pr:land` from the merged worktree. It refuses unless the PR is MERGED at the
+   worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
+   checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
+   `.venv` stale after a `uv.lock` or `pyproject.toml` change (bounded, warn-only, so `py-deps-fresh` passes on the next
+   hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
+   `mise doctor project` (host scope) on the merged `main`, printing its summary; a failure there only warns, because the land
+   already happened. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
+   on `main`); fix those on `main`. After the roadmap check, it re-applies rendered dotfiles through `tasks/pr/land-dotfiles --apply`: when
+   `mise -C ~ dot status --json` reports an entry `differs` or `missing` after the fast-forward (for example
+   `~/.codex/AGENTS.md` after a change to `unix/home/.agents/AGENTS.md`), it runs `mise -C ~ dot apply`, re-checks and prints
+   what it applied; a `source_missing` entry only warns, because apply cannot fix it. It acts only when the main checkout is on
+   `main` and `~/.config/mise` resolves into it (the `pre-dotfiles` guard refuses worktree dotfiles).
+   Before any of those steps, `land-post` runs `tasks/py/plan_close.py`, which marks the landed `PLAN_ID`'s open phases `complete` through the
+   planning-with-files `phase-status.sh` (re-attesting) and appends a `Landed: PR #N merged <sha>` line to `progress.md`; shipkit copies the plan into
+   main only after the hook, so it closes the worktree's plan. A phase with a `Carried forward:` line stays open and is reported; a missing or invalid `PLAN_ID` closes nothing and warns. shipkit 0.1.1 reports a
+   failing `land-post` hook as a warning and exits 0 (verified against `shipkit pr land` in `tests/test_pr_land.py`), so
+   `tasks/pr/land` re-runs the same helper read-only (`--check`) after shipkit returns and exits 1 with an ERROR while entries
+   still differ. It then closes the finished Herdr agent tabs that worked in the removed worktree
+   (`shipkit herdr tidy --apply --cwd`). Shipkit refuses removal when another live agent occupies the worktree.
+   `--force-live-tabs` records resume IDs before stopping the named tabs. Self-land hands off to an independent terminal
+   in the main checkout before closing the caller. Its result and log live under `~/.local/state/dotfiles-v2/land/`.
+   Use `mise run pr:land --resume <pr>` from main to finish an interrupted handoff. Verify the
+   change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
+   tabs whose folder is gone, and `--apply` closes them (`--keep a,b` protects named tabs).
+   Plans that landed before `plan_close.py` existed stay open: `mise run pwf:landed-audit` (read-only, one `gh pr list`) buckets every
+   main-checkout `.planning/<PLAN_ID>` as `closed`, `merged-open`, `unmerged`, `unknown` or `carried-forward`. `merged-open` needs a MERGED PR
+   from `wt/<slug>` or `agent/<slug>` (slug = PLAN_ID minus its date prefix) merged on or after the plan date, newest for that branch, whose merge
+   commit is on `main` and whose branch has no newer unmerged commits; a name alone, a shared slug (archived plans count) or an unverifiable merge is `unknown`, and a blocked or deferred phase is `carried-forward`. `--apply` (main checkout, branch `main`) runs
+   `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans, and only the archive for a `closed-unarchived` plan (closed, a `Landed: PR #N merged <sha>` line in `progress.md`, verified merged PR), so a failed archive is retried by the next run; it skips a plan whose worktree still exists.
+   The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
+   Last, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
+
+## Known limits
+
+- `gh event listen` is a preview feature; if it fails, `pr:ship` falls back to re-reading state every 60 s.
+- Bots review only when a PR opens; their silence after a follow-up push is expected, not a failure.
+- `gh run rerun` of a `pull_request_target` workflow replays the original workflow definition, not the fixed one on `main`.
+  After fixing such a workflow, retrigger it by closing and reopening the PR (or pushing), so the run loads the current `main`.
+- A crashed lead resumes by re-running `pr:ship`; it rebuilds its state from the PR.
+
+## Pinned sanctioned tasks
+
+`pr:ship`, `pr:finish`, `proof:publish`, `release:tag`, `gh:dispatch` and `gh:reply` publish refs, dispatch workflows or post comments without a
+prompt, so the code and allowlists they run must not come from the caller's worktree (under plain `mise run` an agent
+could edit `tasks/py/gh_dispatch.py` or `gh-dispatch-allowlist.json` first and widen what runs unprompted; issue 568).
+The only prompt-free allow rule is `Bash(~/.local/bin/dotfiles-sanctioned *)`:
+
+```text
+~/.local/bin/dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply> <task flags>
+```
+
+`--slot` wraps `pr:ship` or `pr:finish` in `gate:slot` (the replacement for the old gate:slot wrapper form).
+
+How it works:
+
+- The launcher fetches `main` from the pinned GitHub URL into a fresh private bare repository on every run (system and
+  global git config disabled, no templates or hooks, so no `insteadOf`, hook or persisted ref can redirect it), exports that
+  commit to a content-addressed read-only directory under `~/.local/share/dotfiles-v2/trusted/`, and recomputes every git
+  blob id before use. A dirty, extra, missing or edited file, a failed fetch or a moved ref refuses (exit 2); it never reuses a
+  stale or repaired copy. A newer `main` simply produces a new export (the fast-forward), and exports are pruned only when older than a day and not among the three newest.
+- It runs `mise -C <export> run <task>` with a rebuilt environment (no `PYTHONPATH`, `BASH_ENV`, `GIT_*`, `MISE_*` other than
+  `MISE_YES`, no `DOTFILES_*` overrides) and `MISE_IGNORED_CONFIG_PATHS=<caller worktree>`, so no mise the task starts loads the
+  worktree's `mise.toml`. A `mise` shim first on `PATH` forces nested `mise run` calls (for example `pr:finish` calling
+  `pr:land`) onto the trusted root as well, ignoring a caller `-C`.
+- `[task_config] dir` in `mise.toml` makes tasks run in `DOTFILES_CALLER_DIR` while their scripts and assets resolve from the export.
+- Managed Claude settings deny the Edit tool on the trusted directory and the launcher, and the `container-sync-allow` doctor
+  check fails if a `mise run <sanctioned task>` allow rule returns or the launcher rule changes.
+
+Design choice: (a) a trampoline into a pinned clean copy of `origin/main`, over (b) a signed or hashed manifest. A manifest
+must itself live somewhere the agent cannot edit and be checked by code the agent cannot edit, which is the same trusted
+copy, plus a signing key to protect and a release step on every change. (a) needs no key and no extra step: merging to `main`
+is already the review gate.
+
+Boundary: trusted is the launcher, the pinned `main` export and the `mise` binary. The caller worktree contributes its
+arguments, its directory, and the git state the task operates on.
+
+Residual risks (tracked in issue 568, not closed by this design):
+
+- Same-uid writers: an agent can write the launcher, `~/.local/bin/mise` or an export through a Bash command (the deny rules
+  cover only the Edit tool). The launcher verifies every export on every run and refuses an edited one, but a write between
+  that check and the task reading a file is not excluded, and a replaced launcher or `mise` binary is outside the check.
+  Closing it needs a separate uid or immutable flags.
+- The task still runs `git` in the caller worktree, so the worktree's `.git/config` and hooks apply to those git calls.
+- The task `PATH` includes `~/.local/bin`, and proxy and CA variables (`HTTPS_PROXY`, `SSL_CERT_FILE`) are forwarded to the task (the fetch itself gets proxies only, never CA variables) because
+  Env 2-4 guests need them.
+- Each run needs network access to github.com for the fetch (a failed fetch refuses, it never falls back).
+- The launcher and shim reach a machine through the dotfiles sync, and `[task_config] dir` exists only once this change is on
+  `main`; the PR that introduced the launcher shipped through the legacy `mise run gate:slot -- mise run pr:ship` form once. sanctioned-legacy-ok

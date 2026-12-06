@@ -36,22 +36,26 @@ def test_to_json_handles_comments_trailing_commas_and_strings() -> None:
 
 def test_plan_adds_both_sections_and_preserves_comments() -> None:
     new, missing = tp.plan(POLICY)
-    assert missing == ["grants", "tests"]
+    assert missing == ["tagOwners", "grants", "tests", "ssh"]
     assert "// owner comment: keep me" in new
     assert "/* block */" in new
     assert new.count('"grants"') == 2  # the comment mention plus the new key
     data = tp.to_json(new)
     assert tp.present(data, "grants", tp.REQUIRED_GRANT)
     assert tp.present(data, "tests", tp.REQUIRED_TEST)
+    assert data["tagOwners"]["tag:offload"] == ["autogroup:admin"]
+    assert tp.present(data, "grants", tp.OFFLOAD_GRANT)
+    assert tp.present(data, "ssh", tp.OFFLOAD_SSH)
+    assert tp.present(data, "tests", tp.OFFLOAD_TEST)
     assert tp.plan(new) == (new, [])  # idempotent
 
 
 def test_plan_appends_into_existing_grants_array() -> None:
     text = '{\n\t"grants": [\n\t\t{"src": ["a"], "dst": ["b"], "ip": ["*"]},\n\t],\n}\n'
     new, missing = tp.plan(text)
-    assert missing == ["grants", "tests"]
+    assert missing == ["tagOwners", "grants", "tests", "ssh"]
     grants = tp.to_json(new)["grants"]
-    assert len(grants) == 2 and {"src": ["a"], "dst": ["b"], "ip": ["*"]} in grants
+    assert len(grants) == 3 and {"src": ["a"], "dst": ["b"], "ip": ["*"]} in grants
 
 
 def test_broader_or_extra_keys_do_not_count_as_present() -> None:
@@ -155,7 +159,7 @@ def test_key_is_never_printed(monkeypatch, capsys) -> None:
 def test_compact_one_line_policy_never_prints_existing_text() -> None:
     text = '{"acls": [{"action": "accept", "src": ["eve@example.com"], "dst": ["*:*"]}], "grants": [{"src": ["a"], "dst": ["b"], "ip": ["*"]}], "tests": []}'
     new, missing = tp.plan(text)
-    assert missing == ["grants", "tests"]
+    assert missing == ["tagOwners", "grants", "tests", "ssh"]
     lines = tp.added_lines(text, new)
     joined = "\n".join(lines)
     assert "eve@example.com" not in joined and '"src": ["a"]' not in joined
@@ -166,7 +170,7 @@ def test_string_value_equal_to_section_name_is_not_the_key() -> None:
     text = '{\n\t"note": "grants",\n\t"x": {"grants": []},\n}\n'
     new, missing = tp.plan(text)
     data = tp.to_json(new)
-    assert missing == ["grants", "tests"]
+    assert missing == ["tagOwners", "grants", "tests", "ssh"]
     assert data["note"] == "grants" and data["x"] == {"grants": []}
     assert tp.present(data, "grants", tp.REQUIRED_GRANT)
 
@@ -175,7 +179,7 @@ def test_empty_arrays_and_comments_between_key_and_bracket() -> None:
     text = '{\n\t"grants" /* c */ : // d\n\t[],\n\t"tests": [ ],\n}\n'
     new, _ = tp.plan(text)
     data = tp.to_json(new)
-    assert len(data["grants"]) == 1 and len(data["tests"]) == 1
+    assert len(data["grants"]) == 2 and len(data["tests"]) == 2
 
 
 def test_validate_rejects_non_dict_ok_body(monkeypatch, capsys) -> None:
@@ -202,3 +206,8 @@ def test_backup_failure_exits_error_and_never_saves(
     assert tp.main(["--apply"]) == tp.EXIT_ERROR
     assert not any((m, p) == ("POST", "/acl") for m, p, _ in api.calls)
     assert "unexpected" in capsys.readouterr().err
+
+
+def test_offload_owner_conflict_fails_closed():
+    with pytest.raises(tp.PolicyError, match="conflicting owners"):
+        tp.plan('{"tagOwners":{"tag:offload":["tag:dev-env"]}}')

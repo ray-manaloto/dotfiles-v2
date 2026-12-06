@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#MISE description="C++-ready scoreboard: per target (mac, pc, vm, ctr-pc, ctr-mac, proj-*) D45 C++26, doctor, pr:ship route and remote-control, from live read-only probes"
+#USAGE flag "--json" help="Emit the ReadyTableResponse JSON instead of the table"
+#USAGE flag "--targets <list>" help="Comma list of targets to probe (default: all; a partial run does not update the stored snapshot)"
+#USAGE flag "--refresh <target>" help="Run cpp:guest-accept for one proj-<repo> guest (it builds) and store its receipt, then stop"
+#USAGE flag "--preset <name>" help="With --refresh: CMake configure preset (default: the first visible one in the guest's CMakePresets.json)"
+#USAGE flag "--shipkit <path>" help="With --refresh: shipkit checkout passed to cpp:guest-accept"
+#USAGE flag "--sync" help="With --refresh: let cpp:guest-accept sync the guest first (default: --no-sync)"
+#USAGE flag "--deep" help="Also run the deep guest-ship-route doctor check for (c) once G32-0 is on origin/main"
+#USAGE flag "--no-save" help="Do not store the snapshot the cpp-ready-table doctor row reads"
+# Thin shim over tasks/py/ready_table.py. Read-only unless --refresh. Exit 1 unless every target is ready.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+venv_py="${root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]]; then
+	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		[[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]] && venv_py="${common_root}/.venv/bin/python"
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "ready:table: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+args=(table --root "${root}")
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ ${usage_deep:-false} == "true" ]] && args+=(--deep)
+[[ ${usage_no_save:-false} == "true" ]] && args+=(--no-save)
+[[ ${usage_sync:-false} == "true" ]] && args+=(--sync)
+[[ -n ${usage_targets:-} ]] && args+=(--targets "${usage_targets}")
+[[ -n ${usage_refresh:-} ]] && args+=(--refresh "${usage_refresh}")
+[[ -n ${usage_preset:-} ]] && args+=(--preset "${usage_preset}")
+[[ -n ${usage_shipkit:-} ]] && args+=(--shipkit "${usage_shipkit}")
+exec "${venv_py}" -I -B "${root}/tasks/py/ready_table.py" "${args[@]}"

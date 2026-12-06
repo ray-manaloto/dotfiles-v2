@@ -1,0 +1,2 @@
+[dotfiles]
+"~/.local/bin/vb" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }

@@ -41,3 +41,22 @@ Revisit if the bootstrap installers move to their own cached layer or the instal
 a few minutes. A split would then need a guard comparing the files the
 install reads (config, `mise*.lock`, `locks/`, hook tasks and their sources) with the COPY
 list.
+
+## Update 2026-12-04 (G6): phase 1b copies only what the install reads
+
+The decision above optimised wall time of a rebuild. G6 is a different cost: lock-step
+`ctr-mac` rebuilt the image on every merge because `image_inputs` treated the whole mise
+directory as a build input, and every Mac rebuild is multi-GB of disk churn (the 2026-12-02
+disk incident). Phase 1b now copies an explicit list (config layers, `mise*.lock`, `locks/`,
+`lib/retry-on-download-mismatch.sh`, `lib/reviewer_plugins.py`, `assets/reviewer-plugins.json`,
+`tasks/bootstrap/`, and the `host:harden-bins` postinstall task), so a merge that touches none
+of them is a lock-step skip. `tests/test_dockerfile_phase1b_inputs.py` is the guard the earlier
+note asked for: it checks the list against the `config.toml` postinstall hooks, the `bootstrap` depends,
+their `#MISE depends`, and the `lib/` and `assets/` files the bootstrap tasks and `reviewer_plugins.py` name. A hook added in another config layer is not covered.
+
+Measured on the Mac (`desktop-linux`, arm64, 79% used, 395 GiB free, same flags as
+`tasks/container/up`): build A with the narrowed COPY list took 595 s and added about 38 GiB
+of cache. Build B, after editing `tasks/roll/snapshot` and `lib/dotfiles_py/__init__.py`
+(non-inputs), ran in 4 s with every layer `CACHED`, including the phase 1b RUN. Over the last 40
+first-parent merges the old inputs would have rebuilt on 33; the narrowed inputs on 15
+(`config.toml`, `mise.lock` and `config.container.toml` still change often and stay inputs).

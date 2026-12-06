@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/deps_bulk.schema.json",
+  "title": "DepsBulkSummary",
+  "description": "Machine-readable discovery and outcome summary for one deps:bulk run.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "timestamp",
+    "timestamp_unix_ns",
+    "started_at",
+    "finished_at",
+    "complete",
+    "run_error",
+    "items",
+    "errors",
+    "returns"
+  ],
+  "properties": {
+    "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+    "started_at": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "finished_at": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "complete": {
+      "type": "boolean",
+      "description": "False when any source could not produce a complete inventory result."
+    },
+    "run_error": { "type": ["string", "null"] },
+    "execution": {
+      "$ref": "#/$defs/ExecutionState",
+      "description": "Last durable coordinator phase and the branch identities and gate dispositions known at that point."
+    },
+    "items": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/DependencyItem" }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "common/envelope.schema.json#/$defs/ErrorEntry" }
+    },
+    "returns": {
+      "type": "array",
+      "items": { "$ref": "common/envelope.schema.json#/$defs/ReturnEntry" }
+    }
+  },
+  "$defs": {
+    "ExecutionState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "base", "head", "branch", "index_tree", "gate", "ship"],
+      "properties": {
+        "phase": { "anyOf": [{ "$ref": "#/$defs/ExecutionPhase" }, { "type": "null" }] },
+        "base": { "type": ["string", "null"] },
+        "head": { "type": ["string", "null"] },
+        "branch": { "type": ["string", "null"] },
+        "index_tree": { "type": ["string", "null"] },
+        "gate": { "$ref": "#/$defs/GateStatus" },
+        "ship": { "$ref": "#/$defs/GateStatus" }
+      }
+    },
+    "ExecutionPhase": {
+      "type": "string",
+      "enum": [
+        "discovery",
+        "preflight",
+        "created",
+        "applying",
+        "pending-commit",
+        "verifying",
+        "committed",
+        "verified",
+        "shipping",
+        "ready"
+      ]
+    },
+    "GateStatus": {
+      "type": ["string", "null"],
+      "enum": ["not-run", "running", "passed", "failed", null]
+    },
+    "Status": {
+      "type": "string",
+      "enum": [
+        "outdated",
+        "current",
+        "unknown",
+        "error",
+        "failed",
+        "observed",
+        "approved",
+        "held",
+        "selected",
+        "skipped",
+        "applied",
+        "dropped"
+      ]
+    },
+    "MemberStatus": {
+      "anyOf": [{ "$ref": "#/$defs/Status" }, { "type": "null" }]
+    },
+    "CandidateKind": {
+      "type": "string",
+      "enum": ["in-range", "bump"]
+    },
+    "MemberCandidateKind": {
+      "anyOf": [{ "$ref": "#/$defs/CandidateKind" }, { "type": "null" }]
+    },
+    "VerificationStrategy": {
+      "type": ["string", "null"],
+      "enum": ["direct", "container", null]
+    },
+    "VersionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "source_id": { "type": ["string", "null"] },
+        "requires_python": { "type": ["string", "null"] },
+        "marker": { "type": ["string", "null"] }
+      }
+    },
+    "RequiredDependencyName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "PinSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "datasource", "old_pin", "target_pin"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "datasource": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "old_pin": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "target_pin": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    },
+    "DependencyItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "source", "status"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "old": { "type": ["string", "null"] },
+        "new": { "type": ["string", "null"] },
+        "location": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "environment": { "type": ["string", "null"] },
+        "manager": { "type": ["string", "null"] },
+        "datasource": { "type": ["string", "null"] },
+        "package_name": { "type": ["string", "null"] },
+        "update_type": { "type": ["string", "null"] },
+        "config_request": { "type": ["string", "null"] },
+        "resolved_version": { "type": ["string", "null"] },
+        "bump_request": { "type": ["string", "null"] },
+        "version_semantics": { "type": ["string", "null"] },
+        "snapshot_current": { "type": ["string", "null"] },
+        "snapshot_target": { "type": ["string", "null"] },
+        "verification": { "$ref": "#/$defs/VerificationStrategy" },
+        "version_records_old": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "version_records_new": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "required_group": { "type": "string", "minLength": 1 },
+        "required_by": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/RequiredDependencyName" }
+        },
+        "error_code": { "$ref": "common/envelope.schema.json#/$defs/CommonErrorCode" },
+        "pin_sites": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PinSite" }
+        },
+        "status": { "$ref": "#/$defs/Status" },
+        "reason": { "type": ["string", "null"] },
+        "source_status": { "type": ["string", "null"] },
+        "major": { "type": ["boolean", "null"] },
+        "candidate_kind": { "$ref": "#/$defs/CandidateKind" },
+        "members": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DependencyMember" }
+        }
+      }
+    },
+    "DependencyMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": ["string", "null"] },
+        "old": { "type": ["string", "null"] },
+        "new": { "type": ["string", "null"] },
+        "location": { "type": ["string", "null"] },
+        "url": { "type": ["string", "null"] },
+        "status": { "$ref": "#/$defs/MemberStatus" },
+        "reason": { "type": ["string", "null"] },
+        "source_status": { "type": ["string", "null"] },
+        "major": { "type": ["boolean", "null"] },
+        "candidate_kind": { "$ref": "#/$defs/MemberCandidateKind" },
+        "environment": { "type": ["string", "null"] },
+        "manager": { "type": ["string", "null"] },
+        "datasource": { "type": ["string", "null"] },
+        "package_name": { "type": ["string", "null"] },
+        "update_type": { "type": ["string", "null"] },
+        "config_request": { "type": ["string", "null"] },
+        "resolved_version": { "type": ["string", "null"] },
+        "bump_request": { "type": ["string", "null"] },
+        "version_semantics": { "type": ["string", "null"] },
+        "snapshot_current": { "type": ["string", "null"] },
+        "snapshot_target": { "type": ["string", "null"] },
+        "verification": { "$ref": "#/$defs/VerificationStrategy" },
+        "version_records_old": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "version_records_new": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/VersionRecord" }
+        },
+        "required_group": { "type": "string", "minLength": 1 },
+        "required_by": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/RequiredDependencyName" }
+        },
+        "error_code": { "$ref": "common/envelope.schema.json#/$defs/CommonErrorCode" }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+*
+!docker/apt-mirror/capture.sh
+!docker/apt-mirror/retry.sh
+!unix/home/.config/mise/**
+**/*.local.*
+**/__pycache__
+**/__pycache__/**
+**/*.pyc
+**/.DS_Store

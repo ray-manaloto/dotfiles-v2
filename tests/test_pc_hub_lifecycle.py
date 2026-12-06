@@ -13,11 +13,17 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from pc_hub.config import OCCUPIED_PC_PORTS, validate_pc_hub_repo
+from pc_hub.config import (
+    LIVE_TELEMETRY_CONTAINERS,
+    OCCUPIED_PC_PORTS,
+    TELEMETRY_CREDENTIAL_MOUNTS,
+    validate_pc_hub_repo,
+)
 
 DOCKER_FIXTURES = os.environ.get("PC_HUB_DOCKER_FIXTURES") == "1"
 needs_docker = pytest.mark.skipif(
@@ -41,6 +47,71 @@ SERVE_FRONT_DOOR = json.dumps(
         },
     }
 )
+
+
+def test_telemetry_guard_requires_four_distinct_named_credentials(
+    tmp_path: Path,
+) -> None:
+    guard = PC_HUB_DIR / "lgtm" / "guard.sh"
+    values = {
+        "otel_ingest_token": "fixture" + "-producer-" + "a1" * 20,
+        "otel_hop_token": "fixture" + "-hop-" + "b2" * 20,
+        "grafana_admin_password": "fixture" + "-admin-" + "c3" * 12,
+        "grafana_viewer_password": "fixture" + "-viewer-" + "d4" * 12,
+    }
+
+    def write_files(contents: dict[str, str]) -> list[Path]:
+        paths = []
+        for name, value in contents.items():
+            path = tmp_path / name
+            path.write_text(value, encoding="utf-8")
+            paths.append(path)
+        return paths
+
+    paths = write_files(values)
+    good = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in paths)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert good.returncode == 0, good.stderr
+
+    same_token = dict(values, otel_hop_token=values["otel_ingest_token"])
+    duplicate = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in write_files(same_token))],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert duplicate.returncode == 64
+    assert "reuses another secret's value" in duplicate.stderr
+
+    missing_hop = dict(values)
+    missing_hop.pop("otel_hop_token")
+    missing_paths = write_files(missing_hop)
+    missing_paths.append(tmp_path / "absent" / "otel_hop_token")
+    missing = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in missing_paths)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert missing.returncode == 64
+    assert "otel_hop_token is missing or unreadable" in missing.stderr
+    for result in (good, duplicate, missing):
+        assert not any(
+            value in result.stdout + result.stderr for value in values.values()
+        )
+
+    wrong_count = subprocess.run(
+        ["/bin/sh", str(guard), *(str(path) for path in paths[:-1])],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert wrong_count.returncode == 64
+    assert "expected exactly four secret files" in wrong_count.stderr
 
 
 def _stub(path: Path, body: str) -> Path:
@@ -165,10 +236,13 @@ def test_legacy_secret_cleanup_fails_closed_on_a_grep_read_error(
     (home / ".config/agentsview").mkdir(parents=True)
     state.mkdir()
     secrets = state / "hub-secrets.env"
+    beszel_token = "fixture" + "-beszel-token"
+    searxng_secret = "fixture" + "-searxng-secret"
+    legacy_ingest = "fixture" + "-legacy-ingest"
     secrets.write_text(
-        "BESZEL_TOKEN=keep-this-beszel-token\n"
-        "SEARXNG_SECRET=keep-this-searxng-secret\n"
-        "PC_HUB_OTEL_INGEST_TOKEN=legacy-minted-value\n",
+        f"BESZEL_TOKEN={beszel_token}\n"
+        f"SEARXNG_SECRET={searxng_secret}\n"
+        f"PC_HUB_OTEL_INGEST_TOKEN={legacy_ingest}\n",
         encoding="utf-8",
     )
     stubs = tmp_path / "bin"
@@ -190,10 +264,10 @@ def test_legacy_secret_cleanup_fails_closed_on_a_grep_read_error(
         check=False,
     )
     content = secrets.read_text(encoding="utf-8")
-    assert "BESZEL_TOKEN=keep-this-beszel-token" in content, (
+    assert f"BESZEL_TOKEN={beszel_token}" in content, (
         "a grep read error truncated hub-secrets.env"
     )
-    assert "SEARXNG_SECRET=keep-this-searxng-secret" in content
+    assert f"SEARXNG_SECRET={searxng_secret}" in content
     assert res.returncode != 0
 
 
@@ -206,8 +280,8 @@ def test_legacy_secret_cleanup_still_drops_legacy_lines(tmp_path: Path) -> None:
     secrets = state / "hub-secrets.env"
     # Only legacy lines: `grep -v` selects nothing (exit 1), which is a legitimate empty result.
     secrets.write_text(
-        "PC_HUB_OTEL_INGEST_TOKEN=legacy-minted-value\n"
-        "PC_HUB_GRAFANA_ADMIN_PASSWORD=legacy-minted-pw\n",
+        "PC_HUB_OTEL_INGEST_TOKEN=" + "fixture" + "-legacy-ingest\n"
+        "PC_HUB_GRAFANA_ADMIN_PASSWORD=" + "fixture" + "-legacy-password\n",
         encoding="utf-8",
     )
     res = subprocess.run(
@@ -264,8 +338,12 @@ def _run_entrypoint(
     _stub(root / "entrypoint.sh", main_body)
     secrets = tmp_path / "secrets"
     secrets.mkdir()
-    (secrets / "grafana_admin_password").write_text("A" * 40, encoding="utf-8")
-    (secrets / "grafana_viewer_password").write_text("B" * 40, encoding="utf-8")
+    (secrets / "grafana_admin_password").write_text(
+        "fixture" + "-grafana-admin-" + "A" * 32, encoding="utf-8"
+    )
+    (secrets / "grafana_viewer_password").write_text(
+        "fixture" + "-grafana-viewer-" + "B" * 32, encoding="utf-8"
+    )
     script = (PC_HUB_DIR / "lgtm" / "entrypoint.sh").read_text(encoding="utf-8")
     script = script.replace("/otel-lgtm", str(root))
     wrapper = tmp_path / "entrypoint.sh"
@@ -422,6 +500,272 @@ def test_doctor_rejects_offline_combined_with_expect(tmp_path: Path) -> None:
     assert res.returncode == 2, res.stdout + res.stderr
 
 
+def test_live_doctor_rejects_equal_or_missing_hop_credential_without_echoing_values(
+    tmp_path: Path,
+) -> None:
+    doctor = (HUB_TASKS_DIR / "doctor").read_text(encoding="utf-8")
+    remote = doctor.split("python3 - <<'PY'\n", 1)[1].split("\nPY\nREMOTE_DOC", 1)[0]
+    home = tmp_path / "home"
+    secret_dir = home / ".local/state/pc-hub/telemetry-secrets"
+    secret_dir.mkdir(parents=True)
+    producer = "fixture" + "-producer-" + "e5" * 20
+    hop = "fixture" + "-hop-" + "f6" * 20
+    admin_password = "fixture" + "-admin"
+    viewer_password = "fixture" + "-viewer"
+    stale_hop = "stale" + "-hop"
+    producer_path = secret_dir / "otel_ingest_token"
+    hop_path = secret_dir / "otel_hop_token"
+    producer_path.write_text(producer, encoding="utf-8")
+    hop_path.write_text(hop, encoding="utf-8")
+
+    paths = {
+        "otel_ingest_token": producer_path,
+        "otel_hop_token": hop_path,
+        "grafana_admin_password": secret_dir / "grafana_admin_password",
+        "grafana_viewer_password": secret_dir / "grafana_viewer_password",
+    }
+    paths["grafana_admin_password"].write_text(admin_password, encoding="utf-8")
+    paths["grafana_viewer_password"].write_text(viewer_password, encoding="utf-8")
+    for path in paths.values():
+        path.chmod(0o400)
+    mounts = {}
+    mounted_values = {}
+    for container, target_map in TELEMETRY_CREDENTIAL_MOUNTS.items():
+        mounts[container] = []
+        for target, filename in target_map.items():
+            mounts[container].append(
+                {
+                    "Destination": target,
+                    "Source": str(paths[filename]),
+                    "Type": "bind",
+                    "RW": False,
+                }
+            )
+            mounted_values[f"{container}:{target}"] = paths[filename].read_text(
+                encoding="utf-8"
+            )
+
+    fixture_credentials = (producer, hop, admin_password, viewer_password, stale_hop)
+
+    def assert_no_fixture_credentials(result: subprocess.CompletedProcess[str]) -> None:
+        output = result.stdout + result.stderr
+        assert all(value not in output for value in fixture_credentials)
+
+    mount_data = tmp_path / "mounts.json"
+    mount_data.write_text(json.dumps(mounts), encoding="utf-8")
+    mounted_data = tmp_path / "mounted-values.json"
+    mounted_data.write_text(json.dumps(mounted_values), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        """#!/usr/bin/env python3
+import io
+import json
+import os
+import sys
+import tarfile
+
+args = sys.argv[1:]
+allowed = json.loads(os.environ["PC_HUB_TELEMETRY_ALLOWED"])
+mounts = json.load(open(os.environ["DOCKER_MOUNTS_FIXTURE"], encoding="utf-8"))
+mounted = json.load(open(os.environ["DOCKER_MOUNTED_VALUES_FIXTURE"], encoding="utf-8"))
+if args[0] == "ps":
+    for name, image in allowed.items():
+        print(f"{name}\\t{image}")
+elif args[0] == "port":
+    print("4318/tcp -> 127.0.0.1:14318")
+elif args[0] == "inspect":
+    print(json.dumps([{"Mounts": mounts.get(args[-1], []), "NetworkSettings": {"Networks": {"pc-hub_telemetry": {"IPAddress": "172.29.77.10"}}}}]))
+elif args[0] == "cp":
+    container, target = args[1].split(":", 1)
+    mode = os.environ.get("DOCKER_CP_MODE", "ok")
+    if mode == "failed":
+        sys.exit(1)
+    content = mounted.get(container + ":" + target, "").encode()
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:") as tar:
+        entry = tarfile.TarInfo(os.path.basename(target))
+        entry.size = len(content)
+        tar.addfile(entry, io.BytesIO(content))
+    result = archive.getvalue()
+    if mode == "truncated":
+        result = result[:-10]
+    elif mode == "malformed":
+        result = b"not a tar"
+    sys.stdout.buffer.write(result)
+elif args[0] in ("image", "network"):
+    print("[]")
+""",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    tailscale = bin_dir / "tailscale"
+    tailscale.write_text(
+        '#!/bin/sh\ncase "$1" in\n'
+        'serve) printf \'%s\\n\' \'{"TCP":{"443":{"HTTPS":true}},"Web":{"pc.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8880"}}}}}\' ;;\n'
+        "funnel) printf '%s\\n' '{}' ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    tailscale.chmod(0o755)
+    ss = bin_dir / "ss"
+    ss.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    ss.chmod(0o755)
+
+    def run_remote(
+        *,
+        mounts_override: Mapping[str, object] | None = None,
+        mounted_override: dict[str, str] | None = None,
+        cp_mode: str = "ok",
+    ) -> subprocess.CompletedProcess[str]:
+        if mounts_override is not None:
+            mount_data.write_text(json.dumps(mounts_override), encoding="utf-8")
+        if mounted_override is not None:
+            mounted_data.write_text(json.dumps(mounted_override), encoding="utf-8")
+        harness = """import os, urllib.error, urllib.request
+class _Response:
+    status = 200
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+def _urlopen(req, timeout=3):
+    if isinstance(req, str): req = urllib.request.Request(req)
+    url = req.full_url
+    auth = req.get_header("Authorization")
+    if ":4318/v1/logs" in url:
+        assert url == "http://172.29.77.10:4318/v1/logs"
+        assert req.get_method() == "POST" and req.data == b'{"resourceLogs":[]}'
+        status = 401 if auth == "Bearer " + __import__("os").environ["EXPECTED_PRODUCER"] else 200 if auth == "Bearer " + __import__("os").environ["EXPECTED_HOP"] else 401
+    elif "agent-connect" in url:
+        status = 200
+    elif "/otel/v1/logs" in url or "/grafana/" in url or "/beszel/" in url:
+        status = 401
+    else:
+        status = 404
+    if status >= 400:
+        raise urllib.error.HTTPError(url, status, "fixture", {}, None)
+    return _Response()
+class _Opener:
+    def open(self, req, timeout=3): return _urlopen(req, timeout)
+def _build_opener(*handlers):
+    return _Opener()
+urllib.request.urlopen = _urlopen
+urllib.request.build_opener = _build_opener
+exec(REMOTE_SOURCE, globals())
+"""
+        harness = harness.replace("REMOTE_SOURCE", repr(remote))
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", harness],
+            env={
+                "HOME": str(home),
+                "PATH": f"{bin_dir}:{Path(sys.executable).parent}:{SAFE_PATH}",
+                "DOCKER_MOUNTS_FIXTURE": str(mount_data),
+                "DOCKER_MOUNTED_VALUES_FIXTURE": str(mounted_data),
+                "DOCKER_CP_MODE": cp_mode,
+                "PC_HUB_TELEMETRY_ALLOWED": json.dumps(LIVE_TELEMETRY_CONTAINERS),
+                "PC_HUB_TELEMETRY_CREDENTIAL_MOUNTS": json.dumps(
+                    TELEMETRY_CREDENTIAL_MOUNTS
+                ),
+                "EXPECTED_PRODUCER": producer,
+                "EXPECTED_HOP": mounted_values[
+                    "pc-hub-lgtm:/run/pc-hub-secrets/otel_hop_token"
+                ],
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert_no_fixture_credentials(result)
+        return result
+
+    result = run_remote()
+    assert result.returncode == 0, result.stderr
+    green = json.loads(result.stdout)
+    assert green["ok"] is True, green
+
+    # LGTM must carry the real Grafana credential binds as well as the hop token.
+    missing_grafana_bind = {**mounts}
+    missing_grafana_bind["pc-hub-lgtm"] = [
+        mount
+        for mount in missing_grafana_bind["pc-hub-lgtm"]
+        if mount["Destination"] != "/run/pc-hub-secrets/grafana_viewer_password"
+    ]
+    missing_grafana = run_remote(mounts_override=missing_grafana_bind)
+    assert "pc-hub-lgtm credential mount set is unexpected" in missing_grafana.stdout
+    mount_data.write_text(json.dumps(mounts), encoding="utf-8")
+
+    # Every host credential source must remain owner-readable only.
+    paths["grafana_admin_password"].chmod(0o600)
+    widened_mode = run_remote()
+    assert "Grafana admin credential file mode must be 0400" in widened_mode.stdout
+    paths["grafana_admin_password"].chmod(0o400)
+
+    # Equal producer and hop credentials are rejected even when the HTTP fixture accepts that hop value.
+    hop_path.chmod(0o600)
+    hop_path.write_text(producer, encoding="utf-8")
+    hop_path.chmod(0o400)
+    mounted_values["pc-hub-lgtm:/run/pc-hub-secrets/otel_hop_token"] = producer
+    mounted_data.write_text(json.dumps(mounted_values), encoding="utf-8")
+    result = run_remote()
+    assert result.returncode == 0, result.stderr
+    assert (
+        "LGTM hop credential must differ from the producer credential" in result.stdout
+    )
+
+    # A stale collector inode and a collector missing the hop bind both fail closed without exposing values.
+    stale = dict(mounted_values, **{})
+    stale["pc-hub-otelcol:/run/secrets/otel_hop_token"] = stale_hop
+    stale_result = run_remote(mounted_override=stale)
+    assert (
+        "front collector hop mounted credential differs from its source file"
+        in stale_result.stdout
+    )
+
+    hop_path.chmod(0o600)
+    hop_path.write_text(hop, encoding="utf-8")
+    hop_path.chmod(0o400)
+    for key in (
+        "pc-hub-telemetry-guard:/run/pc-hub-secrets/otel_hop_token",
+        "pc-hub-otelcol:/run/secrets/otel_hop_token",
+        "pc-hub-lgtm:/run/pc-hub-secrets/otel_hop_token",
+    ):
+        mounted_values[key] = hop
+    mounted_data.write_text(json.dumps(mounted_values), encoding="utf-8")
+
+    for mode in ("failed", "truncated", "malformed"):
+        invalid_archive = run_remote(cp_mode=mode)
+        assert invalid_archive.returncode == 0, invalid_archive.stderr
+        expected_error = (
+            "mounted credential is missing or unreadable"
+            if mode == "failed"
+            else "mounted credential archive is invalid"
+        )
+        assert expected_error in invalid_archive.stdout
+        assert producer not in invalid_archive.stdout + invalid_archive.stderr
+
+    no_front_hop = dict(mounts)
+    no_front_hop["pc-hub-otelcol"] = [
+        mount
+        for mount in no_front_hop["pc-hub-otelcol"]
+        if mount["Destination"] != "/run/secrets/otel_hop_token"
+    ]
+    missing_front = run_remote(mounts_override=no_front_hop)
+    assert (
+        "front collector hop credential mount is missing or unreadable"
+        in missing_front.stdout
+    )
+
+    hop_path.unlink()
+    missing = run_remote(
+        mounts_override={
+            **mounts,
+            "pc-hub-lgtm": [],
+        }
+    )
+    assert missing.returncode == 0, missing.stderr
+    assert "LGTM hop credential file is missing or unreadable" in missing.stdout
+
+
 # --- blocker 5: hub:status uses the parsed Serve allowlist -----------------------------------------
 
 
@@ -479,7 +823,8 @@ def test_legacy_secret_cleanup_never_truncates_when_new_file_cannot_be_written(
     (home / ".config/agentsview").mkdir(parents=True)
     state.mkdir()
     secrets = state / "hub-secrets.env"
-    secrets.write_text("BESZEL_TOKEN=keep-this-beszel-token\n", encoding="utf-8")
+    beszel_token = "fixture" + "-beszel-token"
+    secrets.write_text(f"BESZEL_TOKEN={beszel_token}\n", encoding="utf-8")
     # A directory squatting on the .new path makes the redirect fail (bash exits 1, like grep's "no match").
     stubs = tmp_path / "bin"
     stubs.mkdir()
@@ -499,31 +844,49 @@ def test_legacy_secret_cleanup_never_truncates_when_new_file_cannot_be_written(
         text=True,
         check=False,
     )
-    assert "BESZEL_TOKEN=keep-this-beszel-token" in secrets.read_text(encoding="utf-8")
+    assert f"BESZEL_TOKEN={beszel_token}" in secrets.read_text(encoding="utf-8")
     assert res.returncode != 0
 
 
 def test_hub_up_never_names_telemetry_services_in_either_mode() -> None:
     """B2 hub:up must not create, recreate or stop telemetry: only explicit shared services, no profile."""
-    text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    assert (
-        'core_services="caddy beszel docker-socket-proxy beszel-agent valkey searxng"'
-        in text
+    task_text = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
+    lifecycle_text = (
+        REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
+    ).read_text(encoding="utf-8")
+    assert '"activate-release"' in lifecycle_text
+    assert "remote_lifecycle activate-release " in task_text
+    assert task_text.index("REMOTE_BINS") < task_text.index(
+        "remote_lifecycle activate-release "
     )
-    ups = [
-        ln
-        for ln in text.splitlines()
-        if "docker compose" in ln and " up -d" in ln and "ssh" in ln
-    ]
-    assert len(ups) == 2
-    for ln in ups:
-        assert "${core_services}" in ln
-        assert "--remove-orphans" not in ln and "COMPOSE_PROFILES" not in ln
-        for svc in ("otelcol", "lgtm", "telemetry-gate", "telemetry-guard"):
-            assert svc not in ln
-    assert "compose_profiles" not in text
+    assert ".env.candidate.${run_id}" in task_text
+    assert "mv -f '${env_candidate}' '${state_dir}/.env'" not in task_text
+    services_start = lifecycle_text.index("HUB_UP_SERVICES = (")
+    services_end = lifecycle_text.index("\n)", services_start)
+    service_block = lifecycle_text[services_start:services_end]
+    for service in (
+        "caddy",
+        "beszel",
+        "docker-socket-proxy",
+        "beszel-agent",
+        "valkey",
+        "searxng",
+    ):
+        assert f'"{service}"' in service_block
+    for service in ("otelcol", "lgtm", "telemetry-gate", "telemetry-guard"):
+        assert f'"{service}"' not in service_block
+    assert "core_services" not in task_text
     # Drift stays visible without acting on it.
-    assert "WARNING: running telemetry services differ" in text
+    assert "WARNING: running telemetry services differ" in task_text
+    activation_start = lifecycle_text.index("def activate_release(")
+    activation_end = lifecycle_text.index("\n\nRELEASE_NAME", activation_start)
+    activation = lifecycle_text[activation_start:activation_end]
+    assert "--remove-orphans" not in activation and "COMPOSE_PROFILES" not in activation
+    assert "refresh_caddy(ctx, mode, front_port)" in activation
+    assert (
+        "with deploy_lock(state_dir):\n        mode = current_mode(state_dir)"
+        in activation
+    )
     # The names must be exactly the compose services that carry no profile.
     compose = (REPO_ROOT / "docker/pc-hub/compose.yaml").read_text(encoding="utf-8")
     import yaml
@@ -545,9 +908,15 @@ def test_hub_up_compose_targets_the_release_dir_and_drift_hash_is_one_flag_value
 ):
     """The `stack` symlink hides release changes from compose; `--hash` takes one comma-separated value."""
     up = (HUB_TASKS_DIR / "up").read_text(encoding="utf-8")
-    for ln in up.splitlines():
-        if "docker compose" in ln and "ssh" in ln:
-            assert "${stack_dir}/compose.yaml" not in ln
+    assert "remote_lifecycle activate-release " in up
+    assert up.index("REMOTE_BINS") < up.index("remote_lifecycle activate-release ")
+    assert "${stack_dir}/compose.yaml" not in up
+    lifecycle = (
+        REPO_ROOT / "unix/home/.config/mise/lib/pc_hub/lifecycle.py"
+    ).read_text(encoding="utf-8")
+    assert 'str(state_dir / "releases" / rid / "compose.yaml")' in lifecycle
+    assert '"--env-file"' in lifecycle
+    assert '"up",\n                "-d",\n                *HUB_UP_SERVICES' in lifecycle
     assert "--hash='otelcol,lgtm,telemetry-gate'" in up
     assert "--hash otelcol" not in up
     tele = (HUB_TASKS_DIR / "telemetry").read_text(encoding="utf-8")

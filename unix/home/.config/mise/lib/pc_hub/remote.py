@@ -418,7 +418,11 @@ def _cmd_vector(args: list[str]) -> int:
         return 0
     if mode == "enable":
         pull = subprocess.run(
-            [os.path.expanduser("~/.local/bin/ollama"), "pull", emb["model"]],
+            [
+                os.path.expanduser("~/.local/share/mise/shims/ollama"),
+                "pull",
+                emb["model"],
+            ],
             check=False,
             env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434"},
             stdin=subprocess.DEVNULL,

@@ -1,0 +1,18 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "research-workflow-doctor",
+      "dependencies": {
+        "acorn": "8.19.0",
+        "run": "2.1.14",
+      },
+    },
+  },
+  "packages": {
+    "acorn": ["acorn@8.19.0", "", { "bin": { "acorn": "bin/acorn" } }, "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw=="],
+
+    "run": ["run@2.1.14", "", { "peerDependencies": { "typescript": ">=5.1.6 <7" }, "optionalPeers": ["typescript"] }, "sha512-CdWDShmrc2rUbIgq+2c34Z9yhuOniyrX0aAW5JUR8EbJ7OK30LLoqjUflFuUcn2WuETuXSkHRgPBEicdTJbBRQ=="],
+  }
+}

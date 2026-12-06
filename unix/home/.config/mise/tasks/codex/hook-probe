@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Run every configured Codex and Claude hook with sample payloads and verify exit code, JSON contract, timeout and binary presence"
+#USAGE flag "--harness <name>" var=#true help="Limit to a harness: codex or claude (repeatable; default both)"
+#USAGE flag "--json" help="Emit HookProbeResponse JSON"
+#USAGE flag "--live" help="Execute configured hooks with sample payloads"
+#USAGE flag "--codex-home <path>" help="Override CODEX_HOME"
+#USAGE flag "--claude-home <path>" help="Override the Claude config dir"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib_dir="$(cd "${script_dir}/../../lib" && pwd -P)"
+repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+args=(hook-probe)
+[[ ${usage_live:-false} == "true" ]] && args+=(--live)
+if [[ -n ${usage_harness:-} ]]; then
+	read -r -a harness_list <<<"${usage_harness}"
+	for h in "${harness_list[@]}"; do args+=(--harness "${h}"); done
+fi
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ -n ${usage_codex_home:-} ]] && args+=(--codex-home "${usage_codex_home}")
+[[ -n ${usage_claude_home:-} ]] && args+=(--claude-home "${usage_claude_home}")
+
+if [[ -x ${venv_py} ]]; then
+	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from codex_trust.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+fi
+exec uv run --project "${repo_root}" --offline --locked --no-dev --quiet python -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from codex_trust.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"

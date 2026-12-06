@@ -694,6 +694,14 @@ class LiveClient:
 
         raw_terminals = ls_payload.get("terminals")
         is_listed = isinstance(raw_terminals, list)
+        self.inventory_valid = isinstance(raw_terminals, list) and all(
+            isinstance(row, dict)
+            and isinstance(row.get("address"), str)
+            and bool(row["address"])
+            and isinstance(row.get("state"), str)
+            and (row["state"] != "live" or isinstance(row.get("where"), str))
+            for row in raw_terminals
+        )
         listed = (
             [
                 r

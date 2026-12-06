@@ -20,11 +20,10 @@ receivers:
 
 extensions:
   # #323 advisory F1: the hop listens on a bridge address a native-Linux host can route to, so it requires the
-  # same bearer token the front collector already holds (a file mount; no new secret). Without it the host
-  # could push straight to the backends and skip masking.
+  # dedicated bearer token held only by the front collector. A producer token cannot bypass masking.
   bearertokenauth/hop:
     scheme: Bearer
-    filename: /run/pc-hub-secrets/otel_ingest_token
+    filename: /run/pc-hub-secrets/otel_hop_token
   health_check:
     endpoint: 127.0.0.1:13133
     path: /ready

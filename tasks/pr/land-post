@@ -47,6 +47,35 @@ elif [[ ${sync_out} == synced ]]; then
 	echo "pr:land: uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)"
 fi
 
+# Provision the locked offline research doctor before its first run on the landed checkout.
+bun_out="$(cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
+	MISE_YES=1 python3 -I -B -c '
+import os, signal, subprocess, sys
+p = subprocess.Popen(["mise", "deps", "bun"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+try:
+    out, _ = p.communicate(timeout=300)
+except subprocess.TimeoutExpired:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+            p.wait(timeout=5)
+            break
+        except ProcessLookupError:
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    print("timed out after 300s")
+    sys.exit(124)
+if p.returncode:
+    lines = out.strip().splitlines()
+    print(lines[-1] if lines else "no output")
+sys.exit(p.returncode)
+' </dev/null 2>&1)" && bun_rc=0 || bun_rc=$?
+if ((bun_rc != 0)); then
+	echo "pr:land: WARNING: 'mise deps bun' failed (rc ${bun_rc}): ${bun_out}; run it in main before the workflow doctor" >&2
+fi
+
 # 3b. Full live doctor on the merged main (host scope, not repo scope); failures WARN only.
 doctor_out="$(cd "${main_root}" && env -u DOTFILES_DOCTOR_SCOPE -u VIRTUAL_ENV MISE_YES=1 python3 -I -B -c '
 import subprocess, sys

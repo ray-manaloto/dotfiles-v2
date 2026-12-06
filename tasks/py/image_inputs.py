@@ -1,0 +1,88 @@
+"""The files a Dockerfile's COPY/ADD lines read: one parser for CI path gating and lock-step sync.
+
+Shared by `ci_changes.py` (the CI "Changes" job decides whether Image Build runs) and
+`lockstep_sync.py` (`image_inputs()` decides whether a merge needs an image rebuild). Both derive
+the build inputs from the Dockerfile itself, so they cannot drift from it or from each other.
+Stdlib only (Python 3.9 syntax): the bare CI runner python imports it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+from pathlib import Path
+
+
+def _stage_bind(mount: str, stages: set[str]) -> bool:
+    """A bind mount of an earlier stage of the same recipe (G26's digest-pinned apt mirror).
+
+    That stage's content is fixed by the recipe's own FROM line (an image pinned by digest), and
+    the recipe is already an input, so the mount adds no input of its own. A bind from the build
+    context, or from a stage not defined above, stays unknown.
+    """
+    opts = dict(opt.split("=", 1) for opt in mount.split(",") if "=" in opt)
+    return opts.get("type") == "bind" and opts.get("from", "") in stages
+
+
+def copy_sources(recipe: str) -> list[str] | None:
+    """Return the repo-root COPY/ADD sources of ``recipe``, or None when they cannot be proven.
+
+    None (an unknown flag, an escape directive, a non-cache RUN mount, a COPY from an external
+    image or a wildcard/absolute/parent path) means "assume everything is an input": callers fail
+    open and build.
+    """
+    sources: list[str] = []
+    stages: set[str] = set()
+    for line in recipe.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if re.match(r"#\s*escape\s*=", line, re.I):
+            return None
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(None, 1)
+        op = fields[0].upper()
+        rest = fields[1] if len(fields) == 2 else ""
+        if op == "FROM":
+            stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
+        if op == "RUN" and any(
+            not mount.startswith("type=cache,") and not _stage_bind(mount, stages)
+            for mount in re.findall(r"--mount=(\S+)", rest)
+        ):
+            return None
+        if op not in {"COPY", "ADD"}:
+            continue
+        stage = ""
+        while rest.startswith("--"):
+            parts = rest.split(None, 1)
+            if len(parts) != 2:
+                return None
+            flag, rest = parts
+            if flag.startswith("--from="):
+                stage = flag.removeprefix("--from=")
+            elif not flag.startswith(("--chown=", "--chmod=")):
+                return None
+        if stage and stage in stages:
+            continue
+        if stage:
+            return None
+        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
+        if not isinstance(args, list) or len(args) < 2:
+            return None
+        for source in args[:-1]:
+            if (
+                not re.fullmatch(r"[\w./ -]+", source)
+                or ".." in Path(source).parts
+                or source.startswith("/")
+                or source.rstrip("/") in {"", "."}
+                or source.startswith("./")
+            ):
+                return None
+            sources.append(source)
+    return sources
+
+
+def covers(source: str, path: str) -> bool:
+    """True when ``path`` is ``source`` or lies under it (a COPY source may be a file or a directory)."""
+    base = source.rstrip("/")
+    return path == base or path.startswith(base + "/")

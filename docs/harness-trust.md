@@ -16,7 +16,7 @@ in `unix/home/.config/mise/config.toml` is the single list of trusted roots.
 ## `mise run host:trust`
 
 The task fills in what the native cascades do not cover: agy's exact-folder list, plus the Codex and Claude Code
-per-repo entries that a fresh machine, container or VM does not have yet.
+per-repo entries that a fresh environment does not have yet.
 
 It finds:
 
@@ -60,14 +60,13 @@ restarts. Answer that session's prompt once; new sessions do not ask.
 
 ## Sandboxed Codex reviews of container work
 
-Run `codex --profile review review --base origin/main` from the task worktree on
-the host. The pc and Mac Linux development containers use a filtered Docker
-seccomp profile. It allows the operations LLDB and perf need, but blocks the
-namespace creation that Codex's read-only Linux sandbox needs. Inside either
-guest, Codex can start and then report a bubblewrap permission error on its
-first sandboxed command.
+From the task worktree, run `codex --profile review review --base origin/main`.
+On a guest still running the earlier pinned debugger seccomp profile, the first
+sandboxed command can fail because bubblewrap cannot create its namespace. Use
+the host worktree for that review until `container:up` recreates the guest with
+the D46 flags (seccomp unconfined), which lift that limit.
 
-To check the host review sandbox without starting a model session, run
+To check the review sandbox without starting a model session, run
 `codex sandbox --profile review -- /usr/bin/true`. A zero exit status confirms
 that the sandbox can launch a command.
 

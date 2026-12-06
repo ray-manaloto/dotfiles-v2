@@ -18,7 +18,9 @@
 [diff]
 	colorMoved = default
 [user]
-	# The GitHub account's noreply address, so a commit in any clone publishes no personal email.
+	# The GitHub account's name and noreply address, so a commit in any clone (a guest has no
+	# ~/.gitconfig identity) publishes no personal email and git never stops at "Author identity unknown".
+	name = Raymond Manaloto
 	email = 1428022+sortakool@users.noreply.github.com
 [credential]
 	# No global helper: the empty value clears any earlier one, Homebrew's system osxkeychain included.
