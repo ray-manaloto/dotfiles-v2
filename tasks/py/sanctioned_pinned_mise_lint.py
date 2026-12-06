@@ -17,8 +17,9 @@ name, a global flag such as `-y` or `--env` before the subcommand) is flagged.
   or after `;`, `&`, `|`, `(`, `!`, `$(`, a backtick, env assignments, or a prefix command (`exec`, `command`, `env`,
   `time`, `nohup`, `sudo`, `xargs`, `timeout N`, `if`, `then`, `do`, ...), outside a comment.
 
-Known limits: a Python list that starts with a variable naming mise, and `subprocess` strings with `shell=True`, are
-not followed; launcher-run code uses neither.
+A variable whose name contains `mise` counts as mise (`"$real_mise" run`, `[real_mise, "run"]`), and a shell line that
+hands a string containing `mise` to `eval` or `sh -c` is flagged outright. Known limits: a variable with another name
+(`"$real" run`) and Python `shell=True` strings are not followed; launcher-run code uses neither.
 
 Usage: sanctioned_pinned_mise_lint.py <file>...
 """
@@ -36,7 +37,6 @@ SAFE_SUBCOMMANDS = frozenset(
         "which",
         "where",
         "doctor",
-        "deps",
         "ls",
         "ls-remote",
         "current",
@@ -49,7 +49,6 @@ SAFE_SUBCOMMANDS = frozenset(
         "-v",
         "help",
         "--help",
-        "tasks",
         "registry",
         "outdated",
         "fmt",
@@ -58,11 +57,17 @@ SAFE_SUBCOMMANDS = frozenset(
 PY_MISE_LIST = re.compile(
     r"""\[\s*(?P<m>["'](?:[^"'\s]*/)?mise["'])\s*(?:,\s*["']([^"']*)["'])?"""
 )
+# A list that starts with a variable naming mise (`[real_mise, "run", ...]`).
+PY_MISE_VAR_LIST = re.compile(
+    r"""\[\s*(?P<m>[A-Za-z_][\w.]*(?i:mise)\w*)\s*,\s*["']([^"']*)["']"""
+)
 # `"mise", "run"` anywhere in a list (a payload after `--`, as in the launcher's gate:slot argv).
 PY_MISE_RUN = re.compile(r"""["'](?:[^"'\s]*/)?mise["']\s*,\s*["'](?:run|r)["']""")
+# A command string handed to another shell: its `mise` word cannot be checked in place.
+SH_NESTED_SHELL = re.compile(r"""\b(?:eval|(?:bash|zsh|dash|sh)\s+-c)\b.*\bmise\b""")
 SH_MISE = re.compile(
     r"""(?:^|[;&|(!`]\s*|\$\(\s*|\b(?:exec|command|env|time|nohup|sudo|xargs|then|else|do|if|elif|while|until)\s+"""
-    r"""|\btimeout\s+\S+\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"?(?:\$\{MISE[^}\s]*\}|[^\s=;&|()"'`]*/mise|mise)"?(?:\s+(\S+)|\s*$)"""
+    r"""|\btimeout\s+\S+\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"?(?:\$\{?\w*(?i:mise)\w*(?::-[^}\s]*)?\}?|[^\s=;&|()"'`]*/mise|mise)"?(?:\s+(\S+)|\s*$)"""
 )
 HINT = "name the trusted root first: `mise -C <root> run <task>` (Python: pr_finish.mise_run)"
 
@@ -82,7 +87,8 @@ def scan(path: Path, name: str) -> list[str]:
     if is_python(path, text):
         starts = {
             hit.start("m")
-            for hit in PY_MISE_LIST.finditer(text)
+            for pattern in (PY_MISE_LIST, PY_MISE_VAR_LIST)
+            for hit in pattern.finditer(text)
             if unsafe(hit.group(2))
         } | {hit.start() for hit in PY_MISE_RUN.finditer(text)}
         lines = sorted({text.count("\n", 0, start) + 1 for start in starts})
@@ -91,10 +97,10 @@ def scan(path: Path, name: str) -> list[str]:
         code = line.lstrip()
         if code.startswith("#"):
             continue
-        for hit in SH_MISE.finditer(code):
-            if unsafe(hit.group(1)):
-                out.append(f"{name}:{number}: unpinned nested `mise` call; {HINT}")
-                break
+        if SH_NESTED_SHELL.search(code) or any(
+            unsafe(hit.group(1)) for hit in SH_MISE.finditer(code)
+        ):
+            out.append(f"{name}:{number}: unpinned nested `mise` call; {HINT}")
     return out
 
 

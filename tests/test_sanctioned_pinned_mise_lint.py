@@ -34,6 +34,10 @@ def run(*files: Path) -> subprocess.CompletedProcess[str]:
         'x = ["mise", "pr:land", "--pr", "1"]\n',
         'x = ["/usr/local/bin/mise", "run", "t"]\n',
         "x = ['mise']\n",
+        'x = ["mise", "tasks", "run", "t"]\n',
+        'x = ["mise", "deps"]\n',
+        'x = [real_mise, "run", "t"]\n',
+        'x = [self.mise_bin, "pr:land"]\n',
     ],
 )
 def test_unpinned_python_lists_fail(tmp_path: Path, body: str) -> None:
@@ -63,6 +67,12 @@ def test_unpinned_python_lists_fail(tmp_path: Path, body: str) -> None:
         "echo a | xargs mise run x",
         '"${MISE:-mise}" run x',
         "! mise run x",
+        "mise tasks run x",
+        "mise deps uv",
+        'eval "mise run x"',
+        "bash -c 'mise run x'",
+        '"$real_mise" run x',
+        "$MISE run x",
         "mise",
     ],
 )

@@ -18,8 +18,9 @@ from proc_group import kill_group, run_in_group
 
 FAKE_GIT = '#!/bin/sh\nexec "$REAL_GIT" "$@"\n'
 # A PATH-walking wrapper: skip my own directory, exec the next `git` on PATH (the old sanctioned shim's shape).
+# No subshell: the loop is a single exec'ing process, so the group holds no short-lived forks to race the kill.
 BOUNCE_GIT = """#!/bin/sh
-self=$(cd "$(dirname "$0")" && pwd)
+self=${0%/*}
 IFS=:
 for d in $PATH; do
   [ "$d" = "$self" ] && continue
@@ -50,15 +51,14 @@ def _group_alive(pgid: int, settle: float = 5.0) -> bool:
     """Whether any process is left in the group, after giving SIGKILL and the reaper `settle` seconds.
 
     A killed process stays a zombie group member until PID 1 reaps it: this assumes a reaping init (launchd on macOS,
-    `--init` in the dotfiles-v2 containers)."""
+    `--init` in the dotfiles-v2 containers). macOS answers EPERM for a group whose only members are zombies (a
+    live member of our own uid always accepts signal 0), so EPERM counts as no live process."""
     deadline = time.monotonic() + settle
     while True:
         try:
             os.killpg(pgid, 0)
-        except ProcessLookupError:
+        except ProcessLookupError, PermissionError:
             return False
-        except PermissionError:
-            return True
         if time.monotonic() > deadline:
             return True
         time.sleep(0.1)

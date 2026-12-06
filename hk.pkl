@@ -1062,7 +1062,8 @@ hooks {
     // A push made inside `dotfiles-sanctioned pr:ship` inherits the launcher's MISE_IGNORED_CONFIG_PATHS (the caller
     // worktree), which hides this repo's mise config from every step (`mise run privacy:scan`: "no task found").
     // The hooks judge the worktree being pushed, so they read its config as a direct push does; shipkit's own tool
-    // lookups keep it hidden. This replaced the push-only scrub of the removed libexec/sanctioned/git shim.
+    // lookups keep it hidden. This replaced the push-only scrub of the removed libexec/sanctioned/git shim. An empty
+    // value ignores no path (mise 2026.12.4: `mise tasks ls` lists the repo tasks again); doctor ship-protocol pins it.
     env { ["MISE_IGNORED_CONFIG_PATHS"] = "" }
     steps = if (prePushParityError == "") prePushSteps else throw(prePushParityError)
   }
