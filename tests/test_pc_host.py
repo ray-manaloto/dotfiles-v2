@@ -1404,6 +1404,7 @@ def _timer_fixture(
     lease_age_s: int,
     missing: frozenset[str] = frozenset(),
     never_fired: frozenset[str] = frozenset(),
+    next_elapse: dict[str, tuple[str, str]] | None = None,
 ) -> list[tuple[str, ...]]:
     """Real declared units and writer script, a state dir with two guests, and a faked systemctl."""
     mise = tmp_path / "mise"
@@ -1430,7 +1431,12 @@ def _timer_fixture(
             body = "LoadState=not-found\nResult=success\nActiveState=inactive\nLastTriggerUSec=n/a\n"
         elif unit.endswith(".timer"):
             trigger = "n/a" if unit in never_fired else "Sun 2026-12-06 12:14:38 CST"
-            body = f"LoadState=loaded\nActiveState=active\nLastTriggerUSec={trigger}\nActiveEnterTimestampMonotonic=1\n"
+            real, mono = (next_elapse or {}).get(unit, ("", "infinity"))
+            body = (
+                f"LoadState=loaded\nActiveState=active\nLastTriggerUSec={trigger}\n"
+                f"NextElapseUSecRealtime={real}\nNextElapseUSecMonotonic={mono}\n"
+                "ActiveEnterTimestampMonotonic=1\n"
+            )
         else:
             result = "exit-code" if unit in failed else "success"
             body = f"LoadState=loaded\nResult={result}\n"
@@ -1513,6 +1519,55 @@ def test_timer_health_fails_closed_on_never_run_missing_and_malformed(
     with pytest.raises(ValueError) as error:
         pc_stack_doctor.timer_health()
     assert "never fired" not in str(error.value)
+
+
+def test_timer_health_never_fired_is_fine_while_its_next_elapse_is_ahead(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-12-06: pc rebooted; pc-update-window (02:00) had not fired yet and the doctor went red."""
+    window = "dev.mise.drive-offload-timer.timer"
+    ahead = f"@{int(time.time()) + 11 * 3600}"
+    behind = f"@{int(time.time()) - 3 * 3600}"
+
+    def check(next_elapse: dict[str, tuple[str, str]]) -> str:
+        _timer_fixture(
+            pc_stack_doctor,
+            monkeypatch,
+            tmp_path / str(len(list(tmp_path.iterdir()))),
+            failed=set(),
+            lease_age_s=60,
+            never_fired=frozenset({window}),
+            next_elapse=next_elapse,
+        )
+        monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 10_000.0)
+        return pc_stack_doctor.timer_health()
+
+    assert "declared timers ran clean" in check(
+        {window: (ahead, "0")}
+    )  # calendar timer
+    assert "declared timers ran clean" in check(
+        {window: ("", "3h 5min 2.5s")}
+    )  # monotonic, ahead of 10000 s
+    for unscheduled in ({window: ("", "infinity")}, {window: ("", "0")}, {}):
+        with pytest.raises(ValueError, match="has nothing scheduled"):
+            check(unscheduled)
+    with pytest.raises(ValueError, match="is overdue"):
+        check({window: (behind, "0")})
+    with pytest.raises(ValueError, match="is overdue"):
+        check({window: ("", "1min")})  # elapse 9940 s before now (monotonic 10000)
+
+
+def test_timer_next_elapse_parses_systemd_values(pc_stack_doctor: ModuleType) -> None:
+    f = pc_stack_doctor.timer_next_elapse
+    assert f({"NextElapseUSecRealtime": "@2000"}, 1000.0, 0.0) == 1000.0
+    assert f(
+        {"NextElapseUSecMonotonic": "1d 28min 37.086995s"}, 0.0, 0.0
+    ) == pytest.approx(86400 + 28 * 60 + 37.086995)
+    assert f({"NextElapseUSecMonotonic": "269.106ms"}, 0.0, 0.0) == pytest.approx(
+        0.269106
+    )
+    for junk in ("", "0", "infinity", "soon", "5 parsecs"):
+        assert f({"NextElapseUSecMonotonic": junk}, 0.0, 0.0) is None
 
 
 def test_timer_health_flags_an_unreadable_manager_and_bad_declarations(

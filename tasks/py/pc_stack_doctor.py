@@ -554,8 +554,27 @@ def lease_refresh_seconds() -> int:
 def unit_facts(unit: str, *props: str) -> dict[str, str]:
     """`systemctl --user show` properties of one unit as a dict; any unreadable manager is a failure."""
     args = [item for prop in props for item in ("-p", prop)]
-    out = run("systemctl", "--user", "show", unit, *args).stdout
+    out = run("systemctl", "--user", "show", unit, *args, "--timestamp=unix").stdout
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+_SPAN_UNITS = {"d": 86400.0, "h": 3600.0, "min": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6}
+
+
+def timer_next_elapse(facts: dict[str, str], now: float, mono: float) -> float | None:
+    """Seconds until the timer's next elapse (negative: overdue), or None when nothing is scheduled.
+
+    NextElapseUSecRealtime is an `@epoch` stamp (calendar timers, `--timestamp=unix`); NextElapseUSecMonotonic is
+    a systemd span since boot (`1d 28min 37.08s`, `infinity` or `0` when unset).
+    """
+    real = facts.get("NextElapseUSecRealtime", "")
+    if real.startswith("@") and real[1:].isdigit() and int(real[1:]) > 0:
+        return int(real[1:]) - now
+    span = facts.get("NextElapseUSecMonotonic", "")
+    parts = re.findall(r"(\d+(?:\.\d+)?)(d|h|min|ms|us|s)(?![a-z])", span)
+    if parts and "".join(n + u for n, u in parts) == span.replace(" ", ""):
+        return sum(float(n) * _SPAN_UNITS[u] for n, u in parts) - mono
+    return None
 
 
 def timer_health() -> str:
@@ -569,6 +588,8 @@ def timer_health() -> str:
                 "LoadState",
                 "ActiveState",
                 "LastTriggerUSec",
+                "NextElapseUSecRealtime",
+                "NextElapseUSecMonotonic",
                 "ActiveEnterTimestampMonotonic",
             )
             service_facts = unit_facts(service, "LoadState", "Result")
@@ -584,15 +605,20 @@ def timer_health() -> str:
             problems.append(f"{timer} is not active")
         elif timer_facts.get("LoadState") == "loaded" and timer_facts.get(
             "LastTriggerUSec"
-        ) in ("", "n/a", "0"):
-            # Never fired: red once it has been active past the grace window (on_boot_sec timers fire soon after boot).
+        ) in ("", "n/a", "0", "@0"):
+            # Never fired since the manager started: fine while a next elapse is still ahead (a calendar timer
+            # waiting for its window), red only when nothing is scheduled or the elapse is overdue past the grace.
+            mono = time.clock_gettime(time.CLOCK_MONOTONIC)
             active_s = (
-                time.clock_gettime(time.CLOCK_MONOTONIC)
-                - int(timer_facts.get("ActiveEnterTimestampMonotonic") or 0) / 1e6
+                mono - int(timer_facts.get("ActiveEnterTimestampMonotonic") or 0) / 1e6
             )
-            if active_s > NEVER_FIRED_GRACE_S:
+            ahead = timer_next_elapse(timer_facts, time.time(), mono)
+            if active_s > NEVER_FIRED_GRACE_S and (
+                ahead is None or ahead < -NEVER_FIRED_GRACE_S
+            ):
+                why = "has nothing scheduled" if ahead is None else "is overdue"
                 problems.append(
-                    f"{timer} has been active {int(active_s) // 60} min and never fired"
+                    f"{timer} has been active {int(active_s) // 60} min, never fired and {why}"
                 )
         if (
             service_facts.get("LoadState") == "loaded"
