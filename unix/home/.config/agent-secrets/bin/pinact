@@ -1,0 +1,24 @@
+#!/bin/sh
+# Guest pinact (docs/secrets.md "Guest side"). pinact reads GITHUB_TOKEN; without it the guest calls the GitHub
+# API unauthenticated (60 calls an hour for the whole shared pc address) and hk's pinact step fails with a 403.
+# The guest never exports the GitHub App lease, because it expires within the hour. Like the gh wrapper, this
+# one reads the lease at each call and hands it to the real pinact in its environment only: never argv, never an
+# export a long-lived shell or agent would keep. The lease logic stays in one place, the gh wrapper next to this
+# file: `gh auth token` prints the lease that wrapper resolved (including its DOTFILES_GH_TOKEN_OVERRIDE rule).
+_as_gh="${HOME}/.config/agent-secrets/bin/gh"
+if [ ! -x "${_as_gh}" ]; then
+	echo "pinact: guest gh wrapper missing at ${_as_gh}" >&2
+	exit 127
+fi
+if ! _as_tok="$("${_as_gh}" auth token 2>/dev/null)" || [ -z "${_as_tok}" ]; then
+	echo "pinact: guest GitHub lease unavailable (gh auth token failed); refusing an unauthenticated run" >&2
+	exit 1
+fi
+if _as_real="$(mise -C "${HOME}" which --tool pinact pinact 2>/dev/null)" && [ -x "${_as_real}" ]; then
+	GITHUB_TOKEN="${_as_tok}"
+	export GITHUB_TOKEN
+	unset _as_tok
+	exec "${_as_real}" "$@"
+fi
+echo "pinact: no managed pinact found for this guest (mise tool pinact is not installed)" >&2
+exit 127

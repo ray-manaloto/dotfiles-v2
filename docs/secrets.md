@@ -53,6 +53,12 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   `DOTFILES_GH_TOKEN_OVERRIDE=1` and `GH_TOKEN` for that command. The guest Claude launcher requires
   the current mounted Claude login. Other commands can run while that login is unavailable.
   Per-project guests: [project-containers.md](project-containers.md).
+- `pinact` (hk's pinact step) is the second lease reader. It reads `GITHUB_TOKEN` only, and without one it
+  shares the 60 unauthenticated GitHub calls an hour of the whole pc address. `~/.config/agent-secrets/bin/pinact`
+  asks the gh wrapper for the lease (`gh auth token`), sets `GITHUB_TOKEN` in the real pinact's environment only,
+  and refuses to run unauthenticated when the lease is unavailable. Container and VM configs declare
+  `[wrappers.pinact]` and exclude its shim, and the `config-hygiene` check fails when any wrapper in
+  `unix/home/.config/agent-secrets/bin` (except `claude`) lacks its `[dotfiles]` link, wrapper or shim exclusion.
 - `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
   its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the

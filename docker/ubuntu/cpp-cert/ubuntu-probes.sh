@@ -352,8 +352,17 @@ if want B2; then
 	stray=""
 	nshim=0
 	# A project guest (docs/project-containers.md) also has shims for the tools its /project checkout
-	# pins; they are active there, not stray. CPP_CERT_PROJECT only relocates the checkout for tests.
+	# pins; they are active there, not stray. So are the tools pinned by another git worktree of that
+	# project: agents work in linked worktrees at other revisions, mise keeps the tools those configs pin,
+	# and those shims stay valid there. CPP_CERT_PROJECT only relocates the checkout for tests.
 	cert_project="${CPP_CERT_PROJECT:-/project}"
+	project_trees=()
+	if [[ -e ${cert_project}/.git ]]; then
+		project_trees=("${cert_project}")
+		while IFS= read -r tree; do
+			[[ -d ${tree} && ${tree} != "${cert_project}" ]] && project_trees+=("${tree}")
+		done < <(git -C "${cert_project}" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+	fi
 	IFS=: read -r -a pdirs <<<"${PATH}"
 	for d in "${pdirs[@]}"; do
 		[[ ${d} == */mise/shims && -d ${d} ]] || continue
@@ -366,10 +375,17 @@ if want B2; then
 			fi
 			# The GCC and Clang C/C++ drivers never qualify, so a project cannot pin an extra GCC or LLVM driver
 			# past B2 (other toolchains are out of B2's scope).
-			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]] &&
-				[[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
-				continue
+			pinned=false
+			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]]; then
+				for tree in ${project_trees[@]+"${project_trees[@]}"}; do
+					# A linked worktree of the trusted project repo is trusted for this one lookup.
+					if MISE_TRUSTED_CONFIG_PATHS="${tree}:${MISE_TRUSTED_CONFIG_PATHS:-}" mise -C "${tree}" which "${b}" >/dev/null 2>&1; then
+						pinned=true
+						break
+					fi
+				done
 			fi
+			[[ ${pinned} == true ]] && continue
 			if [[ ${b} =~ ^(python|pip|idle|pydoc)(3\.[0-9]+)(-config)?$ && -x "/opt/mise/installs/python/${BASH_REMATCH[2]}/bin/${b}" ]]; then
 				continue
 			fi

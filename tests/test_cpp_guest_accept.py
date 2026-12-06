@@ -246,3 +246,61 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     assert sorted(line.split("stray shims:", 1)[1].split(";", 1)[0].split()) == sorted(
         (*COMPILER_SHIMS, *LOOKALIKE_SHIMS, "orphan", "projtool")
     )
+
+
+def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
+    tmp_path: Path,
+) -> None:
+    """Agents work in linked worktrees at other revisions; a tool only they pin is not stray (B2)."""
+    probes_sh = REPO / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    worktree = tmp_path / "wt-one"
+    worktree.mkdir()
+    foreign = tmp_path / "unrelated-checkout"
+    foreign.mkdir()
+    shims = tmp_path / "mise" / "shims"
+    shims.mkdir(parents=True)
+    for name in ("wtool", "foreigntool", "gcc-15"):
+        (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (shims / name).chmod(0o755)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("cut", "grep", "mktemp", "rm", "tr", "wc", "readlink", "cat", "sed"):
+        resolved = shutil.which(tool)
+        if resolved:
+            (bindir / tool).symlink_to(resolved)
+    git = bindir / "git"
+    git.write_text(
+        f"#!/bin/sh\nprintf 'worktree {project}\\n\\nworktree {worktree}\\n'\n",
+        encoding="utf-8",
+    )
+    git.chmod(0o755)
+    # Only the linked worktree resolves wtool, and only an unrelated checkout resolves foreigntool.
+    fake = bindir / "mise"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'[[ "$1" == -C && "$2" == "{worktree}" && "$3" == which && "$4" == wtool ]] && exit 0\n'
+        f'[[ "$1" == -C && "$2" == "{foreign}" && "$3" == which && "$4" == foreigntool ]] && exit 0\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    res = subprocess.run(
+        ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "B2"],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{bindir}:{shims}",
+            "HOME": str(tmp_path),
+            "CPP_CERT_PROJECT": str(project),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
+    stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
+    assert sorted(stray) == ["foreigntool", "gcc-15"], line
