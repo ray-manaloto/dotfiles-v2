@@ -1034,8 +1034,9 @@ def cmd_run(args) -> int:
     def on_term(signum, frame):
         raise SystemExit(128 + signum)
 
-    signal.signal(signal.SIGTERM, on_term)
-    signal.signal(signal.SIGHUP, on_term)
+    saved = {
+        sig: signal.signal(sig, on_term) for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
     try:
         return _run_mutating(args, report, state, state_path, mode, reboot_owed)
     except (
@@ -1054,6 +1055,9 @@ def cmd_run(args) -> int:
             state_path,
             True,
         )
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
 
 
 def read_boot_id() -> str:
