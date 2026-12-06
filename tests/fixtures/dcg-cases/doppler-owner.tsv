@@ -194,3 +194,8 @@ deny	bash -e set	secret-set-bare
 deny	bash --norc set	secret-set-bare
 deny	bash -c ./set	secret-set-bare
 deny	bash -euc './set'	secret-set-bare
+# secret:list --project/--config/--has: names-only reads stay allowed for agents; --owner stays blocked.
+allow	mise run secret:list --project agent-containers --config prd
+allow	mise run secret:list --project agent-containers --config prd --has PRIVATE_PATTERNS_TXT
+allow	mise run secret:list --has AGE_PRIVATE_KEY
+deny	mise run secret:list --project agent-containers --config prd --owner	secret-set-owner
