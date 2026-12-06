@@ -2252,6 +2252,133 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     return errors
 
 
+_DOCKER_GLOBAL_FLAGS_WITH_VALUE = frozenset(
+    {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert"}
+)
+_BUILDX_FLAGS_WITH_VALUE = frozenset({"--builder", "--config"})
+_BUILD_OUTPUT_FLAG = re.compile(
+    r"^(?:--output=\S+|-o\S*|--load(?:=true)?|--push(?:=true)?)$|^--output$"
+)
+_SHELL_SEPARATORS = re.compile(r"&&|\|\||;|\||\$\(|`|\(|\)")
+_SHELL_PREFIXES = frozenset(
+    {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "sudo", "time"}
+    | {"command", "exec", "nohup", "env", "builtin"}
+)
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+_YAML_RUN_PREFIX = re.compile(r"^\s*(?:-\s+)?(?:run:\s*)?(?:[|>][+-]?\s*)?")
+_MISE_INSTALL = re.compile(r"\bmise\s(?![^&;|]*\brun\b)[^&;|]*\binstall\b")
+
+
+def _docker_builds(command: str) -> list[list[str]]:
+    """Argument lists of each `docker [flags] [buildx] build|bake` invocation inside *command*.
+
+    A logical line is split on shell separators so one build never vouches for another; a
+    segment counts only when `docker` is its first word (after env assignments), so an
+    `echo "docker build"` string is not a build. Global docker flags before the subcommand
+    (`docker --debug buildx build`, `docker -H host build`) are skipped.
+    """
+    builds: list[list[str]] = []
+    masked = _QUOTED.sub(
+        lambda m: re.sub(r"[&;|()`$]", "_", m.group(0)),
+        _YAML_RUN_PREFIX.sub("", command, count=1),
+    )
+    for segment in _SHELL_SEPARATORS.split(masked):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        while words and (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
+            or words[0] in _SHELL_PREFIXES
+        ):
+            words = words[1:]
+        if not words or words[0] != "docker":
+            continue
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in _DOCKER_GLOBAL_FLAGS_WITH_VALUE else rest[1:]
+        if rest and rest[0] in {"buildx", "image", "builder"}:
+            rest = rest[1:]
+            while rest and rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] in _BUILDX_FLAGS_WITH_VALUE else rest[1:]
+        if rest and rest[0] in {"build", "bake"}:
+            builds.append(rest[1:])
+    return builds
+
+
+def _workflow_steps(lines: list[str]) -> list[str]:
+    """Each `- ` list item of the workflow as one text block, found by indentation."""
+    steps: list[str] = []
+    current: list[str] = []
+    indent = -1
+    for line in lines:
+        stripped = line.lstrip()
+        width = len(line) - len(stripped)
+        if stripped.startswith("- ") and (indent < 0 or width <= indent):
+            if current:
+                steps.append("\n".join(current))
+            current, indent = [line], width
+        elif current and (not stripped or width > indent):
+            current.append(line)
+        elif current:
+            steps.append("\n".join(current))
+            current, indent = [], -1
+    if current:
+        steps.append("\n".join(current))
+    return steps
+
+
+def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
+    """Problems with the effective UV_LINK_MODE at each mise install RUN that mounts the uv cache.
+
+    Tracks the value through `ENV`/`ARG` (both `K=V` and `K V`), inherits it across `FROM <stage>`,
+    then applies the RUN's own assignments before the install; the last assignment wins, so a later
+    override (or `unset`) invalidates `copy`.
+    """
+    lines = [
+        line
+        for line in dockerfile_text.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    stage_env: dict[str, str | None] = {}
+    env: str | None = None
+    stage: str | None = None
+    found = False
+    errors: list[str] = []
+    for instruction in _joined_commands(lines):
+        head = instruction.strip()
+        keyword = head.split(None, 1)[0].upper() if head else ""
+        if keyword == "FROM":
+            if stage is not None:
+                stage_env[stage] = env
+            words = head.split()
+            env = stage_env.get(words[1] if len(words) > 1 else "")
+            stage = words[3] if len(words) > 3 and words[2].upper() == "AS" else None
+        elif keyword in {"ENV", "ARG"}:
+            for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]*)", head):
+                env = value.strip("\"'") or None
+        elif keyword == "RUN" and "uv-cache" in head:
+            match = _MISE_INSTALL.search(head)
+            if not match:
+                continue
+            found = True
+            effective = env
+            for verb, value in re.findall(
+                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?", head[: match.start()]
+            ):
+                if verb:
+                    effective = None
+                elif value:
+                    effective = value.strip("\"';")
+            if effective != "copy":
+                errors.append(
+                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}"
+                )
+    if not found:
+        errors.append("no mise install RUN mounting the uv cache was found")
+    return errors
+
+
 def check_ci_health_contract(repo_root: Path) -> list[str]:
     """Pin the per-run Image Build health check (D89) to its baseline and workflow job.
 
@@ -2317,11 +2444,11 @@ def check_ci_health_contract(repo_root: Path) -> list[str]:
 def check_ci_image_warnings(repo_root: Path) -> list[str]:
     """Image Build stays warning-clean by construction (the live run is `mise run ci:warnings`).
 
-    Each needle below removed one recurring CI warning: a bare buildx build with no exporter
-    ("No output specified with docker-container driver"), actions/cache or buildkit-cache-dance
-    saving BuildKit mount stores that are empty on this image path ("Path Validation Error: Path(s)
-    specified in the action for caching do(es) not exist"), and uv hardlinking across the cache
-    mount's filesystem ("Failed to hardlink files").
+    Each rule removed one recurring CI warning: a buildx build with no exporter ("No output
+    specified with docker-container driver"), actions/cache or buildkit-cache-dance saving
+    BuildKit mount stores that are empty on this image path ("Path Validation Error"), and uv
+    hardlinking across the cache mount's filesystem ("Failed to hardlink files"). Every
+    build-push-action step and every docker build command is judged on its own.
     """
     label = "ci-image-warnings"
     ci = repo_root / ".github" / "workflows" / "ci.yml"
@@ -2330,59 +2457,43 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
         return [
             f"{label}: .github/workflows/ci.yml or docker/ubuntu/Dockerfile is missing"
         ]
-    text = ci.read_text(encoding="utf-8")
     errors: list[str] = []
-    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    if "outputs: type=image,push=false" not in code:
-        errors.append(
-            f"{label}: the Build docker/ubuntu/Dockerfile step needs `outputs: type=image,push=false` "
-            "(buildx warns `No output specified with docker-container driver` otherwise)"
-        )
+    code_lines = [
+        line.split("#", 1)[0] for line in ci.read_text(encoding="utf-8").splitlines()
+    ]
+    code = "\n".join(code_lines)
+    action_steps = [
+        step
+        for step in _workflow_steps(code_lines)
+        if "uses: docker/build-push-action" in step
+    ]
+    if not action_steps:
+        errors.append(f"{label}: ci.yml has no docker/build-push-action step")
+    for step in action_steps:
+        if "outputs: type=image,push=false" not in step:
+            first = step.strip().splitlines()[0].strip()
+            errors.append(
+                f"{label}: the build-push-action step `{first}` needs `outputs: type=image,push=false` "
+                "(buildx warns `No output specified with docker-container driver` otherwise)"
+            )
     for needle in ("actions/cache", "buildkit-cache-dance"):
         if needle in code:
             errors.append(
                 f"{label}: ci.yml uses {needle}; the mirror-fed image build leaves its BuildKit mount "
                 "stores empty, so every save step warns `Path Validation Error` (the GHCR layer cache is the cache)"
             )
-    for command in _joined_commands(code.splitlines()):
-        if re.search(r"docker (?:buildx )?build\b", command) and not re.search(
-            r"(?:^|\s)(?:--output\b|--load\b|--push\b|-o\b)", command
-        ):
-            errors.append(
-                f"{label}: ci.yml runs `{command.strip()}`; a build needs an explicit "
-                "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
-            )
-    docker_lines = [
-        line
-        for line in dockerfile.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    env_set = False
-    seen_install = False
-    for instruction in _joined_commands(docker_lines):
-        head = instruction.lstrip()
-        if head.upper().startswith("FROM "):
-            env_set = False
-        elif head.upper().startswith("ENV ") and "UV_LINK_MODE=copy" in head:
-            env_set = True
-        elif (
-            head.upper().startswith("RUN ")
-            and "uv-cache" in head
-            and re.search(r"\bmise\b.*\binstall\b", head)
-        ):
-            seen_install = True
-            before_install = re.split(r"\bmise\b[^&]*\binstall\b", head, maxsplit=1)[0]
-            if not env_set and not re.search(r"\bUV_LINK_MODE=copy\b", before_install):
+    for command in _joined_commands(code_lines):
+        for args in _docker_builds(command):
+            if not any(_BUILD_OUTPUT_FLAG.match(arg) for arg in args):
                 errors.append(
-                    f"{label}: docker/ubuntu/Dockerfile's mise install RUN (the one mounting the uv cache) "
-                    "must set UV_LINK_MODE=copy in the same RUN before the install, or in an earlier ENV of "
-                    "its stage (the uv cache mount and the install target are different filesystems: "
-                    "`Failed to hardlink files`)"
+                    f"{label}: ci.yml runs `{command.strip()}`; every build needs its own explicit "
+                    "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
                 )
-    if not seen_install:
-        errors.append(
-            f"{label}: docker/ubuntu/Dockerfile has no mise install RUN mounting the uv cache; update this check"
-        )
+    errors.extend(
+        f"{label}: docker/ubuntu/Dockerfile: {problem} (the uv cache mount and the install target "
+        "are different filesystems: `Failed to hardlink files`; it must be `copy`)"
+        for problem in _uv_link_mode_errors(dockerfile.read_text(encoding="utf-8"))
+    )
     return errors
 
 
@@ -5238,6 +5349,11 @@ HK_SHADOW_CONFIGS = (
     "hk.json",
 )
 HK_TOP_LEVEL_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
+# The pre-push hook's env must be exactly this: dotfiles-sanctioned hides the caller worktree's mise config
+# (MISE_IGNORED_CONFIG_PATHS) from the task it runs, and the push hooks judge that worktree, so they read its config as
+# a direct push does (docs/shipping/pr-finish.md). Any other hook-level value could carry an owner-push marker past
+# review-receipts.
+PRE_PUSH_HOOK_ENV = {"MISE_IGNORED_CONFIG_PATHS": ""}
 HK_TOP_LEVEL_KEYS = frozenset(
     {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
 )
@@ -5411,7 +5527,7 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
             for k, v in hook.items()
             if (
                 k not in ("steps", "enabled", "fail_on_fix")
-                and not (k == "env" and v == {})
+                and not (k == "env" and v == PRE_PUSH_HOOK_ENV)
             )
             or (k == "fail_on_fix" and v is not False)
         )
@@ -5419,6 +5535,12 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
             return (
                 None,
                 f'hooks["pre-push"] sets {", ".join(odd)} (it must run the plain check path)',
+            )
+        if hook.get("env") != PRE_PUSH_HOOK_ENV:
+            return (
+                None,
+                f'hooks["pre-push"] env must be exactly {PRE_PUSH_HOOK_ENV} (the hooks read the pushed worktree\'s '
+                "mise config even inside dotfiles-sanctioned pr:ship)",
             )
         steps = hook["steps"]
     except (
