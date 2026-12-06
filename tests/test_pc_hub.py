@@ -695,21 +695,16 @@ def test_hub_up_script_invariants() -> None:
     assert 'mv -f "${key_priv}.pub" "${key_pub}"' in up_text
     assert 'rm -f "${key_priv}" "${key_priv}.pub" "${key_pub}"' in up_text
 
-    # pc host lacks ~/.config/mise/config.toml, so hub:up owns the AgentsView pin/link.
-    # It identifies a stale AgentsView executable by its version, rejects an unrelated executable,
-    # and verifies the service path resolves to the pinned mise install before service restart.
+    # ~/.local/bin/agentsview and ~/.local/bin/vb are [dotfiles]-managed wrappers (sole writer: mise dot
+    # apply). hub:up installs and verifies the pinned AgentsView binary but never links over the wrapper.
     assert 'av_ver="0.49.1"' in up_text
-    assert "if [[ -e ${av_bin} ]]; then" in up_text
-    assert "refusing to replace non-executable entry at ${av_bin}" in up_text
-    assert '"${av_bin}" version </dev/null' in up_text
-    assert "refusing to replace unrecognized executable at ${av_bin}" in up_text
-    assert (
-        "if [[ ${av_current_ver} != ${av_ver} || ${av_current} != ${av_expected} ]]; then"
-        in up_text
-    )
-    assert 'ln -sfn "${av_dir}/agentsview" "${av_bin}"' in up_text
-    assert "if [[ ${av_actual} != ${av_expected} ]] ||" in up_text
-    assert up_text.index("if [[ ${av_actual} != ${av_expected} ]] ||") < up_text.index(
+    assert 'av_out="$("${av_dir}/agentsview" version </dev/null' in up_text
+    assert "is not the pinned ${av_ver} binary" in up_text
+    assert "if [[ ! -x ${av_bin} ]]; then" in up_text
+    assert "run mise run pc:sync first" in up_text
+    assert 'ln -sfn "${av_dir}/agentsview"' not in up_text
+    assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' not in up_text
+    assert up_text.index("if [[ ! -x ${av_bin} ]]; then") < up_text.index(
         "systemctl --user restart dev.mise.vercel-board.service dev.mise.agentsview-hub.service"
     )
     assert (
@@ -746,7 +741,7 @@ def test_hub_up_script_invariants() -> None:
         'npm install --no-audit --no-fund --prefix "${board_prefix}" '
         f'"@vercel/board@{board_version}"' in up_text
     )
-    assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' in up_text
+    assert 'ln -sfn "${vb_bin}"' not in up_text
     assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@' not in up_text
     assert (
         'if [[ -x "$HOME/.local/bin/agentsview" ]]; then printf "%s/.local/bin/agentsview" "$HOME";'

@@ -267,37 +267,22 @@ if [[ -e ${REMOTE_HOME}/.local/bin/codebase-memory-mcp || -L ${REMOTE_HOME}/.loc
 	mv "${REMOTE_HOME}/.local/bin/codebase-memory-mcp" "${stale_trash}/codebase-memory-mcp.hub-up-$(date +%Y%m%dT%H%M%S)"
 fi
 av_ver="0.49.1"
+# ~/.local/bin/agentsview is a [dotfiles]-managed wrapper (sole writer: mise dot apply) that resolves the
+# globally pinned mise install. hub:up installs the same pin and verifies it; it never writes that path.
 av_bin="${REMOTE_HOME}/.local/bin/agentsview"
-av_current_ver=""
-if [[ -e ${av_bin} ]]; then
-	if [[ ! -x ${av_bin} ]]; then
-		echo "hub:up: refusing to replace non-executable entry at ${av_bin}" >&2
-		exit 1
-	fi
-	av_out="$("${av_bin}" version </dev/null 2>/dev/null || true)"
-	if [[ ${av_out} =~ ^agentsview[[:space:]]+v?([0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$) ]]; then
-		av_current_ver="${BASH_REMATCH[1]}"
-	else
-		echo "hub:up: refusing to replace unrecognized executable at ${av_bin}" >&2
-		exit 1
-	fi
-fi
 MISE_YES=1 mise -C "${REMOTE_HOME}" install "github:kenn-io/agentsview@${av_ver}" >/dev/null
 av_dir="$(mise -C "${REMOTE_HOME}" where "github:kenn-io/agentsview@${av_ver}")"
 if [[ ! -x "${av_dir}/agentsview" ]]; then
 	echo "hub:up: missing agentsview binary in ${av_dir}" >&2
 	exit 1
 fi
-av_expected="$(readlink -f "${av_dir}/agentsview")"
-av_current="$(readlink -f "${av_bin}" 2>/dev/null || true)"
-if [[ ${av_current_ver} != ${av_ver} || ${av_current} != ${av_expected} ]]; then
-	ln -sfn "${av_dir}/agentsview" "${av_bin}"
+av_out="$("${av_dir}/agentsview" version </dev/null 2>/dev/null || true)"
+if ! [[ ${av_out} =~ ^agentsview[[:space:]]+v?${av_ver//./\\.}([[:space:]]|$) ]]; then
+	echo "hub:up: agentsview in ${av_dir} is not the pinned ${av_ver} binary" >&2
+	exit 1
 fi
-av_actual="$(readlink -f "${av_bin}" 2>/dev/null || true)"
-av_out="$("${av_bin}" version </dev/null 2>/dev/null || true)"
-if [[ ${av_actual} != ${av_expected} ]] ||
-	! [[ ${av_out} =~ ^agentsview[[:space:]]+v?${av_ver//./\\.}([[:space:]]|$) ]]; then
-	echo "hub:up: agentsview does not resolve to the pinned ${av_ver} binary" >&2
+if [[ ! -x ${av_bin} ]]; then
+	echo "hub:up: ${av_bin} (dotfiles-managed wrapper) is missing; run mise run pc:sync first" >&2
 	exit 1
 fi
 # Ollama (loopback embeddings server for AgentsView semantic search). The release tarball
@@ -316,7 +301,7 @@ if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.60.0"' "${board_pkg}" 2>/de
 	mkdir -p "${board_prefix}"
 	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.60.0" >/dev/null
 fi
-ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"
+# The board unit runs vb from ${board_prefix} (BOARD_VB_BIN); ~/.local/bin/vb is the dotfiles-managed wrapper, not ours to write.
 
 # Own auth_token/require_auth/host and the Mac [[remote_hosts]] entry; lib/pc_hub/remote.py hub-config.
 hub_remote_src="$(printf '%s' "${HUB_REMOTE_B64}" | base64 -d)"
