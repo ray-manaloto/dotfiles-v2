@@ -1582,6 +1582,9 @@ def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
         "mise run " + "pr:ship",
         "mise run " + "pr:reship",
         "mise run gate:slot -- mise run " + "pr:ship",
+        "# comment\ndotfiles-sanctioned pr:ship",
+        'dotfiles-sanctioned --slot pr:ship --reason "#660"',
+        "dotfiles-sanctioned pr:ship # --dry-run",
         "git merge origin/main",
     ):
         assert hook_mod._has_task_cmd(cmd), f"expected _has_task_cmd match: {cmd}"
@@ -1589,6 +1592,8 @@ def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
     for cmd in (
         "git merge-base origin/main HEAD",
         "git merge-tree HEAD origin/main",
+        "echo ok # note; dotfiles-sanctioned pr:ship",
+        "# dotfiles-sanctioned pr:ship\n",
         "~/.local/bin/dotfiles-sanctioned pr:ship --help",
         "~/.local/bin/dotfiles-sanctioned pr:ship -h",
         "~/.local/bin/dotfiles-sanctioned pr:reship slug --dry-run",

@@ -1015,6 +1015,9 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
             _flush()
             tokens.append(("\n", True))
             i += 1
+        elif ch == "#" and not in_token:
+            end = command.find("\n", i + 1)
+            i = n if end < 0 else end
         elif ch == "'":
             end = command.find("'", i + 1)
             if end < 0:
