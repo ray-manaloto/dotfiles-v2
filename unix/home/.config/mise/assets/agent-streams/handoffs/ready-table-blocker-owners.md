@@ -9,3 +9,5 @@ Scope:
 4. A stale cpp reason prints the interim command `mise run ready:table --refresh <target>`.
 Red first: a fixture table with one red cell and no declaring handoff. It is unowned-blocker today and must stay red.
 Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges. Touches ready_table.py: serialise with receipt-input-hash and ready-table-cached.
+
+Reuse: compute the state with `unix/home/.config/mise/lib/stream_state.py` (`derive`, `collect`; docs/agent-streams.md "Stream state"), the same helper agents:launch, pr:reship and the `roster-state-drift` doctor row use. Do not write a second derivation.

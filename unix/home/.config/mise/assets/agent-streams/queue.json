@@ -75,6 +75,58 @@
     {
       "slug": "agents-launch-pin-handoff",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/agents-launch-pin-handoff.md"
+    },
+    {
+      "slug": "ready-table-cached",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ready-table-cached.md"
+    },
+    {
+      "slug": "ci-flake-sweep",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ci-flake-sweep.md"
+    },
+    {
+      "slug": "roster-check",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/roster-check.md"
+    },
+    {
+      "slug": "harness-snapshot-real-host-fixture",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/harness-snapshot-real-host-fixture.md"
+    },
+    {
+      "slug": "trusted-base-all-repos",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/trusted-base-all-repos.md"
+    },
+    {
+      "slug": "project-template",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/project-template.md"
+    },
+    {
+      "slug": "guest-capability-parity",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-capability-parity.md"
+    },
+    {
+      "slug": "pytest-latency-egm",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pytest-latency-egm.md"
+    },
+    {
+      "slug": "scheduled-jobs-mise-managed",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/scheduled-jobs-mise-managed.md"
+    },
+    {
+      "slug": "last30days-launch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/last30days-launch.md"
+    },
+    {
+      "slug": "pc-unattended-boot",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pc-unattended-boot.md"
+    },
+    {
+      "slug": "deps-bulk-mise-pins",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-mise-pins.md"
+    },
+    {
+      "slug": "deps-bulk-publish-error",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-publish-error.md"
     }
   ]
 }

@@ -1,0 +1,19 @@
+{
+  "facts": [
+    {
+      "path": "/w/dotfiles-v2-vm-rc",
+      "branch": "wt/vm-rc",
+      "slug": "vm-rc",
+      "head": "779cfb4b9b81e9f94cb31c271cd466cbb80e7b48",
+      "clean": true,
+      "stage1": true,
+      "stage2": true,
+      "finished_ns": 1,
+      "gate": true,
+      "on_base": false,
+      "pr": { "number": 607, "head": "ac8faf21e982acbc871a6ad2c15c1e610a9b7093" }
+    }
+  ],
+  "queued": [],
+  "tabs": []
+}

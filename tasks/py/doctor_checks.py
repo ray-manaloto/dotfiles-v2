@@ -6327,6 +6327,103 @@ def check_agent_tabs_launched_right(
     return errors, warnings, f"managed mode {mode}; {msg}"
 
 
+def check_roster_state_drift(
+    repo_root: Path,
+    roster: Path | None = None,
+    runner: Any = None,
+    tabs: list[tuple[str, str]] | None = None,
+) -> tuple[list[str], list[str], str]:
+    """Mixed severity. Fails when a typed state in the published roster contradicts the state derived from worktree
+    facts (lib/stream_state.py; e.g. "HOLD; needs gates" against a finished head or a gate receipt at HEAD). Warns
+    when no roster is published or a live fact cannot be read."""
+    lib = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib))
+    try:
+        state = importlib.import_module("stream_state")
+        launch = importlib.import_module("agents_launch")
+    finally:
+        sys.path.pop(0)
+    # Canary seam (tests/fixtures/doctor-canaries/roster-state-drift): recorded facts replace the live reads, the way
+    # ready-table-policy.json's "snapshot" replaces the live ready:table snapshot. The repository never commits it.
+    recorded = repo_root / ".roster-state-drift" / "facts.json"
+    canary = os.environ.get(
+        "DOTFILES_DOCTOR_CANARY"
+    ) == "1" and "/tests/fixtures/doctor-canaries/" in str(repo_root.resolve())
+    if roster is None and canary and recorded.is_file():
+        data = json.loads(recorded.read_text(encoding="utf-8"))
+        text = (recorded.parent / "roster.md").read_text(encoding="utf-8")
+        tabs = [(str(n), str(c)) for n, c in data.get("tabs", [])]
+        drift, rows = state.roster_drift(
+            text, "roster.md", data.get("facts", []), data.get("queued", []), tabs
+        )
+        return (
+            [f"roster-state-drift: {line}" for line in drift],
+            [],
+            f"{rows} recorded rows",
+        )
+    if roster is None and _live_host_skipped():
+        return [], [], _skip_reason("the live roster and worktrees")
+    path = roster or state.roster_path()
+    if not path.is_file():
+        return (
+            [],
+            [
+                f"roster-state-drift: no typed roster at {path}; the shepherd publishes its order there (docs/agent-streams.md)"
+            ],
+            "no roster",
+        )
+    runner = runner or state.run
+    if tabs is None:
+        tabs = launch.live_tabs()
+        if tabs is None:
+            return (
+                [],
+                ["roster-state-drift: skipped (hc unavailable; live sessions unknown)"],
+                "skipped",
+            )
+    facts, error = state.collect(runner, repo_root)
+    if error:
+        return [], [f"roster-state-drift: skipped ({error})"], "skipped"
+    # The committed queue (HEAD), never an uncommitted edit: only a merged PR queues a stream (D129).
+    code, out = runner(
+        ["git", "-C", str(repo_root), "show", f"HEAD:{launch.ROSTER_REL}/queue.json"]
+    )
+    try:
+        queue = json.loads(out) if code == 0 else None
+    except ValueError:
+        queue = None
+    entries = queue.get("queued") if isinstance(queue, dict) else None
+    if not isinstance(entries, list):
+        return (
+            [],
+            ["roster-state-drift: skipped (the committed queue.json cannot be read)"],
+            "skipped",
+        )
+    queued = [str(e.get("slug")) for e in entries if isinstance(e, dict)]
+    try:
+        roster_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return (
+            [],
+            [f"roster-state-drift: skipped ({path} unreadable: {exc})"],
+            "skipped",
+        )
+    drift, rows = state.roster_drift(
+        roster_text,
+        path.name,
+        facts,
+        queued,
+        tabs,
+    )
+    errors = [f"roster-state-drift: {line}" for line in drift]
+    warns = (
+        []
+        if rows
+        else [f"roster-state-drift: {path} has no table with stream and state columns"]
+    )
+    return errors, warns, f"{rows} typed roster rows match their derived state"
+
+
 def check_codex_catalog_cache(
     repo_root: Path | None = None,
     home: Path | None = None,
@@ -9803,6 +9900,7 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "agent-tab-health",
     "mise-outdated-coverage",
     "agent-tabs-launched-right",
+    "roster-state-drift",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -9942,6 +10040,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-hook-trust")
     sub.add_parser("agent-tab-health")
     sub.add_parser("agent-tabs-launched-right")
+    sub.add_parser("roster-state-drift")
     run_advisory = sub.add_parser("run-advisory")
     run_advisory.add_argument("name")
     sub.add_parser("codex-hook-guard")
@@ -10162,6 +10261,11 @@ def main(argv: list[str] | None = None) -> int:
         return _report(args.cmd, errors, message)
     if args.cmd == "agent-tabs-launched-right":
         errs, warns, msg = check_agent_tabs_launched_right(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report(args.cmd, errs, msg)
+    if args.cmd == "roster-state-drift":
+        errs, warns, msg = check_roster_state_drift(repo_root)
         for warning in warns:
             sys.stdout.write(f"WARN  {warning}\n")
         return _report(args.cmd, errs, msg)

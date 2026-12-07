@@ -3651,6 +3651,39 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
         assert "--merge --match-head-commit" in proc.stdout
 
 
+@pytest.mark.parametrize("expect", ["match", "moved"])
+def test_pr_ship_binds_to_the_reship_validated_head(tmp_path, expect) -> None:
+    """pr:reship passes the sha it validated (DOTFILES_RESHIP_HEAD); pr:ship refuses before shipkit when HEAD moved."""
+    cmd, env = _pr_ship_sandbox(
+        tmp_path,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    head = subprocess.run(
+        ["git", "-C", env["_WORK"], "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    env["DOTFILES_RESHIP_HEAD"] = head if expect == "match" else "0" * 40
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if expect == "match":
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    else:
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert (
+            f"HEAD is {head[:8]}, not the 00000000 pr:reship validated" in proc.stderr
+        )
+        assert "READY" not in proc.stdout
+
+
 @pytest.mark.parametrize(
     ("lint", "bootstrap", "changes", "docs_only", "expected"),
     [

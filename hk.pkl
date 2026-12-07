@@ -588,6 +588,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
         "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/lib/stream_state.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",

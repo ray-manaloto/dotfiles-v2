@@ -106,4 +106,11 @@ DOTFILES_DRAFT_ADAPTER="${here}/../../libexec/pr-draft"
 export DOTFILES_DRAFT_ADAPTER DOTFILES_DRAFT_GH DOTFILES_DRAFT_GIT DOTFILES_DRAFT_HEAD
 export DOTFILES_PR_SHIP_ORIGINAL_PATH="${DOTFILES_PR_SHIP_ORIGINAL_PATH:-${PATH}}"
 export PATH="${DOTFILES_DRAFT_ADAPTER}:${PATH}"
+# pr:reship validated one exact sha (Stage 1, Stage 2, local gates) and runs this with --skip-local-gates: refuse when
+# HEAD is not that sha, so the skip can never apply to a different commit. Checked last, just before shipkit captures
+# HEAD; a commit after this point fails the pre-push receipt checks instead.
+if [[ -n ${DOTFILES_RESHIP_HEAD:-} && $(git rev-parse HEAD) != "${DOTFILES_RESHIP_HEAD}" ]]; then
+	printf '%s\n' "pr:ship: refused: HEAD is $(git rev-parse --short=8 HEAD), not the ${DOTFILES_RESHIP_HEAD:0:8} pr:reship validated; run pr:reship again" >&2
+	exit 2
+fi
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
