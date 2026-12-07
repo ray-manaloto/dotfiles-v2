@@ -29,17 +29,28 @@ EDIT_TOOLS = frozenset(
 )
 # Track non-dry-run/help shipping, branch, and KB workflow commands.
 # pr:finish and pr:land stay excluded because they already enforce post-task-learn.
-TASK_CMD_RE = re.compile(
-    r"(?:\b(?:git\s+(?:add|commit|push|merge|worktree\s+remove)|repotools\s+pr-create|pr-merge"
-    r"|gh\s+pr\s+(?:create|merge)"
-    r"|mise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+(?:ci|check|pins:apt-bump|worktree:rm|kb:(?:add|update|fix|judge|verify-fix|register|finish|retro))"
-    r"|hc\s+send)(?![-\w:])"
-    r"|(?:(?<![\w.-])|/)ship\.py\s+(?:commit|merge|cleanup)(?![-\w:]))"
-)
 SANCTIONED_TRACKED_TASKS = frozenset(
     {"pr:ship", "pr:reship", "agents:launch", "proof:publish", "release:tag"}
 )
-MISE_TRACKED_TASKS = frozenset({"pr:ship", "pr:reship", "worktree:new"})
+MISE_TRACKED_TASKS = frozenset(
+    {
+        "pr:ship",
+        "pr:reship",
+        "worktree:new",
+        "ci",
+        "check",
+        "pins:apt-bump",
+        "worktree:rm",
+        "kb:add",
+        "kb:update",
+        "kb:fix",
+        "kb:judge",
+        "kb:verify-fix",
+        "kb:register",
+        "kb:finish",
+        "kb:retro",
+    }
+)
 TASK_FLAG_VALUE_ARGS = frozenset(
     {
         "--title",
@@ -72,10 +83,102 @@ TASK_FLAG_VALUE_ARGS = frozenset(
         "--ref",
         "-f",
         "--field",
+        "--timeout",
+        "--grant",
+        "--max-uses",
+        "--ttl",
+        "--label",
     }
 )
 _SHELL_SEPARATORS = frozenset({";", "|", "||", "&&", "&", "\n"})
 _MISE_SUPPRESS_FLAGS = frozenset({"-n"})
+_GATE_SLOT_SUPPRESS_FLAGS = frozenset({"-n", "--status"})
+_GIT_GLOBAL_VALUE_ARGS = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--config-env",
+    }
+)
+_GIT_SUBCMD_VALUE_ARGS = frozenset(
+    {
+        "-m",
+        "--message",
+        "-F",
+        "--file",
+        "-C",
+        "--reuse-message",
+        "-c",
+        "--reedit-message",
+        "--fixup",
+        "--squash",
+        "--author",
+        "--date",
+        "--template",
+        "-t",
+        "--cleanup",
+        "--trailer",
+        "-o",
+        "--push-option",
+        "--repo",
+        "--receive-pack",
+        "--exec",
+        "--strategy",
+        "-X",
+        "--strategy-option",
+        "--into-name",
+        "--pathspec-from-file",
+        "--chmod",
+        "--reason",
+    }
+)
+_GIT_TRACKED_SUBCMDS = frozenset({"add", "commit", "push", "merge"})
+# Note: git commit -n is --no-verify and git merge -n is --no-stat (NOT --dry-run).
+_GIT_DRY_RUN_N_SUBCMDS = frozenset({"add", "push"})
+_GH_VALUE_ARGS = frozenset(
+    {
+        "-R",
+        "--repo",
+        "-t",
+        "--title",
+        "-b",
+        "--body",
+        "-F",
+        "--body-file",
+        "-B",
+        "--base",
+        "-H",
+        "--head",
+        "-a",
+        "--assignee",
+        "-l",
+        "--label",
+        "-m",
+        "--milestone",
+        "-p",
+        "--project",
+        "-r",
+        "--reviewer",
+        "--subject",
+        "--author-email",
+        "--match-head-commit",
+        "--template",
+        "--recover",
+    }
+)
+_HC_VALUE_ARGS = frozenset(
+    {"--socket", "-s", "--space", "--if", "--timeout", "--wait", "--from"}
+)
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+_PYTHON_VALUE_FLAGS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+_SHIP_PY_SUBCMDS = frozenset({"commit", "merge", "cleanup"})
+_SHELL_PREFIX_KEYWORDS = frozenset(
+    {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "nohup"}
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 WORKTREE_RM_RE = re.compile(
     r"\bmise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+worktree:rm\b([^\n;&|]*)"
@@ -964,6 +1067,9 @@ def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
         if _ENV_ASSIGN_RE.match(tok):
             idx += 1
             continue
+        if tok in _SHELL_PREFIX_KEYWORDS:
+            idx += 1
+            continue
         prog = Path(tok).name
         if prog == "env":
             idx += 1
@@ -984,17 +1090,115 @@ def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
                     continue
                 idx += 1
             continue
-        if prog in {"exec", "command"}:
+        if prog == "time":
             idx += 1
+            while idx < len(segment) and segment[idx] == "-p":
+                idx += 1
+            continue
+        if prog == "command":
+            probe = idx + 1
+            is_lookup = False
+            while probe < len(segment) and segment[probe].startswith("-"):
+                flag = segment[probe]
+                if flag == "--":
+                    probe += 1
+                    break
+                if "v" in flag[1:] or "V" in flag[1:]:
+                    is_lookup = True
+                    break
+                if flag == "-p":
+                    probe += 1
+                    continue
+                break
+            if is_lookup:
+                break
+            idx = probe
+            continue
+        if prog == "exec":
+            idx += 1
+            while idx < len(segment) and segment[idx].startswith("-"):
+                flag = segment[idx]
+                if flag == "--":
+                    idx += 1
+                    break
+                if flag == "-a" and idx + 1 < len(segment):
+                    idx += 2
+                    continue
+                if flag in {"-c", "-l"}:
+                    idx += 1
+                    continue
+                idx += 1
             continue
         break
     return segment[idx:]
+
+
+def _read_heredoc_delimiter(command: str, i: int) -> tuple[str | None, int] | None:
+    """Parse one shell heredoc delimiter word; return (delimiter, next_idx), (None, next_idx), or None on unclosed quote."""
+    n = len(command)
+    while i < n and command[i] in " \t":
+        i += 1
+    if i >= n or command[i] in "\r\n;|&()<>#":
+        return None, i
+    buf: list[str] = []
+    got_word = False
+    while i < n:
+        ch = command[i]
+        if ch in " \t\r\n;|&()<>":
+            break
+        if ch == "'":
+            got_word = True
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            buf.append(command[i + 1 : end])
+            i = end + 1
+        elif ch == '"':
+            got_word = True
+            i += 1
+            while i < n and command[i] != '"':
+                c = command[i]
+                if c == "\\":
+                    if i + 1 >= n:
+                        return None
+                    nxt = command[i + 1]
+                    if nxt == "\n":
+                        i += 2
+                        continue
+                    if nxt in {'"', "\\", "$", "`"}:
+                        buf.append(nxt)
+                    else:
+                        buf.append(c)
+                        buf.append(nxt)
+                    i += 2
+                else:
+                    buf.append(c)
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+        elif ch == "\\":
+            if i + 1 >= n:
+                break
+            nxt = command[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            got_word = True
+            buf.append(nxt)
+            i += 2
+        else:
+            got_word = True
+            buf.append(ch)
+            i += 1
+    return ("".join(buf), i) if got_word else (None, i)
 
 
 def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
     """Tokenize shell command preserving quote/escape provenance for operators."""
     tokens: list[tuple[str, bool]] = []
     buf: list[str] = []
+    pending_heredocs: list[tuple[str, bool]] = []
     in_token = False
     i = 0
     n = len(command)
@@ -1015,6 +1219,18 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
             _flush()
             tokens.append(("\n", True))
             i += 1
+            while pending_heredocs and i < n:
+                delim, strip_tabs = pending_heredocs.pop(0)
+                while i < n:
+                    nl = command.find("\n", i)
+                    line_end = n if nl < 0 else nl
+                    line = command[i:line_end]
+                    if line.endswith("\r"):
+                        line = line[:-1]
+                    candidate = line.lstrip("\t") if strip_tabs else line
+                    i = n if nl < 0 else nl + 1
+                    if candidate == delim:
+                        break
         elif ch == "#" and not in_token:
             end = command.find("\n", i + 1)
             i = n if end < 0 else end
@@ -1060,10 +1276,79 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
             buf.append(nxt)
             in_token = True
             i += 2
+        elif ch == "$" and command[i : i + 3] == "$((":
+            buf.append("$((")
+            in_token = True
+            i += 3
+            depth = 2
+            while i < n and depth > 0:
+                c = command[i]
+                if c == "'":
+                    end = command.find("'", i + 1)
+                    if end < 0:
+                        return None
+                    buf.append(command[i : end + 1])
+                    i = end + 1
+                elif c == '"':
+                    j = i + 1
+                    while j < n and command[j] != '"':
+                        if command[j] == "\\":
+                            if j + 1 >= n:
+                                return None
+                            j += 2
+                        else:
+                            j += 1
+                    if j >= n:
+                        return None
+                    buf.append(command[i : j + 1])
+                    i = j + 1
+                elif c == "\\":
+                    if i + 1 >= n:
+                        return None
+                    buf.append(command[i : i + 2])
+                    i += 2
+                elif c == "(":
+                    depth += 1
+                    buf.append(c)
+                    i += 1
+                elif c == ")":
+                    depth -= 1
+                    buf.append(c)
+                    i += 1
+                else:
+                    buf.append(c)
+                    i += 1
+            if depth != 0:
+                return None
+        elif ch == "<":
+            if command[i : i + 3] == "<<<":
+                buf.append("<<<")
+                in_token = True
+                i += 3
+            elif command[i : i + 2] == "<<":
+                _flush()
+                strip_tabs = command[i + 2 : i + 3] == "-"
+                i += 3 if strip_tabs else 2
+                parsed = _read_heredoc_delimiter(command, i)
+                if parsed is None:
+                    return None
+                delim, i = parsed
+                if delim is not None:
+                    pending_heredocs.append((delim, strip_tabs))
+            else:
+                buf.append("<")
+                in_token = True
+                i += 1
         elif ch in ";|&()":
             if ch == "&" and in_token and buf and buf[-1] in {">", "<"}:
                 buf.append("&")
                 i += 1
+                continue
+            if ch == "&" and command[i : i + 2] == "&>":
+                _flush()
+                buf.append("&>")
+                in_token = True
+                i += 2
                 continue
             _flush()
             two = command[i : i + 2]
@@ -1133,7 +1418,9 @@ def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
 
 
 def _has_help_or_dry_run(
-    tokens: list[str], extra_flags: frozenset[str] = frozenset()
+    tokens: list[str],
+    extra_flags: frozenset[str] = frozenset(),
+    value_flags: frozenset[str] = TASK_FLAG_VALUE_ARGS,
 ) -> bool:
     suppress = {"--dry-run", "--help", "-h"} | extra_flags
     idx = 0
@@ -1141,7 +1428,7 @@ def _has_help_or_dry_run(
         tok = tokens[idx]
         if tok == "--":
             break
-        if tok in TASK_FLAG_VALUE_ARGS and idx + 1 < len(tokens):
+        if tok in value_flags and idx + 1 < len(tokens):
             idx += 2
             continue
         if tok in suppress:
@@ -1195,21 +1482,23 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
         return not _has_help_or_dry_run(stripped[1:])
     if prog == "mise":
         idx = 1
+        found_run = False
         while idx < len(stripped):
             tok = stripped[idx]
             if tok == "run":
                 idx += 1
+                found_run = True
                 break
             if tok in TASK_FLAG_VALUE_ARGS and idx + 1 < len(stripped):
                 idx += 2
                 continue
-            if tok in {"--help", "-h", "--dry-run", "-n"}:
+            if tok in {"--help", "-h", "--dry-run", "-n", "--version", "-V"}:
                 return False
             if tok.startswith("-"):
                 idx += 1
                 continue
             return False
-        if idx >= len(stripped):
+        if not found_run or idx >= len(stripped):
             return False
         groups = _split_mise_task_groups(stripped[idx:])
         if not groups:
@@ -1229,23 +1518,107 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
             found = _first_positional_after_flags(pre_dash)
             if found is None:
                 continue
+            if _has_help_or_dry_run(pre_dash, _MISE_SUPPRESS_FLAGS):
+                continue
             task = found[1]
-            if task == "gate:slot" and dash is not None:
-                if _segment_is_tracked_task(group[dash + 1 :]):
+            if task == "gate:slot":
+                if _has_help_or_dry_run(pre_dash, _GATE_SLOT_SUPPRESS_FLAGS):
+                    continue
+                if dash is not None and _segment_is_tracked_task(group[dash + 1 :]):
                     return True
                 continue
-            if task in MISE_TRACKED_TASKS and not _has_help_or_dry_run(
-                pre_dash, _MISE_SUPPRESS_FLAGS
-            ):
+            if task in MISE_TRACKED_TASKS:
+                if dash is not None and _has_help_or_dry_run(group[dash + 1 :]):
+                    continue
                 return True
         return False
+    if prog == "git":
+        found = _first_positional_after_flags(stripped[1:], _GIT_GLOBAL_VALUE_ARGS)
+        if found is None:
+            return False
+        sub_idx, sub = found
+        global_opts = stripped[1 : 1 + sub_idx]
+        if _has_help_or_dry_run(
+            global_opts,
+            frozenset({"--version", "-v"}),
+            value_flags=_GIT_GLOBAL_VALUE_ARGS,
+        ):
+            return False
+        sub_args = stripped[1 + sub_idx + 1 :]
+        if sub in _GIT_TRACKED_SUBCMDS:
+            extra = frozenset({"-n"}) if sub in _GIT_DRY_RUN_N_SUBCMDS else frozenset()
+            return not _has_help_or_dry_run(
+                sub_args, extra, value_flags=_GIT_SUBCMD_VALUE_ARGS
+            )
+        if sub == "worktree":
+            wt_found = _first_positional_after_flags(sub_args, _GIT_SUBCMD_VALUE_ARGS)
+            if wt_found is None or wt_found[1] != "remove":
+                return False
+            return not _has_help_or_dry_run(
+                sub_args, value_flags=_GIT_SUBCMD_VALUE_ARGS
+            )
+        return False
+    if prog == "gh":
+        found = _first_positional_after_flags(stripped[1:], _GH_VALUE_ARGS)
+        if found is None or found[1] != "pr":
+            return False
+        pr_idx = found[0]
+        if _has_help_or_dry_run(
+            stripped[1 : 1 + pr_idx],
+            frozenset({"--version"}),
+            value_flags=_GH_VALUE_ARGS,
+        ):
+            return False
+        pr_args = stripped[1 + pr_idx + 1 :]
+        sub_found = _first_positional_after_flags(pr_args, _GH_VALUE_ARGS)
+        if sub_found is None or sub_found[1] not in {"create", "merge"}:
+            return False
+        return not _has_help_or_dry_run(pr_args, value_flags=_GH_VALUE_ARGS)
+    if prog == "repotools":
+        found = _first_positional_after_flags(stripped[1:])
+        if found is None or found[1] not in {"pr-create", "pr-merge"}:
+            return False
+        return not _has_help_or_dry_run(stripped[1:])
+    if prog == "pr-merge":
+        return not _has_help_or_dry_run(stripped[1:])
+    if prog == "hc":
+        found = _first_positional_after_flags(stripped[1:], _HC_VALUE_ARGS)
+        if found is None or found[1] != "send":
+            return False
+        return not _has_help_or_dry_run(stripped[1:], value_flags=_HC_VALUE_ARGS)
+    if prog == "ship.py":
+        found = _first_positional_after_flags(stripped[1:])
+        if found is None or found[1] not in _SHIP_PY_SUBCMDS:
+            return False
+        return not _has_help_or_dry_run(stripped[1:])
+    if _PYTHON_BIN_RE.match(prog):
+        idx = 1
+        while idx < len(stripped):
+            tok = stripped[idx]
+            if tok in {"-c", "-m", "-h", "--help", "-V", "--version"}:
+                return False
+            if tok == "--":
+                idx += 1
+                break
+            if tok in _PYTHON_VALUE_FLAGS and idx + 1 < len(stripped):
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            break
+        if idx >= len(stripped) or Path(stripped[idx]).name != "ship.py":
+            return False
+        script_args = stripped[idx + 1 :]
+        found = _first_positional_after_flags(script_args)
+        if found is None or found[1] not in _SHIP_PY_SUBCMDS:
+            return False
+        return not _has_help_or_dry_run(script_args)
     return False
 
 
 def _has_task_cmd(command: str) -> bool:
     """Return True if command runs a tracked mutating/shipping command (excluding --dry-run/--help/-h)."""
-    if TASK_CMD_RE.search(command):
-        return True
     return any(_segment_is_tracked_task(seg) for seg in _split_cmd_segments(command))
 
 
