@@ -49,7 +49,7 @@ def _git(*args: str, cwd: Path, env: dict[str, str]) -> str:
 
 @pytest.fixture
 def gated(tmp_path: Path) -> dict:
-    """A main repo plus a merged sibling worktree whose gitdir holds both gate lock files, unheld."""
+    """A main repo plus a merged sibling worktree, clean, with one agent tab working in it."""
     shipkit = os.environ.get("DOTFILES_SHIPKIT_BIN")
     if not shipkit:
         pytest.fail(
@@ -86,10 +86,6 @@ def gated(tmp_path: Path) -> dict:
         env=env,
     )
     gitdir = Path(_git("rev-parse", "--absolute-git-dir", cwd=worktree, env=env))
-    for name in GATE_LOCKS:
-        # Exactly what local_gate_receipt.py leaves behind: a file opened for append, flocked, closed.
-        with (gitdir / name).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -122,6 +118,24 @@ def gated(tmp_path: Path) -> dict:
     }
 
 
+def _leave_unheld(gitdir: Path, *names: str) -> None:
+    """Exactly what local_gate_receipt.py leaves behind: a file opened for append, flocked, closed."""
+    for name in names:
+        with (gitdir / name).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _assert_retired(gated: dict, proc: subprocess.CompletedProcess[str]) -> None:
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (gated["hc_state"] / "closed").exists()
+    assert not gated["worktree"].exists()
+    assert not gated["gitdir"].exists()
+    assert (
+        _git("branch", "--list", "wt/gated", cwd=gated["main_repo"], env=gated["env"])
+        == ""
+    )
+
+
 def _force_live_tabs_rm(gated: dict) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [gated["shipkit"], "worktree", "rm", "--force-live-tabs", "--", "gated"],
@@ -134,20 +148,26 @@ def _force_live_tabs_rm(gated: dict) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_unheld_gate_lock_in_gitdir_does_not_block_retirement(gated: dict) -> None:
-    proc = _force_live_tabs_rm(gated)
+def test_control_without_lock_files_retires(gated: dict) -> None:
+    """The tab-closing retirement path works end to end in this fixture (green on every pin)."""
+    _assert_retired(gated, _force_live_tabs_rm(gated))
 
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (gated["hc_state"] / "closed").exists()
-    assert not gated["worktree"].exists()
-    assert not gated["gitdir"].exists()
-    assert (
-        _git("branch", "--list", "wt/gated", cwd=gated["main_repo"], env=gated["env"])
-        == ""
-    )
+
+@pytest.mark.parametrize(
+    "names",
+    [(GATE_LOCKS[0],), (GATE_LOCKS[1],), GATE_LOCKS],
+    ids=["gates", "pytest", "both"],
+)
+def test_unheld_gate_lock_in_gitdir_does_not_block_retirement(
+    gated: dict, names: tuple[str, ...]
+) -> None:
+    _leave_unheld(gated["gitdir"], *names)
+
+    _assert_retired(gated, _force_live_tabs_rm(gated))
 
 
 def test_held_gate_lock_in_gitdir_still_blocks_retirement(gated: dict) -> None:
+    _leave_unheld(gated["gitdir"], *GATE_LOCKS)
     with (gated["gitdir"] / GATE_LOCKS[0]).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         proc = _force_live_tabs_rm(gated)
