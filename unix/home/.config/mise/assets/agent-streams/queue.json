@@ -75,6 +75,14 @@
     {
       "slug": "agents-launch-pin-handoff",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/agents-launch-pin-handoff.md"
+    },
+    {
+      "slug": "guest-ship-route",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-ship-route.md"
+    },
+    {
+      "slug": "retro-diag-research-and-find",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/retro-diag-research-and-find.md"
     }
   ]
 }
