@@ -31,6 +31,7 @@
   },
   "subagentPromptCacheTtl": "1h",
   "teammateMode": "in-process",
+  "tui": "fullscreen",
   "autoMode": {
     "allow": [
       "$defaults",
