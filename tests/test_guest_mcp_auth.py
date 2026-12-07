@@ -20,12 +20,12 @@ FAKE_TOKEN = "not" + "-a-real-token"
 
 
 def test_ok_report_has_no_problems() -> None:
-    assert judge("state=ok\n", "proj-shipkit") == []
+    assert judge("state=ok\n", "ray-manaloto/shipkit") == []
 
 
 def test_each_server_needing_login_gets_its_own_owner_step() -> None:
     problems = judge(
-        f"state=ok\nneeds={CODERABBIT}\nneeds={GRAPHIFY}\n", "proj-shipkit"
+        f"state=ok\nneeds={CODERABBIT}\nneeds={GRAPHIFY}\n", "ray-manaloto/shipkit"
     )
     assert len(problems) == 2
     assert f'claude mcp login "{CODERABBIT}" --no-browser' in problems[0]
@@ -34,13 +34,60 @@ def test_each_server_needing_login_gets_its_own_owner_step() -> None:
     assert "env -u CLAUDE_CODE_OAUTH_TOKEN" in problems[1]
 
 
+def test_owner_step_uses_the_registered_project_not_a_guessed_owner() -> None:
+    # The project comes from the guest's registration (`<name>/repo`), never rebuilt from the guest name.
+    problems = judge(f"state=ok\nneeds={CODERABBIT}\n", "other-owner/shipkit")
+    assert "--project other-owner/shipkit" in problems[0]
+    assert "ray-manaloto" not in problems[0]
+
+
+def test_unusable_registered_project_never_reaches_the_shell_line() -> None:
+    for project in (None, "x;rm -rf /", "a/b/c", "$(id)/x"):
+        step = owner_step(CODERABBIT, project)
+        assert "--project" not in step, project
+        assert "rm -rf" not in step and "$(id)" not in step
+        assert "/mcp" in step
+
+
+def test_inventory_maps_each_guest_to_its_registered_project() -> None:
+    parse = DOCTOR["parse_inventory"]
+    text = "proj-shipkit\tray-manaloto/shipkit\nproj-odd\tother/odd\nproj-bare\nnot-a-guest\tx/y\n"
+    assert parse(text) == {
+        "proj-shipkit": "ray-manaloto/shipkit",
+        "proj-odd": "other/odd",
+        "proj-bare": None,
+    }
+
+
+def test_inventory_script_reads_each_registration_repo_file(tmp_path) -> None:
+    state = tmp_path / ".local/state/agent-secrets"
+    for name, repo in (
+        ("proj-shipkit", "ray-manaloto/shipkit\n"),
+        ("proj-odd", "other/odd\n"),
+    ):
+        (state / name).mkdir(parents=True)
+        (state / name / "repo").write_text(repo)
+    (state / "proj-unregistered").mkdir()
+    out = subprocess.run(
+        ["sh", "-c", DOCTOR["INVENTORY"]],
+        env={"HOME": str(tmp_path), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert DOCTOR["parse_inventory"](out) == {
+        "proj-odd": "other/odd",
+        "proj-shipkit": "ray-manaloto/shipkit",
+    }
+
+
 def test_silent_or_unreadable_probe_fails_closed() -> None:
-    assert judge("", "proj-x")
-    assert judge("state=unreadable\n", "proj-x")
+    assert judge("", "ray-manaloto/x")
+    assert judge("state=unreadable\n", "ray-manaloto/x")
 
 
 def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
-    step = owner_step("x; rm -rf /", "proj-x")
+    step = owner_step("x; rm -rf /", "ray-manaloto/x")
     assert "rm -rf" not in step
     assert "/mcp" in step
 
@@ -48,7 +95,7 @@ def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
 def test_odd_server_name_is_never_echoed_in_the_verdict() -> None:
     # A name read from guest files (shell metacharacters, terminal escapes) is reported by a fixed line only.
     hostile = "x$(touch /tmp/pwn)\x1b[2J"
-    problems = judge(f"state=ok\nneeds={hostile}\n", "proj-x")
+    problems = judge(f"state=ok\nneeds={hostile}\n", "ray-manaloto/x")
     assert len(problems) == 1
     assert "touch" not in problems[0]
     assert "\x1b" not in problems[0]

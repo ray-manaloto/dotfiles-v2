@@ -64,14 +64,16 @@ tail -3 "$S/trust.log" | cut -c1-160
 jq -c '{hasCompletedOnboarding, trusted: ((.projects//{})|with_entries(select(.value.hasTrustDialogAccepted==true))|keys)}' "$S/.claude/.claude.json" 2>&1
 echo "-- launch claude (bootstrap-style: env -i, native binary) and capture first screen"
 BIN=${ZT_PROBE_CLAUDE_BIN:-$(find /home/dev/.local/share/claude/versions -mindepth 1 -maxdepth 1 | sort -V | tail -1)}
-strip() { sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\x1b[()][A-Z0-9]//g' | tr -d '\r' | grep -v '^\s*$' | cut -c1-150 | head -"${1:-24}"; }
+strip() { sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\x1b[()][A-Z0-9]//g' | tr -d '\r' | grep -v '^\s*$'; }
+# The verdict reads the whole normalized capture (a prompt below line 24 or past column 150 still counts);
+# only the excerpt printed below is truncated.
 export SHELL=/bin/sh
 # The scratch and binary paths reach the fixed `script -c` line through the environment, quoted there, so a
 # path with spaces or shell metacharacters stays one word and is never parsed as shell.
 export ZT_S="$S" ZT_BIN="$BIN"
 # shellcheck disable=SC2016 # expands in script's $SHELL, from ZT_S and ZT_BIN
 LAUNCH='stty rows 50 cols 140; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ZT_S" CLAUDE_CONFIG_DIR="$ZT_S/.claude" XDG_CONFIG_HOME="$ZT_S/.config" XDG_DATA_HOME="$ZT_S/.local/share" XDG_STATE_HOME="$ZT_S/.local/state" XDG_CACHE_HOME="$ZT_S/.cache" TERM=xterm-256color DISABLE_AUTOUPDATER=1 "$ZT_BIN"'
-launch() { (sleep "$SECS") | timeout "$((SECS + 3))" script -q -c "$LAUNCH" /dev/null 2>&1 | strip 24 >"$1"; }
+launch() { (sleep "$SECS") | timeout "$((SECS + 3))" script -q -c "$LAUNCH" /dev/null 2>&1 | strip >"$1"; }
 launch "$S/screen1.txt"
 launch "$S/screen2.txt"
 verdict=GREEN

@@ -26,15 +26,15 @@ guest="proj-${repo}"
 root="$(git rev-parse --show-toplevel)"
 cd "${root}"
 
-# One archive per run (mktemp in the guest), so concurrent probes never share one; removed on any exit.
-# shellcheck disable=SC2016 # expands in the guest's sh, not here
-upload='umask 077; f=$(mktemp /tmp/zt-probe.XXXXXXXX) && cat >"$f" && printf %s "$f"'
-archive="$(git archive --format=tar --prefix=home/ "${ref}:unix/home" |
-	ssh -o BatchMode=yes pc "docker exec -i ${guest} sh -c '${upload}'")"
+# One archive per run (mktemp in the guest), so concurrent probes never share one. The path is allocated and its
+# removal armed before anything streams into it, so a failing git archive or upload never leaves it behind.
+archive="$(ssh -o BatchMode=yes pc "docker exec ${guest} sh -c 'umask 077; mktemp /tmp/zt-probe.XXXXXXXX'" </dev/null)"
 if [[ ! ${archive} =~ ^/tmp/zt-probe\.[A-Za-z0-9]+$ ]]; then
 	echo "container:firstrun-probe: the guest returned no archive path" >&2
 	exit 1
 fi
 cleanup() { ssh -o BatchMode=yes pc "docker exec ${guest} rm -f ${archive}" </dev/null || true; }
 trap cleanup EXIT
+git archive --format=tar --prefix=home/ "${ref}:unix/home" |
+	ssh -o BatchMode=yes pc "docker exec -i ${guest} sh -c 'cat >${archive}'"
 ssh -o BatchMode=yes pc "docker exec -i -e ZT_PROBE_TAR=${archive} -e ZT_PROBE_KEEP=${keep} ${guest} bash -s" <unix/home/.config/mise/assets/container/firstrun-probe-guest.sh

@@ -21,7 +21,9 @@ case "$*" in *mktemp*) printf '%s\\n' '{ARCHIVE}' ;; esac
 """
 
 
-def _run_task(tmp_path, project: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+def _run_task(
+    tmp_path, project: str, ref: str = "HEAD"
+) -> tuple[subprocess.CompletedProcess, list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     ssh = bin_dir / "ssh"
@@ -33,7 +35,7 @@ def _run_task(tmp_path, project: str) -> tuple[subprocess.CompletedProcess, list
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "SSH_LOG": str(log),
         "usage_project": project,
-        "usage_ref": "HEAD",
+        "usage_ref": ref,
     }
     proc = subprocess.run(
         ["bash", str(TASK)],
@@ -69,13 +71,21 @@ def test_project_with_shell_metacharacters_never_reaches_ssh(tmp_path) -> None:
 def test_valid_project_uses_a_per_run_archive_and_removes_it(tmp_path) -> None:
     proc, calls = _run_task(tmp_path, "ray-manaloto/cpp-core")
     assert proc.returncode == 0, proc.stderr
-    assert len(calls) == 3, calls
-    upload, run, cleanup = calls
-    assert "docker exec -i proj-cpp-core" in upload
-    assert "mktemp" in upload
+    assert len(calls) == 4, calls
+    alloc, upload, run, cleanup = calls
+    assert "docker exec proj-cpp-core" in alloc and "mktemp" in alloc
+    assert "docker exec -i proj-cpp-core" in upload and ARCHIVE in upload
     assert "/tmp/zt-probe.tar" not in " ".join(calls)
     assert f"ZT_PROBE_TAR={ARCHIVE}" in run
     assert "rm -f" in cleanup and ARCHIVE in cleanup
+
+
+def test_failed_archive_still_removes_the_guest_file(tmp_path) -> None:
+    # The path is allocated and the cleanup armed before streaming, so a failing git archive leaves nothing.
+    proc, calls = _run_task(tmp_path, "ray-manaloto/cpp-core", ref="no-such-ref")
+    assert proc.returncode != 0
+    assert calls and "rm -f" in calls[-1] and ARCHIVE in calls[-1], calls
+    assert not any("ZT_PROBE_TAR" in call for call in calls)
 
 
 def _run_guest(tmp_path, keep: bool) -> subprocess.CompletedProcess:
@@ -121,8 +131,8 @@ def _tool(path, body: str) -> None:
     path.chmod(0o755)
 
 
-def test_launch_survives_a_scratch_path_with_spaces(tmp_path) -> None:
-    # The scratch and binary paths reach `script -c` as data, never as shell words.
+def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE):
+    """Run the guest helper with fake script/timeout/claude and a spaced TMPDIR; return (proc, scratch dir)."""
     spaced = tmp_path / "tmp dir; x"
     spaced.mkdir()
     tools = tmp_path / "bin"
@@ -131,7 +141,7 @@ def test_launch_survives_a_scratch_path_with_spaces(tmp_path) -> None:
     _tool(tools / "timeout", FAKE_TIMEOUT)
     claude_dir = tmp_path / "claude bin"
     claude_dir.mkdir()
-    _tool(claude_dir / "claude", FAKE_CLAUDE)
+    _tool(claude_dir / "claude", claude_body)
     project = tmp_path / "project dir"
     project.mkdir()
     archive = tmp_path / "home.tar"
@@ -154,10 +164,32 @@ def test_launch_survives_a_scratch_path_with_spaces(tmp_path) -> None:
     )
     scratch = _scratch_dirs(spaced)
     assert len(scratch) == 1, proc.stdout + proc.stderr
-    seen = scratch[0] / "seen.txt"
-    assert seen.read_text().strip() == str(scratch[0]), proc.stdout
+    return proc, scratch[0]
+
+
+def test_launch_survives_a_scratch_path_with_spaces(tmp_path) -> None:
+    # The scratch and binary paths reach `script -c` as data, never as shell words.
+    proc, scratch = _run_launch(tmp_path)
+    seen = scratch / "seen.txt"
+    assert seen.read_text().strip() == str(scratch), proc.stdout
     for n in (1, 2):
-        assert "Claude Code" in (scratch[0] / f"screen{n}.txt").read_text()
+        assert "Claude Code" in (scratch / f"screen{n}.txt").read_text()
+    assert "interstitial present" not in proc.stdout
+
+
+def test_prompt_after_line_24_is_still_caught(tmp_path) -> None:
+    # The verdict reads the whole capture; only the printed excerpt is truncated.
+    body = '#!/bin/sh\necho "Claude Code"\ni=0\nwhile [ $i -lt 40 ]; do echo "line $i"; i=$((i+1)); done\necho "Do you trust this folder?"\n'
+    proc, _ = _run_launch(tmp_path, body)
+    assert "launch 1: interstitial present" in proc.stdout, proc.stdout
+    assert "VERDICT=RED" in proc.stdout
+
+
+def test_prompt_past_column_150_is_still_caught(tmp_path) -> None:
+    pad = "x" * 200
+    body = f'#!/bin/sh\necho "Claude Code {pad} Do you trust this folder?"\n'
+    proc, _ = _run_launch(tmp_path, body)
+    assert "launch 1: interstitial present" in proc.stdout, proc.stdout
 
 
 def test_guest_scratch_kept_on_request_is_owner_only(tmp_path) -> None:

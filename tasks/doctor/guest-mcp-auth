@@ -31,7 +31,7 @@ test -r . && test -x . || exit 1
 for dir in */; do
     test -d "$dir" || continue
     test -f "${dir}repo" || continue
-    printf '%s\\n' "${dir%/}"
+    printf '%s\\t%s\\n' "${dir%/}" "$(head -n 1 "${dir}repo" | tr -d '\\t\\r')"
 done
 """
 
@@ -115,24 +115,41 @@ SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 ODD_NAME = "run /mcp inside the guest's Claude"
 
 
+# The registered project (`agent-secrets/<guest>/repo`, written by agents:secrets-write) is `owner/repo`.
+PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+GUEST = re.compile(r"proj-[a-z0-9][a-z0-9-]*")
+
+
 def owner_step(server: str, project: str | None) -> str:
-    """The exact one-liner the owner runs, in the guest, for one server (a human-only OAuth step)."""
+    """The exact one-liner the owner runs, in the guest, for one server (a human-only OAuth step).
+
+    `project` is the guest's registered `owner/repo`, never rebuilt from the guest name; without a usable one the
+    step falls back to the guest's own /mcp."""
     if not SERVER_NAME.fullmatch(server):
         return f"unexpected server name; {ODD_NAME}"
-    guest = (
-        f"--project ray-manaloto/{project.removeprefix('proj-')} " if project else ""
-    )
+    if not project or not PROJECT.fullmatch(project):
+        return f"registered project unknown; {ODD_NAME}"
     login = f"{UNSET} {LOGIN.replace('SERVER', server)}"
-    return f"mise run container:shell {guest}{shlex.quote(login)}"
+    return f"mise run container:shell --project {project} {shlex.quote(login)}"
 
 
-def inspect_guest(name: str) -> tuple[str, list[str]]:
+def parse_inventory(text: str) -> dict[str, str | None]:
+    """Map each registered `proj-*` guest to its registered project (None when the repo file gave none)."""
+    guests: dict[str, str | None] = {}
+    for line in text.splitlines():
+        name, _, project = line.partition("\t")
+        if GUEST.fullmatch(name):
+            guests[name] = project.strip() or None
+    return guests
+
+
+def inspect_guest(name: str, project: str | None) -> tuple[str, list[str]]:
     command = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
         shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", probe_source()]),
     ]  # fmt: skip
     try:
-        return name, judge(output(command, timeout=60), name)
+        return name, judge(output(command, timeout=60), project)
     except subprocess.CalledProcessError as error:
         if "No such container" in (error.stderr or ""):
             return name, ["registered, but no container exists on pc"]
@@ -151,11 +168,13 @@ def main(argv: list[str]) -> int:
         only = argv[index]
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
     try:
-        names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
+        registered = parse_inventory(
+            output([*ssh, shlex.join(["sh", "-c", INVENTORY])])
+        )
     except PROBE_ERRORS:
         sys.stdout.write("pc registration inventory unavailable\n")
         return 1
-    guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    guests = sorted(registered)
     if only:
         if only not in guests:
             sys.stdout.write(
@@ -168,7 +187,9 @@ def main(argv: list[str]) -> int:
         return 1
     failed = 0
     with ThreadPoolExecutor(max_workers=max(4, len(guests))) as pool:
-        for name, problems in pool.map(inspect_guest, guests):
+        for name, problems in pool.map(
+            inspect_guest, guests, [registered[g] for g in guests]
+        ):
             if problems:
                 sys.stdout.write(f"{name}:\n  " + "\n  ".join(problems) + "\n")
             else:
