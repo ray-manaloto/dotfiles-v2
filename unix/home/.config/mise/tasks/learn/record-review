@@ -19,22 +19,9 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
-lib_dir="$(cd "${script_dir}/../../lib" && pwd -P)"
-repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
-venv_py="${repo_root}/.venv/bin/python"
-if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
-	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
-	if [[ -n ${common_dir} ]]; then
-		if [[ ${common_dir} == /* ]]; then
-			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
-		else
-			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
-		fi
-		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
-			venv_py="${common_root}/.venv/bin/python"
-		fi
-	fi
-fi
+# shellcheck source=unix/home/.config/mise/lib/agy_learn/task-env.sh
+. "${script_dir}/../../lib/agy_learn/task-env.sh"
+agy_learn_init "record-review" "writable" "" "${usage_repo_root:-}"
 
 args=(record-review)
 [[ -n ${usage_plan_key:-} ]] && args+=(--plan-key "${usage_plan_key}")
@@ -45,13 +32,11 @@ args=(record-review)
 [[ -n ${usage_transcript_step:-} ]] && args+=(--transcript-step "${usage_transcript_step}")
 if [[ -n ${usage_plan_error_ref:-} ]]; then
 	# var=#true: usage hands over the repeated values as one shell-quoted string; split it without eval.
-	split_py="python3"
-	[[ -x ${venv_py} ]] && split_py="${venv_py}"
 	n_refs=0
 	while IFS= read -r -d '' ref; do
 		args+=(--plan-error-ref "${ref}")
 		n_refs=$((n_refs + 1))
-	done < <("${split_py}" -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${usage_plan_error_ref}")
+	done < <("${agy_learn_runner[@]}" -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${usage_plan_error_ref}")
 	if ((n_refs == 0)); then
 		printf 'learn:record-review: could not split --plan-error-ref value %q\n' "${usage_plan_error_ref}" >&2
 		exit 2
@@ -72,7 +57,4 @@ fi
 [[ -n ${usage_state_dir:-} ]] && args+=(--state-dir "${usage_state_dir}")
 
 # usage-parity-ok: --json this command always emits JSON; --json only quiets its logging
-if [[ -x ${venv_py} ]]; then
-	exec "${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from agy_learn.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
-fi
-exec uv run --project "${repo_root}" --offline --locked --no-dev --quiet python -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from agy_learn.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
+exec "${agy_learn_runner[@]}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from agy_learn.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "${args[@]}"
