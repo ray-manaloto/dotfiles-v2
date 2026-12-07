@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import difflib
 import fnmatch
@@ -9370,6 +9371,144 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     ]
 
 
+def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
+    """Verify pc CDI config skips disable-device-node-modification so userns mount proc succeeds."""
+    label = "pc-cdi-userns-proc"
+    errors: list[str] = []
+    mise_dir = repo_root / "unix/home/.config/mise"
+    pc_cfg_path = mise_dir / "config.pc.toml"
+    if not pc_cfg_path.is_file():
+        errors.append(f"{label}: missing unix/home/.config/mise/config.pc.toml")
+    else:
+        try:
+            pc_cfg = tomllib.loads(pc_cfg_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"{label}: invalid TOML in config.pc.toml: {exc}")
+        else:
+            bootstrap = pc_cfg.get("bootstrap") if isinstance(pc_cfg, dict) else None
+            dirs = bootstrap.get("directories") if isinstance(bootstrap, dict) else None
+            files = bootstrap.get("files") if isinstance(bootstrap, dict) else None
+            env_dir = (
+                dirs.get("/etc/nvidia-container-toolkit")
+                if isinstance(dirs, dict)
+                else None
+            )
+            if not isinstance(env_dir, dict):
+                errors.append(
+                    f'{label}: config.pc.toml must declare [bootstrap.directories."/etc/nvidia-container-toolkit"]'
+                )
+            env_file = (
+                files.get("/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env")
+                if isinstance(files, dict)
+                else None
+            )
+            if (
+                not isinstance(env_file, dict)
+                or env_file.get("source") != "assets/pc/nvidia-cdi-refresh.env"
+            ):
+                errors.append(
+                    f'{label}: config.pc.toml must declare [bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"] '
+                    'with source = "assets/pc/nvidia-cdi-refresh.env"'
+                )
+
+    env_asset = mise_dir / "assets/pc/nvidia-cdi-refresh.env"
+    if not env_asset.is_file():
+        errors.append(
+            f"{label}: missing unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
+        )
+    else:
+        disabled_hooks: list[str] = []
+        for raw_line in env_asset.read_text(encoding="utf-8").splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, val = stripped.split("=", 1)
+            if key.strip() == "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS":
+                cleaned = val.strip().strip('"').strip("'")
+                disabled_hooks = [
+                    item.strip() for item in cleaned.split(",") if item.strip()
+                ]
+        if "disable-device-node-modification" not in disabled_hooks:
+            errors.append(
+                f"{label}: unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env must set "
+                "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS including disable-device-node-modification"
+            )
+
+    pc_doctor_path = repo_root / "tasks/py/pc_stack_doctor.py"
+    if not pc_doctor_path.is_file():
+        errors.append(f"{label}: missing tasks/py/pc_stack_doctor.py")
+    else:
+        doctor_src = pc_doctor_path.read_text(encoding="utf-8")
+        try:
+            tree = ast.parse(doctor_src)
+        except SyntaxError as exc:
+            errors.append(
+                f"{label}: syntax error in tasks/py/pc_stack_doctor.py: {exc}"
+            )
+        else:
+            req_values: set[str] = set()
+            gpu_cdi_checks_hook = False
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Assign)
+                    and any(
+                        isinstance(t, ast.Name) and t.id == "PC_BOOTSTRAP_REQUIRED"
+                        for t in node.targets
+                    )
+                    and isinstance(node.value, ast.Set)
+                ):
+                    req_values = {
+                        elt.value
+                        for elt in node.value.elts
+                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                    }
+                elif isinstance(node, ast.FunctionDef) and node.name == "gpu_cdi":
+                    gpu_cdi_checks_hook = any(
+                        isinstance(sub, ast.Constant)
+                        and isinstance(sub.value, str)
+                        and "disable-device-node-modification" in sub.value
+                        for sub in ast.walk(node)
+                    )
+            if "/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env" not in {
+                item.removeprefix("file:")
+                for item in req_values
+                if item.startswith("file:")
+            }:
+                errors.append(
+                    f"{label}: tasks/py/pc_stack_doctor.py PC_BOOTSTRAP_REQUIRED must require "
+                    "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"
+                )
+            if not gpu_cdi_checks_hook:
+                errors.append(
+                    f"{label}: tasks/py/pc_stack_doctor.py gpu_cdi() must reject "
+                    "disable-device-node-modification in /run/cdi/nvidia.yaml"
+                )
+
+    probes_path = repo_root / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
+    if not probes_path.is_file():
+        errors.append(f"{label}: missing docker/ubuntu/cpp-cert/ubuntu-probes.sh")
+    else:
+        probes_lines = probes_path.read_text(encoding="utf-8").splitlines()
+        in_v2 = False
+        v2_lines: list[str] = []
+        for line in probes_lines:
+            if re.match(r"^\s*if\s+want\s+V2\s*;", line):
+                in_v2 = True
+                continue
+            if in_v2:
+                if re.match(r"^\s*fi\s*$", line):
+                    break
+                v2_lines.append(line)
+        v2_block = "\n".join(v2_lines)
+        if not v2_block or "unshare" not in v2_block or "--mount-proc" not in v2_block:
+            errors.append(
+                f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must run "
+                "unshare with --mount-proc"
+            )
+
+    return errors
+
+
 def _report(label: str, errors: list[str], ok_msg: str) -> int:
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
@@ -9496,6 +9635,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
     sub.add_parser("pc-updates-current")
+    sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
         "gate-baseline",
@@ -9895,6 +10035,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claude-where-line":
         errs, msg = check_claude_where_line(repo_root)
         return _report("claude-where-line", errs, msg)
+    if args.cmd == "pc-cdi-userns-proc":
+        return _report(
+            "pc-cdi-userns-proc",
+            check_pc_cdi_userns_proc(repo_root),
+            "pc CDI refresh env, pc_stack_doctor, and cpp:cert V2 --mount-proc probe aligned",
+        )
 
     return 1
 

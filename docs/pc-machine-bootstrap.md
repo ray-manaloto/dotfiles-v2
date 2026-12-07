@@ -31,7 +31,15 @@ is not alive; a reused PID does not pass. Containers that predate the labels are
 Remove one by hand only after its runner is idle and unregistered.
 The declarations leave service restarts explicit. NVIDIA supplies
 its refresh units with the toolkit package. Its settled CDI specification
-lives under `/run/cdi`.
+lives under `/run/cdi`, and [`nvidia-cdi-refresh.env`](../unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env)
+sets `NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=disable-device-node-modification` at
+`/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env` so `nvidia-cdi-hook` does not
+bind-mount `/nvct-params` over `/proc/driver/nvidia/params` (Linux denies `mount proc` in
+unprivileged user+PID namespaces—breaking `unshare --mount-proc` and `agy` terminal
+sandboxes—when `/proc` carries an overmount; `pc` has one GPU and D46 guests are
+host-equivalent). After deploying with `pc:apply-system --apply --allow-runner-change`,
+regenerate the live CDI spec with `sudo systemctl start nvidia-cdi-refresh.service` and
+verify with `mise run pc:doctor`.
 
 ## Dedicated toolchains runner
 

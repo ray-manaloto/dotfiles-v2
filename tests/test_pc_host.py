@@ -1456,3 +1456,104 @@ def test_pc_run_uses_ssh_for_a_non_default_host_even_on_pc(tmp_path: Path) -> No
         check=True,
     )
     assert result.stdout == "ssh -o BatchMode=yes -- other true\n"
+
+
+def test_doctor_rejects_cdi_proc_params_hook(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    spec = tmp_path / "nvidia.yaml"
+    spec.write_text(
+        "hooks:\n  - args:\n      - nvidia-cdi-hook\n      - disable-device-node-modification\n",
+        encoding="utf-8",
+    )
+
+    def fake_run(*args: str) -> subprocess.CompletedProcess[str]:
+        output = ""
+        if args[:2] == ("systemctl", "show"):
+            output = "LoadState=loaded\nUnitFileState=enabled\nActiveState=inactive\nResult=success\n"
+        elif args[0] == "nvidia-ctk":
+            output = "nvidia.com/gpu=all\n"
+        return subprocess.CompletedProcess(args, 0, stdout=output)
+
+    monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
+    monkeypatch.setattr(pc_stack_doctor, "Path", lambda _: spec)
+    monkeypatch.setattr(pc_stack_doctor.os.path, "lexists", lambda _: False)
+
+    with pytest.raises(ValueError, match="disable-device-node-modification"):
+        pc_stack_doctor.gpu_cdi()
+
+    spec.write_text(
+        "# disable-device-node-modification is skipped\nhooks:\n  - args:\n      - nvidia-cdi-hook\n      - update-ldcache\n",
+        encoding="utf-8",
+    )
+    assert "device spec match" in pc_stack_doctor.gpu_cdi()
+
+
+def _write_cdi_userns_repo(tmp_path: Path) -> Path:
+    mise_dir = tmp_path / "unix/home/.config/mise"
+    (mise_dir / "assets/pc").mkdir(parents=True)
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "docker/ubuntu/cpp-cert").mkdir(parents=True)
+    (mise_dir / "config.pc.toml").write_text(
+        '[bootstrap.directories."/etc/nvidia-container-toolkit"]\n'
+        'os = "linux"\n\n'
+        '[bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]\n'
+        'os = "linux"\n'
+        'source = "assets/pc/nvidia-cdi-refresh.env"\n',
+        encoding="utf-8",
+    )
+    (mise_dir / "assets/pc/nvidia-cdi-refresh.env").write_text(
+        "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=chmod,disable-device-node-modification\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tasks/py/pc_stack_doctor.py").write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    return "disable-device-node-modification"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "docker/ubuntu/cpp-cert/ubuntu-probes.sh").write_text(
+        "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
+    path = ROOT / "tasks/py/doctor_checks.py"
+    spec = importlib.util.spec_from_file_location("doctor_checks", path)
+    assert spec is not None and spec.loader is not None
+    doctor_checks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(doctor_checks)
+
+    repo = _write_cdi_userns_repo(tmp_path)
+    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
+
+    env_file = repo / "unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
+    env_file.write_text(
+        "# comment only\nNVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=chmod\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("nvidia-cdi-refresh.env" in e for e in errs)
+
+    env_file.write_text(
+        "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=disable-device-node-modification\n",
+        encoding="utf-8",
+    )
+    probes = repo / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
+    probes.write_text("if want V2; then\n  unshare -Ur id -u\nfi\n", encoding="utf-8")
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    probes.write_text(
+        "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
+        encoding="utf-8",
+    )
+    (repo / "unix/home/.config/mise/config.pc.toml").write_text(
+        "[bootstrap]\n", encoding="utf-8"
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any(
+        "/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env" in e for e in errs
+    )
