@@ -1,5 +1,7 @@
 # Handoff: stream-asset-commands
 
+`<scratch>` below means the lead scratch directory `~/dev/tmp` on the Mac host.
+
 Source: `<scratch>/lead-2026-11-30/retro-2026-12-06-queue-pr-prompts.md` (candidates 1-4).
 unblocks: none directly. It prevents a launched stream from running a broken command (#617 class).
 
