@@ -32,6 +32,23 @@ def test_hk_runs_the_only_full_suite_in_ci(workflow):
     assert not any("mise run py:test" in line for line in commands)
 
 
+@pytest.mark.parametrize(
+    ("workflow", "annotated"),
+    # The autofix verifier runs on pull_request_target against an unpushed patch in a
+    # subdirectory, so its annotations would not land on the PR's files.
+    [("ci.yml", True), ("openai-pr-autofix.yml", False)],
+)
+def test_hk_github_annotations_only_in_ci(workflow, annotated):
+    text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+    checks = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip().removeprefix("run: ").startswith("hk check --all")
+    ]
+    assert len(checks) == 1
+    assert ("--github-annotations" in checks[0]) is annotated
+
+
 def test_openai_review_runs_on_transition_from_draft():
     config = yaml.safe_load(
         (ROOT / ".github/workflows/openai-pr-review.yml").read_text()

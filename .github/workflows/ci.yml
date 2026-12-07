@@ -172,7 +172,9 @@ jobs:
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
-        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
+        # --github-annotations (hk 2.15.0+) turns findings into inline PR annotations
+        # and appends a job summary; local runs never pass it.
+        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml" --github-annotations
 
       - name: Run mise doctor project checks
         env:
