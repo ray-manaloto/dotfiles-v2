@@ -49,6 +49,14 @@
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-finish-coderabbit-status.md"
     },
     {
+      "slug": "pr-finish-error-refs",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-finish-error-refs.md"
+    },
+    {
+      "slug": "plan-errors-parser",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/plan-errors-parser.md"
+    },
+    {
       "slug": "pr-land-archive-reviews",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-land-archive-reviews.md"
     },
@@ -59,6 +67,10 @@
     {
       "slug": "vm-private-patterns-link",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/vm-private-patterns-link.md"
+    },
+    {
+      "slug": "agents-close",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/agents-close.md"
     },
     {
       "slug": "agents-launch-pin-handoff",
