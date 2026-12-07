@@ -58,6 +58,15 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   `DOTFILES_GH_TOKEN_OVERRIDE=1` and `GH_TOKEN` for that command. The guest Claude launcher requires
   the current mounted Claude login. Other commands can run while that login is unavailable.
   Per-project guests: [project-containers.md](project-containers.md).
+- `pinact` (hk's pinact step) is the second lease reader. It reads `GITHUB_TOKEN` only, and without one it
+  shares the 60 unauthenticated GitHub calls an hour of the whole pc address. `~/.config/agent-secrets/bin/pinact`
+  asks the gh wrapper for its token (`gh auth token`), sets `GITHUB_TOKEN` in the real pinact's environment only,
+  and refuses to run when that prints nothing. It asks with `DOTFILES_GH_REQUIRE_LEASE=1`, so the gh wrapper
+  never answers with the real gh's stored login: pinact runs on the lease (or an explicit
+  `DOTFILES_GH_TOKEN_OVERRIDE`) or not at all. The gh wrapper itself also refuses without a lease in any
+  configured guest (`MISE_ENV` naming `container` or `vm`, or `container=docker`). Container and VM configs declare
+  `[wrappers.pinact]` and exclude its shim, and the `config-hygiene` check fails when any wrapper in
+  `unix/home/.config/agent-secrets/bin` (except `claude`) lacks its `[dotfiles]` link, wrapper or shim exclusion.
 - `private-patterns` is linked from `~/.config/agents/private-patterns.txt`, the path leak gates read (for
   example knowledge-base-v2 `prototype/ship.py`). `container:sync` and `container:up` run
   `tasks/lib/link-private-patterns.sh` in the guest, so no login shell is needed: it creates a missing link,

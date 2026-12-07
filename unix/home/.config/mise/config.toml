@@ -280,6 +280,7 @@ exclude = ["*"]
 "~/.agents/review-standards.md" = { main_checkout = true }
 "~/.config/agent-secrets/bin/claude" = { main_checkout = true }
 "~/.config/agent-secrets/bin/gh" = { main_checkout = true }
+"~/.config/agent-secrets/bin/pinact" = { main_checkout = true }
 "~/.config/agent-secrets/env.sh" = { main_checkout = true }
 "~/.config/dcg/config.toml" = { main_checkout = true }
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
