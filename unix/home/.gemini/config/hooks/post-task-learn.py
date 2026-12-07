@@ -1072,11 +1072,15 @@ def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
             continue
         prog = Path(tok).name
         if prog == "env":
-            idx += 1
-            while idx < len(segment) and segment[idx].startswith("-"):
-                flag = segment[idx]
+            probe = idx + 1
+            is_info = False
+            while probe < len(segment) and segment[probe].startswith("-"):
+                flag = segment[probe]
                 if flag == "--":
-                    idx += 1
+                    probe += 1
+                    break
+                if flag in {"--help", "--version"}:
+                    is_info = True
                     break
                 if flag in {
                     "-u",
@@ -1085,10 +1089,13 @@ def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
                     "--chdir",
                     "-S",
                     "--split-string",
-                } and idx + 1 < len(segment):
-                    idx += 2
+                } and probe + 1 < len(segment):
+                    probe += 2
                     continue
-                idx += 1
+                probe += 1
+            if is_info:
+                break
+            idx = probe
             continue
         if prog == "time":
             idx += 1
@@ -1395,18 +1402,48 @@ def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
         if prog in {"sh", "bash", "zsh"}:
             i = 1
             has_c = False
+            has_n = False
             while i < len(stripped):
                 tok = stripped[i]
-                if tok == "--":
+                if tok in {"--", "-"}:
                     i += 1
                     break
-                if tok.startswith("-") and len(tok) > 1:
-                    if "c" in tok[1:]:
-                        has_c = True
+                if tok.startswith("--"):
+                    if tok in {
+                        "--help",
+                        "--version",
+                        "--dump-strings",
+                        "--dump-po-strings",
+                    }:
+                        has_c = False
+                        break
+                    if tok in {"--rcfile", "--init-file"}:
+                        i += 2 if i + 1 < len(stripped) else 1
+                        continue
                     i += 1
                     continue
+                if len(tok) > 1 and tok[0] in {"-", "+"}:
+                    prefix = tok[0]
+                    flags = tok[1:]
+                    if prefix == "-" and "D" in flags:
+                        has_c = False
+                        break
+                    if prefix == "-" and "c" in flags:
+                        has_c = True
+                    if prefix == "-" and "n" in flags:
+                        has_n = True
+                    elif prefix == "+" and "n" in flags:
+                        has_n = False
+                    i += 1
+                    for flag_ch in flags:
+                        if flag_ch in {"o", "O"} and i < len(stripped):
+                            opt_val = stripped[i]
+                            if flag_ch == "o" and opt_val == "noexec":
+                                has_n = prefix == "-"
+                            i += 1
+                    continue
                 break
-            if has_c and i < len(stripped):
+            if has_c and not has_n and i < len(stripped):
                 inner_cmd = stripped[i]
         if inner_cmd is not None:
             inner_segs = _split_cmd_segments(inner_cmd, _depth=_depth + 1)
@@ -1595,14 +1632,21 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
         idx = 1
         while idx < len(stripped):
             tok = stripped[idx]
-            if tok in {"-c", "-m", "-h", "--help", "-V", "--version"}:
-                return False
             if tok == "--":
                 idx += 1
                 break
             if tok in _PYTHON_VALUE_FLAGS and idx + 1 < len(stripped):
                 idx += 2
                 continue
+            if tok.startswith(("-W", "-X")):
+                idx += 1
+                continue
+            if tok in {"-h", "--help", "-V", "--version"} or (
+                tok.startswith("-")
+                and not tok.startswith("--")
+                and any(ch in tok[1:] for ch in ("c", "m", "h", "V"))
+            ):
+                return False
             if tok.startswith("-"):
                 idx += 1
                 continue
