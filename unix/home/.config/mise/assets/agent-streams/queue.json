@@ -83,6 +83,142 @@
     {
       "slug": "retro-diag-research-and-find",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/retro-diag-research-and-find.md"
+    },
+    {
+      "slug": "receipt-input-hash",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/receipt-input-hash.md"
+    },
+    {
+      "slug": "decisions-findable",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/decisions-findable.md"
+    },
+    {
+      "slug": "sensitive-output-relay",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/sensitive-output-relay.md"
+    },
+    {
+      "slug": "rollout-steps",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/rollout-steps.md"
+    },
+    {
+      "slug": "sync-run-guard",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/sync-run-guard.md"
+    },
+    {
+      "slug": "land-refusal-visibility",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/land-refusal-visibility.md"
+    },
+    {
+      "slug": "ready-means-finishable",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ready-means-finishable.md"
+    },
+    {
+      "slug": "harness-config-drift",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/harness-config-drift.md"
+    },
+    {
+      "slug": "mac-build-disk-guard",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/mac-build-disk-guard.md"
+    },
+    {
+      "slug": "ready-table-cached",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ready-table-cached.md"
+    },
+    {
+      "slug": "ci-flake-sweep",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ci-flake-sweep.md"
+    },
+    {
+      "slug": "roster-check",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/roster-check.md"
+    },
+    {
+      "slug": "harness-snapshot-real-host-fixture",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/harness-snapshot-real-host-fixture.md"
+    },
+    {
+      "slug": "trusted-base-all-repos",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/trusted-base-all-repos.md"
+    },
+    {
+      "slug": "project-template",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/project-template.md"
+    },
+    {
+      "slug": "guest-capability-parity",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-capability-parity.md"
+    },
+    {
+      "slug": "pytest-latency-egm",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pytest-latency-egm.md"
+    },
+    {
+      "slug": "scheduled-jobs-mise-managed",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/scheduled-jobs-mise-managed.md"
+    },
+    {
+      "slug": "last30days-launch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/last30days-launch.md"
+    },
+    {
+      "slug": "pc-unattended-boot",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pc-unattended-boot.md"
+    },
+    {
+      "slug": "deps-bulk-mise-pins",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-mise-pins.md"
+    },
+    {
+      "slug": "deps-bulk-publish-error",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-publish-error.md"
+    },
+    {
+      "slug": "monit-drift",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/monit-drift.md"
+    },
+    {
+      "slug": "shepherd-messaging-wording",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/shepherd-messaging-wording.md"
+    },
+    {
+      "slug": "lead-agent-guard",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/lead-agent-guard.md"
+    },
+    {
+      "slug": "pr-ship-gates-host-routing",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-ship-gates-host-routing.md"
+    },
+    {
+      "slug": "test-diet-batches-0-2",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/test-diet-batches-0-2.md"
+    },
+    {
+      "slug": "pr-finish-ordering-test-paths",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-finish-ordering-test-paths.md"
+    },
+    {
+      "slug": "land-post-doctor-plan-id",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/land-post-doctor-plan-id.md"
+    },
+    {
+      "slug": "pc-update-resume",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pc-update-resume.md"
+    },
+    {
+      "slug": "worktree-audit-classify",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/worktree-audit-classify.md"
+    },
+    {
+      "slug": "retro-ledger-sync",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/retro-ledger-sync.md"
+    },
+    {
+      "slug": "mac-cpu-hogs",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/mac-cpu-hogs.md"
+    },
+    {
+      "slug": "apt-mirror-pull-auth",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/apt-mirror-pull-auth.md"
     }
   ]
 }
