@@ -94,6 +94,9 @@ RECEIPT_FILENAME = "agy-code-review-receipt.json"
 VERIFY_STATE_FILENAME = ".agy-verify-gate-state.json"
 MAX_STORED_RECEIPTS = 32
 RECEIPT_LOCK_TIMEOUT_S = 30.0
+# Hook runs get 10 s in hooks.json; give up on the lock first so PreToolUse denies
+# instead of agy killing the hook on timeout and running the tool call.
+HOOK_RECEIPT_LOCK_TIMEOUT_S = 6.0
 RECEIPT_LOCK_POLL_S = 0.05
 MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
@@ -3166,14 +3169,23 @@ def _run_hook(payload: dict[str, Any], event: str = "auto") -> dict[str, Any]:
 
 
 def _process_stdin_text(raw_stdin: str, event: str = "auto") -> dict[str, Any]:
-    fallback = {} if event == "stop" else _allow()
+    # PreToolUse fails closed (agy runs the tool call when the hook errors); Stop
+    # keeps {} so a bad payload cannot trap the session.
+    if not raw_stdin.strip():
+        return {} if event == "stop" else _allow()
     try:
         payload = json.loads(raw_stdin)
     except (json.JSONDecodeError, ValueError):
-        return fallback
+        return _bad_payload(event, "hook payload is not valid JSON")
     if not isinstance(payload, dict):
-        return fallback
+        return _bad_payload(event, "hook payload must be a JSON object")
     return _run_hook(payload, event=event)
+
+
+def _bad_payload(event: str, detail: str) -> dict[str, Any]:
+    return (
+        {} if event == "stop" else _deny(f"Blocked by agy-code-review-guard: {detail}")
+    )
 
 
 def _check_hooks_json(path: Path) -> None:
@@ -3418,7 +3430,12 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
         "I implemented the draft, but pytest failed and I am blocked."
     )
     assert _unquote_truncated('"app.py"') == "app.py"
-    assert _process_stdin_text("{bad json", event="pre-tool-use") == _allow()
+    assert (
+        _process_stdin_text("{bad json", event="pre-tool-use").get("decision") == "deny"
+    )
+    assert _process_stdin_text("{bad json").get("decision") == "deny"
+    assert _process_stdin_text("[]", event="pre-tool-use").get("decision") == "deny"
+    assert _process_stdin_text("", event="pre-tool-use") == _allow()
     assert _process_stdin_text("{bad json", event="stop") == {}
     sample_ts, sample_ns = _now_ns_pair()
     assert NANOSECOND_TIMESTAMP_RE.match(sample_ts) is not None
@@ -3599,13 +3616,16 @@ def main() -> int:
         sys.stdout.write(json.dumps({"ok": True, **res}) + "\n")
         return 0
 
-    raw = sys.stdin.read()
+    global RECEIPT_LOCK_TIMEOUT_S
+    RECEIPT_LOCK_TIMEOUT_S = HOOK_RECEIPT_LOCK_TIMEOUT_S
     try:
-        result = _process_stdin_text(raw, event=args.event)
+        result = _process_stdin_text(sys.stdin.read(), event=args.event)
     except RuntimeError as exc:
         # e.g. the bounded receipt-lock wait expired: say why, never a traceback (PreToolUse denies; Stop allows on purpose so a session cannot be trapped)
         sys.stderr.write(f"{exc}\n")
         result = {} if args.event == "stop" else _deny(str(exc))
+    except Exception as exc:  # agy fails open on a crash, so deny instead
+        result = _bad_payload(args.event, f"guard error ({type(exc).__name__})")
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 
