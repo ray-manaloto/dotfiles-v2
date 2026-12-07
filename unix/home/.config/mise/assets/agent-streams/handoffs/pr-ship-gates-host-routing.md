@@ -4,7 +4,7 @@ unblocks: none
 
 ## Why
 
-Owner: shepherd prioritises work by mac/pc hardware, runners and parallelism. Today pr:ship and its local gates always run on the caller host under gate:slot (task-agent-brief section 4; gate:pc is an extra pytest run, not a replacement). With the Mac saturated (73% sys) two READY-grade PRs (#595, receipt-input-hash) can't ship while pc has capacity. Lead agreed 2026-12-06.
+Owner: shepherd prioritises work by mac/pc hardware, runners and parallelism. Today pr:ship and its local gates always run on the caller host under gate:slot (task-agent-brief section 4; gate:pc is an extra pytest run, not a replacement; #630 `pr:reship` now unblocks already-gated heads). With the Mac saturated (73% sys) two READY-grade PRs (#595, receipt-input-hash) can't ship while pc has capacity. Lead agreed 2026-12-06.
 
 ## Scope
 
@@ -14,7 +14,7 @@ Owner: shepherd prioritises work by mac/pc hardware, runners and parallelism. To
 
 ## Constraints
 
-Touches the launcher, pr_finish.py and possibly hk.pkl: serialise AFTER sanctioned-shim-shrink and the #603 settings work; no overlapping stream. D103: same rules on both hosts, host is a mechanism with one owner and one check, not a policy. Receipt-trust change is security-relevant: Stage 1/2 must cover how pc's result is authenticated (no copied credentials, bundle by SHA).
+Touches the launcher, pr_finish.py and possibly hk.pkl: serialise AFTER overlapping `pr_finish.py` / launcher streams (such as `ready-means-finishable` or `held-reship-visibility`; `sanctioned-shim-shrink` #610 already merged, and #603 is a pending owner-decision issue, not a queued stream); no overlapping stream. D103: same rules on both hosts, host is a mechanism with one owner and one check, not a policy. Receipt-trust change is security-relevant: Stage 1/2 must cover how pc's result is authenticated (no copied credentials, bundle by SHA).
 
 ## Order
 

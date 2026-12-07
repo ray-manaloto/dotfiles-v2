@@ -44,7 +44,7 @@ Not verified:
 1. Wait for the shepherd's release message (owner WIP cap of 3, Mac load was ~350). Run no gates or tests before that.
 2. `git -C <worktree> fetch origin`, merge `origin/main` if it moved (never rebase), and check whether `wt/pc-unattended-boot` has merged; the preflight code guards a missing script, so either order works.
 3. `cd <worktree> && MISE_YES=1 mise run gate:pc </dev/null` on the committed head; require exit 0 (rerun once if only the unrelated `test_pc_runner_stop` timing flake fails).
-4. Stage 1 round 3: one read-only general-purpose Agent reviewer on `git diff origin/main...HEAD`, focused on `git diff 1214385a..HEAD` minus the merge. Fix every critical, high, medium finding, commit, re-review. Then regenerate `stage1.md` (`python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <sha> --review-report <path>`, keep the research array and verification_altitude already filled), and run `--record`.
+4. Stage 1 round 3: one read-only general-purpose Agent reviewer on `git diff origin/main...HEAD`, focused on `git diff 1214385a..HEAD` minus the merge. Fix every critical, high, medium finding, commit, re-review. Because `.planning/2026-12-06-pc-update-resume/reviews/stage1.md` already exists, generate the template without overwriting (`python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <sha>` to stdout or pass a new file path — `--review-report <existing>` fails with `file already exists`), keep the research array and `verification_altitude` already filled, and run `--record`.
 5. Stage 2: `--verify --run "<command>" --proof "<observed>"` with absolute paths; a suitable run is the targeted test file plus the wrapper tests, which can fail.
 6. `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit (stage files by name; commit messages end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`).
 7. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "fix(pc-update): relaunch agents after the reboot, wait for the network, gate the reboot on the unattended-boot preflight" --body-file <file> </dev/null`; PR body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Stop at READY; the lead merges with `pr:finish`.
@@ -63,9 +63,9 @@ Not verified:
 ## Gotchas learned
 
 - A Mac under load makes `gate:slot` wait (it gives up after 30 minutes, exit 75); `gate:pc` runs on pc and does not need the Mac lane.
-- `py:test` runs the whole suite; use `gate:slot -- uv run --offline --locked pytest ...` for a targeted run.
+- `py:test` forwards targeted file args (`mise run py:test tests/test_pc_update.py`) into `local_gate_receipt.py suite` inside `gate:slot` (`mise.toml:50`, `docs/shipping/review-and-receipts.md:49`), or run `mise run gate:slot -- uv run --offline --locked pytest ...`.
 - dcg blocks pipelines into `ssh ... 'cmd | tail'` and very large heredocs: write scripts with the Write tool and run `bash <file>`. Never `rm` on pc (`mise run pc:trash`).
-- Herdr agent tabs are launched with `herdr-app do tab.new ... --argv [...]`; typing into an old zsh tab with `hc send` wraps text in a tag and breaks.
+- Stream agent tabs follow `docs/agent-streams.md` (`agents:launch`); general Herdr agent tabs are launched with `herdr-app do tab.new ... --argv [...]`; typing into an old zsh tab with `hc send` wraps text in a tag and breaks.
 - ctx7 was out of quota during research; recorded as `failed` in the Stage 1 draft.
 
 ## Suggested skills

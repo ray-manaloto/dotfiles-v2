@@ -2,8 +2,8 @@
 
 unblocks: none
 
-Source: the lead's 2026-12-06 retro on the App permission scope. Read it first; the numbers below follow it.
-Sequence: after guest-resource-provisioning merges (#611, merged); it shares that stream's declared permission set. It stays small and does not grow guest:probe.
+Source: the lead's 2026-12-06 retro (`~/dev/tmp/lead-2026-11-30/retro-2026-12-06-app-permission-scope.md`). Read it first; the numbers below follow it.
+Sequence: #611 already merged (`tasks/py/guest_lease_permissions.py`), while item 1 below depends on `decisions-findable` (`tasks/py/decisions_log_check.py` has no external cited-id gate yet — serialize after `decisions-findable` merges or add only the standalone `github-app-permissions` decision validation). It stays small and does not grow `guest:probe`.
 
 ## Why
 
@@ -12,19 +12,19 @@ The lead widened the GitHub App's permissions beyond the owner's stated scope, a
 ## Scope
 
 1. `unix/home/.config/mise/assets/github-app-permissions.json`, `$schema`'d (public Draft 2020-12 header), one entry per permission: `{name, level, decision_id}`. Each `decision_id` must resolve in `docs/decisions/decisions-log.md`; reuse the cited-id gate from decisions-findable.
-2. A decisions-log row for the App permission set, quoting the owner's verbatim answers:
-   - "Approve, fold into current PR (Recommended)" for checks and commit statuses;
-   - "Yes, add actions=read too (Recommended)" for actions;
-   - issues read from the earlier secret and permissions request.
-3. Doctor online row `github-app-permissions`: the live App permissions and the installation's permissions must equal the file.
+2. A decisions-log row for the App permission set. Retrieve exact verbatim owner quotes (`decisions_log_check.py:138-143` rejects paraphrased/derived quotes) from `~/dev/tmp/lead-2026-11-30/retro-2026-12-06-app-permission-scope.md`, `docs/decisions/`, or `agentsview` for:
+   - `"Approve, fold into current PR (Recommended)"` for checks and commit statuses;
+   - `"Yes, add actions=read too (Recommended)"` for actions;
+   - verbatim owner quote/source for `contents`, `pull_requests`, `workflows`, and `issues` (do not guess or paraphrase if missing; surface via question to lead/owner per Boundaries below).
+3. Doctor online row `github-app-permissions`: reconcile with `#611`'s `tasks/py/guest_lease_permissions.py` (`mise.toml:327` static, `tasks/doctor/online:235` live), which already adds `IMPLICIT = {"metadata"}` to the 7 keys in `unix/home/.config/fnox/agents.toml:50-58` (= 8 live permissions). Explicitly choose and document one source of truth (either 7 declared entries + `IMPLICIT = {"metadata"}` matching `guest_lease_permissions.py`, or 8 entries including `metadata` and reusing/subsuming `guest-lease-permissions live`) so the live App permissions and installation permissions agree with the file.
    - An extra live permission is red ("granted without a recorded decision").
    - A missing one is red, with the review-request URL.
-4. Offline doctor-project half: every `[leases.gh-*.permissions]` key is a subset of the file. This is the same declared set as guest-lease-permissions, one source.
+4. Offline doctor-project half: every `[leases.gh-*.permissions]` key is a subset of the file (one shared source with `guest-lease-permissions`).
 5. Docs: a short section in the harness or lease docs saying the file is the only place a permission is added, and the order (decision row, PR, then live grant).
 
 ## Red first
 
-On today's main there is no file and the live set has 8 permissions with no decision ids. The online row must be red on main's state and green only after the file, the decision row and the live set agree. A unit test with a fake live listing covers extra, missing and equal.
+On today's main there is no `github-app-permissions.json` file (though `tasks/py/guest_lease_permissions.py` checks the 7 fnox lease keys + implicit `metadata` = 8 live permissions without decision IDs). The online row must be red on main's state and green only after the file, the decision row, and the live set agree. A unit test with a fake live listing covers extra, missing, and equal.
 
 ## Boundaries
 

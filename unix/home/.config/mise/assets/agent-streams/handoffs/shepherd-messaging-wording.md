@@ -1,4 +1,4 @@
-# Handoff: shepherd-messaging-wording (wave 2 #9, docs only)
+# Handoff: shepherd-messaging-wording (wave 2 #9, wording change; non-doc under `agy-code-review-guard` because it edits `unix/home/.agents/AGENTS.md`)
 
 unblocks: none
 
@@ -17,10 +17,9 @@ Add one sentence to the "Agent communication" bullet of `unix/home/.agents/AGENT
 
 1. Hold until the shepherd releases a slot (owner WIP cap 3; Mac load high). Do not run gates or pr:ship before then.
 2. Confirm gate result for HEAD (re-run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` in the worktree if the earlier run did not complete).
-3. Stage 1 review and Stage 2 receipts per task-agent-brief (docs-only: `local` used plus one-line other routes), then `git fetch origin` and merge `origin/main` if it moved (never rebase), redo receipts for the new HEAD.
-4. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "docs(agents): shepherd may SendMessage any live peer" --body-file <file> </dev/null`; PR body ends with the Claude Code footer; commit trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
-5. Wait for the PR with `gh event listen`, never sleep-poll.
-6. Send the PR number and head sha to the shepherd via `SendMessage`, then stop; the lead merges.
+3. Stage 1 review and Stage 2 receipts per `task-agent-brief` (`unix/home/.agents/AGENTS.md` is not excluded by `_is_doc_path` in `agy-code-review-guard.py:63-81`, so full Stage 1/2 receipts and OpenAI review still apply, with `local` used plus one-line other routes), then `git fetch origin` and merge `origin/main` if it moved (never rebase), redo receipts for the new HEAD.
+4. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "docs(agents): shepherd may SendMessage any live peer" --body-file <file> </dev/null` (note `pr:ship` already runs `gh event listen` to wait for checks); PR body ends with the Claude Code footer; commit trailer `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`.
+5. Send the PR number and head sha to the shepherd via `SendMessage`, then stop; the lead merges.
 
 ## Suggested skills
 

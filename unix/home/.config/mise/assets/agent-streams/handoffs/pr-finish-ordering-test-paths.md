@@ -5,7 +5,7 @@ unblocks: none
 Date: 2026-12-06. From: lead (accepted under the stop rule), queued by shepherd. Priority: P3, tiny.
 Finding (OpenAI advisory, low): tests/test_pr_finish.py:551. The ordering test splits the log on whitespace, so a checkout path containing spaces breaks it.
 Fix: parse the log by its real field structure (or shlex / a delimiter) instead of str.split(); add a case with a spaced path (tmp_path / "dir with spaces"). Red first.
-Gates: gate:pc, then pr:ship. Start after #610 merges; batch with another small PR if one is open.
+Gates: `mise run gate:slot -- mise run pr:ship-gates`, then `~/.local/bin/dotfiles-sanctioned --slot pr:ship` (#610 is already merged; runs as its own queued stream, separate from `land-post-doctor-plan-id` unless re-queued).
 
 ## Scope add 2026-12-06 (lead): CodeRabbit minors on #610 (merged under the 2-round stop rule)
 

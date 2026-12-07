@@ -2,8 +2,7 @@
 
 unblocks: none
 
-Date: 2026-12-06. From: lead (retro). To: shepherd. Priority: P2, tiny. Batch it with pr-finish-ordering-test-paths
-(same pr tooling area).
+Date: 2026-12-06. From: lead (retro). To: shepherd. Priority: P2, tiny. Queued as its own stream in `queue.json` (separate worktree from `pr-finish-ordering-test-paths` per `docs/agent-streams.md`).
 
 ## Owner request (verbatim)
 
@@ -28,7 +27,7 @@ Date: 2026-12-06. From: lead (retro). To: shepherd. Priority: P2, tiny. Batch it
 - Moving the doctor after worktree removal would need a shipkit ordering change and isn't required. Don't do it.
 - Test: the land-post test runs with PLAN_ID set to a plan absent from main and asserts that no pwf-worktree-plan FAIL
   reaches the land output. Red first.
-Gates: gate:pc; pr:ship; the lead merges.
+Gates: `mise run gate:slot -- mise run pr:ship-gates`, then `~/.local/bin/dotfiles-sanctioned --slot pr:ship`; the lead merges.
 
 ## Scope add (lead, 2026-12-06 ~19:10; retro-2026-12-06-lead-session-1910.md item 5)
 
