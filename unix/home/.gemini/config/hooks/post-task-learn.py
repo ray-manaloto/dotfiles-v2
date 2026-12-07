@@ -62,10 +62,20 @@ TASK_FLAG_VALUE_ARGS = frozenset(
         "-j",
         "--jobs",
         "--profiles",
+        "-o",
+        "--output",
+        "--prefix",
+        "--pr",
+        "--issue",
+        "--comment-id",
+        "--workflow",
+        "--ref",
+        "-f",
+        "--field",
     }
 )
 _SHELL_SEPARATORS = frozenset({";", "|", "||", "&&", "&", "\n"})
-_SHELL_PUNCT_CHARS = frozenset(";|&()\n")
+_MISE_SUPPRESS_FLAGS = frozenset({"-n"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 WORKTREE_RM_RE = re.compile(
     r"\bmise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+worktree:rm\b([^\n;&|]*)"
@@ -981,24 +991,103 @@ def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
     return segment[idx:]
 
 
+def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
+    """Tokenize shell command preserving quote/escape provenance for operators."""
+    tokens: list[tuple[str, bool]] = []
+    buf: list[str] = []
+    in_token = False
+    i = 0
+    n = len(command)
+
+    def _flush() -> None:
+        nonlocal in_token
+        if in_token:
+            tokens.append(("".join(buf), False))
+            buf.clear()
+            in_token = False
+
+    while i < n:
+        ch = command[i]
+        if ch in " \t\r":
+            _flush()
+            i += 1
+        elif ch == "\n":
+            _flush()
+            tokens.append(("\n", True))
+            i += 1
+        elif ch == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            buf.append(command[i + 1 : end])
+            in_token = True
+            i = end + 1
+        elif ch == '"':
+            in_token = True
+            i += 1
+            while i < n and command[i] != '"':
+                c = command[i]
+                if c == "\\":
+                    if i + 1 >= n:
+                        return None
+                    nxt = command[i + 1]
+                    if nxt == "\n":
+                        i += 2
+                        continue
+                    if nxt in {'"', "\\", "$", "`"}:
+                        buf.append(nxt)
+                    else:
+                        buf.append(c)
+                        buf.append(nxt)
+                    i += 2
+                else:
+                    buf.append(c)
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+        elif ch == "\\":
+            if i + 1 >= n:
+                _flush()
+                break
+            nxt = command[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            buf.append(nxt)
+            in_token = True
+            i += 2
+        elif ch in ";|&()":
+            if ch == "&" and in_token and buf and buf[-1] in {">", "<"}:
+                buf.append("&")
+                i += 1
+                continue
+            _flush()
+            two = command[i : i + 2]
+            if two in {"&&", "||"}:
+                tokens.append((two, True))
+                i += 2
+            else:
+                tokens.append((ch, True))
+                i += 1
+        else:
+            buf.append(ch)
+            in_token = True
+            i += 1
+
+    _flush()
+    return tokens
+
+
 def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&()\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    try:
-        tokens = list(lexer)
-    except ValueError:
+    scanned = _scan_shell_tokens(command)
+    if scanned is None:
         return []
 
     raw_segments: list[list[str]] = []
     cur: list[str] = []
-    for tok in tokens:
-        if tok == "&" and cur and cur[-1].endswith((">", "<")):
-            cur.append(tok)
-            continue
-        if tok in _SHELL_SEPARATORS or (
-            tok and all(ch in _SHELL_PUNCT_CHARS for ch in tok)
-        ):
+    for tok, is_op in scanned:
+        if is_op and (tok in _SHELL_SEPARATORS or tok in {"(", ")"}):
             if cur:
                 raw_segments.append(cur)
                 cur = []
@@ -1040,7 +1129,10 @@ def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
     return segments
 
 
-def _has_help_or_dry_run(tokens: list[str]) -> bool:
+def _has_help_or_dry_run(
+    tokens: list[str], extra_flags: frozenset[str] = frozenset()
+) -> bool:
+    suppress = {"--dry-run", "--help", "-h"} | extra_flags
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
@@ -1049,10 +1141,43 @@ def _has_help_or_dry_run(tokens: list[str]) -> bool:
         if tok in TASK_FLAG_VALUE_ARGS and idx + 1 < len(tokens):
             idx += 2
             continue
-        if tok in {"--dry-run", "--help", "-h"}:
+        if tok in suppress:
             return True
         idx += 1
     return False
+
+
+def _first_positional_after_flags(
+    tokens: list[str], value_flags: frozenset[str] = TASK_FLAG_VALUE_ARGS
+) -> tuple[int, str] | None:
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            return None
+        if tok in value_flags and idx + 1 < len(tokens):
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return idx, tok
+    return None
+
+
+def _split_mise_task_groups(tokens: list[str]) -> list[list[str]]:
+    groups: list[list[str]] = []
+    cur: list[str] = []
+    for tok in tokens:
+        if tok == ":::":
+            if cur:
+                groups.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        groups.append(cur)
+    return groups
 
 
 def _segment_is_tracked_task(segment: list[str]) -> bool:
@@ -1061,15 +1186,8 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
         return False
     prog = Path(stripped[0]).name
     if prog == "dotfiles-sanctioned":
-        task = next(
-            (
-                tok
-                for tok in stripped[1:]
-                if tok != "--slot" and not tok.startswith("-")
-            ),
-            None,
-        )
-        if task not in SANCTIONED_TRACKED_TASKS:
+        found = _first_positional_after_flags(stripped[1:])
+        if found is None or found[1] not in SANCTIONED_TRACKED_TASKS:
             return False
         return not _has_help_or_dry_run(stripped[1:])
     if prog == "mise":
@@ -1082,19 +1200,42 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
             if tok in TASK_FLAG_VALUE_ARGS and idx + 1 < len(stripped):
                 idx += 2
                 continue
+            if tok in {"--help", "-h", "--dry-run", "-n"}:
+                return False
             if tok.startswith("-"):
                 idx += 1
                 continue
             return False
         if idx >= len(stripped):
             return False
-        if _has_help_or_dry_run(stripped[idx:]):
+        groups = _split_mise_task_groups(stripped[idx:])
+        if not groups:
             return False
-        task = next((tok for tok in stripped[idx:] if not tok.startswith("-")), None)
-        if task == "gate:slot" and "--" in stripped[idx:]:
-            slot_end = stripped.index("--", idx)
-            return _segment_is_tracked_task(stripped[slot_end + 1 :])
-        return task in MISE_TRACKED_TASKS
+        first_pre_dash = (
+            groups[0][: groups[0].index("--")] if "--" in groups[0] else groups[0]
+        )
+        first_pos = _first_positional_after_flags(first_pre_dash)
+        leading_opts = (
+            first_pre_dash[: first_pos[0]] if first_pos is not None else first_pre_dash
+        )
+        if _has_help_or_dry_run(leading_opts, _MISE_SUPPRESS_FLAGS):
+            return False
+        for group in groups:
+            dash = group.index("--") if "--" in group else None
+            pre_dash = group[:dash] if dash is not None else group
+            found = _first_positional_after_flags(pre_dash)
+            if found is None:
+                continue
+            task = found[1]
+            if task == "gate:slot" and dash is not None:
+                if _segment_is_tracked_task(group[dash + 1 :]):
+                    return True
+                continue
+            if task in MISE_TRACKED_TASKS and not _has_help_or_dry_run(
+                pre_dash, _MISE_SUPPRESS_FLAGS
+            ):
+                return True
+        return False
     return False
 
 
