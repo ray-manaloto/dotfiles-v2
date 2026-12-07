@@ -5,12 +5,13 @@
 # one reads the lease at each call and hands it to the real pinact in its environment only: never argv, never an
 # export a long-lived shell or agent would keep. The lease logic stays in one place, the gh wrapper next to this
 # file: `gh auth token` prints the lease that wrapper resolved (including its DOTFILES_GH_TOKEN_OVERRIDE rule).
+# DOTFILES_GH_REQUIRE_LEASE=1 makes that wrapper refuse instead of printing the real gh's stored login.
 _as_gh="${HOME}/.config/agent-secrets/bin/gh"
 if [ ! -x "${_as_gh}" ]; then
 	echo "pinact: guest gh wrapper missing at ${_as_gh}" >&2
 	exit 127
 fi
-if ! _as_tok="$("${_as_gh}" auth token 2>/dev/null)" || [ -z "${_as_tok}" ]; then
+if ! _as_tok="$(DOTFILES_GH_REQUIRE_LEASE=1 "${_as_gh}" auth token 2>/dev/null)" || [ -z "${_as_tok}" ]; then
 	echo "pinact: guest GitHub lease unavailable (gh auth token failed); refusing an unauthenticated run" >&2
 	exit 1
 fi

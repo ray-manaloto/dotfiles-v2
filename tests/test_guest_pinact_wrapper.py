@@ -104,6 +104,30 @@ def test_pinact_wrapper_refuses_to_run_without_a_lease(tmp_path: Path) -> None:
     assert not out.exists(), "pinact must not run unauthenticated"
 
 
+def test_pinact_wrapper_never_runs_on_a_stored_gh_login(tmp_path: Path) -> None:
+    """No lease mount and no guest marker: gh's own login must not reach pinact."""
+    env, out = _harness(tmp_path, tmp_path / "unused")
+    del env["AGENT_SECRETS_DIR"]
+    gh = Path(env["HOME"]) / ".config/agent-secrets/bin/gh"
+    gh.write_text(
+        gh.read_text().replace(
+            "/Volumes/My Shared Files/agent-secrets", str(tmp_path / "default-vm")
+        )
+    )
+    # The real gh has a stored login: `gh auth token` prints it when GH_TOKEN is unset.
+    _write_executable(
+        tmp_path / "real/gh",
+        '#!/bin/sh\n[ "$*" = "auth token" ] && printf %s "${GH_TOKEN:-stored-login}"\n',
+    )
+
+    result = subprocess.run(
+        ["pinact", "run"], env=env, text=True, capture_output=True, check=False
+    )
+    assert result.returncode == 1
+    assert "lease unavailable" in result.stderr
+    assert not out.exists(), "pinact must not run on gh's stored login"
+
+
 @pytest.mark.parametrize(
     ("layer", "old", "new", "expected"),
     [
