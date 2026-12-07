@@ -87,3 +87,9 @@ Interactive answers (AskUserQuestion) in the C++-ready plan grilling, one per de
 > Park, except cpp-core bulk (Recommended)
 
 Source: owner's interactive answers of 2026-12-06, relayed by the lead. Only the option labels are the owner's selection; the option text and the readings in the decisions-log rows are inferred.
+
+## 2026-12-07 (D131)
+
+> Also action SHAs
+
+Source: owner's pick in Claude Duet, 2026-12-07, for how much the apt-mirror pin ignores on Renovate bumps. Only the option label is the owner's selection; the option text and the reading in the decisions-log row are inferred.

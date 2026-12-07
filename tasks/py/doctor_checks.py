@@ -1879,10 +1879,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "29a840ce7d7d9e69244745afd4e459b0dcc8657d8b2ddf9f6fc71da1318db620"
+    "30966d9ab75546cd2ca6d5a11357463f3c30d6c53080d0ed5188a957426f838c"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
+    "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
 )
 
 
@@ -1953,14 +1953,24 @@ def _run_instructions(body: str) -> list[str]:
     return runs
 
 
-# A Renovate-managed mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step) is masked
-# before hashing, so a routine mise bump does not trip apt-mirror-pin's review gate; every
-# other byte stays pinned. Renovate cannot recompute this digest (it is no datasource
-# value, and the Mend-hosted app runs no postUpgradeTasks).
+# Renovate-managed values are masked before hashing, so a routine bump does not trip
+# apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
+# and an action's commit SHA with its version comment (D131). Every other byte stays pinned.
+# Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
+# runs no postUpgradeTasks).
 _DIGEST_MASKS = (
+    # A Renovate mise bump in a mise-action step: only a calendar version passes.
     (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
+    ),
+    # A Renovate action bump (D131): the commit SHA and its version comment change, while the action
+    # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
+    (
+        re.compile(
+            r"^(\s+(?:-\s+)?uses:\s*[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@)[0-9a-f]{40}(?:\s+#.*)?$"
+        ),
+        r"\1<sha>",
     ),
 )
 
