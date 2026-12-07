@@ -21,5 +21,5 @@ Red first, from today's real state:
 
 - #607: PR ac8faf21, local 779cfb4b, so `reship-needed`.
 - #595: stale advisory at 9f979b4f, and reply "Fixed in 42c9406f" is local-only, so `reship-needed`.
-- #617 at 6af9a6e3: `finishable`.
+- a READY PR whose head matches the worktree HEAD, with receipts and answered threads at that head: `finishable` (build a fixture; do not depend on a live PR).
 Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges. Serialise with held-reship-visibility and ready-means-finishable (all touch pr_finish.py). Build the shared helper once.

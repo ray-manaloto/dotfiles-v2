@@ -1,6 +1,6 @@
 # Handoff: reship-batch (one agent, sequential) (shepherd, 2026-12-06; lead ruling "reship-batch accepted")
 
-Priority: queue position 5 (before trusted-base-all-repos). Needs the owner's typed launch line (I do not self-launch). One agent works these one after another, each its own PR, never in parallel:
+Priority: finishable-now work ranks above goal-ranked streams (queue order is in queue.json). One agent works these one after another, each its own PR, never in parallel:
 
 1. #607 vm:rc (wt/vm-rc, MERGEABLE). 2. #608 container:trash (wt/container-trash, MERGEABLE; then pc purge 17GB is the lead's step). 3. #595 pc-timer-health (wt/pc-timer-health) with worktree receipt-input-hash (wt/receipt-input-hash). 4. pc-update-resume (wt/pc-update-resume, no PR yet; gate:pc was green at 622396bc before the head moved). 5. #433 sync-harness-parity (wt/sync-harness-parity) and 6. #440 freshness-gate (wt/freshness-gate; 22 commits, last "test(doctor-canaries)...").
 Why: the Mac pr:ship hold on 1-4 expired when sanctioned-shim-shrink #610 merged (22872388). #433 and #440 are CLEAN and updated today but have no READY report and no live owner (lead, seen).

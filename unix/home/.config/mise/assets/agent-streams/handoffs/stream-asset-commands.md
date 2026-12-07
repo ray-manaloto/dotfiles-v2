@@ -10,7 +10,7 @@ Do:
    - Fail when the task is unknown (`mise tasks ls --json --all`, aliases included).
    - Fail when the task's `usage_spec` has an arg with `double_dash: required` and the cited invocation has neither `-- <cmd>` nor a command-less flag from an explicit table (gate:slot: `--status`, `--grant`, `--revoke`).
    - Print `path:line` and the corrected form.
-   - Prototype: `/private/tmp/claude-501/s/996800666208/scratchpad/probe_taskrefs.py`. On the #617 tree it reports exactly one hit, `prompts/guest-firstrun-zero-touch.md:3`.
+   - Prototype: a throwaway scanner (rebuild it as the check). On the #617 tree it reports exactly one hit, `prompts/guest-firstrun-zero-touch.md:3`.
    - Unit-test the parser in `tests/test_gates.py` (red first, with that line as the fixture).
 2. **hk step** running that row on pre-commit for those paths.
 3. **hk grep step `stream-asset-no-lock-delete`.** Fail when a prompt or handoff tells an agent to `trash`, `rm` or `unlink` a `*.lock` file.

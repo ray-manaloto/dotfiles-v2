@@ -1,5 +1,7 @@
 # Handoff: guest-tool-state (C++-ready (a) and (b) for proj-cpp-core and proj-shipkit)
 
+`<scratch>` below means the shepherd scratch directory `~/dev/tmp` on the Mac host.
+
 ## Current state
 
 - Worktree: <worktree dotfiles-v2-guest-tool-state>
