@@ -54,3 +54,36 @@ def test_state_reads_the_file_claude_config_dir_points_at(tmp_path) -> None:
     assert (
         _state(tmp_path, {}, config_dir=True) == "onboarding=missing\ntrust=missing\n"
     )
+
+
+ENV_SH = REPO_ROOT / "unix/home/.config/mise/assets/container/dotfiles-v2-env.sh"
+
+
+def _trusted(root: str | None) -> list[str]:
+    env = {"PATH": os.defpath, "HOME": "/nonexistent"}
+    if root is not None:
+        env["DOTFILES_V2_ROOT"] = root
+    out = subprocess.run(
+        ["sh", "-c", f'. "{ENV_SH}" && printf %s "$MISE_TRUSTED_CONFIG_PATHS"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return out.split(":")
+
+
+def test_login_shell_trust_keeps_workspace_beside_a_root_override() -> None:
+    # /workspace stays trusted when DOTFILES_V2_ROOT points elsewhere; /project is the one addition (D127 work).
+    for root, extra in (
+        (None, []),
+        ("/workspace", []),
+        ("/srv/dotfiles", ["/srv/dotfiles"]),
+    ):
+        paths = _trusted(root)
+        assert set(paths) == {
+            "/workspace",
+            "/project",
+            "/home/dev/.config/mise",
+            *extra,
+        }, (root, paths)

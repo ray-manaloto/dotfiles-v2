@@ -73,7 +73,13 @@ export SHELL=/bin/sh
 export ZT_S="$S" ZT_BIN="$BIN"
 # shellcheck disable=SC2016 # expands in script's $SHELL, from ZT_S and ZT_BIN
 LAUNCH='stty rows 50 cols 140; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ZT_S" CLAUDE_CONFIG_DIR="$ZT_S/.claude" XDG_CONFIG_HOME="$ZT_S/.config" XDG_DATA_HOME="$ZT_S/.local/share" XDG_STATE_HOME="$ZT_S/.local/state" XDG_CACHE_HOME="$ZT_S/.cache" TERM=xterm-256color DISABLE_AUTOUPDATER=1 "$ZT_BIN"'
-launch() { (sleep "$SECS") | timeout "$((SECS + 3))" script -q -c "$LAUNCH" /dev/null 2>&1 | strip >"$1"; }
+# `script -e` returns claude's own status; it is kept apart from the normalization. The capture ends by timeout
+# (124) or a clean exit; any other status is a crash after (or before) the banner.
+launch() {
+	(sleep "$SECS") | timeout "$((SECS + 3))" script -q -e -c "$LAUNCH" /dev/null >"$1.raw" 2>&1
+	echo "${PIPESTATUS[1]}" >"$1.rc"
+	strip <"$1.raw" >"$1"
+}
 launch "$S/screen1.txt"
 launch "$S/screen2.txt"
 verdict=GREEN
@@ -93,6 +99,14 @@ for n in 1 2; do
 		verdict=RED
 		echo "launch $n: no REPL banner"
 	fi
+	rc=$(cat "$S/screen$n.txt.rc")
+	case "$rc" in
+	0 | 124) ;;
+	*)
+		verdict=RED
+		echo "launch $n: exited $rc"
+		;;
+	esac
 done
 echo "VERDICT=$verdict"
 echo "-- leak check: any mention of live state in scratch claude debug?"

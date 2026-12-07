@@ -16,13 +16,39 @@ ARCHIVE = "/tmp/zt-probe.Ab12Cd34"
 # Records each ssh argv (one line per call), drains stdin, and answers the archive upload with a mktemp path.
 FAKE_SSH = f"""#!/bin/sh
 printf '%s\\n' "$*" >>"$SSH_LOG"
-cat >/dev/null
+case "$*" in *"bash -s"*) cat >"$SSH_LOG.driver" ;; *) cat >/dev/null ;; esac
 case "$*" in *mktemp*) printf '%s\\n' '{ARCHIVE}' ;; esac
 """
+DRIVER = "unix/home/.config/mise/assets/container/firstrun-probe-guest.sh"
+
+
+def _git(repo, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+         "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo), *args],
+        env={**os.environ, "HK": "0"}, capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def _scratch_repo(tmp_path):
+    """A throwaway repo: commit 1 has no unix/home; commit 2 commits a driver; the working tree then edits it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "README").write_text("x\n")
+    _git(repo, "add", "README")
+    _git(repo, "commit", "-q", "-m", "no home")
+    driver = repo / DRIVER
+    driver.parent.mkdir(parents=True)
+    driver.write_text("echo committed-driver\n")
+    _git(repo, "add", DRIVER)
+    _git(repo, "commit", "-q", "-m", "driver")
+    driver.write_text("echo dirty-driver\n")
+    return repo
 
 
 def _run_task(
-    tmp_path, project: str, ref: str = "HEAD"
+    tmp_path, project: str, ref: str = "HEAD", cwd=REPO_ROOT
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -39,7 +65,7 @@ def _run_task(
     }
     proc = subprocess.run(
         ["bash", str(TASK)],
-        cwd=REPO_ROOT,
+        cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
@@ -82,10 +108,28 @@ def test_valid_project_uses_a_per_run_archive_and_removes_it(tmp_path) -> None:
 
 def test_failed_archive_still_removes_the_guest_file(tmp_path) -> None:
     # The path is allocated and the cleanup armed before streaming, so a failing git archive leaves nothing.
-    proc, calls = _run_task(tmp_path, "ray-manaloto/cpp-core", ref="no-such-ref")
+    repo = _scratch_repo(tmp_path)
+    no_home = _git(repo, "rev-parse", "HEAD~1")
+    proc, calls = _run_task(tmp_path, "ray-manaloto/cpp-core", ref=no_home, cwd=repo)
     assert proc.returncode != 0
     assert calls and "rm -f" in calls[-1] and ARCHIVE in calls[-1], calls
     assert not any("ZT_PROBE_TAR" in call for call in calls)
+
+
+def test_unknown_ref_stops_before_any_ssh(tmp_path) -> None:
+    proc, calls = _run_task(tmp_path, "ray-manaloto/cpp-core", ref="no-such-ref")
+    assert proc.returncode != 0
+    assert calls == []
+
+
+def test_driver_comes_from_a_committed_revision_and_is_reported(tmp_path) -> None:
+    # Red and green runs use one committed driver, never the working tree, and say which revisions ran.
+    repo = _scratch_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, _ = _run_task(tmp_path, "ray-manaloto/cpp-core", cwd=repo)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "ssh.log.driver").read_text() == "echo committed-driver\n"
+    assert f"driver={head} config={head}" in proc.stdout
 
 
 def _run_guest(tmp_path, keep: bool) -> subprocess.CompletedProcess:
@@ -183,6 +227,18 @@ def test_prompt_after_line_24_is_still_caught(tmp_path) -> None:
     proc, _ = _run_launch(tmp_path, body)
     assert "launch 1: interstitial present" in proc.stdout, proc.stdout
     assert "VERDICT=RED" in proc.stdout
+
+
+def test_launcher_crash_after_the_banner_is_red(tmp_path) -> None:
+    # `script -e` returns claude's status; a crash after the banner is RED, the capture timeout (124) is not.
+    proc, _ = _run_launch(tmp_path, '#!/bin/sh\necho "Claude Code"\nexit 3\n')
+    assert "launch 1: exited 3" in proc.stdout, proc.stdout
+    assert "VERDICT=RED" in proc.stdout
+
+
+def test_capture_timeout_is_not_a_crash(tmp_path) -> None:
+    proc, _ = _run_launch(tmp_path, '#!/bin/sh\necho "Claude Code"\nexit 124\n')
+    assert "exited" not in proc.stdout, proc.stdout
 
 
 def test_prompt_past_column_150_is_still_caught(tmp_path) -> None:

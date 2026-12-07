@@ -2,6 +2,7 @@
 #MISE description="Prove a ref's managed config gives a project guest a first Claude launch with no interstitial prompt (scratch HOME, env -i, nothing live is touched)"
 #USAGE flag "-p --project <project>" default="ray-manaloto/cpp-core" help="ray-manaloto/<repo> for its project guest proj-<repo> on pc"
 #USAGE flag "--ref <ref>" default="HEAD" help="Git ref whose unix/home is applied in the scratch HOME (origin/main shows the red state)"
+#USAGE flag "--driver <rev>" default="HEAD" help="Committed revision whose guest probe script runs (git show, never the working tree); keep it fixed across red and green runs"
 #USAGE flag "--keep" help="Keep the guest's private scratch dir (printed as SCRATCH_LEFT) instead of removing it on exit"
 # The first-run loop behind docs/project-containers.md: it renders the ref's managed Claude config
 # (`mise dot apply`) and trust (`host:trust`) into a scratch HOME inside the guest, launches the guest's
@@ -25,6 +26,23 @@ repo="$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
 guest="proj-${repo}"
 root="$(git rev-parse --show-toplevel)"
 cd "${root}"
+# Both revisions are committed and resolved up front: the config under test (--ref) and the guest driver
+# (--driver, read with git show, never the working tree), so a red run and a green run use one driver.
+driver="${usage_driver:-HEAD}"
+config_sha="$(git rev-parse --verify --quiet "${ref}^{commit}")" || {
+	echo "container:firstrun-probe: --ref '${ref}' is not a commit" >&2
+	exit 1
+}
+driver_sha="$(git rev-parse --verify --quiet "${driver}^{commit}")" || {
+	echo "container:firstrun-probe: --driver '${driver}' is not a commit" >&2
+	exit 1
+}
+driver_path=unix/home/.config/mise/assets/container/firstrun-probe-guest.sh
+git cat-file -e "${driver_sha}:${driver_path}" 2>/dev/null || {
+	echo "container:firstrun-probe: --driver ${driver_sha} has no ${driver_path}; pick a revision that has it" >&2
+	exit 1
+}
+echo "container:firstrun-probe: driver=${driver_sha} config=${config_sha}"
 
 # One archive per run (mktemp in the guest), so concurrent probes never share one. The path is allocated and its
 # removal armed before anything streams into it, so a failing git archive or upload never leaves it behind.
@@ -35,6 +53,7 @@ if [[ ! ${archive} =~ ^/tmp/zt-probe\.[A-Za-z0-9]+$ ]]; then
 fi
 cleanup() { ssh -o BatchMode=yes pc "docker exec ${guest} rm -f ${archive}" </dev/null || true; }
 trap cleanup EXIT
-git archive --format=tar --prefix=home/ "${ref}:unix/home" |
+git archive --format=tar --prefix=home/ "${config_sha}:unix/home" |
 	ssh -o BatchMode=yes pc "docker exec -i ${guest} sh -c 'cat >${archive}'"
-ssh -o BatchMode=yes pc "docker exec -i -e ZT_PROBE_TAR=${archive} -e ZT_PROBE_KEEP=${keep} ${guest} bash -s" <unix/home/.config/mise/assets/container/firstrun-probe-guest.sh
+git show "${driver_sha}:${driver_path}" |
+	ssh -o BatchMode=yes pc "docker exec -i -e ZT_PROBE_TAR=${archive} -e ZT_PROBE_KEEP=${keep} ${guest} bash -s"
