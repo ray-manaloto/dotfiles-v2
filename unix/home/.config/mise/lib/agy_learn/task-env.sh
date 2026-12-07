@@ -1,0 +1,108 @@
+# shellcheck shell=bash
+# Shared by unix/home/.config/mise/tasks/learn/*: resolve lib_dir, repo_root,
+# venv_py, and the agy_learn runner without mutating read-only exports.
+# Sourced, not executed. Sets: lib_dir repo_root venv_py agy_learn_runner.
+# shellcheck disable=SC2034 # variables here are read by the sourcing task
+
+lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
+venv_py=""
+agy_learn_runner=()
+
+_agy_learn_dir_writable() {
+	local dir="$1"
+	[[ -d ${dir} ]] || return 1
+	if ((EUID == 0)); then
+		local mode=""
+		mode="$(stat -f '%Lp' "${dir}" 2>/dev/null || stat -c '%a' "${dir}" 2>/dev/null || true)"
+		[[ ${mode} =~ ^[0-7]+$ ]] || return 1
+		if ((8#${mode} & 8#222)); then
+			return 0
+		fi
+		return 1
+	fi
+	[[ -w ${dir} ]]
+}
+
+_agy_learn_venv_for_dir() {
+	local raw_dir="${1:-}" resolved_dir="" toplevel="" common_dir="" common_root=""
+	[[ -n ${raw_dir} && -d ${raw_dir} ]] || return 1
+	resolved_dir="$(cd "${raw_dir}" 2>/dev/null && pwd -P)" || return 1
+	if [[ -f "${resolved_dir}/.venv/bin/python" && -x "${resolved_dir}/.venv/bin/python" ]]; then
+		venv_py="${resolved_dir}/.venv/bin/python"
+		return 0
+	fi
+	if command -v git >/dev/null 2>&1; then
+		toplevel="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git -C "${resolved_dir}" rev-parse --show-toplevel 2>/dev/null || true)"
+		if [[ -n ${toplevel} && -f "${toplevel}/.venv/bin/python" && -x "${toplevel}/.venv/bin/python" ]]; then
+			venv_py="${toplevel}/.venv/bin/python"
+			return 0
+		fi
+		common_dir="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git -C "${resolved_dir}" rev-parse --git-common-dir 2>/dev/null || true)"
+		if [[ -n ${common_dir} ]]; then
+			if [[ ${common_dir} == /* ]]; then
+				common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+			else
+				common_root="$(cd "${resolved_dir}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+			fi
+			if [[ -n ${common_root} && -f "${common_root}/.venv/bin/python" && -x "${common_root}/.venv/bin/python" ]]; then
+				venv_py="${common_root}/.venv/bin/python"
+				return 0
+			fi
+		fi
+	fi
+	return 1
+}
+
+# Usage: agy_learn_init <task_name> <read-only|writable> [read_only_msg] [extra_repo_dir...]
+agy_learn_init() {
+	local task_name="$1"
+	local mode="$2"
+	local ro_msg=""
+	shift 2
+	if (($# > 0)); then
+		ro_msg="$1"
+		shift
+	fi
+
+	case "${mode}" in
+	read-only | writable) ;;
+	*)
+		printf 'agy-learn %s: internal error: unknown mode %q\n' "${task_name}" "${mode}" >&2
+		exit 1
+		;;
+	esac
+
+	venv_py=""
+	agy_learn_runner=()
+
+	local candidate=""
+	for candidate in "${repo_root}" "$@" "${DOTFILES_CALLER_DIR:-}"; do
+		if [[ -n ${candidate} ]] && _agy_learn_venv_for_dir "${candidate}"; then
+			break
+		fi
+	done
+
+	if [[ -n ${venv_py} ]]; then
+		agy_learn_runner=("${venv_py}")
+		return 0
+	fi
+
+	if [[ ${mode} == "read-only" ]]; then
+		if [[ -n ${ro_msg} ]]; then
+			printf '%s\n' "${ro_msg}" >&2
+		else
+			printf "agy-learn %s: missing .venv/bin/python; run 'mise deps uv' (refusing to mutate disk in read-only %s)\n" \
+				"${task_name}" "${task_name}" >&2
+		fi
+		exit 1
+	fi
+
+	if [[ -n ${DOTFILES_TRUSTED_ROOT:-} ]] || ! _agy_learn_dir_writable "${repo_root}" || [[ ! -f "${repo_root}/pyproject.toml" ]]; then
+		printf "agy-learn %s: missing .venv/bin/python in repo, caller, or common checkout; refusing uv run --project against read-only or trusted root %s (run 'mise deps uv' in the checkout)\n" \
+			"${task_name}" "${repo_root}" >&2
+		exit 1
+	fi
+
+	agy_learn_runner=(uv run --project "${repo_root}" --offline --locked --no-dev --quiet python)
+}
