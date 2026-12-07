@@ -197,8 +197,8 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
 - **Tool backends:** `unix/home/.config/mise/config.toml` and `config.container.toml` include
   `"pipx"` in `enable_backends` so `pipx:cpplint` and similar project linters resolve cleanly.
 - **Ship identity and project shims:** `tasks/pr/ship` forwards `--author-email` (defaulting under
-  a GitHub App lease from `git config user.email` or line 2 of `git-identity` so `shipkit pr ship`
-  avoids `GET /user` HTTP 403), pins any mise-shim `gh` for draft promotion, and unsets
+  a GitHub App lease from non-bot `git config user.email`, never falling back to the App `[bot]`
+  address in `git-identity`, which GitHub rejects on merge), pins any mise-shim `gh` for draft promotion, and unsets
   `MISE_IGNORED_CONFIG_PATHS` and `MISE_TRUSTED_CONFIG_PATHS` immediately before `exec "${shipkit_bin}" pr ship`
   so `hk check --all` shims resolve project tools under `[settings].trusted_config_paths` (where
   `config.container.toml` repeats the base roots alongside `/workspace` and `/project`, and mise shares
@@ -211,7 +211,8 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.
 - **Verification:** `mise -C mise/doctor doctor project` runs `guest-ship-route` across every
   registered `dotfiles-v2` and `proj-*` container on `pc` (`launcher`, `tools`, `gh_wrapper`, `gh`,
-  `lease_repo`, `identity`, `settings`, `land`, and write permissions in `unix/home/.config/fnox/agents.toml`).
+  `lease_repo`, non-bot `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
+  assigned `gh-<repo>` write permissions in `unix/home/.config/fnox/agents.toml`).
 - **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish` under the owner
   identity (`gh pr merge --match-head-commit <READY sha> --author-email ...`); a GitHub App
   installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).

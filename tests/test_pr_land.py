@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 import tomllib
 import types
 from pathlib import Path
@@ -929,7 +930,7 @@ def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env
             "raise SystemExit(ns['main']())\n"
         )
         return subprocess.run(
-            ["/usr/bin/python3", "-I", "-c", script],
+            [sys.executable, "-I", "-c", script],
             cwd=tmp_path,
             env=minimal_env,
             capture_output=True,

@@ -75,17 +75,12 @@ if [[ -z ${author_email} ]]; then
 		fi
 	done
 	if [[ -n ${lease_dir} ]]; then
-		# Prefer managed git user.email (owner noreply, required for host pr:finish merge hints)
-		# over git-identity line 2 (the App [bot] noreply fallback, which GitHub rejects on merge).
-		if email="$(git config --get user.email 2>/dev/null)" && [[ ${email} == *@users.noreply.github.com && ${email} != *[[:space:]]* ]]; then
+		# Auto-default --author-email from managed git user.email (owner noreply, required for host
+		# pr:finish merge hints). Never fall back to git-identity line 2 or accept App [bot] emails:
+		# agents:secrets-write populates git-identity with [bot]@users.noreply.github.com, which
+		# GitHub rejects on merge. Leave author_email unset if no owner noreply email is configured.
+		if email="$(git config --get user.email 2>/dev/null)" && [[ ${email} == ?*@users.noreply.github.com && ${email} != *"[bot]"* && ${email} != *[[:space:]]* ]]; then
 			author_email="${email}"
-		elif [[ -f "${lease_dir}/git-identity" && ! -L "${lease_dir}/git-identity" && -r "${lease_dir}/git-identity" ]]; then
-			email=""
-			if { IFS= read -r _ && { IFS= read -r email || [[ -n ${email} ]]; }; } <"${lease_dir}/git-identity"; then
-				if [[ ${email} == *@users.noreply.github.com && ${email} != *[[:space:]]* ]]; then
-					author_email="${email}"
-				fi
-			fi
 		fi
 	fi
 fi
@@ -153,9 +148,11 @@ if [[ -n ${DOTFILES_RESHIP_HEAD:-} && $(git rev-parse HEAD) != "${DOTFILES_RESHI
 	printf '%s\n' "pr:ship: refused: HEAD is $(git rev-parse --short=8 HEAD), not the ${DOTFILES_RESHIP_HEAD:0:8} pr:reship validated; run pr:reship again" >&2
 	exit 2
 fi
-# Trusted-export lookups (shipkit_bin, receipts, draft gh) are complete. Drop both
-# MISE_IGNORED_CONFIG_PATHS and MISE_TRUSTED_CONFIG_PATHS so shipkit's local gates
-# (`hk check --all`) can read caller config, [settings].trusted_config_paths, and project shims
-# (e.g. cpplint, gersemi) in repositories that do not wrap hk with local_gate_receipt.py.
+# Trusted-export lookups (shipkit_bin, receipts, and DOTFILES_DRAFT_GH) are already resolved,
+# and post-exec shipkit invokes only repo-scoped gate commands (discover_mise_hook, run_local_gates,
+# and git push pre-push hk hooks). Drop MISE_IGNORED_CONFIG_PATHS and MISE_TRUSTED_CONFIG_PATHS
+# immediately before execing shipkit so those repo-judging subprocesses can read caller config,
+# [settings].trusted_config_paths, and project shims (e.g. cpplint, gersemi) even in repos
+# without a local_gate_receipt.py wrapper.
 unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

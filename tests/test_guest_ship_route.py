@@ -10,6 +10,7 @@ import importlib.util
 import os
 import runpy
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -22,14 +23,24 @@ lease_write = DOCTOR["lease_write"]
 AGENTS = {
     "leases": {
         "gh-core": {
+            "type": "github-app",
             "repositories": ["core"],
             "permissions": {"contents": "write", "pull_requests": "write"},
         },
-        "gh-ro": {"repositories": ["ro"], "permissions": {"contents": "read"}},
+        "gh-ro": {
+            "type": "github-app",
+            "repositories": ["ro"],
+            "permissions": {"contents": "read"},
+        },
+        "gh-other-write": {
+            "type": "github-app",
+            "repositories": ["ro"],
+            "permissions": {"contents": "write", "pull_requests": "write"},
+        },
     }
 }
 GREEN = (
-    "repo=o/core\n"
+    "repo=ray-manaloto/core\n"
     "launcher=ok\n"
     "tools=ok\n"
     "gh_wrapper=ok\n"
@@ -38,6 +49,7 @@ GREEN = (
     "identity=ok\n"
     "settings=ok\n"
     "land=ok\n"
+    "lease_sidecar=ok\n"
 )
 
 
@@ -80,12 +92,26 @@ def test_identity_settings_and_land_failures_are_named() -> None:
 
 
 def test_lease_must_cover_repo_with_write() -> None:
-    assert lease_write("o/core", AGENTS)
-    assert not lease_write("o/ro", AGENTS)
-    assert not lease_write("o/other", AGENTS)
-    problems = judge(GREEN.replace("o/core", "o/ro"), AGENTS)
+    assert lease_write("ray-manaloto/core", AGENTS)
+    assert not lease_write("other-org/core", AGENTS)
+    assert not lease_write("ray-manaloto/ro", AGENTS)
+    assert not lease_write("ray-manaloto/other", AGENTS)
+    problems = judge(GREEN.replace("ray-manaloto/core", "ray-manaloto/ro"), AGENTS)
     assert problems == [
-        "agents.toml grants no contents and pull_requests write lease for o/ro"
+        "agents.toml grants no contents and pull_requests write lease for ray-manaloto/ro"
+    ]
+    mismatch = judge(GREEN, AGENTS, reg_repo="ray-manaloto/other")
+    assert mismatch == [
+        "checkout origin ray-manaloto/core does not match registered repo ray-manaloto/other",
+        "agents.toml grants no contents and pull_requests write lease for ray-manaloto/other",
+    ]
+    bad_sidecar = judge(
+        GREEN.replace("lease_sidecar=ok", "lease_sidecar=fail:lease-mismatch"),
+        AGENTS,
+        reg_repo="ray-manaloto/core",
+    )
+    assert bad_sidecar == [
+        "mounted lease permissions sidecar invalid (fail:lease-mismatch)"
     ]
 
 
@@ -96,7 +122,7 @@ def test_lease_repo_and_gh_auth_failures_are_named() -> None:
     problems = judge(report, AGENTS)
     assert problems == [
         "`gh auth status` fails",
-        "the GitHub lease does not cover o/core (lookup-failed)",
+        "the GitHub lease does not cover ray-manaloto/core (lookup-failed)",
     ]
 
 
@@ -193,71 +219,74 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         "HK": "0",
     }
 
+    def _run_ship(env: dict[str, str]) -> tuple[list[str], str, str, str]:
+        for path in (
+            recorded_argv,
+            recorded_ignored,
+            recorded_trusted,
+            recorded_draft_gh,
+        ):
+            path.unlink(missing_ok=True)
+        proc = subprocess.run(
+            ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        for path in (
+            recorded_argv,
+            recorded_ignored,
+            recorded_trusted,
+            recorded_draft_gh,
+        ):
+            assert path.exists(), f"missing fresh capture: {path}"
+        return (
+            recorded_argv.read_text(encoding="utf-8").splitlines(),
+            recorded_ignored.read_text(encoding="utf-8").strip(),
+            recorded_trusted.read_text(encoding="utf-8").strip(),
+            recorded_draft_gh.read_text(encoding="utf-8").strip(),
+        )
+
     # Case 1: under guest lease, defaults --author-email from git config noreply, resolves shim gh, unsets mise path overrides
-    proc = subprocess.run(
-        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
-        cwd=work,
-        env=base_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    argv = recorded_argv.read_text(encoding="utf-8").splitlines()
+    argv, ignored_val, trusted_val, draft_gh_val = _run_ship(base_env)
     assert "--author-email" in argv
     assert (
         argv[argv.index("--author-email") + 1]
         == "1428022+sortakool@users.noreply.github.com"
     )
-    assert recorded_ignored.read_text(encoding="utf-8").strip() == "__UNSET__"
-    assert recorded_trusted.read_text(encoding="utf-8").strip() == "__UNSET__"
-    assert recorded_draft_gh.read_text(encoding="utf-8").strip() == str(real_gh)
+    assert ignored_val == "__UNSET__"
+    assert trusted_val == "__UNSET__"
+    assert draft_gh_val == str(real_gh)
 
     # Case 2: explicit --author-email (usage_author_email) wins over git config
-    proc2 = subprocess.run(
-        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
-        cwd=work,
-        env={**base_env, "usage_author_email": "custom@users.noreply.github.com"},
-        capture_output=True,
-        text=True,
-        check=False,
+    argv2, _, _, _ = _run_ship(
+        {**base_env, "usage_author_email": "custom@users.noreply.github.com"}
     )
-    assert proc2.returncode == 0, proc2.stdout + proc2.stderr
-    argv2 = recorded_argv.read_text(encoding="utf-8").splitlines()
     assert argv2[argv2.index("--author-email") + 1] == "custom@users.noreply.github.com"
 
-    # Case 3: non-noreply git config under guest lease falls back to git-identity line 2
+    # Case 3: non-noreply git config under guest lease leaves --author-email unset (never falls back to [bot] git-identity)
     subprocess.run(
         [*git, "config", "user.email", "dev@example.com"], env=git_env, check=True
     )
-    proc3 = subprocess.run(
-        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
-        cwd=work,
-        env=base_env,
-        capture_output=True,
-        text=True,
-        check=False,
+    argv3, _, _, _ = _run_ship(base_env)
+    assert "--author-email" not in argv3
+
+    # Case 3b: [bot] noreply in git config is also rejected (GitHub rejects it on merge)
+    subprocess.run(
+        [*git, "config", "user.email", "999+bot[bot]@users.noreply.github.com"],
+        env=git_env,
+        check=True,
     )
-    assert proc3.returncode == 0, proc3.stdout + proc3.stderr
-    argv3 = recorded_argv.read_text(encoding="utf-8").splitlines()
-    assert (
-        argv3[argv3.index("--author-email") + 1]
-        == "999+bot[bot]@users.noreply.github.com"
-    )
+    argv3b, _, _, _ = _run_ship(base_env)
+    assert "--author-email" not in argv3b
 
     # Case 4: without any lease mount, --author-email is not auto-added
     no_lease = tmp_path / "no-lease"
     no_lease.mkdir()
-    proc4 = subprocess.run(
-        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
-        cwd=work,
-        env={**base_env, "AGENT_SECRETS_DIR": str(no_lease)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc4.returncode == 0, proc4.stdout + proc4.stderr
-    argv4 = recorded_argv.read_text(encoding="utf-8").splitlines()
+    argv4, _, _, _ = _run_ship({**base_env, "AGENT_SECRETS_DIR": str(no_lease)})
     assert "--author-email" not in argv4
 
     # Case 5: a non-mise guest gh wrapper is preserved unchanged as DOTFILES_DRAFT_GH
@@ -266,16 +295,127 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     guest_gh = wrapper_bin / "gh"
     guest_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     guest_gh.chmod(0o755)
-    proc5 = subprocess.run(
-        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
-        cwd=work,
-        env={**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"},
+    _, _, _, draft_gh_val5 = _run_ship(
+        {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
+    )
+    assert draft_gh_val5 == str(guest_gh)
+
+
+def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
+    """PROBE requires exact JSON list membership in trusted_config_paths and non-bot git user.email."""
+    work = tmp_path / "project"
+    work.mkdir()
+    git = ["git", "-C", str(work)]
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "HK": "0",
+    }
+    subprocess.run([*git, "init", "-q", "-b", "wt/demo"], env=git_env, check=True)
+    subprocess.run(
+        [*git, "remote", "add", "origin", "https://github.com/ray-manaloto/demo.git"],
+        env=git_env,
+        check=True,
+    )
+
+    home = tmp_path / "home"
+    home.mkdir()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "python3").symlink_to(sys.executable)
+    shipkit = bindir / "shipkit"
+    shipkit.write_text(
+        "#!/bin/sh\necho '--author-email --allow-docs-only-skips'\n", encoding="utf-8"
+    )
+    shipkit.chmod(0o755)
+
+    trusted_json = tmp_path / "trusted.json"
+    (bindir / "mise").write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '*"settings get enable_backends"*) echo \'["core", "pipx"]\' ;;\n'
+        f'*"settings get trusted_config_paths"*) cat "{trusted_json}" ;;\n'
+        '*"trust --show"*) echo "trusted" ;;\n'
+        f'*"which shipkit"*) echo "{shipkit}" ;;\n'
+        "*) exit 0 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    (bindir / "mise").chmod(0o755)
+
+    script = DOCTOR["PROBE"].replace("repo_dir=/project", f"repo_dir={work}", 1)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "SETTINGS_CHECK": "print('ok')",
+        "LEASE_FRESH_CHECK": "raise SystemExit(0)",
+        "JSON_LIST_HAS": DOCTOR["JSON_LIST_HAS"],
+        "LEASE_SIDECAR_CHECK": "print('ok')",
+        "LAUNCHER_ENV_CHECK": "print('ok')",
+    }
+
+    # Substring trap: "<work>-old" must NOT satisfy "<work>", and [bot]/non-noreply user.email must fail identity
+    trusted_json.write_text(f'["{work}-old"]\n', encoding="utf-8")
+    subprocess.run(
+        [*git, "config", "user.email", "999+bot[bot]@users.noreply.github.com"],
+        env=git_env,
+        check=True,
+    )
+    p_bad = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            script,
+            "guest-ship-route",
+            "proj-demo",
+            "ray-manaloto/demo",
+        ],
+        env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert proc5.returncode == 0, proc5.stdout + proc5.stderr
-    assert recorded_draft_gh.read_text(encoding="utf-8").strip() == str(guest_gh)
+    assert p_bad.returncode == 0, p_bad.stderr
+    facts_bad = dict(
+        line.split("=", 1) for line in p_bad.stdout.splitlines() if "=" in line
+    )
+    assert f"trusted_config_paths:{work}" in facts_bad["tools"]
+    assert facts_bad["identity"] == "fail"
+
+    # Exact "<work>" membership + owner noreply user.email both pass
+    trusted_json.write_text(f'["{work}"]\n', encoding="utf-8")
+    subprocess.run(
+        [*git, "config", "user.email", "1428022+sortakool@users.noreply.github.com"],
+        env=git_env,
+        check=True,
+    )
+    p_ok = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            script,
+            "guest-ship-route",
+            "proj-demo",
+            "ray-manaloto/demo",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_ok.returncode == 0, p_ok.stderr
+    facts_ok = dict(
+        line.split("=", 1) for line in p_ok.stdout.splitlines() if "=" in line
+    )
+    assert f"trusted_config_paths:{work}" not in facts_ok["tools"]
+    assert facts_ok["identity"] == "ok"
 
 
 def test_judge_flags_launcher_env_and_missing_pipx_backend() -> None:
@@ -301,19 +441,32 @@ def test_main_flags_malformed_guest_name_and_skips_legacy_agents(
     monkeypatch.setitem(
         g,
         "output",
-        lambda cmd, timeout=60: "cpp-core-agents\nproj-Bad!\ndotfiles-v2\n",
+        lambda cmd, timeout=60: (
+            "cpp-core-agents\tok\tray-manaloto/cpp-core\n"
+            "proj-incomplete\tmissing-repo\t\n"
+            "proj-empty\tempty-repo\t\n"
+            "proj-Bad!\tok\tray-manaloto/bad\n"
+            "dotfiles-v2\tok\tray-manaloto/dotfiles-v2\n"
+        ),
     )
-    monkeypatch.setitem(
-        g, "inspect_guest", lambda name, agents, deadline=None: (name, [])
-    )
+    seen_reg: list[tuple[str, str]] = []
+
+    def _inspect(name: str, agents: dict, deadline=None, reg_repo: str = ""):
+        seen_reg.append((name, reg_repo))
+        return name, []
+
+    monkeypatch.setitem(g, "inspect_guest", _inspect)
 
     rc = main_fn()
     captured = capsys.readouterr().out
     assert rc == 1
+    assert "proj-incomplete: incomplete guest registration (missing-repo)" in captured
+    assert "proj-empty: incomplete guest registration (empty-repo)" in captured
     assert "proj-Bad!: invalid guest registration name" in captured
     assert "dotfiles-v2: ok" in captured
     assert "cpp-core-agents" not in captured
-    assert "guests=2 failing=1" in captured
+    assert seen_reg == [("dotfiles-v2", "ray-manaloto/dotfiles-v2")]
+    assert "guests=4 failing=3" in captured
 
 
 def test_judge_flags_land_repo_api_failure() -> None:
@@ -427,6 +580,7 @@ class _FakeAgents:
         lines = []
         for lease_name, lease in self._raw["leases"].items():
             lines.append(f"[leases.{lease_name}]")
+            lines.append(f'type = "{lease["type"]}"')
             repos = ", ".join(f'"{r}"' for r in lease["repositories"])
             lines.append(f"repositories = [{repos}]")
             lines.append(f"[leases.{lease_name}.permissions]")
