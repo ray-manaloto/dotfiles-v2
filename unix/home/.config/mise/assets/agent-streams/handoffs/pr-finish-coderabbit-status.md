@@ -4,7 +4,7 @@
 
 Source: `<scratch>/lead-2026-11-30/retro-2026-12-06-617-merge-gates.md` (candidates 1 print-only, 2, 4).
 Owner approval 2026-12-06 (verbatim): "yes, hand candidates 1 (print-only), 2, 3, 4, 5 and 7 to the shepherd as handoffs queued after queue PR 2".
-Policy: D3 stands. CodeRabbit is best effort; nothing here waits on it or refuses a merge because of it.
+Policy: D3 stands. CodeRabbit is best effort: missing, skipped, rate-limited, or walkthrough-only CodeRabbit output never delays or blocks a merge (and item 1's coverage line is print-only). Only an actionable CodeRabbit finding comment stays pending in `bot_comment_gate` until replied to or explicitly acknowledged (`--ack-comments`), matching `ready-means-finishable.md`.
 unblocks: none directly. It stops the lead from acking a rate-limit notice as a finding and puts review coverage on screen.
 
 Do:
