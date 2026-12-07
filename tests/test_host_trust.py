@@ -213,6 +213,50 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     assert boot < trust
 
 
+def test_container_up_phase2_links_private_patterns(tmp_path: Path) -> None:
+    """A fresh container:up guest gets the leak-gate link without waiting for a login shell."""
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "private-patterns").write_text("fixture-pattern\n")
+    func = (
+        _function_body(CONTAINER_UP.read_text(encoding="utf-8"), "run_phase2_bootstrap")
+        .replace("/workspace/unix/", f"{CONTAINER_UP.parents[2]}/unix/")
+        .replace("/workspace/tasks/", f"{CONTAINER_UP.parents[2]}/tasks/")
+        .replace("/run/agent-secrets", str(secrets))
+    )
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    fake_docker = tools / "fakedocker"
+    fake_docker.write_text('#!/bin/sh\nshift 4\nexec "$@"\n', encoding="utf-8")
+    fake_docker.chmod(0o755)
+    (tools / "mise").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (tools / "mise").chmod(0o755)
+    driver = tmp_path / "driver.sh"
+    driver.write_text(
+        f"#!/bin/bash\nset -euo pipefail\nguest_id=g\nrepo_url=https://example.invalid/r.git\n{func}\nrun_phase2_bootstrap {fake_docker}\n",
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["/bin/bash", str(driver)],
+        env={
+            **os.environ,
+            "PATH": f"{tools}:{os.environ['PATH']}",
+            "root": str(CONTAINER_UP.parents[2]),
+            "HOME": str(home),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stderr
+    link = home / ".config/agents/private-patterns.txt"
+    assert os.readlink(link) == str(secrets / "private-patterns")
+    assert "fixture-pattern" not in proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize(
     ("path", "needle"),
     [(VM_UP, "run -q host:trust"), (PC_SYNC, "run -q host:trust")],

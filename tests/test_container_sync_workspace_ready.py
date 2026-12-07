@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from proc_group import run_in_group
 
 REPO = Path(__file__).resolve().parents[1]
 SYNC = REPO / "tasks/container/sync"
+LINK_PATTERNS = REPO / "tasks/lib/link-private-patterns.sh"
 SCRIPT = re.compile(r"-c '\n(.*?)\n\t' bash ", re.S)
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -185,6 +187,8 @@ def _run(
     sha: str | None,
     not_a_repo: bool = False,
     has_sccache_task: bool = True,
+    secrets: Path | None = None,
+    prepare_home: Callable[[Path], None] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     ws = tmp_path / "workspace"
     home = tmp_path / "home"
@@ -202,6 +206,8 @@ def _run(
     config = home / ".config/mise"
     config.mkdir(parents=True)
     (config / "original").write_text("prior configuration")
+    if prepare_home:
+        prepare_home(home)
     env = {
         **os.environ,
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -261,7 +267,14 @@ def _run(
         (fake / "bootstrap-fails").write_text("")
     if sccache_fails:
         (fake / "sccache-fails").write_text("")
+    if LINK_PATTERNS.exists():
+        helper = ws / LINK_PATTERNS.relative_to(REPO)
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(LINK_PATTERNS, helper)
     script = _script().replace("/workspace", str(ws)).replace("/home/dev", str(home))
+    script = script.replace(
+        "/run/agent-secrets", str(secrets or tmp_path / "no-secrets")
+    )
     args = [
         "https://example.invalid/r.git",
         head if sha == "HEAD" else (sha or ""),
@@ -371,3 +384,55 @@ def test_non_git_workspace_with_global_origin_is_not_ready(tmp_path: Path) -> No
     assert proc.returncode != 0
     assert "stale bind-mount view" in proc.stderr
     assert not any(" bootstrap " in f" {c} " for c in calls)
+
+
+@pytest.mark.parametrize(
+    "state", ["absent", "correct", "stale", "dangling", "file", "undelivered"]
+)
+def test_sync_links_private_patterns_without_a_login_shell(
+    tmp_path: Path, state: str
+) -> None:
+    """Leak gates read ~/.config/agents/private-patterns.txt. Only a login shell (env.sh) created it,
+    so guests synced without one failed doctor agent-private-patterns. The sync itself must link it."""
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    delivered = secrets / "private-patterns"
+    if state != "undelivered":
+        delivered.write_text("fixture-pattern\n")
+        delivered.chmod(0o600)
+    link = tmp_path / "home/.config/agents/private-patterns.txt"
+    before: list[os.stat_result] = []
+
+    def prepare(home: Path) -> None:
+        if state in {"absent", "undelivered"}:
+            return
+        link.parent.mkdir(parents=True)
+        if state == "correct":
+            link.symlink_to(delivered)
+        elif state == "stale":
+            other = tmp_path / "other-patterns"
+            other.write_text("other\n")
+            link.symlink_to(other)
+        elif state == "dangling":
+            link.symlink_to(tmp_path / "gone")
+        else:
+            link.write_text("owner-file\n")
+        before.append(os.lstat(link))
+
+    proc, _ = _run(
+        tmp_path, stale_calls=0, sha="HEAD", secrets=secrets, prepare_home=prepare
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "fixture-pattern" not in proc.stdout + proc.stderr
+    if state == "undelivered":
+        assert not os.path.lexists(link)
+    elif state == "file":
+        assert not link.is_symlink() and link.read_text() == "owner-file\n"
+    else:
+        assert os.readlink(link) == str(delivered)
+    if state == "correct":
+        after = os.lstat(link)
+        assert (after.st_ino, after.st_mtime_ns) == (
+            before[0].st_ino,
+            before[0].st_mtime_ns,
+        )

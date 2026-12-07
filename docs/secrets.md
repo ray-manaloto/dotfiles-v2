@@ -59,8 +59,10 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   the current mounted Claude login. Other commands can run while that login is unavailable.
   Per-project guests: [project-containers.md](project-containers.md).
 - `private-patterns` is linked from `~/.config/agents/private-patterns.txt`, the path leak gates read (for
-  example knowledge-base-v2 `prototype/ship.py`). `env.sh` creates the link when the path is free and never
-  replaces a file or link already there. The user-level doctor check `agent-private-patterns` reports a link
+  example knowledge-base-v2 `prototype/ship.py`). `container:sync` and `container:up` run
+  `tasks/lib/link-private-patterns.sh` in the guest, so no login shell is needed: it creates a missing link,
+  leaves a correct one alone, replaces a stale or dangling one, and keeps a regular file. `env.sh` also creates
+  the link at login when the path is free. The user-level doctor check `agent-private-patterns` reports a link
   that is missing, points elsewhere, is not mode 600 or is empty, without reading the patterns.
 - `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
