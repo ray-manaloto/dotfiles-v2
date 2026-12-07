@@ -11,7 +11,7 @@ class DepsBulkFixupKind(StrEnum):
     MISE_PYPI_RELOCK = "mise_pypi_relock"
     HOST_MISE_FLOOR_PREFLIGHT = "host_mise_floor_preflight"
     LLVM_RELEASE_HASHES = "llvm_release_hashes"
-    LOCKSTEP_NOTE = "lockstep_note"
+    HK_BASELINE_PREFLIGHT = "hk_baseline_preflight"
     TAILSCALE_ASSET_CHECK = "tailscale_asset_check"
 
 

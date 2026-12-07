@@ -113,9 +113,9 @@ that require owner review.
   Dependency Dashboard (`dependencyDashboardApproval`). The `ubuntu:26.10` Docker tag
   is not rewritten: its rule only allows `NN.MM` tags.
 - `hk` is held on the dashboard: a new `hk` breaks knowledge-base-v2's `hk-pin-match`
-  doctor check and `GATE_INERT_BASELINE_HK`. Its PR already moves `[tools].hk` and the
-  `hk.pkl` `Builtins.pkl` package tag together (the preset's `hk` manager); approve it
-  only when knowledge-base-v2 can follow in lockstep.
+  doctor check and `GATE_INERT_BASELINE_HK`. Its PR moves `[tools].hk`; `hk.pkl` imports
+  `hk:/Builtins.pkl`, which has no version, so the preset's hk package manager finds nothing
+  here. Approve it only when knowledge-base-v2 can follow in lockstep.
 - Policy presets (`ray-manaloto/renovate-config` by the preset's own rule, and the
   `hk-config` commit pins in `hk.pkl`, which track a mutable `main` tip, by a local rule
   because their git-refs package name is a URL) also wait for dashboard approval and

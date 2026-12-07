@@ -1,10 +1,12 @@
-// hk-config v1.3.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v2.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// PRE-RELEASE PIN: this SHA is ray-manaloto/hk-config#29's head; re-pin to the v2.0.0 release commit once it merges.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/4aab2db426e8658674cbff2fd62cd843d93903fd/presets.pkl"
 
+// hk serves Builtins.pkl (and the preset's Config.pkl) from its own binary, so the schema follows the installed hk.
+import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/helpers.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/4aab2db426e8658674cbff2fd62cd843d93903fd/helpers.pkl"
 
 recheck_after_fix = true
 

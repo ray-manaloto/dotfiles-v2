@@ -1108,68 +1108,6 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
             )
         )
 
-    hk_matches = re.findall(
-        r"github\.com/jdx/hk/releases/download/v([0-9]+\.[0-9]+\.[0-9]+)/hk@([0-9]+\.[0-9]+\.[0-9]+)",
-        txt,
-    )
-    if hk_matches:
-        all_hk = sorted({v for pair in hk_matches for v in pair})
-        cur_hk = all_hk[0]
-        cfg_hk: str | None = None
-        global_mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
-        _require_base_mise_config(global_mise_dir)
-        try:
-            cdata = global_config(global_mise_dir)
-            tools = _config_dict_section(cdata, "tools", "shared mise configuration")
-            hk_spec = tools.get("hk")
-            if isinstance(hk_spec, dict):
-                cfg_hk = str(hk_spec.get("version") or "")
-            elif isinstance(hk_spec, str):
-                cfg_hk = hk_spec
-            elif hk_spec is not None:
-                raise ValueError(
-                    "invalid shared mise configuration: tool 'hk' must be a string or table"
-                )
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError, ValueError) as exc:
-            raise ValueError(
-                f"could not read shared mise configuration: {exc}"
-            ) from exc
-        lat_tag, rel_url = (None, "https://github.com/jdx/hk/releases")
-        if not offline:
-            lat_tag, rel_url = _gh_latest_tag("jdx/hk")
-        lat_hk = _normalize_ver(lat_tag) if lat_tag else None
-        skew_notes: list[str] = []
-        if len(all_hk) > 1:
-            skew_notes.append(f"hk.pkl mixed versions: {', '.join(all_hk)}")
-        if cfg_hk and cfg_hk != cur_hk:
-            skew_notes.append(f"hk.pkl={cur_hk} != shared mise config hk={cfg_hk}")
-        skew_note = "; ".join(skew_notes) if skew_notes else None
-        if skew_note or (lat_hk and lat_hk != cur_hk):
-            st_hk = DepsAuditStatus.OUTDATED
-            note_hk = skew_note
-        elif offline:
-            st_hk = DepsAuditStatus.CURRENT
-            note_hk = "offline mode"
-        elif lat_hk is None:
-            st_hk = DepsAuditStatus.UNKNOWN
-            note_hk = "upstream release lookup failed"
-        else:
-            st_hk = DepsAuditStatus.CURRENT
-            note_hk = None
-        items.append(
-            AuditItem(
-                name="jdx/hk-builtins",
-                source_kind=DepsAuditSourceKind.HK_PRESET,
-                file_path="hk.pkl",
-                os_scope=["macos", "linux", "container", "vm"],
-                current_version=cur_hk,
-                latest_version=lat_hk,
-                status=st_hk,
-                release_url=rel_url,
-                compare_url=_compare_url_github("jdx/hk", cur_hk, lat_hk),
-                note=note_hk,
-            )
-        )
     return items
 
 

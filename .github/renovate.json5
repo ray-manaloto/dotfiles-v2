@@ -283,7 +283,7 @@
       minimumReleaseAge: null,
     },
     {
-      description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. The preset's hk.pkl package manager already bumps hk.pkl's Builtins.pkl tag in the same `hk` PR as [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
+      description: "HOLD hk: a new hk breaks knowledge-base-v2's hk-pin-match doctor check (it reads this host's [tools].hk) and GATE_INERT_BASELINE_HK. hk.pkl imports hk:/Builtins.pkl, which carries no version, so the `hk` PR moves only [tools].hk; approve only once knowledge-base-v2 can follow in lockstep.",
       matchDepNames: ["hk"],
       dependencyDashboardApproval: true,
       automerge: false,

@@ -26,7 +26,7 @@
         "mise_pypi_relock",
         "host_mise_floor_preflight",
         "llvm_release_hashes",
-        "lockstep_note",
+        "hk_baseline_preflight",
         "tailscale_asset_check"
       ]
     },
@@ -48,7 +48,7 @@
           "if": {
             "additionalProperties": false,
             "properties": {
-              "kind": { "enum": ["version_sync", "lockstep_note"] },
+              "kind": { "enum": ["version_sync"] },
               "description": {},
               "aliases": {},
               "files": {}
