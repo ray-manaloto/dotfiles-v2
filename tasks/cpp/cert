@@ -252,6 +252,11 @@ run_one_target() (
 		apt_cache="$(resolve_apt_cache_url || true)"
 		local -a bcmd=("${dcmd[@]}" buildx build --builder "${build_builder}" --platform "${build_platform}" --progress=plain --load --sbom=true --provenance=mode=max -t "${target_image}" -f "${dockerfile}")
 		[[ -n ${apt_cache} ]] && bcmd+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache}")
+		# Every Mac (Docker Desktop) build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB.
+		# (No empty-array expansion: macOS /bin/bash 3.2 treats "${a[@]}" of an empty array as unbound under set -u.)
+		if [[ ${label} == mac || (${label} == local && "$(uname -s)" == Darwin && ${DOCKER_HOST:-} != ssh://*) ]]; then
+			bcmd=(python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- "${bcmd[@]}")
+		fi
 		env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
 		built_here=1
 		if [[ ${keep_image} == "true" ]]; then
