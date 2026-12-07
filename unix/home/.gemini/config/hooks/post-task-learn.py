@@ -27,11 +27,15 @@ EDIT_TOOLS = frozenset(
         "write_to_file",
     }
 )
+# Track sanctioned shipping/launch commands (excluding --dry-run/--help);
+# pr:finish and pr:land stay excluded because both already enforce post-task-learn.
 TASK_CMD_RE = re.compile(
-    r"(?:\b(?:git\s+(?:add|commit|push|merge|worktree\s+remove)|repotools\s+pr-create|pr-merge"
+    r"(?:\b(?:git\s+(?:add|commit|push|merge(?!-)|worktree\s+remove)|repotools\s+pr-create|pr-merge"
     r"|gh\s+pr\s+(?:create|merge)"
-    r"|mise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+(?:ci|check|pins:apt-bump|worktree:rm|kb:(?:add|update|fix|judge|verify-fix|register|finish|retro))"
-    r"|hc\s+send)\b|(?:^|[\s/])ship\.py\s+(?:commit|merge|cleanup)\b)"
+    r"|mise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+(?:ci|check|pins:apt-bump|pr:(?:ship|reship)|worktree:(?:new|rm)|kb:(?:add|update|fix|judge|verify-fix|register|finish|retro))"
+    r"|hc\s+send)\b"
+    r"|(?:^|[\s/])(?:ship\.py\s+(?:commit|merge|cleanup)\b"
+    r"|dotfiles-sanctioned\s+(?:--slot\s+)?(?:pr:(?:ship|reship)|agents:launch|proof:publish|release:tag)\b(?![^\n;&|]*(?:--dry-run|--help)\b)))"
 )
 WORKTREE_RM_RE = re.compile(
     r"\bmise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+worktree:rm\b([^\n;&|]*)"

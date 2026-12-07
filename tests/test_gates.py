@@ -1525,6 +1525,140 @@ def test_post_task_learn_single_trigger_and_worktree_rm(monkeypatch) -> None:
         )
 
 
+def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    hook_path = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".gemini"
+        / "config"
+        / "hooks"
+        / "post-task-learn.py"
+    )
+    spec = importlib.util.spec_from_file_location("post_task_learn", hook_path)
+    assert spec is not None and spec.loader is not None
+    hook_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook_mod)
+
+    for cmd in (
+        "~/.local/bin/dotfiles-sanctioned pr:ship",
+        "~/.local/bin/dotfiles-sanctioned --slot pr:ship",
+        "dotfiles-sanctioned pr:reship",
+        "dotfiles-sanctioned agents:launch slug",
+        "mise run worktree:new slug",
+        "mise run " + "pr:ship",
+        "mise run " + "pr:reship",
+        "git merge origin/main",
+    ):
+        assert hook_mod.TASK_CMD_RE.search(cmd), f"expected TASK_CMD_RE match: {cmd}"
+
+    for cmd in (
+        "git merge-base origin/main HEAD",
+        "git merge-tree HEAD origin/main",
+        "~/.local/bin/dotfiles-sanctioned pr:ship --help",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --dry-run --pr 607",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --pr 607",
+        "mise run pr:land --pr 607",
+    ):
+        assert not hook_mod.TASK_CMD_RE.search(cmd), (
+            f"unexpected TASK_CMD_RE match: {cmd}"
+        )
+
+    for var in ("AGY_DISABLE_AUTO_LEARN", "PLAN_ID", "PWF_PLAN_ROOT"):
+        monkeypatch.delenv(var, raising=False)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        monkeypatch.setenv("XDG_STATE_HOME", str(root / "xdg-state"))
+        ws = root / "repo"
+        ws.mkdir()
+
+        tr_ship = root / "ship.jsonl"
+        art_ship = root / "art_ship"
+        art_ship.mkdir()
+        tr_ship.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Ship PR</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": "~/.local/bin/dotfiles-sanctioned --slot pr:ship"
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_ship = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_ship),
+                "artifactDirectoryPath": str(art_ship),
+                "cwd": str(ws),
+            }
+        )
+        assert res_ship.get("decision") == "continue", res_ship
+
+        tr_ro = root / "ro.jsonl"
+        art_ro = root / "art_ro"
+        art_ro.mkdir()
+        tr_ro.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Check merge base</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": "git merge-base origin/main HEAD"
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_ro = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_ro),
+                "artifactDirectoryPath": str(art_ro),
+                "cwd": str(ws),
+            }
+        )
+        assert res_ro == {}, res_ro
+
+
 def _load_doctor_checks():
     import importlib.util
 
