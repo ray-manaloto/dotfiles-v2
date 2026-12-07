@@ -1071,10 +1071,10 @@ if want V1; then
 fi
 
 if want V2; then
-	if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [[ ${uid} == 0 ]]; then
-		res V2 PASS "unshare -Ur mapped the caller to uid 0 inside a new user namespace ${HK}"
+	if uid="$(timeout 10 unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1)" && [[ ${uid} == 0 ]]; then
+		res V2 PASS "unshare --user --map-root-user --pid --fork --mount-proc mapped uid 0 with fresh /proc ${HK}"
 	else
-		res V2 FAIL "unshare -Ur id -u: ${uid:-no uid returned} ${HK}"
+		res V2 FAIL "unshare --user --map-root-user --pid --fork --mount-proc id -u: ${uid:-no uid returned} ${HK}"
 	fi
 fi
 
