@@ -12,7 +12,7 @@ The lead widened the GitHub App's permissions beyond the owner's stated scope, a
 ## Scope
 
 1. `unix/home/.config/mise/assets/github-app-permissions.json`, `$schema`'d (public Draft 2020-12 header), one entry per permission: `{name, level, decision_id}`. Each `decision_id` must resolve in `docs/decisions/decisions-log.md`; reuse the cited-id gate from decisions-findable.
-2. A decisions-log row for the App permission set. Retrieve exact verbatim owner quotes (`decisions_log_check.py:138-143` rejects paraphrased/derived quotes) from `~/dev/tmp/lead-2026-11-30/retro-2026-12-06-app-permission-scope.md`, `docs/decisions/`, or `agentsview` for:
+2. A decisions-log row for the App permission set. Retrieve exact verbatim owner quotes (`decisions_log_check.py:138-143` enforces `"..."`/`n/a` quoting syntax and `docs/decisions/decisions-log.md:14-15` forbids paraphrased/derived quotes) from `~/dev/tmp/lead-2026-11-30/retro-2026-12-06-app-permission-scope.md`, `docs/decisions/`, or `agentsview` for:
    - `"Approve, fold into current PR (Recommended)"` for checks and commit statuses;
    - `"Yes, add actions=read too (Recommended)"` for actions;
    - verbatim owner quote/source for `contents`, `pull_requests`, `workflows`, and `issues` (do not guess or paraphrase if missing; surface via question to lead/owner per Boundaries below).
