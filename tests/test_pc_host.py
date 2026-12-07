@@ -412,13 +412,31 @@ def test_guest_lease_age_turns_red_before_a_lease_expires(
         and "unregistered" not in message
     )
     assert "fixture" not in message
-    # An unreadable registration root is a red row, not a traceback that hides the later rows.
-    root.chmod(0)
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0 directory, so nothing is unreadable"
+)
+@pytest.mark.parametrize("locked", ["root", "guest"])
+def test_guest_lease_age_is_red_when_a_registration_is_unreadable(
+    pc_stack_doctor: ModuleType, tmp_path: Path, locked: str
+) -> None:
+    """An unreadable root or guest folder is a red row, never "no guests", a skipped guest or a traceback."""
+    root = tmp_path / "agent-secrets"
+    guest = root / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (guest / "gh-token").write_text("fixture")
+    assert (
+        pc_stack_doctor.guest_lease_age(root) == "1 guest lease(s) younger than 45 min"
+    )
+    target = root if locked == "root" else guest
+    target.chmod(0)
     try:
         with pytest.raises(ValueError, match="cannot read guest registrations"):
-            check(root, now)
+            pc_stack_doctor.guest_lease_age(root)
     finally:
-        root.chmod(0o700)
+        target.chmod(0o700)
 
 
 @pytest.mark.parametrize("check", ["status", "plan"])

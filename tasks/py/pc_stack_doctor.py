@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from stat import S_ISDIR
 from urllib.request import urlopen
 
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
@@ -448,21 +449,24 @@ def guest_lease_age(root: Path = AGENT_SECRETS, now: float | None = None) -> str
     """Every registered guest (a folder holding `repo`) has a gh-token younger than LEASE_MAX_AGE.
 
     The writer fails its run when a registered guest gets no lease, so a registered guest without one is red too.
-    Only mtimes are read; no token is opened.
+    Only mtimes are read; no token is opened. Explicit stat calls, not Path.is_dir()/is_file() (which swallow a
+    PermissionError), so an unreadable root or guest folder is a red row rather than "no guests" or a skipped guest.
     """
-    if not root.is_dir():
-        return "no guest registrations"
     now = time.time() if now is None else now
     checked, stale = 0, []
     try:
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return "no guest registrations"
         for reg in sorted(root.iterdir()):
             # A dot folder is a pending --register; a symlink is refused by the writer itself.
-            if (
-                reg.name.startswith(".")
-                or reg.is_symlink()
-                or not (reg / "repo").is_file()
-            ):
+            if reg.name.startswith(".") or not S_ISDIR(reg.lstat().st_mode):
                 continue
+            try:
+                (reg / "repo").stat()
+            except FileNotFoundError:
+                continue  # not a registered guest
             checked += 1
             try:
                 age = now - (reg / "gh-token").stat().st_mtime
