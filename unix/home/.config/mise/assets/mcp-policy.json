@@ -250,6 +250,86 @@
       "replacement": null
     },
     {
+      "name": "code-review@claude-plugins-official",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "code-simplifier@anthropic-plugin-directory",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "commit-commands@anthropic-plugin-directory",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "project-artifact@anthropic-plugin-directory",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "pyright-lsp@claude-plugins-official",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "skill-creator@anthropic-plugin-directory",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "typescript-lsp@claude-plugins-official",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "annotations-extensibility@openai-curated-remote",
+      "kind": "plugin",
+      "harnesses": ["codex"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "spreadsheets@openai-primary-runtime",
+      "kind": "plugin",
+      "harnesses": ["codex"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
+      "name": "visualize@openai-bundled",
+      "kind": "plugin",
+      "harnesses": ["codex"],
+      "decision": "keep",
+      "reason": "Adopted from the mac-host surplus (D34): no MCP server, kept at latest (D33).",
+      "replacement": null
+    },
+    {
       "name": "plugin:graphify:graphify",
       "kind": "server",
       "harnesses": ["claude"],

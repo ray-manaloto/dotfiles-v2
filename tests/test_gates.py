@@ -2299,6 +2299,8 @@ def _reviewer_repo(tmp_path: Path, mutate=None) -> Path:
     src = Path(__file__).resolve().parents[1]
     rels = [
         "unix/home/.config/mise/assets/reviewer-plugins.json",
+        "unix/home/.config/mise/assets/claude/settings-common.json",
+        "unix/home/.config/mise/assets/codex/config-common.toml",
         "unix/home/.config/mise/lib/reviewer_plugins.py",
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
         "unix/home/.config/mise/tasks/repowise/guard",
@@ -2926,6 +2928,14 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     )
     lib.sync(manifest, tmp_path, plugins_only=True)
     errors = lib.check(manifest, tmp_path, plugins_only=True)
+    # D33: every sync also upgrades the Codex marketplaces, and D130 re-trusts plugin hooks after
+    # it; this test covers install gating only.
+    calls = [
+        c
+        for c in calls
+        if c[:4] != ["codex", "plugin", "marketplace", "upgrade"]
+        and c[:2] != ["env", "usage_repair=true"]
+    ]
     if expected:
         assert calls == [
             ["codex", "plugin", "marketplace", "add", "example/plugin"],
@@ -3983,9 +3993,13 @@ def test_managed_claude_settings_turn_off_connector_plugins() -> None:
             / "unix/home/.config/mise/assets/claude/settings-common.json"
         ).read_text()
     )
-    assert data["enabledPlugins"] == {
-        "finance@synced": False,
-        "productivity@synced": False,
+    plugins = data["enabledPlugins"]
+    assert plugins["finance@synced"] is False
+    assert plugins["productivity@synced"] is False
+    # D34: connector- and MCP-bundling plugins stay out until the owner confirms them.
+    on = {p for p, v in plugins.items() if v is True}
+    assert not {
+        p for p in on if p.endswith(("@synced", "@context7-marketplace", "@exa"))
     }
 
 
@@ -4263,41 +4277,29 @@ def test_codex_marketplace_policy_is_consistent_and_rejects_claude() -> None:
         "PLUGINS" in e
         for e in doc_mod._codex_marketplace_policy_errors(policy, unpinned, reviewer)
     )
+    # D33: always latest. A floating (unpinned) marketplace is the rule, never an error.
     floating = json.loads(json.dumps(reviewer))
     floating["codex"]["marketplaces"]["tokeneconomizer"] = "microsoft/TokenEconomizer"
-    assert any(
-        "tokeneconomizer must be pinned" in e
-        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, floating)
-    )
-    forked = json.loads(json.dumps(reviewer))
-    forked["codex"]["marketplaces"]["tokeneconomizer"] = (
-        "someone/TokenEconomizer@" + "a" * 40
-    )
-    assert any(
-        "repo someone/TokenEconomizer != allowlisted" in e
-        for e in doc_mod._codex_marketplace_policy_errors(policy, defaults, forked)
-    )
+    assert doc_mod._codex_marketplace_policy_errors(policy, defaults, floating) == []
+    assert "pinned" not in policy
 
 
-def test_codex_live_pinned_marketplace_ref_and_presence() -> None:
+def test_codex_live_marketplace_ref_is_not_enforced() -> None:
     doc_mod = _load_task_module("doctor_checks")
     policy, _, reviewer = _codex_policy()
-    want = reviewer["codex"]["marketplaces"]["tokeneconomizer"].rpartition("@")[2]
     src = policy["allowed"]["tokeneconomizer"]
     base = {
         "desktop": {"external-agent-import-sync-enabled": False},
         "plugins": {"tokeneconomizer@tokeneconomizer": {}},
     }
-    cases = {
-        "pinned": ({"tokeneconomizer": {"source": src, "ref": want}}, None),
-        "unpinned": ({"tokeneconomizer": {"source": src}}, "at ref unpinned"),
-        "missing": ({}, "marketplace is missing"),
-    }
-    for name, (mps, expect) in cases.items():
+    for name, mps in {
+        "pinned": {"tokeneconomizer": {"source": src, "ref": "a" * 40}},
+        "unpinned": {"tokeneconomizer": {"source": src}},
+    }.items():
         errs = doc_mod._codex_live_marketplace_errors(
             policy, {**base, "marketplaces": mps}, reviewer
         )
-        assert (errs == []) if expect is None else any(expect in e for e in errs), name
+        assert errs == [], name
 
 
 def test_codex_live_marketplaces_flag_claude_imports() -> None:

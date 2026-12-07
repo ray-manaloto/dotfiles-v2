@@ -113,8 +113,263 @@
   ],
   "disableClaudeAiConnectors": true,
   "enabledPlugins": {
+    "astral@astral-sh": true,
+    "clangd-lsp@claude-plugins-official": true,
+    "code-modernization@claude-plugins-official": true,
+    "code-review@claude-plugins-official": true,
+    "code-simplifier@anthropic-plugin-directory": true,
+    "coderabbit@claude-plugins-official": true,
+    "codex@openai-codex": true,
+    "commit-commands@anthropic-plugin-directory": true,
+    "egm@egm": true,
+    "eli5@claude-community": true,
     "finance@synced": false,
-    "productivity@synced": false
+    "fleet-agents@ray-manaloto-skills": true,
+    "gemini-skills@gemini-skills": true,
+    "graphify@graphify": true,
+    "greptile@claude-plugins-official": true,
+    "html-plan@claude-community": true,
+    "hyperresearch@hyperresearch": true,
+    "last30days@last30days-skill": true,
+    "mattpocock-skills@mattpocock": true,
+    "next-steps@claude-community": true,
+    "planning-with-files@planning-with-files": true,
+    "plugin-dev@claude-plugins-official": true,
+    "productivity@synced": false,
+    "project-artifact@anthropic-plugin-directory": true,
+    "pyright-lsp@claude-plugins-official": true,
+    "repowise@repowise": true,
+    "skill-creator@anthropic-plugin-directory": true,
+    "skills@ray-manaloto-skills": true,
+    "tokeneconomizer@tokeneconomizer": true,
+    "typescript-lsp@claude-plugins-official": true,
+    "typescript-native-lsp@dotfiles": true
+  },
+  "extraKnownMarketplaces": {
+    "antigravity-for-claude-code": {
+      "source": {
+        "source": "github",
+        "repo": "yuting0624/antigravity-for-claude-code"
+      },
+      "autoUpdate": true
+    },
+    "astral-sh": {
+      "source": {
+        "source": "github",
+        "repo": "astral-sh/claude-code-plugins"
+      },
+      "autoUpdate": true
+    },
+    "brentmitchell25": {
+      "source": {
+        "source": "github",
+        "repo": "brentmitchell25/mise-plugin"
+      },
+      "autoUpdate": true
+    },
+    "builder-skills": {
+      "source": {
+        "source": "github",
+        "repo": "BuilderIO/skills"
+      },
+      "autoUpdate": true
+    },
+    "caveman": {
+      "source": {
+        "source": "github",
+        "repo": "JuliusBrussee/caveman"
+      },
+      "autoUpdate": true
+    },
+    "claude-code-guide": {
+      "source": {
+        "source": "github",
+        "repo": "OriNachum/claude-code-guide"
+      },
+      "autoUpdate": true
+    },
+    "claude-code-lsps": {
+      "source": {
+        "source": "github",
+        "repo": "Piebald-AI/claude-code-lsps"
+      },
+      "autoUpdate": true
+    },
+    "claude-code-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-code"
+      },
+      "autoUpdate": true
+    },
+    "claude-code-workflows": {
+      "source": {
+        "source": "github",
+        "repo": "wshobson/agents"
+      },
+      "autoUpdate": true
+    },
+    "claude-community": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-community"
+      },
+      "autoUpdate": true
+    },
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      },
+      "autoUpdate": true
+    },
+    "cli-anything": {
+      "source": {
+        "source": "github",
+        "repo": "HKUDS/CLI-Anything"
+      },
+      "autoUpdate": true
+    },
+    "dotfiles": {
+      "source": {
+        "source": "github",
+        "repo": "ray-manaloto/dotfiles"
+      },
+      "autoUpdate": true
+    },
+    "egm": {
+      "source": {
+        "source": "github",
+        "repo": "google/elephant-goldfish-model"
+      },
+      "autoUpdate": true
+    },
+    "gemini-skills": {
+      "source": {
+        "source": "github",
+        "repo": "google-gemini/gemini-skills"
+      },
+      "autoUpdate": true
+    },
+    "google-gemini": {
+      "source": {
+        "source": "github",
+        "repo": "sakibsadmanshajib/gemini-plugin-cc"
+      },
+      "autoUpdate": true
+    },
+    "graphify": {
+      "source": {
+        "source": "github",
+        "repo": "Graphify-Labs/graphify-claude-plugin"
+      },
+      "autoUpdate": true
+    },
+    "hyperresearch": {
+      "source": {
+        "source": "github",
+        "repo": "jordan-gibbs/hyperresearch"
+      },
+      "autoUpdate": true
+    },
+    "i-have-adhd": {
+      "source": {
+        "source": "github",
+        "repo": "ayghri/i-have-adhd"
+      },
+      "autoUpdate": true
+    },
+    "karpathy-skills": {
+      "source": {
+        "source": "github",
+        "repo": "forrestchang/andrej-karpathy-skills"
+      },
+      "autoUpdate": true
+    },
+    "knowledge-work-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/knowledge-work-plugins"
+      },
+      "autoUpdate": true
+    },
+    "last30days-skill": {
+      "source": {
+        "source": "github",
+        "repo": "mvanhorn/last30days-skill"
+      },
+      "autoUpdate": true
+    },
+    "mattpocock": {
+      "source": {
+        "source": "github",
+        "repo": "mattpocock/skills"
+      },
+      "autoUpdate": true
+    },
+    "obsidian-skills": {
+      "source": {
+        "source": "github",
+        "repo": "kepano/obsidian-skills"
+      },
+      "autoUpdate": true
+    },
+    "omc": {
+      "source": {
+        "source": "github",
+        "repo": "Yeachan-Heo/oh-my-claudecode"
+      },
+      "autoUpdate": true
+    },
+    "openai-codex": {
+      "source": {
+        "source": "github",
+        "repo": "openai/codex-plugin-cc"
+      },
+      "autoUpdate": true
+    },
+    "planning-with-files": {
+      "source": {
+        "source": "github",
+        "repo": "OthmanAdi/planning-with-files"
+      },
+      "autoUpdate": true
+    },
+    "ray-manaloto-skills": {
+      "source": {
+        "source": "github",
+        "repo": "ray-manaloto/skills"
+      },
+      "autoUpdate": true
+    },
+    "repowise": {
+      "source": {
+        "source": "github",
+        "repo": "repowise-dev/repowise"
+      },
+      "autoUpdate": true
+    },
+    "token-saver-marketplace": {
+      "source": {
+        "source": "github",
+        "repo": "ppgranger/token-saver"
+      },
+      "autoUpdate": true
+    },
+    "tokeneconomizer": {
+      "source": {
+        "source": "github",
+        "repo": "microsoft/TokenEconomizer"
+      },
+      "autoUpdate": true
+    },
+    "ultrapowers": {
+      "source": {
+        "source": "github",
+        "repo": "ennio-datatide/ultrapowers"
+      },
+      "autoUpdate": true
+    }
   },
   "permissions": {
     "allow": [

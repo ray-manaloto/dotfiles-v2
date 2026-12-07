@@ -87,3 +87,31 @@ Interactive answers (AskUserQuestion) in the C++-ready plan grilling, one per de
 > Park, except cpp-core bulk (Recommended)
 
 Source: owner's interactive answers of 2026-12-06, relayed by the lead. Only the option labels are the owner's selection; the option text and the readings in the decisions-log rows are inferred.
+
+## 2026-12-01 (D30, D31, D32)
+
+> all ai harnesses/market plugins/skills/tools/dependencies/clis/sdks/etc are at their latest versions
+> all work is bundled as modular skills that call modular mise task(s)
+> an absolute must for claude code is to have a claude code mod first solution
+
+Source: owner messages, 2026-12-01, relayed in the kb-lead-restore session and recorded 2026-12-02.
+
+## 2026-11-30 (D29)
+
+> every project uses dotfiles-v2 to setup its environment and each project runs on a container/vm
+
+Source: owner message, 2026-11-30, relayed in the kb-lead-restore session and recorded 2026-12-02.
+
+## 2026-12-02 (D33)
+
+> i dont want to overengineer this
+> what is the easiest way to just make sure we are always on latest
+> we will be rebuilding the dotfiles-v2 environment at least once a day
+
+Source: owner AskUserQuestion notes, 2026-12-02, relayed by the kb-lead-restore session.
+
+## 2026-12-07 (D130)
+
+> Auto re-trust
+
+Source: owner's pick in Claude Duet, 2026-12-07, for how Codex plugin hooks are re-approved after each plugin update. Only the option label is the owner's selection; the option text and the reading in the decisions-log row are inferred.

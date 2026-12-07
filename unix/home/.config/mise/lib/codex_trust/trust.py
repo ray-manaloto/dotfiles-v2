@@ -1,4 +1,4 @@
-"""Core `codex_trust` fingerprinting, trust audit/repair, and pinned plugin updates."""
+"""Core `codex_trust` fingerprinting, trust audit/repair, and manual pinned plugin updates."""
 
 from __future__ import annotations
 
@@ -1523,7 +1523,7 @@ def update_plugin(
             errors=[
                 CodexTrustErrorEntry(
                     code=CodexTrustErrorCode.ERR_PIN_REQUIRED,
-                    message="Explicit --ref <40-char-sha-or-tag> required; never float hook-bearing marketplaces.",
+                    message="Explicit --ref <40-char-sha-or-tag> required: codex:plugin-update is the manual pinned path. Routine updates follow latest through bootstrap:reviewer-plugins (D33).",
                 )
             ],
             returns=[CodexTrustReturnEntry(code=CodexTrustReturnCode.RET_FAILED)],
