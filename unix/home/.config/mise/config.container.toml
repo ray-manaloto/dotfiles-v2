@@ -324,4 +324,5 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 # ~/.claude/.claude.json and ignores ~/.claude.json: render the same MCP fragments there.
 "~/.claude/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.claude/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+"~/.claude/.claude.json/onboarding" = { source = "assets/claude/onboarding.json", merge = true, permissions = "0600" }
 "~/.claude/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }

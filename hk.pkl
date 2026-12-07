@@ -584,6 +584,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "tasks/offload/oracle/keys",
+        "tasks/doctor/guest-harness-trust",
+        "tasks/doctor/guest-mcp-auth",
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
@@ -685,6 +687,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "schemas/mcp-policy.schema.json",
+        "tasks/doctor/guest-mcp-auth",
         "tasks/py/claude_permission_corpus.py",
         "tasks/py/doctor_checks.py",
         "unix/home/.claude.json",
