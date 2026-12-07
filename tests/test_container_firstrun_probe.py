@@ -181,7 +181,15 @@ def _tool(path, body: str) -> None:
     path.chmod(0o755)
 
 
-def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE):
+def _fake_mise(tools, body: str | None) -> str:
+    """Path of the mise the probe runs: `false` (apply and trust fail) unless a fake body is given."""
+    if body is None:
+        return "false"
+    _tool(tools / "mise", body)
+    return str(tools / "mise")
+
+
+def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE, mise_body: str | None = None):
     """Run the guest helper with fake script/timeout/claude and a spaced TMPDIR; return (proc, scratch dir)."""
     spaced = tmp_path / "tmp dir; x"
     spaced.mkdir()
@@ -214,7 +222,7 @@ def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE):
         "ZT_PROBE_PROJECT": str(
             project
         ),  # the retired override: must not steer the probe to a checkout
-        "ZT_PROBE_MISE": "false",
+        "ZT_PROBE_MISE": _fake_mise(tools, mise_body),
         "ZT_PROBE_CLAUDE_BIN": str(claude_dir / "claude"),
         "ZT_PROBE_SCREEN_SECS": "0",
     }
@@ -291,8 +299,32 @@ def test_fixture_is_an_owner_repo_host_trust_will_trust(tmp_path) -> None:
         ["git", "-C", str(scratch / "project"), "remote", "get-url", "origin"],
         capture_output=True, text=True, check=True,
     ).stdout.strip()  # fmt: skip
-    owner_re = r"^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/"
-    assert re.match(owner_re, url), url
+    # The same owner_re host:trust uses, read from its source so the two cannot drift apart.
+    trust = (REPO_ROOT / "unix/home/.config/mise/tasks/host/trust").read_text()
+    found = re.search(r"^owner_re='([^']+)'$", trust, re.M)
+    assert found, "owner_re not found in host:trust"
+    owner_re = found.group(1)
+    assert re.match(owner_re, url), (owner_re, url)
+
+
+# Stands in for mise: `dot apply` succeeds; `run host:trust` writes Claude folder trust for its cwd, keyed
+# by the real path, the way host:trust does for an owner repo under a trust root.
+TRUSTING_MISE = (
+    "#!/bin/sh\n"
+    'case "$*" in *host:trust*)\n'
+    '  printf \'{"hasCompletedOnboarding":true,"projects":{"%s":{"hasTrustDialogAccepted":true}}}\' '
+    '"$(pwd -P)" >"$CLAUDE_CONFIG_DIR/.claude.json" ;;\n'
+    "esac\n"
+    "exit 0\n"
+)
+
+
+def test_trusted_fixture_with_clean_launches_is_green(tmp_path) -> None:
+    # The positive path: a fixture trusted under its real path, two clean launches, no interstitial.
+    proc, _ = _run_launch(tmp_path, mise_body=TRUSTING_MISE)
+    assert "not trusted" not in proc.stdout, proc.stdout
+    assert "VERDICT=GREEN" in proc.stdout, proc.stdout
+    assert proc.returncode == 0
 
 
 def test_untrusted_fixture_fails_fast_with_its_cause(tmp_path) -> None:

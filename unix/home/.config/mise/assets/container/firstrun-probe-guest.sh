@@ -2,7 +2,7 @@
 # Guest side of the first-run probe. Reads the repo tarball from $ZT_PROBE_TAR (the per-run archive the task uploaded).
 # Everything lives under one private scratch dir per run (umask 077, mktemp -d): scratch HOME, scratch
 # CLAUDE_CONFIG_DIR, env -i for claude. Never touches /home/dev state. The dir is removed on exit unless ZT_PROBE_KEEP=1.
-# The trust step and every launch run in a disposable project fixture ($S/project, an empty git repo), never the
+# The trust step and every launch run in a disposable project fixture ($S/project, a git repo with no files whose owner-style origin lets host:trust trust it), never the
 # guest's real /project checkout, so that checkout's .claude settings, hooks and MCP config are never loaded.
 # ZT_PROBE_MISE, ZT_PROBE_CLAUDE_BIN and ZT_PROBE_SCREEN_SECS default to the guest's real paths and a 12 s first
 # screen; tests point them at fakes.
