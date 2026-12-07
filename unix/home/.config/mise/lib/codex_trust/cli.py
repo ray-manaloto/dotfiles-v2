@@ -127,6 +127,9 @@ def _build_app() -> cyclopts.App:
         trust_managed_user_hooks: Annotated[
             bool, cyclopts.Parameter(name="--trust-managed-user-hooks", negative="")
         ] = False,
+        managed_plugins_only: Annotated[
+            bool, cyclopts.Parameter(name="--managed-plugins-only", negative="")
+        ] = False,
         json_out: Annotated[
             bool, cyclopts.Parameter(name="--json", negative="")
         ] = False,
@@ -139,6 +142,9 @@ def _build_app() -> cyclopts.App:
         _ = check
         if trust_managed_user_hooks and not repair:
             sys.stderr.write("codex-trust: --trust-managed-user-hooks needs --repair\n")
+            return 2
+        if managed_plugins_only and not repair:
+            sys.stderr.write("codex-trust: --managed-plugins-only needs --repair\n")
             return 2
         if repair and stale_sessions:
             sys.stderr.write(
@@ -154,6 +160,7 @@ def _build_app() -> cyclopts.App:
                 cwd=cwd,
                 codex_home=codex_home,
                 trust_managed_user_hooks=trust_managed_user_hooks,
+                managed_plugins_only=managed_plugins_only,
             )
         else:
             resp = inspect_hook_trust(cwd=cwd, codex_home=codex_home)
@@ -181,6 +188,8 @@ def _build_app() -> cyclopts.App:
                 sys.stdout.write(
                     f"  - {prefix}[{finding.status.value}] {finding.key}: {finding.issue}\n"
                 )
+            for key in resp.repaired_keys:
+                sys.stdout.write(f"  - [repaired] {key}\n")
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
             _write_restart_list(resp)

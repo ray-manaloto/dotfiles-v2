@@ -7352,6 +7352,47 @@ def _claude_push_policy_errors(repo_root: Path, label: str, data: dict) -> list[
     ]
 
 
+def _guest_mcp_expected_errors(
+    script: Path, rules: Mapping[tuple[str, str, str], str], repo_fix: str
+) -> list[str]:
+    """Verify tasks/doctor/guest-mcp-auth EXPECTED servers stay allowed in mcp-policy.json."""
+    try:
+        tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+        expected = next(
+            (
+                ast.literal_eval(node.value)
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                and any(
+                    isinstance(tgt, ast.Name) and tgt.id == "EXPECTED"
+                    for tgt in node.targets
+                )
+            ),
+            None,
+        )
+    except OSError, SyntaxError, ValueError:
+        return [
+            f"mcp-policy: cannot read EXPECTED from tasks/doctor/guest-mcp-auth; fix with `{repo_fix}`"
+        ]
+    if (
+        not isinstance(expected, (tuple, list))
+        or not expected
+        or not all(isinstance(s, str) and s for s in expected)
+    ):
+        return [
+            f"mcp-policy: tasks/doctor/guest-mcp-auth EXPECTED must list server names; fix with `{repo_fix}`"
+        ]
+    out: list[str] = []
+    for server in expected:
+        decision = rules.get(("claude", "server", server))
+        if decision != "keep":
+            out.append(
+                f"mcp-policy: tasks/doctor/guest-mcp-auth EXPECTED server {server!r} "
+                f"has decision {decision or 'unlisted'} for claude; fix with `{repo_fix}`"
+            )
+    return out
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -7511,6 +7552,9 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         scan(
             manifest, manifest.relative_to(repo_root).as_posix(), harness, manifest=True
         )
+    guest_mcp_auth = repo_root / "tasks/doctor/guest-mcp-auth"
+    if guest_mcp_auth.is_file():
+        errors.extend(_guest_mcp_expected_errors(guest_mcp_auth, rules, repo_fix))
 
     if _live_host_skipped():
         return errors, _skip_reason("MCP policy checked against managed configurations")
