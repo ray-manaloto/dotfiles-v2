@@ -143,3 +143,23 @@ def test_guest_lease_wrappers_guard_fails_on_a_missing_piece(
 
     errors = _doctor_checks()._check_guest_lease_wrappers(tmp_path, dst / "mise")
     assert any(expected in e for e in errors), errors
+
+
+@pytest.mark.parametrize("layer", ["config.container.toml", "config.vm.toml"])
+def test_guest_lease_wrappers_guard_reports_a_missing_guest_layer(
+    tmp_path: Path, layer: str
+) -> None:
+    """Config discovery skips a missing file, so the guard itself must say the layer is gone."""
+    src = REPO_ROOT / "unix/home/.config"
+    dst = tmp_path / "unix/home/.config"
+    shutil.copytree(src / "agent-secrets", dst / "agent-secrets")
+    (dst / "mise").mkdir(parents=True)
+    for name in ("config.toml", "config.container.toml", "config.vm.toml"):
+        if name != layer:
+            shutil.copy(src / "mise" / name, dst / "mise" / name)
+
+    errors = _doctor_checks()._check_guest_lease_wrappers(tmp_path, dst / "mise")
+    assert errors == [
+        f"config-hygiene: {layer} cannot be read (FileNotFoundError); the guest lease wrapper "
+        "checks did not run"
+    ], errors

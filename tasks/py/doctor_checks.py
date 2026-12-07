@@ -3583,8 +3583,12 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
             layers[layer] = tomllib.loads(
                 (mise_dir / layer).read_text(encoding="utf-8")
             )
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            return []  # an unreadable layer is reported by the other config-hygiene rules
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            # A missing layer is not listed by global config discovery, so nothing else would report it.
+            return [
+                f"config-hygiene: {layer} cannot be read ({type(exc).__name__}); the guest lease wrapper "
+                "checks did not run"
+            ]
     errors: list[str] = []
     dotfiles = layers["config.toml"].get("dotfiles")
     for name in names:

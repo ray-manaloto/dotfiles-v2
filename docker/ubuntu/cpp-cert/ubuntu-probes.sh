@@ -359,8 +359,13 @@ if want B2; then
 	project_trees=()
 	if [[ -e ${cert_project}/.git ]]; then
 		project_trees=("${cert_project}")
+		# A listed path only counts while it is still a worktree of this repository: a deleted worktree's
+		# directory reused by an unrelated checkout has another git common directory.
+		project_common="$(git -C "${cert_project}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 		while IFS= read -r tree; do
-			[[ -d ${tree} && ${tree} != "${cert_project}" ]] && project_trees+=("${tree}")
+			[[ -d ${tree} && ${tree} != "${cert_project}" && -n ${project_common} ]] || continue
+			[[ "$(git -C "${tree}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)" == "${project_common}" ]] &&
+				project_trees+=("${tree}")
 		done < <(git -C "${cert_project}" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
 	fi
 	IFS=: read -r -a pdirs <<<"${PATH}"

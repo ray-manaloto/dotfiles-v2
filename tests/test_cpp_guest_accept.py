@@ -261,9 +261,12 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     worktree.mkdir()
     foreign = tmp_path / "unrelated-checkout"
     foreign.mkdir()
+    # A deleted worktree's path, still listed by git, now holding an unrelated checkout.
+    reused = tmp_path / "wt-reused"
+    reused.mkdir()
     shims = tmp_path / "mise" / "shims"
     shims.mkdir(parents=True)
-    for name in ("wtool", "foreigntool", "gcc-15"):
+    for name in ("wtool", "foreigntool", "reusedtool", "gcc-15"):
         (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
         (shims / name).chmod(0o755)
     bindir = tmp_path / "bin"
@@ -274,7 +277,12 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
             (bindir / tool).symlink_to(resolved)
     git = bindir / "git"
     git.write_text(
-        f"#!/bin/sh\nprintf 'worktree {project}\\n\\nworktree {worktree}\\n'\n",
+        "#!/bin/bash\n"
+        'if [[ "$3" == rev-parse ]]; then\n'
+        f'  [[ "$2" == "{reused}" ]] && echo "{reused}/.git" || echo "{project}/.git"\n'
+        "  exit 0\n"
+        "fi\n"
+        f"printf 'worktree {project}\\n\\nworktree {worktree}\\n\\nworktree {reused}\\n'\n",
         encoding="utf-8",
     )
     git.chmod(0o755)
@@ -284,6 +292,7 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
         "#!/bin/bash\n"
         f'[[ "$1" == -C && "$2" == "{worktree}" && "$3" == which && "$4" == wtool ]] && exit 0\n'
         f'[[ "$1" == -C && "$2" == "{foreign}" && "$3" == which && "$4" == foreigntool ]] && exit 0\n'
+        f'[[ "$1" == -C && "$2" == "{reused}" && "$3" == which && "$4" == reusedtool ]] && exit 0\n'
         "exit 1\n",
         encoding="utf-8",
     )
@@ -303,4 +312,4 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     )
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
     stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
-    assert sorted(stray) == ["foreigntool", "gcc-15"], line
+    assert sorted(stray) == ["foreigntool", "gcc-15", "reusedtool"], line

@@ -60,8 +60,10 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   Per-project guests: [project-containers.md](project-containers.md).
 - `pinact` (hk's pinact step) is the second lease reader. It reads `GITHUB_TOKEN` only, and without one it
   shares the 60 unauthenticated GitHub calls an hour of the whole pc address. `~/.config/agent-secrets/bin/pinact`
-  asks the gh wrapper for the lease (`gh auth token`), sets `GITHUB_TOKEN` in the real pinact's environment only,
-  and refuses to run unauthenticated when the lease is unavailable. Container and VM configs declare
+  asks the gh wrapper for its token (`gh auth token`), sets `GITHUB_TOKEN` in the real pinact's environment only,
+  and refuses to run when that prints nothing. In a container (`container=docker`) or the VM the gh wrapper
+  requires the lease, so pinact runs on the lease or not at all; elsewhere `gh auth token` is the real gh's
+  stored login, the same credential gh itself uses there. Container and VM configs declare
   `[wrappers.pinact]` and exclude its shim, and the `config-hygiene` check fails when any wrapper in
   `unix/home/.config/agent-secrets/bin` (except `claude`) lacks its `[dotfiles]` link, wrapper or shim exclusion.
 - `private-patterns` is linked from `~/.config/agents/private-patterns.txt`, the path leak gates read (for
