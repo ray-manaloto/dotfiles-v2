@@ -481,6 +481,7 @@ def session_config_refusals(
             "--",
             *PROTECTED_PATHS,
             *MISE_CONFIG_SPECS,
+            *handoff,
         ]
     )
     extra = [f for f in out.splitlines() if f and f != PLAN_PIN_FILE]
@@ -490,7 +491,7 @@ def session_config_refusals(
             f"{' '.join(extra[:5]) or 'git ls-files failed'} (only {PLAN_PIN_FILE} with the PLAN_ID pin is allowed)"
         )
     code, flags = runner(
-        ["git", "-C", worktree, "ls-files", "-v", "--", *PROTECTED_PATHS]
+        ["git", "-C", worktree, "ls-files", "-v", "--", *PROTECTED_PATHS, *handoff]
     )
     hidden = (
         [ln[2:] for ln in flags.splitlines() if ln[:1].islower() or ln[:1] == "S"]
@@ -512,6 +513,23 @@ def _foreground_cwd(runner: Runner, address: str) -> str:
     fg = detail.get("foreground") if isinstance(detail, dict) else None
     cwd = fg.get("cwd") if isinstance(fg, dict) else None
     return cwd if isinstance(cwd, str) else ""
+
+
+def _foreground_argv(runner: Runner, address: str) -> list[str]:
+    code, out = runner(["hc", "get", address, "--json"])
+    info = _json(out) if code == 0 else None
+    fg = info.get("foreground") if isinstance(info, dict) else None
+    argv = fg.get("argv") if isinstance(fg, dict) else None
+    return [str(a) for a in argv] if isinstance(argv, list) else []
+
+
+def _is_launched_claude(argv: Sequence[str], slug: str) -> bool:
+    """The foreground process is the Claude this launcher started: a claude executable carrying --name <slug>."""
+    named = any(
+        a == "--name" and i + 1 < len(argv) and argv[i + 1] == slug
+        for i, a in enumerate(argv)
+    )
+    return named and any(Path(a).name == "claude" for a in argv[:2])
 
 
 def _caller_space(runner: Runner) -> str:
@@ -563,7 +581,14 @@ def verify(
     last = "no reading yet"
     while True:
         cwd = _foreground_cwd(runner, terminal)
-        if cwd and _real(cwd) == _real(plan.worktree):
+        argv = _foreground_argv(runner, terminal)
+        if (
+            cwd
+            and _real(cwd) == _real(plan.worktree)
+            and not _is_launched_claude(argv, plan.slug)
+        ):
+            last = f"foreground process {' '.join(argv[:3]) or '(unknown)'} is not claude --name {plan.slug}"
+        elif cwd and _real(cwd) == _real(plan.worktree):
             code, screen = runner(["hc", "read", terminal])
             if code == 0 and marker in screen:
                 return True, f"{terminal} runs in {cwd} and shows the prompt"
@@ -684,8 +709,8 @@ def audit(
         name = tab_name(t.get("where"))
         info = _dict(detail(address))
         fg = _dict(info.get("foreground"))
-        cwd = str(fg.get("cwd") or info.get("cwd") or "")
-        pid = fg.get("pid") or info.get("pid")
+        cwd = str(fg.get("cwd") or "")
+        pid = fg.get("pid")
         label = f"{name} ({address}, pid {pid})"
         on_branch, top = branch(cwd)
         if t.get("agent") in AGENT_APPS:

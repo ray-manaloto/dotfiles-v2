@@ -68,7 +68,8 @@ herdr-app do tab.new --space <space> --name <slug> --folder <worktree> --focus f
   --argv '["claude","--name","<slug>","--permission-mode","<managed mode>","<prompt text> ... Your worktree is this folder (...)"]'
 ```
 
-It then waits up to 60 s until the new terminal's `foreground.cwd` is the worktree and `hc read` shows the prompt
+It then waits up to 60 s until the new terminal's foreground process is `claude --name <slug>`, its `foreground.cwd`
+is the worktree, and `hc read` shows the prompt
 footer, and appends the record to `launches.jsonl`. An unverified launch exits 1 and is still logged. After it
 succeeds, confirm the session in `ListAgents` under `<slug>`.
 
@@ -81,9 +82,10 @@ The launcher and the doctor row read the `foreground` fields. A plain shell that
 
 ## Doctor row `agent-tabs-launched-right`
 
-Mixed severity (`mise run doctor:explain agent-tabs-launched-right`). It fails only when the managed
-`permissions.defaultMode` is not an allowed launch mode (a repo fact). On live tabs it prints WARN lines and
-passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree (the lead and shepherd tabs excepted), every Claude tab without `--name`
+Mixed severity (`mise run doctor:explain agent-tabs-launched-right`). It fails only on repo facts: the managed
+`permissions.defaultMode` is not an allowed launch mode, or a committed queue entry lacks its prompt or committed
+handoff. On live tabs it prints WARN lines and
+passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree or cannot be read (the lead and shepherd tabs excepted), every Claude tab without `--name`
 or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
 and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.
 A mode switched inside a running session does not show in its argv, so the row cannot see it.

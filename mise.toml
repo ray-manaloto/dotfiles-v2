@@ -948,10 +948,10 @@ hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the w
 # never blocks a gate, and CI or repo scope skips them. Reads `foreground.cwd` and `foreground.argv` from
 # `hc get --json` (top-level `cwd` is the folder a tab was opened in). docs/agent-streams.md.
 [doctor.checks.agent-tabs-launched-right]
-description = "Mixed severity: fails when the managed Claude defaultMode is not an allowed agents:launch mode; warns (printed by doctor:matrix and doctor:explain) when a live local agent tab (lead and shepherd excepted) is not in a wt/ worktree by foreground.cwd, a Claude tab lacks --name or runs bypassPermissions, dontAsk or a skip-permissions flag, or a non-agent pane sits inside a wt/ worktree"
+description = "Mixed severity: fails when the managed Claude defaultMode is not an allowed agents:launch mode or a committed agent-streams queue entry lacks its prompt or committed handoff; warns (printed by doctor:matrix and doctor:explain) when a live local agent tab (lead and shepherd excepted) is not in a wt/ worktree by foreground.cwd, a Claude tab lacks --name or runs bypassPermissions, dontAsk or a skip-permissions flag, or a non-agent pane sits inside a wt/ worktree"
 run = "python3 -I -B tasks/py/doctor_checks.py agent-tabs-launched-right"
 timeout = "60s"
-hint = "Relaunch the named tab with `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (it opens the tab in its worktree with --name and the managed mode); cd a plain shell out of the worktree or close it. Details: `mise run doctor:explain agent-tabs-launched-right`."
+hint = "Fix the named entry in unix/home/.config/mise/assets/agent-streams/ (queue.json, prompts/<slug>.md, the committed handoff) or the managed defaultMode; relaunch the named tab with `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (it opens the tab in its worktree with --name and the managed mode); cd a plain shell out of the worktree or close it. Details: `mise run doctor:explain agent-tabs-launched-right`."
 
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]

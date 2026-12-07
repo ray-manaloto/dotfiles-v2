@@ -367,7 +367,10 @@ def test_launch_verifies_foreground_cwd_and_logs_the_record(
     assert plan.reasons == []
     world["details"]["t9"] = {
         "cwd": str(world["worktree"]),
-        "foreground": {"cwd": str(world["worktree"])},
+        "foreground": {
+            "cwd": str(world["worktree"]),
+            "argv": ["claude", "--name", "demo", "--permission-mode", "auto"],
+        },
     }
     world["screen"] = "> Do the work ... Your worktree is this folder (...)"
     calls: list = []
@@ -450,6 +453,7 @@ def test_audit_flags_tabs_by_foreground_cwd_name_and_mode() -> None:
         {"address": "d", "agent": "claude-code", "where": "sp / agent-shepherd"},
         {"address": "e", "agent": "zsh", "where": "sp / owner-shell"},
         {"address": "f", "agent": "codex", "where": "sp / codex-tab"},
+        {"address": "g", "agent": "codex", "where": "sp / moved-codex"},
     ]
     details = {
         "a": {"argv": ["claude", "--name", "good"], "foreground": {"cwd": "/w/good", "argv": ["claude", "--permission-mode", "auto"]}},
@@ -459,6 +463,8 @@ def test_audit_flags_tabs_by_foreground_cwd_name_and_mode() -> None:
         "d": {"argv": ["claude", "--name", "agent-shepherd", "--permission-mode=dontAsk"], "foreground": {"cwd": "/main"}},
         "e": {"cwd": "/main", "foreground": {"cwd": "/w/good/sub", "pid": 42}},
         "f": {"foreground": {"cwd": "/w/good"}},
+        # Opened in a worktree, foreground.cwd unreadable: never fall back to the launch folder.
+        "g": {"cwd": "/w/good", "argv": ["codex"], "pid": 9},
     }  # fmt: skip
     branches = {
         "/w/good": ("wt/good", "/w/good"),
@@ -482,7 +488,11 @@ def test_audit_flags_tabs_by_foreground_cwd_name_and_mode() -> None:
     )  # coordinators work from the main checkout
     assert "owner-shell (e, pid 42): non-agent pane occupies worktree /w/good" in text
     assert "codex-tab" not in text
-    assert len(warnings) == 5, text
+    assert (
+        "moved-codex (g, pid None): foreground.cwd (unknown) is not a wt/ worktree"
+        in text
+    )
+    assert len(warnings) == 6, text
 
 
 def test_audit_live_skips_without_hc(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -697,3 +707,46 @@ def test_refuses_a_handoff_edited_in_the_worktree(world: dict) -> None:
         _check(world, space="spc1"),
         "docs/handoffs/demo.md differ from the main checkout's HEAD",
     )
+
+
+def test_launch_fails_when_the_marker_is_on_screen_but_claude_is_not_running(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shell that echoes the prompt is not a launched session: the foreground must be claude --name <slug>."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+    plan = _check(world, space="spc1")
+    world["screen"] = "> Do the work ... Your worktree is this folder (...)"
+    for argv in (["zsh"], ["claude", "--name", "other"], ["cat", "--name", "demo"], []):
+        world["details"]["t9"] = {
+            "cwd": str(world["worktree"]),
+            "foreground": {"cwd": str(world["worktree"]), "argv": argv},
+        }
+        assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
+    record = json.loads(
+        (world["state"] / "launches.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert (
+        record["verified"] is False and "is not claude --name demo" in record["detail"]
+    )
+
+
+@pytest.mark.parametrize("mode", ["untracked", "assume-unchanged", "skip-worktree"])
+def test_refuses_a_handoff_hidden_from_the_diff(world: dict, mode: str) -> None:
+    target = world["main"] / "docs/handoffs/demo.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# demo\n", encoding="utf-8")
+    _git(world["main"], "add", "docs/handoffs/demo.md")
+    _git(world["main"], "commit", "-q", "-m", "handoff")
+    _git(world["worktree"], "merge", "-q", "--ff-only", "main")
+    edited = world["worktree"] / "docs/handoffs/demo.md"
+    if mode == "untracked":
+        _git(world["worktree"], "rm", "-q", "--cached", "docs/handoffs/demo.md")
+        _git(world["worktree"], "commit", "-q", "-m", "untrack")
+        reason = "untracked or git-ignored"
+    else:
+        flag = "--assume-unchanged" if mode == "assume-unchanged" else "--skip-worktree"
+        _git(world["worktree"], "update-index", flag, "docs/handoffs/demo.md")
+        reason = "assume-unchanged or skip-worktree"
+    edited.write_text("# do something else\n", encoding="utf-8")
+    _refusal(_check(world, space="spc1"), reason)
