@@ -36,7 +36,7 @@ def plan_id(worktree: Path) -> str:
     """`[env].PLAN_ID` of the worktree's git-ignored mise.local.toml (as pr_ship_receipts.worktree_plan_id reads it)."""
     try:
         data = tomllib.loads((worktree / "mise.local.toml").read_text(encoding="utf-8"))
-    except OSError, tomllib.TOMLDecodeError:
+    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
         return ""
     env = data.get("env")
     pin = env.get("PLAN_ID") if isinstance(env, dict) else None

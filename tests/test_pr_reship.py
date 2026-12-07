@@ -197,3 +197,8 @@ def test_exec_env_binds_pr_ship_to_the_validated_head(repo: dict) -> None:
         {"DOTFILES_RESHIP_HEAD": "stale"}, str(repo["wt"]), repo["head"]
     )
     assert env["DOTFILES_RESHIP_HEAD"] == repo["head"]
+
+
+def test_plan_pin_with_invalid_utf8_is_unreadable(repo: dict) -> None:
+    (repo["wt"] / "mise.local.toml").write_bytes(b"[env]\nPLAN_ID = '\xff\xfe'\n")
+    assert pr_reship.plan_id(repo["wt"]) == ""
