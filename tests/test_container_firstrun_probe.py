@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -280,3 +281,22 @@ def test_guest_scratch_kept_on_request_is_owner_only(tmp_path) -> None:
     assert len(dirs) == 2
     for path in dirs:
         assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+def test_fixture_is_an_owner_repo_host_trust_will_trust(tmp_path) -> None:
+    # host:trust grants Claude folder trust only to repos whose origin is an owner GitHub repo; a bare
+    # `git init` fixture would never be trusted and every real launch would stop at the trust prompt.
+    _, scratch = _run_launch(tmp_path)
+    url = subprocess.run(
+        ["git", "-C", str(scratch / "project"), "remote", "get-url", "origin"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    owner_re = r"^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/"
+    assert re.match(owner_re, url), url
+
+
+def test_untrusted_fixture_fails_fast_with_its_cause(tmp_path) -> None:
+    # The fake mise writes no trust, so the probe must name the missing fixture trust, not only the screen.
+    proc, _ = _run_launch(tmp_path)
+    assert "project fixture not trusted after host:trust" in proc.stdout, proc.stdout
+    assert "VERDICT=RED" in proc.stdout

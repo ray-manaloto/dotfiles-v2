@@ -198,7 +198,7 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
   `/project`'s own `mise.toml` (its `[env]`, hooks and tasks) without asking, so whoever can change that checkout,
   including a branch an agent checks out, runs code in the guest. `/project` is only ever a clone of the guest's own
   `ray-manaloto/<repo>` (bring-up refuses any other origin), the guest exists to build and test that repo, and its
-  agents already run its code; no path outside `/project` is added.
+  agents already run its code; no path outside `/project` is added. The owner accepted this as D130.
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
