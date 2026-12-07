@@ -1544,28 +1544,62 @@ def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
     spec.loader.exec_module(hook_mod)
 
     for cmd in (
-        "~/.local/bin/dotfiles-sanctioned pr:ship",
-        "~/.local/bin/dotfiles-sanctioned --slot pr:ship",
-        "dotfiles-sanctioned pr:reship",
-        "dotfiles-sanctioned agents:launch slug",
-        "mise run worktree:new slug",
-        "mise run " + "pr:ship",
-        "mise run " + "pr:reship",
         "git merge origin/main",
+        "mise run ci",
+        "mise run worktree:rm wt-slug",
+        "echo ok;ship.py commit",
     ):
         assert hook_mod.TASK_CMD_RE.search(cmd), f"expected TASK_CMD_RE match: {cmd}"
 
     for cmd in (
         "git merge-base origin/main HEAD",
         "git merge-tree HEAD origin/main",
-        "~/.local/bin/dotfiles-sanctioned pr:ship --help",
-        "~/.local/bin/dotfiles-sanctioned pr:finish --dry-run --pr 607",
-        "~/.local/bin/dotfiles-sanctioned pr:finish --pr 607",
-        "mise run pr:land --pr 607",
+        "mise run pr:ship-gates",
+        "mise run worktree:new-post",
     ):
         assert not hook_mod.TASK_CMD_RE.search(cmd), (
             f"unexpected TASK_CMD_RE match: {cmd}"
         )
+
+    for cmd in (
+        "~/.local/bin/dotfiles-sanctioned pr:ship",
+        "~/.local/bin/dotfiles-sanctioned --slot pr:ship",
+        "MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship </dev/null",
+        "dotfiles-sanctioned pr:reship",
+        "dotfiles-sanctioned agents:launch slug",
+        "dotfiles-sanctioned proof:publish --worktree w --branch b-proof",
+        "dotfiles-sanctioned release:tag --repo shipkit --tag v0.1.0",
+        '~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "fix --dry-run and --help"',
+        "echo ok;dotfiles-sanctioned pr:ship",
+        "bash -c 'dotfiles-sanctioned pr:ship'",
+        "mise run worktree:new slug",
+        "mise -C /tmp/repo run worktree:new slug",
+        "mise run " + "pr:ship",
+        "mise run " + "pr:reship",
+        "mise run gate:slot -- mise run " + "pr:ship",
+        "git merge origin/main",
+    ):
+        assert hook_mod._has_task_cmd(cmd), f"expected _has_task_cmd match: {cmd}"
+
+    for cmd in (
+        "git merge-base origin/main HEAD",
+        "git merge-tree HEAD origin/main",
+        "~/.local/bin/dotfiles-sanctioned pr:ship --help",
+        "~/.local/bin/dotfiles-sanctioned pr:ship -h",
+        "~/.local/bin/dotfiles-sanctioned pr:reship slug --dry-run",
+        '~/.local/bin/dotfiles-sanctioned pr:reship slug --title "a & b" --dry-run',
+        "~/.local/bin/dotfiles-sanctioned agents:launch slug --dry-run",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --dry-run --pr 607",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --pr 607",
+        "mise run pr:land --pr 607",
+        "mise run pr:ship-gates",
+        "MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null",
+        "mise run worktree:new-post",
+        "mise run " + "pr:ship --help",
+        "mise run " + "pr:reship slug --dry-run",
+        "mise run worktree:new slug --help",
+    ):
+        assert not hook_mod._has_task_cmd(cmd), f"unexpected _has_task_cmd match: {cmd}"
 
     for var in ("AGY_DISABLE_AUTO_LEARN", "PLAN_ID", "PWF_PLAN_ROOT"):
         monkeypatch.delenv(var, raising=False)

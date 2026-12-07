@@ -27,16 +27,46 @@ EDIT_TOOLS = frozenset(
         "write_to_file",
     }
 )
-# Track sanctioned shipping/launch commands (excluding --dry-run/--help);
-# pr:finish and pr:land stay excluded because both already enforce post-task-learn.
+# Track non-dry-run/help shipping, branch, and KB workflow commands.
+# pr:finish and pr:land stay excluded because they already enforce post-task-learn.
 TASK_CMD_RE = re.compile(
-    r"(?:\b(?:git\s+(?:add|commit|push|merge(?!-)|worktree\s+remove)|repotools\s+pr-create|pr-merge"
+    r"(?:\b(?:git\s+(?:add|commit|push|merge|worktree\s+remove)|repotools\s+pr-create|pr-merge"
     r"|gh\s+pr\s+(?:create|merge)"
-    r"|mise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+(?:ci|check|pins:apt-bump|pr:(?:ship|reship)|worktree:(?:new|rm)|kb:(?:add|update|fix|judge|verify-fix|register|finish|retro))"
-    r"|hc\s+send)\b"
-    r"|(?:^|[\s/])(?:ship\.py\s+(?:commit|merge|cleanup)\b"
-    r"|dotfiles-sanctioned\s+(?:--slot\s+)?(?:pr:(?:ship|reship)|agents:launch|proof:publish|release:tag)\b(?![^\n;&|]*(?:--dry-run|--help)\b)))"
+    r"|mise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+(?:ci|check|pins:apt-bump|worktree:rm|kb:(?:add|update|fix|judge|verify-fix|register|finish|retro))"
+    r"|hc\s+send)(?![-\w:])"
+    r"|(?:(?<![\w.-])|/)ship\.py\s+(?:commit|merge|cleanup)(?![-\w:]))"
 )
+SANCTIONED_TRACKED_TASKS = frozenset(
+    {"pr:ship", "pr:reship", "agents:launch", "proof:publish", "release:tag"}
+)
+MISE_TRACKED_TASKS = frozenset({"pr:ship", "pr:reship", "worktree:new"})
+TASK_FLAG_VALUE_ARGS = frozenset(
+    {
+        "--title",
+        "--body-file",
+        "--reason",
+        "--space",
+        "--base",
+        "--wait-timeout",
+        "--max-waits",
+        "--head-wait",
+        "--worktree",
+        "--branch",
+        "--repo",
+        "--tag",
+        "--sha",
+        "-C",
+        "--cd",
+        "-E",
+        "--env",
+        "-j",
+        "--jobs",
+        "--profiles",
+    }
+)
+_SHELL_SEPARATORS = frozenset({";", "|", "||", "&&", "&", "\n"})
+_SHELL_PUNCT_CHARS = frozenset(";|&()\n")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 WORKTREE_RM_RE = re.compile(
     r"\bmise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+worktree:rm\b([^\n;&|]*)"
 )
@@ -917,6 +947,164 @@ def _strip_spans(command: str, spans: list[tuple[int, int]]) -> str:
     return "".join(parts)
 
 
+def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
+    idx = 0
+    while idx < len(segment):
+        tok = segment[idx]
+        if _ENV_ASSIGN_RE.match(tok):
+            idx += 1
+            continue
+        prog = Path(tok).name
+        if prog == "env":
+            idx += 1
+            while idx < len(segment) and segment[idx].startswith("-"):
+                flag = segment[idx]
+                if flag == "--":
+                    idx += 1
+                    break
+                if flag in {
+                    "-u",
+                    "--unset",
+                    "-C",
+                    "--chdir",
+                    "-S",
+                    "--split-string",
+                } and idx + 1 < len(segment):
+                    idx += 2
+                    continue
+                idx += 1
+            continue
+        if prog in {"exec", "command"}:
+            idx += 1
+            continue
+        break
+    return segment[idx:]
+
+
+def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";|&()\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return []
+
+    raw_segments: list[list[str]] = []
+    cur: list[str] = []
+    for tok in tokens:
+        if tok == "&" and cur and cur[-1].endswith((">", "<")):
+            cur.append(tok)
+            continue
+        if tok in _SHELL_SEPARATORS or (
+            tok and all(ch in _SHELL_PUNCT_CHARS for ch in tok)
+        ):
+            if cur:
+                raw_segments.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        raw_segments.append(cur)
+
+    if _depth >= 2:
+        return raw_segments
+
+    segments: list[list[str]] = []
+    for seg in raw_segments:
+        stripped = _strip_cmd_env_prefix(seg)
+        prog = Path(stripped[0]).name if stripped else ""
+        inner_cmd: str | None = None
+        if prog in {"sh", "bash", "zsh"}:
+            i = 1
+            has_c = False
+            while i < len(stripped):
+                tok = stripped[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok.startswith("-") and len(tok) > 1:
+                    if "c" in tok[1:]:
+                        has_c = True
+                    i += 1
+                    continue
+                break
+            if has_c and i < len(stripped):
+                inner_cmd = stripped[i]
+        if inner_cmd is not None:
+            inner_segs = _split_cmd_segments(inner_cmd, _depth=_depth + 1)
+            if inner_segs:
+                segments.extend(inner_segs)
+                continue
+        segments.append(seg)
+    return segments
+
+
+def _has_help_or_dry_run(tokens: list[str]) -> bool:
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            break
+        if tok in TASK_FLAG_VALUE_ARGS and idx + 1 < len(tokens):
+            idx += 2
+            continue
+        if tok in {"--dry-run", "--help", "-h"}:
+            return True
+        idx += 1
+    return False
+
+
+def _segment_is_tracked_task(segment: list[str]) -> bool:
+    stripped = _strip_cmd_env_prefix(segment)
+    if not stripped:
+        return False
+    prog = Path(stripped[0]).name
+    if prog == "dotfiles-sanctioned":
+        task = next(
+            (
+                tok
+                for tok in stripped[1:]
+                if tok != "--slot" and not tok.startswith("-")
+            ),
+            None,
+        )
+        if task not in SANCTIONED_TRACKED_TASKS:
+            return False
+        return not _has_help_or_dry_run(stripped[1:])
+    if prog == "mise":
+        idx = 1
+        while idx < len(stripped):
+            tok = stripped[idx]
+            if tok == "run":
+                idx += 1
+                break
+            if tok in TASK_FLAG_VALUE_ARGS and idx + 1 < len(stripped):
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            return False
+        if idx >= len(stripped):
+            return False
+        if _has_help_or_dry_run(stripped[idx:]):
+            return False
+        task = next((tok for tok in stripped[idx:] if not tok.startswith("-")), None)
+        if task == "gate:slot" and "--" in stripped[idx:]:
+            slot_end = stripped.index("--", idx)
+            return _segment_is_tracked_task(stripped[slot_end + 1 :])
+        return task in MISE_TRACKED_TASKS
+    return False
+
+
+def _has_task_cmd(command: str) -> bool:
+    """Return True if command runs a tracked mutating/shipping command (excluding --dry-run/--help/-h)."""
+    if TASK_CMD_RE.search(command):
+        return True
+    return any(_segment_is_tracked_task(seg) for seg in _split_cmd_segments(command))
+
+
 def _match_tool_result_in_slice(
     results: list[dict[str, Any]],
     planner_obj: dict[str, Any],
@@ -1150,7 +1338,7 @@ def _analyze_slice(
                         if slug not in closed_worktree_slugs:
                             closed_worktree_slugs.append(slug)
                     cmd_without_wt = _strip_spans(cmd, wt_spans)
-                    if TASK_CMD_RE.search(cmd_without_wt):
+                    if _has_task_cmd(cmd_without_wt):
                         has_task_work = True
                         last_work_pos = pos
                     ship_match = SHIP_CLOSEOUT_RE.search(cmd)
