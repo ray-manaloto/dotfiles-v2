@@ -142,8 +142,14 @@ def run(
     class Stop(Exception):
         pass
 
+    stopped: list[int] = []
+
     def forward(signum: int, _frame: object) -> None:
-        # Raise out of Popen.wait (releasing its lock) and tear down in the loop, never inside the handler.
+        # Only the first signal raises out of Popen.wait; later signals cannot raise inside except Stop:.
+        # Never call signal.signal() here (Python 3.15 raises OSError if a pending signal races with SIG_IGN).
+        if stopped:
+            return
+        stopped.append(signum)
         raise Stop(signum)
 
     old = {
@@ -153,9 +159,10 @@ def run(
 
     def teardown() -> None:
         for s in old:
-            signal.signal(
-                s, signal.SIG_IGN
-            )  # a second signal must not interrupt the teardown
+            with contextlib.suppress(OSError):
+                signal.signal(
+                    s, signal.SIG_IGN
+                )  # a second signal must not interrupt the teardown
         stop_group(proc, grace)
 
     try:
@@ -169,7 +176,7 @@ def run(
                     os.killpg(
                         proc.pid, signal.SIGKILL
                     )  # the watcher, now that the build is done
-                return code
+                return 128 - code if code < 0 else code
             free = reader()
             if free is None or free < abort_gib * GIB:
                 left = "an unreadable amount of" if free is None else gib(free)

@@ -502,11 +502,21 @@ def dockerignore_excludes(root: Path, sha: str, dockerfile: str) -> list[str]:
     last_include = max(
         (i for i, line in enumerate(lines) if line.startswith("!")), default=-1
     )
-    return [
-        f":(exclude,glob){pattern}"
-        for pattern in lines[last_include + 1 :]
-        if pattern not in {"*", "**"} and re.fullmatch(r"[\w*./ -]+", pattern)
-    ]
+    excludes: list[str] = []
+    for raw in lines[last_include + 1 :]:
+        # Docker anchors leading `/` at the context root; strip it so git pathspecs stay repo-relative.
+        pattern = raw.lstrip("/")
+        if (
+            not pattern
+            or not pattern.strip("*/")
+            or pattern in {".", ".."}
+            or pattern.startswith("./")
+            or ".." in Path(pattern).parts
+            or not re.fullmatch(r"[\w*./ -]+", pattern)
+        ):
+            continue
+        excludes.append(f":(exclude,glob){pattern}")
+    return excludes
 
 
 def probe(argv: list[str]) -> str | None:

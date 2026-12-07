@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import platform
+import signal
 import subprocess
 import sys
 import time
@@ -214,6 +216,33 @@ def test_sigterm_stops_the_build_and_reports_the_signal(tmp_path: Path) -> None:
     assert beat.stat().st_size == size
 
 
+def test_double_signal_tears_down_cleanly_without_unhandled_stop(
+    tmp_path: Path,
+) -> None:
+    beat = tmp_path / "beat"
+    proc = _guard(
+        tmp_path, "100", "sh", "-c", f'while :; do echo x >> "{beat}"; sleep 0.05; done'
+    )
+    deadline = time.monotonic() + 20
+    while not beat.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert beat.exists(), "build never started"
+    proc.send_signal(signal.SIGTERM)
+    proc.send_signal(signal.SIGINT)
+    _, err = proc.communicate(timeout=60)
+    assert proc.returncode in (128 + signal.SIGTERM, 128 + signal.SIGINT), err
+    assert "Traceback" not in err, err
+    size = beat.stat().st_size
+    time.sleep(0.5)
+    assert beat.stat().st_size == size
+
+
+def test_signal_killed_build_child_reports_128_plus_signal(tmp_path: Path) -> None:
+    proc = _guard(tmp_path, "100", "sh", "-c", "kill -KILL $$")
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 128 + signal.SIGKILL, err
+
+
 def test_cpp_cert_guard_block_runs_under_bash_32(tmp_path: Path) -> None:
     """Verify the mac_build_guard block in tasks/cpp/cert runs cleanly under bash 3.2 `set -u`."""
     cert = (REPO_ROOT / "tasks/cpp/cert").read_text(encoding="utf-8")
@@ -230,9 +259,12 @@ def test_cpp_cert_guard_block_runs_under_bash_32(tmp_path: Path) -> None:
         + 'printf "%s\\n" "${bcmd[@]}"\n}\nf "$1"\n',
         encoding="utf-8",
     )
+    is_darwin = platform.system() == "Darwin"
     for label, docker_host, guarded in (
         ("mac", "", True),
         ("pc", "", False),
+        ("local", "", is_darwin),
+        ("local", "unix:///var/run/docker.sock", is_darwin),
         ("local", "ssh://pc", False),
     ):
         env = {k: v for k, v in os.environ.items() if k != "DOCKER_HOST"}
@@ -251,3 +283,31 @@ def test_cpp_cert_guard_block_runs_under_bash_32(tmp_path: Path) -> None:
             out,
         )
         assert out[-3:] == ["docker", "buildx", "build"]
+
+
+def test_doctor_check_rejects_narrowed_cpp_cert_condition(tmp_path: Path) -> None:
+    """check_mac_build_disk_guard refuses tasks/cpp/cert if the Darwin local guard branch is dropped."""
+    spec = importlib.util.spec_from_file_location(
+        "doctor_checks_under_test", REPO_ROOT / "tasks/py/doctor_checks.py"
+    )
+    assert spec is not None and spec.loader is not None
+    dc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dc)
+
+    (tmp_path / "tasks/py").mkdir(parents=True)
+    (tmp_path / "tasks/container").mkdir(parents=True)
+    (tmp_path / "tasks/cpp").mkdir(parents=True)
+    (tmp_path / "tasks/py/mac_build_guard.py").write_text("# stub\n", encoding="utf-8")
+    (tmp_path / "tasks/container/up").write_text(
+        'python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- docker --builder desktop-linux\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "tasks/cpp/cert").write_text(
+        "if [[ ${label} == mac ]]; then\n"
+        '  bcmd=(python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- "${bcmd[@]}")\n'
+        "fi\n"
+        'env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"\n',
+        encoding="utf-8",
+    )
+    errs = dc.check_mac_build_disk_guard(tmp_path)
+    assert any("Darwin non-ssh label==local" in err for err in errs), errs

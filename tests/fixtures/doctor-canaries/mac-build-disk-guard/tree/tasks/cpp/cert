@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 root="."
+label="${label:-mac}"
 bcmd=(docker buildx build)
-bcmd=(python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- "${bcmd[@]}")
+if [[ ${label} == mac || (${label} == local && "$(uname -s)" == Darwin && ${DOCKER_HOST:-} != ssh://*) ]]; then
+	bcmd=(python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- "${bcmd[@]}")
+fi
 env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"

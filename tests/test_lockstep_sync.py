@@ -1591,3 +1591,36 @@ def test_ctr_mac_deferred_swap_records_build_and_reuses_without_rebuilding(
         "build",
         "reuse",
     ]
+
+
+def test_ctr_mac_dockerignore_handles_leading_slash_and_ignores_all_wildcards(
+    lk: Env,
+) -> None:
+    _seed_narrowed(lk)
+    (lk.root / ".dockerignore").write_text(
+        "*\n!docker/ubuntu/Dockerfile\n!unix/home/.config/mise/**\n"
+        "/unix/home/.config/mise/tasks/bootstrap/*.pyc\n**/__pycache__/**\n**/*\n",
+        encoding="utf-8",
+    )
+    (lk.root / ".gitignore").write_text(
+        "__pycache__/\n*.pyc\n*.orig\n", encoding="utf-8"
+    )
+    git(lk.root, "add", ".dockerignore", ".gitignore")
+    git(lk.root, "commit", "-qm", "leading slash and wildcard dockerignore")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.record_build()
+
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    # Leading `/` must normalize cleanly (no git exit 128), and `**/*` must NOT skip real files.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").write_text(
+        "x", encoding="utf-8"
+    )
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"] is True
+
+    # Removing x.orig and adding the `/unix/.../*.pyc` file allows the skip cleanly.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").unlink()
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.pyc").write_bytes(b"\0")
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"] is False

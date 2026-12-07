@@ -1802,6 +1802,8 @@ def check_mac_build_disk_guard(repo_root: Path) -> list[str]:
         errors.append("mac-build-disk-guard: tasks/cpp/cert is missing")
     else:
         run_line = 'env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"'
+        cond_line = ""
+        guard_cond = ""
         guard_lineno = -1
         run_lineno = -1
         for lineno, line in enumerate(
@@ -1810,12 +1812,17 @@ def check_mac_build_disk_guard(repo_root: Path) -> list[str]:
             stripped = line.lstrip()
             if stripped.startswith("#"):
                 continue
+            if stripped.startswith("if "):
+                cond_line = stripped
+            elif stripped == "fi" or stripped.startswith("fi "):
+                cond_line = ""
             if (
                 guard_lineno < 0
                 and "bcmd=(" in stripped
                 and "mac_build_guard.py" in stripped
             ):
                 guard_lineno = lineno
+                guard_cond = cond_line
             if run_lineno < 0 and run_line in stripped:
                 run_lineno = lineno
         if guard_lineno < 0 or run_lineno < 0:
@@ -1825,6 +1832,15 @@ def check_mac_build_disk_guard(repo_root: Path) -> list[str]:
         elif guard_lineno > run_lineno:
             errors.append(
                 "mac-build-disk-guard: tasks/cpp/cert wraps bcmd after executing buildx build"
+            )
+        elif not (
+            "== mac" in guard_cond
+            and "== local" in guard_cond
+            and "Darwin" in guard_cond
+            and "DOCKER_HOST" in guard_cond
+        ):
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert guard condition must cover both label==mac and Darwin non-ssh label==local"
             )
     return errors
 
