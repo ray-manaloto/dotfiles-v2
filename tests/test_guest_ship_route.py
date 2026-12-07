@@ -6,6 +6,7 @@ These unit tests cover the doctor check's verdict logic on fixed probe reports a
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import runpy
 import subprocess
@@ -310,6 +311,81 @@ def test_main_flags_malformed_guest_name_and_skips_legacy_agents(
     assert "dotfiles-v2: ok" in captured
     assert "cpp-core-agents" not in captured
     assert "guests=2 failing=1" in captured
+
+
+def test_judge_flags_land_repo_api_failure() -> None:
+    problems = judge(GREEN.replace("land=ok", "land=fail:repo-api"), AGENTS)
+    assert problems == ["shipkit-land-gh check failed (fail:repo-api)"]
+
+
+def _doctor_checks():
+    spec = importlib.util.spec_from_file_location(
+        "doctor_checks", REPO_ROOT / "tasks/py/doctor_checks.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _write_fnox_land_fixture(
+    root: Path, repos: list[str], linux_paths: list[str], vm_paths: list[str]
+) -> None:
+    fnox = root / "unix/home/.config/fnox"
+    land = fnox / "land"
+    land.mkdir(parents=True)
+    leases = "\n".join(
+        f'[leases.gh-{r}]\ntype = "github-app"\nrepositories = ["{r}"]\n' for r in repos
+    )
+    (fnox / "agents.toml").write_text(leases, encoding="utf-8")
+    for fname, paths in (
+        ("guest-linux.toml", linux_paths),
+        ("guest-vm.toml", vm_paths),
+    ):
+        quoted = ", ".join(f'"{p}"' for p in paths)
+        (land / fname).write_text(
+            f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+            encoding="utf-8",
+        )
+
+
+def test_guest_land_paths_passes_when_all_leased_repos_allowed(tmp_path: Path) -> None:
+    repos = ["dotfiles-v2", "knowledge-base-v2", "shipkit"]
+    paths = ["/graphql", *(f"/repos/ray-manaloto/{r}" for r in repos)]
+    _write_fnox_land_fixture(tmp_path, repos, paths, paths)
+    assert _doctor_checks()._check_guest_land_paths(tmp_path) == []
+
+
+def test_guest_land_paths_flags_missing_repo_or_graphql(tmp_path: Path) -> None:
+    repos = ["dotfiles-v2", "knowledge-base-v2", "shipkit"]
+    _write_fnox_land_fixture(
+        tmp_path,
+        repos,
+        ["/graphql", "/repos/ray-manaloto/dotfiles-v2", "/repos/ray-manaloto/shipkit"],
+        [
+            "/repos/ray-manaloto/dotfiles-v2",
+            "/repos/ray-manaloto/knowledge-base-v2",
+            "/repos/ray-manaloto/shipkit",
+        ],
+    )
+    errors = _doctor_checks()._check_guest_land_paths(tmp_path)
+    assert len(errors) == 2
+    assert "guest-linux.toml" in errors[0]
+    assert "/repos/ray-manaloto/knowledge-base-v2" in errors[0]
+    assert "guest-vm.toml" in errors[1]
+    assert "/graphql" in errors[1]
+
+
+def test_guest_land_paths_fails_closed_on_malformed_toml(tmp_path: Path) -> None:
+    repos = ["dotfiles-v2"]
+    paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
+    _write_fnox_land_fixture(tmp_path, repos, paths, paths)
+    (tmp_path / "unix/home/.config/fnox/land/guest-linux.toml").write_text(
+        "[proxy\nbroken", encoding="utf-8"
+    )
+    errors = _doctor_checks()._check_guest_land_paths(tmp_path)
+    assert len(errors) == 1
+    assert "guest-linux.toml cannot be read (TOMLDecodeError)" in errors[0]
 
 
 class _FakeAgents:

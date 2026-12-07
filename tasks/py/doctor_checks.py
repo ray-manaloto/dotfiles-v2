@@ -3621,6 +3621,59 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
     return errors
 
 
+def _check_guest_land_paths(repo_root: Path) -> list[str]:
+    """Every leased repository in agents.toml must be allowed in guest landing proxy rules."""
+    fnox_dir = repo_root / "unix" / "home" / ".config" / "fnox"
+    agents_path = fnox_dir / "agents.toml"
+    if not agents_path.is_file():
+        return []
+    try:
+        agents = tomllib.loads(agents_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [
+            f"config-hygiene: unix/home/.config/fnox/agents.toml cannot be read ({type(exc).__name__}); "
+            "guest land path checks did not run"
+        ]
+    repos: list[str] = []
+    leases = agents.get("leases")
+    if isinstance(leases, dict):
+        for lease in leases.values():
+            if not isinstance(lease, dict) or lease.get("type") != "github-app":
+                continue
+            for repo in lease.get("repositories") or []:
+                if isinstance(repo, str) and repo:
+                    repos.append(repo)
+    expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
+    errors: list[str] = []
+    for name in ("guest-linux.toml", "guest-vm.toml"):
+        land_path = fnox_dir / "land" / name
+        try:
+            cfg = tomllib.loads(land_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} cannot be read ({type(exc).__name__}); "
+                "guest land path checks did not run"
+            )
+            continue
+        allowed: set[str] = set()
+        proxy = cfg.get("proxy")
+        rules = proxy.get("rules") if isinstance(proxy, dict) else None
+        if isinstance(rules, list):
+            for rule in rules:
+                if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
+                    continue
+                for path in rule.get("paths") or []:
+                    if isinstance(path, str) and path:
+                        allowed.add(path)
+        missing = sorted(expected - allowed)
+        if missing:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} api.github.com proxy rule "
+                f"is missing paths {', '.join(missing)}"
+            )
+    return errors
+
+
 def _check_bootstrap_file_parents(
     repo_root: Path, config_paths: list[Path]
 ) -> list[str]:
@@ -3809,6 +3862,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
     errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
     errors.extend(_check_guest_lease_wrappers(repo_root, mise_dir))
+    errors.extend(_check_guest_land_paths(repo_root))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (

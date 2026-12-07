@@ -195,10 +195,12 @@ test -x "$HOME/.local/bin/shipkit-land-gh" || land_bad="${land_bad:+${land_bad},
 test -f "$HOME/.config/fnox/land/guest-linux.toml" || land_bad="${land_bad:+${land_bad},}fnox-config"
 python3 -I -c "$LEASE_FRESH_CHECK" 2>/dev/null || land_bad="${land_bad:+${land_bad},}lease-stale"
 if test -z "$land_bad"; then
-    if (cd "$repo_dir" && env -u MISE_DATA_DIR -u MISE_CACHE_DIR PATH=/usr/local/bin:/usr/bin:/bin "$HOME/.local/bin/shipkit-land-gh" repo view --json name >/dev/null 2>&1); then
-        echo land=ok
-    else
+    if ! (cd "$repo_dir" && env -u MISE_DATA_DIR -u MISE_CACHE_DIR PATH=/usr/local/bin:/usr/bin:/bin "$HOME/.local/bin/shipkit-land-gh" repo view --json name >/dev/null 2>&1); then
         echo land=fail:repo-view
+    elif test -z "$repo" || ! (cd "$repo_dir" && env -u MISE_DATA_DIR -u MISE_CACHE_DIR PATH=/usr/local/bin:/usr/bin:/bin "$HOME/.local/bin/shipkit-land-gh" api "repos/$repo" --jq .full_name >/dev/null 2>&1); then
+        echo land=fail:repo-api
+    else
+        echo land=ok
     fi
 else
     echo "land=fail:$land_bad"
