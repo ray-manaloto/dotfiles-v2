@@ -267,9 +267,35 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     # A linked worktree whose mise config is not trusted: B2 must not grant trust to read it.
     untrusted = tmp_path / "wt-untrusted"
     untrusted.mkdir()
+    # A worktree path git quotes in line porcelain output (a tab): B2 must still find it.
+    tabbed = tmp_path / "wt\ttab"
+    tabbed.mkdir()
+    trees = (project, worktree, reused, untrusted, tabbed)
+    # Real git: line porcelain C-quotes such a path; -z prints every path raw, NUL-terminated.
+    quoted = (tmp_path / "porcelain.txt").as_posix()
+    (tmp_path / "porcelain.txt").write_text(
+        "".join(
+            f'worktree "{str(t).replace(chr(9), chr(92) + "t")}"\n\n'
+            if t == tabbed
+            else f"worktree {t}\n\n"
+            for t in trees
+        ),
+        encoding="utf-8",
+    )
+    raw = (tmp_path / "porcelain-z.bin").as_posix()
+    (tmp_path / "porcelain-z.bin").write_bytes(
+        b"".join(f"worktree {t}".encode() + b"\0\0" for t in trees)
+    )
     shims = tmp_path / "mise" / "shims"
     shims.mkdir(parents=True)
-    for name in ("wtool", "foreigntool", "reusedtool", "untrustedtool", "gcc-15"):
+    for name in (
+        "wtool",
+        "foreigntool",
+        "reusedtool",
+        "untrustedtool",
+        "tabtool",
+        "gcc-15",
+    ):
         (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
         (shims / name).chmod(0o755)
     bindir = tmp_path / "bin"
@@ -285,7 +311,8 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
         f'  [[ "$2" == "{reused}" ]] && echo "{reused}/.git" || echo "{project}/.git"\n'
         "  exit 0\n"
         "fi\n"
-        f"printf 'worktree {project}\\n\\nworktree {worktree}\\n\\nworktree {reused}\\n\\nworktree {untrusted}\\n'\n",
+        f'[[ " $* " == *" -z "* ]] && exec cat "{raw}"\n'
+        f'exec cat "{quoted}"\n',
         encoding="utf-8",
     )
     git.chmod(0o755)
@@ -296,6 +323,7 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
         f'[[ "$1" == -C && "$2" == "{worktree}" && "$3" == which && "$4" == wtool ]] && exit 0\n'
         f'[[ "$1" == -C && "$2" == "{foreign}" && "$3" == which && "$4" == foreigntool ]] && exit 0\n'
         f'[[ "$1" == -C && "$2" == "{reused}" && "$3" == which && "$4" == reusedtool ]] && exit 0\n'
+        f'[[ "$1" == -C && "$2" == "{tabbed}" && "$3" == which && "$4" == tabtool ]] && exit 0\n'
         # mise reads an untrusted config only when the caller adds it to MISE_TRUSTED_CONFIG_PATHS.
         f'[[ "$1" == -C && "$2" == "{untrusted}" && "$4" == untrustedtool && "$MISE_TRUSTED_CONFIG_PATHS" == *"{untrusted}"* ]] && exit 0\n'
         "exit 1\n",
