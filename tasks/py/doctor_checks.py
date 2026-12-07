@@ -9450,9 +9450,11 @@ _UNSHARE_VALUE_LONG_FLAGS = frozenset(
         "--monotonic",
         "--boottime",
         "--load-interp",
+        "--owner",
+        "--whitelist-env",
     }
 )
-_UNSHARE_VALUE_SHORT_FLAGS = frozenset({"S", "G", "R", "w"})
+_UNSHARE_VALUE_SHORT_FLAGS = frozenset({"S", "G", "R", "w", "l"})
 _V2_TIMEOUT_STUB = """#!/bin/sh
 while [ $# -gt 0 ]; do
   case "$1" in

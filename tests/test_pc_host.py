@@ -1547,6 +1547,7 @@ def _write_cdi_userns_repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
+# altitude-ok: imports doctor_checks._unshare_argv_has_mount_proc to unit-test option parsing logic
 def test_unshare_argv_has_mount_proc() -> None:
     path = ROOT / "tasks/py/doctor_checks.py"
     spec = importlib.util.spec_from_file_location("doctor_checks", path)
@@ -1565,6 +1566,12 @@ def test_unshare_argv_has_mount_proc() -> None:
             "slave",
             "-S",
             "0",
+            "-l",
+            "/bin/sh",
+            "--owner",
+            "0:0",
+            "--whitelist-env",
+            "PATH",
             "--user",
             "--pid",
             "--fork",
@@ -1572,6 +1579,7 @@ def test_unshare_argv_has_mount_proc() -> None:
             "id",
         ]
     )
+    assert not fn(["-l", "--mount-proc", "-Urpf", "id"])
     assert not fn(["-Ur", "echo", "--mount-proc"])
     assert not fn(["--user", "--pid", "--fork", "--", "--mount-proc", "id"])
     assert not fn(["--user", "--pid", "--mount-proc", "id"])
