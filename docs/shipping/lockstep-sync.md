@@ -91,8 +91,7 @@ live guests before `pr:ship` can open or promote its PR:
 
 What it does not cover, on purpose:
 
-- **Hosts.** The Mac host and the Omarchy PC deploy from main (`land-dotfiles` from the main checkout, `pc:sync`
-  only takes a commit on `origin/main`), so they keep the existing check: the lockstep run after the merge. <!-- env-policy: ok hosts deploy only from main, a mechanism of land-dotfiles and pc:sync -->
+- **Hosts.** The Mac host and the Omarchy PC deploy from main (`land-dotfiles` from the main checkout, `pc:sync` only takes a commit on `origin/main`), so they keep the existing check: the lockstep run after the merge. <!-- env-policy: ok hosts deploy only from main, a mechanism of land-dotfiles and pc:sync -->
 - **Project guests** (`proj-<repo>`): they can carry live agents and are never moved to an unmerged branch.
 
 Costs to know before running it: a batch that changes a pinned input can make lockstep rebuild a guest
