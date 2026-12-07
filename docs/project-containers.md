@@ -191,16 +191,16 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
 
 - **Launcher layout derivation:** `unix/home/.local/bin/dotfiles-sanctioned` inspects fixed lease
   mounts (`/run/agent-secrets` for containers, `/Volumes/My Shared Files/agent-secrets` for the VM)
-  and `/opt/mise/installs` to prepend `~/.config/agent-secrets/bin`, `/usr/lib/llvm-23/bin`
-  (when present), and `/opt/mise/shims`, and to set `MISE_DATA_DIR`, `MISE_CACHE_DIR`, `MISE_ENV`,
-  and `container` without trusting caller-supplied environment variables.
+  and `/opt/mise/installs` to prepend `~/.config/agent-secrets/bin` and `/usr/lib/llvm-23/bin`
+  (when present), append `/opt/mise/shims` after system `PATH`, and set `MISE_DATA_DIR`, `MISE_CACHE_DIR`,
+  `MISE_ENV`, and `container` without trusting caller-supplied environment variables.
 - **Tool backends:** `unix/home/.config/mise/config.toml` and `config.container.toml` include
   `"pipx"` in `enable_backends` so `pipx:cpplint` and similar project linters resolve cleanly.
 - **Ship identity and project shims:** `tasks/pr/ship` forwards `--author-email` (defaulting under
   a GitHub App lease from `git config user.email` or line 2 of `git-identity` so `shipkit pr ship`
   avoids `GET /user` HTTP 403), pins any mise-shim `gh` for draft promotion, and unsets
-  `MISE_IGNORED_CONFIG_PATHS` immediately before `exec "${shipkit_bin}" pr ship` so `hk check --all`
-  shims resolve project tools.
+  `MISE_IGNORED_CONFIG_PATHS` and `MISE_TRUSTED_CONFIG_PATHS` immediately before `exec "${shipkit_bin}" pr ship`
+  so `hk check --all` shims resolve project tools under `[settings].trusted_config_paths`.
 - **Landing under minimal helper env:** `unix/home/.local/bin/shipkit-land-gh` restores
   `MISE_DATA_DIR` from `/etc/profile.d/dotfiles-v2-env.sh` or `/opt/mise/installs` when
   `shipkit pr land`'s allowlisted helper environment omits it, and resolves `fnox` via `mise which`.

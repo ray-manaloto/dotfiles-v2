@@ -11,6 +11,8 @@ import runpy
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCTOR = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-ship-route"))
 judge = DOCTOR["judge"]
@@ -145,6 +147,7 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     bindir.mkdir()
     recorded_argv = tmp_path / "argv.txt"
     recorded_ignored = tmp_path / "ignored.txt"
+    recorded_trusted = tmp_path / "trusted.txt"
     recorded_draft_gh = tmp_path / "draft_gh.txt"
     shipkit = bindir / "shipkit"
     shipkit.write_text(
@@ -152,6 +155,7 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         'if [ "$1 $2 $3" = "pr ship --help" ]; then echo "--allow-docs-only-skips"; exit 0; fi\n'
         f'printf "%s\\n" "$@" > "{recorded_argv}"\n'
         f'printf "%s\\n" "${{MISE_IGNORED_CONFIG_PATHS:-__UNSET__}}" > "{recorded_ignored}"\n'
+        f'printf "%s\\n" "${{MISE_TRUSTED_CONFIG_PATHS:-__UNSET__}}" > "{recorded_trusted}"\n'
         f'printf "%s\\n" "${{DOTFILES_DRAFT_GH:-__UNSET__}}" > "{recorded_draft_gh}"\n'
         "exit 0\n",
         encoding="utf-8",
@@ -180,13 +184,14 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "DOTFILES_SHIPKIT_BIN": str(shipkit),
         "MISE_IGNORED_CONFIG_PATHS": str(work),
+        "MISE_TRUSTED_CONFIG_PATHS": str(tmp_path / "trusted-export"),
         "AGENT_SECRETS_DIR": str(secrets),
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_SYSTEM": "/dev/null",
         "HK": "0",
     }
 
-    # Case 1: under guest lease, defaults --author-email from git config noreply, resolves shim gh, unsets MISE_IGNORED_CONFIG_PATHS
+    # Case 1: under guest lease, defaults --author-email from git config noreply, resolves shim gh, unsets mise path overrides
     proc = subprocess.run(
         ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
         cwd=work,
@@ -203,6 +208,7 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         == "1428022+sortakool@users.noreply.github.com"
     )
     assert recorded_ignored.read_text(encoding="utf-8").strip() == "__UNSET__"
+    assert recorded_trusted.read_text(encoding="utf-8").strip() == "__UNSET__"
     assert recorded_draft_gh.read_text(encoding="utf-8").strip() == str(real_gh)
 
     # Case 2: explicit --author-email (usage_author_email) wins over git config
@@ -268,3 +274,53 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     )
     assert proc5.returncode == 0, proc5.stdout + proc5.stderr
     assert recorded_draft_gh.read_text(encoding="utf-8").strip() == str(guest_gh)
+
+
+def test_judge_flags_launcher_env_and_missing_pipx_backend() -> None:
+    report = GREEN.replace(
+        "launcher=ok", "launcher=fail:agent-secrets-bin,mise-env"
+    ).replace("tools=ok", "tools=missing:enable_backends:pipx")
+    problems = judge(report, AGENTS)
+    assert problems == [
+        "launcher prerequisites incomplete (fail:agent-secrets-bin,mise-env)",
+        "guest ship tools incomplete (missing:enable_backends:pipx)",
+    ]
+
+
+def test_main_flags_malformed_guest_name_and_skips_legacy_agents(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main_fn = DOCTOR["main"]
+    g = main_fn.__globals__
+    monkeypatch.setitem(g, "AGENTS_TOML", _FakeAgents(AGENTS))
+    monkeypatch.setitem(
+        g,
+        "output",
+        lambda cmd, timeout=60: "cpp-core-agents\nproj-Bad!\ndotfiles-v2\n",
+    )
+    monkeypatch.setitem(g, "inspect_guest", lambda name, agents: (name, []))
+
+    rc = main_fn()
+    captured = capsys.readouterr().out
+    assert rc == 1
+    assert "proj-Bad!: invalid guest registration name" in captured
+    assert "dotfiles-v2: ok" in captured
+    assert "cpp-core-agents" not in captured
+    assert "guests=2 failing=1" in captured
+
+
+class _FakeAgents:
+    def __init__(self, data: dict) -> None:
+        self._raw = data
+        self.name = "agents.toml"
+
+    def read_text(self, encoding: str = "utf-8") -> str:
+        lines = []
+        for lease_name, lease in self._raw["leases"].items():
+            lines.append(f"[leases.{lease_name}]")
+            repos = ", ".join(f'"{r}"' for r in lease["repositories"])
+            lines.append(f"repositories = [{repos}]")
+            lines.append(f"[leases.{lease_name}.permissions]")
+            for k, v in lease["permissions"].items():
+                lines.append(f'{k} = "{v}"')
+        return "\n".join(lines)

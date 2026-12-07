@@ -151,8 +151,9 @@ if [[ -n ${DOTFILES_RESHIP_HEAD:-} && $(git rev-parse HEAD) != "${DOTFILES_RESHI
 	printf '%s\n' "pr:ship: refused: HEAD is $(git rev-parse --short=8 HEAD), not the ${DOTFILES_RESHIP_HEAD:0:8} pr:reship validated; run pr:reship again" >&2
 	exit 2
 fi
-# Trusted-export lookups (shipkit_bin, receipts, draft gh) are complete. Drop MISE_IGNORED_CONFIG_PATHS
-# so shipkit's local gates (`hk check --all`) can resolve project-pinned mise shims (e.g. cpplint, gersemi)
-# in repositories that do not wrap hk with local_gate_receipt.py.
-unset MISE_IGNORED_CONFIG_PATHS
+# Trusted-export lookups (shipkit_bin, receipts, draft gh) are complete. Drop both
+# MISE_IGNORED_CONFIG_PATHS and MISE_TRUSTED_CONFIG_PATHS so shipkit's local gates
+# (`hk check --all`) can read caller config, [settings].trusted_config_paths, and project shims
+# (e.g. cpplint, gersemi) in repositories that do not wrap hk with local_gate_receipt.py.
+unset MISE_IGNORED_CONFIG_PATHS MISE_TRUSTED_CONFIG_PATHS
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}

@@ -31,6 +31,8 @@ PROBE_ERRORS = (OSError, subprocess.SubprocessError)
 REPO = Path(__file__).resolve().parents[2]
 AGENTS_TOML = REPO / "unix/home/.config/fnox/agents.toml"
 WRITE = ("contents", "pull_requests")
+# Matches container guests (`dotfiles-v2` and `proj-*`, matching `guest-identity-env` and `ready_table.py`);
+# skips legacy non-container `*-agents` registrations (`cpp-core-agents`, `cpp-standard-agents`, `docker=none`).
 GUEST_NAME_RE = re.compile(r"^(?:dotfiles-v2|proj-[a-z0-9][a-z0-9-]*)$")
 
 # Only enumerate registration metadata. Never open mounted token contents.
@@ -40,6 +42,7 @@ cd "$HOME/.local/state/agent-secrets"
 test -r . && test -x . || exit 1
 for dir in */; do
     test -d "$dir" || continue
+    test -x "$dir" && test -r "$dir" || exit 1
     test -f "${dir}repo" || continue
     printf '%s\\n' "${dir%/}"
 done
@@ -67,6 +70,23 @@ LEASE_FRESH_CHECK = (
     "sys.exit(0 if ok else 1)"
 )
 
+LAUNCHER_ENV_CHECK = (
+    "import os, runpy, sys; "
+    "from pathlib import Path; "
+    "ns = runpy.run_path(os.path.expanduser('~/.local/bin/dotfiles-sanctioned')); "
+    "home = Path.home(); "
+    "env = ns['build_env'](Path('/tmp/exp'), '/usr/local/bin/mise', Path(sys.argv[1]), home); "
+    "parts = env.get('PATH', '').split(':'); "
+    "bad = []; "
+    "(not parts or parts[0] != str(home / '.config/agent-secrets/bin')) and bad.append('agent-secrets-bin'); "
+    "'/opt/mise/shims' not in parts and bad.append('opt-mise-shims'); "
+    "(Path('/usr/lib/llvm-23/bin').is_dir() and '/usr/lib/llvm-23/bin' not in parts) and bad.append('llvm-23-bin'); "
+    "env.get('MISE_ENV') != 'container' and bad.append('mise-env'); "
+    "env.get('container') != 'docker' and bad.append('container-env'); "
+    "env.get('MISE_DATA_DIR') != '/opt/mise' and bad.append('mise-data-dir'); "
+    "print('ok' if not bad else 'fail:' + ','.join(bad))"
+)
+
 # One line per fact: `<key>=<value>`.
 PROBE = """
 set -u
@@ -83,12 +103,26 @@ launcher_missing=""
 for bin in "$HOME/.local/bin/dotfiles-sanctioned" /usr/local/bin/mise /usr/bin/git; do
     test -x "$bin" || launcher_missing="${launcher_missing:+${launcher_missing},}$bin"
 done
-if test -z "$launcher_missing"; then echo launcher=ok; else echo "launcher=missing:$launcher_missing"; fi
+if test -n "$launcher_missing"; then
+    echo "launcher=missing:$launcher_missing"
+elif l_env=$(env -i HOME="$HOME" PATH=/usr/bin:/bin python3 -I -c "$LAUNCHER_ENV_CHECK" "$repo_dir" 2>/dev/null); then
+    echo "launcher=$l_env"
+else
+    echo launcher=fail:build-env-error
+fi
 
 tools_missing=""
 test -d /opt/mise/installs || tools_missing="${tools_missing:+${tools_missing},}/opt/mise/installs"
 test -d /opt/mise/shims || tools_missing="${tools_missing:+${tools_missing},}/opt/mise/shims"
 test -x /usr/lib/llvm-23/bin/clang-format || tools_missing="${tools_missing:+${tools_missing},}/usr/lib/llvm-23/bin/clang-format"
+if backends=$(mise -C "$HOME" settings get enable_backends 2>/dev/null); then
+    case "$backends" in
+    *'"pipx"'*) ;;
+    *) tools_missing="${tools_missing:+${tools_missing},}enable_backends:pipx" ;;
+    esac
+else
+    tools_missing="${tools_missing:+${tools_missing},}enable_backends"
+fi
 if sk=$(mise -C "$HOME" which shipkit 2>/dev/null) && test -x "$sk"; then
     sk_help=$("$sk" pr ship --help 2>/dev/null)
     case "$sk_help" in
@@ -113,7 +147,7 @@ fi
 
 if gh auth status >/dev/null 2>&1; then echo gh=ok; else echo gh=fail; fi
 if covered=$(gh api --paginate installation/repositories --jq '.repositories[].full_name' 2>/dev/null); then
-    if printf '%s\\n' "$covered" | grep -Fixq -- "$repo"; then echo lease_repo=ok; else echo lease_repo=missing; fi
+    if test -n "$repo" && printf '%s\\n' "$covered" | grep -Fixq -- "$repo"; then echo lease_repo=ok; else echo lease_repo=missing; fi
 else
     echo lease_repo=lookup-failed
 fi
@@ -146,7 +180,7 @@ test -x "$HOME/.local/bin/shipkit-land-gh" || land_bad="${land_bad:+${land_bad},
 test -f "$HOME/.config/fnox/land/guest-linux.toml" || land_bad="${land_bad:+${land_bad},}fnox-config"
 python3 -I -c "$LEASE_FRESH_CHECK" 2>/dev/null || land_bad="${land_bad:+${land_bad},}lease-stale"
 if test -z "$land_bad"; then
-    if "$HOME/.local/bin/shipkit-land-gh" repo view --json name >/dev/null 2>&1; then
+    if (cd "$repo_dir" && env -u MISE_DATA_DIR -u MISE_CACHE_DIR PATH=/usr/local/bin:/usr/bin:/bin "$HOME/.local/bin/shipkit-land-gh" repo view --json name >/dev/null 2>&1); then
         echo land=ok
     else
         echo land=fail:repo-view
@@ -231,6 +265,7 @@ def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
             "docker", "exec", "-u", "dev", name, "bash", "-lc",
             f"SETTINGS_CHECK={shlex.quote(SETTINGS_CHECK)}\n"
             f"LEASE_FRESH_CHECK={shlex.quote(LEASE_FRESH_CHECK)}\n"
+            f"LAUNCHER_ENV_CHECK={shlex.quote(LAUNCHER_ENV_CHECK)}\n"
             f"{PROBE}",
             "guest-ship-route",
             name,
@@ -261,17 +296,26 @@ def main() -> int:
         sys.stdout.write("pc registration inventory unavailable\n")
         return 1
     guests = sorted(n for n in names if GUEST_NAME_RE.fullmatch(n))
-    if not guests:
+    bad_names = sorted(
+        n
+        for n in names
+        if (n == "dotfiles-v2" or n.startswith("proj-"))
+        and not GUEST_NAME_RE.fullmatch(n)
+    )
+    if not guests and not bad_names:
         sys.stdout.write("no registered container guests found on pc; no verdict\n")
         return 1
     failed = 0
+    for name in bad_names:
+        sys.stdout.write(f"{name}: invalid guest registration name\n")
+        failed += 1
     with ThreadPoolExecutor(max_workers=5) as pool:
         for name, problems in pool.map(lambda g: inspect_guest(g, agents), guests):
             sys.stdout.write(
                 f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
             )
             failed += bool(problems)
-    sys.stdout.write(f"guests={len(guests)} failing={failed}\n")
+    sys.stdout.write(f"guests={len(guests) + len(bad_names)} failing={failed}\n")
     return int(bool(failed))
 
 
