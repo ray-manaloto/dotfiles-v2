@@ -1159,9 +1159,13 @@ def test_cpp_cert_unique_build_tag_and_isolated_shipkit_dir(tmp_path: Path) -> N
     ssh_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     ssh_stub.chmod(0o755)
 
+    free_gib = tmp_path / "free-gib"
+    free_gib.write_text("1000", encoding="utf-8")
     base_env = {
         "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
         "HOME": str(tmp_path),
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(free_gib),
     }
 
     # 1. --build must use an invocation-unique tag, not shared dotfiles-v2-cpp-cert:<sha12>.
@@ -2022,9 +2026,13 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
     )
     uname_stub.chmod(0o755)
 
+    free_gib = tmp_path / "free-gib"
+    free_gib.write_text("1000", encoding="utf-8")
     base_env = {
         "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
         "HOME": str(tmp_path),
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(free_gib),
     }
 
     # On Linux, omitting --target must default to pc (never all/mac).
@@ -2427,10 +2435,14 @@ def test_cpp_cert_build_pins_builder_and_platform_from_daemon(tmp_path: Path) ->
             p = fake_bin / name
             p.write_text(body, encoding="utf-8")
             p.chmod(0o755)
+        free_gib = case_dir / "free-gib"
+        free_gib.write_text("1000", encoding="utf-8")
         env = {
             "PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
             "HOME": str(case_dir),
             "BUILDX_BUILDER": "bogus-builder",
+            "DOTFILES_GATE_TEST_HOOKS": "1",
+            "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(free_gib),
             "usage_target": target,
             "usage_build": "true",
         }
