@@ -212,7 +212,25 @@
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x",
+      "verdict": "free",
+      "reason": "No rule allows herdr tab.new directly (owner decision 2026-12-06: sanctioned form, drop the tab.new allow); agent tabs open through dotfiles-sanctioned agents:launch."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned agents:launch --dry-run fix-flake",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run agents:launch fix-flake",
+      "verdict": "free",
+      "reason": "The worktree-resolved form runs the caller's own copy of the task, so it is never allowed; only the pinned launcher form is."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake && touch /tmp/x",
+      "verdict": "free"
     },
     {
       "command": "git log --grep push",

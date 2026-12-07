@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from stat import S_ISDIR
 from urllib.request import urlopen
 
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
@@ -437,6 +438,57 @@ def scrub_timer() -> str:
     return "monthly btrfs scrub timer is enabled and active"
 
 
+# agents:secrets-write (systemd timer every 10 min) rewrites a guest's 1-hour GitHub App lease once it is 30 minutes
+# old. A lease past 45 minutes means the writer stopped (2026-12-06: a leaked fnox daemon held its lock) and guests
+# start failing with 401 when it expires, so this row turns red with about 15 minutes to spare.
+AGENT_SECRETS = Path.home() / ".local/state/agent-secrets"
+LEASE_MAX_AGE = 45 * 60
+
+
+def guest_lease_age(root: Path = AGENT_SECRETS, now: float | None = None) -> str:
+    """Every registered guest (a folder holding `repo`) has a gh-token younger than LEASE_MAX_AGE.
+
+    The writer fails its run when a registered guest gets no lease, so a registered guest without one is red too.
+    Only mtimes are read; no token is opened. Explicit stat calls, not Path.is_dir()/is_file() (which swallow a
+    PermissionError), so an unreadable root or guest folder is a red row rather than "no guests" or a skipped guest.
+    """
+    now = time.time() if now is None else now
+    checked, stale = 0, []
+    try:
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return "no guest registrations"
+        for reg in sorted(root.iterdir()):
+            # A dot folder is a pending --register; a symlink is refused by the writer itself.
+            if reg.name.startswith(".") or not S_ISDIR(reg.lstat().st_mode):
+                continue
+            try:
+                (reg / "repo").stat()
+            except FileNotFoundError:
+                continue  # not a registered guest
+            checked += 1
+            try:
+                age = now - (reg / "gh-token").stat().st_mtime
+            except FileNotFoundError:
+                stale.append(f"{reg.name} (no gh-token)")
+                continue
+            if age >= LEASE_MAX_AGE:
+                stale.append(f"{reg.name} ({int(age // 60)} min)")
+    except OSError as error:
+        # Fail closed as a row (main() reports ValueError) instead of aborting the remaining rows.
+        raise ValueError(
+            f"cannot read guest registrations ({type(error).__name__})"
+        ) from error
+    if stale:
+        raise ValueError(
+            f"guest leases older than {LEASE_MAX_AGE // 60} min: {', '.join(stale)}; check "
+            "`systemctl --user status dev.mise.agents-secrets` and for an fnox `daemon serve` holding "
+            "~/.local/state/agent-secrets open (`ls -l /proc/<pid>/fd`)"
+        )
+    return f"{checked} guest lease(s) younger than {LEASE_MAX_AGE // 60} min"
+
+
 def scrutiny() -> str:
     port = disk_health_conf()["SCRUTINY_PORT"]
     addresses = run("tailscale", "ip", "-4").stdout.split()
@@ -780,6 +832,7 @@ def main() -> int:
         ("cooling", cooling),
         ("smartd", smartd),
         ("btrfs-scrub-timer", scrub_timer),
+        ("guest-lease-age", guest_lease_age),
         ("scrutiny", scrutiny),
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),

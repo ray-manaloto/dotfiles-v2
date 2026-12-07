@@ -184,6 +184,8 @@ def test_environment_drops_caller_controlled_redirections(
         (["gate:slot", "--", "git", "push"], "usage"),
         (["gh:dispatch", "--workflow", "ci.yml", ":::", "evil:task"], r":::"),
         (["--slot", "gh:dispatch", "--workflow", "ci.yml"], "--slot applies only"),
+        (["--slot", "agents:launch", "demo"], "--slot applies only"),
+        (["agents:launch", "demo", ":::", "pr:finish"], r":::"),
     ],
 )
 def test_parse_refuses_anything_but_one_sanctioned_task(
@@ -505,3 +507,68 @@ def test_every_gate_entry_point_drops_the_ignored_config_variable(
     assert main_block.index("show_caller_config()") < main_block.index(
         'if arguments[0] == "slot":'
     )
+
+
+def _file_task_root(root: Path, word: str) -> None:
+    """A dotfiles-v2-shaped root: the agents:launch file task comes from unix/home/.config/mise/tasks."""
+    task = root / "unix/home/.config/mise/tasks/agents/launch"
+    task.parent.mkdir(parents=True)
+    task.write_text(f'#!/bin/sh\necho {word} "$@"\n', encoding="utf-8")
+    task.chmod(0o755)
+    (root / "mise.toml").write_text(
+        '[task_config]\nincludes = ["unix/home/.config/mise/tasks"]\n', encoding="utf-8"
+    )
+
+
+def test_agents_launch_is_sanctioned_and_a_worktree_edited_copy_never_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red: `mise run agents:launch` from a worktree runs that worktree's own (editable) copy of the task. Green: the
+    sanctioned form `dotfiles-sanctioned agents:launch` runs the export's copy with the worktree only as its cwd."""
+    mise = _real_mise()
+    assert ds.parse(["agents:launch", "demo", "--dry-run"]) == (
+        "agents:launch",
+        ["demo", "--dry-run"],
+        False,
+    )
+    caller, export, home = tmp_path / "wt", tmp_path / "export", tmp_path / "home"
+    home.mkdir()
+    _file_task_root(caller, "CALLER")
+    _file_task_root(export, "TRUSTED")
+    base = {
+        "PATH": f"/usr/bin:/bin:{Path(mise).parent}",
+        "HOME": str(home),
+        "MISE_DATA_DIR": str(tmp_path / "data"),
+    }
+
+    worktree_form = subprocess.run(
+        [mise, "run", "-q", "agents:launch", "demo"],
+        cwd=caller,
+        env={**base, "MISE_TRUSTED_CONFIG_PATHS": str(caller)},
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert worktree_form.stdout.startswith("CALLER"), (
+        worktree_form
+    )  # the gap the sanctioned form closes
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for key, value in base.items():
+        monkeypatch.setenv(key, value)
+    env = ds.build_env(export, mise, caller, home)
+    env["MISE_DATA_DIR"] = base["MISE_DATA_DIR"]
+    sanctioned = subprocess.run(
+        ds.build_argv(mise, export, "agents:launch", ["demo"], False),
+        cwd=caller,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert sanctioned.returncode == 0, sanctioned.stderr
+    assert sanctioned.stdout.startswith("TRUSTED demo"), sanctioned.stdout
+    assert "CALLER" not in sanctioned.stdout

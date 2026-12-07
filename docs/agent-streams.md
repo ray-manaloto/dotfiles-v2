@@ -1,0 +1,102 @@
+# Launching agent streams
+
+One stream is one task agent working in its own `wt/<slug>` worktree. The shepherd starts a queued stream with one
+command and no owner step:
+
+```sh
+~/.local/bin/dotfiles-sanctioned agents:launch <slug>            # launch
+~/.local/bin/dotfiles-sanctioned agents:launch <slug> --dry-run  # check every precondition, print the tab.new argv
+```
+
+The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)`, owner
+decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
+hand-built launch goes through the auto-mode classifier like any other unlisted command.
+
+## Queueing a stream: a merged PR
+
+The roster is committed in `unix/home/.config/mise/assets/agent-streams/`, and the launcher reads it only from the
+pinned origin/main export that `dotfiles-sanctioned` runs it from. A queue entry or prompt written in a worktree, in
+the main checkout or in any local file is never seen, so only a merged PR (reviewed, merged by the lead) queues a
+stream (owner ruling 2026-12-06, "Close with a real fix"). The repository is public: prompts and handoffs must hold no
+secrets, private paths or hostnames (the private-paths hooks enforce it).
+
+| File | Written by | Content |
+|---|---|---|
+| `queue.json` | a PR the lead merges | `{"queued": [{"slug": "<slug>", "handoff": "<repository-relative path of a committed handoff>"}]}` |
+| `prompts/<slug>.md` | the same PR | the stream's prompt; it must name its handoff path. The launcher passes its text to Claude |
+| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged (never trust input) |
+
+The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
+The doctor row below fails when a committed entry lacks its prompt or handoff.
+
+## What the launcher refuses
+
+`agents:launch` exits 2 and prints one `agents:launch: refused: <reason>` line per failing precondition:
+
+- it is not run through `dotfiles-sanctioned` (no pinned `DOTFILES_TRUSTED_ROOT` equal to its own export);
+- the slug is not `[a-z0-9][a-z0-9_-]*`, is not queued in the committed roster, has no prompt, its prompt does not
+  name its handoff, or the handoff is not a repository-relative committed file;
+- no `wt/<slug>` worktree of the caller's repository exists, or it pins no PLAN_ID;
+- the repository's origin is not a `github.com/ray-manaloto/*` repository;
+- the worktree's `.claude/`, `.mcp.json`, `CLAUDE.md` or `CLAUDE.local.md` differ from the main checkout's HEAD
+  (committed or not; fast-forward the main checkout if origin moved), and so must the stream's handoff file, which the
+  new session reads from the worktree, or hide an edit behind assume-unchanged or
+  skip-worktree; or the worktree root holds any untracked or git-ignored session or mise config file (such as
+  `.claude/settings.local.json`, `.mise.local.toml`, `.config/mise/config.local.toml`, `.config/mise/conf.d/`,
+  `mise.<env>.local.toml` or `.tool-versions`) other than `mise.local.toml`, or `mise.local.toml` holds more than
+  the `[env]` PLAN_ID pin. Each would give the new session settings, hooks, MCP servers, tasks or env nobody
+  reviewed, so launch a stream before it edits them;
+- `hc ls --json` has a row without address or state, or a tab's `foreground.cwd` cannot be read (fail closed);
+- a live tab is already named `<slug>`, or a live tab's `foreground.cwd` is already inside that worktree;
+- the Mac agent-tab cap (5) is reached. It counts local `claude-code`, `codex`, `antigravity` and `opencode` tabs
+  whose status is not `done`, and the refusal lists them;
+- the gate slots do not admit work or have no free lane (`gate:slot --status`; an unrecognised status fails closed),
+  or the 1-minute load is over 2x the core count;
+- the managed `permissions.defaultMode` (settings-common.json) is not `auto`, `default`, `acceptEdits` or `plan`
+  (`bypassPermissions` and `dontAsk` are always refused), or the live `~/.claude/settings.json` carries another mode;
+- no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given.
+
+It accepts no pass-through arguments: the mode and the argv are fixed. Launches are serialised by an flock on
+`~/.local/state/dotfiles-v2/agent-streams/.launch.lock`, held from the checks through verification; a launcher waits at most 180 s for it.
+
+## What a launch does
+
+It runs, as a subprocess (the caller's working directory never changes):
+
+```sh
+herdr-app do tab.new --space <space> --name <slug> --folder <worktree> --focus false \
+  --argv '["claude","--name","<slug>","--permission-mode","<managed mode>","<prompt text> ... Your worktree is this folder (...)"]'
+```
+
+It then waits up to 60 s until the new terminal's foreground process is `claude --name <slug>`, its `foreground.cwd`
+is the worktree, and `hc read` shows the prompt
+footer, and appends the record to `launches.jsonl`. An unverified launch exits 1 and is still logged. After it
+succeeds, confirm the session in `ListAgents` under `<slug>`.
+
+## Reading herdr state: `foreground.cwd`, not `cwd`
+
+In `hc get <t> --json`, the top-level `cwd` is the folder the tab was opened in. The directory the tab is in now is
+`foreground.cwd`, and the running command is `foreground.argv` (a resumed Claude shows its real flags there).
+The launcher and the doctor row read the `foreground` fields. A plain shell that was `cd`-ed into a worktree keeps
+`pr:land` from removing it, so the launcher never types `cd` into any terminal.
+
+## Doctor row `agent-tabs-launched-right`
+
+Mixed severity (`mise run doctor:explain agent-tabs-launched-right`). It fails only on repo facts: the managed
+`permissions.defaultMode` is not an allowed launch mode, or a committed queue entry lacks its prompt or committed
+handoff. On live tabs it prints WARN lines and
+passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree or cannot be read (the lead and shepherd tabs excepted), every Claude tab without `--name`
+or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
+and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.
+A mode switched inside a running session does not show in its argv, so the row cannot see it.
+
+## Known limits
+
+- The `DOTFILES_TRUSTED_ROOT` check stops accidental direct runs; it is not the boundary. Running the module by
+  hand with a forged variable is not covered by any allow rule, so it goes through the classifier like any other
+  unlisted command. The boundary is the permission layer: only the sanctioned form runs prompt-free.
+- Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
+  not checked by the launcher; the doctor row reports it afterwards.
+- The plain `mise run agents:launch` form (never use it; sanctioned-legacy-ok) runs the copy of the task in the
+  caller's own checkout (`[task_config]` includes `unix/home/.config/mise/tasks`), so it is never allowed; only the sanctioned form, which runs the pinned
+  export of `origin/main`, is (tests/test_dotfiles_sanctioned.py shows both).
