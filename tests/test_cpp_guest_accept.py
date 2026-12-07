@@ -267,20 +267,16 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     # A linked worktree whose mise config is not trusted: B2 must not grant trust to read it.
     untrusted = tmp_path / "wt-untrusted"
     untrusted.mkdir()
-    # A worktree path with a newline, which git C-quotes in line porcelain: B2 must still find it.
+    # A worktree path with a newline, which line porcelain splits across two lines: B2 must still find it.
     newline_tree = tmp_path / "wt\nnl"
     newline_tree.mkdir()
     trees = (project, worktree, reused, untrusted, newline_tree)
-    # Real git (2.56): line porcelain C-quotes a path with a newline or other control character;
-    # -z prints every field raw and NUL-terminated, with an empty field ending each record.
-    quoted = (tmp_path / "porcelain.txt").as_posix()
+    # Real git (2.56) prints worktree paths raw in both forms: line porcelain ends each field with a
+    # newline, so this path's record breaks apart; -z ends each field with NUL and each record with an
+    # empty field.
+    line_form = (tmp_path / "porcelain.txt").as_posix()
     (tmp_path / "porcelain.txt").write_text(
-        "".join(
-            f'worktree "{str(t).replace(chr(10), chr(92) + "n")}"\nHEAD 0123abc\ndetached\n\n'
-            if t == newline_tree
-            else f"worktree {t}\nHEAD 0123abc\nbranch refs/heads/x\n\n"
-            for t in trees
-        ),
+        "".join(f"worktree {t}\nHEAD 0123abc\nbranch refs/heads/x\n\n" for t in trees),
         encoding="utf-8",
     )
     raw = (tmp_path / "porcelain-z.bin").as_posix()
@@ -317,7 +313,7 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
         "  exit 0\n"
         "fi\n"
         f'[[ " $* " == *" -z "* ]] && exec cat "{raw}"\n'
-        f'exec cat "{quoted}"\n',
+        f'exec cat "{line_form}"\n',
         encoding="utf-8",
     )
     git.chmod(0o755)

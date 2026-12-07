@@ -362,8 +362,8 @@ if want B2; then
 		# A listed path only counts while it is still a worktree of this repository: a deleted worktree's
 		# directory reused by an unrelated checkout has another git common directory.
 		project_common="$(git -C "${cert_project}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-		# -z prints each path raw and NUL-terminated; line porcelain C-quotes a path with a newline or another
-		# control character, and the quoted text would not name the directory.
+		# -z ends each field with NUL, so a worktree path containing a newline stays one field; line porcelain
+		# prints the path raw and would split it across two lines.
 		while IFS= read -r -d '' field; do
 			[[ ${field} == "worktree "* ]] || continue
 			tree="${field#worktree }"
