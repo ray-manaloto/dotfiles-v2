@@ -97,6 +97,10 @@
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/sensitive-output-relay.md"
     },
     {
+      "slug": "sanctioned-shim-leak",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/sanctioned-shim-leak.md"
+    },
+    {
       "slug": "rollout-steps",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/rollout-steps.md"
     },
@@ -219,6 +223,10 @@
     {
       "slug": "apt-mirror-pull-auth",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/apt-mirror-pull-auth.md"
+    },
+    {
+      "slug": "github-app-permissions-as-code",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/github-app-permissions-as-code.md"
     }
   ]
 }

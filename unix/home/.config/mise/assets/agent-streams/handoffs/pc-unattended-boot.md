@@ -11,7 +11,7 @@ releases a slot (owner WIP cap of 3, Mac load high). Do not run gates or `pr:shi
 - Branch `wt/pc-unattended-boot`, PLAN_ID `2026-12-06-pc-unattended-boot` (plan re-attested after editing; re-run
   `bash ~/.claude/plugins/marketplaces/planning-with-files/scripts/attest-plan.sh --target 2026-12-06-pc-unattended-boot`
   after any `task_plan.md` edit).
-- HEAD `e6c72ea5` (review round 1 fixed; merged origin/main at 9cf3f8ba earlier; main has likely moved, merge it, never rebase).
+- HEAD `e6c72ea5` (review round 1 fixed; merged origin/main at 9cf3f8b earlier; main has likely moved, merge it, never rebase).
 - No PR yet. Nothing enrolled on pc. pc state is unchanged (read-only probes only).
 - **Uncommitted round-2 fixes** in the worktree (git status: docs/pc-machine-bootstrap.md,
   schemas/pc_unattended_boot.schema.json, tasks/pc/unattended-boot, tasks/py/pc_unattended_boot.py,
