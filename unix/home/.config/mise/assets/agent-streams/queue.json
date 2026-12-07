@@ -1,0 +1,48 @@
+{
+  "queued": [
+    {
+      "slug": "guest-firstrun-zero-touch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-firstrun-zero-touch.md"
+    },
+    {
+      "slug": "shipkit-release-flock-fix",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/shipkit-release-flock-fix.md"
+    },
+    {
+      "slug": "claude-tui-fullscreen",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/claude-tui-fullscreen.md"
+    },
+    {
+      "slug": "guest-tool-state",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-tool-state.md"
+    },
+    {
+      "slug": "reship-without-session",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/reship-without-session.md"
+    },
+    {
+      "slug": "reship-batch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/reship-batch.md"
+    },
+    {
+      "slug": "stage1-guard-id-drift",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/stage1-guard-id-drift.md"
+    },
+    {
+      "slug": "ready-table-blocker-owners",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ready-table-blocker-owners.md"
+    },
+    {
+      "slug": "held-reship-visibility",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/held-reship-visibility.md"
+    },
+    {
+      "slug": "pr-status-verdict",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-status-verdict.md"
+    },
+    {
+      "slug": "stream-asset-commands",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/stream-asset-commands.md"
+    }
+  ]
+}

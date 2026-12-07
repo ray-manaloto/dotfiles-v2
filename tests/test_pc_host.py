@@ -375,6 +375,70 @@ def pc_stack_doctor() -> ModuleType:
     return module
 
 
+def test_guest_lease_age_turns_red_before_a_lease_expires(
+    pc_stack_doctor: ModuleType, tmp_path: Path
+) -> None:
+    """A stalled agents:secrets-write shows up while guest leases still have about 15 minutes left."""
+    check = pc_stack_doctor.guest_lease_age
+    root = tmp_path / "agent-secrets"
+    assert check(root) == "no guest registrations"
+    now = 1_000_000.0
+
+    def guest(name: str, age_min: float | None, repo: bool = True) -> None:
+        folder = root / name
+        folder.mkdir(parents=True)
+        if repo:
+            (folder / "repo").write_text("ray-manaloto/fixture\n")
+        if age_min is not None:
+            token = folder / "gh-token"
+            token.write_text("fixture")
+            os.utime(token, (now - age_min * 60, now - age_min * 60))
+
+    guest("fresh", 10)
+    guest(".register.pending", None)  # a pending --register has no lease yet
+    guest("unregistered", 90, repo=False)  # no repo file: not a registered guest
+    assert check(root, now) == "1 guest lease(s) younger than 45 min"
+    guest("edge", 44.9)
+    assert check(root, now) == "2 guest lease(s) younger than 45 min"
+    guest("stalled", 47)
+    guest("never-minted", None)
+    with pytest.raises(ValueError) as error:
+        check(root, now)
+    message = str(error.value)
+    assert "stalled (47 min)" in message and "never-minted (no gh-token)" in message
+    assert (
+        "fresh" not in message
+        and "edge" not in message
+        and "unregistered" not in message
+    )
+    assert "fixture" not in message
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0 directory, so nothing is unreadable"
+)
+@pytest.mark.parametrize("locked", ["root", "guest"])
+def test_guest_lease_age_is_red_when_a_registration_is_unreadable(
+    pc_stack_doctor: ModuleType, tmp_path: Path, locked: str
+) -> None:
+    """An unreadable root or guest folder is a red row, never "no guests", a skipped guest or a traceback."""
+    root = tmp_path / "agent-secrets"
+    guest = root / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (guest / "gh-token").write_text("fixture")
+    assert (
+        pc_stack_doctor.guest_lease_age(root) == "1 guest lease(s) younger than 45 min"
+    )
+    target = root if locked == "root" else guest
+    target.chmod(0)
+    try:
+        with pytest.raises(ValueError, match="cannot read guest registrations"):
+            pc_stack_doctor.guest_lease_age(root)
+    finally:
+        target.chmod(0o700)
+
+
 @pytest.mark.parametrize("check", ["status", "plan"])
 def test_doctor_rejects_each_missing_bootstrap_resource(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, check: str

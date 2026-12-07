@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "browse": {
+      "type": "stdio"
+    },
+    "openwiki": {
+      "args": ["mcp", "--host", "claude"],
+      "command": "openwiki"
+    }
+  }
+}

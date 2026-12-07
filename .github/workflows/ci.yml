@@ -513,7 +513,7 @@ jobs:
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
             --platform "${IMAGE_PLATFORM}" \
             --runner "${IMAGE_RUNNER}" \
-            --image-export-configured false \
+            --image-export-configured true \
             --cache-export-configured "${CACHE_EXPORT_CONFIGURED}" \
             --cache-import-configured true
 

@@ -1,8 +1,9 @@
-"""`tests/conftest.py` must resolve mise-managed tools through the pin, not the first match on PATH."""
+"""`tests/conftest.py` must resolve mise-managed tools through the pin and keep the launcher's pins out of tests."""
 
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 
@@ -37,3 +38,39 @@ def test_real_tool_dirs_prefers_pin_over_stale_real_binary_on_path(
     monkeypatch.setenv("PATH", f"{stale}:{fake_mise}:/usr/bin:/bin")
     conftest = _load_conftest()
     assert conftest._real_tool_dirs() == [str(pinned)]
+
+
+def test_launcher_pins_are_scrubbed_from_every_test() -> None:
+    """The scrub list is read from dotfiles-sanctioned's build_env and covers the names behind #567 and #332."""
+    conftest = _load_conftest()
+    assert {
+        "DOTFILES_TRUSTED_ROOT",
+        "DOTFILES_CALLER_DIR",
+        "MISE_IGNORED_CONFIG_PATHS",
+        "DOTFILES_DOCTOR_SCOPE",
+    } <= conftest._SCRUBBED_ENV
+    assert not conftest._SCRUBBED_ENV & conftest._KEPT_LAUNCHER_ENV
+
+
+def test_a_name_the_launcher_starts_pinning_is_scrubbed_by_default(
+    tmp_path: Path,
+) -> None:
+    conftest = _load_conftest()
+    source = conftest.LAUNCHER.read_text(encoding="utf-8")
+    anchor = '"DOTFILES_CALLER_DIR": str(caller),'
+    assert source.count(anchor) == 1
+    launcher = tmp_path / "dotfiles-sanctioned"
+    launcher.write_text(
+        source.replace(anchor, f'{anchor} "DOTFILES_NEW_PIN": "x",'), encoding="utf-8"
+    )
+    pinned = conftest.launcher_pinned_env(launcher)
+    assert "DOTFILES_NEW_PIN" in pinned
+    assert "DOTFILES_NEW_PIN" not in conftest._KEPT_LAUNCHER_ENV
+    # The launcher's allowlisted caller values are the caller's own and stay out of the list.
+    assert not pinned & {"PLAN_ID", "MISE_YES", "GH_TOKEN"}
+
+
+def test_no_launcher_pin_reaches_a_test() -> None:
+    """Under `dotfiles-sanctioned pr:ship` the suite inherits these; the autouse fixture must have removed them."""
+    conftest = _load_conftest()
+    assert not {name for name in conftest._SCRUBBED_ENV if name in os.environ}

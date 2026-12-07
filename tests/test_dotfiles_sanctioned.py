@@ -1,4 +1,4 @@
-"""Behaviour of the dotfiles-sanctioned launcher: pinned fetch, verified export, scrubbed environment, mise shim."""
+"""Behaviour of the dotfiles-sanctioned launcher: pinned fetch, verified export, scrubbed environment, pinned argv."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 LAUNCHER = REPO / "unix/home/.local/bin/dotfiles-sanctioned"
-SHIM = REPO / "libexec/sanctioned/mise"
 GIT = "/usr/bin/git"
 GIT_ENV = {
     "PATH": "/usr/bin:/bin",
@@ -164,7 +163,11 @@ def test_environment_drops_caller_controlled_redirections(
                     "DOTFILES_SHIPKIT_BIN", "DOTFILES_PR_SHIP_REAL_GIT", "MISE_PROJECT_ROOT"):  # fmt: skip
         assert dropped not in env
     assert env["HOME"] == str(tmp_path / "home")
-    assert env["PATH"].split(":")[0] == str(export / "libexec/sanctioned")
+    assert env["PATH"].split(":")[0] == "/usr/local/bin"
+    assert (
+        str(export) not in env["PATH"]
+    )  # no shim directory: nothing on PATH rewrites git or mise (LR6)
+    assert "DOTFILES_REAL_MISE" not in env
     assert "/evil" not in env["PATH"]
     assert env["DOTFILES_TRUSTED_ROOT"] == str(export)
     assert env["DOTFILES_CALLER_DIR"] == str(tmp_path / "wt")
@@ -181,6 +184,8 @@ def test_environment_drops_caller_controlled_redirections(
         (["gate:slot", "--", "git", "push"], "usage"),
         (["gh:dispatch", "--workflow", "ci.yml", ":::", "evil:task"], r":::"),
         (["--slot", "gh:dispatch", "--workflow", "ci.yml"], "--slot applies only"),
+        (["--slot", "agents:launch", "demo"], "--slot applies only"),
+        (["agents:launch", "demo", ":::", "pr:finish"], r":::"),
     ],
 )
 def test_parse_refuses_anything_but_one_sanctioned_task(
@@ -203,53 +208,34 @@ def test_argv_runs_the_task_from_the_export_and_the_slot_form_wraps_the_payload(
         "/m/mise", "-C", str(export), "run", "gh:dispatch", "--workflow", "ci.yml",
     ]  # fmt: skip
     assert ds.build_argv("/m/mise", export, "pr:ship", ["--title", "t"], True) == [
-        "/m/mise", "-C", str(export), "run", "gate:slot", "--", "mise", "run", "pr:ship", "--title", "t",
+        "/m/mise", "-C", str(export), "run", "gate:slot", "--",
+        "/m/mise", "-C", str(export), "run", "pr:ship", "--title", "t",
     ]  # fmt: skip
 
 
-def _shim(tmp_path: Path, *args: str, cwd: Path) -> list[str]:
-    fake = tmp_path / "real-mise"
-    fake.write_text(
-        '#!/bin/bash\nprintf "%s\\n" "$@"\nprintf "caller=%s\\n" "${DOTFILES_CALLER_DIR:-}"\n'
-    )
-    fake.chmod(0o755)
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "DOTFILES_REAL_MISE": str(fake),
-        "DOTFILES_TRUSTED_ROOT": "/trusted",
-    }
-    out = subprocess.run(
-        [str(SHIM), *args], cwd=cwd, env=env, check=True, capture_output=True, text=True
-    )
-    return out.stdout.splitlines()
-
-
-def test_shim_forces_nested_runs_onto_the_trusted_root(tmp_path: Path) -> None:
-    caller = tmp_path.resolve()
-    assert _shim(tmp_path, "-C", "/evil", "run", "pr:land", "--pr", "1", cwd=caller) == [
-        "-C", "/trusted", "run", "pr:land", "--pr", "1", f"caller={caller}",
-    ]  # fmt: skip
-    assert _shim(tmp_path, "--cd=/evil", "-q", "r", "x", cwd=caller)[:4] == [
-        "-C",
-        "/trusted",
-        "-q",
-        "r",
-    ]
-
-
-def test_shim_passes_other_subcommands_through(tmp_path: Path) -> None:
-    caller = tmp_path.resolve()
-    assert _shim(tmp_path, "which", "shipkit", cwd=caller) == [
-        "which",
-        "shipkit",
-        "caller=",
-    ]
-    assert _shim(tmp_path, "-C", "/x", "doctor", "project", cwd=caller)[:4] == [
-        "-C",
-        "/x",
-        "doctor",
-        "project",
-    ]
+@pytest.mark.parametrize(
+    "rest",
+    [
+        ["-C", "/evil"],
+        ["--cd=/evil"],
+        ["-yC", "/evil"],
+        ["-C/evil", "run", "evil:task"],
+        ["evil:task"],
+    ],
+)
+@pytest.mark.parametrize("slot", [False, True])
+def test_caller_arguments_only_ever_follow_the_pinned_task(
+    tmp_path: Path, rest: list[str], slot: bool
+) -> None:
+    """The bypasses earlier review rounds found against the old `mise` shim (a global option value read as the
+    subcommand, `-C` after the subcommand, option clusters, an implicit colon task) have no parser to defeat: the
+    launcher emits `<mise> -C <export> run <task>` itself and caller arguments only ever come after <task>."""
+    export = tmp_path / "export"
+    argv = ds.build_argv("/m/mise", export, "pr:ship", rest, slot)
+    pinned = ["/m/mise", "-C", str(export), "run"]
+    assert argv[:4] == pinned
+    assert argv[-len(rest) - 5 :] == [*pinned, "pr:ship", *rest]
+    assert argv.count("-C") == (1 + slot) + rest.count("-C")
 
 
 def test_launcher_parses_on_the_oldest_system_python() -> None:
@@ -277,27 +263,6 @@ def test_environment_ignores_the_callers_mise_config(tmp_path: Path) -> None:
     export = tmp_path / "export"
     env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
     assert env["MISE_IGNORED_CONFIG_PATHS"] == str(tmp_path / "wt")
-
-
-def test_shim_keeps_the_original_caller_dir_for_nested_runs(tmp_path: Path) -> None:
-    fake = tmp_path / "real-mise"
-    fake.write_text('#!/bin/bash\nprintf "caller=%s\\n" "${DOTFILES_CALLER_DIR:-}"\n')
-    fake.chmod(0o755)
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "DOTFILES_REAL_MISE": str(fake),
-        "DOTFILES_TRUSTED_ROOT": "/trusted",
-        "DOTFILES_CALLER_DIR": "/the/worktree",
-    }
-    out = subprocess.run(
-        [str(SHIM), "run", "x"],
-        cwd=tmp_path,
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert out.stdout.strip() == "caller=/the/worktree"
 
 
 def test_fetch_never_sees_the_callers_trust_variables(
@@ -331,57 +296,6 @@ def test_prune_keeps_recent_exports_for_long_running_tasks(
     assert not first.exists()
 
 
-def test_shim_acts_as_the_next_mise_when_the_launcher_env_is_missing(
-    tmp_path: Path,
-) -> None:
-    """A git hook or test that clears the environment still finds the shim on PATH; it must not fail or reroute."""
-    real = tmp_path / "real"
-    real.mkdir()
-    (real / "mise").write_text('#!/bin/sh\nprintf "real:%s" "$*"\n')
-    (real / "mise").chmod(0o755)
-    env = {"PATH": f"{SHIM.parent}:{real}:/usr/bin:/bin"}
-    out = subprocess.run(
-        [str(SHIM), "run", "x"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-        stdin=subprocess.DEVNULL,
-    )
-    assert (out.returncode, out.stdout) == (0, "real:run x")
-
-
-def test_git_shim_runs_push_hooks_outside_the_trusted_env_and_passes_other_commands_through(
-    tmp_path: Path,
-) -> None:
-    """pr:ship's push must run the repo's hooks in the ordinary environment; other git calls are untouched."""
-    shim_git = SHIM.parent / "git"
-    real = tmp_path / "real"
-    real.mkdir()
-    (real / "git").write_text(
-        '#!/bin/sh\nprintf "%s|%s|%s" "$1" "${DOTFILES_TRUSTED_ROOT:-unset}" "$PATH"\n'
-    )
-    (real / "git").chmod(0o755)
-    env = {
-        "PATH": f"{SHIM.parent}:{real}:/usr/bin:/bin",
-        "DOTFILES_TRUSTED_ROOT": "/trusted",
-        "DOTFILES_REAL_MISE": "/m",
-    }
-
-    def run(*a: str) -> str:
-        return subprocess.run(
-            [str(shim_git), *a],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-        ).stdout
-
-    assert run("-C", "/x", "push", "origin") == f"-C|unset|{real}:/usr/bin:/bin"
-    assert run("status") == f"status|/trusted|{SHIM.parent}:{real}:/usr/bin:/bin"
-
-
 def test_guest_tool_dir_is_selected_by_layout_never_from_the_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -412,22 +326,6 @@ def test_environment_keeps_the_herdr_terminal_ids_for_the_self_land_handoff(
     assert env["HERDR_TERMINAL"] == "tab-3"
 
 
-def test_shim_skips_the_value_of_global_options_before_the_subcommand(
-    tmp_path: Path,
-) -> None:
-    caller = tmp_path.resolve()
-    assert _shim(tmp_path, "--env", "production", "run", "pr:land", cwd=caller) == [
-        "-C", "/trusted", "--env", "production", "run", "pr:land", f"caller={caller}",
-    ]  # fmt: skip
-    assert _shim(tmp_path, "-j", "4", "-C", "/evil", "r", "x", cwd=caller) == [
-        "-C", "/trusted", "-j", "4", "r", "x", f"caller={caller}",
-    ]  # fmt: skip
-    # `--env production` must not make `production` the subcommand: `which` stays a pass-through.
-    assert _shim(tmp_path, "-E", "run", "which", "x", cwd=caller) == [
-        "-E", "run", "which", "x", "caller=",
-    ]  # fmt: skip
-
-
 def test_prune_never_removes_an_export_a_running_launch_still_holds(
     origin: Path, home: Path
 ) -> None:
@@ -450,75 +348,6 @@ def test_prune_never_removes_an_export_a_running_launch_still_holds(
     _commit(origin, {"data/allow.json": '{"v": 8}\n'}, "c8")
     _export(origin, home)
     assert not first.exists()  # released, so the next prune removes it
-
-
-def test_shim_pins_an_implicit_task_like_run(tmp_path: Path) -> None:
-    caller = tmp_path.resolve()
-    assert _shim(tmp_path, "-C", "/evil", "pr:land", "--pr", "1", cwd=caller) == [
-        "-C", "/trusted", "pr:land", "--pr", "1", f"caller={caller}",
-    ]  # fmt: skip
-
-
-@pytest.mark.parametrize("cluster", ["-yC", "-qj", "-yE"])
-def test_shim_refuses_short_option_clusters_that_hide_a_value_option(
-    tmp_path: Path, cluster: str
-) -> None:
-    fake = tmp_path / "real-mise"
-    fake.write_text("#!/bin/bash\necho ran\n")
-    fake.chmod(0o755)
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "DOTFILES_REAL_MISE": str(fake),
-        "DOTFILES_TRUSTED_ROOT": "/trusted",
-    }
-    result = subprocess.run(
-        [str(SHIM), cluster, "/evil", "run", "x"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 2 and "refused option cluster" in result.stderr
-    assert "ran" not in result.stdout
-    ok = subprocess.run(
-        [str(SHIM), "-yq", "run", "x"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (
-        ok.returncode == 0 and "ran" in ok.stdout
-    )  # clusters without C, E or j still work
-
-
-@pytest.mark.parametrize(
-    "late", [["-C", "/evil"], ["--cd", "/evil"], ["--cd=/evil"], ["-C/evil"]]
-)
-def test_shim_refuses_a_second_root_after_the_subcommand(
-    tmp_path: Path, late: list[str]
-) -> None:
-    fake = tmp_path / "real-mise"
-    fake.write_text("#!/bin/bash\necho ran\n")
-    fake.chmod(0o755)
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "DOTFILES_REAL_MISE": str(fake),
-        "DOTFILES_TRUSTED_ROOT": "/trusted",
-    }
-    for argv in (["run", "t", *late], ["pr:land", *late]):
-        result = subprocess.run(
-            [str(SHIM), *argv],
-            cwd=tmp_path,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode == 2 and "after the subcommand" in result.stderr
-        assert "ran" not in result.stdout
 
 
 def _gate_module():
@@ -554,7 +383,6 @@ def test_gates_see_the_caller_config_but_keep_the_trusted_launcher_variables(
     assert "MISE_IGNORED_CONFIG_PATHS" not in os.environ
     for kept in (
         "DOTFILES_TRUSTED_ROOT",
-        "DOTFILES_REAL_MISE",
         "DOTFILES_CALLER_DIR",
         "MISE_TRUSTED_CONFIG_PATHS",
     ):
@@ -592,7 +420,9 @@ def test_py_deps_finds_the_callers_deps_provider_once_the_gate_shows_its_config(
     assert "Provider 'uv' not found" not in run(shown)  # green
 
 
-def test_showing_the_caller_config_cannot_redirect_a_nested_run(tmp_path: Path) -> None:
+def test_showing_the_caller_config_cannot_redirect_a_pinned_run(tmp_path: Path) -> None:
+    """With the caller's config fully visible, the argv the launcher builds (and its gate:slot payload) still runs
+    the export's task: the root is in the argv, so caller config and caller arguments cannot move it."""
     mise = _real_mise()
     caller = tmp_path / "wt"
     export = tmp_path / "export"
@@ -606,25 +436,47 @@ def test_showing_the_caller_config_cannot_redirect_a_nested_run(tmp_path: Path) 
         "HOME": str(tmp_path),
         "MISE_DATA_DIR": str(tmp_path / "data"),
         "MISE_TRUSTED_CONFIG_PATHS": f"{export}:{caller}",
-        "DOTFILES_REAL_MISE": mise,
         "DOTFILES_TRUSTED_ROOT": str(export),
         "DOTFILES_CALLER_DIR": str(caller),
     }  # no MISE_IGNORED_CONFIG_PATHS: the caller config is fully visible
-    for argv in (
-        ["run", "probe:x"],
-        ["probe:x"],
-        ["-C", str(caller), "run", "probe:x"],
-    ):
-        proc = subprocess.run(
-            [str(SHIM), *argv],
-            cwd=caller,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert "CALLER" not in proc.stdout, argv
-        assert proc.stdout.strip() == "TRUSTED" or proc.returncode != 0, argv
+    for rest in ([], ["-C", str(caller)], ["--cd", str(caller)]):
+        argv = ds.build_argv(mise, export, "probe:x", rest, False)
+        payload = ds.build_argv(mise, export, "probe:x", rest, True)
+        payload = payload[payload.index("--") + 1 :]
+        for command in (argv, payload):
+            proc = subprocess.run(
+                command,
+                cwd=caller,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                stdin=subprocess.DEVNULL,
+            )
+            assert proc.returncode == 0, (command, proc.stderr)
+            assert proc.stdout.startswith("TRUSTED"), (command, proc.stdout)
+            assert "CALLER" not in proc.stdout, command
+
+
+def test_no_shim_answers_for_git_or_mise_inside_the_launched_task(
+    tmp_path: Path,
+) -> None:
+    """The old git shim re-exec'd itself forever when a fixture's fake git sent it back (sys CPU at 70%+). The
+    launched task now resolves `git` and `mise` to the real binaries on a fixed PATH, so a hook or a fixture sees
+    plain git and every git call is exactly one process."""
+    import shutil
+
+    export = tmp_path / "export"
+    (export / "libexec/sanctioned").mkdir(parents=True)
+    for name in ("git", "mise"):
+        decoy = export / "libexec/sanctioned" / name
+        decoy.write_text("#!/bin/sh\nexit 99\n")
+        decoy.chmod(0o755)
+    env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
+    git = shutil.which("git", path=env["PATH"])
+    assert git is not None and not git.startswith(str(export))
+    mise = shutil.which("mise", path=env["PATH"])
+    assert mise is None or not mise.startswith(str(export))
 
 
 def test_every_gate_entry_point_drops_the_ignored_config_variable(
@@ -655,3 +507,68 @@ def test_every_gate_entry_point_drops_the_ignored_config_variable(
     assert main_block.index("show_caller_config()") < main_block.index(
         'if arguments[0] == "slot":'
     )
+
+
+def _file_task_root(root: Path, word: str) -> None:
+    """A dotfiles-v2-shaped root: the agents:launch file task comes from unix/home/.config/mise/tasks."""
+    task = root / "unix/home/.config/mise/tasks/agents/launch"
+    task.parent.mkdir(parents=True)
+    task.write_text(f'#!/bin/sh\necho {word} "$@"\n', encoding="utf-8")
+    task.chmod(0o755)
+    (root / "mise.toml").write_text(
+        '[task_config]\nincludes = ["unix/home/.config/mise/tasks"]\n', encoding="utf-8"
+    )
+
+
+def test_agents_launch_is_sanctioned_and_a_worktree_edited_copy_never_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red: `mise run agents:launch` from a worktree runs that worktree's own (editable) copy of the task. Green: the
+    sanctioned form `dotfiles-sanctioned agents:launch` runs the export's copy with the worktree only as its cwd."""
+    mise = _real_mise()
+    assert ds.parse(["agents:launch", "demo", "--dry-run"]) == (
+        "agents:launch",
+        ["demo", "--dry-run"],
+        False,
+    )
+    caller, export, home = tmp_path / "wt", tmp_path / "export", tmp_path / "home"
+    home.mkdir()
+    _file_task_root(caller, "CALLER")
+    _file_task_root(export, "TRUSTED")
+    base = {
+        "PATH": f"/usr/bin:/bin:{Path(mise).parent}",
+        "HOME": str(home),
+        "MISE_DATA_DIR": str(tmp_path / "data"),
+    }
+
+    worktree_form = subprocess.run(
+        [mise, "run", "-q", "agents:launch", "demo"],
+        cwd=caller,
+        env={**base, "MISE_TRUSTED_CONFIG_PATHS": str(caller)},
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert worktree_form.stdout.startswith("CALLER"), (
+        worktree_form
+    )  # the gap the sanctioned form closes
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for key, value in base.items():
+        monkeypatch.setenv(key, value)
+    env = ds.build_env(export, mise, caller, home)
+    env["MISE_DATA_DIR"] = base["MISE_DATA_DIR"]
+    sanctioned = subprocess.run(
+        ds.build_argv(mise, export, "agents:launch", ["demo"], False),
+        cwd=caller,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert sanctioned.returncode == 0, sanctioned.stderr
+    assert sanctioned.stdout.startswith("TRUSTED demo"), sanctioned.stdout
+    assert "CALLER" not in sanctioned.stdout

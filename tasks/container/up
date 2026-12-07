@@ -229,6 +229,12 @@ run_phase2_bootstrap() {
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
+		# Leak gates read ~/.config/agents/private-patterns.txt: link it now, not at the first login shell
+		# (env.sh). A failure warns and the doctor check agent-private-patterns reports it.
+		if [ -f /workspace/tasks/lib/link-private-patterns.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-private-patterns.sh /run/agent-secrets ||
+				echo "container:up: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
+		fi
 		MISE_LOCKED=1 /bin/bash -c "$2" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
