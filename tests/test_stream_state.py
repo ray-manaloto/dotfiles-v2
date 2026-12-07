@@ -51,8 +51,33 @@ def runner_for(prs: list[dict] | None):
     return runner
 
 
+REPORT = ".planning/p/reviews/stage1.md"
+
+
+def write_report(wt: Path, head: str) -> str:
+    """A Stage 1 report naming `head`, git-ignored like the real .planning/; returns its sha256."""
+    import hashlib
+
+    common = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    exclude = common / "info/exclude"
+    if ".planning/" not in (exclude.read_text() if exclude.exists() else ""):
+        exclude.parent.mkdir(exist_ok=True)
+        with exclude.open("a") as fh:
+            fh.write(".planning/\n")
+    report = wt / REPORT
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(f"# Stage 1\n\nhead {head}\n")
+    return hashlib.sha256(report.read_bytes()).hexdigest()
+
+
 def record(
-    common: Path, head: str, tree: str, *, stage2: bool = True, at: int = NOW - 2 * HOUR
+    common: Path,
+    head: str,
+    tree: str,
+    wt: Path,
+    *,
+    stage2: bool = True,
+    at: int = NOW - 2 * HOUR,
 ) -> None:
     path = common / ss.RECEIPT_FILENAME
     data = json.loads(path.read_text()) if path.exists() else {"receipts": {}}
@@ -60,7 +85,7 @@ def record(
         "commit_sha": head,
         "tree_sha": tree,
         "recorded_at_unix_ns": at,
-        "review_report": {"path": ".planning/p/reviews/stage1.md", "sha256": "0" * 64},
+        "review_report": {"path": REPORT, "sha256": write_report(wt, head)},
     }
     if stage2:
         entry["verification"] = {
@@ -92,7 +117,7 @@ def build_repo(tmp_path: Path) -> dict:
     head = git(wt, "rev-parse", "HEAD")
     tree = git(wt, "rev-parse", "HEAD^{tree}")
     common = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    record(common, head, tree)
+    record(common, head, tree, wt)
     gate = Path(
         git(wt, "rev-parse", "--path-format=absolute", "--git-path", ss.GATE_RECEIPT)
     )
@@ -140,9 +165,9 @@ def test_pr_already_at_head_is_not_unshipped(repo: dict) -> None:
 
 
 def test_missing_stage2_dirty_tree_or_merged_is_not_finished(repo: dict) -> None:
-    record(repo["common"], repo["head"], repo["tree"], stage2=False)
+    record(repo["common"], repo["head"], repo["tree"], repo["wt"], stage2=False)
     assert ss.derive("vm-rc", facts_of(repo), ["vm-rc"], []) == "staged"
-    record(repo["common"], repo["head"], repo["tree"])
+    record(repo["common"], repo["head"], repo["tree"], repo["wt"])
     (repo["wt"] / "scratch").write_text("wip\n")
     assert not ss.is_finished_unshipped(facts_of(repo))
     (repo["wt"] / "scratch").unlink()
@@ -286,7 +311,6 @@ def test_stage2_mirrors_the_guard(repo: dict) -> None:
         REPO / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
     ).read_text()
     assert f"MIN_PROOF_LEN = {ss.MIN_PROOF_LEN}\n" in guard
-    assert f"MIN_EVIDENCE_LEN = {ss.MIN_EVIDENCE_LEN}\n" in guard
     path = repo["common"] / ss.RECEIPT_FILENAME
     data = json.loads(path.read_text())
     ver = data["receipts"][repo["head"]]["verification"]
@@ -300,8 +324,17 @@ def test_stage2_mirrors_the_guard(repo: dict) -> None:
     )
     path.write_text(json.dumps(data))
     assert (
-        facts_of(repo)["stage2"] is True
-    )  # evidence instead of a passing command, as the guard allows
+        facts_of(repo)["stage2"] is False
+    )  # evidence alone does not push (--check-push)
+
+
+def test_stage1_needs_the_unchanged_report_naming_head(repo: dict) -> None:
+    assert facts_of(repo)["stage1"] is True
+    report = repo["wt"] / REPORT
+    report.write_text(report.read_text() + "edited after --record\n")
+    assert facts_of(repo)["stage1"] is False  # sha256 changed
+    report.unlink()
+    assert facts_of(repo)["stage1"] is False  # missing
 
 
 def test_missing_base_ref_fails_closed(repo: dict) -> None:

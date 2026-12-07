@@ -21,6 +21,7 @@ sanctioned launcher's fixed PATH, which may resolve the system python3.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -33,8 +34,7 @@ FINISHED_WAIT_SECONDS = 3600
 PR_LIMIT = (
     1000  # a full page means the list may be truncated: open_prs then answers "unknown"
 )
-MIN_PROOF_LEN = 15  # agy-code-review-guard.py MIN_PROOF_LEN / MIN_EVIDENCE_LEN (tests pin them equal)
-MIN_EVIDENCE_LEN = 20
+MIN_PROOF_LEN = 15  # agy-code-review-guard.py MIN_PROOF_LEN (a test pins it equal)
 RECEIPT_FILENAME = "agy-code-review-receipt.json"
 GATE_RECEIPT = "dotfiles-local-gates-v2"
 BASE_REF = "refs/remotes/origin/main"
@@ -117,11 +117,30 @@ def _int(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def stage_receipts(receipts: dict, head: str, tree: str) -> tuple[bool, bool, int]:
+def _report_ok(report: object, worktree: str, head: str) -> bool:
+    """The Stage 1 report the push gate re-checks: the file exists in the worktree, still has its recorded sha256, and
+    names HEAD (agy-code-review-guard.py --check-push)."""
+    if not isinstance(report, dict) or not report.get("path") or not worktree:
+        return False
+    path = Path(worktree) / str(report["path"])
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha256(data).hexdigest() == report.get(
+        "sha256"
+    ) and head in data.decode("utf-8", errors="replace")
+
+
+def stage_receipts(
+    receipts: dict, head: str, tree: str, worktree: str = ""
+) -> tuple[bool, bool, int]:
     """(Stage 1 at HEAD, Stage 2 at HEAD, when the later of the two was recorded in epoch ns).
 
-    Mirrors the guard's exact-head test: the entry names this commit and tree; Stage 1 carries its review report;
-    Stage 2 has a passing command, a proof, and was verified no earlier than Stage 1 was recorded."""
+    Mirrors what the pre-push gate accepts, so a head counted finished can actually be pushed: the entry names this
+    commit and tree; Stage 1's review report exists in the worktree unchanged and names HEAD; Stage 2 has a proof of
+    MIN_PROOF_LEN characters and a passing --run command (evidence alone does not push), verified no earlier than
+    Stage 1 was recorded."""
     entry = receipts.get(head) if head else None
     if (
         not isinstance(entry, dict)
@@ -129,27 +148,19 @@ def stage_receipts(receipts: dict, head: str, tree: str) -> tuple[bool, bool, in
         or entry.get("tree_sha") != tree
     ):
         return False, False, 0
-    stage1 = isinstance(entry.get("review_report"), dict)
+    stage1 = _report_ok(entry.get("review_report"), worktree, head)
     recorded = _int(entry.get("recorded_at_unix_ns"))
     ver = entry.get("verification")
     ver = ver if isinstance(ver, dict) else {}
     verified = _int(ver.get("verified_at_unix_ns"))
     commands = ver.get("commands")
     proof = ver.get("proof")
-    evidence = ver.get("evidence")
     stage2 = (
         stage1
         and isinstance(proof, str)
         and len(proof.strip()) >= MIN_PROOF_LEN
-        and (
-            (
-                isinstance(commands, list)
-                and any(
-                    isinstance(c, dict) and c.get("exit_code") == 0 for c in commands
-                )
-            )
-            or (isinstance(evidence, str) and len(evidence.strip()) >= MIN_EVIDENCE_LEN)
-        )
+        and isinstance(commands, list)
+        and any(isinstance(c, dict) and c.get("exit_code") == 0 for c in commands)
         and verified >= recorded
         and verified > 0
     )
@@ -201,7 +212,7 @@ def worktree_facts(runner: Runner, wt: dict, receipts: dict, prs: dict) -> dict:
         ["git", "-C", path, "status", "--porcelain=v1", "--untracked-files=all"]
     )
     clean = code == 0 and not status.strip()
-    stage1, stage2, finished_ns = stage_receipts(receipts, head, tree)
+    stage1, stage2, finished_ns = stage_receipts(receipts, head, tree, path)
     code, gate_path = runner(
         [
             "git",

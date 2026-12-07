@@ -3,6 +3,7 @@ against fake herdr/hc, and the agent-tabs-launched-right audit. Never touches th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -767,11 +768,20 @@ def _finish_vm_rc(world: dict, *, recorded_ns: int) -> dict:
     _git(wt, "commit", "-q", "-am", "fix")
     head, tree = _git(wt, "rev-parse", "HEAD", "HEAD^{tree}").split()
     common = Path(_git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    (common / "info").mkdir(exist_ok=True)
+    with (common / "info/exclude").open("a") as fh:
+        fh.write(".planning/\n")
+    report = wt / ".planning/p/reviews/stage1.md"
+    report.parent.mkdir(parents=True)
+    report.write_text(f"head {head}\n")
     entry = {
         "commit_sha": head,
         "tree_sha": tree,
         "recorded_at_unix_ns": recorded_ns,
-        "review_report": {"path": ".planning/p/reviews/stage1.md"},
+        "review_report": {
+            "path": ".planning/p/reviews/stage1.md",
+            "sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+        },
         "verification": {
             "verified_at_unix_ns": recorded_ns,
             "proof": "seen the refusal line",
