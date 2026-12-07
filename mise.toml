@@ -1008,3 +1008,9 @@ description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene f
 run = "mise run -q gh:actions-audit --check"
 timeout = "30s"
 hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."
+
+[doctor.checks.pc-cdi-userns-proc]
+description = "NVIDIA CDI refresh env omits disable-device-node-modification (preserving userns mount proc), enforced by pc_stack_doctor and cpp:cert V2"
+run = "python3 -I -B tasks/py/doctor_checks.py pc-cdi-userns-proc"
+timeout = "60s"
+hint = "Keep unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env declared in config.pc.toml, enforced in pc_stack_doctor.py gpu_cdi(), and probed with --mount-proc in ubuntu-probes.sh V2."
