@@ -9536,9 +9536,10 @@ def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
             )
         else:
 
-            def _strip_sh_literals_and_comments(line: str) -> str:
+            def _strip_sh_literals_and_comments(
+                line: str, stack: list[str | tuple[str, int]]
+            ) -> str:
                 out: list[str] = []
-                stack: list[str | tuple[str, int]] = ["unquoted"]
                 i = 0
                 n = len(line)
                 while i < n:
@@ -9568,7 +9569,7 @@ def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
                         continue
                     # unquoted or ("cmdsub", paren_depth)
                     if ch == "#" and (
-                        i == 0 or line[i - 1].isspace() or line[i - 1] in ";|&({"
+                        i == 0 or line[i - 1].isspace() or line[i - 1] in ";|&("
                     ):
                         break
                     if ch == "\\" and i + 1 < n:
@@ -9603,21 +9604,28 @@ def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
                 return "".join(out)
 
             depth = 0
+            v2_stack: list[str | tuple[str, int]] = ["unquoted"]
             v2_lines: list[str] = []
             if_fi_re = re.compile(
                 r"(?:^|[;|&{(]|(?<![-\w])(?:then|else|do))\s*\b(if|fi)\b(?![-\w=])"
             )
             for raw_line in probes_lines:
-                code_line = _strip_sh_literals_and_comments(raw_line)
-                if not code_line.strip():
-                    continue
                 if depth == 0:
+                    line_stack: list[str | tuple[str, int]] = ["unquoted"]
+                    code_line = _strip_sh_literals_and_comments(raw_line, line_stack)
+                    if not code_line.strip():
+                        continue
                     start_match = re.search(
                         r"(?:^|[;|&])\s*if\s+want\s+V2\b", code_line
                     )
                     if not start_match:
                         continue
                     code_line = code_line[start_match.start() :]
+                    v2_stack = line_stack
+                else:
+                    code_line = _strip_sh_literals_and_comments(raw_line, v2_stack)
+                    if not code_line.strip():
+                        continue
                 for match in if_fi_re.finditer(code_line):
                     depth += 1 if match.group(1) == "if" else -1
                     if depth <= 0:

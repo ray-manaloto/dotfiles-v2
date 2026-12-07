@@ -1585,6 +1585,62 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
     )
     assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
 
+    # R3-F1: multi-line string literals and multi-line $(...) continuations must keep parser state.
+    probes.write_text(
+        "if want V2; then\n"
+        "  unshare -Ur id -u\n"
+        '  res V2 PASS "line1\n'
+        'unshare --mount-proc ok"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    probes.write_text(
+        "if want V2; then\n"
+        '  if uid="$(timeout 10 unshare -Ur \\\n'
+        '    id -u 2>&1)" && [[ -n $uid ]]; then\n'
+        '    res V2 PASS "unshare --mount-proc ok"\n'
+        "  fi\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    probes.write_text(
+        "if want V2; then\n"
+        '  if uid="$(timeout 10 unshare --user --map-root-user \\\n'
+        '    --pid --fork --mount-proc id -u 2>&1)"; then\n'
+        "    echo ok\n"
+        "  fi\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
+
+    # R3-F2: ${#var} parameter-length expansion must not trigger a comment before fi / unshare.
+    probes.write_text(
+        "if want V2; then\n"
+        "  if [[ ${#uid} -gt 0 ]]; then\n"
+        "    unshare --user --map-root-user --pid --fork --mount-proc id -u\n"
+        "  fi\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
+
+    probes.write_text(
+        "if want V2; then\n"
+        "  if [[ ${#uid} -gt 0 ]]; then unshare -Ur id -u; fi\n"
+        "fi\n"
+        "unshare --user --map-root-user --pid --fork --mount-proc id -u\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
     probes.write_text(
         "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
         encoding="utf-8",
