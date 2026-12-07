@@ -4,7 +4,7 @@
   "attribution": {
     "sessionUrl": false
   },
-  "autoCompactWindow": 200000,
+  "autoCompactWindow": 400000,
   "autoDreamEnabled": true,
   "autoUpdatesChannel": "latest",
   "cleanupPeriodDays": 30,
@@ -17,7 +17,7 @@
       "effortLevel": "high"
     },
     "claude-opus-5-5": {
-      "autoCompactWindow": 500000,
+      "autoCompactWindow": 400000,
       "effortLevel": "medium"
     },
     "claude-sonnet-5-5": {
@@ -31,6 +31,7 @@
   },
   "subagentPromptCacheTtl": "1h",
   "teammateMode": "in-process",
+  "tui": "fullscreen",
   "autoMode": {
     "allow": [
       "$defaults",
@@ -54,6 +55,7 @@
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
     "CLAUDE_CODE_BRIEF": "1",
     "CLAUDE_CODE_FORK_SUBAGENT": "1",
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "3",
     "CLAUDE_CODE_NEW_INIT": "1",
     "CLAUDE_CODE_SUBAGENT_EFFORT": "medium",
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
@@ -149,7 +151,8 @@
       "Bash(gh api /repos/*)",
       "Bash(gh api rate_limit)",
       "Bash(~/.local/bin/dotfiles-sanctioned *)",
-      "Bash(herdr-app do tab.new *)"
+      "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned pr:reship *)"
     ],
     "ask": [
       "Bash(*container:sync*--target all*)",
@@ -434,5 +437,18 @@
       "Bash(gh secret*)",
       "Bash(herdr-app *--no-verify*)"
     ]
+  },
+  "autoCompactEnabled": true,
+  "fastMode": false,
+  "skipAutoPermissionPrompt": true,
+  "skipDangerousModePermissionPrompt": true,
+  "skipWorkflowUsageWarning": true,
+  "subagentStatusLine": {
+    "type": "command",
+    "command": "$HOME/.claude/subagent-statusline.sh"
+  },
+  "workflowSizeGuideline": "medium",
+  "worktree": {
+    "baseRef": "fresh"
   }
 }

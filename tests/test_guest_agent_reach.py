@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import pty
 import runpy
 import subprocess
 from pathlib import Path
@@ -112,6 +114,53 @@ def test_hostkey_recreated_guest_is_refreshed_and_stale_one_refused(
     assert f"other-host {KEY_B}" in text  # other hosts untouched
 
 
+def test_container_rc_passes_selected_host_to_guest_mcp_auth(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "mise.log"
+    fake_mise = bin_dir / "mise"
+    fake_mise.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$RC_MISE_LOG"\n'
+        'case "$*" in\n'
+        '  *"doctor:guest-mcp-auth"*)\n'
+        "    printf 'proj-skills: ok\\nproject guests=1 needing mcp login=0\\n'\n"
+        "    ;;\n"
+        "esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+    master, slave = pty.openpty()
+    try:
+        result = subprocess.run(
+            [str(RC)],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+            check=False,
+            env={
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+                "RC_MISE_LOG": str(log),
+                "usage_project": "ray-manaloto/Skills",
+                "usage_host": "alternate",
+                "usage_target": "pc",
+                "usage_dry_run": "false",
+            },
+        )
+    finally:
+        os.close(slave)
+        os.close(master)
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    mcp_calls = [line for line in calls if "doctor:guest-mcp-auth" in line]
+    assert len(mcp_calls) == 1, calls
+    assert "--host alternate" in mcp_calls[0]
+    assert "--guest proj-skills" in mcp_calls[0]
+
+
 VM_RC = REPO_ROOT / "tasks/vm/rc"
 
 
@@ -159,9 +208,6 @@ def test_vm_launch_rejects_unsafe_names(name: str) -> None:
 
 
 def test_vm_launch_that_cannot_probe_the_vm_exits_1_not_2(tmp_path: Path) -> None:
-    import os
-    import pty
-
     fake_mise = tmp_path / "bin/mise"
     fake_mise.parent.mkdir()
     fake_mise.write_text("#!/bin/sh\nexit 1\n")  # VM stopped: every vm:shell fails
@@ -192,9 +238,6 @@ def test_vm_launch_needs_a_tty() -> None:
 def test_vm_launch_exit_2_only_for_a_parsed_not_logged_in_verdict(
     tmp_path: Path, login_rc: str, expected: int
 ) -> None:
-    import os
-    import pty
-
     fake_mise = tmp_path / "bin/mise"
     fake_mise.parent.mkdir()
     # the VM answers the prerequisite probe, but the login probe fails: a token-only login

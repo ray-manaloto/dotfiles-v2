@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from stat import S_ISDIR
 from urllib.request import urlopen
 
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
@@ -80,6 +81,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:btrfs-scrub@-.timer",
     "file:~/.local/bin/agent-secrets",
     "file:/etc/cdi/nvidia.yaml",
+    "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env",
     "service:gha-fence.service",
     "service:ufw",
     "service:gha-slot@glaze",
@@ -328,21 +330,7 @@ def privileged() -> str:
     )
 
 
-def gpu_cdi() -> str:
-    run(
-        "pacman",
-        "-Q",
-        "nvidia-container-toolkit",
-        "libnvidia-container",
-        "nvidia-utils",
-    )
-    run(
-        "systemctl",
-        "is-enabled",
-        "--quiet",
-        "nvidia-cdi-refresh.path",
-    )
-    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+def _check_cdi_refresh_unit() -> None:
     show = (
         "systemctl",
         "show",
@@ -360,11 +348,36 @@ def gpu_cdi() -> str:
         "Result": "success",
     }:
         raise ValueError("CDI refresh service is outside its successful oneshot state")
-    if (
-        os.path.lexists("/etc/cdi/nvidia.yaml")
-        or not Path("/run/cdi/nvidia.yaml").is_file()
-    ):
+
+
+def gpu_cdi() -> str:
+    run(
+        "pacman",
+        "-Q",
+        "nvidia-container-toolkit",
+        "libnvidia-container",
+        "nvidia-utils",
+    )
+    run("systemctl", "is-enabled", "--quiet", "nvidia-cdi-refresh.path")
+    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+    _check_cdi_refresh_unit()
+    cdi_spec = Path("/run/cdi/nvidia.yaml")
+    if os.path.lexists("/etc/cdi/nvidia.yaml") or not cdi_spec.is_file():
         raise ValueError("expected the NVIDIA CDI spec in /run/cdi only")
+    try:
+        raw_spec = cdi_spec.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError("cannot read /run/cdi/nvidia.yaml") from error
+    uncommented = "\n".join(
+        re.sub(r"(?:^|\s)#.*$", "", line) for line in raw_spec.splitlines()
+    )
+    if re.search(r"\bdisable-device-node-modification\b", uncommented):
+        raise ValueError(
+            "CDI spec includes disable-device-node-modification "
+            "(overmounts /proc/driver/nvidia/params and breaks unprivileged userns mount proc); "
+            "run mise run pc:sync, mise run pc:apply-system --apply --allow-runner-change, "
+            "sudo systemctl start nvidia-cdi-refresh.service, and recreate any running --cuda containers (dotfiles-v2)"
+        )
     devices = run("nvidia-ctk", "cdi", "list").stdout.splitlines()
     if devices.count("nvidia.com/gpu=all") != 1:
         raise ValueError("nvidia.com/gpu=all does not resolve exactly once")
@@ -435,6 +448,57 @@ def scrub_timer() -> str:
     except ValueError as error:
         raise ValueError(f"{unit} (monthly btrfs scrub) is off ({error})") from error
     return "monthly btrfs scrub timer is enabled and active"
+
+
+# agents:secrets-write (systemd timer every 10 min) rewrites a guest's 1-hour GitHub App lease once it is 30 minutes
+# old. A lease past 45 minutes means the writer stopped (2026-12-06: a leaked fnox daemon held its lock) and guests
+# start failing with 401 when it expires, so this row turns red with about 15 minutes to spare.
+AGENT_SECRETS = Path.home() / ".local/state/agent-secrets"
+LEASE_MAX_AGE = 45 * 60
+
+
+def guest_lease_age(root: Path = AGENT_SECRETS, now: float | None = None) -> str:
+    """Every registered guest (a folder holding `repo`) has a gh-token younger than LEASE_MAX_AGE.
+
+    The writer fails its run when a registered guest gets no lease, so a registered guest without one is red too.
+    Only mtimes are read; no token is opened. Explicit stat calls, not Path.is_dir()/is_file() (which swallow a
+    PermissionError), so an unreadable root or guest folder is a red row rather than "no guests" or a skipped guest.
+    """
+    now = time.time() if now is None else now
+    checked, stale = 0, []
+    try:
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return "no guest registrations"
+        for reg in sorted(root.iterdir()):
+            # A dot folder is a pending --register; a symlink is refused by the writer itself.
+            if reg.name.startswith(".") or not S_ISDIR(reg.lstat().st_mode):
+                continue
+            try:
+                (reg / "repo").stat()
+            except FileNotFoundError:
+                continue  # not a registered guest
+            checked += 1
+            try:
+                age = now - (reg / "gh-token").stat().st_mtime
+            except FileNotFoundError:
+                stale.append(f"{reg.name} (no gh-token)")
+                continue
+            if age >= LEASE_MAX_AGE:
+                stale.append(f"{reg.name} ({int(age // 60)} min)")
+    except OSError as error:
+        # Fail closed as a row (main() reports ValueError) instead of aborting the remaining rows.
+        raise ValueError(
+            f"cannot read guest registrations ({type(error).__name__})"
+        ) from error
+    if stale:
+        raise ValueError(
+            f"guest leases older than {LEASE_MAX_AGE // 60} min: {', '.join(stale)}; check "
+            "`systemctl --user status dev.mise.agents-secrets` and for an fnox `daemon serve` holding "
+            "~/.local/state/agent-secrets open (`ls -l /proc/<pid>/fd`)"
+        )
+    return f"{checked} guest lease(s) younger than {LEASE_MAX_AGE // 60} min"
 
 
 def scrutiny() -> str:
@@ -780,6 +844,7 @@ def main() -> int:
         ("cooling", cooling),
         ("smartd", smartd),
         ("btrfs-scrub-timer", scrub_timer),
+        ("guest-lease-age", guest_lease_age),
         ("scrutiny", scrutiny),
         ("nvme-media-errors", nvme_media_errors),
         ("pending-updates", pending_updates),

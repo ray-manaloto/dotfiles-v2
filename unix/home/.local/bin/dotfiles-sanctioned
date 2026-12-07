@@ -2,8 +2,8 @@
 """Run a sanctioned task from a pinned, verified copy of origin/main, never from the caller's worktree.
 
 The managed Claude permissions let agents run `pr:ship`, `pr:finish`, `proof:publish`, `release:tag`,
-`gh:dispatch` and `gh:reply` without a prompt. `mise run <task>` resolves the task, its Python library and its allowlist
-assets from the caller's own working copy, so an agent that edits them widens what runs prompt-free. The
+`gh:dispatch`, `gh:reply`, `agents:launch` (docs/agent-streams.md) and `pr:reship` (docs/shipping/reship.md) without a prompt. `mise run <task>`
+resolves the task, its Python library and its allowlist assets from the caller's own working copy, so an agent that edits them widens what runs prompt-free. The
 allow rules therefore name THIS file by absolute path (`~/.local/bin/dotfiles-sanctioned`, a managed link to
 the main checkout, never a worktree) and this launcher:
 
@@ -14,16 +14,18 @@ the main checkout, never a worktree) and this launcher:
    under a lock, then renamed into place);
 3. verifies on every run that the export is byte-for-byte that commit (file set, executable bits, blob ids,
    symlink targets) and refuses when anything is added, removed or edited;
-4. execs `mise -C <export> run <task>` with a rebuilt environment: PATH starts with the export's `mise`
-   shim (`libexec/sanctioned/mise`, which forces every nested `mise run` to resolve tasks from the export
-   too), and the caller's PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES), DOTFILES_* internals and
-   MISE_PROJECT_ROOT are dropped.
+4. execs `mise -C <export> run <task>` with a rebuilt environment: a fixed PATH with no shim, the caller's
+   worktree config hidden from every `mise` the task starts (MISE_IGNORED_CONFIG_PATHS), and the caller's
+   PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES), DOTFILES_* internals and MISE_PROJECT_ROOT dropped.
+   Every nested `mise run` in the code the export runs names its root explicitly (`mise -C <root> run`, hk step
+   sanctioned-pinned-mise), so it resolves from the export by construction; no PATH shim rewrites it.
 
 The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
 DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
 
-Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply> [task args...]
-`--slot` runs pr:ship or pr:finish under `mise run gate:slot --` exactly as the old wrapped allow rule did.
+Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch> [task args...]
+`--slot` runs pr:ship or pr:finish under the export's `gate:slot`, whose payload is the same pinned
+`<mise> -C <export> run <task>`.
 """
 
 from __future__ import annotations
@@ -46,7 +48,16 @@ from pathlib import Path
 PINNED_URL = "https://github.com/ray-manaloto/dotfiles-v2.git"
 PINNED_BRANCH = "main"
 TASKS = frozenset(
-    {"pr:ship", "pr:finish", "proof:publish", "release:tag", "gh:dispatch", "gh:reply"}
+    {
+        "pr:ship",
+        "pr:finish",
+        "proof:publish",
+        "release:tag",
+        "gh:dispatch",
+        "gh:reply",
+        "agents:launch",
+        "pr:reship",
+    }
 )
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
 EX_REFUSED = 2
@@ -63,7 +74,6 @@ SYSTEM_PATH = (
     "/usr/sbin",
     "/sbin",
 )
-SHIM_RELATIVE = "libexec/sanctioned"
 ENV_EXACT = frozenset(
     {
         "USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "SHELL", "COLORTERM", "NO_COLOR", "CI",
@@ -399,9 +409,7 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
         for k, v in os.environ.items()
         if k in ENV_EXACT or k.startswith(ENV_PREFIX)
     }
-    shim = export / SHIM_RELATIVE
     path = [
-        str(shim),
         str(Path(real_mise).parent),
         f"{home}/.local/bin",
         *SYSTEM_PATH,
@@ -419,7 +427,6 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
             "HOME": str(home),
             "PATH": ":".join(dict.fromkeys(path)),
             "DOTFILES_TRUSTED_ROOT": str(export),
-            "DOTFILES_REAL_MISE": real_mise,
             "DOTFILES_CALLER_DIR": str(caller),
             "MISE_TRUSTED_CONFIG_PATHS": str(export),
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -431,12 +438,10 @@ def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[st
 def build_argv(
     real_mise: str, export: Path, task: str, rest: Sequence[str], slot: bool
 ) -> list[str]:
-    argv = [real_mise, "-C", str(export), "run"]
+    pinned = [real_mise, "-C", str(export), "run"]
     if slot:
-        argv += ["gate:slot", "--", "mise", "run", task, *rest]
-    else:
-        argv += [task, *rest]
-    return argv
+        return [*pinned, "gate:slot", "--", *pinned, task, *rest]
+    return [*pinned, task, *rest]
 
 
 def parse(args: Sequence[str]) -> tuple[str, list[str], bool]:

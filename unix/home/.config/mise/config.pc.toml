@@ -118,6 +118,21 @@ owner = "root"
 group = "root"
 mode = "0755"
 
+[bootstrap.directories."/etc/nvidia-container-toolkit"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+# Skip disable-device-node-modification in nvidia-cdi-refresh.service so /proc/driver/nvidia/params
+# is not overmounted by /nvct-params (which causes unprivileged user+PID namespace `mount proc` EPERM).
+[bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]
+os = "linux"
+source = "assets/pc/nvidia-cdi-refresh.env"
+owner = "root"
+group = "root"
+mode = "0644"
+
 # The package provides the units in /usr/lib/systemd/system. Keep only the
 # dynamically refreshed CDI spec in /run/cdi.
 [bootstrap.files."/etc/cdi/nvidia.yaml"]
