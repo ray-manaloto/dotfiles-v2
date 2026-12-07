@@ -32,8 +32,9 @@ The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN
 - the slug is not `[a-z0-9][a-z0-9_-]*`, is not queued, has no prompt, or its prompt does not name an existing handoff;
 - no `wt/<slug>` worktree of the caller's repository exists, or it pins no PLAN_ID;
 - the repository's origin is not a `github.com/ray-manaloto/*` repository;
-- the worktree's `.claude/`, `.mcp.json` or `CLAUDE.md` differ from the main checkout's HEAD (committed or not),
-  hold an untracked or git-ignored file (such as `.claude/settings.local.json`), or hide an edit behind
+- the worktree's `.claude/`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or a local mise config other than
+  `mise.local.toml` (`.mise.local.toml`, `mise/config.local.toml`, `.config/mise.local.toml`) differ from the main
+  checkout's HEAD (committed or not; fast-forward the main checkout if origin moved), hold an untracked or git-ignored file (such as `.claude/settings.local.json`), or hide an edit behind
   assume-unchanged or skip-worktree, or its `mise.local.toml` holds more than the `[env]` PLAN_ID pin: each would
   give the new session settings, hooks, MCP servers or tasks nobody reviewed. Launch a stream before it edits them;
 - `hc ls --json` has a row without address or state, or a tab's `foreground.cwd` cannot be read (fail closed);

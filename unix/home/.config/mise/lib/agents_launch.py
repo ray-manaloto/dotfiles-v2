@@ -57,7 +57,16 @@ ORIGIN = re.compile(
 # Session configuration: the launched Claude loads these from its folder. They must equal the main checkout's HEAD
 # (reviewed, merged content), with no untracked or git-ignored file (.claude/settings.local.json is ignored) and no
 # index flag hiding an edit, so a launch never carries settings, hooks or MCP servers nobody reviewed.
-PROTECTED_PATHS = (".claude", ".mcp.json", "CLAUDE.md")
+PROTECTED_PATHS = (
+    ".claude",
+    ".mcp.json",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".mise.local.toml",
+    "mise/config.local.toml",
+    ".config/mise.local.toml",
+    ".mise/config.local.toml",
+)
 # worktree:new writes exactly this into the git-ignored mise.local.toml; anything else ([tasks], other [env]) is refused.
 LOCAL_TOML_LINE = re.compile(r'\s*(#.*|\[env\]|PLAN_ID\s*=\s*"[^"]+")?\s*')
 REPO = Path(__file__).resolve().parents[5]
@@ -397,7 +406,7 @@ def session_config_refusals(runner: Runner, worktree: str, main: str) -> list[st
     )
     if code != 0:
         reasons.append(
-            f"{worktree}: {names} differ from the main checkout's HEAD (committed or not); launch before editing them"
+            f"{worktree}: {names} differ from the main checkout's HEAD (committed or not); launch before editing them, and fast-forward the main checkout if origin moved"
         )
     code, extra = runner(
         ["git", "-C", worktree, "ls-files", "--others", "--", *PROTECTED_PATHS]

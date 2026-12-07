@@ -512,7 +512,16 @@ def test_refuses_a_repository_without_origin(world: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    "rel", [".claude/settings.json", ".mcp.json", ".claude/settings.local.json"]
+    "rel",
+    [
+        ".claude/settings.json",
+        ".mcp.json",
+        ".claude/settings.local.json",
+        "CLAUDE.local.md",
+        ".mise.local.toml",
+        "mise/config.local.toml",
+        ".config/mise.local.toml",
+    ],
 )
 def test_refuses_untracked_or_ignored_session_settings_in_the_worktree(
     world: dict, rel: str
