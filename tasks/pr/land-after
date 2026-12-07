@@ -3,6 +3,9 @@ set -euo pipefail
 main_root="$1"
 (cd "${HOME}" && mise -C "${HOME}" run -q host:trust </dev/null) ||
 	echo "pr:land: WARNING: host:trust failed; run 'mise run host:trust'" >&2
+# Trust managed pinned Codex plugin hooks only (D37, D103); leave other modified/untrusted hooks for explicit review.
+(cd "${HOME}" && mise -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null) ||
+	echo "pr:land: WARNING: codex:hook-trust --repair --managed-plugins-only failed; run 'mise run codex:hook-trust --check'" >&2
 
 # D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
 # serialised under the gate slot; it never blocks or fails the land. Receipt and status: `mise run sync:all --status`.
