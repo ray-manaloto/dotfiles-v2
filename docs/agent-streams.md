@@ -39,7 +39,8 @@ The doctor row below fails when a committed entry lacks its prompt or handoff.
 - no `wt/<slug>` worktree of the caller's repository exists, or it pins no PLAN_ID;
 - the repository's origin is not a `github.com/ray-manaloto/*` repository;
 - the worktree's `.claude/`, `.mcp.json`, `CLAUDE.md` or `CLAUDE.local.md` differ from the main checkout's HEAD
-  (committed or not; fast-forward the main checkout if origin moved) or hide an edit behind assume-unchanged or
+  (committed or not; fast-forward the main checkout if origin moved), and so must the stream's handoff file, which the
+  new session reads from the worktree, or hide an edit behind assume-unchanged or
   skip-worktree; or the worktree root holds any untracked or git-ignored session or mise config file (such as
   `.claude/settings.local.json`, `.mise.local.toml`, `.config/mise/config.local.toml`, `.config/mise/conf.d/`,
   `mise.<env>.local.toml` or `.tool-versions`) other than `mise.local.toml`, or `mise.local.toml` holds more than
@@ -89,6 +90,9 @@ A mode switched inside a running session does not show in its argv, so the row c
 
 ## Known limits
 
+- The `DOTFILES_TRUSTED_ROOT` check stops accidental direct runs; it is not the boundary. Running the module by
+  hand with a forged variable is not covered by any allow rule, so it goes through the classifier like any other
+  unlisted command. The boundary is the permission layer: only the sanctioned form runs prompt-free.
 - Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
   not checked by the launcher; the doctor row reports it afterwards.
 - The plain `mise run agents:launch` form (never use it; sanctioned-legacy-ok) runs the copy of the task in the

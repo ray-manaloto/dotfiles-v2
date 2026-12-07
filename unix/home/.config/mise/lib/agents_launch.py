@@ -294,6 +294,7 @@ class Plan:
         self.prompt = Path()
         self.prompt_sha = ""
         self.prompt_text = ""
+        self.handoff = ""
         self.mode = ""
         self.space = ""
 
@@ -324,6 +325,7 @@ def check(
         plan.prompt = repo_root / ROSTER_REL / "prompts" / f"{slug}.md"
         plan.prompt_text = plan.prompt.read_text(encoding="utf-8")
         plan.prompt_sha = hashlib.sha256(plan.prompt_text.encode("utf-8")).hexdigest()
+        plan.handoff = str(entry.get("handoff"))
 
     # Worktree: wt/<slug> of the caller's repository, PLAN_ID pinned.
     code, porcelain = runner(
@@ -349,7 +351,8 @@ def check(
             plan.refuse(
                 f"{main} has origin {origin.strip() or '(none)'}; only github.com/ray-manaloto repositories launch"
             )
-        plan.reasons.extend(session_config_refusals(runner, worktree, main))
+        handoff = [plan.handoff] if plan.handoff else []
+        plan.reasons.extend(session_config_refusals(runner, worktree, main, handoff))
         local = Path(worktree) / "mise.local.toml"
         pin = (
             PLAN_PIN.search(local.read_text(encoding="utf-8"))
@@ -441,15 +444,28 @@ def check(
     return plan
 
 
-def session_config_refusals(runner: Runner, worktree: str, main: str) -> list[str]:
-    """Refusals when the worktree's session configuration (PROTECTED_PATHS) is not the main checkout's HEAD."""
-    names = ", ".join(PROTECTED_PATHS)
+def session_config_refusals(
+    runner: Runner, worktree: str, main: str, handoff: Sequence[str] = ()
+) -> list[str]:
+    """Refusals when the worktree's session configuration (PROTECTED_PATHS) or the stream's handoff, which the new
+    session reads from the worktree, is not the main checkout's HEAD."""
+    names = ", ".join((*PROTECTED_PATHS, *handoff))
     code, base = runner(["git", "-C", main, "rev-parse", "--verify", "HEAD"])
     if code != 0 or not base.strip():
         return [f"cannot read the main checkout's HEAD in {main}"]
     reasons = []
     code, _ = runner(
-        ["git", "-C", worktree, "diff", "--quiet", base.strip(), "--", *PROTECTED_PATHS]
+        [
+            "git",
+            "-C",
+            worktree,
+            "diff",
+            "--quiet",
+            base.strip(),
+            "--",
+            *PROTECTED_PATHS,
+            *handoff,
+        ]
     )
     if code != 0:
         reasons.append(

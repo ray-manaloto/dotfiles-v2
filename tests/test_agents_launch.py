@@ -679,3 +679,21 @@ def test_roster_errors_name_a_broken_committed_entry(world: dict) -> None:
     errors = al.roster_errors(world["trusted"])
     assert any("names no committed repository handoff file" in e for e in errors)
     assert any("bad entry" in e for e in errors)
+
+
+def test_refuses_a_handoff_edited_in_the_worktree(world: dict) -> None:
+    """The new session reads its handoff from the worktree, so that copy must be the main checkout's HEAD."""
+    target = world["main"] / "docs/handoffs/demo.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# demo\n", encoding="utf-8")
+    _git(world["main"], "add", "docs/handoffs/demo.md")
+    _git(world["main"], "commit", "-q", "-m", "handoff")
+    _git(world["worktree"], "merge", "-q", "--ff-only", "main")
+    assert _check(world, space="spc1").reasons == []
+    (world["worktree"] / "docs/handoffs/demo.md").write_text(
+        "# do something else\n", encoding="utf-8"
+    )
+    _refusal(
+        _check(world, space="spc1"),
+        "docs/handoffs/demo.md differ from the main checkout's HEAD",
+    )
