@@ -188,7 +188,7 @@ jq -e '
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
   and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)] | length == 0)
-  and ([.permissions.allow[] | select(test("pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply"))] | length == 0)
+  and ([.permissions.allow[] | select(test("pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch")) | select(test("^Bash\\(~/\\.local/bin/dotfiles-sanctioned ") | not)] | length == 0)
   and ([.permissions.allow[] | select(test("dotfiles-sanctioned"))] == ["Bash(~/.local/bin/dotfiles-sanctioned *)", "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)"])
   and ([.permissions.allow[] | select(test("tab\\.new"))] | length == 0)
   and (["Edit(~/.local/share/dotfiles-v2/trusted/**)","Edit(~/.local/bin/dotfiles-sanctioned)"] - .permissions.deny | length == 0)

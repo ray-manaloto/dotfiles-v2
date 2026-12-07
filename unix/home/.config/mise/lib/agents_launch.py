@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -37,7 +38,9 @@ from pathlib import Path
 
 EX_REFUSED = 2
 EX_FAILED = 1
-SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+SLUG = re.compile(
+    r"[a-z0-9][a-z0-9_-]{0,62}"
+)  # always fullmatch: `$` would accept a trailing newline
 PLAN_PIN = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 ALLOWED_MODES = ("auto", "default", "acceptEdits", "plan")
 REFUSED_MODES = ("bypassPermissions", "dontAsk")
@@ -47,6 +50,12 @@ MAX_AGENT_TABS = 5
 LOAD_FACTOR = 2.0
 # The lead and the shepherd coordinate from the main checkout by design; every other agent tab works in a worktree.
 COORDINATOR_TABS = ("dotfiles-v2-lead-claude", "agent-shepherd")
+# Only the owner's repositories: an agent cannot point the launcher at a repository it made itself.
+ORIGIN = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/[A-Za-z0-9._-]+?(?:\.git)?/?$"
+)
+# Uncommitted edits to these give the launched session settings, hooks or MCP servers nobody reviewed.
+PROTECTED_PATHS = (".claude", ".mcp.json")
 REPO = Path(__file__).resolve().parents[5]
 MANAGED_SETTINGS = REPO / "unix/home/.config/mise/assets/claude/settings-common.json"
 GATE_SLOT = REPO / "tasks/py/gate_slot.py"
@@ -74,6 +83,8 @@ def run(argv: Sequence[str], timeout: float = 60.0) -> tuple[int, str]:
 
 
 def roster_dir() -> Path:
+    """The roster. DOTFILES_AGENT_ROSTER is a test override: dotfiles-sanctioned drops it, so real launches always
+    use the default."""
     raw = os.environ.get("DOTFILES_AGENT_ROSTER", "")
     return (
         Path(raw).expanduser()
@@ -114,7 +125,7 @@ def local_terminals(hc_ls: object) -> list[dict]:
         for t in (rows if isinstance(rows, list) else [])
         if isinstance(t, dict)
         and t.get("state") == "live"
-        and "/" not in str(t.get("address", "/"))
+        and "/" not in str(t.get("address") or "")
     ]
 
 
@@ -214,7 +225,7 @@ def check(
 ) -> Plan:
     """Evaluate every precondition; the plan carries all refusal reasons, not only the first."""
     plan = Plan(slug)
-    if not SLUG.match(slug):
+    if not SLUG.fullmatch(slug):
         plan.refuse(f"slug {slug!r} must match {SLUG.pattern}")
         return plan
     roster = roster or roster_dir()
@@ -270,6 +281,21 @@ def check(
         )
     else:
         plan.worktree = worktree
+        code, origin = runner(
+            ["git", "-C", worktree, "config", "--get", "remote.origin.url"]
+        )
+        if code != 0 or not ORIGIN.match(origin.strip()):
+            plan.refuse(
+                f"{main} has origin {origin.strip() or '(none)'}; only github.com/ray-manaloto repositories launch"
+            )
+        code, dirty = runner(
+            ["git", "-C", worktree, "status", "--porcelain", "--", *PROTECTED_PATHS]
+        )
+        if code != 0 or dirty.strip():
+            plan.refuse(
+                f"{worktree} has uncommitted changes under {', '.join(PROTECTED_PATHS)} (or git status failed); "
+                "commit or drop them first"
+            )
         local = Path(worktree) / "mise.local.toml"
         pin = (
             PLAN_PIN.search(local.read_text(encoding="utf-8"))
@@ -283,16 +309,31 @@ def check(
 
     # Live tabs: no duplicate, cap, space.
     code, out = runner(["hc", "ls", "--json"])
-    terminals = local_terminals(_json(out)) if code == 0 else []
-    if code != 0 or not isinstance(_json(out), dict):
-        plan.refuse("`hc ls --json` failed; herdr must be running")
+    listing = _json(out) if code == 0 else None
+    terminals = local_terminals(listing)
+    rows = listing.get("terminals") if isinstance(listing, dict) else None
+    if not isinstance(rows, list):
+        plan.refuse(
+            "`hc ls --json` failed or has no terminals list; herdr must be running"
+        )
+    elif any(
+        not isinstance(t, dict) or not t.get("address") or not t.get("state")
+        for t in rows
+    ):
+        plan.refuse(
+            "`hc ls --json` has a row without address or state; cannot count tabs safely"
+        )
     else:
         if any(tab_name(t.get("where")) == slug for t in terminals):
             plan.refuse(f"a live tab is already named {slug}")
         if plan.worktree:
             for t in terminals:
                 cwd = _foreground_cwd(runner, str(t.get("address")))
-                if _inside(cwd, plan.worktree):
+                if not cwd:
+                    plan.refuse(
+                        f"cannot read foreground.cwd of {t.get('address')} (`hc get` failed)"
+                    )
+                elif _inside(cwd, plan.worktree):
                     plan.refuse(
                         f"{tab_name(t.get('where'))} ({t.get('address')}) already sits in {plan.worktree} "
                         f"(foreground.cwd {cwd})"
@@ -319,7 +360,7 @@ def check(
         plan.refuse(why)
     if load is None:
         try:
-            # DOTFILES_GATE_LOAD is gate_slot.py's own load stub; honouring it keeps both readings in step.
+            # DOTFILES_GATE_LOAD is gate_slot.py's test stub (dotfiles-sanctioned drops it on real launches).
             stub = os.environ.get("DOTFILES_GATE_LOAD", "")
             load = float(stub) if stub else os.getloadavg()[0]
         except OSError:  # one class per clause: ruff's py314 target would drop tuple parentheses (3.9 SyntaxError)
@@ -449,7 +490,13 @@ def launch(
         )
     if not ok:
         sys.stderr.write(
-            f"agents:launch: launch of {plan.slug} not verified: {detail}\n"
+            f"agents:launch: launch of {plan.slug} not verified: {detail}"
+            + (
+                f"; inspect tab {terminal} (`hc read {terminal}`) and close it before relaunching"
+                if terminal
+                else ""
+            )
+            + "\n"
         )
         return EX_FAILED
     sys.stdout.write(
@@ -559,6 +606,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--space", default="")
     args = parser.parse_args(argv)
     caller = Path(os.environ.get("DOTFILES_CALLER_DIR") or os.getcwd())
+    roster = roster_dir()
+    roster.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Serialise launches from the checks through verification, so two callers cannot both pass the cap or the
+    # duplicate check. The lock is released when this process exits.
+    lock = (roster / ".launch.lock").open("a")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
     plan = check(args.slug, caller=caller, space=args.space)
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)

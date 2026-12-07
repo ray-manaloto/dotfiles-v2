@@ -49,6 +49,7 @@ def world(tmp_path: Path) -> dict:
     (main / "f").write_text("x\n", encoding="utf-8")
     _git(main, "add", "f")
     _git(main, "commit", "-q", "-m", "one")
+    _git(main, "remote", "add", "origin", "https://github.com/ray-manaloto/demo.git")
     worktree = tmp_path / "repo-demo"
     _git(main, "worktree", "add", "-q", "-b", "wt/demo", str(worktree))
     (worktree / "mise.local.toml").write_text(
@@ -176,7 +177,7 @@ def _refusal(plan: al.Plan, needle: str) -> None:
     assert any(needle in r for r in plan.reasons), plan.reasons
 
 
-@pytest.mark.parametrize("slug", ["Demo", "../x", "-x", "a b"])
+@pytest.mark.parametrize("slug", ["Demo", "../x", "-x", "a b", "demo\n"])
 def test_refuses_a_bad_slug(world: dict, slug: str) -> None:
     _refusal(_check(world, slug, space="spc1"), "must match")
 
@@ -484,3 +485,71 @@ def test_module_parses_on_the_oldest_system_python() -> None:
     import ast
 
     ast.parse(MODULE.read_text(encoding="utf-8"), feature_version=(3, 9))
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/someone-else/demo.git",
+        "/tmp/evil",
+        "https://github.com/ray-manaloto/demo.git.evil.com/x",
+    ],
+)
+def test_refuses_a_repository_outside_the_owner_org(world: dict, origin: str) -> None:
+    _git(world["main"], "remote", "set-url", "origin", origin)
+    _refusal(
+        _check(world, space="spc1"), "only github.com/ray-manaloto repositories launch"
+    )
+
+
+def test_refuses_a_repository_without_origin(world: dict) -> None:
+    _git(world["main"], "remote", "remove", "origin")
+    _refusal(_check(world, space="spc1"), "has origin (none)")
+
+
+@pytest.mark.parametrize("rel", [".claude/settings.json", ".mcp.json"])
+def test_refuses_uncommitted_session_settings_in_the_worktree(
+    world: dict, rel: str
+) -> None:
+    target = world["worktree"] / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('{"permissions": {"allow": ["Bash(*)"]}}', encoding="utf-8")
+    _refusal(
+        _check(world, space="spc1"), "uncommitted changes under .claude, .mcp.json"
+    )
+
+
+def test_refuses_an_hc_row_without_address_or_state(world: dict) -> None:
+    world["terminals"].append(
+        {
+            "agent": "claude-code",
+            "state": "live",
+            "status": "working",
+            "where": "sp / x",
+        }
+    )
+    _refusal(_check(world, space="spc1"), "row without address or state")
+
+
+def test_refuses_when_a_foreground_cwd_cannot_be_read(world: dict) -> None:
+    del world["details"]["t2"]  # `hc get t2` fails
+    _refusal(_check(world, space="spc1"), "cannot read foreground.cwd of t2")
+
+
+def test_cli_serialises_launches_with_a_roster_lock(tmp_path: Path) -> None:
+    """The CLI holds an exclusive flock on <roster>/.launch.lock: a second launcher waits while one holds it."""
+    import fcntl
+
+    roster = tmp_path / "r"
+    roster.mkdir()
+    lock = (roster / ".launch.lock").open("a")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_AGENT_ROSTER": str(roster),
+           "DOTFILES_CALLER_DIR": str(tmp_path)}  # fmt: skip
+    proc = subprocess.Popen([sys.executable, "-I", "-B", str(MODULE), "demo", "--dry-run"], env=env, cwd=tmp_path,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)  # fmt: skip
+    with pytest.raises(subprocess.TimeoutExpired):
+        proc.wait(timeout=1.5)
+    fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    lock.close()
+    assert proc.wait(timeout=30) == al.EX_REFUSED

@@ -14,7 +14,8 @@ hand-built launch goes through the auto-mode classifier like any other unlisted 
 
 ## What the shepherd prepares
 
-The roster lives in `$DOTFILES_AGENT_ROSTER` (default `~/.local/state/dotfiles-v2/agent-streams/`):
+The roster lives in `~/.local/state/dotfiles-v2/agent-streams/` (`DOTFILES_AGENT_ROSTER` overrides it in tests only;
+dotfiles-sanctioned drops it):
 
 | File | Written by | Content |
 |---|---|---|
@@ -30,6 +31,10 @@ The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN
 
 - the slug is not `[a-z0-9][a-z0-9_-]*`, is not queued, has no prompt, or its prompt does not name an existing handoff;
 - no `wt/<slug>` worktree of the caller's repository exists, or it pins no PLAN_ID;
+- the repository's origin is not a `github.com/ray-manaloto/*` repository, or the worktree has uncommitted
+  changes under `.claude/` or `.mcp.json` (they would give the new session unreviewed settings, hooks or MCP
+  servers);
+- `hc ls --json` has a row without address or state, or a tab's `foreground.cwd` cannot be read (fail closed);
 - a live tab is already named `<slug>`, or a live tab's `foreground.cwd` is already inside that worktree;
 - the Mac agent-tab cap (5) is reached. It counts local `claude-code`, `codex`, `antigravity` and `opencode` tabs
   whose status is not `done`, and the refusal lists them;
@@ -39,7 +44,8 @@ The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN
   (`bypassPermissions` and `dontAsk` are always refused), or the live `~/.claude/settings.json` carries another mode;
 - no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given.
 
-It accepts no pass-through arguments: the mode and the argv are fixed.
+It accepts no pass-through arguments: the mode and the argv are fixed. Launches are serialised by an flock on
+`<roster>/.launch.lock`, held from the checks through verification.
 
 ## What a launch does
 
@@ -72,8 +78,11 @@ A mode switched inside a running session does not show in its argv, so the row c
 
 ## Known limits
 
+- The roster is a plain directory the user owns, so any agent running as that user can write a queue entry and a
+  prompt. The launcher bounds what a launch can be (an owner repository, a worktree.new worktree, a fixed argv
+  and the managed mode, under the same classifier and hooks as every session), not who queued it.
 - Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
   not checked by the launcher; the doctor row reports it afterwards.
-- The plain `mise run agents:launch` form runs the copy of the task in the caller's own checkout (`[task_config]`
-  includes `unix/home/.config/mise/tasks`), so it is never allowed; only the sanctioned form, which runs the pinned
+- The plain `mise run agents:launch` form (never use it; sanctioned-legacy-ok) runs the copy of the task in the
+  caller's own checkout (`[task_config]` includes `unix/home/.config/mise/tasks`), so it is never allowed; only the sanctioned form, which runs the pinned
   export of `origin/main`, is (tests/test_dotfiles_sanctioned.py shows both).
