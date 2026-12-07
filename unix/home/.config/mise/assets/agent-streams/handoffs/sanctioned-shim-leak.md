@@ -31,12 +31,12 @@ survive as launchd orphans.
 
 ## Verified / not verified
 
-- Red loop (scratchpad script /private/tmp/claude-501/s/996800666208/scratchpad/loop.sh, own pgid, timeout 30): before the fix
+- Red loop (scratchpad script <scratch path> own pgid, timeout 30): before the fix
   `-k sccache_path_failure` with shim first on PATH hit rc=124 (hang); after the fixture fix: rc=0, 0 survivors in the pgid.
 - New regression test: green on new shim, RED (Failed: "looped instead of failing fast") on old shim (HEAD version); no
   leftover processes after.
 - NOT finished: a background run of both full test files plus `ruff format`/`ruff check` on the two test files was started
-  (task bsywchupx, output /private/tmp/claude-501/-Users-rmanaloto-dev-github-ray-manaloto-dotfiles-v2/f3253b2f-8996-479f-8407-80dbba32b972/tasks/bsywchupx.output).
+  (task bsywchupx, output <scratch path>
   Result not seen; ruff format may have rewritten the test files, so re-check `git diff`.
 - Not done: plan files update, Stage 1 review, commit, gates, ship.
 - Stray shim processes seen in `ps` from other exports (b114a421..., 7874a883...) are not mine; do not kill them.

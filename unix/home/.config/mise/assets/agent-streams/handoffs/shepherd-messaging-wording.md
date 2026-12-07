@@ -10,7 +10,7 @@ Add one sentence to the "Agent communication" bullet of `unix/home/.agents/AGENT
 - Branch: wt/shepherd-messaging-wording, PLAN_ID 2026-12-06-shepherd-messaging-wording
 - Head: 2122257a (one commit, `docs(agents): ...`); `origin/main` merged ("Already up to date"); tree clean; no PR yet.
 - Edits done: both sentences in place. AGENTS.md insertion is rewrapped to 80 columns and touches only the Agent communication bullet (the research-gate bullet, owned by decisions-findable, is untouched).
-- Gate run: `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` was started before the lead's hold. At handoff time no pass/fail result had been seen: the captured output only shows the post-commit hooks (typos-msg, host-sync-advisory, plugin-load-health WARN allowlisted egm issue 126). Treat the gate as UNVERIFIED and re-check (or rerun once a slot is released). Task output file: /private/tmp/claude-501/-Users-rmanaloto-dev-github-ray-manaloto-dotfiles-v2/f3253b2f-8996-479f-8407-80dbba32b972/tasks/bsoobhth6.output
+- Gate run: `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` was started before the lead's hold. At handoff time no pass/fail result had been seen: the captured output only shows the post-commit hooks (typos-msg, host-sync-advisory, plugin-load-health WARN allowlisted egm issue 126). Treat the gate as UNVERIFIED and re-check (or rerun once a slot is released). Task output file: <scratch path>
 - No render step found beyond hk/doctor; `env-policy-language` should be clean (wording is not keyed to an environment) but is confirmed only by the gate run.
 
 ## Next steps

@@ -1,7 +1,7 @@
 # Handoff: ci-flake-sweep (lead 2026-12-06 18:4x; merges pr-land-pid-race-flake and the flake-rate measurement; v8 position 9)
 
 unblocks: none
-Why: three different tests flaked across two attempts on one PR (#567, run 47717784287 at 674fdf50): tests/test_pr_land.py::test_pr_land_requires_main_to_match_origin[self-credential-url] ("pr:land: cannot inspect cwd for PID 47240", exit 3, where the test expects the herdr-handoff refusal; passed on attempt 2), tests/test_deps_bulk_cancel.py::test_timeout_keeps_child_output (`assert 'started' in ''`), and test_pc_runner_stop (a head lacking #614; NOT a flake). Every flake reddens an unrelated PR's required CI and costs a rerun. See handoffs/pr-land-pid-race-flake.md for the pr_land evidence (likely a herdr occupancy scan racing a PID that exits mid-scan on Linux).
+Why: three different tests flaked across two attempts on one PR (#567, run 47717784287 at 674fdf50): tests/test_pr_land.py::test_pr_land_requires_main_to_match_origin[self-credential-url] ("pr:land: cannot inspect cwd for PID 47240", exit 3, where the test expects the herdr-handoff refusal; passed on attempt 2), tests/test_deps_bulk_cancel.py::test_timeout_keeps_child_output (`assert 'started' in ''`), and test_pc_runner_stop (a head lacking #614; NOT a flake). Every flake reddens an unrelated PR's required CI and costs a rerun. See the pr-land-pid-race-flake notes folded into this handoff for the pr_land evidence (likely a herdr occupancy scan racing a PID that exits mid-scan on Linux).
 Steps:
 
 1. Measure flake rates for the full suite under CI-like load on pc: xdist plus background load, N repeats (choose N from the measured run time; record it). Use gate:pc / the pc runner path, never a bare pytest.

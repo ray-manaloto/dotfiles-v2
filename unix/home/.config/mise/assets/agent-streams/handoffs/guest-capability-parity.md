@@ -6,7 +6,7 @@ unblocks: none
 
 - Read-only research, finished and stopped on the lead's instruction. No worktree, branch, PR or repo edit exists. No background agent, task or browser tab of mine is left (my X tab was closed; tab 660037401, the GitHub App permissions page, is not mine and was left alone).
 - Full report: ~/dev/tmp/lead-2026-11-30/research-guest-capability-parity.md (root cause with file:line, prior art, the manifest, doctor check and hk step design, the guest inventory, immediate gap closers).
-- Probe scripts and raw per-target outputs (names, modes and HTTP codes only, no secrets): /private/tmp/claude-501/s/996800666208/scratchpad/ (probe.sh, probe2.sh, probe3.sh, run-probes.sh, run-vm.sh, out/*.txt). The scratchpad can be cleared by a reboot; the report holds the conclusions.
+- Probe scripts and raw per-target outputs (names, modes and HTTP codes only, no secrets): <scratch path> (probe.sh, probe2.sh, probe3.sh, run-probes.sh, run-vm.sh, out/*.txt). The scratchpad can be cleared by a reboot; the report holds the conclusions.
 
 ## Findings so far
 

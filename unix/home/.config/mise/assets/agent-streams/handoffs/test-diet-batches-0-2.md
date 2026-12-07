@@ -1,4 +1,4 @@
-# Handoff: test-diet batches 0-3 (shepherd, 2026-12-06)
+# Handoff: test-diet batches 0-3 (slug kept as test-diet-batches-0-2) (shepherd, 2026-12-06)
 
 unblocks: none
 Source: research-test-diet.md section 8 (batches 0, 1, 2, 3). Research agent test-diet-altitude is idle; this is a fresh stream. One PR per batch, serialise hk.pkl edits with other streams.

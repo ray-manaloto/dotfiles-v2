@@ -16,9 +16,9 @@ writing-for-agents. The slash command is user-only, so the agent follows the fil
 
 ## Primary sources
 
-- Lead transcript: ~/.claude/projects/-Users-rmanaloto-dev-github-ray-manaloto-dotfiles-v2/f3253b2f-8996-479f-8407-80dbba32b972.jsonl
+- Lead transcript: <session transcript>
 - Diag subagent output (brief = first line, report = last line):
-  /private/tmp/claude-501/-Users-rmanaloto-dev-github-ray-manaloto-dotfiles-v2/f3253b2f-8996-479f-8407-80dbba32b972/tasks/a914f6f7b013f0416.output
+  <scratch path>
 - Its report: ~/dev/tmp/lead-2026-11-30/diag-mac-load-2026-12-06.md
 - Related retros: retro-2026-12-06-research-dcg.md, retro-2026-12-06-lead-subagents.md, diag-mac-load-2026-12-06.md
 

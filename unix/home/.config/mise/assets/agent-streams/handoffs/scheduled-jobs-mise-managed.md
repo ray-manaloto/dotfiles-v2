@@ -18,7 +18,7 @@ Managed, as required:
   outside mise's user-unit support; documented in docs/pc-machine-bootstrap.md). Decide whether this is the declared exception.
 NOT mise-declared (ours):
 
-1. ~/Library/LaunchAgents/com.rmanaloto.codex-hook-monitor.plist: StartInterval 900,
+1. ~/Library/LaunchAgents/com.<owner>.codex-hook-monitor.plist: StartInterval 900,
    /usr/bin/python3 ~/.codex/tools/hook-monitor/watchdog.py. Hand-written 2026-09-28; not in the repo.
 2. ~/Library/LaunchAgents/dev.agy.pwf-sync.plist: written by the repo hook
    unix/home/.gemini/config/hooks/agy-pwf-sync.py (LAUNCHAGENT_LABEL, "--write plist"). The code is in the repo,

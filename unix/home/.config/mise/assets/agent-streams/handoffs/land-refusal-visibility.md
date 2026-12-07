@@ -10,4 +10,4 @@ Source: retro-2026-12-06-land-gate-locks.md (checks 1-3).
 3. doctor `land-refusals`: REFUSED lines in land/*.log from the last 7 days whose cause has no open stream or issue. WARN.
 Each check starts red on a fixture. Coordinate with shipkit-release-flock-fix: after 0.1.6, check 1 FAILs only for exclusive
 git lock names or held locks.
-Also add to decisions-findable: an "upstream fix sha" field, plus a doctor row that checks the pinned tool's tag contains it.
+The "upstream fix sha" field and the pinned-tag doctor row belong to decisions-findable; this stream does not implement them.
