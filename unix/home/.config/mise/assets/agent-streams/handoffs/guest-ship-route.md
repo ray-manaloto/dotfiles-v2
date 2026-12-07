@@ -28,3 +28,7 @@ Boundaries: no permission-rule edits outside the lead's perms PR; never hand-edi
 ## Before building (lead 2026-12-06, from worktree:audit)
 
 wt/guest-ship-route shows `upstream-gone`: its upstream origin/wt/agent-permissions-end-state was deleted. Before building: merge origin/main into the branch (merge only, never rebase: a standing rule), and do a line-level check that nothing unique was lost (compare the branch's own commits against origin/main). If anything unique exists, report it to the shepherd before building.
+
+## Acceptance addition (queue PR review, 2026-12-06)
+
+The ready-table marks guest ship cells unverified until origin/main has a `guest-ship-route` doctor entry in `mise/doctor/mise.toml`, and, with `--deep`, a passing `guest-ship-route` row (`tasks/py/ready_table.py`, guest ship cells). Acceptance therefore also requires: the `guest-ship-route` check exists on origin/main and passes in the deep doctor run.

@@ -9,3 +9,7 @@ Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY
 ## Added scope (lead, retro-2026-12-06-after-launcher.md, 17:5x)
 
 - Prove the guard on the FIRST ctr-mac rebuild after the hold lift (it is a full rebuild): record `df` before, during and after into the PR evidence. Run it at a quiet time the agent chooses with the lead's OK; it must NOT be triggered by a merge (run `container:up --target mac` by hand under the lead's go). Do not lift the hold yourself.
+
+## Post-merge rebuild owner (queue PR review, 2026-12-06)
+
+The task agent stops at READY. The first ctr-mac rebuild after the hold is lifted belongs to the lead, run manually as `container:up --target mac` with the lead's approval, never merge-triggered. Record the `df` readings before, during and after the build in the PR evidence (the lead pastes them in the merge note).

@@ -3,7 +3,15 @@
 unblocks: none (owner priority)
 
 Date: 2026-12-06. From: lead. To: shepherd. Priority: P1 (secret-exposure class).
-Design, facts and red case: ~/dev/tmp/lead-2026-11-30/retro-2026-12-06-stderr-relay.md ("Candidates" 1-4).
+Design, facts and red case (inline; the retro this came from is not in the repository):
+
+- Fact: `harness_config_drift.py` raised `DriftError(f"`mise dot status --json` exited {rc}: {stderr[:300]}")`. Truncation is not redaction, so a check that promises key-only output could print resolved values. Only the advisory OpenAI review caught it, after three review rounds missed it.
+- The pattern is common: about 268 lines in `tasks/py` and `mise/lib` interpolate `.stderr` or `.stdout` into messages.
+- Candidate 1: hk step `sensitive-output-relay` (AST, reuse the swallowed_lookup_lint pattern). It flags any message, print, raise or log that interpolates `.stderr` or `.stdout` (or a `2>&1` capture in bash) of a subprocess whose argv starts with a declared sensitive command (`mise dot`, `mise env`, `mise config`, `mise set`, `fnox`, `doppler`, `gh auth`, `env`, `printenv`, `security`, `op`; the list lives in one asset file). Allowed only through a shared redaction helper or an inline waiver with a reason.
+- Candidate 2: a shared `safe_tail(proc)` helper (exit code, a line count, and redacted text) that every relay uses.
+- Candidate 3: one line in the reviewer standards: stderr or stdout of a command that resolves config, env or secrets is never relayed raw; use `safe_tail`.
+- Candidate 4: sweep the existing relays in batches, sensitive-command ones first; no blanket rewrite of harmless relays.
+- Red first: the pre-fix `harness_config_drift.py` relay line fails the new step.
 
 ## Owner request (verbatim)
 

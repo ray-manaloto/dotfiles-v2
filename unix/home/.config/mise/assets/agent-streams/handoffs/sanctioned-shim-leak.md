@@ -70,3 +70,10 @@ mattpocock-skills:diagnosing-bugs, task-agent-brief, verification-altitude, post
 ## Final (lead, supersedes the "not finished" notes above)
 
 - ruff check clean, ruff format no changes; targeted tests pass (sccache/stale fixture + git-shim tests); regression test red on old shim, green on new. Loop: rc=124 before, rc=0 no survivors after. Ready for slot: commit, Stage 1/2, gates, pr:ship.
+
+## Reconcile with current main first (queue PR review, 2026-12-06)
+
+This handoff was written against an older main. origin/main has since removed `libexec/sanctioned/git`, and the test helper in `tests/proc_group.py` already provides `run_in_group`. Your worktree already exists and holds the uncommitted edits listed above.
+
+1. Commit or stash those edits, merge origin/main (never rebase), then re-apply only what still applies. Drop the obsolete shim change, and describe the remaining work against current main in your plan before editing.
+2. Tests: run targeted single tests only, one pytest process at a time, with the existing no-parallelism and process-cleanup constraints. A full-file run is allowed only when the lead permits it in writing.

@@ -111,3 +111,10 @@ When resolving conflicts after merging origin/main, keep every row from main ver
 ## Scope add (lead, 2026-12-06 18:50)
 
 Add an upstream-fix-sha field to decision records plus a pinned-tag-contains row: the row fails when a pinned tag does not contain the recorded fix sha (example: shipkit v0.1.5 lacks 630d8ab).
+
+## Review amendments (queue PR review, 2026-12-06)
+
+1. Before merging origin/main, preserve the uncommitted edits: commit the named files (or stash them and restore after the merge). Git refuses a merge that would change a path with local edits, and `docs/decisions/decisions-log.md` is one of them. Ignore the earlier instruction to keep all files in place during the merge.
+2. Stage 1 round two: a valid medium finding is fixed (a fix commit is allowed). Reject a finding only with a valid reason. A deferred medium blocks `--record`, so every medium is fixed or rejected.
+3. `Enforced by: manual` with a reason satisfies the `decisions-cross-repo` rule: a manual row is exempt from the checks that need an enforcer in `mise doctor` or `hk` and coverage of every registered repo. State that exemption in the rule and in its red-first test.
+4. PR 2 starts after PR 1 merges. The lead resumes this stream (SendMessage to the shepherd) once PR 1 merges, and the agent then builds PR 2 in the same worktree.

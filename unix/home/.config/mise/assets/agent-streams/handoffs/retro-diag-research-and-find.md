@@ -68,3 +68,8 @@ Gates via gate:pc until sanctioned-shim-shrink lands; pr:ship to READY; the lead
 1. Self-matching wait: the lead's background loop `while pgrep -f 'lockstep_sync.py runner' ...` matched its own zsh -c argv and never exited (task bs4vwh7d9, stopped by hand).
 2. Stream into head: the diag agent's `pmset -g thermlog | head -8` hung for 4h44m (pid 58848, stopped by the lead).
 Check: a PreToolUse Bash hook (dcg-style, warn first) flags (a) `pgrep -f <pat>` or `pkill -f <pat>` inside a loop condition where <pat> also appears in the command itself (suggest the `[p]attern` form or a pidfile/receipt wait), and (b) a known never-exiting streamer (`pmset -g thermlog`, `log stream`, `tail -f`, `top` without -l, `fs_usage`) piped into `head` with no timeout. Red-first: both commands above as fixtures.
+
+## Review amendments (queue PR review, 2026-12-06)
+
+1. Evidence references: the lead's transcript and the diag subagent output named above are session-local. Start from this fact instead: the whole-disk `find` that walked the root came from the lead session's own Bash tool call, and the diag agent ran only one of the eight research routes. Read the session transcripts through `agentsview` (history route) by session id rather than relying on a truncated id here, and quote the tool call in the retro file you write.
+2. Research check: when a last30days source degrades, a report that records it as "failed" with a reason is not enough. The browser fallback (the `last30days-browser-fallback` skill) is required and its visits and outcome are recorded in the report; the new check fails a report with a failed last30days source and no browser entry.

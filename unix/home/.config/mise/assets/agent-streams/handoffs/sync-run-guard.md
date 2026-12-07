@@ -36,3 +36,8 @@ env:doctor drift must compare against the run's recorded sha, not live origin/ma
 3. Deploy the newest green sha that contains the dirty work while the newest sha is pending, then rerun for the newest. Never deploy red.
 4. Per-target CI gate: host targets (mac, pc, vm) wait for Changes, Lint/Gates/Tests and Bootstrap Convergence; container targets also wait for their arch's Image Build.
 Each step starts red on a unit-test or fixture. Seen 2026-12-06: #615 (39d89bbc) green at 18:28:36 but not deployed. It waited behind f091c87f's amd64 Image Build.
+
+## Review amendments (queue PR review, 2026-12-06)
+
+1. The runner's own child: `cmd_runner` holds `runner.lock` while `run_once` starts a separate `cmd_run` process. If every `cmd_run` takes the lock, the runner's child refuses and land-triggered syncs stop. Specify an ownership handoff (for example the runner passes its held lock to the child through an inherited descriptor or an environment marker the child verifies), while unrelated `cmd_run` processes still refuse on a held lock without blocking. Red-first test: a runner-spawned `cmd_run` runs; a foreign `cmd_run` refuses.
+2. Pending triggers: if a land triggers sync while a foreground `cmd_run` holds `runner.lock`, `cmd_trigger` writes the dirty marker and returns without starting a runner. The foreground run must, when it releases the lock, start a runner if the dirty marker is newer than its own run (or `cmd_trigger` must schedule one). Red-first test: a trigger during a foreground run produces a follow-up sync after it exits.
