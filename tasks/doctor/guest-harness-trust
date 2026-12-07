@@ -66,7 +66,12 @@ MESSAGES = {
 
 def output(command: list[str], timeout: int = 30) -> str:
     return subprocess.run(
-        command, capture_output=True, text=True, timeout=timeout, check=True
+        command,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=True,
     ).stdout
 
 
@@ -84,7 +89,7 @@ def judge(report: str) -> list[str]:
 def inspect_guest(name: str) -> tuple[str, list[str]]:
     script = f"STATE={shlex.quote(STATE)}\n{PROBE}"
     command = [
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
+        "ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
         shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-lc", script]),
     ]  # fmt: skip
     try:
@@ -100,7 +105,7 @@ def inspect_guest(name: str) -> tuple[str, list[str]]:
 
 
 def main() -> int:
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    ssh = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
     try:
         names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
     except PROBE_ERRORS:

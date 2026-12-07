@@ -775,7 +775,13 @@ def _verify_managed_plugin_pin(
                 skip_root=(_CODEX_INSTALL_ARTIFACT,),
                 runtime_pycache=True,
             )
-        except (CodexRpcError, OSError, surface.TreeTooLarge, ValueError) as exc:
+        except (
+            CodexRpcError,
+            OSError,
+            subprocess.SubprocessError,
+            surface.TreeTooLarge,
+            ValueError,
+        ) as exc:
             return False, f"pin verification failed: {exc}"
     diffs = surface.strict_diff(pinned_tree, installed_tree)
     if diffs:
@@ -930,11 +936,7 @@ def _run_hook_trust(
                 # Codex records a user hook's trust as its own current hash (no content hash).
                 upserts[key] = (current_hash, None)
                 continue
-            if (
-                not repair
-                and row.get("enabled")
-                and trust_status in {"modified", "untrusted"}
-            ):
+            if row.get("enabled") and trust_status in {"modified", "untrusted"}:
                 findings.append(
                     CodexHookFinding(
                         key=key,
@@ -1525,15 +1527,21 @@ def _checkout_pinned_plugin_source(
         ["git", "fetch", "--depth=1", "origin", "--", sha],
         ["git", "checkout", "--detach", "-q", sha],
     ):
-        proc = subprocess.run(
-            cmd,
-            cwd=checkout_dir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=checkout_dir,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CodexRpcError(
+                f"git command {' '.join(cmd)} timed out after {exc.timeout}s",
+                code="ERR_GIT_FAILED",
+            ) from exc
         if proc.returncode != 0:
             raise CodexRpcError(
                 f"git command {' '.join(cmd)} failed: {proc.stderr.strip()}",

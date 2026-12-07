@@ -372,3 +372,40 @@ def test_main_passes_selected_host_to_inventory_probe_and_owner_step(
     for cmd in seen:
         assert cmd[cmd.index("--") + 1] == "alternate", cmd
     assert "--host alternate --project ray-manaloto/shipkit" in capsys.readouterr().out
+
+
+def test_output_closes_stdin_and_ssh_passes_n(monkeypatch) -> None:
+    recorded_kwargs: list[dict] = []
+
+    def fake_run(command, **kwargs):
+        recorded_kwargs.append({"command": command, **kwargs})
+        return subprocess.CompletedProcess(
+            command, 0, stdout="proj-shipkit\tray-manaloto/shipkit\n", stderr=""
+        )
+
+    monkeypatch.setattr(DOCTOR["subprocess"], "run", fake_run)
+    DOCTOR["output"](["echo", "ok"])
+    assert recorded_kwargs[-1]["stdin"] is subprocess.DEVNULL
+
+    monkeypatch.setattr(
+        DOCTOR["subprocess"],
+        "run",
+        lambda command, **kwargs: (
+            recorded_kwargs.append({"command": command, **kwargs})
+            or subprocess.CompletedProcess(
+                command,
+                0,
+                stdout=(
+                    "proj-shipkit\tray-manaloto/shipkit\n"
+                    if any("head -n 1" in a for a in command)
+                    else json.dumps({"state": "ok", "needs": []})
+                ),
+                stderr="",
+            )
+        ),
+    )
+    rc = DOCTOR["main"](["--host", "alternate", "--guest", "proj-shipkit"])
+    assert rc == 0
+    for call in recorded_kwargs[1:]:
+        assert call["stdin"] is subprocess.DEVNULL
+        assert call["command"][0] == "ssh" and "-n" in call["command"]

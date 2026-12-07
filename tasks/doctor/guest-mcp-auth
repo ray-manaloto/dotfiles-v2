@@ -94,6 +94,7 @@ def output(command: list[str], timeout: int = 30) -> str:
     # Guest bytes are untrusted: undecodable ones become U+FFFD, which no server name matches.
     return subprocess.run(
         command,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -185,7 +186,7 @@ def inspect_guest(
     name: str, project: str | None, host: str = "pc"
 ) -> tuple[str, list[str]]:
     command = [
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host,
+        "ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host,
         shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", probe_source()]),
     ]  # fmt: skip
     try:
@@ -248,7 +249,7 @@ def main(argv: list[str]) -> int:
     if isinstance(parsed, int):
         return parsed
     only, host = parsed
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host]
+    ssh = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host]
     try:
         registered = parse_inventory(
             output([*ssh, shlex.join(["sh", "-c", INVENTORY])])
