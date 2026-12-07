@@ -324,6 +324,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.mac-build-disk-guard]
+description = "Every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py (>= 40 GiB start, < 25 GiB abort)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mac-build-disk-guard"
+hint = "Wrap every Mac Docker Desktop build (`tasks/container/up` up_mac, `tasks/cpp/cert`) with `python3 -I -B \"${root}/tasks/py/mac_build_guard.py\" -- ...`. Details: `mise run doctor:explain mac-build-disk-guard`."
+
 [doctor.checks.guest-lease-permissions]
 description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.toml grants the same permissions, including issues=read"
 timeout = "60s"
