@@ -1,0 +1,19 @@
+{
+  "policy": {
+    "warn_days": 3,
+    "fail_days": 14,
+    "marketplace_warn_days": 7,
+    "marketplace_fail_days": 14,
+    "allowlist_max_days": 90,
+    "cache_ttl_hours": 6
+  },
+  "allowlist": [
+    {
+      "id": "claude-plugin:canary@canary",
+      "upstream_url": "https://github.com/ray-manaloto/dotfiles-v2/pull/440",
+      "added": "2026-01-01",
+      "expires": "2026-02-01",
+      "reason": "Known-bad canary: an expired allowlist entry must FAIL the freshness check"
+    }
+  ]
+}
