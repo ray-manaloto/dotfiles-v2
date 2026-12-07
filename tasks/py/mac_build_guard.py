@@ -27,6 +27,7 @@ import sys
 from collections.abc import Callable, Sequence
 from functools import cache
 from pathlib import Path
+from typing import Any, NoReturn
 
 GIB = 1 << 30
 EX_DISK = 73  # gate_slot's EX_DISK_FULL
@@ -152,10 +153,7 @@ def run(
         stopped.append(signum)
         raise Stop(signum)
 
-    old = {
-        s: signal.signal(s, forward)
-        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-    }
+    old: dict[int, Any] = {}
 
     def teardown() -> None:
         if not stopped:
@@ -168,6 +166,8 @@ def run(
         stop_group(proc, grace)
 
     try:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            old[s] = signal.signal(s, forward)
         while True:
             try:
                 code = proc.wait(timeout=interval)
@@ -199,9 +199,17 @@ def run(
                 signal.signal(s, handler)
 
 
+class _GuardParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        say(message)
+        self.exit(EX_USAGE)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="mac_build_guard.py", description=__doc__.splitlines()[0]
+    parser = _GuardParser(
+        prog="mac_build_guard.py",
+        description=__doc__.splitlines()[0],
+        allow_abbrev=False,
     )
     parser.add_argument("--start-gib", type=float, default=START_GIB)
     parser.add_argument("--abort-gib", type=float, default=ABORT_GIB)
