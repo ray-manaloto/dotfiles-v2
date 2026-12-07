@@ -76,7 +76,8 @@ LAUNCH='stty rows 50 cols 140; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$Z
 # `script -e` returns claude's own status; it is kept apart from the normalization. The capture ends by timeout
 # (124) or a clean exit; any other status is a crash after (or before) the banner.
 launch() {
-	(sleep "$SECS") | timeout "$((SECS + 3))" script -q -e -c "$LAUNCH" /dev/null >"$1.raw" 2>&1
+	# stdin stays open past the timeout, so a healthy launch ends only by timeout (124), never by a stdin EOF.
+	(sleep "$((SECS + 5))") | timeout "$((SECS + 3))" script -q -e -c "$LAUNCH" /dev/null >"$1.raw" 2>&1
 	echo "${PIPESTATUS[1]}" >"$1.rc"
 	strip <"$1.raw" >"$1"
 }

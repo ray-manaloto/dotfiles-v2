@@ -183,6 +183,9 @@ def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE):
     tools.mkdir()
     _tool(tools / "script", FAKE_SCRIPT)
     _tool(tools / "timeout", FAKE_TIMEOUT)
+    _tool(
+        tools / "sleep", "#!/bin/sh\nexit 0\n"
+    )  # the stdin feeder; fakes need no wait
     claude_dir = tmp_path / "claude bin"
     claude_dir.mkdir()
     _tool(claude_dir / "claude", claude_body)
