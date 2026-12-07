@@ -376,7 +376,8 @@ def gpu_cdi() -> str:
         raise ValueError(
             "CDI spec includes disable-device-node-modification "
             "(overmounts /proc/driver/nvidia/params and breaks unprivileged userns mount proc); "
-            "apply nvidia-cdi-refresh.env with pc:apply-system and run sudo systemctl start nvidia-cdi-refresh.service"
+            "run mise run pc:sync, mise run pc:apply-system --apply --allow-runner-change, "
+            "sudo systemctl start nvidia-cdi-refresh.service, and recreate any running --cuda containers (dotfiles-v2)"
         )
     devices = run("nvidia-ctk", "cdi", "list").stdout.splitlines()
     if devices.count("nvidia.com/gpu=all") != 1:

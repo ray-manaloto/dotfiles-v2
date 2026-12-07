@@ -37,9 +37,12 @@ sets `NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=disable-device-node-modification` a
 bind-mount `/nvct-params` over `/proc/driver/nvidia/params` (Linux denies `mount proc` in
 unprivileged user+PID namespaces—breaking `unshare --mount-proc` and `agy` terminal
 sandboxes—when `/proc` carries an overmount; `pc` has one GPU and D46 guests are
-host-equivalent). After deploying with `pc:apply-system --apply --allow-runner-change`,
-regenerate the live CDI spec with `sudo systemctl start nvidia-cdi-refresh.service` and
-verify with `mise run pc:doctor`.
+host-equivalent). Rollout sequence after merging a change to this file:
+
+1. Advance the remote checkout first (`pc:apply-system` reads the remote checkout and does not update it): `mise run pc:sync`.
+2. Deploy `/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env`: `mise run pc:apply-system --apply --allow-runner-change`.
+3. Regenerate `/run/cdi/nvidia.yaml` and verify the host: `ssh pc 'sudo systemctl start nvidia-cdi-refresh.service' && mise run pc:doctor`.
+4. Recreate any already-created `--cuda` containers (`dotfiles-v2`), because Docker executes CDI hooks only when building the container OCI spec (first drain/close live sessions): `ssh pc 'docker rm -f dotfiles-v2' && mise run container:up --target pc --cuda`, then verify with `mise run cpp:cert --target pc --container dotfiles-v2 --only V2`.
 
 ## Dedicated toolchains runner
 

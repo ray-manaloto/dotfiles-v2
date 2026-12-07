@@ -1509,11 +1509,21 @@ def _write_cdi_userns_repo(tmp_path: Path) -> Path:
     (tmp_path / "tasks/py/pc_stack_doctor.py").write_text(
         'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
         "def gpu_cdi():\n"
-        '    return "disable-device-node-modification"\n',
+        '    text = open("/run/cdi/nvidia.yaml", encoding="utf-8").read()\n'
+        '    if "disable-device-node-modification" in text:\n'
+        '        raise ValueError("bad hook")\n'
+        '    return "ok"\n'
+        "def main():\n"
+        '    checks = (("gpu-cdi", gpu_cdi),)\n'
+        "    return 0\n",
         encoding="utf-8",
     )
     (tmp_path / "docker/ubuntu/cpp-cert/ubuntu-probes.sh").write_text(
-        "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
+        "if want V2; then\n"
+        "  if true; then\n"
+        "    unshare --user --map-root-user --pid --fork --mount-proc id -u\n"
+        "  fi\n"
+        "fi\n",
         encoding="utf-8",
     )
     return tmp_path
@@ -1529,6 +1539,7 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
     repo = _write_cdi_userns_repo(tmp_path)
     assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
 
+    # Comment-only unshare inside V2 or an absent state in config.pc.toml must fail.
     env_file = repo / "unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
     env_file.write_text(
         "# comment only\nNVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=chmod\n",
@@ -1542,7 +1553,13 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     probes = repo / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
-    probes.write_text("if want V2; then\n  unshare -Ur id -u\nfi\n", encoding="utf-8")
+    probes.write_text(
+        "if want V2; then\n"
+        "  # unshare --mount-proc in comment only\n"
+        "  unshare -Ur id -u\n"
+        "fi\n",
+        encoding="utf-8",
+    )
     errs = doctor_checks.check_pc_cdi_userns_proc(repo)
     assert any("--mount-proc" in e for e in errs)
 
@@ -1550,8 +1567,36 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
         "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
         encoding="utf-8",
     )
+    pc_doc = repo / "tasks/py/pc_stack_doctor.py"
+    pc_doc.write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    return "disable-device-node-modification"\n'
+        "def main():\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("gpu_cdi" in e for e in errs)
+
+    pc_doc.write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    if "disable-device-node-modification" in "/run/cdi/nvidia.yaml":\n'
+        '        raise ValueError("bad")\n'
+        "def main():\n"
+        '    checks = (("gpu-cdi", gpu_cdi),)\n'
+        "    return 0\n",
+        encoding="utf-8",
+    )
     (repo / "unix/home/.config/mise/config.pc.toml").write_text(
-        "[bootstrap]\n", encoding="utf-8"
+        '[bootstrap.directories."/etc/nvidia-container-toolkit"]\n'
+        'os = "linux"\n\n'
+        '[bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"]\n'
+        'os = "linux"\n'
+        'state = "absent"\n'
+        'source = "assets/pc/nvidia-cdi-refresh.env"\n',
+        encoding="utf-8",
     )
     errs = doctor_checks.check_pc_cdi_userns_proc(repo)
     assert any(
