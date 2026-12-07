@@ -116,7 +116,7 @@ def main() -> int:
         sys.stdout.write("no registered project guests found on pc; no verdict\n")
         return 1
     failed = 0
-    with ThreadPoolExecutor(max_workers=max(4, len(guests))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(4, len(guests)))) as pool:
         for name, problems in pool.map(inspect_guest, guests):
             sys.stdout.write(
                 f"{name}: {'ok' if not problems else '; '.join(problems)}\n"

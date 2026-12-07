@@ -6,10 +6,12 @@ import ast
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from tasks_py_loader import load_module
 from test_container_up_preflight import REPO_ROOT
 
 DOCTOR = runpy.run_path(str(REPO_ROOT / "tasks/doctor/guest-mcp-auth"))
@@ -124,10 +126,28 @@ def test_odd_server_name_is_never_echoed_in_the_verdict() -> None:
     assert "/mcp" in problems[0]
 
 
-def test_expected_servers_are_the_policy_plugins() -> None:
-    policy = (REPO_ROOT / "unix/home/.config/mise/assets/mcp-policy.json").read_text()
-    for server in DOCTOR["EXPECTED"]:
-        assert server.split(":")[1] in policy
+def test_mcp_policy_verifies_expected_guest_servers(monkeypatch, tmp_path) -> None:
+    doc_mod = load_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    shutil.copytree(
+        REPO_ROOT / "unix/home/.config/mise/assets",
+        tmp_path / "unix/home/.config/mise/assets",
+    )
+    opencode = tmp_path / "unix/home/.config/opencode"
+    opencode.mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "unix/home/.config/opencode/opencode.json", opencode)
+    target = tmp_path / "tasks/doctor/guest-mcp-auth"
+    target.parent.mkdir(parents=True)
+
+    target.write_text(
+        'EXPECTED = ("plugin:coderabbit:coderabbit",)\n', encoding="utf-8"
+    )
+    errors, _ = doc_mod.check_mcp_policy(tmp_path)
+    assert not [e for e in errors if "guest-mcp-auth" in e], errors
+
+    target.write_text('EXPECTED = ("plugin:bogus:bogus",)\n', encoding="utf-8")
+    errors, _ = doc_mod.check_mcp_policy(tmp_path)
+    assert any("plugin:bogus:bogus" in e for e in errors), errors
 
 
 def _probe(tmp_path, creds: dict | None, cache: dict | None) -> str:

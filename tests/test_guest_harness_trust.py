@@ -87,3 +87,28 @@ def test_login_shell_trust_keeps_workspace_beside_a_root_override() -> None:
             "/home/dev/.config/mise",
             *extra,
         }, (root, paths)
+
+
+def test_probe_workers_are_capped_at_four(monkeypatch) -> None:
+    seen_workers: list[int] = []
+    real_pool = DOCTOR["ThreadPoolExecutor"]
+
+    class RecordingPool:
+        def __init__(self, *, max_workers: int):
+            seen_workers.append(max_workers)
+            self._inner = real_pool(max_workers=1)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def map(self, _fn, items):
+            return [(name, []) for name in items]
+
+    guests = "\n".join(f"proj-repo{i}" for i in range(10))
+    monkeypatch.setitem(DOCTOR["main"].__globals__, "ThreadPoolExecutor", RecordingPool)
+    monkeypatch.setitem(DOCTOR["main"].__globals__, "output", lambda *_a, **_k: guests)
+    assert DOCTOR["main"]() == 0
+    assert seen_workers == [4]
