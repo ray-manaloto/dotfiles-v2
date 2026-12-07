@@ -200,7 +200,9 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   a GitHub App lease from `git config user.email` or line 2 of `git-identity` so `shipkit pr ship`
   avoids `GET /user` HTTP 403), pins any mise-shim `gh` for draft promotion, and unsets
   `MISE_IGNORED_CONFIG_PATHS` and `MISE_TRUSTED_CONFIG_PATHS` immediately before `exec "${shipkit_bin}" pr ship`
-  so `hk check --all` shims resolve project tools under `[settings].trusted_config_paths`.
+  so `hk check --all` shims resolve project tools under `[settings].trusted_config_paths` (where
+  `config.container.toml` repeats the base roots alongside `/workspace` and `/project`, and mise shares
+  trust with linked worktrees).
 - **Landing under minimal helper env:** `unix/home/.local/bin/shipkit-land-gh` restores
   `MISE_DATA_DIR` from `/etc/profile.d/dotfiles-v2-env.sh` or `/opt/mise/installs` when
   `shipkit pr land`'s allowlisted helper environment omits it, and resolves `fnox` via `mise which`.

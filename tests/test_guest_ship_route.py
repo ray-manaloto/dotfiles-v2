@@ -279,11 +279,14 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
 def test_judge_flags_launcher_env_and_missing_pipx_backend() -> None:
     report = GREEN.replace(
         "launcher=ok", "launcher=fail:agent-secrets-bin,mise-env"
-    ).replace("tools=ok", "tools=missing:enable_backends:pipx")
+    ).replace(
+        "tools=ok",
+        "tools=missing:enable_backends:pipx,trusted_config_paths:/project,mise-trust:/project",
+    )
     problems = judge(report, AGENTS)
     assert problems == [
         "launcher prerequisites incomplete (fail:agent-secrets-bin,mise-env)",
-        "guest ship tools incomplete (missing:enable_backends:pipx)",
+        "guest ship tools incomplete (missing:enable_backends:pipx,trusted_config_paths:/project,mise-trust:/project)",
     ]
 
 

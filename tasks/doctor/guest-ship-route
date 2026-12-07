@@ -123,6 +123,21 @@ if backends=$(mise -C "$HOME" settings get enable_backends 2>/dev/null); then
 else
     tools_missing="${tools_missing:+${tools_missing},}enable_backends"
 fi
+if trusted_paths=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C "$HOME" settings get trusted_config_paths 2>/dev/null); then
+    case "$trusted_paths" in
+    *"\"$repo_dir\""*) ;;
+    *) tools_missing="${tools_missing:+${tools_missing},}trusted_config_paths:$repo_dir" ;;
+    esac
+else
+    tools_missing="${tools_missing:+${tools_missing},}trusted_config_paths"
+fi
+if trust_out=$(env -u MISE_TRUSTED_CONFIG_PATHS mise -C "$repo_dir" trust --show 2>&1); then
+    case "$trust_out" in
+    *": untrusted"*) tools_missing="${tools_missing:+${tools_missing},}mise-trust:$repo_dir" ;;
+    esac
+else
+    tools_missing="${tools_missing:+${tools_missing},}mise-trust:$repo_dir"
+fi
 if sk=$(mise -C "$HOME" which shipkit 2>/dev/null) && test -x "$sk"; then
     sk_help=$("$sk" pr ship --help 2>/dev/null)
     case "$sk_help" in

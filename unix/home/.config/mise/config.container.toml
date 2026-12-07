@@ -76,6 +76,18 @@ shims.exclude = [
   "pinact",
   "vb",
 ]
+# Settings arrays replace across layers, so repeat the base roots alongside the container checkouts.
+# mise shares a trusted main-checkout config with its linked worktrees (e.g. /build/<repo>.worktrees/*,
+# ~/wt/*), so /workspace and /project keep container checkouts and worktrees trusted when tasks/pr/ship
+# drops MISE_TRUSTED_CONFIG_PATHS before execing shipkit.
+trusted_config_paths = [
+  "~/.config/mise",
+  "~/dev/github/ray-manaloto",
+  "~/.codex/worktrees",
+  "~/dev/dotfiles-v2",
+  "/workspace",
+  "/project",
+]
 
 # Guest gh reads the rotating installation token on each call, including under mise exec.
 [wrappers.gh]
