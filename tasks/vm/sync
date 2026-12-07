@@ -131,6 +131,9 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout and the managed config dir for agy and Codex (harness-trust).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+# Trust managed pinned Codex plugin hooks only (D37, D103); leave other modified/untrusted hooks for explicit review.
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
+	echo "vm:sync: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
 # Codex comes from its native installer (~/.local/bin/codex); a Homebrew codex is drift
 # that env:doctor fails on, so remove it the same way vm:up does. Bootstrap installs the
 # native codex first; never remove the Homebrew one while that is missing.

@@ -56,6 +56,17 @@ case "$task" in
 esac
 if [ "$task" = container:up ]; then
   [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
+  if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/model-mac-up" ] && [ -n "$DOTFILES_LOCKSTEP_BUILD_METADATA" ]; then
+    # container:up's Mac path: reuse a proven image (retry-image) or build, copy this attempt's metadata, maybe defer.
+    inv="$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json"
+    reuse=$(python3 -I -B "$FAKE_LOCKSTEP" retry-image --root "$FAKE_ROOT" --metadata "$DOTFILES_LOCKSTEP_BUILD_METADATA")
+    if [ -n "$reuse" ]; then echo reuse >> "$FAKE_DIR/mac-builds"; else echo build >> "$FAKE_DIR/mac-builds"; cp "$inv" "$DOTFILES_LOCKSTEP_BUILD_METADATA"; fi
+    if [ -e "$FAKE_DIR/defer-mac" ]; then
+      rm -f "$inv"  # a deferred swap returns before the inventory metadata is written
+      printf '{"key":"mac","since_unix":1,"exec_sessions":1,"ssh_logins":0}' > "$XDG_STATE_HOME/dotfiles-v2/lockstep/pending-recreate-mac.json"
+    fi
+    exit 0
+  fi
   if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/failed-mac-up" ]; then
     cp "$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json" "$DOTFILES_LOCKSTEP_BUILD_METADATA"
     exit 17
@@ -124,9 +135,9 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
-            + '}|false" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
+            + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
@@ -159,6 +170,7 @@ class Env:
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
             "FAKE_ROOT": str(self.root),
+            "FAKE_LOCKSTEP": str(LOCKSTEP),
             "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
             "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
             "DOTFILES_LOCKSTEP_CI_TIMEOUT": "30",
@@ -1464,3 +1476,172 @@ def test_a_branch_run_checks_guests_against_that_branch_and_hosts_against_main(
     assert "--allow-rewind" not in mod.target_plan("vm", tmp_path, "main")["sync"][0][1]
     monkeypatch.setenv("DOTFILES_LOCKSTEP_REWIND", "1")
     assert mod.target_plan("vm", tmp_path, "main")["sync"][0][1][-1] == "--allow-rewind"
+
+
+# --- #649: ctr-mac dockerignore exclusion and deferred-swap build recording (no RUNTIME_SYNCED) ---
+
+NARROWED_RECIPE = (
+    "COPY unix/home/.config/mise/config.container.toml /tmp/phase1/\n"
+    "COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/\n"
+)
+NARROWED_DOCKERIGNORE = (
+    "*\n!docker/ubuntu/Dockerfile\n!unix/home/.config/mise/**\n"
+    "**/__pycache__\n**/__pycache__/**\n**/*.pyc\n**/.DS_Store\n"
+)
+
+
+def _seed_narrowed(lk: Env) -> None:
+    mise_dir = lk.root / "unix/home/.config/mise"
+    (mise_dir / "tasks/bootstrap").mkdir(parents=True, exist_ok=True)
+    (mise_dir / "tasks/bootstrap/skills").write_text("#!/bin/sh\n", encoding="utf-8")
+    (mise_dir / "tasks/demo").write_text("#!/bin/sh\n", encoding="utf-8")
+    (mise_dir / "config.container.toml").write_text("[tools]\n", encoding="utf-8")
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text(encoding="utf-8") + NARROWED_RECIPE, encoding="utf-8"
+    )
+    (lk.root / ".dockerignore").write_text(NARROWED_DOCKERIGNORE, encoding="utf-8")
+    (lk.root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    git(lk.root, "add", "-A")
+    git(lk.root, "commit", "-qm", "narrowed inputs")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.record_build()
+
+
+def _commit_file_change(lk: Env, rel: str) -> None:
+    path = lk.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as out:
+        out.write("# change\n")
+    git(lk.root, "add", rel)
+    git(lk.root, "commit", "-qm", f"change {rel}")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("change", "mac_rebuild"),
+    [
+        ("unix/home/.config/mise/tasks/demo", False),
+        ("unix/home/.config/mise/config.container.toml", True),
+        ("unix/home/.config/mise/tasks/bootstrap/skills", True),
+        ("docker/ubuntu/Dockerfile", True),
+        (".dockerignore", True),
+        ("tasks/container/up", True),
+    ],
+)
+def test_ctr_mac_dockerignored_files_do_not_block_skip_and_ctr_pc_is_unchanged(
+    lk: Env, change: str, mac_rebuild: bool
+) -> None:
+    _seed_narrowed(lk)
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    assert all(r["up_ran"] for r in lk.last()["targets"].values())
+    # Dockerignored build junk inside a copied directory must not block the ctr-mac skip,
+    # whereas ctr-pc keeps the unmodified ignored-file check.
+    pyc = (
+        lk.root / "unix/home/.config/mise/tasks/bootstrap/__pycache__/x.cpython-315.pyc"
+    )
+    pyc.parent.mkdir(parents=True)
+    pyc.write_bytes(b"\0")
+    _commit_file_change(lk, change)
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    targets = lk.last()["targets"]
+    mac = targets["ctr-mac"]
+    assert mac["up_ran"] is mac_rebuild, change
+    labels = [s["name"] for s in mac["steps"]]
+    assert "container:sync" in labels
+    assert any("build skipped" in label for label in labels) is (not mac_rebuild)
+    if not mac_rebuild:
+        log = Path(mac["log"]).read_text(encoding="utf-8")
+        assert "build skipped: build inputs unchanged" in log
+    # ctr-pc keeps the un-filtered --ignored check: __pycache__ forces a rebuild regardless of change.
+    assert targets["ctr-pc"]["up_ran"] is True
+
+
+def test_ctr_mac_unlisted_gitignored_file_still_forces_a_build(lk: Env) -> None:
+    _seed_narrowed(lk)
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+    # Ignored by git but not dockerignored, inside a build input: it enters the context, so no skip.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").write_text(
+        "x", encoding="utf-8"
+    )
+    (lk.root / ".git/info/exclude").write_text("*.orig\n", encoding="utf-8")
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_ctr_mac_deferred_swap_records_build_and_reuses_without_rebuilding(
+    lk: Env,
+) -> None:
+    _seed_narrowed(lk)
+    new_image = "sha256:" + "2" * 64
+    meta_path = lk.state / "dotfiles-v2/inventory/buildx-mac.metadata.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["containerimage.digest"] = new_image
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    (lk.fake / "model-mac-up").touch()
+    (lk.fake / "defer-mac").touch()
+    old_guest = {"FAKE_IMAGE": new_image, "FAKE_CONTAINER_IMAGE": "sha256:" + "1" * 64}
+    # Seed build: built, but live sessions defer the swap (#519); the old guest keeps running.
+    assert lk.run("run", "--targets", "ctr-mac", **old_guest).returncode == 0
+    seed = lk.last()["targets"]["ctr-mac"]
+    assert seed["up_ran"]
+    assert "remove superseded image" not in [s["name"] for s in seed["steps"]]
+    record = lk.last("build-ctr-mac")
+    assert record["deferred"] is True and record["image_id"] == new_image
+    assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == ["build"]
+    # Next merge touches only a non-input task: deferred swap retries with recorded image, no build.
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac", **old_guest).returncode == 0
+    assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == [
+        "build",
+        "reuse",
+    ]
+    labels = [s["name"] for s in lk.last()["targets"]["ctr-mac"]["steps"]]
+    assert "container:sync" in labels
+    # Sessions ended and the guest was swapped: the next non-input merge skips the build entirely.
+    (lk.fake / "defer-mac").unlink()
+    (lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json").unlink()
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_IMAGE=new_image).returncode == 0
+    mac = lk.last()["targets"]["ctr-mac"]
+    assert not mac["up_ran"]
+    assert [s["name"] for s in mac["steps"]][1:] == ["container:sync", "env:doctor"]
+    assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == [
+        "build",
+        "reuse",
+    ]
+
+
+def test_ctr_mac_dockerignore_handles_leading_slash_and_ignores_all_wildcards(
+    lk: Env,
+) -> None:
+    _seed_narrowed(lk)
+    (lk.root / ".dockerignore").write_text(
+        "*\n!docker/ubuntu/Dockerfile\n!unix/home/.config/mise/**\n"
+        "/unix/home/.config/mise/tasks/bootstrap/*.pyc\n**/__pycache__/**\n**/*\n",
+        encoding="utf-8",
+    )
+    (lk.root / ".gitignore").write_text(
+        "__pycache__/\n*.pyc\n*.orig\n", encoding="utf-8"
+    )
+    git(lk.root, "add", ".dockerignore", ".gitignore")
+    git(lk.root, "commit", "-qm", "leading slash and wildcard dockerignore")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.record_build()
+
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    # Leading `/` must normalize cleanly (no git exit 128), and `**/*` must NOT skip real files.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").write_text(
+        "x", encoding="utf-8"
+    )
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"] is True
+
+    # Removing x.orig and adding the `/unix/.../*.pyc` file allows the skip cleanly.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").unlink()
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.pyc").write_bytes(b"\0")
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"] is False

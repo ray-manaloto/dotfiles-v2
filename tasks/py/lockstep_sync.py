@@ -496,6 +496,40 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
     ]
 
 
+def dockerignore_excludes(root: Path, sha: str, dockerfile: str) -> list[str]:
+    """Pathspecs for files the build context never contains, so ignored build junk cannot block a skip.
+
+    Docker reads `<Dockerfile>.dockerignore`, else `.dockerignore`; a later line wins. Only patterns after
+    the last `!` re-include are certain exclusions, so only those are returned (fewer means stricter).
+    """
+    text = git(root, "show", f"{sha}:{dockerfile}.dockerignore")
+    if text is None:
+        text = git(root, "show", f"{sha}:.dockerignore")
+    lines = [
+        line.strip()
+        for line in (text or "").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    last_include = max(
+        (i for i, line in enumerate(lines) if line.startswith("!")), default=-1
+    )
+    excludes: list[str] = []
+    for raw in lines[last_include + 1 :]:
+        # Docker anchors leading `/` at the context root; strip it so git pathspecs stay repo-relative.
+        pattern = raw.lstrip("/")
+        if (
+            not pattern
+            or not pattern.strip("*/")
+            or pattern in {".", ".."}
+            or pattern.startswith("./")
+            or ".." in Path(pattern).parts
+            or not re.fullmatch(r"[\w*./ -]+", pattern)
+        ):
+            continue
+        excludes.append(f":(exclude,glob){pattern}")
+    return excludes
+
+
 def probe(argv: list[str]) -> str | None:
     try:
         return subprocess.check_output(
@@ -607,6 +641,10 @@ def image_matches(
         if build_args != expected:
             return False
         paths = image_inputs(recipe, dockerfile) if recipe else None
+        # ctr-mac (#649): ignored files the build context excludes (__pycache__, *.pyc, .DS_Store) never block a skip.
+        excludes = (
+            dockerignore_excludes(root, sha, dockerfile) if target == "ctr-mac" else []
+        )
         return (
             paths is not None
             and git(
@@ -617,6 +655,7 @@ def image_matches(
                 "--untracked-files=all",
                 "--",
                 *paths,
+                *excludes,
             )
             == ""
             and git(root, "diff", "--quiet", old, sha, "--", *paths) == ""
@@ -626,11 +665,12 @@ def image_matches(
 
 
 def cmd_retry_image(args: argparse.Namespace) -> int:
-    """Return a proven image from a failed Mac up. An empty result requests a fresh build."""
+    """Return a proven image from a failed or deferred Mac up. An empty result requests a fresh build."""
     record = read_json(state_dir() / "build-ctr-mac.json") or {}
     root = Path(args.root)
     sha = git(root, "rev-parse", "HEAD")
-    if sha and record.get("up_failed") is True:
+    # A build whose up failed later, or whose swap container:up deferred for live sessions, is reused.
+    if sha and (record.get("up_failed") is True or record.get("deferred") is True):
         image_id = probe(
             [
                 *docker_target("ctr-mac"),
@@ -658,6 +698,7 @@ def cmd_target(args: argparse.Namespace) -> int:
     steps: list[dict] = []
     up_ran = False
     cleanup_rc = 0
+    swap_deferred = False
     rc = 0
 
     with log_path.open("w", encoding="utf-8") as log:
@@ -695,6 +736,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
             if (
                 code
+                or swap_deferred  # the old guest still runs the previous image
                 or not previous
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", previous)
             ):
@@ -723,7 +765,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             return 0
 
         def up() -> int:
-            nonlocal up_ran, cleanup_rc
+            nonlocal up_ran, cleanup_rc, swap_deferred
             up_ran = True
             argv = plan["up"]
             if engine:
@@ -755,9 +797,17 @@ def cmd_target(args: argparse.Namespace) -> int:
                 metadata = read_json(
                     inventory / f"buildx-{args.name.removeprefix('ctr-')}.metadata.json"
                 )
-                if code:
-                    # Only metadata emitted by this attempt can attest a completed build.
+                if code or (args.name == "ctr-mac" and attempt_meta.exists()):
+                    # Only metadata emitted by this attempt can attest a completed build. container:up writes
+                    # it right after the build, before the swap, so a deferred swap still leaves it (#649).
                     metadata = read_json(attempt_meta)
+                # #519: container:up returns 0 but keeps the old guest running when live sessions defer the swap.
+                deferred = (
+                    args.name == "ctr-mac"
+                    and not code
+                    and PENDING_KEYS[args.name] in pending_recreates()
+                )
+                swap_deferred = deferred
                 image_id = probe(image_query)
                 record = {
                     "git_check_dirty": True,
@@ -767,7 +817,11 @@ def cmd_target(args: argparse.Namespace) -> int:
                     "metadata": metadata,
                     "up_failed": bool(code),
                 }
-                if prior.get("up_failed") and prior.get("metadata") == metadata:
+                if args.name == "ctr-mac":
+                    record["deferred"] = deferred
+                if (prior.get("up_failed") or prior.get("deferred")) and prior.get(
+                    "metadata"
+                ) == metadata:
                     record["sha"] = prior.get("sha")
                 if image_matches(
                     root,
@@ -775,9 +829,17 @@ def cmd_target(args: argparse.Namespace) -> int:
                     args.sha,
                     image_id,
                     record,
-                    require_running=not code,
+                    require_running=not code and not deferred,
                 ):
                     write_json(record_path, record)
+                    log.write(
+                        f"sync:all: recorded build of {record['sha']} as {image_id}"
+                        f"{' (swap deferred)' if deferred else ''}\n"
+                    )
+                elif args.name == "ctr-mac":
+                    log.write(
+                        "sync:all: WARN build not recorded: image or metadata does not attest this build\n"
+                    )
             if not code and args.name == "ctr-mac":
                 cleanup_rc = clean_mac_build()
             return code
@@ -797,6 +859,10 @@ def cmd_target(args: argparse.Namespace) -> int:
                 prior,
             )
         ):
+            log.write(
+                f"sync:all: {args.name} build skipped: build inputs unchanged since the recorded build of "
+                f"{prior.get('sha')} ({previous}); in-place sync only\n"
+            )
             steps.append(
                 {
                     "name": "build skipped: image inputs unchanged since recorded build",
