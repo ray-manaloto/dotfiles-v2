@@ -150,7 +150,7 @@
       "Bash(gh api /repos/*)",
       "Bash(gh api rate_limit)",
       "Bash(~/.local/bin/dotfiles-sanctioned *)",
-      "Bash(herdr-app do tab.new *)"
+      "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)"
     ],
     "ask": [
       "Bash(*container:sync*--target all*)",

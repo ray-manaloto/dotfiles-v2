@@ -6229,6 +6229,39 @@ def _codex_catalog_backoff_note(warm: ModuleType, home: Path, now: datetime) -> 
     return f"codex-catalog-warmer has {failures} consecutive fetch failures (retry due)"
 
 
+def check_agent_tabs_launched_right(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Mixed severity. Fails when the committed agent-streams roster has a broken entry, or when the managed Claude
+    defaultMode (the mode agents:launch launches with) is not an
+    allowed launch mode. Warns for live local tabs: agents outside a wt/ worktree by foreground.cwd, Claude tabs
+    without --name or in a refused mode, non-agent panes inside a wt/ worktree. Logic: lib/agents_launch.py."""
+    lib = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib))
+    try:
+        launch = importlib.import_module("agents_launch")
+    finally:
+        sys.path.pop(0)
+    settings = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    mode = launch.managed_mode(settings)
+    errors = [
+        f"agent-tabs-launched-right: unix/home/.config/mise/assets/claude/settings-common.json: {reason}"
+        for reason in launch.mode_refusals(mode, mode)
+    ]
+    # The committed roster: every queued stream has its prompt and committed handoff (agents:launch reads them
+    # from the pinned export, so a broken entry would only surface at launch time).
+    errors.extend(
+        f"agent-tabs-launched-right: {reason}"
+        for reason in launch.roster_errors(repo_root)
+    )
+    if _live_host_skipped():
+        return errors, [], f"managed mode {mode}; {_skip_reason('live herdr tabs')}"
+    if shutil.which("hc") is None:
+        return errors, [], f"managed mode {mode}; live tabs skipped (hc not installed)"
+    warnings, msg = launch.audit_live()
+    return errors, warnings, f"managed mode {mode}; {msg}"
+
+
 def check_codex_catalog_cache(
     repo_root: Path | None = None,
     home: Path | None = None,
@@ -9364,6 +9397,7 @@ ADVISORY_CHECKS = {
 MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "agent-tab-health",
     "mise-outdated-coverage",
+    "agent-tabs-launched-right",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -9501,6 +9535,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-marketplaces")
     sub.add_parser("codex-hook-trust")
     sub.add_parser("agent-tab-health")
+    sub.add_parser("agent-tabs-launched-right")
     run_advisory = sub.add_parser("run-advisory")
     run_advisory.add_argument("name")
     sub.add_parser("codex-hook-guard")
@@ -9719,6 +9754,11 @@ def main(argv: list[str] | None = None) -> int:
         for warning in warnings:
             sys.stdout.write(f"WARN {args.cmd}: {warning}\n")
         return _report(args.cmd, errors, message)
+    if args.cmd == "agent-tabs-launched-right":
+        errs, warns, msg = check_agent_tabs_launched_right(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report(args.cmd, errs, msg)
     if args.cmd == "run-advisory":
         return _run_advisory(repo_root, args.name)
     if args.cmd in {"codex-hook-trust", "codex-hook-guard"}:

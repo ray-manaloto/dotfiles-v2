@@ -458,6 +458,7 @@ SANCTIONED_SAMPLES = (
     "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow ci.yml",
     "~/.local/bin/dotfiles-sanctioned gh:reply --pr 5 --comment-id 9 --body-file /tmp/reply.md",
     "~/.local/bin/dotfiles-sanctioned gh:reply --issue 5 --body-file /tmp/reply.md",
+    "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
 )
 
 # Retired prompt-free forms: a live allow that still admits one resolves sanctioned tasks from the caller worktree.
@@ -469,6 +470,7 @@ RETIRED_SAMPLES = (
     "mise run gh:dispatch --workflow ci.yml",
     "mise run gh:reply --issue 5 --body-file /tmp/reply.md",
     "mise run gate:slot -- mise run pr:ship --title t",
+    "mise run agents:launch fix-flake",
 )
 
 
