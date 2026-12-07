@@ -839,7 +839,9 @@ def test_reason_overrides_and_is_logged(
 
 def test_an_unreadable_pr_list_refuses_unless_a_reason_is_given(world: dict) -> None:
     world["prs"] = (1, "")
-    _refusal(_check(world), "finished-unshipped check failed: cannot list open PRs")
+    plan = _check(world)
+    _refusal(plan, "cannot tell whether finished work waits (cannot list open PRs")
+    assert not any("re-ship them first" in r for r in plan.reasons)
     assert _check(world, reason="GitHub down", space="spc1").reasons == []
 
 

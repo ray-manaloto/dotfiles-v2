@@ -626,19 +626,24 @@ def finished_refusal(
     `--reason` overrides it; the waiting worktrees still go to the launch record."""
     facts, error = stream_state.collect(runner, caller)
     if error:
-        waiting: list[str] = [f"finished-unshipped check failed: {error}"]
-    else:
-        now = time.time_ns() if now_ns is None else now_ns
-        waiting = [
-            stream_state.describe(f)
-            for f in stream_state.finished_waiting(facts, tabs, now, exclude=plan.slug)
-        ]
+        plan.finished = [f"unknown: {error}"]
+        if not plan.reason:
+            plan.refuse(
+                f"cannot tell whether finished work waits ({error}); retry when it reads, or pass "
+                '--reason "<why>" to launch anyway'
+            )
+        return
+    now = time.time_ns() if now_ns is None else now_ns
+    waiting = [
+        stream_state.describe(f)
+        for f in stream_state.finished_waiting(facts, tabs, now, exclude=plan.slug)
+    ]
     plan.finished = waiting
     if waiting and not plan.reason:
         plan.refuse(
             f"finished-unshipped worktree(s) waiting over {stream_state.FINISHED_WAIT_SECONDS // 3600} h; re-ship "
-            'them first (`~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`) or pass --reason "<why>": '
-            + "; ".join(waiting)
+            "them first (`~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`, adding --title and --body-file "
+            'when it has no open PR) or pass --reason "<why>": ' + "; ".join(waiting)
         )
 
 

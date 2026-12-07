@@ -162,7 +162,18 @@ def test_queue_states_and_gh_failure(repo: dict) -> None:
     assert ss.derive("new-slug", None, ["new-slug"], []) == "queued"
     assert ss.derive("new-slug", None, [], []) == "none"
     facts, err = ss.collect(runner_for(None), repo["main"])
-    assert (facts, err) == ([], "cannot list open PRs (`gh pr list` failed)")
+    assert (facts, err) == (
+        [],
+        "cannot list open PRs (`gh pr list` failed or hit its limit)",
+    )
+    full = [
+        {"number": n, "headRefName": f"wt/s{n}", "headRefOid": "0"}
+        for n in range(ss.PR_LIMIT)
+    ]
+    assert (
+        ss.open_prs(runner_for(full), "https://github.com/ray-manaloto/demo.git")
+        is None
+    )
 
 
 ROSTER = """\
@@ -234,6 +245,15 @@ def test_doctor_row_fails_on_drift_and_warns_without_a_roster(
     repo: dict, tmp_path: Path
 ) -> None:
     dc = _doctor()
+    queue = repo["main"] / "unix/home/.config/mise/assets/agent-streams/queue.json"
+    queue.parent.mkdir(parents=True)
+    queue.write_text('{"queued": []}')
+    git(repo["main"], "add", str(queue))
+    git(repo["main"], "commit", "-q", "-m", "queue")
+    git(repo["main"], "update-ref", "refs/remotes/origin/main", "HEAD")
+    queue.write_text(
+        '{"queued": [{"slug": "container-trash"}]}'
+    )  # uncommitted: never read
     roster = tmp_path / "roster.md"
     roster.write_text(ROSTER.format(head=repo["head"][:8]))
     errors, warns, _ = dc.check_roster_state_drift(
@@ -296,7 +316,11 @@ def test_canary_seam_needs_the_canary_flag(
     import shutil
 
     dc = _doctor()
-    tree = tmp_path / "tree"
+    tree = tmp_path / "tests/fixtures/doctor-canaries/roster-state-drift/tree"
+    stray = tmp_path / "checkout"
+    shutil.copytree(
+        REPO / "tests/fixtures/doctor-canaries/roster-state-drift/tree", stray
+    )
     shutil.copytree(
         REPO / "tests/fixtures/doctor-canaries/roster-state-drift/tree", tree
     )
@@ -307,3 +331,6 @@ def test_canary_seam_needs_the_canary_flag(
     )  # no flag: the recorded facts are ignored
     monkeypatch.setenv("DOTFILES_DOCTOR_CANARY", "1")
     assert "derived finished-unshipped" in dc.check_roster_state_drift(tree)[0][0]
+    assert (
+        dc.check_roster_state_drift(stray)[0] == []
+    )  # outside the canary fixtures the flag is ignored

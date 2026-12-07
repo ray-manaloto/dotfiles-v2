@@ -64,8 +64,9 @@ handoff in that worktree before launching. First `git -C <worktree> status --por
 - no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given;
 - another `wt/*` worktree of the repository has been [`finished-unshipped`](#stream-state) for over an hour with no
   live session (or the open PR list cannot be read). The refusal lists each such worktree with its head, gate receipt
-  and PR head. Finished work ships first: `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`
-  ([re-shipping](shipping/reship.md)). `--reason "<text>"` overrides this one refusal; the reason and the waiting
+  and PR head. Finished work ships first: `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`, adding
+  `--title` and `--body-file` when it has no open PR ([re-shipping](shipping/reship.md)). When the open PR list cannot
+  be read (gh fails or returns a full page), the state is unknown and the launch is refused with that reason. `--reason "<text>"` overrides this one refusal; the reason and the waiting
   worktrees go into the launch record.
 
 It accepts no pass-through arguments: the mode and the argv are fixed (`--reason` is only recorded). Launches are serialised by an flock on

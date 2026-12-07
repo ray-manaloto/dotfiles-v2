@@ -6281,7 +6281,9 @@ def check_roster_state_drift(
     # Canary seam (tests/fixtures/doctor-canaries/roster-state-drift): recorded facts replace the live reads, the way
     # ready-table-policy.json's "snapshot" replaces the live ready:table snapshot. The repository never commits it.
     recorded = repo_root / ".roster-state-drift" / "facts.json"
-    canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1"
+    canary = os.environ.get(
+        "DOTFILES_DOCTOR_CANARY"
+    ) == "1" and "/tests/fixtures/doctor-canaries/" in str(repo_root.resolve())
     if roster is None and canary and recorded.is_file():
         data = json.loads(recorded.read_text(encoding="utf-8"))
         text = (recorded.parent / "roster.md").read_text(encoding="utf-8")
@@ -6317,15 +6319,22 @@ def check_roster_state_drift(
     facts, error = state.collect(runner, repo_root)
     if error:
         return [], [f"roster-state-drift: skipped ({error})"], "skipped"
+    # The committed queue (HEAD), never an uncommitted edit: only a merged PR queues a stream (D129).
+    code, out = runner(
+        ["git", "-C", str(repo_root), "show", f"HEAD:{launch.ROSTER_REL}/queue.json"]
+    )
     try:
-        queue = json.loads(
-            (repo_root / launch.ROSTER_REL / "queue.json").read_text(encoding="utf-8")
+        queue = json.loads(out) if code == 0 else None
+    except ValueError:
+        queue = None
+    entries = queue.get("queued") if isinstance(queue, dict) else None
+    if not isinstance(entries, list):
+        return (
+            [],
+            ["roster-state-drift: skipped (the committed queue.json cannot be read)"],
+            "skipped",
         )
-        queued = [
-            str(e.get("slug")) for e in queue.get("queued", []) if isinstance(e, dict)
-        ]
-    except OSError, ValueError, AttributeError:
-        queued = []
+    queued = [str(e.get("slug")) for e in entries if isinstance(e, dict)]
     drift, rows = state.roster_drift(
         path.read_text(encoding="utf-8", errors="replace"),
         path.name,

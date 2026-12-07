@@ -30,6 +30,9 @@ from pathlib import Path
 
 STATES = ("launched", "staged", "queued", "finished-unshipped", "none")
 FINISHED_WAIT_SECONDS = 3600
+PR_LIMIT = (
+    1000  # a full page means the list may be truncated: open_prs then answers "unknown"
+)
 MIN_PROOF_LEN = 15  # agy-code-review-guard.py MIN_PROOF_LEN / MIN_EVIDENCE_LEN (tests pin them equal)
 MIN_EVIDENCE_LEN = 20
 RECEIPT_FILENAME = "agy-code-review-receipt.json"
@@ -168,7 +171,7 @@ def open_prs(runner: Runner, origin: str) -> dict | None:
             "--state",
             "open",
             "--limit",
-            "500",
+            str(PR_LIMIT),
             "--json",
             "number,headRefName,headRefOid",
         ]
@@ -177,7 +180,7 @@ def open_prs(runner: Runner, origin: str) -> dict | None:
         rows = json.loads(out) if code == 0 else None
     except ValueError:
         rows = None
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or len(rows) >= PR_LIMIT:
         return None
     return {
         str(r.get("headRefName")): {
@@ -289,7 +292,7 @@ def collect(
         )
         prs = open_prs(runner, origin)
         if prs is None:
-            return [], "cannot list open PRs (`gh pr list` failed)"
+            return [], "cannot list open PRs (`gh pr list` failed or hit its limit)"
     rows = [
         wt
         for wt in worktrees(porcelain)
