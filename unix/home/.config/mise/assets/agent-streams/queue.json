@@ -75,6 +75,58 @@
     {
       "slug": "agents-launch-pin-handoff",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/agents-launch-pin-handoff.md"
+    },
+    {
+      "slug": "monit-drift",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/monit-drift.md"
+    },
+    {
+      "slug": "shepherd-messaging-wording",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/shepherd-messaging-wording.md"
+    },
+    {
+      "slug": "lead-agent-guard",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/lead-agent-guard.md"
+    },
+    {
+      "slug": "pr-ship-gates-host-routing",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-ship-gates-host-routing.md"
+    },
+    {
+      "slug": "test-diet-batches-0-2",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/test-diet-batches-0-2.md"
+    },
+    {
+      "slug": "pr-finish-ordering-test-paths",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-finish-ordering-test-paths.md"
+    },
+    {
+      "slug": "land-post-doctor-plan-id",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/land-post-doctor-plan-id.md"
+    },
+    {
+      "slug": "pc-update-resume",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pc-update-resume.md"
+    },
+    {
+      "slug": "worktree-audit-classify",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/worktree-audit-classify.md"
+    },
+    {
+      "slug": "retro-ledger-sync",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/retro-ledger-sync.md"
+    },
+    {
+      "slug": "mac-cpu-hogs",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/mac-cpu-hogs.md"
+    },
+    {
+      "slug": "apt-mirror-pull-auth",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/apt-mirror-pull-auth.md"
+    },
+    {
+      "slug": "github-app-permissions-as-code",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/github-app-permissions-as-code.md"
     }
   ]
 }
