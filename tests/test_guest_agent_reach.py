@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_container_up_preflight import REPO_ROOT
@@ -43,7 +44,7 @@ def test_launch_names_the_session_and_registers_remote_control() -> None:
     assert "--name skills-claude --remote-control skills-claude" in line
     assert "env -u CLAUDE_CODE_OAUTH_TOKEN" in line
     assert ".local/bin/claude" in line
-    assert "do\\ the\\ thing" in line  # the prompt stays one quoted word
+    assert "-- 'do the thing; rm -rf x'" in line  # the prompt stays one quoted word
 
 
 @pytest.mark.parametrize("name", ["", "bad name", "a;b", "-x"])
@@ -186,7 +187,7 @@ def test_vm_launch_defaults_to_vm_claude_and_shares_the_container_command() -> N
         "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN"
         in result.stdout
     )
-    assert r"a\ b\;\ c" in result.stdout
+    assert "-- 'a b; c'" in result.stdout
     # D103: one launcher. The command line is the container launcher's, minus the project plumbing.
     container = subprocess.run(
         [str(RC)],
@@ -208,6 +209,31 @@ def test_vm_launch_defaults_to_vm_claude_and_shares_the_container_command() -> N
 def test_vm_launch_rejects_unsafe_names(name: str) -> None:
     result = _vm_rc({"usage_dry_run": "true", "usage_name": name})
     assert result.returncode == 1 and "vm:rc: --name" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["=ls", "=== check", "~root", "~/dev", "it's $HOME; rm -rf x"],
+)
+def test_vm_launch_quotes_zsh_metacharacters_literally(
+    tmp_path: Path, prompt: str
+) -> None:
+    result = _vm_rc({"usage_dry_run": "true", "usage_prompt": prompt})
+    assert result.returncode == 0, result.stderr
+    launch_line = result.stdout.splitlines()[-1]
+    _, quoted = launch_line.split(" -- ", 1)
+    shells = ["/bin/bash"]
+    if Path("/bin/zsh").is_file():
+        shells.append("/bin/zsh")
+    for shell in shells:
+        done = subprocess.run(
+            [shell, "-lc", f"printf '%s' {quoted}"],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        )
+        assert done.stdout == prompt, (shell, prompt, quoted)
 
 
 def test_vm_launch_that_cannot_probe_the_vm_exits_1_not_2(tmp_path: Path) -> None:
@@ -434,12 +460,12 @@ def test_login_probe_distinguishes_verdict_from_probe_failures(tmp_path: Path) -
         assert short_circuit.returncode == 1, shell
 
 
-def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None:
-    """Forced ps fallback (PROC_ROOT absent): checks `ps -ww` past 180 cols and ignores non-claude / post-`--` flags."""
+def test_vm_doctor_probe_preserves_argv_boundaries(tmp_path: Path) -> None:
+    """Uses KERN_PROCARGS2 on macOS and /proc on Linux: rejects live non-claude and ignores quoted prompt flags."""
     sessions = tmp_path / ".claude/sessions"
     sessions.mkdir(parents=True)
     sleeper = "import time; time.sleep(30)"
-    # argv[0] is `claude`, so ps (and /proc on Linux) shows a Claude agent started with --remote-control.
+    # argv[0] is `claude`, so KERN_PROCARGS2 (macOS) and /proc (Linux) preserve exact NUL-delimited boundaries.
     agent = subprocess.Popen(
         ["claude", "-c", sleeper, "--remote-control"], executable=sys.executable
     )
@@ -447,16 +473,23 @@ def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None
         ["claude", "-c", sleeper, "--model", "x" * 160, "--remote-control"],
         executable=sys.executable,
     )
-    other = subprocess.Popen(["-c", sleeper], executable=sys.executable)
-    # the flag only counts before `--`: a prompt that mentions it must not make the agent look reachable
+    other = subprocess.Popen(["python", "-c", sleeper], executable=sys.executable)
+    # A single quoted prompt argument mentioning --remote-control must NOT look like a flag even without `--`.
+    quoted_prompt = subprocess.Popen(
+        ["claude", "-c", sleeper, "say --remote-control in prompt"],
+        executable=sys.executable,
+    )
+    # Also verify flags after explicit `--` are ignored.
     prompt = subprocess.Popen(
         ["claude", "-c", sleeper, "--", "--remote-control"], executable=sys.executable
     )
+    procs = (agent, long_agent, other, quoted_prompt, prompt)
     try:
         for pid, name in (
             (agent.pid, "vm-claude"),
             (long_agent.pid, "long-vm-claude"),
             (other.pid, "not-claude"),
+            (quoted_prompt.pid, "quoted-prompt"),
             (prompt.pid, "prompted"),
         ):
             (sessions / f"{pid}.json").write_text(
@@ -469,56 +502,106 @@ def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None
                     }
                 )
             )
+        assert all(p.poll() is None for p in procs)
         done = subprocess.run(
             [sys.executable, "-I", "-c", DOCTOR["PROBE"]],
             env={
                 "HOME": str(tmp_path),
-                "PROC_ROOT": str(tmp_path / "no-proc"),
-                "COLUMNS": "40",
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             },
             capture_output=True,
             text=True,
             check=True,
         )
+        # Confirm every process (including non-Claude `other`) stayed live across the probe.
+        assert all(p.poll() is None for p in procs)
     finally:
-        for proc in (agent, long_agent, other, prompt):
+        for proc in procs:
             proc.kill()
             proc.wait()
     assert sorted(done.stdout.splitlines()) == [
         "agent|long-vm-claude|yes|yes",
         "agent|prompted|no|yes",
+        "agent|quoted-prompt|no|yes",
         "agent|vm-claude|yes|yes",
     ]
 
 
-def test_vm_doctor_probe_fails_closed_when_ps_missing(tmp_path: Path) -> None:
-    sessions = tmp_path / ".claude/sessions"
-    sessions.mkdir(parents=True)
-    empty_bin = tmp_path / "empty-bin"
-    empty_bin.mkdir()
-    (sessions / "99999.json").write_text(
-        json.dumps(
-            {
-                "pid": 99999,
-                "kind": "interactive",
-                "name": "vm-claude",
-                "bridgeSessionId": "b",
-            }
+def test_kern_procargs2_parser_preserves_boundaries_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ns: dict[str, Any] = {}
+    exec(DOCTOR["PROBE"], ns)
+    parse = ns["parse_kern_procargs2"]
+    assert callable(parse)
+
+    def make_buf(args: list[str], env_bytes: bytes = b"SECRET=ignore\0") -> bytes:
+        header = len(args).to_bytes(4, sys.byteorder, signed=True)
+        exec_path = b"/Users/dev/.local/bin/claude\0\0\0"
+        body = b"".join(a.encode("utf-8") + b"\0" for a in args)
+        return header + exec_path + body + env_bytes
+
+    assert parse(make_buf(["claude", "--model", "x" * 160, "--remote-control"])) == [
+        "claude",
+        "--model",
+        "x" * 160,
+        "--remote-control",
+    ]
+    assert parse(make_buf(["claude", "say --remote-control in prompt"])) == [
+        "claude",
+        "say --remote-control in prompt",
+    ]
+    assert parse(make_buf(["claude", "", "--remote-control"])) == [
+        "claude",
+        "",
+        "--remote-control",
+    ]
+    assert parse(make_buf([])) == []
+
+    for bad in (
+        b"\x01\x00",
+        (-1).to_bytes(4, sys.byteorder, signed=True) + b"x\0",
+        (1).to_bytes(4, sys.byteorder, signed=True) + b"no-nul-exec",
+        (2).to_bytes(4, sys.byteorder, signed=True) + b"exec\0onlyone\0",
+        (2).to_bytes(4, sys.byteorder, signed=True) + b"exec\0one\0unterminated",
+    ):
+        with pytest.raises(ValueError):
+            parse(bad)
+
+    if sys.platform == "darwin":
+
+        class _FakeLibc:
+            def sysctl(self, *_args):
+                import ctypes
+
+                ctypes.set_errno(1)  # EPERM
+                return -1
+
+        monkeypatch.setitem(ns, "_libc", lambda: _FakeLibc())
+        with pytest.raises(PermissionError):
+            ns["darwin_argv"](12345)
+    else:
+        sessions = tmp_path / ".claude/sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "12345.json").write_text(
+            json.dumps(
+                {
+                    "pid": 12345,
+                    "kind": "interactive",
+                    "name": "vm-claude",
+                    "bridgeSessionId": "b",
+                }
+            )
         )
-    )
-    done = subprocess.run(
-        [sys.executable, "-I", "-c", DOCTOR["PROBE"]],
-        env={
-            "HOME": str(tmp_path),
-            "PROC_ROOT": str(tmp_path / "no-proc"),
-            "PATH": str(empty_bin),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode != 0 and "FileNotFoundError" in done.stderr
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", DOCTOR["PROBE"]],
+            env={"HOME": str(tmp_path), "PROC_ROOT": str(tmp_path / "no-proc")},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode != 0 and "no /proc" in done.stderr
 
 
 def test_vm_is_inspected_through_tart() -> None:
@@ -557,7 +640,21 @@ def test_vm_state_classifies_tart_list_and_fails_closed(
             '[{"Name": "dotfiles-v2-macos", "Running": true, "State": "stopped"}]',
             "error",
         ),
+        (
+            '[{"Name": "dotfiles-v2-macos", "Running": false, "State": "running"}]',
+            "error",
+        ),
+        (
+            '[{"Name": "dotfiles-v2-macos", "Running": true, "State": 123}]',
+            "error",
+        ),
+        (
+            '[{"Name": "dotfiles-v2-macos", "State": "running"}, {"Name": "dotfiles-v2-macos", "State": "stopped"}]',
+            "error",
+        ),
         ('[{"Name": "dotfiles-v2-macos", "State": "starting"}]', "error"),
+        ("{}", "error"),
+        ("[1]", "error"),
         ("{bad", "error"),
     ]:
         monkeypatch.setitem(vm_state_globals, "output", lambda _, _r=raw: _r)

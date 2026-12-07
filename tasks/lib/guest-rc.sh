@@ -18,11 +18,18 @@ guest_rc_check_name() {
 	fi
 }
 
+# guest_rc_shell_quote <string>: emit a POSIX single-quoted literal safe in both bash and zsh
+# (never expands leading =, ~, $, globs, or backticks).
+guest_rc_shell_quote() {
+	local sq="'"
+	printf '%s' "${sq}${1//${sq}/${sq}\\${sq}${sq}}${sq}"
+}
+
 # guest_rc_launch <name> [prompt]: print the command to run in the guest.
 guest_rc_launch() {
 	local line="exec ${guest_rc_unset_env} ${guest_rc_bin} --name $1 --remote-control $1"
 	if [[ -n ${2:-} ]]; then
-		line+=" -- $(printf '%q' "$2")"
+		line+=" -- $(guest_rc_shell_quote "$2")"
 	fi
 	printf '%s' "${line}"
 }

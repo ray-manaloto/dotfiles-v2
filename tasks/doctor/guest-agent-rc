@@ -2,8 +2,8 @@
 """Fail when a guest runs a Claude session that other agents and the Claude app cannot reach.
 
 For every registered `proj-*` guest on pc, and for the Tart VM when it is running, lists the live
-interactive Claude sessions (from `~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`, or `ps` on
-macOS, which has no /proc) and reports whether each started with
+interactive Claude sessions (from `~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`, or
+`KERN_PROCARGS2` on macOS, which has no /proc) and reports whether each started with
 `--remote-control` and holds a Remote Control bridge. A guest with no live agent is ok: the row only
 fails on a reachable-by-nobody agent (launched by hand without `--remote-control`, or Remote Control
 refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc` (or `vm:rc` for the VM).
@@ -32,18 +32,85 @@ done
 """
 # One line per live interactive session: `<name>|<rc flag yes/no>|<bridge yes/no>`.
 PROBE = r"""
-import json, glob, os, subprocess
+import ctypes, ctypes.util, errno, glob, json, os, sys
 proc = os.environ.get("PROC_ROOT", "/proc")
+_LIBC = None
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        lib_path = ctypes.util.find_library("c") or "/usr/lib/libSystem.B.dylib"
+        lib = ctypes.CDLL(lib_path, use_errno=True)
+        lib.sysctl.argtypes = [
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        lib.sysctl.restype = ctypes.c_int
+        _LIBC = lib
+    return _LIBC
+def parse_kern_procargs2(raw):
+    if len(raw) < 4:
+        raise ValueError("truncated KERN_PROCARGS2 header")
+    argc = int.from_bytes(raw[:4], sys.byteorder, signed=True)
+    if argc < 0 or argc > 100000:
+        raise ValueError(f"invalid KERN_PROCARGS2 argc: {argc}")
+    if argc == 0:
+        return []
+    pos = raw.find(b"\0", 4)
+    if pos == -1:
+        raise ValueError("unterminated KERN_PROCARGS2 exec_path")
+    while pos < len(raw) and raw[pos] == 0:
+        pos += 1
+    argv = []
+    for _ in range(argc):
+        if pos >= len(raw):
+            raise ValueError("truncated KERN_PROCARGS2 argv")
+        end = raw.find(b"\0", pos)
+        if end == -1:
+            raise ValueError("unterminated KERN_PROCARGS2 arg")
+        argv.append(raw[pos:end].decode("utf-8", "replace"))
+        pos = end + 1
+    return argv
+def darwin_argv(pid):
+    lib = _libc()
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN=1, KERN_PROCARGS2=49
+    for attempt in range(3):
+        size = ctypes.c_size_t(0)
+        ctypes.set_errno(0)
+        if lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+            err = ctypes.get_errno()
+            if err in (errno.ESRCH, errno.EINVAL):
+                return []
+            raise OSError(err, os.strerror(err))
+        if size.value <= 0:
+            raise ValueError("empty KERN_PROCARGS2 buffer size")
+        buf = ctypes.create_string_buffer(size.value)
+        ctypes.set_errno(0)
+        if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
+            return parse_kern_procargs2(buf.raw[: size.value])
+        err = ctypes.get_errno()
+        if err == errno.ENOMEM and attempt < 2:
+            continue
+        if err in (errno.ESRCH, errno.EINVAL):
+            return []
+        raise OSError(err, os.strerror(err))
+    raise OSError(errno.ENOMEM, os.strerror(errno.ENOMEM))
 def argv_of(pid):
     if os.path.isdir(proc):
         try:
             with open(f"{proc}/{pid}/cmdline", "rb") as fh:
-                return fh.read().decode("utf-8", "replace").split("\0")
+                parts = fh.read().decode("utf-8", "replace").split("\0")
         except OSError:
             return []
-    # macOS has no /proc: -ww prevents width truncation before --remote-control; missing ps fails closed.
-    proc_res = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, text=True)
-    return proc_res.stdout.split() if proc_res.returncode == 0 else []
+        if parts and parts[-1] == "":
+            parts.pop()
+        return parts
+    if sys.platform == "darwin":
+        return darwin_argv(pid)
+    raise RuntimeError(f"no /proc at {proc!r} on {sys.platform}")
 for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), key=lambda p: p):
     try:
         with open(path) as fh:
@@ -136,6 +203,10 @@ def vm_state() -> tuple[str, str]:
     entry = matches[0]
     running = entry.get("Running")
     raw_state = entry.get("State")
+    if raw_state is not None and not isinstance(raw_state, str):
+        return "error", (
+            f"unexpected VM power state (Running={running!r}, State={raw_state!r})"
+        )
     state = raw_state.lower() if isinstance(raw_state, str) else None
     if (running is True and state in ("running", None)) or (
         running is None and state == "running"
