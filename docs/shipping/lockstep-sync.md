@@ -38,6 +38,15 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   declared plugin missing on a target, an uninventoried target, or a version different from the Mac host's fails the receipt.
   The targets are the Mac host, the vm, both containers and the pc machine itself (`env:inventory --target pc-host`, over
   `ssh pc`; unreachable fails closed). A failure prints the error and the `plugin-parity.log` path in the sync summary.
+- **Image builds:** on `main`, a container target runs `container:up` (a full image build) only when its image
+  inputs changed since the recorded build (`build-ctr-<t>.json`); otherwise the log says `build skipped` and only
+  `container:sync` runs. `docker/ubuntu/Dockerfile` phase 1b copies an explicit file list rather than the whole
+  `unix/home/.config/mise/` directory (`tests/test_dockerfile_phase1b_inputs.py`), and for `ctr-mac` (#649), ignored files
+  excluded by `.dockerignore` (`__pycache__`, `*.pyc`, `.DS_Store`) no longer block the build skip. The build is
+  recorded right after it completes even when live sessions defer the swap (`pending-recreate-mac.json`), and the next run
+  reuses that recorded image (`retry-image`) instead of rebuilding. `ctr-pc` keeps its unmodified input and status checks.
+  Every Mac Docker Desktop build (`container:up`, `cpp:cert --build`) runs under `tasks/py/mac_build_guard.py`: it needs
+  40 GiB free on the data volume to start and stops the build's process group when free space drops under 25 GiB (exit 73).
 - **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
   `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
   syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only

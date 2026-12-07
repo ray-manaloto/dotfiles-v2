@@ -16,6 +16,7 @@ listed name that is unregistered or already covered (delete the stale line).
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import sys
@@ -102,6 +103,8 @@ def run_canary(repo: Path, name: str, run: str, case: Path) -> str | None:
         proc = subprocess.run(
             argv,
             cwd=tree,
+            # Checks whose facts are live read recorded facts from tree/ only under this flag (roster-state-drift).
+            env=dict(os.environ, DOTFILES_DOCTOR_CANARY="1"),
             capture_output=True,
             text=True,
             timeout=TIMEOUT_SECONDS,

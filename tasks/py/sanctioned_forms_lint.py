@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 OLD_FORM = re.compile(
-    r"mise run (?:gate:slot -- mise run )?(?:pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch|gh:reply)(?![-\w:])"
+    r"mise run (?:gate:slot -- mise run )?(?:pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch)(?![-\w:])"
 )
 ALLOW = "sanctioned-legacy-ok"
 EXEMPT_FILES = ("docs/decisions/decisions-log.md",)

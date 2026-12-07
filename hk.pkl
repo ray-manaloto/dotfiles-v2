@@ -524,6 +524,28 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/sanctioned_forms_lint.py {{ files }}"
   }
+  // Launcher-run code pins every nested `mise run` to its own trusted root (`mise -C <root> run`): no PATH shim does it
+  // for them (LR6). The scripts shipkit launches from the repo (ship-gates, land-post, land-after) are caller code.
+  ["sanctioned-pinned-mise"] = new Step {
+    glob =
+      List(
+        "unix/home/.local/bin/dotfiles-sanctioned",
+        "tasks/pr/ship",
+        "tasks/pr/finish",
+        "tasks/pr/land",
+        "tasks/proof/*",
+        "tasks/release/*",
+        "tasks/gh/*",
+        "tasks/py/pr_finish.py",
+        "tasks/py/ref_publish.py",
+        "tasks/py/gh_dispatch.py",
+        "tasks/py/gh_reply.py",
+        "tasks/py/pr_ship_receipts.py",
+        "tasks/py/gate_slot.py",
+        "unix/home/.config/mise/tasks/learn/*",
+      )
+    check = "python3 -I -B tasks/py/sanctioned_pinned_mise_lint.py {{ files }}"
+  }
   ["usage-flag-parity"] = new Step {
     glob =
       List(
@@ -562,10 +584,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "tasks/offload/oracle/keys",
+        "tasks/doctor/guest-harness-trust",
+        "tasks/doctor/guest-mcp-auth",
         "unix/home/.gemini/config/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
         "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/lib/stream_state.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
@@ -574,6 +599,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
+        "tasks/py/mac_build_guard.py",
         "tasks/py/ci_changes.py",
         "tasks/py/image_inputs.py",
         "unix/home/.local/bin/agent-send",
@@ -662,6 +688,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob =
       List(
         "schemas/mcp-policy.schema.json",
+        "tasks/doctor/guest-mcp-auth",
         "tasks/py/claude_permission_corpus.py",
         "tasks/py/doctor_checks.py",
         "unix/home/.claude.json",
@@ -891,6 +918,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
   ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
+  ["sanctioned-pinned-mise"] = fastSteps["sanctioned-pinned-mise"]
   ["decisions-log"] = fastSteps["decisions-log"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
@@ -1036,6 +1064,12 @@ hooks {
     }
   }
   ["pre-push"] {
+    // A push made inside `dotfiles-sanctioned pr:ship` inherits the launcher's MISE_IGNORED_CONFIG_PATHS (the caller
+    // worktree), which hides this repo's mise config from every step (`mise run privacy:scan`: "no task found").
+    // The hooks judge the worktree being pushed, so they read its config as a direct push does; shipkit's own tool
+    // lookups keep it hidden. This replaced the push-only scrub of the removed libexec/sanctioned/git shim. An empty
+    // value ignores no path (mise 2026.12.4: `mise tasks ls` lists the repo tasks again); doctor ship-protocol pins it.
+    env { ["MISE_IGNORED_CONFIG_PATHS"] = "" }
     steps = if (prePushParityError == "") prePushSteps else throw(prePushParityError)
   }
   ["post-merge"] {

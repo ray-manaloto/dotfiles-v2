@@ -352,8 +352,32 @@ if want B2; then
 	stray=""
 	nshim=0
 	# A project guest (docs/project-containers.md) also has shims for the tools its /project checkout
-	# pins; they are active there, not stray. CPP_CERT_PROJECT only relocates the checkout for tests.
+	# pins; they are active there, not stray. So are the tools pinned by another git worktree of that
+	# project: agents work in linked worktrees at other revisions, mise keeps the tools those configs pin,
+	# and those shims stay valid there. CPP_CERT_PROJECT only relocates the checkout for tests.
 	cert_project="${CPP_CERT_PROJECT:-/project}"
+	project_trees=()
+	if [[ -e ${cert_project}/.git ]]; then
+		project_trees=("${cert_project}")
+		# A listed path only counts while it is still a worktree of this repository: a deleted worktree's
+		# directory reused by an unrelated checkout has another git common directory, and a stale path recreated
+		# as a plain directory inside the checkout shares the common directory by discovery but is not a
+		# worktree root (git's top level is the enclosing checkout).
+		project_common="$(git -C "${cert_project}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+		# -z ends each field with NUL, so a worktree path containing a newline stays one field; line porcelain
+		# prints the path raw and would split it across two lines.
+		while IFS= read -r -d '' field; do
+			[[ ${field} == "worktree "* ]] || continue
+			tree="${field#worktree }"
+			[[ -d ${tree} && ${tree} != "${cert_project}" && -n ${project_common} ]] || continue
+			[[ "$(git -C "${tree}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)" == "${project_common}" ]] ||
+				continue
+			# Compare the canonical (symlink-resolved) directory with git's canonical top level.
+			tree_real="$(cd -P -- "${tree}" 2>/dev/null && pwd -P)" || continue
+			[[ "$(git -C "${tree}" rev-parse --show-toplevel 2>/dev/null || true)" == "${tree_real}" ]] &&
+				project_trees+=("${tree}")
+		done < <(git -C "${cert_project}" worktree list --porcelain -z 2>/dev/null)
+	fi
 	IFS=: read -r -a pdirs <<<"${PATH}"
 	for d in "${pdirs[@]}"; do
 		[[ ${d} == */mise/shims && -d ${d} ]] || continue
@@ -366,10 +390,17 @@ if want B2; then
 			fi
 			# The GCC and Clang C/C++ drivers never qualify, so a project cannot pin an extra GCC or LLVM driver
 			# past B2 (other toolchains are out of B2's scope).
-			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]] &&
-				[[ -e ${cert_project}/.git ]] && mise -C "${cert_project}" which "${b}" >/dev/null 2>&1; then
-				continue
+			pinned=false
+			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]]; then
+				for tree in ${project_trees[@]+"${project_trees[@]}"}; do
+					# mise's own trust decision stands: an untrusted worktree config does not resolve, so its shim stays stray.
+					if mise -C "${tree}" which "${b}" >/dev/null 2>&1; then
+						pinned=true
+						break
+					fi
+				done
 			fi
+			[[ ${pinned} == true ]] && continue
 			if [[ ${b} =~ ^(python|pip|idle|pydoc)(3\.[0-9]+)(-config)?$ && -x "/opt/mise/installs/python/${BASH_REMATCH[2]}/bin/${b}" ]]; then
 				continue
 			fi
@@ -1040,10 +1071,10 @@ if want V1; then
 fi
 
 if want V2; then
-	if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [[ ${uid} == 0 ]]; then
-		res V2 PASS "unshare -Ur mapped the caller to uid 0 inside a new user namespace ${HK}"
+	if uid="$(timeout 10 unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1)" && [[ ${uid} == 0 ]]; then
+		res V2 PASS "unshare --user --map-root-user --pid --fork --mount-proc mapped uid 0 with fresh /proc ${HK}"
 	else
-		res V2 FAIL "unshare -Ur id -u: ${uid:-no uid returned} ${HK}"
+		res V2 FAIL "unshare --user --map-root-user --pid --fork --mount-proc id -u: ${uid:-no uid returned} ${HK}"
 	fi
 fi
 

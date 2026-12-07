@@ -3,5 +3,6 @@ jobs:
     steps:
       - uses: actions/cache@v6
       - name: Build docker/ubuntu/Dockerfile
+        uses: docker/build-push-action@x
         with:
           push: false

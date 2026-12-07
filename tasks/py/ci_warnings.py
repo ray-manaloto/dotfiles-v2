@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ALLOWLIST = Path("unix/home/.config/mise/assets/ci-warning-allowlist.json")
-JOB_PREFIX = "Image Build"
+JOB_PREFIX = "Image Build ("
 TIMEOUT_SECONDS = 180
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\^\[\[[0-9;]*[A-Za-z]")
@@ -36,6 +36,10 @@ _WARNING = re.compile(
 )
 
 
+# A row of a JSON dump: `"key": value`
+_JSON_ROW = re.compile(r'^"[^"]+":\s')
+
+
 def message(raw: str) -> str | None:
     """The log text of one row, or None for a blank row."""
     row = _ROW.match(raw.rstrip("\n"))
@@ -47,10 +51,22 @@ def warnings_in(lines: list[str]) -> list[str]:
     found = []
     for raw in lines:
         text = message(raw)
-        # A step's own script text echoes `echo "::warning::..."`; only its output is a warning.
-        if text and _WARNING.search(text) and not text.startswith("echo "):
+        if not text or text.startswith("echo ") or _JSON_ROW.match(text):
+            # `echo "::warning::..."` is a step's own script text, and a `"key": value` row is a
+            # row of a JSON dump (the push event payload and build metadata the build step prints, whose
+            # commit messages quote the very words searched for); only a step's output is a warning.
+            continue
+        if _WARNING.search(text):
             found.append(text)
     return found
+
+
+def image_built(lines: list[str]) -> bool:
+    """True when the log records a finished image build (the build step prints its image digest)."""
+    return any(
+        (text := message(raw)) and text.startswith('"containerimage.digest"')
+        for raw in lines
+    )
 
 
 def load_allowlist(root: Path) -> list[tuple[re.Pattern[str], str]]:
@@ -58,6 +74,10 @@ def load_allowlist(root: Path) -> list[tuple[re.Pattern[str], str]]:
     for entry in entries:
         if not entry.get("reason") or not entry.get("pattern"):
             raise ValueError(f"{ALLOWLIST}: every entry needs a pattern and a reason")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", str(entry.get("added", ""))):
+            raise ValueError(
+                f"{ALLOWLIST}: every entry needs an `added` date (YYYY-MM-DD)"
+            )
     return [(re.compile(e["pattern"]), e["reason"]) for e in entries]
 
 
@@ -115,9 +135,13 @@ def run_logs(run: str | None) -> dict[str, list[str]]:
             raise RuntimeError("no completed main push run of ci.yml found")
         run = str(listed[0]["databaseId"])
     jobs = json.loads(gh("run", "view", run, "--json", "jobs"))["jobs"]
-    wanted = [j for j in jobs if j["name"].startswith(JOB_PREFIX)]
+    wanted = [
+        j
+        for j in jobs
+        if j["name"].startswith(JOB_PREFIX) and j.get("conclusion") != "skipped"
+    ]
     if not wanted:
-        raise RuntimeError(f"run {run} has no '{JOB_PREFIX}' job")
+        raise RuntimeError(f"run {run} ran no '{JOB_PREFIX}...' build job")
     return {
         f"{j['name']} [{j['databaseId']}]": gh(
             "run", "view", run, "--job", str(j["databaseId"]), "--log"
@@ -153,6 +177,11 @@ def main(argv: list[str]) -> int:
         return 2
     failed = False
     for job, lines in logs.items():
+        if not image_built(lines):
+            sys.stderr.write(
+                f"ci-warnings: {job} has no finished image build; nothing was checked\n"
+            )
+            return 2
         allowed, bad = classify(warnings_in(lines), allow)
         sys.stdout.write(
             f"{job}: {sum(bad.values())} unexpected, {sum(allowed.values())} allowlisted\n"
