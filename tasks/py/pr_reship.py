@@ -165,9 +165,16 @@ def ship_argv(trusted: Path, title: str, body_file: str) -> list[str]:
     return argv
 
 
-def exec_env(base: dict, worktree: str) -> dict:
-    """The environment pr:ship runs with in `worktree` (split out for tests)."""
+def exec_env(base: dict, worktree: str, head: str = "") -> dict:
+    """The environment pr:ship runs with in `worktree` (split out for tests).
+
+    PLAN_ID comes only from the target's own pin, never from the caller's environment, and DOTFILES_RESHIP_HEAD binds
+    pr:ship to the sha these checks validated (tasks/pr/ship refuses before shipkit when HEAD differs)."""
     env = dict(base, DOTFILES_CALLER_DIR=worktree)
+    env.pop("PLAN_ID", None)
+    env.pop("DOTFILES_RESHIP_HEAD", None)
+    if head:
+        env["DOTFILES_RESHIP_HEAD"] = head
     hidden = [p for p in env.get("MISE_IGNORED_CONFIG_PATHS", "").split(":") if p]
     if not REPO.resolve().is_relative_to(Path(worktree).resolve()):
         hidden.append(worktree)
@@ -223,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.flush()
     # dotfiles-sanctioned hides only the caller's mise config (MISE_IGNORED_CONFIG_PATHS); pr:ship now runs in the
     # target worktree, so exec_env hides that one too, or its mise.toml could shadow the export's tasks and hooks.
-    env = exec_env(dict(os.environ), facts["path"])
+    env = exec_env(dict(os.environ), facts["path"], facts["head"])
     # pr:ship captures HEAD itself and skips the gates; refuse if HEAD moved after the checks above.
     code, now = ss.run(["git", "-C", facts["path"], "rev-parse", "HEAD"])
     if code != 0 or now.strip() != facts["head"]:

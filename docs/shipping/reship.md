@@ -49,7 +49,8 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
   `reviews/stage1.md` (`--record --review-report`), then Stage 2 with a fresh `--verify --run ... --proof ...`.
 - A finished head is told apart from merged work by the local `refs/remotes/origin/main`. A missing ref refuses (fetch
   it). A stale ref is backed by the list of recently merged PR heads.
-- `pr:reship` reads HEAD again just before it runs `pr:ship` and refuses if HEAD moved. A commit made after that
-  read is caught by the pre-push gate receipt, which no longer matches.
+- `pr:reship` passes the sha it validated to `pr:ship` (`DOTFILES_RESHIP_HEAD`). `pr:ship` refuses, exit 2,
+  when HEAD is any other commit just before shipkit starts. A commit made after that point fails the pre-push receipt
+  checks. The caller's `PLAN_ID` is never passed on; only the target's own pin is.
 - `pr:reship` runs `pr:ship` in the target worktree and adds that worktree to `MISE_IGNORED_CONFIG_PATHS`, so its own
   mise config cannot shadow the trusted export.

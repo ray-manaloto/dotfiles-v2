@@ -183,3 +183,17 @@ def test_plan_pin_is_read_as_toml(repo: dict) -> None:
     assert pr_reship.plan_id(repo["wt"]) == "single-quoted"
     pin.write_text('[other]\nPLAN_ID = "not-env"\n')
     assert pr_reship.plan_id(repo["wt"]) == ""
+
+
+def test_exec_env_never_inherits_the_callers_plan_id(repo: dict) -> None:
+    env = pr_reship.exec_env(
+        {"PLAN_ID": "caller-plan"}, str(repo["wt"])
+    )  # target has no pin
+    assert "PLAN_ID" not in env
+
+
+def test_exec_env_binds_pr_ship_to_the_validated_head(repo: dict) -> None:
+    env = pr_reship.exec_env(
+        {"DOTFILES_RESHIP_HEAD": "stale"}, str(repo["wt"]), repo["head"]
+    )
+    assert env["DOTFILES_RESHIP_HEAD"] == repo["head"]
