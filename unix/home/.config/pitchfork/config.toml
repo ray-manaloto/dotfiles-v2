@@ -3,14 +3,6 @@
 [settings]
 general.mise = true
 
-# Daily tracked-plugin update at 03:17 (6-field cron). `--scheduled` skips Linux, container,
-# and VM hosts; exit 3 (hook change needs owner review) raises a macOS notification.
-# See docs/plugin-updates.md.
-[daemons.plugins-update]
-run = "mise -C ~ run plugins:update --apply --scheduled"
-mise = true
-cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
-
 # Daily disk reclaim at 04:41 with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
 # `--scheduled` applies on this host only, never removes volumes, and skips inside dev containers.
 [daemons.host-reclaim]

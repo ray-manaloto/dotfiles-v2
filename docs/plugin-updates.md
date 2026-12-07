@@ -73,10 +73,11 @@ harness cannot be reused for the other. `--approve` requires `--plugin` and is r
 
 ## Schedule and drift check
 
-On the Mac host, the pitchfork daemon `plugins-update` runs
-`mise run plugins:update --apply --scheduled` once a day and logs to
-`~/.local/state/plugins-update/plugins-update.log.jsonl`. On exit 3 or exit 1 it
-raises a macOS notification (exit 3 then returns 0). The warn-only doctor check
+The scheduled `plugins-update` pitchfork daemon is retired (D33, 2026-12-02): the owner ruled
+that every harness plugin follows latest with no pins and no gated bumps, and every rebuild or
+sync already runs `claude plugin marketplace update` plus `claude plugin update` and
+`codex plugin marketplace upgrade` through `bootstrap:reviewer-plugins`. This task now exists only
+for a manual, review-gated bump (`mise run plugins:update --apply`). The warn-only doctor check
 `plugin-drift` reports trailing plugins using a 6-hour GitHub cache under
 `~/.cache/dotfiles-v2/`, bounds each tool call to 15 seconds, and never fails
 the doctor.
