@@ -819,3 +819,330 @@ def test_guest_repair_trusts_repo_managed_user_hooks_only_when_asked(
     assert (
         "user:stop:1:0" not in written
     )  # a hook the repo did not declare stays untrusted
+
+
+def _write_managed_manifest(
+    tmp_path: Path,
+    *,
+    plugins: list[str],
+    marketplaces: dict[str, str],
+) -> Path:
+    manifest = tmp_path / "reviewer-plugins.json"
+    manifest.write_text(
+        json.dumps({"codex": {"plugins": plugins, "marketplaces": marketplaces}}),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _setup_pinned_plugin_case(
+    tmp_path: Path,
+    *,
+    version: str = "3.29.0",
+    pin_sha: str | None = None,
+    manifest_plugins: list[str] | None = None,
+    config_ref: str | None = None,
+    config_source: str = "https://github.com/OthmanAdi/planning-with-files.git",
+    tamper_cache: bool = False,
+    add_src_symlink: bool = False,
+    add_cache_symlink: bool = False,
+    receipt_revision: str | None = None,
+    stage_error: str | None = None,
+) -> dict[str, Any]:
+    sha = "a" * 40
+    eff_pin = sha if pin_sha is None else pin_sha
+    eff_ref = sha if config_ref is None else config_ref
+    codex_home = tmp_path / "codex"
+    cache_root = (
+        codex_home
+        / "plugins"
+        / "cache"
+        / "planning-with-files"
+        / "planning-with-files"
+        / version
+    )
+    _write_fake_plugin(cache_root, version=version)
+    if tamper_cache:
+        (cache_root / "scripts" / "stop.sh").write_text(
+            "#!/bin/sh\necho tampered\n", encoding="utf-8"
+        )
+    if add_cache_symlink:
+        (cache_root / "evil-link").symlink_to(cache_root / "README.md")
+    if receipt_revision is not None:
+        (cache_root / ".codex-marketplace-install.json").write_text(
+            json.dumps(
+                {
+                    "source_type": "git",
+                    "source": config_source,
+                    "revision": receipt_revision,
+                }
+            ),
+            encoding="utf-8",
+        )
+    src_root = _write_fake_plugin(tmp_path / "upstream-src", version=version)
+    if add_src_symlink:
+        (src_root / "README.md").write_text(f"Docs for {version}\n", encoding="utf-8")
+        (src_root / "lib-link").symlink_to(src_root / "README.md")
+
+    cfg_path = codex_home / "config.toml"
+    cfg_path.write_text(
+        "[marketplaces.planning-with-files]\n"
+        'source_type = "git"\n'
+        f'source = "{config_source}"\n'
+        f'ref = "{eff_ref}"\n',
+        encoding="utf-8",
+    )
+    cfg_path.chmod(0o600)
+    plugin_id = "planning-with-files@planning-with-files"
+    mkt_spec = (
+        f"OthmanAdi/planning-with-files@{eff_pin}"
+        if eff_pin
+        else "OthmanAdi/planning-with-files"
+    )
+    manifest = _write_managed_manifest(
+        tmp_path,
+        plugins=[plugin_id] if manifest_plugins is None else manifest_plugins,
+        marketplaces={"planning-with-files": mkt_spec},
+    )
+    hook_key = f"{plugin_id}:hooks/hooks.json:stop:0:0"
+    row = {
+        "source": "plugin",
+        "key": hook_key,
+        "pluginId": plugin_id,
+        "sourcePath": str(cache_root / "hooks" / "hooks.json"),
+        "eventName": "Stop",
+        "trustStatus": "modified",
+        "currentHash": "sha256:decl123/sha256:bundle123",
+    }
+    client = _FakeRpcClient(config_path=cfg_path, hooks_rows=[row])
+    stage_calls: list[tuple[str, str, str]] = []
+
+    def stage_fn(
+        source: str, req_sha: str, _dest: Path, plugin: str
+    ) -> tuple[Path, str]:
+        stage_calls.append((source, req_sha, plugin))
+        if stage_error:
+            raise CodexRpcError(stage_error)
+        return src_root, version
+
+    return {
+        "codex_home": codex_home,
+        "cfg_path": cfg_path,
+        "cache_root": cache_root,
+        "manifest": manifest,
+        "hook_key": hook_key,
+        "row": row,
+        "client": client,
+        "stage_fn": stage_fn,
+        "stage_calls": stage_calls,
+    }
+
+
+def test_managed_plugins_only_approves_verified_pinned_plugin(tmp_path: Path) -> None:
+    case = _setup_pinned_plugin_case(
+        tmp_path,
+        add_src_symlink=True,
+        receipt_revision="a" * 40,
+    )
+    resp = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=case["codex_home"],
+        client=case["client"],
+        managed_plugins_only=True,
+        manifest_path=case["manifest"],
+        stage_checkout_fn=case["stage_fn"],
+    )
+    assert resp.rc == 0, resp.errors
+    assert resp.applied is True
+    assert resp.repaired_keys == [case["hook_key"]]
+    assert len(case["stage_calls"]) == 1
+    cfg = tomllib.loads(case["cfg_path"].read_text(encoding="utf-8"))
+    assert cfg["hooks"]["state"][case["hook_key"]]["trusted_hash"] == "sha256:decl123"
+
+
+def test_managed_plugins_only_refuses_tampered_undeclared_unpinned_and_ref_mismatch(
+    tmp_path: Path,
+) -> None:
+    from codex_trust.trust import legacy_trust_path
+
+    # 1. Tampered file in installed cache: stays unapproved and legacy baseline kept.
+    tampered = _setup_pinned_plugin_case(tmp_path / "tampered", tamper_cache=True)
+    leg_dir = tampered["codex_home"] / ".hook-trust"
+    leg_dir.mkdir(parents=True, exist_ok=True)
+    leg_file = legacy_trust_path(
+        tampered["cfg_path"], "planning-with-files@planning-with-files"
+    )
+    leg_file.write_text("sha256:oldlegacy\n", encoding="utf-8")
+    resp = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=tampered["codex_home"],
+        client=tampered["client"],
+        managed_plugins_only=True,
+        manifest_path=tampered["manifest"],
+        stage_checkout_fn=tampered["stage_fn"],
+    )
+    assert resp.rc == 1
+    assert resp.applied is False
+    assert resp.repaired_keys == []
+    assert resp.errors[0].code is CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED
+    assert leg_file.exists()
+    assert "trusted_hash" not in tampered["cfg_path"].read_text(encoding="utf-8")
+
+    # 2. Undeclared plugin, unpinned manifest, live ref/source mismatch, cache symlink, bad receipt, checkout fail.
+    rejected_cases: list[tuple[str, dict[str, Any]]] = [
+        ("undeclared", {"manifest_plugins": []}),
+        ("unpinned", {"pin_sha": ""}),
+        ("ref-mismatch", {"config_ref": "b" * 40}),
+        (
+            "source-mismatch",
+            {"config_source": "https://github.com/evil/planning-with-files.git"},
+        ),
+        ("cache-symlink", {"add_cache_symlink": True}),
+        ("receipt-mismatch", {"receipt_revision": "c" * 40}),
+        ("checkout-fail", {"stage_error": "offline"}),
+    ]
+    for label, kwargs in rejected_cases:
+        case = _setup_pinned_plugin_case(tmp_path / label, **kwargs)
+        bad = repair_hook_trust(
+            cwd=tmp_path,
+            codex_home=case["codex_home"],
+            client=case["client"],
+            managed_plugins_only=True,
+            manifest_path=case["manifest"],
+            stage_checkout_fn=case["stage_fn"],
+        )
+        assert bad.rc == 1, label
+        assert bad.applied is False, label
+        assert bad.repaired_keys == [], label
+        assert (
+            bad.errors
+            and bad.errors[0].code is CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED
+        ), label
+
+    # 3. Cache path outside <codex_home>/plugins/cache/<mkt>/<plugin>/ fails closed.
+    outside = _setup_pinned_plugin_case(tmp_path / "outside")
+    outside["row"]["sourcePath"] = str(tmp_path / "stray" / "hooks" / "hooks.json")
+    (tmp_path / "stray" / "hooks").mkdir(parents=True)
+    (tmp_path / "stray" / "hooks" / "hooks.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "stray" / ".codex-plugin").mkdir()
+    (tmp_path / "stray" / ".codex-plugin" / "plugin.json").write_text(
+        "{}", encoding="utf-8"
+    )
+    bad_outside = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=outside["codex_home"],
+        client=outside["client"],
+        managed_plugins_only=True,
+        manifest_path=outside["manifest"],
+        stage_checkout_fn=outside["stage_fn"],
+    )
+    assert bad_outside.rc == 1 and bad_outside.repaired_keys == []
+
+
+def test_managed_plugins_only_mixed_verified_and_tampered_keeps_error(
+    tmp_path: Path,
+) -> None:
+    case = _setup_pinned_plugin_case(tmp_path)
+    other_cache = case["codex_home"] / "plugins" / "cache" / "other" / "other" / "1.0.0"
+    _write_fake_plugin(other_cache, version="1.0.0")
+    other_key = "other@other:hooks/hooks.json:stop:0:0"
+    other_row = {
+        "source": "plugin",
+        "key": other_key,
+        "pluginId": "other@other",
+        "sourcePath": str(other_cache / "hooks" / "hooks.json"),
+        "eventName": "Stop",
+        "trustStatus": "untrusted",
+        "currentHash": "sha256:evil/sha256:evilbundle",
+    }
+    case["client"]._hooks_rows.append(other_row)
+    resp = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=case["codex_home"],
+        client=case["client"],
+        managed_plugins_only=True,
+        manifest_path=case["manifest"],
+        stage_checkout_fn=case["stage_fn"],
+    )
+    assert resp.applied is True
+    assert resp.repaired_keys == [case["hook_key"]]
+    assert resp.rc == 1
+    assert any(
+        e.code is CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED for e in resp.errors
+    )
+    cfg = tomllib.loads(case["cfg_path"].read_text(encoding="utf-8"))
+    assert case["hook_key"] in cfg["hooks"]["state"]
+    assert other_key not in cfg["hooks"]["state"]
+
+
+def test_managed_plugins_only_skips_checkout_when_already_trusted(
+    tmp_path: Path,
+) -> None:
+    case = _setup_pinned_plugin_case(tmp_path)
+    case["row"]["trustStatus"] = "trusted"
+    case["cfg_path"].write_text(
+        case["cfg_path"].read_text(encoding="utf-8")
+        + f'\n[hooks.state."{case["hook_key"]}"]\n'
+        'trusted_hash = "sha256:decl123"\n'
+        'trusted_content_hash = "sha256:bundle123"\n',
+        encoding="utf-8",
+    )
+    resp = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=case["codex_home"],
+        client=case["client"],
+        managed_plugins_only=True,
+        manifest_path=case["manifest"],
+        stage_checkout_fn=case["stage_fn"],
+    )
+    assert resp.rc == 0
+    assert case["stage_calls"] == []
+
+
+def test_cli_managed_plugins_only_requires_repair_and_prints_repaired_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from codex_trust import cli
+    from dotfiles_py.generated.codex_trust_schema import CodexTrustResponse
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["hook-trust", "--managed-plugins-only"])
+    assert exc.value.code == 2
+    assert "--managed-plugins-only needs --repair" in capsys.readouterr().err
+
+    resp = CodexTrustResponse.model_validate(
+        {
+            "command": "hook-trust",
+            "rc": 0,
+            "codex_home": str(tmp_path),
+            "cwd": str(tmp_path),
+            "repaired_keys": [
+                "planning-with-files@planning-with-files:hooks/hooks.json:stop:0:0"
+            ],
+            "applied": True,
+            "timestamp": "20261203T010101.000000000Z",
+            "timestamp_unix_ns": 0,
+            "errors": [],
+            "returns": [],
+        }
+    )
+    monkeypatch.setattr(cli, "_configure_logging", lambda **_kwargs: None)
+    seen_kwargs: dict[str, Any] = {}
+
+    def fake_repair(**kwargs: Any) -> CodexTrustResponse:
+        seen_kwargs.update(kwargs)
+        return resp
+
+    monkeypatch.setattr(cli, "repair_hook_trust", fake_repair)
+    monkeypatch.setattr(cli, "_restart_stale", lambda r: r)
+    with pytest.raises(SystemExit) as ok_exc:
+        cli.main(["hook-trust", "--repair", "--managed-plugins-only"])
+    assert ok_exc.value.code == 0
+    assert seen_kwargs.get("managed_plugins_only") is True
+    out = capsys.readouterr().out
+    assert (
+        "[repaired] planning-with-files@planning-with-files:hooks/hooks.json:stop:0:0"
+        in out
+    )

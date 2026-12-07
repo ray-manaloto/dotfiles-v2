@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import runpy
 import subprocess
 import sys
+from pathlib import Path
 
 from test_container_up_preflight import REPO_ROOT
 
@@ -174,13 +176,13 @@ def test_probe_with_no_files_at_all_still_demands_the_expected_servers(
     assert json.loads(out) == {"state": "ok", "needs": [CODERABBIT, GRAPHIFY]}
 
 
-def test_probe_bare_signed_name_clears_its_plugin_form(tmp_path) -> None:
+def test_probe_bare_signed_name_does_not_clear_its_plugin_form(tmp_path) -> None:
     both = {
         f"{n}|h": {"serverName": n, "accessToken": FAKE_TOKEN}
         for n in ("coderabbit", "graphify")
     }
     out = _probe(tmp_path, {"mcpOAuth": both}, None)
-    assert json.loads(out) == {"state": "ok", "needs": []}
+    assert json.loads(out) == {"state": "ok", "needs": [CODERABBIT, GRAPHIFY]}
 
 
 def test_probe_same_tail_under_another_plugin_does_not_hide_the_expected_server(
@@ -299,3 +301,74 @@ def test_invalid_utf8_from_a_guest_is_decoded_not_raised() -> None:
     text = DOCTOR["output"](["printf", "\\377needs"])
     assert isinstance(text, str)
     assert judge(text, "ray-manaloto/x")
+
+
+# altitude-ok: verifies the task executable itself parses and runs under Python < 3.14
+def test_script_parses_and_runs_under_python_pre_314() -> None:
+    script = REPO_ROOT / "tasks/doctor/guest-mcp-auth"
+    ast.parse(script.read_text(encoding="utf-8"), str(script), feature_version=(3, 9))
+    py39 = Path("/usr/bin/python3")
+    if py39.is_file():
+        proc = subprocess.run(
+            [str(py39), "-I", "-B", str(script), "--guest", ""],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 2, proc.stderr
+        assert "--guest needs a value" in proc.stdout
+
+
+def test_owner_step_includes_non_default_host_and_omits_pc() -> None:
+    step_pc = owner_step(CODERABBIT, "ray-manaloto/shipkit", host="pc")
+    assert "--host" not in step_pc
+    assert "--project ray-manaloto/shipkit" in step_pc
+
+    step_alt = owner_step(CODERABBIT, "ray-manaloto/shipkit", host="alternate")
+    assert "--host alternate --project ray-manaloto/shipkit" in step_alt
+
+    problems = judge(_report(CODERABBIT), "ray-manaloto/shipkit", host="alternate")
+    assert len(problems) == 1
+    assert "--host alternate --project ray-manaloto/shipkit" in problems[0]
+
+    for bad_host in ("", "pc; rm -rf /", "-oProxyCommand=x", "host name"):
+        bad = owner_step(CODERABBIT, "ray-manaloto/shipkit", host=bad_host)
+        assert "--project" not in bad and "/mcp" in bad
+        assert "rm -rf" not in bad and "ProxyCommand" not in bad
+
+
+def test_invalid_or_empty_host_is_an_error_before_ssh(monkeypatch, capsys) -> None:
+    def no_ssh(*_args, **_kwargs):
+        raise AssertionError("ssh must not run")
+
+    monkeypatch.setitem(DOCTOR["main"].__globals__, "output", no_ssh)
+    for argv in (
+        ["--host", ""],
+        ["--host", "  "],
+        ["--host"],
+        ["--host=-oProxyCommand=id"],
+        ["--host", "a;b"],
+    ):
+        assert DOCTOR["main"](argv) == 2, argv
+        assert "--host" in capsys.readouterr().out
+
+
+def test_main_passes_selected_host_to_inventory_probe_and_owner_step(
+    monkeypatch, capsys
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_output(command: list[str], timeout: int = 30) -> str:
+        _ = timeout
+        seen.append(command)
+        if len(seen) == 1:
+            return "proj-shipkit\tray-manaloto/shipkit\n"
+        return _report(CODERABBIT)
+
+    monkeypatch.setitem(DOCTOR["main"].__globals__, "output", fake_output)
+    rc = DOCTOR["main"](["--host", "alternate", "--guest", "proj-shipkit"])
+    assert rc == 1
+    assert len(seen) == 2
+    for cmd in seen:
+        assert cmd[cmd.index("--") + 1] == "alternate", cmd
+    assert "--host alternate --project ray-manaloto/shipkit" in capsys.readouterr().out

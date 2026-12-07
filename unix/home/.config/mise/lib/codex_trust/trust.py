@@ -46,6 +46,8 @@ from dotfiles_py.generated.codex_trust_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from plugins_update import surface
+from reviewer_plugins import load_manifest, repo_key, split_ref
 
 _LOG = get_logger(__name__)
 
@@ -62,6 +64,11 @@ _CATALOG_PATHS = (
 _PLUGIN_ROOT_VAR_RE = re.compile(
     r"(?:\$\{?(?:PLUGIN_ROOT|CLAUDE_PLUGIN_ROOT)(?::-[^}]*)?\}?/([^\s\"']+))"
 )
+_MANAGED_MANIFEST = (
+    Path(__file__).resolve().parents[2] / "assets" / "reviewer-plugins.json"
+)
+_CODEX_INSTALL_ARTIFACT = ".codex-marketplace-install.json"
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 def _decl_hash_from_current(current_hash: str) -> str:
@@ -451,16 +458,24 @@ def repair_hook_trust(
     client: Any = None,
     ps_runner: PsRunner | None = None,
     trust_managed_user_hooks: bool = False,
+    managed_plugins_only: bool = False,
+    manifest_path: Path | None = None,
+    stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
 ) -> CodexTrustResponse:
     """Repair modified/untrusted/unmigrated plugin hook states and prune orphaned entries.
 
     `trust_managed_user_hooks` also records trust for the repo-managed user hooks (dcg, heredoc hint, learn)
     in `hooks.json`. Guest bootstrap sets it: no human is there to approve them in Codex /hooks, and the
     commands are exactly the dotfiles-declared ones. The host repair leaves user hooks to /hooks.
+    `managed_plugins_only` limits automatic plugin repairs to plugins declared in `reviewer-plugins.json`
+    whose installed cache tree matches the marketplace's pinned 40-char commit byte-for-byte.
     """
     return _run_hook_trust(
         repair=True,
         trust_managed_user_hooks=trust_managed_user_hooks,
+        managed_plugins_only=managed_plugins_only,
+        manifest_path=manifest_path,
+        stage_checkout_fn=stage_checkout_fn,
         cwd=cwd or Path.cwd(),
         codex_home=codex_home,
         client=client,
@@ -610,6 +625,169 @@ def _declared_user_hook_commands() -> frozenset[str]:
     return frozenset(commands)
 
 
+def _load_managed_codex_spec(
+    manifest_path: Path | None = None,
+) -> tuple[frozenset[str], dict[str, str]] | None:
+    """Return `(declared_plugins, declared_marketplaces)` from reviewer-plugins.json, or None on error."""
+    path = manifest_path or _MANAGED_MANIFEST
+    try:
+        manifest = load_manifest(path)
+    except OSError, ValueError:
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    codex = manifest.get("codex")
+    if not isinstance(codex, dict):
+        return None
+    raw_plugins = codex.get("plugins")
+    raw_mkts = codex.get("marketplaces")
+    if not isinstance(raw_plugins, list) or not isinstance(raw_mkts, dict):
+        return None
+    plugins = frozenset(p for p in raw_plugins if isinstance(p, str))
+    mkts = {
+        str(k): str(v)
+        for k, v in raw_mkts.items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+    return plugins, mkts
+
+
+def _verify_managed_plugin_pin(
+    plugin_id: str,
+    plugin_root: Path | None,
+    cfg: dict[str, Any],
+    managed: tuple[frozenset[str], dict[str, str]] | None,
+    resolved_home: Path,
+    *,
+    stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
+) -> tuple[bool, str]:
+    """Verify an installed plugin matches its declared, commit-pinned tree in reviewer-plugins.json."""
+    if managed is None:
+        return False, "cannot read managed reviewer-plugins.json"
+    declared_plugins, declared_mkts = managed
+    if not plugin_id or plugin_id not in declared_plugins:
+        return (
+            False,
+            f"{plugin_id or 'unknown'} is not declared in reviewer-plugins.json",
+        )
+    plugin_name, sep, marketplace = plugin_id.partition("@")
+    if not sep:
+        return False, f"invalid plugin id {plugin_id!r}"
+    try:
+        _validate_ident(plugin_name, "plugin name")
+        _validate_ident(marketplace, "marketplace name")
+    except CodexRpcError:
+        return False, f"invalid plugin id {plugin_id!r}"
+    raw_spec = declared_mkts.get(marketplace)
+    if not raw_spec:
+        return (
+            False,
+            f"marketplace {marketplace!r} is not declared in reviewer-plugins.json",
+        )
+    declared_source, pin_sha = split_ref(raw_spec)
+    if not pin_sha:
+        return (
+            False,
+            f"marketplace {marketplace!r} has no 40-char commit pin in reviewer-plugins.json",
+        )
+    declared_repo = repo_key(declared_source)
+    if not _GITHUB_REPO_RE.fullmatch(declared_repo):
+        return (
+            False,
+            f"marketplace {marketplace!r} has unsupported source {declared_source!r}",
+        )
+
+    mkts = cfg.get("marketplaces")
+    mkt_cfg = mkts.get(marketplace) if isinstance(mkts, dict) else None
+    if not isinstance(mkt_cfg, dict):
+        return (
+            False,
+            f"marketplace {marketplace!r} missing from {resolved_home / 'config.toml'}",
+        )
+    live_source = str(mkt_cfg.get("source") or "")
+    live_ref = str(mkt_cfg.get("ref") or "").strip().lower()
+    if repo_key(live_source) != declared_repo or live_ref != pin_sha:
+        return (
+            False,
+            f"live marketplace {marketplace!r} does not match pinned {declared_repo}@{pin_sha[:12]}",
+        )
+
+    if plugin_root is None or plugin_root.is_symlink() or not plugin_root.is_dir():
+        return False, "plugin cache directory missing or is a symlink"
+    expected_cache_base = (
+        resolved_home / "plugins" / "cache" / marketplace / plugin_name
+    ).resolve(strict=False)
+    try:
+        root_resolved = plugin_root.resolve(strict=True)
+        rel_cache = root_resolved.relative_to(expected_cache_base)
+    except OSError, ValueError:
+        return False, "plugin path is outside the expected Codex plugin cache"
+    if len(rel_cache.parts) != 1 or rel_cache.parts[0].startswith("."):
+        return (
+            False,
+            "plugin path is not a direct version directory in the Codex plugin cache",
+        )
+    if (plugin_root / ".git").is_symlink():
+        return False, "symlinked .git in installed plugin"
+
+    receipt = plugin_root / _CODEX_INSTALL_ARTIFACT
+    if receipt.is_symlink():
+        return False, f"symlinked {_CODEX_INSTALL_ARTIFACT} in installed plugin"
+    if receipt.exists():
+        if not receipt.is_file():
+            return False, f"non-file {_CODEX_INSTALL_ARTIFACT} in installed plugin"
+        try:
+            receipt_data = orjson.loads(receipt.read_bytes())
+        except OSError, ValueError:
+            return False, f"unreadable {_CODEX_INSTALL_ARTIFACT} in installed plugin"
+        if not isinstance(receipt_data, dict):
+            return False, f"invalid {_CODEX_INSTALL_ARTIFACT} in installed plugin"
+        raw_rev = receipt_data.get("revision")
+        if raw_rev is not None and (
+            not isinstance(raw_rev, str) or raw_rev.strip().lower() != pin_sha
+        ):
+            return (
+                False,
+                f"install receipt revision does not match pinned {pin_sha[:12]}",
+            )
+        raw_src = receipt_data.get("source")
+        if raw_src is not None and (
+            not isinstance(raw_src, str) or repo_key(raw_src) != declared_repo
+        ):
+            return False, f"install receipt source does not match {declared_repo}"
+
+    checkout_fn = stage_checkout_fn or _checkout_pinned_plugin_source
+    with tempfile.TemporaryDirectory(prefix="codex-trust-pin-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        stage_checkout = tmp_dir / "checkout"
+        clean_src = tmp_dir / "clean"
+        try:
+            src_root, _ = checkout_fn(
+                f"https://github.com/{declared_repo}.git",
+                pin_sha,
+                stage_checkout,
+                plugin_name,
+            )
+            _copy_clean_bundle(src_root, clean_src)
+            pinned_tree = surface.read_tree(clean_src)
+            installed_tree = surface.read_tree(
+                plugin_root,
+                skip_root=(_CODEX_INSTALL_ARTIFACT,),
+                runtime_pycache=True,
+            )
+        except (CodexRpcError, OSError, surface.TreeTooLarge, ValueError) as exc:
+            return False, f"pin verification failed: {exc}"
+    diffs = surface.strict_diff(pinned_tree, installed_tree)
+    if diffs:
+        sample = ", ".join(f"{path} ({kind})" for path, kind in diffs[:3])
+        more = f" (+{len(diffs) - 3} more)" if len(diffs) > 3 else ""
+        return (
+            False,
+            f"installed bundle differs from pinned {pin_sha[:12]} ({sample}{more})",
+        )
+    return True, ""
+
+
 def _run_hook_trust(
     *,
     repair: bool,
@@ -618,6 +796,9 @@ def _run_hook_trust(
     client: Any,
     ps_runner: PsRunner | None = None,
     trust_managed_user_hooks: bool = False,
+    managed_plugins_only: bool = False,
+    manifest_path: Path | None = None,
+    stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
 ) -> CodexTrustResponse:
     ts, ns = now_ns_pair()
     resolved_home = (codex_home or default_codex_home()).resolve(strict=False)
@@ -716,6 +897,13 @@ def _run_hook_trust(
     upserts: dict[str, tuple[str, str | None]] = {}
     legacy_paths_to_clean: list[tuple[Path, str]] = []
     unmigrated_plugins: set[str] = set()
+    unapproved_plugins: set[str] = set()
+    managed_spec = (
+        _load_managed_codex_spec(manifest_path)
+        if (repair and managed_plugins_only)
+        else None
+    )
+    pin_cache: dict[tuple[str, Path | None], tuple[bool, str]] = {}
 
     for row in live_hooks:
         if not isinstance(row, dict):
@@ -824,7 +1012,30 @@ def _run_hook_trust(
                     legacy_paths_to_clean.append((leg, plugin_id))
 
         if needs_repair and current_hash:
-            upserts[key] = (_decl_hash_from_current(current_hash), expected_bundle)
+            approved_for_repair = repair
+            if repair and managed_plugins_only:
+                cache_key = (plugin_id, plugin_root)
+                if cache_key not in pin_cache:
+                    pin_cache[cache_key] = _verify_managed_plugin_pin(
+                        plugin_id,
+                        plugin_root,
+                        cfg,
+                        managed_spec,
+                        resolved_home,
+                        stage_checkout_fn=stage_checkout_fn,
+                    )
+                pin_ok, reason = pin_cache[cache_key]
+                if not pin_ok:
+                    approved_for_repair = False
+                    if plugin_id:
+                        unapproved_plugins.add(plugin_id)
+                    findings[-1] = findings[-1].model_copy(
+                        update={
+                            "issue": f"{findings[-1].issue} (left for explicit review: {reason})"
+                        }
+                    )
+            if approved_for_repair:
+                upserts[key] = (_decl_hash_from_current(current_hash), expected_bundle)
 
     # Detect orphaned plugin keys in [hooks.state.*] absent from live hooks/list
     for skey, sval in sorted(state_tbl.items()):
@@ -851,42 +1062,22 @@ def _run_hook_trust(
             )
         )
 
-    legacy_drift_paths = sorted({p for p, _ in legacy_paths_to_clean})
+    legacy_by_path: dict[Path, set[str]] = {}
+    for leg_path, pid in legacy_paths_to_clean:
+        legacy_by_path.setdefault(leg_path, set()).add(pid)
+    legacy_drift_paths = sorted(legacy_by_path)
     # Drift is blocking only while a sibling hook of that plugin still lacks a modern
     # trusted_content_hash; with every sibling migrated the legacy baseline is inert.
     blocking_legacy_paths = sorted(
         {p for p, pid in legacy_paths_to_clean if pid in unmigrated_plugins}
     )
     for leg_path in legacy_drift_paths:
-        if repair:
+        if repair and (
+            not managed_plugins_only
+            or not (legacy_by_path[leg_path] & unapproved_plugins)
+        ):
             leg_path.unlink(missing_ok=True)
             legacy_baselines_pruned.append(str(leg_path))
-
-    if any(
-        not f.advisory
-        and f.status in {CodexHookStatus.MODIFIED, CodexHookStatus.UNTRUSTED}
-        for f in findings
-    ):
-        errors.append(
-            CodexTrustErrorEntry(
-                code=CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED,
-                message="One or more Codex hooks are modified or untrusted.",
-            )
-        )
-    if unmigrated_keys:
-        errors.append(
-            CodexTrustErrorEntry(
-                code=CodexTrustErrorCode.ERR_UNMIGRATED_STATE,
-                message=f"{len(unmigrated_keys)} plugin hook state entry(s) lack trusted_content_hash.",
-            )
-        )
-    if blocking_legacy_paths and not repair:
-        errors.append(
-            CodexTrustErrorEntry(
-                code=CodexTrustErrorCode.ERR_LEGACY_BASELINE_DRIFT,
-                message=f"{len(blocking_legacy_paths)} legacy .hook-trust baseline file(s) drift from the current bundle hash while sibling hooks lack trusted_content_hash; run `mise run codex:hook-trust --repair`.",
-            )
-        )
 
     applied = False
     if repair and (upserts or orphaned_keys or legacy_baselines_pruned):
@@ -901,13 +1092,6 @@ def _run_hook_trust(
             repaired_keys = sorted(upserts)
             pruned_orphans = sorted(orphaned_keys)
             applied = True
-            errors = []
-            returns = [
-                CodexTrustReturnEntry(
-                    code=CodexTrustReturnCode.RET_REPAIRED,
-                    message=f"Repaired {len(repaired_keys)} hook(s), pruned {len(pruned_orphans)} orphan(s), and cleaned {len(legacy_baselines_pruned)} legacy baseline(s).",
-                )
-            ]
         except (CodexRpcError, OSError, ValueError) as exc:
             return CodexTrustResponse(
                 command=CodexTrustCommand.HOOK_TRUST,
@@ -933,29 +1117,74 @@ def _run_hook_trust(
                     )
                 ],
             )
-    elif repair:
-        returns = [
-            CodexTrustReturnEntry(
-                code=CodexTrustReturnCode.RET_NO_CHANGES,
-                message="All plugin hooks are already trusted and migrated.",
+
+    repaired_set = set(repaired_keys)
+    pruned_leg_set = set(legacy_baselines_pruned)
+    remaining_findings = [f for f in findings if f.key not in repaired_set]
+    remaining_unmigrated = [
+        f for f in remaining_findings if f.status is CodexHookStatus.UNMIGRATED
+    ]
+    remaining_blocking_legacy = [
+        p for p in blocking_legacy_paths if str(p) not in pruned_leg_set
+    ]
+
+    if any(
+        not f.advisory
+        and f.status in {CodexHookStatus.MODIFIED, CodexHookStatus.UNTRUSTED}
+        for f in remaining_findings
+    ):
+        errors.append(
+            CodexTrustErrorEntry(
+                code=CodexTrustErrorCode.ERR_UNTRUSTED_OR_MODIFIED,
+                message="One or more Codex hooks are modified or untrusted.",
             )
-        ]
-    elif errors:
-        returns = [
+        )
+    if remaining_unmigrated:
+        errors.append(
+            CodexTrustErrorEntry(
+                code=CodexTrustErrorCode.ERR_UNMIGRATED_STATE,
+                message=f"{len(remaining_unmigrated)} plugin hook state entry(s) lack trusted_content_hash.",
+            )
+        )
+    if remaining_blocking_legacy:
+        errors.append(
+            CodexTrustErrorEntry(
+                code=CodexTrustErrorCode.ERR_LEGACY_BASELINE_DRIFT,
+                message=f"{len(remaining_blocking_legacy)} legacy .hook-trust baseline file(s) drift from the current bundle hash while sibling hooks lack trusted_content_hash; run `mise run codex:hook-trust --repair`.",
+            )
+        )
+
+    if applied:
+        returns.append(
+            CodexTrustReturnEntry(
+                code=CodexTrustReturnCode.RET_REPAIRED,
+                message=f"Repaired {len(repaired_keys)} hook(s), pruned {len(pruned_orphans)} orphan(s), and cleaned {len(legacy_baselines_pruned)} legacy baseline(s).",
+            )
+        )
+    if errors:
+        returns.append(
             CodexTrustReturnEntry(
                 code=CodexTrustReturnCode.RET_FAILED,
-                message=f"Found {sum(not f.advisory for f in findings)} blocking hook issue(s) and {len(legacy_drift_paths)} legacy baseline drift(s).",
+                message=f"Found {sum(not f.advisory for f in remaining_findings)} blocking hook issue(s) and {len(remaining_blocking_legacy)} legacy baseline drift(s).",
             )
-        ]
-    else:
-        returns = [
-            CodexTrustReturnEntry(
-                code=CodexTrustReturnCode.RET_OK,
-                message="Enabled repo-managed and plugin hook trust passed.",
-            )
-        ]
+        )
+    elif not applied:
+        if repair:
+            returns = [
+                CodexTrustReturnEntry(
+                    code=CodexTrustReturnCode.RET_NO_CHANGES,
+                    message="All plugin hooks are already trusted and migrated.",
+                )
+            ]
+        else:
+            returns = [
+                CodexTrustReturnEntry(
+                    code=CodexTrustReturnCode.RET_OK,
+                    message="Enabled repo-managed and plugin hook trust passed.",
+                )
+            ]
 
-    rc = int(bool(errors) and not applied)
+    rc = int(bool(errors))
     trust_changed = applied and bool(
         repaired_keys or pruned_orphans or legacy_baselines_pruned
     )

@@ -169,19 +169,16 @@ bootstrap_phase2() {
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir for agy and Codex (harness-trust).
 		mise -E container,linux -C "${HOME}" run -q host:trust </dev/null
-		# Trust the managed Codex plugin hooks the host trusts (plugin hooks only; guest-harness-trust gates it).
-		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair </dev/null >/dev/null ||
-			echo "container:sync: WARN codex:hook-trust --repair failed; guest-harness-trust will report it" >&2
 		# Create and check SCCACHE_DIR on the mounted /build volume; refs older than the task skip it.
 		if [ -f /workspace/tasks/container/sccache-cache ] &&
 			! mise -E container,linux -C /workspace run -q container:sccache-cache </dev/null; then
 			echo "container:sync: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
-		# A guest has no human to approve hooks in Codex /hooks: trust the pinned plugin hooks and the
-		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flag.
-		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --trust-managed-user-hooks </dev/null ||
-			echo "WARN  codex:hook-trust --repair failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
+		# A guest has no human to approve hooks in Codex /hooks: trust only managed pinned plugin hooks and the
+		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flags.
+		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only --trust-managed-user-hooks </dev/null ||
+			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
 }

@@ -78,7 +78,7 @@ fi
 # MCP servers (coderabbit, graphify) log in per guest too: the host's token never reaches a guest. Print each
 # one still needing it as an owner step, loudly, before the session starts; the agent still launches without them.
 if [[ ${target} == pc && ${project} != dotfiles-v2 ]]; then
-	mcp_report="$(mise run -q doctor:guest-mcp-auth --guest "proj-${repo}" 2>&1 || true)"
+	mcp_report="$(mise run -q doctor:guest-mcp-auth --host "${host}" --guest "proj-${repo}" </dev/null 2>&1 || true)"
 	if [[ ${mcp_report} == *" needs login: "* ]]; then
 		printf '%s\n' "${mcp_report}" >&2
 		printf '%s\n' "container:rc: OWNER STEP - run the login line(s) above, once per server (human only; the doctor check guest-mcp-auth fails until done)." >&2

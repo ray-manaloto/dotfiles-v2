@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Prove a ref's managed config gives a project guest a first Claude launch with no interstitial prompt (scratch HOME, env -i, nothing live is touched)"
+#MISE description="Prove a ref's managed config gives a project guest a first Claude launch with no interstitial prompt (scratch HOME, env -i, guest home state untouched)"
 #USAGE flag "-p --project <project>" default="ray-manaloto/cpp-core" help="ray-manaloto/<repo> for its project guest proj-<repo> on pc"
 #USAGE flag "--ref <ref>" default="HEAD" help="Commit in HEAD's history whose unix/home is applied in the scratch HOME (origin/main shows the red state)"
 #USAGE flag "--keep" help="Keep the guest's private scratch dir (printed as SCRATCH_LEFT) instead of removing it on exit"

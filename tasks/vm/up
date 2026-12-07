@@ -238,9 +238,9 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout once for agy, Codex and Claude Code (vm:sync does the same).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
-# Trust the managed Codex plugin hooks (D37, D103: same step on every target; plugin hooks only, warn-only).
-/usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair </dev/null >/dev/null ||
-	echo "vm:up: WARN codex:hook-trust --repair failed; the codex-hook-trust check will report it" >&2
+# Trust managed pinned Codex plugin hooks only (D37, D103); leave other modified/untrusted hooks for explicit review.
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
+	echo "vm:up: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
 /usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # MISE description="Fail when a project guest has an OAuth MCP server (coderabbit, graphify) with no completed login, and print the exact owner step"
 # USAGE flag "--guest <guest>" help="Check one guest (proj-<repo>) instead of every registered project guest"
+# USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 """Fail when a project guest's MCP servers still need the owner's login (owner ruling 2026-12-06: per-guest login).
 
 Why a guest needs its own login. The host keeps a plugin MCP server's OAuth token in its own credential store
@@ -15,6 +16,8 @@ access token, and prints the one-liner that finishes it. It prints server names 
 token, and only reads the two files. The login itself stays the one human step.
 """
 
+from __future__ import annotations
+
 import json
 import re
 import shlex
@@ -23,6 +26,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+# Named tuple: ruff targets py315 and rewrites `except (A, B):` to 3.14-only `except A, B:`,
+# which fails to parse when invoked under a system python3 < 3.14 (same pattern as dotfiles-sanctioned).
+PARSE_ERRORS = (ValueError, RecursionError)
 
 # Only enumerate registration metadata. Never open the mounted lease.
 INVENTORY = """
@@ -42,8 +48,8 @@ EXPECTED = ("plugin:coderabbit:coderabbit", "plugin:graphify:graphify")
 
 # Runs in the guest. Prints one JSON object, {"state": "ok", "needs": [<server>, ...]} or {"state": "unreadable"};
 # server names only (the credentials file is read for key names and whether a token exists, never printed).
-# The credentials file is the authority: a server is signed in when any mcpOAuth entry for it holds a nonblank
-# string access token, whatever the cache says (a signed bare name such as `graphify` also clears its plugin form); the cache only adds servers Claude flagged that are not in EXPECTED.
+# The credentials file is the authority: a server is signed in when any mcpOAuth entry for its exact name holds a
+# nonblank string access token, whatever the cache says; the cache only adds servers Claude flagged that are not in EXPECTED.
 GUEST_PROBE = r"""
 import json, os, sys
 EXPECTED = __EXPECTED__
@@ -69,8 +75,7 @@ try:
         # Only a nonblank string is a login; any other shape is malformed and still needs one.
         if isinstance(token, str) and token.strip():
             signed.add(str(name))
-    bare = {name for name in signed if ':' not in name}
-    needs = sorted(n for n in flagged if n not in signed and n.rsplit(':', 1)[-1] not in bare)
+    needs = sorted(n for n in flagged if n not in signed)
     print(json.dumps({'state': 'ok', 'needs': needs}))
 except Exception:
     print(json.dumps({'state': 'unreadable'}))
@@ -98,12 +103,12 @@ def output(command: list[str], timeout: int = 30) -> str:
     ).stdout
 
 
-def judge(report: str, project: str | None = None) -> list[str]:
+def judge(report: str, project: str | None = None, host: str = "pc") -> list[str]:
     """Return the problems a probe report shows; an empty list means no MCP server needs the owner's login."""
     # One JSON object, so a server name can never forge a record; each decoded name is validated whole.
     try:
         data = json.loads(report)
-    except ValueError, RecursionError:
+    except PARSE_ERRORS:
         data = None
     needs = data.get("needs") if isinstance(data, dict) else None
     if (
@@ -120,7 +125,9 @@ def judge(report: str, project: str | None = None) -> list[str]:
                 f"an MCP server with an unexpected name needs login: {ODD_NAME}"
             )
             continue
-        problems.append(f"{server} needs login: {owner_step(server, project)}")
+        problems.append(
+            f"{server} needs login: {owner_step(server, project, host=host)}"
+        )
     return problems
 
 
@@ -133,6 +140,7 @@ ODD_NAME = "run /mcp inside the guest's Claude"
 # printed step takes only the form container:shell accepts (lowercased, as it lowercases).
 PROJECT = re.compile(r"ray-manaloto/[a-z0-9][a-z0-9-]*")
 GUEST = re.compile(r"proj-[a-z0-9][a-z0-9-]*")
+HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def usable_project(guest: str, project: str | None) -> str | None:
@@ -145,7 +153,7 @@ def usable_project(guest: str, project: str | None) -> str | None:
     return project if guest == f"proj-{project.split('/', 1)[1]}" else None
 
 
-def owner_step(server: str, project: str | None) -> str:
+def owner_step(server: str, project: str | None, host: str = "pc") -> str:
     """The exact one-liner the owner runs, in the guest, for one server (a human-only OAuth step).
 
     `project` is the guest's registered `owner/repo`, never rebuilt from the guest name; without a usable one the
@@ -154,8 +162,13 @@ def owner_step(server: str, project: str | None) -> str:
         return f"unexpected server name; {ODD_NAME}"
     if not project or not PROJECT.fullmatch(project):
         return f"registered project unknown; {ODD_NAME}"
+    if not HOST.fullmatch(host):
+        return f"unexpected host; {ODD_NAME}"
     login = f"{UNSET} {LOGIN.replace('SERVER', server)}"
-    return f"mise run container:shell --project {project} {shlex.quote(login)}"
+    host_flag = f"--host {shlex.quote(host)} " if host != "pc" else ""
+    return (
+        f"mise run container:shell {host_flag}--project {project} {shlex.quote(login)}"
+    )
 
 
 def parse_inventory(text: str) -> dict[str, str | None]:
@@ -168,16 +181,22 @@ def parse_inventory(text: str) -> dict[str, str | None]:
     return guests
 
 
-def inspect_guest(name: str, project: str | None) -> tuple[str, list[str]]:
+def inspect_guest(
+    name: str, project: str | None, host: str = "pc"
+) -> tuple[str, list[str]]:
     command = [
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host,
         shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", probe_source()]),
     ]  # fmt: skip
     try:
-        return name, judge(output(command, timeout=60), usable_project(name, project))
+        return name, judge(
+            output(command, timeout=60),
+            usable_project(name, project),
+            host=host,
+        )
     except subprocess.CalledProcessError as error:
         if "No such container" in (error.stderr or ""):
-            return name, ["registered, but no container exists on pc"]
+            return name, [f"registered, but no container exists on {host}"]
         return name, [f"probe failed: exit {error.returncode}"]
     except PROBE_ERRORS as error:
         return name, [f"probe failed: {type(error).__name__}"]
@@ -188,38 +207,70 @@ def worker_count(guests: int) -> int:
     return max(1, min(4, guests))
 
 
-def main(argv: list[str]) -> int:
-    only = None
-    if "--guest" in argv:
-        index = argv.index("--guest") + 1
-        # An empty value is an error, never "every guest".
-        if index >= len(argv) or not argv[index].strip():
-            sys.stdout.write("--guest needs a value (proj-<repo>)\n")
+def _parse_args(argv: list[str]) -> tuple[str | None, str] | int:
+    only: str | None = None
+    host = "pc"
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--guest" or arg.startswith("--guest="):
+            if arg == "--guest":
+                index += 1
+                val = argv[index] if index < len(argv) else ""
+            else:
+                val = arg.split("=", 1)[1]
+            # An empty value is an error, never "every guest".
+            if not val.strip():
+                sys.stdout.write("--guest needs a value (proj-<repo>)\n")
+                return 2
+            only = val
+        elif arg == "--host" or arg.startswith("--host="):
+            if arg == "--host":
+                index += 1
+                val = argv[index] if index < len(argv) else ""
+            else:
+                val = arg.split("=", 1)[1]
+            if not val.strip() or not HOST.fullmatch(val):
+                sys.stdout.write(
+                    "--host needs a valid SSH host alias (letters, digits, '.', '_' or '-')\n"
+                )
+                return 2
+            host = val
+        else:
+            sys.stdout.write(f"unknown argument: {arg}\n")
             return 2
-        only = argv[index]
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+        index += 1
+    return only, host
+
+
+def main(argv: list[str]) -> int:
+    parsed = _parse_args(argv)
+    if isinstance(parsed, int):
+        return parsed
+    only, host = parsed
+    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host]
     try:
         registered = parse_inventory(
             output([*ssh, shlex.join(["sh", "-c", INVENTORY])])
         )
     except PROBE_ERRORS:
-        sys.stdout.write("pc registration inventory unavailable\n")
+        sys.stdout.write(f"{host} registration inventory unavailable\n")
         return 1
     guests = sorted(registered)
     if only:
         if only not in guests:
             sys.stdout.write(
-                f"{only} is not a registered project guest on pc; no verdict\n"
+                f"{only} is not a registered project guest on {host}; no verdict\n"
             )
             return 1
         guests = [only]
     if not guests:
-        sys.stdout.write("no registered project guests found on pc; no verdict\n")
+        sys.stdout.write(f"no registered project guests found on {host}; no verdict\n")
         return 1
     failed = 0
     with ThreadPoolExecutor(max_workers=worker_count(len(guests))) as pool:
         for name, problems in pool.map(
-            inspect_guest, guests, [registered[g] for g in guests]
+            inspect_guest, guests, [registered[g] for g in guests], [host] * len(guests)
         ):
             if problems:
                 sys.stdout.write(f"{name}:\n  " + "\n  ".join(problems) + "\n")

@@ -49,7 +49,7 @@ description = "Every project guest starts Claude and Codex unattended: Claude on
 os = "macos"
 run = "mise -C ../.. run doctor:guest-harness-trust"
 timeout = "6m"
-hint = "Resync the guest (`mise run container:sync --project ray-manaloto/<repo>`: it renders the onboarding flag and runs host:trust and codex:hook-trust --repair); an image older than the /project trust root needs `mise run container:up --project ray-manaloto/<repo>` (keeps volumes). Details: docs/project-containers.md."
+hint = "Resync the guest (`mise run container:sync --project ray-manaloto/<repo>`: it renders the onboarding flag and runs host:trust and codex:hook-trust --repair --managed-plugins-only --trust-managed-user-hooks); an image older than the /project trust root needs `mise run container:up --project ray-manaloto/<repo>` (keeps volumes). Details: docs/project-containers.md."
 
 [doctor.checks.guest-mcp-auth]
 description = "No project guest has an OAuth MCP server (coderabbit, graphify) without a completed login: the host's token never reaches a guest, so each guest logs in once (owner ruling 2026-12-06)"
