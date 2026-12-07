@@ -668,7 +668,7 @@ hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a secon
 [doctor.checks.agent-private-patterns]
 description = "In guests, ~/.config/agents/private-patterns.txt links to the delivered private-patterns, mode 600 and nonempty"
 run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do [ -d "$d" ] || continue; p="$HOME/.config/agents/private-patterns.txt"; m="$(stat -L -c %a "$p" 2>/dev/null || stat -L -f %Lp "$p" 2>/dev/null)"; if [ -L "$p" ] && [ "$(readlink "$p")" = "$d/private-patterns" ] && [ -s "$p" ] && [ "$m" = 600 ]; then exit 0; fi; echo "agent-private-patterns: ~/.config/agents/private-patterns.txt is not a nonempty mode-600 link to $d/private-patterns (mode ${m:-missing})" >&2; exit 1; done'''
-hint = "On the host serving this guest, run `mise run agents:secrets-write --only <guest> --force` (PRIVATE_PATTERNS_TXT in Doppler agent-containers/prd), then run container:sync for that container (it creates the link and replaces a stale one), or open a new shell in the guest (env.sh creates a missing link only). Move aside a regular file at that path first."
+hint = "On the host serving this guest, run `mise run agents:secrets-write --only <guest> --force` (PRIVATE_PATTERNS_TXT in Doppler agent-containers/prd), then, in a container, run container:sync (it creates the link and replaces a stale one; move aside a regular file at that path first); in the VM, move aside any other file or link at that path and open a new shell (env.sh creates a missing link only)."
 timeout = "15s"
 
 [settings]
