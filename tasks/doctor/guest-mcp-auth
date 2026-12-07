@@ -96,7 +96,7 @@ def judge(report: str, project: str | None = None) -> list[str]:
     # One JSON object, so a server name can never forge a record; each decoded name is validated whole.
     try:
         data = json.loads(report)
-    except ValueError:
+    except ValueError, RecursionError:
         data = None
     needs = data.get("needs") if isinstance(data, dict) else None
     if (

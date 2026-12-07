@@ -283,3 +283,11 @@ def test_malformed_report_shapes_fail_closed() -> None:
         assert judge(report, "ray-manaloto/x"), report
     problems = judge(json.dumps({"state": "ok", "needs": [7]}), "ray-manaloto/x")
     assert problems and "unexpected name" in problems[0]
+
+
+def test_deeply_nested_report_fails_closed_instead_of_crashing() -> None:
+    # A guest can print anything: nesting deep enough to exhaust the JSON decoder's recursion
+    # is one guest's fail-closed verdict, never a crash that loses every other guest's result.
+    hostile = "[" * 100_000 + "]" * 100_000
+    problems = judge(hostile, "ray-manaloto/x")
+    assert problems and "fail closed" in problems[0]

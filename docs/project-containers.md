@@ -222,7 +222,7 @@ the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
 stops at the theme picker, the trust prompt or the fullscreen upsell, or when the managed config fails to apply.
 `--ref origin/main` is the red run. The probe executes code inside the live guest (the guest script and the
 `--ref` config's tasks); the scratch HOME isolates home state but not the mounted volumes, so
-only trusted revisions run: the guest script always comes from this checkout's committed `HEAD` (read with `git
+only this checkout's own history runs (the same trust as running the task itself): the guest script always comes from this checkout's committed `HEAD` (read with `git
 show`, never the working tree), and `--ref` must be a commit already in `HEAD`'s history. The probe prints
 `driver=<sha> config=<sha>` so a red and a green run can be compared. A launch that exits with any status other than 0 or the capture timeout is red. Each run uploads its own archive (`mktemp` in the guest) and works in its own
 owner-only scratch dir (`umask 077`, `mktemp -d`); both are removed on exit, the scratch dir kept only with `--keep`,

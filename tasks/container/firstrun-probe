@@ -12,7 +12,7 @@
 # covers MCP; the autocompact offer needs a logged-in session). The login stays the human step. Exit 0 = both launches reached the REPL.
 # It executes code inside the LIVE guest: the driver script and the --ref config's tasks (mise dot apply,
 # host:trust). A scratch HOME keeps them off the guest's home state, but not off its mounted volumes or other
-# writable guest state, so only trusted revisions run: the driver is always this checkout's committed HEAD, and
+# writable guest state, so only this checkout's own history runs (the same trust as running this task): the driver is always this checkout's committed HEAD, and
 # --ref must be a commit already in HEAD's history (origin/main after a merge is).
 set -euo pipefail
 
@@ -38,7 +38,7 @@ config_sha="$(git rev-parse --verify --quiet "${ref}^{commit}")" || {
 	exit 1
 }
 git merge-base --is-ancestor "${config_sha}" "${driver_sha}" || {
-	echo "container:firstrun-probe: --ref ${config_sha} is not in the history of HEAD; only trusted revisions run in the live guest" >&2
+	echo "container:firstrun-probe: --ref ${config_sha} is not in the history of HEAD; only this checkout's own history runs in the live guest (fetch it if missing)" >&2
 	exit 1
 }
 driver_path=unix/home/.config/mise/assets/container/firstrun-probe-guest.sh
