@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -31,6 +32,10 @@ PROBE_ERRORS = (OSError, subprocess.SubprocessError)
 REPO = Path(__file__).resolve().parents[2]
 AGENTS_TOML = REPO / "unix/home/.config/fnox/agents.toml"
 WRITE = ("contents", "pull_requests")
+OVERALL_TIMEOUT_S = 180.0
+INVENTORY_TIMEOUT_S = 30.0
+PROBE_TIMEOUT_S = 90.0
+MAX_WORKERS = 16
 # Matches container guests (`dotfiles-v2` and `proj-*`, matching `guest-identity-env` and `ready_table.py`);
 # skips legacy non-container `*-agents` registrations (`cpp-core-agents`, `cpp-standard-agents`, `docker=none`).
 GUEST_NAME_RE = re.compile(r"^(?:dotfiles-v2|proj-[a-z0-9][a-z0-9-]*)$")
@@ -208,7 +213,7 @@ fi
 """
 
 
-def output(command: list[str], timeout: int = 60) -> str:
+def output(command: list[str], timeout: float = 60.0) -> str:
     return subprocess.run(
         command, capture_output=True, text=True, timeout=timeout, check=True
     ).stdout
@@ -218,7 +223,10 @@ def lease_write(repo: str, agents: dict) -> bool:
     """True when agents.toml has a lease for `repo` granting contents and pull_requests write."""
     name = repo.rsplit("/", 1)[-1]
     for lease in (agents.get("leases") or {}).values():
-        if not isinstance(lease, dict) or name not in (lease.get("repositories") or []):
+        if not isinstance(lease, dict):
+            continue
+        repos = lease.get("repositories")
+        if not isinstance(repos, list) or name not in repos:
             continue
         perms = lease.get("permissions") or {}
         if all(perms.get(key) == "write" for key in WRITE):
@@ -275,7 +283,16 @@ def judge(report: str, agents: dict) -> list[str]:
     return problems
 
 
-def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
+def inspect_guest(
+    name: str, agents: dict, deadline: float | None = None
+) -> tuple[str, list[str]]:
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return name, ["probe skipped: overall check deadline exceeded"]
+        probe_timeout = min(PROBE_TIMEOUT_S, remaining)
+    else:
+        probe_timeout = PROBE_TIMEOUT_S
     command = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
         shlex.join([
@@ -289,7 +306,7 @@ def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
         ]),
     ]  # fmt: skip
     try:
-        return name, judge(output(command, timeout=90), agents)
+        return name, judge(output(command, timeout=probe_timeout), agents)
     except subprocess.CalledProcessError as error:
         if "No such container" in (error.stderr or ""):
             return name, [
@@ -306,9 +323,13 @@ def main() -> int:
     except (OSError, tomllib.TOMLDecodeError) as error:
         sys.stdout.write(f"cannot read {AGENTS_TOML.name}: {type(error).__name__}\n")
         return 1
+    deadline = time.monotonic() + OVERALL_TIMEOUT_S
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
     try:
-        names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
+        inv_timeout = min(INVENTORY_TIMEOUT_S, max(1.0, deadline - time.monotonic()))
+        names = output(
+            [*ssh, shlex.join(["sh", "-c", INVENTORY])], timeout=inv_timeout
+        ).split()
     except PROBE_ERRORS:
         sys.stdout.write("pc registration inventory unavailable\n")
         return 1
@@ -326,12 +347,15 @@ def main() -> int:
     for name in bad_names:
         sys.stdout.write(f"{name}: invalid guest registration name\n")
         failed += 1
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        for name, problems in pool.map(lambda g: inspect_guest(g, agents), guests):
-            sys.stdout.write(
-                f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
-            )
-            failed += bool(problems)
+    if guests:
+        with ThreadPoolExecutor(max_workers=min(len(guests), MAX_WORKERS)) as pool:
+            for name, problems in pool.map(
+                lambda g: inspect_guest(g, agents, deadline), guests
+            ):
+                sys.stdout.write(
+                    f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
+                )
+                failed += bool(problems)
     sys.stdout.write(f"guests={len(guests) + len(bad_names)} failing={failed}\n")
     return int(bool(failed))
 

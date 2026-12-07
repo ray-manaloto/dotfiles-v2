@@ -75,6 +75,8 @@ if [[ -z ${author_email} ]]; then
 		fi
 	done
 	if [[ -n ${lease_dir} ]]; then
+		# Prefer managed git user.email (owner noreply, required for host pr:finish merge hints)
+		# over git-identity line 2 (the App [bot] noreply fallback, which GitHub rejects on merge).
 		if email="$(git config --get user.email 2>/dev/null)" && [[ ${email} == *@users.noreply.github.com && ${email} != *[[:space:]]* ]]; then
 			author_email="${email}"
 		elif [[ -f "${lease_dir}/git-identity" && ! -L "${lease_dir}/git-identity" && -r "${lease_dir}/git-identity" ]]; then

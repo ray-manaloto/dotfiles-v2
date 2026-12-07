@@ -10,6 +10,7 @@ import importlib.util
 import os
 import runpy
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -302,7 +303,9 @@ def test_main_flags_malformed_guest_name_and_skips_legacy_agents(
         "output",
         lambda cmd, timeout=60: "cpp-core-agents\nproj-Bad!\ndotfiles-v2\n",
     )
-    monkeypatch.setitem(g, "inspect_guest", lambda name, agents: (name, []))
+    monkeypatch.setitem(
+        g, "inspect_guest", lambda name, agents, deadline=None: (name, [])
+    )
 
     rc = main_fn()
     captured = capsys.readouterr().out
@@ -386,6 +389,33 @@ def test_guest_land_paths_fails_closed_on_malformed_toml(tmp_path: Path) -> None
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
     assert len(errors) == 1
     assert "guest-linux.toml cannot be read (TOMLDecodeError)" in errors[0]
+
+
+def test_guest_land_paths_reports_non_list_repositories_and_paths(
+    tmp_path: Path,
+) -> None:
+    repos = ["dotfiles-v2"]
+    paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
+    _write_fnox_land_fixture(tmp_path, repos, paths, paths)
+    (tmp_path / "unix/home/.config/fnox/agents.toml").write_text(
+        '[leases.gh-bad]\ntype = "github-app"\nrepositories = 1\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "unix/home/.config/fnox/land/guest-linux.toml").write_text(
+        '[[proxy.rules]]\ndomain = "api.github.com"\npaths = true\n',
+        encoding="utf-8",
+    )
+    errors = _doctor_checks()._check_guest_land_paths(tmp_path)
+    assert any("repositories must be a list" in err for err in errors), errors
+    assert any("proxy.rules[0].paths must be a list" in err for err in errors), errors
+
+
+def test_inspect_guest_reports_expired_deadline_without_running() -> None:
+    name, problems = DOCTOR["inspect_guest"](
+        "proj-shipkit", AGENTS, time.monotonic() - 1.0
+    )
+    assert name == "proj-shipkit"
+    assert problems == ["probe skipped: overall check deadline exceeded"]
 
 
 class _FakeAgents:

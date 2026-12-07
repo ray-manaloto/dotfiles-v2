@@ -3621,6 +3621,63 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
     return errors
 
 
+def _leased_github_app_repos(agents: dict[str, Any]) -> tuple[list[str], list[str]]:
+    leases = agents.get("leases")
+    if not isinstance(leases, dict):
+        return (
+            [],
+            [
+                "config-hygiene: unix/home/.config/fnox/agents.toml missing [leases] table"
+            ],
+        )
+    repos: list[str] = []
+    errors: list[str] = []
+    for lease_name, lease in leases.items():
+        if not isinstance(lease, dict) or lease.get("type") != "github-app":
+            continue
+        raw_repos = lease.get("repositories")
+        if not isinstance(raw_repos, list) or not all(
+            isinstance(repo, str) and repo for repo in raw_repos
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/agents.toml "
+                f"[leases.{lease_name}].repositories must be a list of non-empty strings"
+            )
+            continue
+        repos.extend(raw_repos)
+    return repos, errors
+
+
+def _allowed_github_api_paths(
+    cfg: dict[str, Any], name: str
+) -> tuple[set[str], list[str]]:
+    proxy = cfg.get("proxy")
+    rules = proxy.get("rules") if isinstance(proxy, dict) else None
+    if not isinstance(rules, list):
+        return (
+            set(),
+            [
+                f"config-hygiene: unix/home/.config/fnox/land/{name} missing [[proxy.rules]] list"
+            ],
+        )
+    allowed: set[str] = set()
+    errors: list[str] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
+            continue
+        raw_paths = rule.get("paths")
+        if not isinstance(raw_paths, list) or not all(
+            isinstance(path, str) and path for path in raw_paths
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} "
+                f"proxy.rules[{idx}].paths must be a list of non-empty strings"
+            )
+            continue
+        allowed.update(raw_paths)
+    return allowed, errors
+
+
 def _check_guest_land_paths(repo_root: Path) -> list[str]:
     """Every leased repository in agents.toml must be allowed in guest landing proxy rules."""
     fnox_dir = repo_root / "unix" / "home" / ".config" / "fnox"
@@ -3634,17 +3691,8 @@ def _check_guest_land_paths(repo_root: Path) -> list[str]:
             f"config-hygiene: unix/home/.config/fnox/agents.toml cannot be read ({type(exc).__name__}); "
             "guest land path checks did not run"
         ]
-    repos: list[str] = []
-    leases = agents.get("leases")
-    if isinstance(leases, dict):
-        for lease in leases.values():
-            if not isinstance(lease, dict) or lease.get("type") != "github-app":
-                continue
-            for repo in lease.get("repositories") or []:
-                if isinstance(repo, str) and repo:
-                    repos.append(repo)
+    repos, errors = _leased_github_app_repos(agents)
     expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
-    errors: list[str] = []
     for name in ("guest-linux.toml", "guest-vm.toml"):
         land_path = fnox_dir / "land" / name
         try:
@@ -3655,16 +3703,8 @@ def _check_guest_land_paths(repo_root: Path) -> list[str]:
                 "guest land path checks did not run"
             )
             continue
-        allowed: set[str] = set()
-        proxy = cfg.get("proxy")
-        rules = proxy.get("rules") if isinstance(proxy, dict) else None
-        if isinstance(rules, list):
-            for rule in rules:
-                if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
-                    continue
-                for path in rule.get("paths") or []:
-                    if isinstance(path, str) and path:
-                        allowed.add(path)
+        allowed, path_errors = _allowed_github_api_paths(cfg, name)
+        errors.extend(path_errors)
         missing = sorted(expected - allowed)
         if missing:
             errors.append(

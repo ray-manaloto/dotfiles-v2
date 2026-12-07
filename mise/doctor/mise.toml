@@ -41,7 +41,7 @@ timeout = "3m"
 description = "Every registered guest container ships and lands through dotfiles-sanctioned and shipkit-land-gh"
 os = "macos"
 run = "mise -C ../.. run doctor:guest-ship-route"
-timeout = "3m"
+timeout = "4m"
 hint = "Sync the guest with `mise run container:sync --target pc --sha <main-sha>` (or `--project ray-manaloto/<repo>`) and verify the guest GitHub App lease and ~/.config/fnox/agents.toml. Details: docs/project-containers.md (Shipping and landing from a container or VM (G32-0))."
 
 [doctor.checks.guest-agent-rc]
