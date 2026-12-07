@@ -768,7 +768,7 @@ hint = "Inspect trust drift with `mise run codex:hook-trust --check --json`; the
 description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py plugin-drift"
-hint = "Run `mise run plugins:update` (dry-run) then `--apply`; hook-code changes always need owner review (exit 3). Docs: docs/codex-hook-trust.md or the plugins:update section."
+hint = "Plugins follow latest (D33): the next rebuild or `mise run bootstrap:reviewer-plugins` updates them and re-trusts Codex plugin hooks (D130). `mise run plugins:update --apply` remains only for a manual, review-gated bump. Docs: docs/plugin-updates.md."
 
 [doctor.checks.foreign-agent-hooks]
 description = "No foreign agent hooks (Orca markers) in Claude, Codex, agy, or opencode configs"

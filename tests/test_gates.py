@@ -2928,8 +2928,14 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     )
     lib.sync(manifest, tmp_path, plugins_only=True)
     errors = lib.check(manifest, tmp_path, plugins_only=True)
-    # D33: every sync also upgrades the Codex marketplaces; this test covers install gating only.
-    calls = [c for c in calls if c[:4] != ["codex", "plugin", "marketplace", "upgrade"]]
+    # D33: every sync also upgrades the Codex marketplaces, and D130 re-trusts plugin hooks after
+    # it; this test covers install gating only.
+    calls = [
+        c
+        for c in calls
+        if c[:4] != ["codex", "plugin", "marketplace", "upgrade"]
+        and c[:2] != ["env", "usage_repair=true"]
+    ]
     if expected:
         assert calls == [
             ["codex", "plugin", "marketplace", "add", "example/plugin"],

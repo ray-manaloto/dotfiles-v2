@@ -109,3 +109,9 @@ Source: owner message, 2026-11-30, relayed in the kb-lead-restore session and re
 > we will be rebuilding the dotfiles-v2 environment at least once a day
 
 Source: owner AskUserQuestion notes, 2026-12-02, relayed by the kb-lead-restore session.
+
+## 2026-12-07 (D130)
+
+> Auto re-trust
+
+Source: owner's pick in Claude Duet, 2026-12-07, for how Codex plugin hooks are re-approved after each plugin update. Only the option label is the owner's selection; the option text and the reading in the decisions-log row are inferred.

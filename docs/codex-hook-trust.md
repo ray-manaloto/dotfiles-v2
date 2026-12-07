@@ -27,12 +27,15 @@ started earlier fail their hooks until restarted.
   A machine with no human at `/hooks` (a mechanism, not a policy split), so
   container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
   trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
+- After each successful `codex plugin marketplace upgrade`, `bootstrap:reviewer-plugins` runs
+  `--repair` (D130): an upgraded plugin's hooks are re-trusted as installed, with no review step,
+  because plugins follow latest (D33) and added hooks stay trusted (D37). A failed upgrade skips it.
 
 ## Probe and restart-list guarantees
 
-- Plugin hook drift: `--repair` accepts the installed bundle hash as-is, so confirm the
-  bundle is the pinned, reviewed version first (`codex:plugin-update <plugin>` prints the
-  hook-surface diff). `--repair` and `--stale-sessions` are mutually exclusive.
+- Plugin hook drift: `--repair` accepts the installed bundle hash as-is. Routine upgrades rely on
+  that (D130); for a manual pinned bump, `codex:plugin-update <plugin>` prints the hook-surface
+  diff first. `--repair` and `--stale-sessions` are mutually exclusive.
 - Probe launch mirrors the harness: Codex hooks run under `$SHELL -lc` (fallback `/bin/sh`),
   Claude hooks under `/bin/sh -c`, in a per-hook scratch directory with
   `CLAUDE_PROJECT_DIR`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR` set explicitly.

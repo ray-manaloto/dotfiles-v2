@@ -63,7 +63,55 @@ def test_codex_update_runs_marketplace_upgrade(monkeypatch) -> None:
 
     monkeypatch.setattr(lib, "_run", run)
     assert not lib.sync_failed(lib._update_codex("codex"))
-    assert calls == [["codex", "plugin", "marketplace", "upgrade"]]
+    assert calls[0] == ["codex", "plugin", "marketplace", "upgrade"]
+
+
+def test_codex_upgrade_then_re_trusts_plugin_hooks(monkeypatch) -> None:
+    """D130: a plugin upgrade changes the hook bundle hash, so trust is repaired right after it."""
+    lib = _lib()
+    calls: list[list[str]] = []
+
+    def run(argv, timeout=180):
+        calls.append(argv)
+        return 0, "ok"
+
+    monkeypatch.setattr(lib, "_run", run)
+    log = lib._update_codex("codex")
+    assert not lib.sync_failed(log)
+    assert calls[1] == ["env", "usage_repair=true", str(lib._HOOK_TRUST_TASK)]
+    assert lib._HOOK_TRUST_TASK == MISE / "tasks/codex/hook-trust"
+    assert lib._HOOK_TRUST_TASK.is_file()
+    assert log[-1] == "codex hook-trust --repair: rc=0"
+
+
+def test_failed_codex_upgrade_skips_re_trust(monkeypatch) -> None:
+    lib = _lib()
+    calls: list[list[str]] = []
+
+    def run(argv, timeout=180):
+        calls.append(argv)
+        return 1, "network down"
+
+    monkeypatch.setattr(lib, "_run", run)
+    log = lib._update_codex("codex")
+    assert len(calls) == 1
+    assert lib.sync_failed(log)
+
+
+def test_failed_re_trust_fails_the_sync(monkeypatch) -> None:
+    lib = _lib()
+
+    def run(argv, timeout=180):
+        return (
+            (0, "ok")
+            if argv[0] == "codex"
+            else (1, "ERROR ERR_RESTART_FAILED: restart exited 1")
+        )
+
+    monkeypatch.setattr(lib, "_run", run)
+    log = lib._update_codex("codex")
+    assert lib.sync_failed(log)
+    assert log[-1].startswith("FAIL: codex hook-trust --repair: rc=1")
 
 
 def test_sync_runs_update_after_install(monkeypatch, tmp_path) -> None:

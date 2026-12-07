@@ -832,10 +832,28 @@ def _update_claude(spec: dict, host: dict, claude: str) -> list[str]:
     return log
 
 
+# `mise run codex:hook-trust`, relative to this file (lib/ and tasks/ are siblings under ~/.config/mise).
+_HOOK_TRUST_TASK = (
+    Path(__file__).resolve().parent.parent / "tasks" / "codex" / "hook-trust"
+)
+
+
 def _update_codex(codex: str) -> list[str]:
-    """D33: fast-forward every Codex marketplace; installed plugins read from its checkout."""
+    """D33: fast-forward every Codex marketplace; installed plugins read from its checkout.
+
+    D130: Codex binds plugin hook approval to the bundle's content hash, so any upgrade that changes
+    a hook-bearing plugin leaves its hooks untrusted (skipped, shown only as "Failed" in `codex
+    exec`). After a successful upgrade, re-trust them with `codex:hook-trust --repair`, which also
+    restarts the Codex sessions still holding the old trust. A failed upgrade changes nothing, so
+    there is nothing to re-trust.
+    """
     rc, out = _run([codex, "plugin", "marketplace", "upgrade"], timeout=900)
-    return [_result("codex marketplace upgrade", rc, out)]
+    log = [_result("codex marketplace upgrade", rc, out)]
+    if rc != 0:
+        return log
+    rc, out = _run(["env", "usage_repair=true", str(_HOOK_TRUST_TASK)], timeout=300)
+    log.append(_result("codex hook-trust --repair", rc, out))
+    return log
 
 
 def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]:

@@ -8841,7 +8841,7 @@ def check_plugin_drift(repo_root: Path) -> tuple[list[str], str]:
         parts.append(
             "WARN plugin-drift: "
             + "; ".join(stale)
-            + " (run `mise run plugins:update --apply`)"
+            + " (run `mise run bootstrap:reviewer-plugins`, or rebuild)"
         )
     if skipped:
         parts.append("plugin-drift skipped: " + "; ".join(skipped))
