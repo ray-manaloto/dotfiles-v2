@@ -686,6 +686,44 @@ def _remove_empty_parents(path, root):
         parent = parent.parent
 
 
+def _sidecar_paths_named_by_kept_locks(root, changed, restored, candidates):
+    """Return trial sidecar files that a lock rollback leaves in place still names.
+
+    A lock that rollback cannot restore (it changed since its receipt) is kept
+    for inspection, so the graphs it names must stay with it.
+    """
+    config_relative = mise_tools.CONFIG_RELATIVE
+    kept_locks = {
+        Path(path).name
+        for path in changed
+        if path not in restored
+        and Path(path).parent == config_relative
+        and mise_tools._LOCK_FILE.fullmatch(Path(path).name)
+    }
+    sidecar_paths = {
+        path
+        for path in candidates
+        if Path(path).is_relative_to(config_relative / "locks")
+    }
+    if not kept_locks or not sidecar_paths:
+        return set()
+    import deps_bulk_sidecars
+
+    try:
+        refs = deps_bulk_sidecars._lock_refs(Path(root) / config_relative)
+    except OSError, ValueError:
+        # An unreadable kept lock may name any trial graph, so keep them all.
+        return sidecar_paths
+    directories = [
+        config_relative / ref["path"] for ref in refs if ref.get("lock") in kept_locks
+    ]
+    return {
+        path
+        for path in sidecar_paths
+        if any(Path(path).is_relative_to(directory) for directory in directories)
+    }
+
+
 class TrialMutationLedger:
     """Record only worktree and sidecar states reached by successful trial writes."""
 
@@ -962,6 +1000,16 @@ def _rollback_inner(
     unexpected = sorted(set(changed) - allowed - preserved)
     staged_paths = [path for path in tracked if path in candidates]
     worktree_paths = [path for path in eligible if path in changed]
+    held_sidecar_paths = set()
+    if mutation_ledger is not None:
+        held_sidecar_paths = _sidecar_paths_named_by_kept_locks(
+            root, changed, set(worktree_paths), candidates
+        )
+        eligible -= held_sidecar_paths
+        staged_paths = [path for path in staged_paths if path not in held_sidecar_paths]
+        worktree_paths = [
+            path for path in worktree_paths if path not in held_sidecar_paths
+        ]
     if mutation_ledger is not None:
         index_matches = []
         for path in staged_paths:
@@ -1033,30 +1081,52 @@ def _rollback_inner(
             _remove_empty_parents(candidate, root)
         else:
             conflicts.append(path)
+    sidecar_error = None
     if mutation_ledger is not None and mutation_ledger.sidecars:
         import deps_bulk_sidecars
 
-        deps_bulk_sidecars.discard_staged_sidecars(
-            Path(root) / mise_tools.CONFIG_RELATIVE,
-            mutation_ledger.sidecars,
-        )
+        # A graph that a restored lock still names belongs to the snapshot being
+        # restored (an earlier unit of this group published it), or to a lock
+        # that rollback had to preserve. Keep it on the ledger so a wider
+        # rollback can still discard it.
+        try:
+            mutation_ledger.sidecars = deps_bulk_sidecars.discard_staged_sidecars(
+                Path(root) / mise_tools.CONFIG_RELATIVE,
+                mutation_ledger.sidecars,
+                keep_referenced=True,
+            )
+        except ValueError as exc:
+            sidecar_error = exc
     remaining = sorted(
         (set(_changed_since(root, baseline_tree)) & eligible) - set(conflicts)
     )
+    failure = None
     if remaining:
-        raise RuntimeError(
+        failure = RuntimeError(
             "rollback could not restore the trial snapshot: " + ", ".join(remaining[:8])
         )
-    if unexpected:
-        raise RuntimeError(
+    elif unexpected:
+        failure = RuntimeError(
             "rollback restored selected files but left unrelated changes for inspection: "
             + ", ".join(unexpected[:8])
         )
-    if conflicts:
-        raise RuntimeError(
+    elif conflicts:
+        failure = RuntimeError(
             "rollback preserved paths that no longer match the trial state: "
             + ", ".join(sorted(set(conflicts))[:8])
         )
+    if failure is None:
+        if sidecar_error is not None:
+            raise sidecar_error
+        return
+    if held_sidecar_paths:
+        failure.add_note(
+            "kept sidecar files that a preserved lock still names: "
+            + ", ".join(sorted(held_sidecar_paths)[:8])
+        )
+    if sidecar_error is not None:
+        failure.add_note(f"sidecar cleanup also failed: {sidecar_error}")
+    raise failure
 
 
 def rollback(
@@ -1067,10 +1137,21 @@ def rollback(
     mutation_ledger=None,
 ):
     """Restore owned trial paths while deferring repeated termination signals."""
-    with cancellation.rollback_boundary():
-        return _rollback_inner(
-            root, baseline_tree, owned_paths, preserve_paths, mutation_ledger
-        )
+    trigger = sys.exception()
+    try:
+        with cancellation.rollback_boundary():
+            return _rollback_inner(
+                root, baseline_tree, owned_paths, preserve_paths, mutation_ledger
+            )
+    except BaseException as rollback_error:
+        # A failed rollback replaces the error that started it; keep that
+        # error's text so the report says what the trial hit first.
+        if trigger is not None and trigger is not rollback_error:
+            rollback_error.add_note(
+                f"rollback followed {type(trigger).__name__}: "
+                + (str(trigger) or "(no message)")
+            )
+        raise
 
 
 def release_reference(item, delta_url=None):
@@ -1575,6 +1656,9 @@ def _apply_group_inner(target, group, adapters, save, progress=None):
                     expected_identity=identity,
                 )
                 if ledger is not None:
+                    # Staging changed the index entries that relock recorded,
+                    # so take receipts for the checkpointed state, as units do.
+                    ledger.record_rows(target, [row for row, _ in pending])
                     ledger.record_retired_paths(target, before)
         _check_branch(target, identity)
         tested_tree = (
