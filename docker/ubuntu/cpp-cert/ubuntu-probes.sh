@@ -383,8 +383,8 @@ if want B2; then
 			pinned=false
 			if [[ ! ${b} =~ ^([a-z0-9_.]+-)*(cc|c\+\+|gcc|g\+\+|cpp|clang|clang\+\+|clang-cl)(-[0-9.]+)?$ ]]; then
 				for tree in ${project_trees[@]+"${project_trees[@]}"}; do
-					# A linked worktree of the trusted project repo is trusted for this one lookup.
-					if MISE_TRUSTED_CONFIG_PATHS="${tree}:${MISE_TRUSTED_CONFIG_PATHS:-}" mise -C "${tree}" which "${b}" >/dev/null 2>&1; then
+					# mise's own trust decision stands: an untrusted worktree config does not resolve, so its shim stays stray.
+					if mise -C "${tree}" which "${b}" >/dev/null 2>&1; then
 						pinned=true
 						break
 					fi

@@ -264,9 +264,12 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     # A deleted worktree's path, still listed by git, now holding an unrelated checkout.
     reused = tmp_path / "wt-reused"
     reused.mkdir()
+    # A linked worktree whose mise config is not trusted: B2 must not grant trust to read it.
+    untrusted = tmp_path / "wt-untrusted"
+    untrusted.mkdir()
     shims = tmp_path / "mise" / "shims"
     shims.mkdir(parents=True)
-    for name in ("wtool", "foreigntool", "reusedtool", "gcc-15"):
+    for name in ("wtool", "foreigntool", "reusedtool", "untrustedtool", "gcc-15"):
         (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
         (shims / name).chmod(0o755)
     bindir = tmp_path / "bin"
@@ -282,7 +285,7 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
         f'  [[ "$2" == "{reused}" ]] && echo "{reused}/.git" || echo "{project}/.git"\n'
         "  exit 0\n"
         "fi\n"
-        f"printf 'worktree {project}\\n\\nworktree {worktree}\\n\\nworktree {reused}\\n'\n",
+        f"printf 'worktree {project}\\n\\nworktree {worktree}\\n\\nworktree {reused}\\n\\nworktree {untrusted}\\n'\n",
         encoding="utf-8",
     )
     git.chmod(0o755)
@@ -293,6 +296,8 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
         f'[[ "$1" == -C && "$2" == "{worktree}" && "$3" == which && "$4" == wtool ]] && exit 0\n'
         f'[[ "$1" == -C && "$2" == "{foreign}" && "$3" == which && "$4" == foreigntool ]] && exit 0\n'
         f'[[ "$1" == -C && "$2" == "{reused}" && "$3" == which && "$4" == reusedtool ]] && exit 0\n'
+        # mise reads an untrusted config only when the caller adds it to MISE_TRUSTED_CONFIG_PATHS.
+        f'[[ "$1" == -C && "$2" == "{untrusted}" && "$4" == untrustedtool && "$MISE_TRUSTED_CONFIG_PATHS" == *"{untrusted}"* ]] && exit 0\n'
         "exit 1\n",
         encoding="utf-8",
     )
@@ -312,4 +317,6 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     )
     line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
     stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
-    assert sorted(stray) == ["foreigntool", "gcc-15", "reusedtool"], line
+    assert sorted(stray) == ["foreigntool", "gcc-15", "reusedtool", "untrustedtool"], (
+        line
+    )
