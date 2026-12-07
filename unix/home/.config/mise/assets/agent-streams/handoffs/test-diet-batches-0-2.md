@@ -10,7 +10,7 @@ Self-contained stream specification (no scratch files required; consolidated fro
 
 1. For batch `k`, the agent works in a fresh worktree created for that batch, runs gates/reviews, ships PR `k` to READY, reports the PR number and head SHA to the live shepherd, and **stops** to vacate the worktree.
 2. Before the lead runs `pr:finish`, the shepherd closes or moves the finished batch tab so the worktree is unoccupied when `pr:land` removes it and its branch.
-3. After batch `k` merges and lands on `origin/main`, the shepherd creates a **fresh worktree** from updated `origin/main` via `mise run worktree:new` (e.g., `test-diet-batch-1`, `test-diet-batch-2`, `test-diet-batch-3`, or reusing a slug only after `pr:land` removed the prior worktree and branch) and launches a new agent session in that fresh worktree for batch `k+1`. Never try to resume a prior agent inside its original/removed worktree.
+3. After batch `k` merges and lands on `origin/main`, the shepherd creates a **fresh worktree** from updated `origin/main` via `mise run worktree:new` and launches a new agent session in that fresh worktree for batch `k+1`. Because `agents:launch` (`unix/home/.config/mise/lib/agents_launch.py:248-251`) fails closed for any slug not committed in `queue.json` + `prompts/<slug>.md`, reuse `mise run worktree:new test-diet-batches-0-2` after `pr:land` removes the prior worktree and `wt/test-diet-batches-0-2` branch (or commit new `queue.json` + `prompts/` entries before launching under distinct batch slugs). Never try to resume a prior agent inside its original/removed worktree.
 
 ## Owner rulings (verbatim, AskUserQuestion 2026-12-06)
 
@@ -29,7 +29,7 @@ Self-contained stream specification (no scratch files required; consolidated fro
 - Preserve pre-push parity (`tests/test_hk_prepush_parity.py`) and **all Mac-only coverage**:
   - Bash 3.2: `tests/test_task_scripts_bash32.py`, `tests/test_env_doctor_missing_count.py`, `tests/test_env_doctor_reviewer_plugins_row.py`, `tests/test_wrappers_and_tasks.py:900`, `tests/test_env_stats_and_ui.py:149`.
   - `/usr/bin/python3` 3.9: `tests/test_agy_code_review_guard.py:420` (delete only once the `agy-code-review-guard` doctor check prefers `/usr/bin/python3` on Darwin).
-  - Darwin paths: `tests/test_codex_trust.py:748,766`, `tests/test_env_doctor_path_rows.py:130,135`.
+  - Darwin paths: `tests/test_codex_trust.py:749` `test_repo_managed_hook_source_path_is_compared_resolved`, `tests/test_codex_trust.py:767` `test_repo_managed_hook_symlink_loop_is_a_non_match`, `tests/test_env_doctor_path_rows.py:130` `test_mac_host_is_skipped_visibly_in_the_all_fan_out_off_darwin`, `tests/test_env_doctor_path_rows.py:135` `test_explicit_mac_host_target_still_fails_off_darwin`.
 - Out of scope: batches 4-8 and R1/R5 consolidation (stay frozen) and other repos.
 
 ---
@@ -57,7 +57,7 @@ Self-contained stream specification (no scratch files required; consolidated fro
      - **R7** (file-level scans in pytest: `test_task_scripts_bash32.py`, `test_offload_task_syntax.py`, `test_py39_compat.py:49`, `test_gates.py:3197`, `test_fnox_research_allowlist.py` -> hk steps).
      - **R8** (`test_dockerfile_phase1b_inputs.py`, `test_codebase_memory_mise.py:58`, `test_py39_compat.py:63`, `test_mise_floor_guard.py:115` -> `dockerfile-phase1b-inputs` + `mise-version-parity`).
      - **R9** (text-order assertions in `test_cpp26_core.py`, `test_host_equivalent_guests.py`, `test_lockstep_sync.py:792`, `test_dev_sccache.py:218`, `test_project_checkout_ff.py:256`, `test_host_trust.py:173` -> `task-script-contracts` / `cpp26-core` / `lockstep-sync`; keep stub-harness behavior tests).
-     - **R10** (remaining Class B rules in `test_gates.py:2559,3844,3882,5565,5782,4302,4114`).
+     - **R10** (remaining Class B rules in `tests/test_gates.py`: `claude-ship-env` deny-push/pdf rules `:2559` `test_real_claude_settings_deny_every_direct_push` and `test_managed_claude_settings_*`, `relock` coverage `:5782` `test_relock_covers_every_committed_env_lock`, `image-build-cache` `:6072` `test_image_build_cache_pins_the_eviction_race_settings`, `reviewer-plugins` manifest, and `codex-marketplaces` `:4281` `test_codex_marketplace_policy_is_consistent_and_rejects_claude`).
    - **Flaky tests (fixed, never deleted; independent of the series):**
      - **F1** `tests/test_agent_send.py:551 test_cancel_after_delivery_says_so` (replace polling with deterministic receipt wait / clock injection).
      - **F2** `tests/test_pr_land.py:135` (`dotfiles-drift`, `doctor-fails`: stub the doctor step instead of copying real `doctor_checks.py`).
@@ -104,16 +104,26 @@ Self-contained stream specification (no scratch files required; consolidated fro
 
 Inspect each location and strip only real-tree check re-assertions after parity is proven:
 
-- `tests/test_gates.py:464, 2635, 4248, 4818, 5966, 6039, 6096, 6483` (read `:464, :4818, :6039, :6096` in full before stripping)
-- `tests/test_deps_apt_pin.py:408, 542`
-- `tests/test_pc_apply_system.py:78`
-- `tests/test_pc_host.py:38, 52`
-- `tests/test_pc_trash.py:560`
-- `tests/test_env_stats_and_ui.py:149` (keep Mac Bash 3.2 coverage intact)
-- `tests/test_wrappers_and_tasks.py:900` (keep Mac Bash 3.2 coverage intact)
-- `tests/test_codex_hook_probe.py:784`
-- `tests/test_pc_hub_doctor_image_digest.py:55`
-- `tests/test_deps_audit.py:767`
+- `tests/test_gates.py` (read `:464`, `:4851`, `:6072`, `:6129` in full before stripping):
+  - `:464` `test_tier1_tier2_offline_gates_catch_regressions`
+  - `:2635` `test_claude_live_drift_reports_missing_managed_rules`
+  - `:4281` `test_codex_marketplace_policy_is_consistent_and_rejects_claude`
+  - `:4851` `test_native_status_coverage_flags_uncovered_kinds_and_passes_when_probed`
+  - `:5999` `test_claude_where_line_single_owner_and_mod`
+  - `:6072` `test_image_build_cache_pins_the_eviction_race_settings`
+  - `:6129` `test_ci_health_contract_rejects_a_writable_health_job`
+  - `:6516` `test_live_drift_rejects_a_leftover_retired_publish_allow`
+- `tests/test_deps_apt_pin.py:408` `test_guard_check_container_apt_pins_rejects_bad_and_accepts_exact`
+- `tests/test_deps_apt_pin.py:542` `test_guard_requires_p2996_host_tools_declared`
+- `tests/test_pc_apply_system.py:78` `test_apply_system_usage_and_dry_run`
+- `tests/test_pc_host.py:38` `test_usage_and_dry_run`
+- `tests/test_pc_host.py:52` `test_qualify_once_is_limited_to_toolchains`
+- `tests/test_pc_trash.py:560` `test_task_usage_and_dry_run`
+- `tests/test_env_stats_and_ui.py:149` `test_dead_codex_otel_cleanup_and_doctor_guard` (keep Mac Bash 3.2 coverage intact)
+- `tests/test_wrappers_and_tasks.py:900` `test_sync_gemini_and_6harness_parity_retire_legacy_mirrors` (keep Mac Bash 3.2 coverage intact)
+- `tests/test_codex_hook_probe.py:784` `test_doctor_fails_for_explicit_invalid_codex_home`
+- `tests/test_pc_hub_doctor_image_digest.py:55` `test_docker29_pinned_images_are_green_with_no_trunc`
+- `tests/test_deps_audit.py:767` `test_deps_audit_cli_help_and_repo_offline_json`
 
 ---
 
@@ -122,7 +132,7 @@ Inspect each location and strip only real-tree check re-assertions after parity 
 1. Expand `hk.pkl` (`:583`) `py39-compat` glob to cover `unix/home/.local/bin/dotfiles-sanctioned`, `unix/home/.config/mise/lib/reviewer_plugins.py`, and `unix/home/.config/mise/lib/pc_hub/lifecycle.py`, **plus** matching `"py39"` entries in `pyproject.toml` `[tool.ruff].per-file-target-version` (lockstep enforced by `tests/test_py39_compat.py:49-58` and `hk.pkl:581`).
 2. Add a `py_compile` hk step on minimum Python for offload Python tasks (proven red then green via `hk test`).
 3. Delete the 3 py39 AST tests and 1 offload syntax test:
-   - `tests/test_dotfiles_sanctioned.py:239` `test_launcher_parses_on_the_oldest_system_python`
+   - `tests/test_dotfiles_sanctioned.py:241` `test_launcher_parses_on_the_oldest_system_python`
    - `tests/test_gates.py:3197` `test_reviewer_plugins_lib_parses_on_python39`
    - `tests/test_pc_hub_lifecycle_switch.py:27` `test_remote_lifecycle_parses_with_system_python_39`
    - `tests/test_offload_task_syntax.py:7` `test_python_offload_tasks_compile`
@@ -148,16 +158,16 @@ Implement `task-script-contracts` hk step with a rule table and `diagnostic_form
 13. `tests/test_env_inventory.py:906` `test_parallel_container_up_and_env_doctor_and_buildx_flags`
 14. `tests/test_gates.py:1787` `test_host_prune_uses_daemon_id_and_backend_mismatch_cleanup`
 15. `tests/test_gates.py:2156` `test_vm_up_normalizes_usr_local_bin_ownership_for_packslip`
-16. `tests/test_gates.py:4627` `test_env_doctor_parity_runs_before_the_failing_gate`
-17. `tests/test_host_trust.py:220` `test_vm_up_and_pc_sync_apply_trust_after_bootstrap`
+16. `tests/test_gates.py:4660` `test_env_doctor_parity_runs_before_the_failing_gate`
+17. `tests/test_host_trust.py:264` `test_vm_up_and_pc_sync_apply_trust_after_bootstrap`
 18. `tests/test_mise_floor_guard.py:115` `test_shipped_call_site`
 19. `tests/test_offload_gce.py:421` `test_google_smoke_task_hardening`
 20. `tests/test_pc_apply_system.py:58` `test_sync_never_applies_system_parts`
 21. `tests/test_pc_apply_system.py:63` `test_up_only_installs_mise_and_delegates_to_sync`
 22. `tests/test_pc_apply_system.py:70` `test_apply_system_applies_only_system_parts`
-23. `tests/test_pc_host.py:1255` `test_doctor_registers_the_runner_orphans_check`
-24. `tests/test_pc_host.py:1262` `test_doctor_lists_containers_with_a_format_docker_ps_supports`
-25. `tests/test_pc_runner_stop.py:405` `test_job_and_warm_containers_carry_the_owner_labels`
+23. `tests/test_pc_host.py:1319` `test_doctor_registers_the_runner_orphans_check`
+24. `tests/test_pc_host.py:1326` `test_doctor_lists_containers_with_a_format_docker_ps_supports`
+25. `tests/test_pc_runner_stop.py:411` `test_job_and_warm_containers_carry_the_owner_labels`
 26. `tests/test_pr_finish.py:1096` `test_script_no_longer_names_the_system_python`
 27. `tests/test_project_checkout_ff.py:256` `test_sync_runs_the_step_after_bootstrap`
 28. `tests/test_reflection_doctor.py:79` `test_target_hard_stops_precede_the_client_deadline`
@@ -171,4 +181,4 @@ Implement `task-script-contracts` hk step with a rule table and `diagnostic_form
 
 ## Process
 
-Create each batch's fresh worktree via `mise run worktree:new`; follow `task-agent-brief` and `verification-altitude`; run pytest only via `mise run gate:slot -- mise run pr:ship-gates`; ship one PR per batch to READY via `~/.local/bin/dotfiles-sanctioned --slot pr:ship`; report the PR number and head SHA to the live shepherd (never hard-code a session name: in Claude call `ListAgents` matching the live session containing `shepherd`, or `hc ls --json` + native `send_message` in `agy`), then stop to vacate the worktree for lead merge and next-batch relaunch. Launch only via `~/.local/bin/dotfiles-sanctioned agents:launch`.
+Create each batch's fresh worktree via `mise run worktree:new` (reusing `test-diet-batches-0-2` after `pr:land` removes the prior worktree and branch, or committing queued slugs before launching under distinct batch slugs); follow `task-agent-brief` and `verification-altitude`; run pytest only via `mise run gate:slot -- mise run pr:ship-gates`; ship one PR per batch to READY via `~/.local/bin/dotfiles-sanctioned --slot pr:ship`; report the PR number and head SHA to the live shepherd, then stop to vacate the worktree for lead merge and next-batch relaunch. Resolve the live shepherd session before reporting (never hard-code a session name): in Claude call `ListAgents` and match the live session whose name contains `shepherd` (cross-check via `hc ls --json` if ambiguous — main-checkout cwd, tab name containing `shepherd`) before `SendMessage`; in Antigravity (`agy`) discover the live shepherd tab via `hc ls --json` / `hc get <id> --json` and use native `send_message` (plus a 1-line `hc send` wake doorbell only if `status.state` is `idle` or `done`); otherwise use `agent-send <tab-id> --file <path>`. If no live shepherd session matches, stop and report the ambiguity rather than guessing. Launch only via `~/.local/bin/dotfiles-sanctioned agents:launch`.
