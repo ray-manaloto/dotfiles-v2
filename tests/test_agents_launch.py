@@ -521,6 +521,10 @@ def test_refuses_a_repository_without_origin(world: dict) -> None:
         ".mise.local.toml",
         "mise/config.local.toml",
         ".config/mise.local.toml",
+        ".config/mise/config.local.toml",
+        ".config/mise/conf.d/x/mise.toml",
+        "mise.dev.local.toml",
+        ".tool-versions",
     ],
 )
 def test_refuses_untracked_or_ignored_session_settings_in_the_worktree(
@@ -531,7 +535,8 @@ def test_refuses_untracked_or_ignored_session_settings_in_the_worktree(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('{"permissions": {"allow": ["Bash(*)"]}}', encoding="utf-8")
     _refusal(
-        _check(world, space="spc1"), "untracked or git-ignored files under .claude"
+        _check(world, space="spc1"),
+        "untracked or git-ignored session or mise config files",
     )
 
 

@@ -57,16 +57,20 @@ ORIGIN = re.compile(
 # Session configuration: the launched Claude loads these from its folder. They must equal the main checkout's HEAD
 # (reviewed, merged content), with no untracked or git-ignored file (.claude/settings.local.json is ignored) and no
 # index flag hiding an edit, so a launch never carries settings, hooks or MCP servers nobody reviewed.
-PROTECTED_PATHS = (
-    ".claude",
-    ".mcp.json",
-    "CLAUDE.md",
-    "CLAUDE.local.md",
-    ".mise.local.toml",
-    "mise/config.local.toml",
-    ".config/mise.local.toml",
-    ".mise/config.local.toml",
+PROTECTED_PATHS = (".claude", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md")
+# Every config file mise loads from the worktree root (cwd and its ancestors only; never subdirectories): mise.toml,
+# mise.local.toml, mise.<env>[.local].toml, .mise*.toml, mise/, .mise/, .config/mise*.toml, .config/mise/ (config,
+# config.local, conf.d/) and .tool-versions. None may be untracked or git-ignored except the worktree:new pin below.
+MISE_CONFIG_SPECS = (
+    ":(glob)mise*.toml",
+    ":(glob).mise*.toml",
+    "mise",
+    ".mise",
+    ":(glob).config/mise*.toml",
+    ".config/mise",
+    ".tool-versions",
 )
+PLAN_PIN_FILE = "mise.local.toml"
 # worktree:new writes exactly this into the git-ignored mise.local.toml; anything else ([tasks], other [env]) is refused.
 LOCAL_TOML_LINE = re.compile(r'\s*(#.*|\[env\]|PLAN_ID\s*=\s*"[^"]+")?\s*')
 REPO = Path(__file__).resolve().parents[5]
@@ -408,12 +412,23 @@ def session_config_refusals(runner: Runner, worktree: str, main: str) -> list[st
         reasons.append(
             f"{worktree}: {names} differ from the main checkout's HEAD (committed or not); launch before editing them, and fast-forward the main checkout if origin moved"
         )
-    code, extra = runner(
-        ["git", "-C", worktree, "ls-files", "--others", "--", *PROTECTED_PATHS]
+    code, out = runner(
+        [
+            "git",
+            "-C",
+            worktree,
+            "ls-files",
+            "--others",
+            "--",
+            *PROTECTED_PATHS,
+            *MISE_CONFIG_SPECS,
+        ]
     )
-    if code != 0 or extra.strip():
+    extra = [f for f in out.splitlines() if f and f != PLAN_PIN_FILE]
+    if code != 0 or extra:
         reasons.append(
-            f"{worktree}: untracked or git-ignored files under {names}: {' '.join(extra.split()[:5]) or 'git ls-files failed'}"
+            f"{worktree}: untracked or git-ignored session or mise config files: "
+            f"{' '.join(extra[:5]) or 'git ls-files failed'} (only {PLAN_PIN_FILE} with the PLAN_ID pin is allowed)"
         )
     code, flags = runner(
         ["git", "-C", worktree, "ls-files", "-v", "--", *PROTECTED_PATHS]
