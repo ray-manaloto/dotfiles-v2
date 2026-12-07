@@ -7,7 +7,7 @@ set -euo pipefail
 
 host="${usage_host:-pc}"
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:doctor dry-run ($host): check bootstrap drift, kernel, container privilege, GPU CDI, pending updates, firewall, mise, stale mise shims, Tailscale, zsh, and fnox"
+	echo "pc:doctor dry-run ($host): check bootstrap drift, kernel, container privilege, GPU CDI, pending updates, guest lease age, firewall, mise, stale mise shims, Tailscale, zsh, and fnox"
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
