@@ -16,9 +16,7 @@ writing-for-agents. The slash command is user-only, so the agent follows the fil
 
 ## Primary sources
 
-- Lead transcript: <session transcript>
-- Diag subagent output (brief = first line, report = last line):
-  <scratch path>
+- Lead session (`agentsview`, `history` route): `f3253b2f-8996-479f-8407-80dbba32b972` (`mac~f3253b2f-8996-479f-8407-80dbba32b972`; e.g. `2026-12-06T21:50:03.168Z` `SendUserMessage` citing pid `19886`, diag report `a914f6f7`, and `bfs / -name attest-plan.sh` pid `52827`)
 - Its report: ~/dev/tmp/lead-2026-11-30/diag-mac-load-2026-12-06.md
 - Related retros: retro-2026-12-06-research-dcg.md, retro-2026-12-06-lead-subagents.md, diag-mac-load-2026-12-06.md
 
@@ -28,7 +26,7 @@ writing-for-agents. The slash command is user-only, so the agent follows the fil
   ran only the GitHub search API, said so, and its "Research checked" was not enforced anywhere.
   A research-only subagent result has no Stage 1 gate; pr:ship receipts only cover PRs.
 - The whole-disk `bfs / -name attest-plan.sh -path *pwf*` (pid 52827) descended from claude pid 19886, which was
-  `--resume f3253b2f...`, the lead session. Find which tool call or subagent issued it, and why.
+  `--resume f3253b2f-8996-479f-8407-80dbba32b972`, the lead session (query `agentsview session messages mac~f3253b2f-8996-479f-8407-80dbba32b972` and `agentsview session search "bfs /"`). Find which tool call or subagent issued it, and why.
   Likely an agent locating pwf's attest-plan.sh. The path is known; see memory reattest-after-plan-edit.
 
 ## Deliverables
@@ -71,5 +69,5 @@ Check: a PreToolUse Bash hook (dcg-style, warn first) flags (a) `pgrep -f <pat>`
 
 ## Review amendments (queue PR review, 2026-12-06)
 
-1. Evidence references: the lead's transcript and the diag subagent output named above are session-local. Start from this fact instead: the whole-disk `find` that walked the root came from the lead session's own Bash tool call, and the diag agent ran only one of the eight research routes. Read the session transcripts through `agentsview` (history route) by session id rather than relying on a truncated id here, and quote the tool call in the retro file you write.
+1. Evidence references: read the full lead session `f3253b2f-8996-479f-8407-80dbba32b972` (`mac~f3253b2f-8996-479f-8407-80dbba32b972`) and its diag subagent transcript through `agentsview` (`history` route). That session's `2026-12-06T21:50:03.168Z` summary states: `The whole-disk find came from this lead session (claude pid 19886, resuming this conversation's id). In practice it was one of my subagents from before the shepherd took over`, while the diag subagent ran only one of the eight research routes. Pinpoint the exact pre-handoff tool call or subagent invocation inside `agentsview` and quote a sanitized extract in the retro file you write.
 2. Research check: when a last30days source degrades, a report that records it as "failed" with a reason is not enough. The browser fallback (the `last30days-browser-fallback` skill) is required and its visits and outcome are recorded in the report; the new check fails a report with a failed last30days source and no browser entry.

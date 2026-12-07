@@ -73,7 +73,9 @@ mattpocock-skills:diagnosing-bugs, task-agent-brief, verification-altitude, post
 
 ## Reconcile with current main first (queue PR review, 2026-12-06)
 
-This handoff was written against an older main. origin/main has since removed `libexec/sanctioned/git`, and the test helper in `tests/proc_group.py` already provides `run_in_group`. Your worktree already exists and holds the uncommitted edits listed above.
+This handoff was written against an older main. `origin/main` has since removed `libexec/sanctioned/git`, and the test helper in `tests/proc_group.py` already provides `run_in_group`. Pre-launch check confirmed `wt/sanctioned-shim-leak` (`7874a883`) still holds uncommitted edits to `libexec/sanctioned/git` (+10), `tests/test_container_sync_workspace_ready.py` (+46/-7), and `tests/test_dotfiles_sanctioned.py` (+30).
 
-1. Commit or stash those edits, merge origin/main (never rebase), then re-apply only what still applies. Drop the obsolete shim change, and describe the remaining work against current main in your plan before editing.
+1. Run `git status --short` first:
+   - **If the uncommitted edits listed above are present:** stash them, merge `origin/main` (never rebase), drop the obsolete `libexec/sanctioned/git` edit (and any `git_shim` bounce test that targets the removed file), pop/re-apply only the process-group / test fixes that still apply on top of `tests/proc_group.py::run_in_group`, and verify against current `main`.
+   - **If those edits are absent (clean or fresh worktree):** verify `origin/main` directly to confirm whether `tests/test_container_sync_workspace_ready.py` and `tests/test_dotfiles_sanctioned.py` still leak any subprocesses or miss `run_in_group` cleanup, implement/fix only what `origin/main` still lacks, and describe the remaining scope against current `main` in your plan before editing.
 2. Tests: run targeted single tests only, one pytest process at a time, with the existing no-parallelism and process-cleanup constraints. A full-file run is allowed only when the lead permits it in writing.
