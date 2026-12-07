@@ -1489,6 +1489,20 @@ def test_doctor_rejects_cdi_proc_params_hook(
     assert "device spec match" in pc_stack_doctor.gpu_cdi()
 
 
+def _v2_probe_script(v2_body: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -uo pipefail\n"
+        'only="${2:-}"\n'
+        'want() { [ "${only}" = "$1" ] || [ "${2:-}" = "$1" ]; }\n'
+        'while [ $# -gt 0 ]; do case "$1" in --only) only="$2"; shift 2 ;; *) shift ;; esac; done\n'
+        "fail=0\n"
+        'res() { [ "$2" = "FAIL" ] && fail=1; printf "%s %s %s\\n" "$1" "$2" "$3"; }\n'
+        f"{v2_body}\n"
+        "exit $fail\n"
+    )
+
+
 def _write_cdi_userns_repo(tmp_path: Path) -> Path:
     mise_dir = tmp_path / "unix/home/.config/mise"
     (mise_dir / "assets/pc").mkdir(parents=True)
@@ -1519,14 +1533,48 @@ def _write_cdi_userns_repo(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (tmp_path / "docker/ubuntu/cpp-cert/ubuntu-probes.sh").write_text(
-        "if want V2; then\n"
-        "  if true; then\n"
-        "    unshare --user --map-root-user --pid --fork --mount-proc id -u\n"
-        "  fi\n"
-        "fi\n",
+        _v2_probe_script(
+            "if want V2; then\n"
+            '  if uid="$(timeout 10 unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1)" && [ "$uid" = "0" ]; then\n'
+            '    res V2 PASS "ok"\n'
+            "  else\n"
+            '    res V2 FAIL "failed"\n'
+            "  fi\n"
+            "fi"
+        ),
         encoding="utf-8",
     )
     return tmp_path
+
+
+def test_unshare_argv_has_mount_proc() -> None:
+    path = ROOT / "tasks/py/doctor_checks.py"
+    spec = importlib.util.spec_from_file_location("doctor_checks", path)
+    assert spec is not None and spec.loader is not None
+    doctor_checks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(doctor_checks)
+
+    fn = doctor_checks._unshare_argv_has_mount_proc
+    assert fn(
+        ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "id", "-u"]
+    )
+    assert fn(["-Urpf", "--mount-proc=/proc", "id", "-u"])
+    assert fn(
+        [
+            "--propagation",
+            "slave",
+            "-S",
+            "0",
+            "--user",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+            "id",
+        ]
+    )
+    assert not fn(["-Ur", "echo", "--mount-proc"])
+    assert not fn(["--user", "--pid", "--fork", "--", "--mount-proc", "id"])
+    assert not fn(["--user", "--pid", "--mount-proc", "id"])
 
 
 def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
@@ -1539,7 +1587,7 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
     repo = _write_cdi_userns_repo(tmp_path)
     assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
 
-    # Comment-only unshare inside V2 or an absent state in config.pc.toml must fail.
+    # Missing disabled hook in nvidia-cdi-refresh.env must fail.
     env_file = repo / "unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
     env_file.write_text(
         "# comment only\nNVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS=chmod\n",
@@ -1553,98 +1601,63 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     probes = repo / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
+
+    # OpenAI F1: `echo unshare --mount-proc` alongside `unshare -Ur` must fail.
     probes.write_text(
-        "if want V2; then\n"
-        "  # unshare --mount-proc in comment only\n"
-        '  if uid="$(unshare -Ur id -u 2>&1)"; then\n'
-        '    res V2 PASS "unshare --user --map-root-user --pid --fork --mount-proc ok"\n'
-        "  fi\n"
-        "fi\n",
+        _v2_probe_script(
+            "if want V2; then\n"
+            "  echo unshare --user --map-root-user --pid --fork --mount-proc\n"
+            '  if uid="$(timeout 10 unshare -Ur id -u 2>&1)" && [ "$uid" = "0" ]; then\n'
+            '    res V2 PASS "ok"\n'
+            "  else\n"
+            '    res V2 FAIL "failed"\n'
+            "  fi\n"
+            "fi"
+        ),
         encoding="utf-8",
     )
     errs = doctor_checks.check_pc_cdi_userns_proc(repo)
     assert any("--mount-proc" in e for e in errs)
 
+    # Positional `--mount-proc` after child command must fail.
     probes.write_text(
-        "if want V2; then unshare -Ur id -u; echo ok --mount-proc; fi\n",
+        _v2_probe_script(
+            "if want V2; then\n"
+            "  unshare -Urpf echo --mount-proc && res V2 PASS ok || res V2 FAIL fail\n"
+            "fi"
+        ),
         encoding="utf-8",
     )
     errs = doctor_checks.check_pc_cdi_userns_proc(repo)
     assert any("--mount-proc" in e for e in errs)
 
+    # Swallowing a failing unshare exit 0 must fail.
     probes.write_text(
-        "if want V2; then unshare -Ur id -u; fi; unshare --mount-proc id -u\n",
+        _v2_probe_script(
+            "if want V2; then\n"
+            "  unshare --user --map-root-user --pid --fork --mount-proc id -u >/dev/null 2>&1 || true\n"
+            '  res V2 PASS "swallowed"\n'
+            "fi"
+        ),
         encoding="utf-8",
     )
     errs = doctor_checks.check_pc_cdi_userns_proc(repo)
-    assert any("--mount-proc" in e for e in errs)
+    assert any("non-zero" in e for e in errs)
 
     probes.write_text(
-        "if want V2; then if true; then unshare --user --map-root-user --pid --fork --mount-proc id -u; fi; fi\n",
+        _v2_probe_script(
+            "if want V2; then\n"
+            '  if uid="$(timeout 10 unshare --user --map-root-user --pid --fork --mount-proc id -u 2>&1)"; then\n'
+            '    res V2 PASS "ok"\n'
+            "  else\n"
+            '    res V2 FAIL "failed"\n'
+            "  fi\n"
+            "fi"
+        ),
         encoding="utf-8",
     )
     assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
 
-    # R3-F1: multi-line string literals and multi-line $(...) continuations must keep parser state.
-    probes.write_text(
-        "if want V2; then\n"
-        "  unshare -Ur id -u\n"
-        '  res V2 PASS "line1\n'
-        'unshare --mount-proc ok"\n'
-        "fi\n",
-        encoding="utf-8",
-    )
-    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
-    assert any("--mount-proc" in e for e in errs)
-
-    probes.write_text(
-        "if want V2; then\n"
-        '  if uid="$(timeout 10 unshare -Ur \\\n'
-        '    id -u 2>&1)" && [[ -n $uid ]]; then\n'
-        '    res V2 PASS "unshare --mount-proc ok"\n'
-        "  fi\n"
-        "fi\n",
-        encoding="utf-8",
-    )
-    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
-    assert any("--mount-proc" in e for e in errs)
-
-    probes.write_text(
-        "if want V2; then\n"
-        '  if uid="$(timeout 10 unshare --user --map-root-user \\\n'
-        '    --pid --fork --mount-proc id -u 2>&1)"; then\n'
-        "    echo ok\n"
-        "  fi\n"
-        "fi\n",
-        encoding="utf-8",
-    )
-    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
-
-    # R3-F2: ${#var} parameter-length expansion must not trigger a comment before fi / unshare.
-    probes.write_text(
-        "if want V2; then\n"
-        "  if [[ ${#uid} -gt 0 ]]; then\n"
-        "    unshare --user --map-root-user --pid --fork --mount-proc id -u\n"
-        "  fi\n"
-        "fi\n",
-        encoding="utf-8",
-    )
-    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
-
-    probes.write_text(
-        "if want V2; then\n"
-        "  if [[ ${#uid} -gt 0 ]]; then unshare -Ur id -u; fi\n"
-        "fi\n"
-        "unshare --user --map-root-user --pid --fork --mount-proc id -u\n",
-        encoding="utf-8",
-    )
-    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
-    assert any("--mount-proc" in e for e in errs)
-
-    probes.write_text(
-        "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
-        encoding="utf-8",
-    )
     pc_doc = repo / "tasks/py/pc_stack_doctor.py"
     pc_doc.write_text(
         'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'

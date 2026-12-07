@@ -330,21 +330,7 @@ def privileged() -> str:
     )
 
 
-def gpu_cdi() -> str:
-    run(
-        "pacman",
-        "-Q",
-        "nvidia-container-toolkit",
-        "libnvidia-container",
-        "nvidia-utils",
-    )
-    run(
-        "systemctl",
-        "is-enabled",
-        "--quiet",
-        "nvidia-cdi-refresh.path",
-    )
-    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+def _check_cdi_refresh_unit() -> None:
     show = (
         "systemctl",
         "show",
@@ -362,6 +348,19 @@ def gpu_cdi() -> str:
         "Result": "success",
     }:
         raise ValueError("CDI refresh service is outside its successful oneshot state")
+
+
+def gpu_cdi() -> str:
+    run(
+        "pacman",
+        "-Q",
+        "nvidia-container-toolkit",
+        "libnvidia-container",
+        "nvidia-utils",
+    )
+    run("systemctl", "is-enabled", "--quiet", "nvidia-cdi-refresh.path")
+    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+    _check_cdi_refresh_unit()
     cdi_spec = Path("/run/cdi/nvidia.yaml")
     if os.path.lexists("/etc/cdi/nvidia.yaml") or not cdi_spec.is_file():
         raise ValueError("expected the NVIDIA CDI spec in /run/cdi only")

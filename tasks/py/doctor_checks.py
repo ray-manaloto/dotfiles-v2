@@ -9435,11 +9435,67 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     ]
 
 
-def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
-    """Verify pc CDI config skips disable-device-node-modification so userns mount proc succeeds."""
-    label = "pc-cdi-userns-proc"
+_UNSHARE_VALUE_LONG_FLAGS = frozenset(
+    {
+        "--map-user",
+        "--map-group",
+        "--map-users",
+        "--map-groups",
+        "--root",
+        "--wd",
+        "--setuid",
+        "--setgid",
+        "--propagation",
+        "--setgroups",
+        "--monotonic",
+        "--boottime",
+        "--load-interp",
+    }
+)
+_UNSHARE_VALUE_SHORT_FLAGS = frozenset({"S", "G", "R", "w"})
+_V2_TIMEOUT_STUB = """#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -k|-s|--kill-after|--signal)
+      shift 2 2>/dev/null || exit 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+[ $# -ge 2 ] || exit 2
+shift
+exec "$@"
+"""
+_V2_UNSHARE_STUB = """#!/bin/sh
+printf '%s\\0' "$@" > "${UNSHARE_LOG:?}"
+if [ "${UNSHARE_FAIL:-0}" = "1" ]; then
+  echo "unshare: mount /proc failed: Operation not permitted" >&2
+  exit 1
+fi
+echo 0
+"""
+
+
+def _ast_has_str(root_node: ast.AST, needle: str) -> bool:
+    return any(
+        isinstance(sub, ast.Constant)
+        and isinstance(sub.value, str)
+        and needle in sub.value
+        for sub in ast.walk(root_node)
+    )
+
+
+def _check_pc_cdi_config(mise_dir: Path, label: str) -> list[str]:
     errors: list[str] = []
-    mise_dir = repo_root / "unix/home/.config/mise"
     pc_cfg_path = mise_dir / "config.pc.toml"
     if not pc_cfg_path.is_file():
         errors.append(f"{label}: missing unix/home/.config/mise/config.pc.toml")
@@ -9487,228 +9543,234 @@ def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
         errors.append(
             f"{label}: missing unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
         )
-    else:
-        try:
-            env_text = env_asset.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            errors.append(
-                f"{label}: unreadable unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env: {exc}"
-            )
-        else:
-            disabled_hooks: list[str] = []
-            for raw_line in env_text.splitlines():
-                stripped = raw_line.strip()
-                if not stripped or stripped.startswith("#") or "=" not in stripped:
-                    continue
-                key, val = stripped.split("=", 1)
-                if key.strip() == "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS":
-                    cleaned = val.strip().strip('"').strip("'")
-                    disabled_hooks = [
-                        item.strip() for item in cleaned.split(",") if item.strip()
-                    ]
-            if "disable-device-node-modification" not in disabled_hooks:
-                errors.append(
-                    f"{label}: unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env must set "
-                    "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS including disable-device-node-modification"
-                )
+        return errors
+    try:
+        env_text = env_asset.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(
+            f"{label}: unreadable unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env: {exc}"
+        )
+        return errors
 
-    pc_doctor_path = repo_root / "tasks/py/pc_stack_doctor.py"
-    if not pc_doctor_path.is_file():
-        errors.append(f"{label}: missing tasks/py/pc_stack_doctor.py")
-    else:
-        try:
-            doctor_src = pc_doctor_path.read_text(encoding="utf-8")
-            tree = ast.parse(doctor_src)
-        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
-            errors.append(
-                f"{label}: unreadable or invalid tasks/py/pc_stack_doctor.py: {exc}"
-            )
-        else:
-            req_values: set[str] = set()
-            gpu_cdi_checks_hook = False
-            gpu_cdi_registered = False
-
-            def _node_has_str(root_node: ast.AST, needle: str) -> bool:
-                return any(
-                    isinstance(sub, ast.Constant)
-                    and isinstance(sub.value, str)
-                    and needle in sub.value
-                    for sub in ast.walk(root_node)
-                )
-
-            for node in ast.walk(tree):
-                if (
-                    isinstance(node, ast.Assign)
-                    and any(
-                        isinstance(t, ast.Name) and t.id == "PC_BOOTSTRAP_REQUIRED"
-                        for t in node.targets
-                    )
-                    and isinstance(node.value, ast.Set)
-                ):
-                    req_values = {
-                        elt.value
-                        for elt in node.value.elts
-                        if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-                    }
-                elif isinstance(node, ast.FunctionDef) and node.name == "gpu_cdi":
-                    has_spec_path = _node_has_str(node, "/run/cdi/nvidia.yaml")
-                    has_if_hook_raise = any(
-                        isinstance(sub, ast.If)
-                        and _node_has_str(sub.test, "disable-device-node-modification")
-                        and any(
-                            isinstance(stmt, ast.Raise)
-                            for body_stmt in sub.body
-                            for stmt in ast.walk(body_stmt)
-                        )
-                        for sub in ast.walk(node)
-                    )
-                    gpu_cdi_checks_hook = has_spec_path and has_if_hook_raise
-                elif isinstance(node, ast.FunctionDef) and node.name == "main":
-                    gpu_cdi_registered = any(
-                        isinstance(sub, ast.Tuple)
-                        and len(sub.elts) == 2
-                        and isinstance(sub.elts[0], ast.Constant)
-                        and sub.elts[0].value == "gpu-cdi"
-                        and isinstance(sub.elts[1], ast.Name)
-                        and sub.elts[1].id == "gpu_cdi"
-                        for sub in ast.walk(node)
-                    )
-            if "/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env" not in {
-                item.removeprefix("file:")
-                for item in req_values
-                if item.startswith("file:")
-            }:
-                errors.append(
-                    f"{label}: tasks/py/pc_stack_doctor.py PC_BOOTSTRAP_REQUIRED must require "
-                    "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"
-                )
-            if not gpu_cdi_checks_hook or not gpu_cdi_registered:
-                errors.append(
-                    f"{label}: tasks/py/pc_stack_doctor.py must register ('gpu-cdi', gpu_cdi) in main() "
-                    "and reject disable-device-node-modification in /run/cdi/nvidia.yaml"
-                )
-
-    probes_path = repo_root / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"
-    if not probes_path.is_file():
-        errors.append(f"{label}: missing docker/ubuntu/cpp-cert/ubuntu-probes.sh")
-    else:
-        try:
-            probes_lines = probes_path.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError) as exc:
-            errors.append(
-                f"{label}: unreadable docker/ubuntu/cpp-cert/ubuntu-probes.sh: {exc}"
-            )
-        else:
-
-            def _strip_sh_literals_and_comments(
-                line: str, stack: list[str | tuple[str, int]]
-            ) -> str:
-                out: list[str] = []
-                i = 0
-                n = len(line)
-                while i < n:
-                    state = stack[-1]
-                    ch = line[i]
-                    if state == "squote":
-                        if ch == "'":
-                            stack.pop()
-                            out.append(" ")
-                        i += 1
-                        continue
-                    if state == "dquote":
-                        if ch == "\\" and i + 1 < n:
-                            i += 2
-                            continue
-                        if ch == '"':
-                            stack.pop()
-                            out.append(" ")
-                            i += 1
-                            continue
-                        if line.startswith("$(", i):
-                            stack.append(("cmdsub", 0))
-                            out.append(" $( ")
-                            i += 2
-                            continue
-                        i += 1
-                        continue
-                    # unquoted or ("cmdsub", paren_depth)
-                    if ch == "#" and (
-                        i == 0 or line[i - 1].isspace() or line[i - 1] in ";|&("
-                    ):
-                        break
-                    if ch == "\\" and i + 1 < n:
-                        out.append(line[i : i + 2])
-                        i += 2
-                        continue
-                    if ch == "'":
-                        stack.append("squote")
-                        out.append(" ")
-                        i += 1
-                        continue
-                    if ch == '"':
-                        stack.append("dquote")
-                        out.append(" ")
-                        i += 1
-                        continue
-                    if isinstance(state, tuple):
-                        if line.startswith("$(", i):
-                            stack.append(("cmdsub", 0))
-                            out.append(" $( ")
-                            i += 2
-                            continue
-                        if ch == "(":
-                            stack[-1] = ("cmdsub", state[1] + 1)
-                        elif ch == ")":
-                            if state[1] > 0:
-                                stack[-1] = ("cmdsub", state[1] - 1)
-                            else:
-                                stack.pop()
-                    out.append(ch)
-                    i += 1
-                return "".join(out)
-
-            depth = 0
-            v2_stack: list[str | tuple[str, int]] = ["unquoted"]
-            v2_lines: list[str] = []
-            if_fi_re = re.compile(
-                r"(?:^|[;|&{(]|(?<![-\w])(?:then|else|do))\s*\b(if|fi)\b(?![-\w=])"
-            )
-            for raw_line in probes_lines:
-                if depth == 0:
-                    line_stack: list[str | tuple[str, int]] = ["unquoted"]
-                    code_line = _strip_sh_literals_and_comments(raw_line, line_stack)
-                    if not code_line.strip():
-                        continue
-                    start_match = re.search(
-                        r"(?:^|[;|&])\s*if\s+want\s+V2\b", code_line
-                    )
-                    if not start_match:
-                        continue
-                    code_line = code_line[start_match.start() :]
-                    v2_stack = line_stack
-                else:
-                    code_line = _strip_sh_literals_and_comments(raw_line, v2_stack)
-                    if not code_line.strip():
-                        continue
-                for match in if_fi_re.finditer(code_line):
-                    depth += 1 if match.group(1) == "if" else -1
-                    if depth <= 0:
-                        code_line = code_line[: match.end()]
-                        break
-                v2_lines.append(code_line)
-                if depth <= 0:
-                    break
-            v2_block = re.sub(r"\\\n", " ", "\n".join(v2_lines))
-            if not v2_block or not re.search(
-                r"(?:^|[\s;|&(])unshare\b[^\n;|&()]*\s--mount-proc(?=[\s;|&)]|$)",
-                v2_block,
-            ):
-                errors.append(
-                    f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must run "
-                    "unshare with --mount-proc"
-                )
-
+    disabled_hooks: list[str] = []
+    for raw_line in env_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, val = stripped.split("=", 1)
+        if key.strip() == "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS":
+            cleaned = val.strip().strip('"').strip("'")
+            disabled_hooks = [
+                item.strip() for item in cleaned.split(",") if item.strip()
+            ]
+    if "disable-device-node-modification" not in disabled_hooks:
+        errors.append(
+            f"{label}: unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env must set "
+            "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS including disable-device-node-modification"
+        )
     return errors
+
+
+def _check_pc_stack_doctor_cdi(pc_doctor_path: Path, label: str) -> list[str]:
+    if not pc_doctor_path.is_file():
+        return [f"{label}: missing tasks/py/pc_stack_doctor.py"]
+    try:
+        tree = ast.parse(pc_doctor_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        return [f"{label}: unreadable or invalid tasks/py/pc_stack_doctor.py: {exc}"]
+
+    req_values: set[str] = set()
+    gpu_cdi_checks_hook = False
+    gpu_cdi_registered = False
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == "PC_BOOTSTRAP_REQUIRED"
+                for t in node.targets
+            )
+            and isinstance(node.value, ast.Set)
+        ):
+            req_values = {
+                elt.value
+                for elt in node.value.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            }
+        elif isinstance(node, ast.FunctionDef) and node.name == "gpu_cdi":
+            gpu_cdi_checks_hook = _ast_has_str(node, "/run/cdi/nvidia.yaml") and any(
+                isinstance(sub, ast.If)
+                and _ast_has_str(sub.test, "disable-device-node-modification")
+                and any(
+                    isinstance(stmt, ast.Raise)
+                    for body_stmt in sub.body
+                    for stmt in ast.walk(body_stmt)
+                )
+                for sub in ast.walk(node)
+            )
+        elif isinstance(node, ast.FunctionDef) and node.name == "main":
+            gpu_cdi_registered = any(
+                isinstance(sub, ast.Tuple)
+                and len(sub.elts) == 2
+                and isinstance(sub.elts[0], ast.Constant)
+                and sub.elts[0].value == "gpu-cdi"
+                and isinstance(sub.elts[1], ast.Name)
+                and sub.elts[1].id == "gpu_cdi"
+                for sub in ast.walk(node)
+            )
+
+    errors: list[str] = []
+    if "/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env" not in {
+        item.removeprefix("file:") for item in req_values if item.startswith("file:")
+    }:
+        errors.append(
+            f"{label}: tasks/py/pc_stack_doctor.py PC_BOOTSTRAP_REQUIRED must require "
+            "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"
+        )
+    if not gpu_cdi_checks_hook or not gpu_cdi_registered:
+        errors.append(
+            f"{label}: tasks/py/pc_stack_doctor.py must register ('gpu-cdi', gpu_cdi) in main() "
+            "and reject disable-device-node-modification in /run/cdi/nvidia.yaml"
+        )
+    return errors
+
+
+def _unshare_argv_has_mount_proc(argv: list[str]) -> bool:
+    """Return True iff unshare's own option prefix specifies user, pid, fork, and --mount-proc."""
+    has_user = False
+    has_pid = False
+    has_fork = False
+    has_mount_proc = False
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--" or not tok.startswith("-") or tok == "-":
+            break
+        if tok.startswith("--"):
+            if tok == "--mount-proc" or tok.startswith("--mount-proc="):
+                has_mount_proc = True
+            elif tok in {"--user", "--map-root-user"} or tok.startswith("--user="):
+                has_user = True
+            elif tok == "--pid" or tok.startswith("--pid="):
+                has_pid = True
+            elif tok == "--fork":
+                has_fork = True
+            elif tok in _UNSHARE_VALUE_LONG_FLAGS:
+                i += 1
+            i += 1
+            continue
+
+        skip_next = False
+        for k, ch in enumerate(tok[1:]):
+            if ch in _UNSHARE_VALUE_SHORT_FLAGS:
+                if k + 1 == len(tok[1:]):
+                    skip_next = True
+                break
+            if ch in {"U", "r"}:
+                has_user = True
+            elif ch == "p":
+                has_pid = True
+            elif ch == "f":
+                has_fork = True
+        i += 2 if skip_next else 1
+    return has_user and has_pid and has_fork and has_mount_proc
+
+
+def _check_v2_probe_executes_mount_proc(probes_path: Path, label: str) -> list[str]:
+    if not probes_path.is_file():
+        return [f"{label}: missing docker/ubuntu/cpp-cert/ubuntu-probes.sh"]
+    bash_bin = shutil.which("bash")
+    if bash_bin is None:
+        return [f"{label}: missing bash required to verify ubuntu-probes.sh V2"]
+
+    with tempfile.TemporaryDirectory(prefix="pc-cdi-v2-") as td:
+        root = Path(td)
+        bindir = root / "bin"
+        probes_dir = root / "probes"
+        bindir.mkdir()
+        probes_dir.mkdir()
+        (probes_dir / ".keep").write_text("", encoding="utf-8")
+        for name, body in (
+            ("timeout", _V2_TIMEOUT_STUB),
+            ("unshare", _V2_UNSHARE_STUB),
+            ("ldd", "#!/bin/sh\necho 'ldd (stub) 2.40'\n"),
+        ):
+            stub = bindir / name
+            stub.write_text(body, encoding="utf-8")
+            stub.chmod(0o755)
+
+        log_path = root / "unshare.argv"
+        base_path = os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+        cmd = [
+            bash_bin,
+            str(probes_path),
+            "--only",
+            "V2",
+            "--probes",
+            str(probes_dir),
+        ]
+        base_env = {
+            **os.environ,
+            "PATH": f"{bindir}{os.pathsep}{base_path}",
+            "UNSHARE_LOG": str(log_path),
+            "CERT_TARGET": "pc",
+        }
+        try:
+            pass_run = subprocess.run(
+                cmd,
+                env={**base_env, "UNSHARE_FAIL": "0"},
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [f"{label}: failed executing ubuntu-probes.sh V2: {exc}"]
+
+        argv = (
+            [arg for arg in log_path.read_bytes().split(b"\0")[:-1]]
+            if log_path.is_file()
+            else []
+        )
+        decoded_argv = [arg.decode("utf-8", errors="replace") for arg in argv]
+        if pass_run.returncode != 0 or not _unshare_argv_has_mount_proc(decoded_argv):
+            return [
+                f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must execute "
+                "unshare --user/--map-root-user --pid --fork --mount-proc"
+            ]
+
+        log_path.unlink(missing_ok=True)
+        try:
+            fail_run = subprocess.run(
+                cmd,
+                env={**base_env, "UNSHARE_FAIL": "1"},
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [f"{label}: failed fail-closed V2 probe check: {exc}"]
+
+        if fail_run.returncode == 0:
+            return [
+                f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must fail "
+                "when unshare --mount-proc returns non-zero"
+            ]
+    return []
+
+
+def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
+    """Verify pc CDI config skips disable-device-node-modification so userns mount proc succeeds."""
+    label = "pc-cdi-userns-proc"
+    mise_dir = repo_root / "unix/home/.config/mise"
+    return [
+        *_check_pc_cdi_config(mise_dir, label),
+        *_check_pc_stack_doctor_cdi(repo_root / "tasks/py/pc_stack_doctor.py", label),
+        *_check_v2_probe_executes_mount_proc(
+            repo_root / "docker/ubuntu/cpp-cert/ubuntu-probes.sh", label
+        ),
+    ]
 
 
 def _report(label: str, errors: list[str], ok_msg: str) -> int:
