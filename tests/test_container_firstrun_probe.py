@@ -202,13 +202,26 @@ set -m
 shift
 "$@" &
 pid=$!
-(/bin/sleep 1 && kill -TERM -- "-$pid" 2>/dev/null && : >"$TMPDIR/timed-out.$pid") &
+marker="${TMPDIR:-/tmp}/timed-out.$$.$pid"
+rm -f "$marker"
+(
+    /bin/sleep 1 || exit 0
+    if kill -0 -- "-$pid" 2>/dev/null; then
+        : >"$marker"
+        if ! kill -TERM -- "-$pid" 2>/dev/null; then
+            rm -f "$marker"
+        fi
+    fi
+) </dev/null >/dev/null 2>&1 &
 watch=$!
 wait "$pid"
 rc=$?
-kill "$watch" 2>/dev/null
+kill -TERM -- "-$watch" 2>/dev/null
 wait "$watch" 2>/dev/null
-[ -e "$TMPDIR/timed-out.$pid" ] && exit 124
+if [ -e "$marker" ]; then
+    rm -f "$marker"
+    exit 124
+fi
 exit "$rc"
 """
 FAKE_CLAUDE = (
@@ -319,7 +332,8 @@ def test_capture_timeout_is_not_a_crash(tmp_path) -> None:
     # hangs and would exit 7 later, so the test fails if the timeout wrapper were removed.
     hang = '#!/bin/sh\necho "Claude Code"\n/bin/sleep 5\nexit 7\n'
     proc, scratch = _run_launch(tmp_path, hang)
-    assert (scratch / "screen1.txt.rc").read_text().strip() == "124", proc.stdout
+    for n in (1, 2):
+        assert (scratch / f"screen{n}.txt.rc").read_text().strip() == "124", proc.stdout
     assert "exited" not in proc.stdout, proc.stdout
 
 
