@@ -2,8 +2,13 @@
 # Guest side of the first-run probe. Reads the repo tarball from $ZT_PROBE_TAR (the per-run archive the task uploaded).
 # Everything lives under one private scratch dir per run (umask 077, mktemp -d): scratch HOME, scratch
 # CLAUDE_CONFIG_DIR, env -i for claude. Never touches /home/dev state. The dir is removed on exit unless ZT_PROBE_KEEP=1.
+# ZT_PROBE_PROJECT, ZT_PROBE_MISE, ZT_PROBE_CLAUDE_BIN and ZT_PROBE_SCREEN_SECS default to the guest's real paths
+# and a 12 s first screen; tests point them at fakes.
 set -u
 umask 077
+PROJECT=${ZT_PROBE_PROJECT:-/project}
+MISE=${ZT_PROBE_MISE:-/usr/local/bin/mise}
+SECS=${ZT_PROBE_SCREEN_SECS:-12}
 S=$(mktemp -d "${TMPDIR:-/tmp}/zt-probe-scratch.XXXXXXXX") || {
 	echo "mktemp failed"; exit 2
 }
@@ -37,12 +42,12 @@ MENV=(
 	"MISE_YES=1"
 	"MISE_AUTO_INSTALL=0"
 	"MISE_NOT_FOUND_AUTO_INSTALL=0"
-	"MISE_TRUSTED_CONFIG_PATHS=$S/src:/project:$S/.config/mise"
+	"MISE_TRUSTED_CONFIG_PATHS=$S/src:$PROJECT:$S/.config/mise"
 	"DOTFILES_V2_ROOT=$S/src"
 )
 cd "$S" || exit 4
 echo "-- mise dot apply (scratch HOME)"
-timeout 150 "${MENV[@]}" /usr/local/bin/mise dot apply >"$S/apply.log" 2>&1
+timeout 150 "${MENV[@]}" "$MISE" dot apply >"$S/apply.log" 2>&1 </dev/null
 apply=$?
 echo "apply exit=$apply"
 tail -3 "$S/apply.log" | cut -c1-160
@@ -51,17 +56,22 @@ jq -c '{tui, theme, env: (.env|{CLAUDE_CODE_AUTO_COMPACT_WINDOW})}' "$S/.claude/
 echo "-- scratch .claude.json after apply"
 jq -c '{hasCompletedOnboarding, projects: (.projects|keys?)}' "$S/.claude/.claude.json" 2>&1
 echo "-- host:trust (scratch)"
-cd /project || exit 5
-timeout 120 "${MENV[@]}" /usr/local/bin/mise -C "$S/.config/mise" run -q host:trust </dev/null >"$S/trust.log" 2>&1
+cd "$PROJECT" || exit 5
+timeout 120 "${MENV[@]}" "$MISE" -C "$S/.config/mise" run -q host:trust </dev/null >"$S/trust.log" 2>&1
 trust=$?
 echo "trust exit=$trust"
 tail -3 "$S/trust.log" | cut -c1-160
 jq -c '{hasCompletedOnboarding, trusted: ((.projects//{})|with_entries(select(.value.hasTrustDialogAccepted==true))|keys)}' "$S/.claude/.claude.json" 2>&1
 echo "-- launch claude (bootstrap-style: env -i, native binary) and capture first screen"
-BIN=$(find /home/dev/.local/share/claude/versions -mindepth 1 -maxdepth 1 | sort -V | tail -1)
+BIN=${ZT_PROBE_CLAUDE_BIN:-$(find /home/dev/.local/share/claude/versions -mindepth 1 -maxdepth 1 | sort -V | tail -1)}
 strip() { sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\x1b[()][A-Z0-9]//g' | tr -d '\r' | grep -v '^\s*$' | cut -c1-150 | head -"${1:-24}"; }
 export SHELL=/bin/sh
-launch() { (sleep 12) | timeout 15 script -q -c "stty rows 50 cols 140; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=$S CLAUDE_CONFIG_DIR=$S/.claude XDG_CONFIG_HOME=$S/.config XDG_DATA_HOME=$S/.local/share XDG_STATE_HOME=$S/.local/state XDG_CACHE_HOME=$S/.cache TERM=xterm-256color DISABLE_AUTOUPDATER=1 $BIN" /dev/null 2>&1 | strip 24 >"$1"; }
+# The scratch and binary paths reach the fixed `script -c` line through the environment, quoted there, so a
+# path with spaces or shell metacharacters stays one word and is never parsed as shell.
+export ZT_S="$S" ZT_BIN="$BIN"
+# shellcheck disable=SC2016 # expands in script's $SHELL, from ZT_S and ZT_BIN
+LAUNCH='stty rows 50 cols 140; env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ZT_S" CLAUDE_CONFIG_DIR="$ZT_S/.claude" XDG_CONFIG_HOME="$ZT_S/.config" XDG_DATA_HOME="$ZT_S/.local/share" XDG_STATE_HOME="$ZT_S/.local/state" XDG_CACHE_HOME="$ZT_S/.cache" TERM=xterm-256color DISABLE_AUTOUPDATER=1 "$ZT_BIN"'
+launch() { (sleep "$SECS") | timeout "$((SECS + 3))" script -q -c "$LAUNCH" /dev/null 2>&1 | strip 24 >"$1"; }
 launch "$S/screen1.txt"
 launch "$S/screen2.txt"
 verdict=GREEN
