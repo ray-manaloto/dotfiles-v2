@@ -33,5 +33,3 @@ Gates: gate:pc; pr:ship; the lead merges.
 ## Scope add (lead, 2026-12-06 ~19:10; retro-2026-12-06-lead-session-1910.md item 5)
 
 Post-land doctor: "rendered file differs" rows (harness-config-drift, host-option-a dotfiles status) WARN as pending-sync when the lock-step dirty marker names a sha newer than the last applied sync. Otherwise they FAIL. Seen with #567: pr:finish exited 1 after a good merge. Red-first fixture: a dirty marker newer than last-success plus a differing rendered file.
-
-## Scope add (lead, 2026-12-06 19:00)

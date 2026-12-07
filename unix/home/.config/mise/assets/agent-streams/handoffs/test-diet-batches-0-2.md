@@ -23,4 +23,4 @@ Owner rule of 2026-12-04 quoted in the report: "i dont have a zero unit-test pol
 
 ## Process
 
-Own worktree via worktree:new; task-agent-brief + verification-altitude skills; pytest only via gate:slot; pr:ship to READY and stop. Launch only after the lead places it in the queue and the owner types the launch line.
+Own worktree via worktree:new; task-agent-brief + verification-altitude skills; pytest only via gate:slot; pr:ship to READY and stop. Launch only after the lead places it in the queue and the shepherd launches it with agents:launch.
