@@ -98,6 +98,25 @@ def test_failed_codex_upgrade_skips_re_trust(monkeypatch) -> None:
     assert lib.sync_failed(log)
 
 
+def test_re_trust_is_skipped_where_the_task_is_not_shipped(
+    monkeypatch, tmp_path
+) -> None:
+    """The image build's phase1b bootstrap copies only tasks/bootstrap, so the task is absent there."""
+    lib = _lib()
+    calls: list[list[str]] = []
+
+    def run(argv, timeout=180):
+        calls.append(argv)
+        return 0, "ok"
+
+    monkeypatch.setattr(lib, "_run", run)
+    monkeypatch.setattr(lib, "_HOOK_TRUST_TASK", tmp_path / "tasks/codex/hook-trust")
+    log = lib._update_codex("codex")
+    assert calls == [["codex", "plugin", "marketplace", "upgrade"]]
+    assert not lib.sync_failed(log)
+    assert log[-1].startswith("codex hook-trust --repair: skipped")
+
+
 def test_failed_re_trust_fails_the_sync(monkeypatch) -> None:
     lib = _lib()
 

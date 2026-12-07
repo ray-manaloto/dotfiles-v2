@@ -845,11 +845,19 @@ def _update_codex(codex: str) -> list[str]:
     a hook-bearing plugin leaves its hooks untrusted (skipped, shown only as "Failed" in `codex
     exec`). After a successful upgrade, re-trust them with `codex:hook-trust --repair`, which also
     restarts the Codex sessions still holding the old trust. A failed upgrade changes nothing, so
-    there is nothing to re-trust.
+    there is nothing to re-trust. The image build's bootstrap copies only tasks/bootstrap (no
+    hook-trust task), so it skips the re-trust there; `container:up`/`container:sync` run
+    `codex:hook-trust --repair` in the guest afterwards.
     """
     rc, out = _run([codex, "plugin", "marketplace", "upgrade"], timeout=900)
     log = [_result("codex marketplace upgrade", rc, out)]
     if rc != 0:
+        return log
+    if not _HOOK_TRUST_TASK.is_file():
+        log.append(
+            "codex hook-trust --repair: skipped (task not present here; "
+            "container:up/sync repairs trust in the guest)"
+        )
         return log
     rc, out = _run(["env", "usage_repair=true", str(_HOOK_TRUST_TASK)], timeout=300)
     log.append(_result("codex hook-trust --repair", rc, out))
