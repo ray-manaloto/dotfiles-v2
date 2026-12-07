@@ -3,6 +3,7 @@
 #USAGE flag "--dry-run" help="Print the plan and write a JSON summary (default)"
 #USAGE flag "--apply" help="Apply selected updates in a fresh date-named worktree"
 #USAGE flag "--ship" help="Attempt pr:ship after apply; exact-head Stage 1 and Stage 2 receipts are still required"
+#USAGE flag "--live" help="From the Mac, before shipping: sync the batch branch to the pc and mac containers and the VM, require every env:doctor row to pass, then put them back on main"
 #USAGE flag "--include-majors" help="Allow major version changes"
 #USAGE flag "--include-held" help="Allow held packages"
 #USAGE flag "--only <names>" help="Comma-separated package names to select"
@@ -46,6 +47,7 @@ else
 	[[ ${usage_apply:-false} == true ]] && args+=(--apply)
 	[[ ${usage_dry_run:-false} == true ]] && args+=(--dry-run)
 	[[ ${usage_ship:-false} == true ]] && args+=(--ship)
+	[[ ${usage_live:-false} == true ]] && args+=(--live)
 	[[ ${usage_include_majors:-false} == true ]] && args+=(--include-majors)
 	[[ ${usage_include_held:-false} == true ]] && args+=(--include-held)
 	[[ ${usage_only+x} ]] && args+=(--only "${usage_only}")

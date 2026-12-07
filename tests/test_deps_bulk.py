@@ -2812,3 +2812,64 @@ def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
     report = json.loads(summary_path.read_text(encoding="utf-8"))
     assert report["run_error"].startswith("dependency update cancelled by SIGTERM")
     assert "coordinator rollback failed" in report["run_error"]
+
+
+def _live_calls(monkeypatch, tmp_path, fail_on=()):
+    calls = []
+
+    def command(root, *args, environment=None, **_):
+        calls.append((Path(root), args, environment or {}))
+        if "run" in args and args[args.index("--ref") + 1] in fail_on:
+            raise subprocess.CalledProcessError(1, args)
+        return b""
+
+    monkeypatch.setattr(bulk, "command", command)
+    states = []
+    root, target = tmp_path / "main", tmp_path / "wt"
+    try:
+        bulk._live_check(
+            root, target, "wt/deps-bulk-x", "a" * 40, lambda **u: states.append(u)
+        )
+        error = None
+    except RuntimeError as exc:
+        error = exc
+    runs = [c for c in calls if "run" in c[1]]
+    return runs, states, error
+
+
+def test_live_check_syncs_the_batch_to_the_guests_then_puts_them_back_on_main(
+    monkeypatch, tmp_path
+):
+    runs, states, error = _live_calls(monkeypatch, tmp_path)
+    assert error is None
+    (branch_root, branch_args, branch_env), (main_root, main_args, main_env) = runs
+    assert branch_root == tmp_path / "wt" and main_root == tmp_path / "main"
+    for args in (branch_args, main_args):
+        assert args[args.index("--targets") + 1] == "ctr-pc,ctr-mac,vm"
+    assert branch_args[branch_args.index("--ref") + 1] == "wt/deps-bulk-x"
+    assert branch_args[branch_args.index("--sha") + 1] == "a" * 40
+    assert main_args[main_args.index("--ref") + 1] == "main"
+    assert "DOTFILES_LOCKSTEP_REWIND" not in branch_env
+    assert main_env["DOTFILES_LOCKSTEP_REWIND"] == "1"
+    assert branch_env["DOTFILES_DOCTOR_SCOPE"] is None
+    assert states[-1] == {"live": "passed", "live_restore": "passed"}
+
+
+def test_a_failing_guest_still_goes_back_to_main_and_stops_the_batch(
+    monkeypatch, tmp_path
+):
+    runs, states, error = _live_calls(monkeypatch, tmp_path, fail_on={"wt/deps-bulk-x"})
+    assert len(runs) == 2 and runs[1][1][runs[1][1].index("--ref") + 1] == "main"
+    assert isinstance(error, RuntimeError) and "failed on a guest" in str(error)
+    assert states[-1] == {"live": "failed", "live_restore": "passed"}
+
+
+def test_a_guest_that_cannot_go_back_to_main_stops_the_batch(monkeypatch, tmp_path):
+    _, states, error = _live_calls(monkeypatch, tmp_path, fail_on={"main"})
+    assert isinstance(error, RuntimeError) and "back on main" in str(error)
+    assert states[-1] == {"live": "passed", "live_restore": "failed"}
+
+
+def test_live_requires_apply():
+    with pytest.raises(SystemExit):
+        bulk.main(["--live"])
