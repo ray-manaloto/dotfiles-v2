@@ -115,9 +115,20 @@ SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 ODD_NAME = "run /mcp inside the guest's Claude"
 
 
-# The registered project (`agent-secrets/<guest>/repo`, written by agents:secrets-write) is `owner/repo`.
-PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+# The registered project (`agent-secrets/<guest>/repo`, written by agents:secrets-write) is `owner/repo`; the
+# printed step takes only the form container:shell accepts (lowercased, as it lowercases).
+PROJECT = re.compile(r"ray-manaloto/[a-z0-9][a-z0-9-]*")
 GUEST = re.compile(r"proj-[a-z0-9][a-z0-9-]*")
+
+
+def usable_project(guest: str, project: str | None) -> str | None:
+    """The registered project when container:shell accepts it and it names this guest (proj-<repo>), else None."""
+    if not project:
+        return None
+    project = project.lower()
+    if not PROJECT.fullmatch(project) or project == "ray-manaloto/dotfiles-v2":
+        return None
+    return project if guest == f"proj-{project.split('/', 1)[1]}" else None
 
 
 def owner_step(server: str, project: str | None) -> str:
@@ -149,7 +160,7 @@ def inspect_guest(name: str, project: str | None) -> tuple[str, list[str]]:
         shlex.join(["docker", "exec", "-i", "-u", "dev", name, "python3", "-I", "-c", probe_source()]),
     ]  # fmt: skip
     try:
-        return name, judge(output(command, timeout=60), project)
+        return name, judge(output(command, timeout=60), usable_project(name, project))
     except subprocess.CalledProcessError as error:
         if "No such container" in (error.stderr or ""):
             return name, ["registered, but no container exists on pc"]

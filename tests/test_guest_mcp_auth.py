@@ -36,9 +36,26 @@ def test_each_server_needing_login_gets_its_own_owner_step() -> None:
 
 def test_owner_step_uses_the_registered_project_not_a_guessed_owner() -> None:
     # The project comes from the guest's registration (`<name>/repo`), never rebuilt from the guest name.
-    problems = judge(f"state=ok\nneeds={CODERABBIT}\n", "other-owner/shipkit")
-    assert "--project other-owner/shipkit" in problems[0]
-    assert "ray-manaloto" not in problems[0]
+    usable = DOCTOR["usable_project"]
+    assert usable("proj-shipkit", "ray-manaloto/ShipKit") == "ray-manaloto/shipkit"
+    problems = judge(f"state=ok\nneeds={CODERABBIT}\n", "ray-manaloto/shipkit")
+    assert "--project ray-manaloto/shipkit" in problems[0]
+
+
+def test_registration_container_shell_would_refuse_gets_the_mcp_fallback() -> None:
+    # Only a project container:shell accepts AND whose guest is this one is printed; anything else
+    # (another owner, a repo naming another guest, dotfiles-v2, odd characters) falls back to /mcp.
+    usable = DOCTOR["usable_project"]
+    for guest, project in (
+        ("proj-shipkit", "other-owner/shipkit"),
+        ("proj-foo", "ray-manaloto/bar"),
+        ("proj-foo-bar", "ray-manaloto/foo_bar"),
+        ("proj-dotfiles-v2", "ray-manaloto/dotfiles-v2"),
+        ("proj-x", None),
+    ):
+        assert usable(guest, project) is None, (guest, project)
+    step = owner_step(CODERABBIT, "other-owner/shipkit")
+    assert "--project" not in step and "/mcp" in step
 
 
 def test_unusable_registered_project_never_reaches_the_shell_line() -> None:
