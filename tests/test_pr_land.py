@@ -954,3 +954,26 @@ def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env
     # Case 3: without MISE_DATA_DIR and without guest /opt/mise/installs layout, fails closed
     p3 = run_contract(use_env_file=False, has_installs=False, pass_guest_mise=True)
     assert p3.returncode != 0
+
+
+def test_shipkit_land_gh_resolve_fnox_falls_back_when_mise_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When mise is not executable (FileNotFoundError / OSError), resolve_fnox falls back to PATH."""
+    import runpy
+
+    ns = runpy.run_path(
+        str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"), run_name="under_test"
+    )
+    resolve_fn = ns["resolve_fnox"]
+    g = resolve_fn.__globals__
+
+    def _missing_mise(*args: str) -> str:
+        raise FileNotFoundError("mise not found")
+
+    fake_fnox = tmp_path / "fnox"
+    fake_fnox.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_fnox.chmod(0o755)
+    monkeypatch.setitem(g, "command", _missing_mise)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert resolve_fn() == str(fake_fnox)

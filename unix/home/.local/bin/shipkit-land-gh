@@ -50,7 +50,7 @@ def resolve_fnox() -> str:
         return command(
             "mise", "-C", str(Path.home()), "which", "--tool", "fnox", "fnox"
         )
-    except subprocess.SubprocessError:
+    except (subprocess.SubprocessError, OSError):  # fmt: skip
         found = shutil.which("fnox")
         if found:
             return found
