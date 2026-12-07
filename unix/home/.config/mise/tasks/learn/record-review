@@ -32,13 +32,11 @@ args=(record-review)
 [[ -n ${usage_transcript_step:-} ]] && args+=(--transcript-step "${usage_transcript_step}")
 if [[ -n ${usage_plan_error_ref:-} ]]; then
 	# var=#true: usage hands over the repeated values as one shell-quoted string; split it without eval.
-	split_py="python3"
-	[[ -n ${venv_py} ]] && split_py="${venv_py}"
 	n_refs=0
 	while IFS= read -r -d '' ref; do
 		args+=(--plan-error-ref "${ref}")
 		n_refs=$((n_refs + 1))
-	done < <("${split_py}" -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${usage_plan_error_ref}")
+	done < <("${agy_learn_runner[@]}" -I -B -c 'import shlex, sys; sys.stdout.write("".join(v + "\0" for v in shlex.split(sys.argv[1])))' "${usage_plan_error_ref}")
 	if ((n_refs == 0)); then
 		printf 'learn:record-review: could not split --plan-error-ref value %q\n' "${usage_plan_error_ref}" >&2
 		exit 2

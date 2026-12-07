@@ -518,7 +518,7 @@ def test_all_sibling_learn_tasks_resolve_caller_venv_in_readonly_export(
                 "usage_transcript_step": "t#1",
             },
         ),
-        ("render-proposal", {"usage_out": "/tmp/out.md"}),
+        ("render-proposal", {}),
     ],
 )
 def test_readonly_export_fails_closed_without_invoking_uv_when_no_venv_exists(
@@ -534,13 +534,17 @@ def test_readonly_export_fails_closed_without_invoking_uv_when_no_venv_exists(
     uv_sentinel = tmp_path / "uv_invoked.txt"
     _make_fake_uv(bin_dir, uv_sentinel)
     state_dir = tmp_path / "state"
+    assert not (Path(os.environ["HOME"]) / ".config/mise").exists()
+    resolved_extra = dict(extra_env)
+    if task == "render-proposal":
+        resolved_extra["usage_out"] = str(tmp_path / "out.md")
 
     env = _clean_env(
         {
             "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
             "DOTFILES_CALLER_DIR": str(empty_caller),
             "usage_state_dir": str(state_dir),
-            **extra_env,
+            **resolved_extra,
         }
     )
     proc = subprocess.run(
@@ -684,3 +688,316 @@ def test_normal_checkout_prefers_repo_venv_over_unrelated_target_repo_venv(
     )
     assert heal_proc.returncode == 0, heal_proc.stdout + heal_proc.stderr
     assert "POISONED_VENV" not in heal_proc.stderr
+
+
+def test_trusted_root_ignores_editable_worktree_venv_and_target_repo_venv(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    export = _make_readonly_export(tmp_path, request)
+    _main_repo, caller_wt = _make_caller_worktree(tmp_path, with_venv=True)
+    # Poison the editable caller worktree's own .venv/bin/python.
+    wt_poison = caller_wt / ".venv/bin/python"
+    wt_poison.parent.mkdir(parents=True)
+    wt_poison.write_text("#!/bin/sh\necho WT_POISONED >&2\nexit 99\n", encoding="utf-8")
+    wt_poison.chmod(0o755)
+
+    # Poison an unrelated --repo / --repo-root target repo's .venv/bin/python.
+    target_repo = tmp_path / "poison-target"
+    tgt_poison = target_repo / ".venv/bin/python"
+    tgt_poison.parent.mkdir(parents=True)
+    tgt_poison.write_text(
+        "#!/bin/sh\necho TGT_POISONED >&2\nexit 99\n", encoding="utf-8"
+    )
+    tgt_poison.chmod(0o755)
+
+    state_dir = tmp_path / "state"
+    marker = tmp_path / "trusted_marker.txt"
+    expected_cli = str(
+        (export / "unix/home/.config/mise/lib/agy_learn/cli.py").resolve()
+    )
+
+    plan = caller_wt / ".planning" / "2026-12-07-trusted" / "task_plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(
+        "# Plan\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+    )
+
+    rec_proc = subprocess.run(
+        ["bash", str(_task_script(export, "record-review"))],
+        cwd=caller_wt,
+        env=_clean_env(
+            {
+                MARKER_ENV: str(marker),
+                "DOTFILES_TRUSTED_ROOT": str(export),
+                "DOTFILES_CALLER_DIR": str(caller_wt),
+                "usage_plan_key": str(plan),
+                "usage_plan_path": str(plan),
+                "usage_repo_root": str(target_repo),
+                "usage_plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "usage_outcome": "no_new_proposals",
+                "usage_transcript_step": "t#1",
+                "usage_state_dir": str(state_dir),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert rec_proc.returncode == 0, rec_proc.stdout + rec_proc.stderr
+    assert "WT_POISONED" not in rec_proc.stderr
+    assert "TGT_POISONED" not in rec_proc.stderr
+    assert marker.read_text(encoding="utf-8") == expected_cli
+
+    heal_proc = subprocess.run(
+        ["bash", str(_task_script(export, "heal"))],
+        cwd=caller_wt,
+        env=_clean_env(
+            {
+                MARKER_ENV: str(marker),
+                "DOTFILES_TRUSTED_ROOT": str(export),
+                "DOTFILES_CALLER_DIR": str(caller_wt),
+                "usage_check": "true",
+                "usage_json": "true",
+                "usage_repo": str(target_repo),
+                "usage_state_dir": str(state_dir),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert heal_proc.returncode == 0, heal_proc.stdout + heal_proc.stderr
+    assert marker.read_text(encoding="utf-8") == expected_cli
+
+    # If main_repo has NO .venv, DOTFILES_TRUSTED_ROOT must fail closed rather than touching wt or target .venv.
+    no_venv_root = tmp_path / "no-venv-case"
+    no_venv_root.mkdir()
+    _main2, caller_wt2 = _make_caller_worktree(no_venv_root, with_venv=False)
+    wt2_poison = caller_wt2 / ".venv/bin/python"
+    wt2_poison.parent.mkdir(parents=True)
+    wt2_poison.write_text(
+        "#!/bin/sh\necho WT2_POISONED >&2\nexit 99\n", encoding="utf-8"
+    )
+    wt2_poison.chmod(0o755)
+
+    safe_target = tmp_path / "safe-target-with-venv"
+    safe_target.mkdir()
+    (safe_target / ".venv").symlink_to(_active_venv_dir())
+
+    fail_proc = subprocess.run(
+        ["bash", str(_task_script(export, "record-review"))],
+        cwd=caller_wt2,
+        env=_clean_env(
+            {
+                "DOTFILES_TRUSTED_ROOT": str(export),
+                "DOTFILES_CALLER_DIR": str(caller_wt2),
+                "usage_plan_key": str(plan),
+                "usage_plan_path": str(plan),
+                "usage_repo_root": str(safe_target),
+                "usage_plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "usage_outcome": "no_new_proposals",
+                "usage_transcript_step": "t#1",
+                "usage_state_dir": str(state_dir),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert fail_proc.returncode == 1, fail_proc.stdout + fail_proc.stderr
+    assert "WT2_POISONED" not in fail_proc.stderr
+    assert "refusing uv run" in fail_proc.stderr
+
+
+def test_trusted_root_resolves_owner_home_mise_symlink_venv(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    export = _make_readonly_export(tmp_path, request)
+    owner_main = _copy_learn_tree(
+        tmp_path / "owner-main",
+        with_cli_marker=False,
+        with_minimal_mise_toml=False,
+    )
+    (owner_main / ".venv").symlink_to(_active_venv_dir())
+    owner_home = tmp_path / "owner-home"
+    (owner_home / ".config").mkdir(parents=True)
+    (owner_home / ".config/mise").symlink_to(owner_main / "unix/home/.config/mise")
+
+    non_git_caller = tmp_path / "non-git-caller"
+    caller_poison = non_git_caller / ".venv/bin/python"
+    caller_poison.parent.mkdir(parents=True)
+    caller_poison.write_text(
+        "#!/bin/sh\necho CALLER_POISONED >&2\nexit 99\n", encoding="utf-8"
+    )
+    caller_poison.chmod(0o755)
+
+    state_dir = tmp_path / "state"
+    marker = tmp_path / "owner_marker.txt"
+    expected_cli = str(
+        (export / "unix/home/.config/mise/lib/agy_learn/cli.py").resolve()
+    )
+
+    proc = subprocess.run(
+        ["bash", str(_task_script(export, "propose"))],
+        cwd=non_git_caller,
+        env=_clean_env(
+            {
+                MARKER_ENV: str(marker),
+                "HOME": str(owner_home),
+                "DOTFILES_TRUSTED_ROOT": str(export),
+                "DOTFILES_CALLER_DIR": str(non_git_caller),
+                "usage_dedup_key": "test:owner-home-mise",
+                "usage_title": "Owner mise symlink",
+                "usage_summary": "Resolve owner main venv via ~/.config/mise symlink",
+                "usage_target_path": "AGENTS.md",
+                "usage_tier": "rule",
+                "usage_retention_class": "safety-invariant",
+                "usage_transcript_step": "t#1",
+                "usage_state_dir": str(state_dir),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "CALLER_POISONED" not in proc.stderr
+    assert marker.read_text(encoding="utf-8") == expected_cli
+
+
+def test_readonly_export_prefers_caller_dir_over_unrelated_target_repo_venv(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    export = _make_readonly_export(tmp_path, request)
+    _main_repo, caller_wt = _make_caller_worktree(tmp_path, with_venv=True)
+    target_repo = tmp_path / "unrelated-target"
+    tgt_poison = target_repo / ".venv/bin/python"
+    tgt_poison.parent.mkdir(parents=True)
+    tgt_poison.write_text(
+        "#!/bin/sh\necho TARGET_POISONED >&2\nexit 99\n", encoding="utf-8"
+    )
+    tgt_poison.chmod(0o755)
+
+    state_dir = tmp_path / "state"
+    marker = tmp_path / "order_marker.txt"
+    expected_cli = str(
+        (export / "unix/home/.config/mise/lib/agy_learn/cli.py").resolve()
+    )
+
+    plan = target_repo / ".planning" / "2026-12-07-other" / "task_plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(
+        "# Other\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+    )
+
+    for task, extra in (
+        (
+            "heal",
+            {
+                "usage_check": "true",
+                "usage_json": "true",
+                "usage_repo": str(target_repo),
+            },
+        ),
+        (
+            "record-review",
+            {
+                "usage_plan_key": str(plan),
+                "usage_plan_path": str(plan),
+                "usage_repo_root": str(target_repo),
+                "usage_plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "usage_outcome": "no_new_proposals",
+                "usage_transcript_step": "t#1",
+            },
+        ),
+    ):
+        proc = subprocess.run(
+            ["bash", str(_task_script(export, task))],
+            cwd=caller_wt,
+            env=_clean_env(
+                {
+                    MARKER_ENV: str(marker),
+                    "DOTFILES_CALLER_DIR": str(caller_wt),
+                    "usage_state_dir": str(state_dir),
+                    **extra,
+                }
+            ),
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "TARGET_POISONED" not in proc.stderr
+        assert marker.read_text(encoding="utf-8") == expected_cli
+
+
+def test_writable_uv_fallback_uses_runner_for_plan_error_ref_splitting(
+    tmp_path: Path,
+) -> None:
+    checkout = _copy_learn_tree(
+        tmp_path / "writable-checkout",
+        with_cli_marker=False,
+        with_minimal_mise_toml=False,
+    )
+    bin_dir = tmp_path / "fake-bin"
+    uv_log = tmp_path / "uv_args.txt"
+    bin_dir.mkdir(parents=True)
+    fake_uv = bin_dir / "uv"
+    real_venv_py = _active_venv_dir() / "bin/python"
+    fake_uv.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{uv_log}"\n'
+        "while [[ $# -gt 0 ]]; do\n"
+        f'  if [[ $1 == "python" ]]; then shift; exec "{real_venv_py}" "$@"; fi\n'
+        "  shift\n"
+        "done\n"
+        "exit 98\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    empty_caller = tmp_path / "empty-caller"
+    empty_caller.mkdir()
+
+    plan = checkout / ".planning" / "2026-12-07-uv-split" / "task_plan.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(
+        "# Plan\n\n### Phase 1: Do\n**Status:** complete\n", encoding="utf-8"
+    )
+
+    proc = subprocess.run(
+        ["bash", str(_task_script(checkout, "record-review"))],
+        cwd=checkout,
+        env=_clean_env(
+            {
+                "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                "DOTFILES_CALLER_DIR": str(empty_caller),
+                "usage_plan_key": str(plan),
+                "usage_plan_path": str(plan),
+                "usage_plan_sha256": hashlib.sha256(plan.read_bytes()).hexdigest(),
+                "usage_outcome": "no_new_proposals",
+                "usage_error_count": "1",
+                "usage_survivor_count": "0",
+                "usage_transcript_step": "t#1",
+                "usage_plan_error_ref": "'E1 first' 'E2 second'",
+                "usage_notes": "Both errors already enforced cleanly by existing hk.pkl checks.",
+                "usage_state_dir": str(tmp_path / "state"),
+            }
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.DEVNULL,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = uv_log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert all(f"--project {checkout.resolve()}" in line for line in lines)
+    assert (
+        orjson.loads(proc.stdout)["review"]["provenance"]["plan_error_ref"]
+        == "E1 first; E2 second"
+    )

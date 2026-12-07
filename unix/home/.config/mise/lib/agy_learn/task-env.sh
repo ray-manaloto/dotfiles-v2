@@ -14,7 +14,8 @@ _agy_learn_dir_writable() {
 	[[ -d ${dir} ]] || return 1
 	if ((EUID == 0)); then
 		local mode=""
-		mode="$(stat -f '%Lp' "${dir}" 2>/dev/null || stat -c '%a' "${dir}" 2>/dev/null || true)"
+		# GNU stat first: on Linux `stat -f` is filesystem mode and prints text before failing.
+		mode="$(stat -c '%a' "${dir}" 2>/dev/null)" || mode="$(stat -f '%Lp' "${dir}" 2>/dev/null || true)"
 		[[ ${mode} =~ ^[0-7]+$ ]] || return 1
 		if ((8#${mode} & 8#222)); then
 			return 0
@@ -24,8 +25,40 @@ _agy_learn_dir_writable() {
 	[[ -w ${dir} ]]
 }
 
+_agy_learn_home_mise_venv() {
+	local link="${HOME:-}/.config/mise" resolved_mise="" owner_root=""
+	[[ -L ${link} ]] || return 1
+	resolved_mise="$(cd "${link}" 2>/dev/null && pwd -P)" || return 1
+	owner_root="$(cd "${resolved_mise}/../../../.." 2>/dev/null && pwd -P || true)"
+	[[ -n ${owner_root} && -d "${owner_root}/unix/home/.config/mise/lib/agy_learn" ]] || return 1
+	if [[ -f "${owner_root}/.venv/bin/python" && -x "${owner_root}/.venv/bin/python" ]]; then
+		venv_py="${owner_root}/.venv/bin/python"
+		return 0
+	fi
+	return 1
+}
+
+_agy_learn_common_venv_for_dir() {
+	local raw_dir="${1:-}" resolved_dir="" common_dir="" common_root=""
+	[[ -n ${raw_dir} && -d ${raw_dir} ]] || return 1
+	resolved_dir="$(cd "${raw_dir}" 2>/dev/null && pwd -P)" || return 1
+	command -v git >/dev/null 2>&1 || return 1
+	common_dir="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git -C "${resolved_dir}" rev-parse --git-common-dir 2>/dev/null || true)"
+	[[ -n ${common_dir} ]] || return 1
+	if [[ ${common_dir} == /* ]]; then
+		common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+	else
+		common_root="$(cd "${resolved_dir}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+	fi
+	if [[ -n ${common_root} && -f "${common_root}/.venv/bin/python" && -x "${common_root}/.venv/bin/python" ]]; then
+		venv_py="${common_root}/.venv/bin/python"
+		return 0
+	fi
+	return 1
+}
+
 _agy_learn_venv_for_dir() {
-	local raw_dir="${1:-}" resolved_dir="" toplevel="" common_dir="" common_root=""
+	local raw_dir="${1:-}" resolved_dir="" toplevel=""
 	[[ -n ${raw_dir} && -d ${raw_dir} ]] || return 1
 	resolved_dir="$(cd "${raw_dir}" 2>/dev/null && pwd -P)" || return 1
 	if [[ -f "${resolved_dir}/.venv/bin/python" && -x "${resolved_dir}/.venv/bin/python" ]]; then
@@ -38,20 +71,8 @@ _agy_learn_venv_for_dir() {
 			venv_py="${toplevel}/.venv/bin/python"
 			return 0
 		fi
-		common_dir="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE git -C "${resolved_dir}" rev-parse --git-common-dir 2>/dev/null || true)"
-		if [[ -n ${common_dir} ]]; then
-			if [[ ${common_dir} == /* ]]; then
-				common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
-			else
-				common_root="$(cd "${resolved_dir}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
-			fi
-			if [[ -n ${common_root} && -f "${common_root}/.venv/bin/python" && -x "${common_root}/.venv/bin/python" ]]; then
-				venv_py="${common_root}/.venv/bin/python"
-				return 0
-			fi
-		fi
 	fi
-	return 1
+	_agy_learn_common_venv_for_dir "${resolved_dir}"
 }
 
 # Usage: agy_learn_init <task_name> <read-only|writable> [read_only_msg] [extra_repo_dir...]
@@ -76,12 +97,20 @@ agy_learn_init() {
 	venv_py=""
 	agy_learn_runner=()
 
-	local candidate=""
-	for candidate in "${repo_root}" "$@" "${DOTFILES_CALLER_DIR:-}"; do
-		if [[ -n ${candidate} ]] && _agy_learn_venv_for_dir "${candidate}"; then
-			break
-		fi
-	done
+	if [[ -n ${DOTFILES_TRUSTED_ROOT:-} ]]; then
+		# Under DOTFILES_TRUSTED_ROOT, never accept --repo/--repo-root or an editable worktree's .venv.
+		_agy_learn_venv_for_dir "${repo_root}" ||
+			_agy_learn_home_mise_venv ||
+			_agy_learn_common_venv_for_dir "${DOTFILES_CALLER_DIR:-}" ||
+			true
+	else
+		local candidate=""
+		for candidate in "${repo_root}" "${DOTFILES_CALLER_DIR:-}" "$@"; do
+			if [[ -n ${candidate} ]] && _agy_learn_venv_for_dir "${candidate}"; then
+				break
+			fi
+		done
+	fi
 
 	if [[ -n ${venv_py} ]]; then
 		agy_learn_runner=("${venv_py}")
