@@ -1,3 +1,0 @@
-# Stream prompt: guest-firstrun-merge-main
-
-You are guest-firstrun-merge-main, a task agent in the worktree you were started in (branch wt/guest-firstrun-zero-touch). Load the task-agent-brief skill. Read unix/home/.config/mise/assets/agent-streams/handoffs/guest-firstrun-merge-main.md first. PR #609 conflicts with main after #567 and #615 merged. Merge origin/main (never rebase), resolve conflicts with #567's merged content as the base and keep this branch's D127 env pin and guest first-run changes, then take a gate lane (mise run gate:slot), run the gates, and pr:ship to READY and stop. The lead merges. Report the head SHA and checks to dotfiles-v2-4f via SendMessage.

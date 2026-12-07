@@ -1,8 +1,8 @@
 {
   "queued": [
     {
-      "slug": "guest-firstrun-merge-main",
-      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-firstrun-merge-main.md"
+      "slug": "guest-firstrun-zero-touch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-firstrun-zero-touch.md"
     },
     {
       "slug": "shipkit-release-flock-fix",
