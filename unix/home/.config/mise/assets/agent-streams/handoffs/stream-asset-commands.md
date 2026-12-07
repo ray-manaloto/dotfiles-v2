@@ -17,6 +17,6 @@ Do:
 2. **hk step** running that row on pre-commit for those paths.
 3. **hk grep step `stream-asset-no-lock-delete`.** Fail when a prompt or handoff tells an agent to `trash`, `rm` or `unlink` a `*.lock` file.
 4. **One rule in `unix/home/.agents/review-standards.md`.** A ruling quoted in a handoff or prompt is reviewed like code: when it claims to match a commit, read the commit.
-5. **One line in `docs/agent-streams.md`.** Stream assets get no Graphify AI review, so these checks are their only mechanical cover and CodeRabbit must finish before merge.
+5. **One line in `docs/agent-streams.md`.** Stream assets get no Graphify AI review, so these checks are their only mechanical cover. CodeRabbit stays best effort (D3): never write that it must finish before merge.
 
 Serialise after #617 merges, since it touches the same assets. Ship to READY with pr:ship and stop. The lead merges.
