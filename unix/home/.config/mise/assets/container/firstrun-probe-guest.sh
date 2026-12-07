@@ -1,13 +1,20 @@
 # shellcheck shell=bash
-# Guest side of the first-run probe. Reads the repo tarball from /tmp/zt-probe.tar. Everything lives under one scratch dir:
-# scratch HOME, scratch CLAUDE_CONFIG_DIR, env -i for claude. Never touches /home/dev state.
+# Guest side of the first-run probe. Reads the repo tarball from $ZT_PROBE_TAR (the per-run archive the task uploaded).
+# Everything lives under one private scratch dir per run (umask 077, mktemp -d): scratch HOME, scratch
+# CLAUDE_CONFIG_DIR, env -i for claude. Never touches /home/dev state. The dir is removed on exit unless ZT_PROBE_KEEP=1.
 set -u
-S=/tmp/zt-probe-scratch
-mkdir -p "$S"
-find "$S" -mindepth 1 -delete
+umask 077
+S=$(mktemp -d "${TMPDIR:-/tmp}/zt-probe-scratch.XXXXXXXX") || {
+	echo "mktemp failed"; exit 2
+}
+if [ "${ZT_PROBE_KEEP:-0}" = 1 ]; then
+	echo "SCRATCH_LEFT=$S"
+else
+	trap 'rm -rf "$S"' EXIT
+fi
 echo "SCRATCH=$S"
 mkdir -p "$S/src" "$S/.config" "$S/.claude" "$S/.local/share" "$S/.local/state" "$S/.cache"
-tar -x -C "$S/src" -f /tmp/zt-probe.tar || {
+tar -x -C "$S/src" -f "${ZT_PROBE_TAR:?}" || {
 	echo "tar failed"; exit 3
 }
 git -C "$S/src" init -q
@@ -78,5 +85,4 @@ done
 echo "VERDICT=$verdict"
 echo "-- leak check: any mention of live state in scratch claude debug?"
 ls /home/dev/.claude/.claude.json >/dev/null 2>&1 && stat -c 'live .claude.json mtime=%y' /home/dev/.claude/.claude.json
-echo "SCRATCH_LEFT=$S"
 [ "$verdict" = GREEN ]

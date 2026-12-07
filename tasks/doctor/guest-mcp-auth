@@ -100,15 +100,25 @@ def judge(report: str, project: str | None = None) -> list[str]:
         if key != "needs":
             continue
         server = server.strip()
+        if not SERVER_NAME.fullmatch(server):
+            # Read from guest files: never echo it (shell metacharacters, terminal escapes).
+            problems.append(
+                f"an MCP server with an unexpected name needs login: {ODD_NAME}"
+            )
+            continue
         problems.append(f"{server} needs login: {owner_step(server, project)}")
     return problems
 
 
+# Plugin server names are `plugin:<plugin>:<server>`; the quoted name is what `claude mcp login` takes.
+SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+ODD_NAME = "run /mcp inside the guest's Claude"
+
+
 def owner_step(server: str, project: str | None) -> str:
     """The exact one-liner the owner runs, in the guest, for one server (a human-only OAuth step)."""
-    # Plugin server names are `plugin:<plugin>:<server>`; the quoted name is what `claude mcp login` takes.
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._-]*", server):
-        return "unexpected server name; run /mcp inside the guest's Claude"
+    if not SERVER_NAME.fullmatch(server):
+        return f"unexpected server name; {ODD_NAME}"
     guest = (
         f"--project ray-manaloto/{project.removeprefix('proj-')} " if project else ""
     )

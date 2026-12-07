@@ -45,6 +45,16 @@ def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
     assert "/mcp" in step
 
 
+def test_odd_server_name_is_never_echoed_in_the_verdict() -> None:
+    # A name read from guest files (shell metacharacters, terminal escapes) is reported by a fixed line only.
+    hostile = "x$(touch /tmp/pwn)\x1b[2J"
+    problems = judge(f"state=ok\nneeds={hostile}\n", "proj-x")
+    assert len(problems) == 1
+    assert "touch" not in problems[0]
+    assert "\x1b" not in problems[0]
+    assert "/mcp" in problems[0]
+
+
 def test_expected_servers_are_the_policy_plugins() -> None:
     policy = (REPO_ROOT / "unix/home/.config/mise/assets/mcp-policy.json").read_text()
     for server in DOCTOR["EXPECTED"]:

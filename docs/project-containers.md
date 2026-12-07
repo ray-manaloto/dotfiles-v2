@@ -194,7 +194,11 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 - `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
   root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
   `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
-  build, so a guest on an older image gets the trust at its next sync.
+  build, so a guest on an older image gets the trust at its next sync. The cost: a trust root also lets mise load
+  `/project`'s own `mise.toml` (its `[env]`, hooks and tasks) without asking, so whoever can change that checkout,
+  including a branch an agent checks out, runs code in the guest. `/project` is only ever a clone of the guest's own
+  `ray-manaloto/<repo>` (bring-up refuses any other origin), the guest exists to build and test that repo, and its
+  agents already run its code; no path outside `/project` is added.
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
@@ -214,7 +218,9 @@ fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise ru
 HOME inside the guest, launches the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
 `SHELL=/bin/sh` (the guest's `~/.zshenv` would otherwise point it back at live state), and exits non-zero when a launch
 stops at the theme picker, the trust prompt or the fullscreen upsell, or when the managed config fails to apply.
-`--ref origin/main` is the red run. It cannot log in, so it does not cover the MCP sign-in notice (the
+`--ref origin/main` is the red run. Each run uploads its own archive (`mktemp` in the guest) and works in its own
+owner-only scratch dir (`umask 077`, `mktemp -d`); both are removed on exit, the scratch dir kept only with `--keep`,
+so concurrent probes never share state. It cannot log in, so it does not cover the MCP sign-in notice (the
 `guest-mcp-auth` check does) or the autocompact offer (not yet proven; D127).
 
 What stays human, once per guest, kept on the guest's `-claude` volume (survives a recreate):
