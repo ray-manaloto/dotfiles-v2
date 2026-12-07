@@ -9488,17 +9488,17 @@ def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
                     }
                 elif isinstance(node, ast.FunctionDef) and node.name == "gpu_cdi":
                     has_spec_path = _node_has_str(node, "/run/cdi/nvidia.yaml")
-                    has_raise = any(
-                        isinstance(sub, ast.Raise) for sub in ast.walk(node)
-                    )
-                    has_if_hook_check = any(
+                    has_if_hook_raise = any(
                         isinstance(sub, ast.If)
                         and _node_has_str(sub.test, "disable-device-node-modification")
+                        and any(
+                            isinstance(stmt, ast.Raise)
+                            for body_stmt in sub.body
+                            for stmt in ast.walk(body_stmt)
+                        )
                         for sub in ast.walk(node)
                     )
-                    gpu_cdi_checks_hook = (
-                        has_spec_path and has_raise and has_if_hook_check
-                    )
+                    gpu_cdi_checks_hook = has_spec_path and has_if_hook_raise
                 elif isinstance(node, ast.FunctionDef) and node.name == "main":
                     gpu_cdi_registered = any(
                         isinstance(sub, ast.Tuple)
@@ -9535,33 +9535,101 @@ def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
                 f"{label}: unreadable docker/ubuntu/cpp-cert/ubuntu-probes.sh: {exc}"
             )
         else:
+
+            def _strip_sh_literals_and_comments(line: str) -> str:
+                out: list[str] = []
+                stack: list[str | tuple[str, int]] = ["unquoted"]
+                i = 0
+                n = len(line)
+                while i < n:
+                    state = stack[-1]
+                    ch = line[i]
+                    if state == "squote":
+                        if ch == "'":
+                            stack.pop()
+                            out.append(" ")
+                        i += 1
+                        continue
+                    if state == "dquote":
+                        if ch == "\\" and i + 1 < n:
+                            i += 2
+                            continue
+                        if ch == '"':
+                            stack.pop()
+                            out.append(" ")
+                            i += 1
+                            continue
+                        if line.startswith("$(", i):
+                            stack.append(("cmdsub", 0))
+                            out.append(" $( ")
+                            i += 2
+                            continue
+                        i += 1
+                        continue
+                    # unquoted or ("cmdsub", paren_depth)
+                    if ch == "#" and (
+                        i == 0 or line[i - 1].isspace() or line[i - 1] in ";|&({"
+                    ):
+                        break
+                    if ch == "\\" and i + 1 < n:
+                        out.append(line[i : i + 2])
+                        i += 2
+                        continue
+                    if ch == "'":
+                        stack.append("squote")
+                        out.append(" ")
+                        i += 1
+                        continue
+                    if ch == '"':
+                        stack.append("dquote")
+                        out.append(" ")
+                        i += 1
+                        continue
+                    if isinstance(state, tuple):
+                        if line.startswith("$(", i):
+                            stack.append(("cmdsub", 0))
+                            out.append(" $( ")
+                            i += 2
+                            continue
+                        if ch == "(":
+                            stack[-1] = ("cmdsub", state[1] + 1)
+                        elif ch == ")":
+                            if state[1] > 0:
+                                stack[-1] = ("cmdsub", state[1] - 1)
+                            else:
+                                stack.pop()
+                    out.append(ch)
+                    i += 1
+                return "".join(out)
+
             depth = 0
             v2_lines: list[str] = []
+            if_fi_re = re.compile(
+                r"(?:^|[;|&{(]|(?<![-\w])(?:then|else|do))\s*\b(if|fi)\b(?![-\w=])"
+            )
             for raw_line in probes_lines:
-                if re.match(r"^\s*#", raw_line):
+                code_line = _strip_sh_literals_and_comments(raw_line)
+                if not code_line.strip():
                     continue
-                code_line = re.sub(r"(^|\s)#.*$", "", raw_line)
                 if depth == 0:
-                    if re.match(r"^\s*if\s+want\s+V2\s*;", code_line):
-                        depth = 1
-                    continue
-                if re.match(r"^\s*if\b", code_line) or re.search(
-                    r"[;&]\s*if\b", code_line
-                ):
-                    depth += 1
-                if re.match(r"^\s*fi\b", code_line) or re.search(
-                    r"[;&]\s*fi\b", code_line
-                ):
-                    depth -= 1
+                    start_match = re.search(
+                        r"(?:^|[;|&])\s*if\s+want\s+V2\b", code_line
+                    )
+                    if not start_match:
+                        continue
+                    code_line = code_line[start_match.start() :]
+                for match in if_fi_re.finditer(code_line):
+                    depth += 1 if match.group(1) == "if" else -1
                     if depth <= 0:
+                        code_line = code_line[: match.end()]
                         break
-                    continue
                 v2_lines.append(code_line)
-            v2_block = "\n".join(v2_lines)
-            if (
-                not v2_block
-                or not re.search(r"(^|[\s;|&(])unshare\b", v2_block)
-                or not re.search(r"(^|\s)--mount-proc(?:\s|$)", v2_block)
+                if depth <= 0:
+                    break
+            v2_block = re.sub(r"\\\n", " ", "\n".join(v2_lines))
+            if not v2_block or not re.search(
+                r"(?:^|[\s;|&(])unshare\b[^\n;|&()]*\s--mount-proc(?=[\s;|&)]|$)",
+                v2_block,
             ):
                 errors.append(
                     f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must run "

@@ -1556,12 +1556,34 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
     probes.write_text(
         "if want V2; then\n"
         "  # unshare --mount-proc in comment only\n"
-        "  unshare -Ur id -u\n"
+        '  if uid="$(unshare -Ur id -u 2>&1)"; then\n'
+        '    res V2 PASS "unshare --user --map-root-user --pid --fork --mount-proc ok"\n'
+        "  fi\n"
         "fi\n",
         encoding="utf-8",
     )
     errs = doctor_checks.check_pc_cdi_userns_proc(repo)
     assert any("--mount-proc" in e for e in errs)
+
+    probes.write_text(
+        "if want V2; then unshare -Ur id -u; echo ok --mount-proc; fi\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    probes.write_text(
+        "if want V2; then unshare -Ur id -u; fi; unshare --mount-proc id -u\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("--mount-proc" in e for e in errs)
+
+    probes.write_text(
+        "if want V2; then if true; then unshare --user --map-root-user --pid --fork --mount-proc id -u; fi; fi\n",
+        encoding="utf-8",
+    )
+    assert doctor_checks.check_pc_cdi_userns_proc(repo) == []
 
     probes.write_text(
         "if want V2; then\n  unshare --user --map-root-user --pid --fork --mount-proc id -u\nfi\n",
@@ -1571,7 +1593,25 @@ def test_check_pc_cdi_userns_proc_branches(tmp_path: Path) -> None:
     pc_doc.write_text(
         'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
         "def gpu_cdi():\n"
-        '    return "disable-device-node-modification"\n'
+        "    if False:\n"
+        '        raise ValueError("unrelated raise")\n'
+        '    if "disable-device-node-modification" in "/run/cdi/nvidia.yaml":\n'
+        "        return 'warn only'\n"
+        '    return "ok"\n'
+        "def main():\n"
+        '    checks = (("gpu-cdi", gpu_cdi),)\n'
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    errs = doctor_checks.check_pc_cdi_userns_proc(repo)
+    assert any("gpu_cdi" in e for e in errs)
+
+    pc_doc.write_text(
+        'PC_BOOTSTRAP_REQUIRED = {"file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"}\n'
+        "def gpu_cdi():\n"
+        '    if "disable-device-node-modification" in "/run/cdi/nvidia.yaml":\n'
+        '        raise ValueError("bad")\n'
+        '    return "ok"\n'
         "def main():\n"
         "    return 0\n",
         encoding="utf-8",
