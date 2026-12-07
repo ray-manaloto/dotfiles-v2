@@ -183,14 +183,34 @@ def test_guest_scratch_is_private_unique_and_removed_on_exit(tmp_path) -> None:
 
 
 FAKE_SCRIPT = """#!/bin/sh
-# util-linux `script -q -c CMD FILE`: run CMD with $SHELL -c, as the real one does.
+# util-linux `script -q [-e] -c CMD FILE`: run CMD with $SHELL -c, as the real one does. Like the real one,
+# it returns the child's status only with -e/--return; otherwise it returns 0.
+ret=0
 while [ $# -gt 0 ]; do
-    case $1 in -c) shift; cmd=$1 ;; esac
+    case $1 in -c) shift; cmd=$1 ;; -e | --return) ret=1 ;; esac
     shift
 done
-exec "$SHELL" -c "$cmd"
+"$SHELL" -c "$cmd"
+rc=$?
+[ "$ret" = 1 ] && exit "$rc"
+exit 0
 """
-FAKE_TIMEOUT = '#!/bin/sh\nshift\nexec "$@"\n'
+# coreutils `timeout N CMD...`: a command still running after 1s (not N: fakes need no wait) is killed with
+# its process group and the fake itself returns 124, as the real one does; otherwise the command's status.
+FAKE_TIMEOUT = """#!/bin/bash
+set -m
+shift
+"$@" &
+pid=$!
+(/bin/sleep 1 && kill -TERM -- "-$pid" 2>/dev/null && : >"$TMPDIR/timed-out.$pid") &
+watch=$!
+wait "$pid"
+rc=$?
+kill "$watch" 2>/dev/null
+wait "$watch" 2>/dev/null
+[ -e "$TMPDIR/timed-out.$pid" ] && exit 124
+exit "$rc"
+"""
 FAKE_CLAUDE = (
     "#!/bin/sh\n"
     'printf \'%s\\n\' "$HOME" >"$HOME/seen.txt"\n'
@@ -295,7 +315,11 @@ def test_launcher_crash_after_the_banner_is_red(tmp_path) -> None:
 
 
 def test_capture_timeout_is_not_a_crash(tmp_path) -> None:
-    proc, _ = _run_launch(tmp_path, '#!/bin/sh\necho "Claude Code"\nexit 124\n')
+    # A healthy claude never exits; the capture's timeout ends it (124), which is no crash. This claude
+    # hangs and would exit 7 later, so the test fails if the timeout wrapper were removed.
+    hang = '#!/bin/sh\necho "Claude Code"\n/bin/sleep 5\nexit 7\n'
+    proc, scratch = _run_launch(tmp_path, hang)
+    assert (scratch / "screen1.txt.rc").read_text().strip() == "124", proc.stdout
     assert "exited" not in proc.stdout, proc.stdout
 
 
