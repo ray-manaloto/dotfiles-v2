@@ -36,7 +36,9 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def runner_for(prs: list[dict] | None):
+def runner_for(prs: list[dict] | None, merged: list[dict] | None = None):
+    """git runs for real; `gh pr list --state open` answers `prs`, `--state merged` answers `merged` (default none)."""
+
     def runner(argv):
         argv = list(argv)
         if argv[0] == "git":
@@ -45,7 +47,8 @@ def runner_for(prs: list[dict] | None):
             )
             return proc.returncode, proc.stdout
         if argv[:3] == ["gh", "pr", "list"]:
-            return (0, json.dumps(prs)) if prs is not None else (1, "")
+            rows = merged or [] if argv[argv.index("--state") + 1] == "merged" else prs
+            return (0, json.dumps(rows)) if prs is not None else (1, "")
         raise AssertionError(f"unexpected command {argv}")
 
     return runner
@@ -367,3 +370,39 @@ def test_canary_seam_needs_the_canary_flag(
     assert (
         dc.check_roster_state_drift(stray)[0] == []
     )  # outside the canary fixtures the flag is ignored
+
+
+def test_fork_rows_are_dropped_and_duplicate_branches_are_unknown(repo: dict) -> None:
+    origin = "https://github.com/ray-manaloto/demo.git"
+    fork = {
+        "number": 9,
+        "headRefName": "wt/vm-rc",
+        "headRefOid": repo["head"],
+        "isCrossRepository": True,
+    }
+    prs = ss.open_prs(runner_for([*repo["prs"], fork]), origin)
+    assert prs == {"wt/vm-rc": {"number": 607, "head": repo["pr_head"]}}
+    twin = {"number": 8, "headRefName": "wt/vm-rc", "headRefOid": "1" * 40}
+    assert ss.open_prs(runner_for([*repo["prs"], twin]), origin) is None
+
+
+def test_a_merged_pr_head_is_shipped_even_with_a_stale_base(repo: dict) -> None:
+    merged = [{"number": 607, "headRefName": "wt/vm-rc", "headRefOid": repo["head"]}]
+    facts, err = ss.collect(runner_for([], merged), repo["main"])
+    assert not err and facts[0]["on_base"] is True
+    assert ss.derive("vm-rc", facts[0], [], []) == "none"
+
+
+def test_head_moving_during_status_is_not_clean(repo: dict) -> None:
+    real = runner_for(repo["prs"])
+    calls = {"n": 0}
+
+    def racing(argv):
+        argv = list(argv)
+        if argv[3:5] == ["rev-parse", "HEAD"] and len(argv) == 5:
+            calls["n"] += 1
+            return 0, "f" * 40 + "\n"  # the second HEAD read sees a new commit
+        return real(argv)
+
+    facts, _ = ss.collect(racing, repo["main"])
+    assert calls["n"] == 1 and facts[0]["clean"] is False

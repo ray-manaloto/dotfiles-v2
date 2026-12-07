@@ -31,6 +31,7 @@ from pathlib import Path
 
 STATES = ("launched", "staged", "queued", "finished-unshipped", "none")
 FINISHED_WAIT_SECONDS = 3600
+MERGED_LIMIT = 200
 PR_LIMIT = (
     1000  # a full page means the list may be truncated: open_prs then answers "unknown"
 )
@@ -167,8 +168,8 @@ def stage_receipts(
     return stage1, stage2, max(recorded, verified)
 
 
-def open_prs(runner: Runner, origin: str) -> dict | None:
-    """{branch: {"number", "head"}} for the open PRs of the origin's GitHub repository, or None when gh fails."""
+def _pr_rows(runner: Runner, origin: str, state: str, limit: int) -> list | None:
+    """Same-repository PR rows (forks dropped) in `state`, or None when gh fails or the page may be truncated."""
     match = GH_REPO.search(origin.strip())
     if not match:
         return None
@@ -180,30 +181,54 @@ def open_prs(runner: Runner, origin: str) -> dict | None:
             "--repo",
             match.group("repo"),
             "--state",
-            "open",
+            state,
             "--limit",
-            str(PR_LIMIT),
+            str(limit),
             "--json",
-            "number,headRefName,headRefOid",
+            "number,headRefName,headRefOid,isCrossRepository",
         ]
     )
     try:
         rows = json.loads(out) if code == 0 else None
     except ValueError:
         rows = None
-    if not isinstance(rows, list) or len(rows) >= PR_LIMIT:
+    if not isinstance(rows, list) or (state == "open" and len(rows) >= limit):
         return None
-    return {
-        str(r.get("headRefName")): {
+    return [r for r in rows if isinstance(r, dict) and not r.get("isCrossRepository")]
+
+
+def open_prs(runner: Runner, origin: str) -> dict | None:
+    """{branch: {"number", "head"}} for the open same-repository PRs of the origin's GitHub repository, or None when
+    gh fails, the list may be truncated, or two open PRs share a head branch (the state is then unknown)."""
+    rows = _pr_rows(runner, origin, "open", PR_LIMIT)
+    if rows is None:
+        return None
+    out: dict = {}
+    for r in rows:
+        branch = str(r.get("headRefName"))
+        if branch in out:
+            return None
+        out[branch] = {
             "number": r.get("number"),
             "head": str(r.get("headRefOid") or ""),
         }
-        for r in rows
-        if isinstance(r, dict)
-    }
+    return out
 
 
-def worktree_facts(runner: Runner, wt: dict, receipts: dict, prs: dict) -> dict:
+def merged_heads(runner: Runner, origin: str) -> set | None:
+    """Head shas of the most recently merged same-repository PRs: merged work whose base ref is not fetched yet is
+    shipped, not finished-unshipped. None when gh fails."""
+    rows = _pr_rows(runner, origin, "merged", MERGED_LIMIT)
+    return None if rows is None else {str(r.get("headRefOid") or "") for r in rows}
+
+
+def worktree_facts(
+    runner: Runner,
+    wt: dict,
+    receipts: dict,
+    prs: dict,
+    merged: frozenset | set = frozenset(),
+) -> dict:
     """Everything the states need about one wt/* worktree."""
     path = wt["path"]
     code, out = runner(["git", "-C", path, "rev-parse", "HEAD", "HEAD^{tree}"])
@@ -211,7 +236,11 @@ def worktree_facts(runner: Runner, wt: dict, receipts: dict, prs: dict) -> dict:
     code, status = runner(
         ["git", "-C", path, "status", "--porcelain=v1", "--untracked-files=all"]
     )
-    clean = code == 0 and not status.strip()
+    # A commit between the two reads would pair the old HEAD's receipts with a clean tree: read HEAD again.
+    again = runner(["git", "-C", path, "rev-parse", "HEAD"])
+    clean = (
+        code == 0 and not status.strip() and again[0] == 0 and again[1].strip() == head
+    )
     stage1, stage2, finished_ns = stage_receipts(receipts, head, tree, path)
     code, gate_path = runner(
         [
@@ -250,7 +279,7 @@ def worktree_facts(runner: Runner, wt: dict, receipts: dict, prs: dict) -> dict:
         "stage2": stage2,
         "finished_ns": finished_ns,
         "gate": gate,
-        "on_base": on_base,
+        "on_base": on_base or (bool(head) and head in merged),
         "pr": pr,
     }
 
@@ -302,14 +331,17 @@ def collect(
             ["git", "-C", str(caller), "config", "--get", "remote.origin.url"]
         )
         prs = open_prs(runner, origin)
-        if prs is None:
+        merged = merged_heads(runner, origin)
+        if prs is None or merged is None:
             return [], "cannot list open PRs (`gh pr list` failed or hit its limit)"
+    else:
+        merged = set()
     rows = [
         wt
         for wt in worktrees(porcelain)
         if not wt["main"] and wt["branch"].startswith("wt/")
     ]
-    return [worktree_facts(runner, wt, receipts, prs) for wt in rows], ""
+    return [worktree_facts(runner, wt, receipts, prs, merged) for wt in rows], ""
 
 
 def launched(slug: str, worktree: str, tabs: Sequence[tuple[str, str]]) -> bool:

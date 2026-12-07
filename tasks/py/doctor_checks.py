@@ -6335,8 +6335,16 @@ def check_roster_state_drift(
             "skipped",
         )
     queued = [str(e.get("slug")) for e in entries if isinstance(e, dict)]
+    try:
+        roster_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return (
+            [],
+            [f"roster-state-drift: skipped ({path} unreadable: {exc})"],
+            "skipped",
+        )
     drift, rows = state.roster_drift(
-        path.read_text(encoding="utf-8", errors="replace"),
+        roster_text,
         path.name,
         facts,
         queued,

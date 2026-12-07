@@ -805,12 +805,14 @@ def live_tabs(runner: Runner = run) -> list[tuple[str, str]] | None:
     """(tab name, foreground.cwd) of every live local tab, or None when herdr cannot be read (stream_state input)."""
     code, out = runner(["hc", "ls", "--json"])
     data = _json(out) if code == 0 else None
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("terminals"), list):
         return None
-    return [
+    tabs = [
         (tab_name(t.get("where")), _foreground_cwd(runner, str(t.get("address"))))
         for t in local_terminals(data)
     ]
+    # A tab whose foreground.cwd cannot be read may sit in any worktree: the state is unknown, not "no tab".
+    return None if any(not cwd for _, cwd in tabs) else tabs
 
 
 def main(argv: Sequence[str] | None = None) -> int:

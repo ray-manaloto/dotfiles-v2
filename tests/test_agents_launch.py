@@ -862,3 +862,9 @@ def test_stream_state_parses_on_the_oldest_system_python() -> None:
     proc = subprocess.run([str(py), "-I", "-B", "-c", f"import ast; ast.parse(open({str(LIB / 'stream_state.py')!r}).read())"],
                           capture_output=True, text=True, check=False)  # fmt: skip
     assert proc.returncode == 0, proc.stderr
+
+
+def test_live_tabs_is_unknown_when_a_foreground_cannot_be_read(world: dict) -> None:
+    assert al.live_tabs(_runner(world)) is not None
+    del world["details"]["t2"]
+    assert al.live_tabs(_runner(world)) is None

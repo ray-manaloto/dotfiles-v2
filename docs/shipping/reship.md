@@ -14,14 +14,16 @@ D129 form). `mise run pr:reship` (sanctioned-legacy-ok) would run the caller's o
 
 ## Preconditions
 
-`pr:reship` exits 2 and prints one `pr:reship: refused: <reason>` line for every failing precondition:
+`pr:reship` exits 2 and prints one `pr:reship: refused: <reason>` line for every failing precondition below. The
+exception is a read it cannot make: a missing worktree, origin, `origin/main` ref, or open and merged PR list.
+That read is reported alone, because the other checks depend on it.
 
 - the path is a linked worktree of the caller's repository (not the main checkout), on a `wt/*` branch that has an open
   PR or pins a PLAN_ID in its `mise.local.toml`;
 - the tree is clean;
 - the Stage 1 and Stage 2 receipts are at HEAD (the shared receipt store in the git common dir);
 - the local-gate receipt (`pr:ship-gates`: `hk check --all` and the repo doctor) is at HEAD;
-- HEAD is not on origin/main already;
+- HEAD is not on origin/main already and is not the head of a recently merged PR;
 - HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
 - with no open PR, `--title` and `--body-file` are given.
 
@@ -43,8 +45,11 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 
 - The shared receipt store keeps the newest 32 receipts across all worktrees (`MAX_STORED_RECEIPTS` in the review
   guard). A finished worktree whose receipts have been dropped from it is no longer `finished-unshipped`, and
-  `pr:reship` names the missing Stage 1 and Stage 2. Re-record them from the worktree's existing `reviews/stage1.md`.
+  `pr:reship` names the missing Stage 1 and Stage 2. Re-record Stage 1 from the worktree's existing
+  `reviews/stage1.md` (`--record --review-report`), then Stage 2 with a fresh `--verify --run ... --proof ...`.
 - A finished head is told apart from merged work by the local `refs/remotes/origin/main`. A missing ref refuses (fetch
-  it); a stale one can show merged work as finished until the next fetch.
+  it). A stale ref is backed by the list of recently merged PR heads.
+- `pr:reship` reads HEAD again just before it runs `pr:ship` and refuses if HEAD moved. A commit made after that
+  read is caught by the pre-push gate receipt, which no longer matches.
 - `pr:reship` runs `pr:ship` in the target worktree and adds that worktree to `MISE_IGNORED_CONFIG_PATHS`, so its own
   mise config cannot shadow the trusted export.

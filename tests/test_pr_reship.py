@@ -168,3 +168,18 @@ def test_missing_base_ref_refuses(repo: dict) -> None:
     assert check(repo) == [
         "refs/remotes/origin/main is missing; run `git fetch origin main` first"
     ]
+
+
+def test_missing_origin_is_named_not_blamed_on_github(repo: dict) -> None:
+    git(repo["main"], "remote", "remove", "origin")
+    assert check(repo) == [
+        f"{repo['wt']} has no GitHub origin (remote.origin.url unset)"
+    ]
+
+
+def test_plan_pin_is_read_as_toml(repo: dict) -> None:
+    pin = repo["wt"] / "mise.local.toml"
+    pin.write_text("[env]\nPLAN_ID = 'single-quoted'  # task plan\n")
+    assert pr_reship.plan_id(repo["wt"]) == "single-quoted"
+    pin.write_text('[other]\nPLAN_ID = "not-env"\n')
+    assert pr_reship.plan_id(repo["wt"]) == ""

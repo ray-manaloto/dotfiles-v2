@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -30,17 +30,17 @@ sys.path.insert(0, str(REPO / "unix/home/.config/mise/lib"))
 import stream_state as ss  # noqa: E402
 
 EX_REFUSED = 2
-PLAN_PIN = re.compile(r'^\s*PLAN_ID\s*=\s*"([^"]+)"\s*$', re.MULTILINE)
 
 
 def plan_id(worktree: Path) -> str:
+    """`[env].PLAN_ID` of the worktree's git-ignored mise.local.toml (as pr_ship_receipts.worktree_plan_id reads it)."""
     try:
-        match = PLAN_PIN.search(
-            (worktree / "mise.local.toml").read_text(encoding="utf-8")
-        )
-    except OSError:
+        data = tomllib.loads((worktree / "mise.local.toml").read_text(encoding="utf-8"))
+    except OSError, tomllib.TOMLDecodeError:
         return ""
-    return match.group(1) if match else ""
+    env = data.get("env")
+    pin = env.get("PLAN_ID") if isinstance(env, dict) else None
+    return pin.strip() if isinstance(pin, str) else ""
 
 
 def check(
@@ -73,11 +73,16 @@ def check(
         return [
             f"{worktree} is on {wt['branch'] or 'a detached HEAD'}, not a wt/* branch"
         ], {}
-    _, origin = runner(
+    code, origin = runner(
         ["git", "-C", wt["path"], "config", "--get", "remote.origin.url"]
     )
+    if code != 0 or not ss.GH_REPO.search(origin.strip()):
+        return [
+            f"{wt['path']} has no GitHub origin ({origin.strip() or 'remote.origin.url unset'})"
+        ], {}
     prs = ss.open_prs(runner, origin)
-    if prs is None:
+    merged = ss.merged_heads(runner, origin)
+    if prs is None or merged is None:
         return [
             "cannot list open PRs (`gh pr list` failed); retry when GitHub answers"
         ], {}
@@ -99,7 +104,7 @@ def check(
         != 0
     ):
         return [f"{ss.BASE_REF} is missing; run `git fetch origin main` first"], {}
-    facts = ss.worktree_facts(runner, wt, receipts, prs)
+    facts = ss.worktree_facts(runner, wt, receipts, prs, merged)
     head, pr = facts["head"][:8], facts["pr"]
     if not pr and not plan_id(Path(wt["path"])):
         reasons.append(
@@ -122,7 +127,9 @@ def check(
             f"no local-gate receipt at HEAD {head}; run `mise run gate:slot -- mise run pr:ship-gates` in the worktree"
         )
     if facts["on_base"]:
-        reasons.append(f"HEAD {head} is already on origin/main; nothing to ship")
+        reasons.append(
+            f"HEAD {head} is already on origin/main or merged; nothing to ship"
+        )
     if pr:
         if (
             runner(
@@ -217,6 +224,13 @@ def main(argv: list[str] | None = None) -> int:
     # dotfiles-sanctioned hides only the caller's mise config (MISE_IGNORED_CONFIG_PATHS); pr:ship now runs in the
     # target worktree, so exec_env hides that one too, or its mise.toml could shadow the export's tasks and hooks.
     env = exec_env(dict(os.environ), facts["path"])
+    # pr:ship captures HEAD itself and skips the gates; refuse if HEAD moved after the checks above.
+    code, now = ss.run(["git", "-C", facts["path"], "rev-parse", "HEAD"])
+    if code != 0 or now.strip() != facts["head"]:
+        sys.stderr.write(
+            f"pr:reship: refused: HEAD moved from {facts['head'][:8]} during the checks; run it again\n"
+        )
+        return EX_REFUSED
     os.chdir(facts["path"])
     os.execvpe(command[0], command, env)
     return 1  # pragma: no cover - execvpe does not return
