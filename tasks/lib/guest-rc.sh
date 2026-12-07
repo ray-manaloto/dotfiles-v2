@@ -7,7 +7,7 @@
 # with the token variables removed. The login is never copied into a guest and never automated here.
 
 # shellcheck disable=SC2016 # ${HOME} expands in the guest, not here
-guest_rc_bin='${HOME}/.local/bin/claude'
+guest_rc_bin='"${HOME}/.local/bin/claude"'
 guest_rc_unset_env='env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN'
 
 # guest_rc_check_name <task> <name>: exit 1 unless the name is safe to put in a command line.

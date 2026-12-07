@@ -43,7 +43,7 @@ def test_launch_names_the_session_and_registers_remote_control() -> None:
     line = result.stdout
     assert "--name skills-claude --remote-control skills-claude" in line
     assert "env -u CLAUDE_CODE_OAUTH_TOKEN" in line
-    assert ".local/bin/claude" in line
+    assert '"${HOME}/.local/bin/claude"' in line
     assert "-- 'do the thing; rm -rf x'" in line  # the prompt stays one quoted word
 
 
@@ -166,6 +166,7 @@ def test_container_rc_passes_selected_host_to_guest_mcp_auth(tmp_path: Path) -> 
 
 
 VM_RC = REPO_ROOT / "tasks/vm/rc"
+VM_SHELL = REPO_ROOT / "tasks/vm/shell"
 
 
 def _vm_rc(env: dict[str, str], **kwargs):
@@ -187,6 +188,7 @@ def test_vm_launch_defaults_to_vm_claude_and_shares_the_container_command() -> N
         "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN"
         in result.stdout
     )
+    assert '"${HOME}/.local/bin/claude"' in result.stdout
     assert "-- 'a b; c'" in result.stdout
     # D103: one launcher. The command line is the container launcher's, minus the project plumbing.
     container = subprocess.run(
@@ -293,7 +295,9 @@ def test_vm_launch_exit_2_only_for_a_parsed_not_logged_in_verdict(
     assert result.returncode == expected
     assert "exec " not in result.stderr  # never launched
     if expected == 2:
-        assert "mise run vm:shell" in result.stderr and "auth login" in result.stderr
+        assert (
+            "mise run vm:shell --tty" in result.stderr and "auth login" in result.stderr
+        )
     else:
         assert "could not read" in result.stderr and "auth login" not in result.stderr
 
@@ -716,3 +720,196 @@ def test_doctor_main_fails_closed_when_running_vm_exec_fails(
         in err_out
     )
     assert "failing=1" in err_out
+
+
+def test_vm_shell_allocates_pty_only_for_interactive_or_explicit_tty(
+    tmp_path: Path,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_uname = bin_dir / "uname"
+    fake_uname.write_text("#!/bin/sh\necho Darwin\n", encoding="utf-8")
+    fake_uname.chmod(0o755)
+    argv_log = tmp_path / "tart-argv.log"
+    fake_tart = bin_dir / "tart"
+    fake_tart.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "exec" ] && [ "$2" = "dotfiles-v2-macos" ] && [ "$3" = "true" ]; then\n'
+        "  exit 0\n"
+        "fi\n"
+        'printf "%s\\n" "$@" > "${TART_ARGV_LOG}"\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_tart.chmod(0o755)
+    base_env = {
+        "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+        "TART_ARGV_LOG": str(argv_log),
+    }
+
+    def run_under_pty(
+        extra_env: dict[str, str],
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        argv_log.unlink(missing_ok=True)
+        master, slave = pty.openpty()
+        try:
+            done = subprocess.run(
+                [str(VM_SHELL)],
+                stdin=slave,
+                stdout=slave,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15,
+                check=False,
+                env={**base_env, **extra_env},
+            )
+        finally:
+            os.close(master)
+            os.close(slave)
+        return done, argv_log.read_text(encoding="utf-8").splitlines()
+
+    done, logged = run_under_pty({"usage_cmd": "echo hi"})
+    assert done.returncode == 0, done.stderr
+    assert logged[:5] == ["exec", "-i", "dotfiles-v2-macos", "/bin/zsh", "-lc"]
+
+    done, logged = run_under_pty({"usage_cmd": "echo hi", "usage_tty": "true"})
+    assert done.returncode == 0, done.stderr
+    assert logged[:5] == ["exec", "-it", "dotfiles-v2-macos", "/bin/zsh", "-lc"]
+
+    argv_log.unlink(missing_ok=True)
+    no_tty = subprocess.run(
+        [str(VM_SHELL)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+        env={**base_env, "usage_cmd": "echo hi", "usage_tty": "true"},
+    )
+    assert no_tty.returncode == 1
+    assert "--tty requires a TTY" in no_tty.stderr
+    assert not argv_log.exists()
+
+    done, logged = run_under_pty({})
+    assert done.returncode == 0, done.stderr
+    assert logged[:5] == ["exec", "-it", "dotfiles-v2-macos", "/bin/zsh", "-lc"]
+    assert logged[5].endswith("exec zsh -il")
+
+
+def test_vm_rc_uses_tty_only_for_final_launch(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "mise.log"
+    fake_mise = bin_dir / "mise"
+    fake_mise.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "${RC_MISE_LOG}"\nexit 0\n',
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+    master, slave = pty.openpty()
+    try:
+        done = subprocess.run(
+            [str(VM_RC)],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+            check=False,
+            env={
+                "PATH": f"{bin_dir}{os.pathsep}/usr/bin:/bin",
+                "RC_MISE_LOG": str(log),
+                "usage_name": "vm-claude",
+                "usage_prompt": "hi",
+            },
+        )
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 3, calls
+    assert "--tty" not in calls[0] and "command -v jq" in calls[0]
+    assert "--tty" not in calls[1] and "auth status" in calls[1]
+    assert "vm:shell --tty" in calls[2]
+    assert "exec env -u CLAUDE_CODE_OAUTH_TOKEN" in calls[2]
+    assert '"${HOME}/.local/bin/claude"' in calls[2]
+
+
+def test_guest_rc_quotes_home_with_whitespace(tmp_path: Path) -> None:
+    jq_bin = shutil.which("jq")
+    assert jq_bin is not None
+    space_home = tmp_path / "home with spaces"
+    fake_claude = space_home / ".local/bin/claude"
+    fake_claude.parent.mkdir(parents=True)
+    fake_claude.write_text(
+        "#!/bin/sh\n"
+        'if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then\n'
+        '  printf "%s" "${FAKE_CLAUDE_OUT:-}"\n'
+        '  exit "${FAKE_CLAUDE_RC:-0}"\n'
+        "fi\n"
+        'printf "%s\\n" "$@"\n',
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    script_out = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f'source "{REPO_ROOT / "tasks/lib/guest-rc.sh"}" && '
+            'printf "%s\\n" "$(guest_rc_login_probe)" && '
+            'guest_rc_launch vm-claude "=ls"',
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    probe, launch = script_out.stdout.splitlines()
+    shells = ["/bin/bash"]
+    if Path("/bin/zsh").is_file():
+        shells.append("/bin/zsh")
+    env_base = {
+        "HOME": str(space_home),
+        "PATH": f"{Path(jq_bin).parent}{os.pathsep}/usr/bin:/bin",
+    }
+    for shell in shells:
+        ok_probe = subprocess.run(
+            [shell, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **env_base,
+                "FAKE_CLAUDE_RC": "0",
+                "FAKE_CLAUDE_OUT": '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"}',
+            },
+        )
+        assert ok_probe.returncode == 0, (shell, ok_probe.stderr)
+        missing_probe = subprocess.run(
+            [shell, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **env_base,
+                "FAKE_CLAUDE_RC": "1",
+                "FAKE_CLAUDE_OUT": '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}',
+            },
+        )
+        assert missing_probe.returncode == 42, (shell, missing_probe.stderr)
+        launched = subprocess.run(
+            [shell, "-c", launch],
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env_base,
+        )
+        assert launched.stdout.splitlines() == [
+            "--name",
+            "vm-claude",
+            "--remote-control",
+            "vm-claude",
+            "--",
+            "=ls",
+        ], (shell, launched.stdout)

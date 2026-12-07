@@ -20,7 +20,7 @@ guest_rc_check_name vm:rc "${name}"
 launch="$(guest_rc_launch "${name}" "${prompt}")"
 
 if [[ ${dry_run} == true ]]; then
-	printf '# mise run vm:shell <command>\n%s\n' "${launch}"
+	printf '# mise run vm:shell --tty <command>\n%s\n' "${launch}"
 	exit 0
 fi
 guest_rc_need_tty vm:rc
@@ -38,6 +38,6 @@ fi
 # (transport/vm:shell failure, claude crashed, bad/empty JSON) is a probe failure and exits 1.
 login_rc=0
 mise run -q vm:shell "$(guest_rc_login_probe)" </dev/null || login_rc=$?
-guest_rc_handle_login_rc vm:rc "${login_rc}" "the VM" "mise run vm:shell" "stored in the VM user profile"
+guest_rc_handle_login_rc vm:rc "${login_rc}" "the VM" "mise run vm:shell --tty" "stored in the VM user profile"
 
-exec mise run -q vm:shell "${launch}"
+exec mise run -q vm:shell --tty "${launch}"

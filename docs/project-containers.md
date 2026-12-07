@@ -284,7 +284,7 @@ Remote Control needs a full-scope claude.ai login. The guest's `claude` wrapper 
 `CLAUDE_CODE_OAUTH_TOKEN`, which Claude limits to inference, so the launcher runs the native `~/.local/bin/claude` with
 that token removed from the environment. Credentials are never copied into a guest. The login is a human-only step,
 once per guest, stored on the guest's `-claude` volume (it survives a recreate); `container:rc` prints it and exits 2
-while it is missing (`vm:rc` prints the same step for the VM, run through `mise run vm:shell`):
+while it is missing (`vm:rc` prints the same step for the VM, run through `mise run vm:shell --tty`):
 
 ```sh
 mise run container:shell -p ray-manaloto/<repo> 'env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login'
