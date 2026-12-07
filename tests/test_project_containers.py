@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -789,6 +790,81 @@ case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
         assert (later / "gh-token.env").read_text() == f"GH_TOKEN={rotated}\n"
     finally:
         os.close(descriptor)
+
+
+def test_lease_writer_lock_survives_a_long_lived_fnox_child(tmp_path: Path) -> None:
+    """A daemon fnox starts on demand must not inherit the writer's lock fds 8/9 (pc outages 2026-12-06).
+
+    fnox's on-demand `daemon serve` detaches with setsid and nulls stdio but keeps every other inherited fd.
+    The fake fnox starts that child on every call, whatever its flags, so this proves the fd-closing layer;
+    the argv log proves the writer also asks fnox not to use the daemon at all.
+    """
+    state = tmp_path / "state"
+    guest = state / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (state / ".ray-manaloto-agents-bot-id").write_text("123\n")
+    config = tmp_path / "agents.toml"
+    config.touch()
+    pids = tmp_path / "daemon.pids"
+    argv_log = tmp_path / "fnox.argv"
+    _write_executable(
+        tmp_path / "fnox",
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$FIXTURE_ARGV"
+sleep 300 </dev/null >/dev/null 2>&1 &
+echo "$!" >>"$FIXTURE_PIDS"
+case " $* " in
+  *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *" get PRIVATE_PATTERNS_TXT "*) echo fixture-pattern ;;
+  *) exit 1 ;;
+esac
+""",
+    )
+    env = {
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "HOME": str(tmp_path),
+        "AGENTS_FNOX_CONFIG": str(config),
+        "usage_state": str(state),
+        "usage_force": "true",
+        "FIXTURE_VALUE": FAKE_TOKEN,
+        "FIXTURE_ARGV": str(argv_log),
+        "FIXTURE_PIDS": str(pids),
+    }
+    writer = REPO_ROOT / "unix/home/.config/mise/tasks/agents/secrets-write"
+    try:
+        subprocess.run([writer], env=env, check=True, timeout=30)
+        assert lease_pids(pids), "the fake fnox started no long-lived child"
+        rotated = FAKE_TOKEN + "-second"
+        second = subprocess.Popen(
+            [writer],
+            env={**env, "FIXTURE_VALUE": rotated},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            _, err = second.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(second.pid, signal.SIGKILL)
+            second.communicate()
+            pytest.fail(
+                "second writer blocked on the registration lock a leaked fnox child holds"
+            )
+        assert second.returncode == 0, err
+        assert (guest / "gh-token").read_text() == rotated
+        calls = argv_log.read_text().splitlines()
+        assert calls and all("--no-daemon" in call.split() for call in calls), calls
+    finally:
+        for pid in lease_pids(pids):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def lease_pids(path: Path) -> list[int]:
+    return [int(p) for p in path.read_text().split()] if path.exists() else []
 
 
 @pytest.mark.parametrize("patterns_status", ["0", "1"])

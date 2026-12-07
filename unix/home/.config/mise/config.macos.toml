@@ -33,6 +33,9 @@ exclude = ["*"]
 # keep gated to macos-host until containers/VM reach >= 2.1.332, then promote PreSkillShellCommand to config.toml).
 "~/.claude/settings.json/hooks-preskill" = { source = ".config/mise/assets/claude/hooks-preskill.json", merge = true, permissions = "0600" }
 "~/.claude/settings.json/ui-mac" = { source = ".config/mise/assets/claude/ui-mac.json", merge = true, permissions = "0600" }
+# Mac GUI terminal preferences and Global config keys: UI keys only.
+"~/.claude/settings.json/settings-mac" = { source = ".config/mise/assets/claude/settings-mac.json", merge = true, permissions = "0600" }
+"~/.claude.json/global-config-mac" = { source = ".config/mise/assets/claude/global-config-mac.json", merge = true, permissions = "0600" }
 
 [dotfile_groups.herdr-env-stats]
 root = ".config/herdr-app/mods/env-stats"

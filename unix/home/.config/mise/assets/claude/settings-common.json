@@ -54,6 +54,7 @@
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
     "CLAUDE_CODE_BRIEF": "1",
     "CLAUDE_CODE_FORK_SUBAGENT": "1",
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "3",
     "CLAUDE_CODE_NEW_INIT": "1",
     "CLAUDE_CODE_SUBAGENT_EFFORT": "medium",
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
@@ -434,5 +435,18 @@
       "Bash(gh secret*)",
       "Bash(herdr-app *--no-verify*)"
     ]
+  },
+  "autoCompactEnabled": true,
+  "fastMode": false,
+  "skipAutoPermissionPrompt": true,
+  "skipDangerousModePermissionPrompt": true,
+  "skipWorkflowUsageWarning": true,
+  "subagentStatusLine": {
+    "type": "command",
+    "command": "$HOME/.claude/subagent-statusline.sh"
+  },
+  "workflowSizeGuideline": "medium",
+  "worktree": {
+    "baseRef": "fresh"
   }
 }

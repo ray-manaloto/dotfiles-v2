@@ -271,6 +271,9 @@ exclude = ["*"]
 
 [dotfiles]
 "~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
+# Claude-only MCP keys: the user-wide OpenWiki server (mcp-policy.json `keep`) and the transport Claude records for browse.
+"~/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+"~/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }
 "~/.agents/AGENTS.md" = { main_checkout = true }
@@ -316,6 +319,7 @@ exclude = ["*"]
 # Mac-only mods; VM, containers and pc: cap 20 and where-line alone (D86).
 "~/.claude/settings.json/env-common" = { source = "assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
+"~/.claude/subagent-statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
 ] }
@@ -629,6 +633,12 @@ description = "This project's harness config (.claude/settings*.json, .mcp.json,
 run = '"$(mise -C "$HOME" which python)" -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/project_harness_overrides.py"'
 hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. In checkouts owned by another GitHub owner, unlisted or denied MCP servers only warn; owners are PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto) and a repo with no remote counts as yours. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
 timeout = "30s"
+
+[doctor.checks.harness-config-drift]
+description = "Every governed key in this host's live harness config (assets/harness-config.json) is rendered from the repo or allowlisted as harness-written state; live edits are drift"
+run = "mise -C ~ run --skip-tools harness:config-drift"
+hint = "Render the key from a merge fragment under unix/home/.config/mise/assets and run `mise dot apply`, or allowlist harness-written state in assets/harness-config.json with a cited reason. Keys deleted from a fragment stay live (mise merge never removes keys). Details: docs/harness-config.md and `mise run doctor:explain harness-config-drift`."
+timeout = "2m"
 
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"
