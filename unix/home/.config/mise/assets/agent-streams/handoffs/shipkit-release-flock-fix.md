@@ -6,9 +6,9 @@
 
 **Work:**
 
-1. Release shipkit v0.1.6 from main through shipkit's own release route (D67 trusted base; check that route's current state in shipkit#23).
-2. Bump the dotfiles-v2 shipkit pin to 0.1.6 through the usual deps path.
-3. Red-first: write a land-retirement test or fixture with an unheld `dotfiles-local-gates-v2.lock` in the gitdir. It must refuse under 0.1.5 and retire under 0.1.6.
+1. Red-first: write a land-retirement test or fixture with an unheld `dotfiles-local-gates-v2.lock` in the gitdir. It must refuse under 0.1.5 and retire under 0.1.6.
+2. Release shipkit v0.1.6 from main through shipkit's own release route (D67 trusted base; check that route's current state in shipkit#23).
+3. Bump the dotfiles-v2 shipkit pin to 0.1.6 through the usual deps path.
 4. Optional hardening, ours: decide whether `local_gate_receipt.py` should keep its flock file in the gitdir at all. Record the decision in the PR.
 
 **Interim, lead ruling 2026-12-06:** for a land refused this way, soft-delete (`trash`) only `dotfiles-local-*-v2.lock` files that `lsof` shows no holder for, then rerun pr:land. That is exactly what 630d8ab decides; no control is relaxed.
