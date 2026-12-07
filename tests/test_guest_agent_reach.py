@@ -341,14 +341,61 @@ def test_login_probe_distinguishes_verdict_from_probe_failures(tmp_path: Path) -
     if Path("/bin/zsh").is_file():
         shells.append("/bin/zsh")
     cases = [
-        ("0", '{"loggedIn": true, "authMethod": "claude.ai"}', 0),
-        ("0", '{"loggedIn": true, "authMethod": "oauth_token"}', 42),
-        ("1", '{"loggedIn": false, "authMethod": "none"}', 42),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"}',
+            0,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "oauth_token", "apiProvider": "firstParty"}',
+            42,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty"}',
+            42,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "api_key_helper", "apiProvider": "firstParty"}',
+            42,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "third_party", "apiProvider": "bedrock"}',
+            42,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "gateway"}',
+            42,
+        ),
+        (
+            "1",
+            '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty"}',
+            42,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "future_method", "apiProvider": "firstParty"}',
+            3,
+        ),
+        (
+            "0",
+            '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "future_provider"}',
+            3,
+        ),
+        ("0", '{"loggedIn": true, "authMethod": "claude.ai"}', 3),
         ("1", "", 3),
         ("0", "{broken", 5),
         ("0", "{}", 3),
         ("0", '{"loggedIn": true}', 3),
-        ("1", '{"loggedIn": true, "authMethod": "claude.ai"}', 3),
+        (
+            "1",
+            '{"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"}',
+            3,
+        ),
         ("42", '{"loggedIn": false}', 3),
         ("2", '{"loggedIn": false}', 2),
     ]
@@ -478,3 +525,97 @@ def test_vm_is_inspected_through_tart() -> None:
     command = DOCTOR["guest_command"]("dotfiles-v2-macos")
     assert command[:3] == ["tart", "exec", "dotfiles-v2-macos"]
     assert DOCTOR["guest_command"]("proj-x")[0] == "ssh"
+
+
+def test_vm_state_classifies_tart_list_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        DOCTOR["vm_state"].__globals__["shutil"], "which", lambda _: None
+    )
+    assert DOCTOR["vm_state"]() == ("absent", "")
+
+    monkeypatch.setattr(
+        DOCTOR["vm_state"].__globals__["shutil"],
+        "which",
+        lambda _: "/opt/homebrew/bin/tart",
+    )
+    vm_state_globals = DOCTOR["vm_state"].__globals__
+    for raw, want in [
+        ("[]", "absent"),
+        ('[{"Name": "other", "Running": true, "State": "running"}]', "absent"),
+        (
+            '[{"Name": "dotfiles-v2-macos", "Running": false, "State": "stopped"}]',
+            "stopped",
+        ),
+        ('[{"Name": "dotfiles-v2-macos", "State": "suspended"}]', "stopped"),
+        (
+            '[{"Name": "dotfiles-v2-macos", "Running": true, "State": "running"}]',
+            "running",
+        ),
+        (
+            '[{"Name": "dotfiles-v2-macos", "Running": true, "State": "stopped"}]',
+            "error",
+        ),
+        ('[{"Name": "dotfiles-v2-macos", "State": "starting"}]', "error"),
+        ("{bad", "error"),
+    ]:
+        monkeypatch.setitem(vm_state_globals, "output", lambda _, _r=raw: _r)
+        assert DOCTOR["vm_state"]()[0] == want, raw
+
+    def boom(_cmd: list[str]) -> str:
+        raise subprocess.TimeoutExpired(["tart", "list"], 30)
+
+    monkeypatch.setitem(vm_state_globals, "output", boom)
+    state, detail = DOCTOR["vm_state"]()
+    assert state == "error" and "TimeoutExpired" in detail
+
+
+def test_doctor_main_fails_closed_when_running_vm_exec_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main_globals = DOCTOR["main"].__globals__
+    monkeypatch.setattr(
+        main_globals["shutil"], "which", lambda _: "/opt/homebrew/bin/tart"
+    )
+
+    def fake_output(cmd: list[str]) -> str:
+        if cmd[0] == "ssh":
+            return ""
+        if cmd[:2] == ["tart", "list"]:
+            return json.dumps(
+                [{"Name": "dotfiles-v2-macos", "Running": True, "State": "running"}]
+            )
+        raise subprocess.TimeoutExpired(cmd, 30)
+
+    monkeypatch.setitem(main_globals, "output", fake_output)
+    rc = DOCTOR["main"]()
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "dotfiles-v2-macos: probe failed: TimeoutExpired" in out
+    assert "guests=1 failing=1" in out
+
+    def stopped_output(cmd: list[str]) -> str:
+        if cmd[0] == "ssh":
+            return ""
+        return json.dumps(
+            [{"Name": "dotfiles-v2-macos", "Running": False, "State": "stopped"}]
+        )
+
+    monkeypatch.setitem(main_globals, "output", stopped_output)
+    assert DOCTOR["main"]() == 0
+    assert "guests=0 failing=0" in capsys.readouterr().out
+
+    def list_error(cmd: list[str]) -> str:
+        if cmd[0] == "ssh":
+            return ""
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setitem(main_globals, "output", list_error)
+    assert DOCTOR["main"]() == 1
+    err_out = capsys.readouterr().out
+    assert (
+        "dotfiles-v2-macos: probe failed: tart list failed: CalledProcessError"
+        in err_out
+    )
+    assert "failing=1" in err_out

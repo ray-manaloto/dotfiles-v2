@@ -9,8 +9,10 @@ fails on a reachable-by-nobody agent (launched by hand without `--remote-control
 refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc` (or `vm:rc` for the VM).
 """
 
+import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -67,7 +69,12 @@ for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), k
 
 def output(command: list[str]) -> str:
     return subprocess.run(
-        command, capture_output=True, text=True, timeout=30, check=True
+        command,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+        stdin=subprocess.DEVNULL,
     ).stdout
 
 
@@ -103,19 +110,45 @@ def guest_command(name: str) -> list[str]:
     ]  # fmt: skip
 
 
-def vm_running() -> bool:
-    """True only when tart is installed and the VM answers; a stopped or absent VM has no agent to judge."""
+def vm_state() -> tuple[str, str]:
+    """Discover the local Tart VM's power state via `tart list`, independent of `tart exec`.
+
+    Skip only when `tart` is absent or the VM is confirmed absent/stopped/suspended; fail closed on
+    `tart list` failures, invalid JSON, or unexpected/contradictory power states.
+    """
+    if shutil.which("tart") is None:
+        return "absent", ""
     try:
-        subprocess.run(
-            ["tart", "exec", VM_NAME, "true"],
-            capture_output=True,
-            timeout=30,
-            check=True,
-            stdin=subprocess.DEVNULL,
-        )
-    except PROBE_ERRORS:
-        return False
-    return True
+        raw = output(["tart", "list", "--source", "local", "--format", "json"])
+    except PROBE_ERRORS as error:
+        return "error", f"tart list failed: {type(error).__name__}"
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return "error", "tart list returned invalid JSON"
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        return "error", "tart list returned invalid JSON"
+    matches = [item for item in items if item.get("Name") == VM_NAME]
+    if not matches:
+        return "absent", ""
+    if len(matches) > 1:
+        return "error", f"duplicate local VM entries for {VM_NAME}"
+    entry = matches[0]
+    running = entry.get("Running")
+    raw_state = entry.get("State")
+    state = raw_state.lower() if isinstance(raw_state, str) else None
+    if (running is True and state in ("running", None)) or (
+        running is None and state == "running"
+    ):
+        return "running", ""
+    if (running is False and state in ("stopped", "suspended", None)) or (
+        running is None and state in ("stopped", "suspended")
+    ):
+        return "stopped", ""
+    return (
+        "error",
+        f"unexpected VM power state (Running={running!r}, State={raw_state!r})",
+    )
 
 
 def inspect_guest(name: str) -> tuple[str, str, list[str]]:
@@ -136,8 +169,12 @@ def main() -> int:
         sys.stdout.write("pc registration inventory unavailable\n")
         names, failed = [], 1  # still judge the VM, which does not depend on pc
     guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
-    if vm_running():
+    state, detail = vm_state()
+    if state == "running":
         guests.append(VM_NAME)
+    elif state == "error":
+        sys.stdout.write(f"{VM_NAME}: probe failed: {detail}\n")
+        failed += 1
     with ThreadPoolExecutor(max_workers=4) as pool:
         for name, summary, problems in pool.map(inspect_guest, guests):
             sys.stdout.write(
