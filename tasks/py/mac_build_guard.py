@@ -158,6 +158,8 @@ def run(
     }
 
     def teardown() -> None:
+        if not stopped:
+            stopped.append(0)
         for s in old:
             with contextlib.suppress(OSError):
                 signal.signal(
@@ -172,6 +174,8 @@ def run(
             except subprocess.TimeoutExpired:
                 pass
             else:
+                if not stopped:
+                    stopped.append(0)
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(
                         proc.pid, signal.SIGKILL
@@ -191,7 +195,8 @@ def run(
         return 128 + stop.args[0]
     finally:
         for s, handler in old.items():
-            signal.signal(s, handler)
+            with contextlib.suppress(OSError):
+                signal.signal(s, handler)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
