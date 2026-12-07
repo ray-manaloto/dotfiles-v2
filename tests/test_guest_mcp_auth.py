@@ -227,3 +227,19 @@ def test_probe_unreadable_credentials_say_so(tmp_path) -> None:
         check=True,
     ).stdout
     assert out == "state=unreadable\n"
+
+
+def test_empty_guest_value_is_an_error_not_every_guest(monkeypatch, capsys) -> None:
+    # `--guest ''` must fail clearly (exit 2) before any ssh, never fall through to checking every guest.
+    def no_ssh(*_args, **_kwargs):
+        raise AssertionError("ssh must not run")
+
+    monkeypatch.setitem(DOCTOR, "output", no_ssh)
+    for argv in (["--guest", ""], ["--guest", "  "], ["--guest"]):
+        assert DOCTOR["main"](argv) == 2, argv
+        assert "--guest needs a value" in capsys.readouterr().out
+
+
+def test_probe_workers_are_capped_at_four_and_at_least_one() -> None:
+    workers = DOCTOR["worker_count"]
+    assert [workers(n) for n in (0, 1, 3, 4, 10)] == [1, 1, 3, 4, 4]

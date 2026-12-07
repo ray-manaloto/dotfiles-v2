@@ -166,7 +166,12 @@ exec "$SHELL" -c "$cmd"
 """
 FAKE_TIMEOUT = '#!/bin/sh\nshift\nexec "$@"\n'
 FAKE_CLAUDE = (
-    '#!/bin/sh\nprintf \'%s\\n\' "$HOME" >"$HOME/seen.txt"\necho "Claude Code"\n'
+    "#!/bin/sh\n"
+    'printf \'%s\\n\' "$HOME" >"$HOME/seen.txt"\n'
+    'pwd -P >"$HOME/cwd.txt"\n'
+    # What a real claude would read from its working directory: project settings and hooks.
+    '[ -e .claude/settings.json ] && cat .claude/settings.json >"$HOME/loaded.txt"\n'
+    'echo "Claude Code"\n'
 )
 
 
@@ -189,8 +194,12 @@ def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE):
     claude_dir = tmp_path / "claude bin"
     claude_dir.mkdir()
     _tool(claude_dir / "claude", claude_body)
+    # Stands in for the guest's real checkout, with project settings and a hook the probe must never load.
     project = tmp_path / "project dir"
-    project.mkdir()
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude/settings.json").write_text(
+        '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "REAL-CHECKOUT-HOOK"}]}]}}'
+    )
     archive = tmp_path / "home.tar"
     with tarfile.open(archive, "w") as tar:
         info = tarfile.TarInfo("home/")
@@ -201,7 +210,9 @@ def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE):
         "TMPDIR": str(spaced),
         "ZT_PROBE_TAR": str(archive),
         "ZT_PROBE_KEEP": "1",
-        "ZT_PROBE_PROJECT": str(project),
+        "ZT_PROBE_PROJECT": str(
+            project
+        ),  # the retired override: must not steer the probe to a checkout
         "ZT_PROBE_MISE": "false",
         "ZT_PROBE_CLAUDE_BIN": str(claude_dir / "claude"),
         "ZT_PROBE_SCREEN_SECS": "0",
@@ -222,6 +233,16 @@ def test_launch_survives_a_scratch_path_with_spaces(tmp_path) -> None:
     for n in (1, 2):
         assert "Claude Code" in (scratch / f"screen{n}.txt").read_text()
     assert "interstitial present" not in proc.stdout
+
+
+def test_launch_runs_in_a_disposable_fixture_not_the_real_checkout(tmp_path) -> None:
+    # Trust and every launch run in a fresh fixture inside the scratch dir; the real checkout's
+    # .claude settings and hooks are never in claude's working directory.
+    proc, scratch = _run_launch(tmp_path)
+    fixture = (scratch / "project").resolve()
+    assert (scratch / "cwd.txt").read_text().strip() == str(fixture), proc.stdout
+    assert not (scratch / "loaded.txt").exists(), (scratch / "loaded.txt").read_text()
+    assert "REAL-CHECKOUT-HOOK" not in proc.stdout
 
 
 def test_prompt_after_line_24_is_still_caught(tmp_path) -> None:

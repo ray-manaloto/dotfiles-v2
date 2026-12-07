@@ -215,7 +215,9 @@ A fresh guest's first `claude` reaches the REPL with nothing to click once the m
 run: onboarding done (`hasCompletedOnboarding`), `/project` trusted, `tui: "fullscreen"` (D126, which also ends the
 fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise run container:firstrun-probe
 [--ref <ref>]` proves it without touching live state: it applies the ref's `unix/home` and `host:trust` into a scratch
-HOME inside the guest, launches the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
+HOME inside the guest, runs the trust step and both launches in a disposable project fixture (an empty git repo in
+the scratch dir, never the real `/project`, so its `.claude` settings, hooks and MCP config are not loaded), launches
+the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
 `SHELL=/bin/sh` (the guest's `~/.zshenv` would otherwise point it back at live state), and exits non-zero when a launch
 stops at the theme picker, the trust prompt or the fullscreen upsell, or when the managed config fails to apply.
 `--ref origin/main` is the red run. The guest script itself comes from the committed `--driver` revision (default

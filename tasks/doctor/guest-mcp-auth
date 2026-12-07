@@ -169,11 +169,17 @@ def inspect_guest(name: str, project: str | None) -> tuple[str, list[str]]:
         return name, [f"probe failed: {type(error).__name__}"]
 
 
+def worker_count(guests: int) -> int:
+    """At most four concurrent ssh probes to pc, and at least one."""
+    return max(1, min(4, guests))
+
+
 def main(argv: list[str]) -> int:
     only = None
     if "--guest" in argv:
         index = argv.index("--guest") + 1
-        if index >= len(argv):
+        # An empty value is an error, never "every guest".
+        if index >= len(argv) or not argv[index].strip():
             sys.stdout.write("--guest needs a value (proj-<repo>)\n")
             return 2
         only = argv[index]
@@ -197,7 +203,7 @@ def main(argv: list[str]) -> int:
         sys.stdout.write("no registered project guests found on pc; no verdict\n")
         return 1
     failed = 0
-    with ThreadPoolExecutor(max_workers=max(4, len(guests))) as pool:
+    with ThreadPoolExecutor(max_workers=worker_count(len(guests))) as pool:
         for name, problems in pool.map(
             inspect_guest, guests, [registered[g] for g in guests]
         ):
