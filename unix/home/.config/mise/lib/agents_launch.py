@@ -54,13 +54,18 @@ COORDINATOR_TABS = ("dotfiles-v2-lead-claude", "agent-shepherd")
 ORIGIN = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/[A-Za-z0-9._-]+?(?:\.git)?/?$"
 )
-# Uncommitted edits to these give the launched session settings, hooks or MCP servers nobody reviewed.
-PROTECTED_PATHS = (".claude", ".mcp.json")
+# Session configuration: the launched Claude loads these from its folder. They must equal the main checkout's HEAD
+# (reviewed, merged content), with no untracked or git-ignored file (.claude/settings.local.json is ignored) and no
+# index flag hiding an edit, so a launch never carries settings, hooks or MCP servers nobody reviewed.
+PROTECTED_PATHS = (".claude", ".mcp.json", "CLAUDE.md")
+# worktree:new writes exactly this into the git-ignored mise.local.toml; anything else ([tasks], other [env]) is refused.
+LOCAL_TOML_LINE = re.compile(r'\s*(#.*|\[env\]|PLAN_ID\s*=\s*"[^"]+")?\s*')
 REPO = Path(__file__).resolve().parents[5]
 MANAGED_SETTINGS = REPO / "unix/home/.config/mise/assets/claude/settings-common.json"
 GATE_SLOT = REPO / "tasks/py/gate_slot.py"
 VERIFY_SECONDS = 60.0
 VERIFY_POLL = 2.0
+LOCK_WAIT_SECONDS = 180.0
 POINTER = "Read and execute {prompt}. Your worktree is this folder ({worktree}, branch wt/{slug}); skip worktree:new."
 
 Runner = Callable[[Sequence[str]], tuple[int, str]]
@@ -288,14 +293,7 @@ def check(
             plan.refuse(
                 f"{main} has origin {origin.strip() or '(none)'}; only github.com/ray-manaloto repositories launch"
             )
-        code, dirty = runner(
-            ["git", "-C", worktree, "status", "--porcelain", "--", *PROTECTED_PATHS]
-        )
-        if code != 0 or dirty.strip():
-            plan.refuse(
-                f"{worktree} has uncommitted changes under {', '.join(PROTECTED_PATHS)} (or git status failed); "
-                "commit or drop them first"
-            )
+        plan.reasons.extend(session_config_refusals(runner, worktree, main))
         local = Path(worktree) / "mise.local.toml"
         pin = (
             PLAN_PIN.search(local.read_text(encoding="utf-8"))
@@ -304,6 +302,13 @@ def check(
         )
         if not pin:
             plan.refuse(f"{local} pins no PLAN_ID; worktree:new pins it")
+        elif not all(
+            LOCAL_TOML_LINE.fullmatch(line)
+            for line in local.read_text(encoding="utf-8").splitlines()
+        ):
+            plan.refuse(
+                f"{local} holds more than the [env] PLAN_ID pin that worktree:new writes"
+            )
         else:
             plan.plan_id = pin.group(1)
 
@@ -380,14 +385,50 @@ def check(
     return plan
 
 
+def session_config_refusals(runner: Runner, worktree: str, main: str) -> list[str]:
+    """Refusals when the worktree's session configuration (PROTECTED_PATHS) is not the main checkout's HEAD."""
+    names = ", ".join(PROTECTED_PATHS)
+    code, base = runner(["git", "-C", main, "rev-parse", "--verify", "HEAD"])
+    if code != 0 or not base.strip():
+        return [f"cannot read the main checkout's HEAD in {main}"]
+    reasons = []
+    code, _ = runner(
+        ["git", "-C", worktree, "diff", "--quiet", base.strip(), "--", *PROTECTED_PATHS]
+    )
+    if code != 0:
+        reasons.append(
+            f"{worktree}: {names} differ from the main checkout's HEAD (committed or not); launch before editing them"
+        )
+    code, extra = runner(
+        ["git", "-C", worktree, "ls-files", "--others", "--", *PROTECTED_PATHS]
+    )
+    if code != 0 or extra.strip():
+        reasons.append(
+            f"{worktree}: untracked or git-ignored files under {names}: {' '.join(extra.split()[:5]) or 'git ls-files failed'}"
+        )
+    code, flags = runner(
+        ["git", "-C", worktree, "ls-files", "-v", "--", *PROTECTED_PATHS]
+    )
+    hidden = (
+        [ln[2:] for ln in flags.splitlines() if ln[:1].islower() or ln[:1] == "S"]
+        if code == 0
+        else ["?"]
+    )
+    if hidden:
+        reasons.append(
+            f"{worktree}: assume-unchanged or skip-worktree hides edits under {names}: {' '.join(hidden[:5])}"
+        )
+    return reasons
+
+
 def _foreground_cwd(runner: Runner, address: str) -> str:
+    """The tab's live directory (`foreground.cwd`); empty when unreadable. Never the top-level `cwd`, which is the
+    folder the tab was opened in."""
     code, out = runner(["hc", "get", address, "--json"])
     detail = _json(out) if code == 0 else None
-    if not isinstance(detail, dict):
-        return ""
-    fg = detail.get("foreground")
+    fg = detail.get("foreground") if isinstance(detail, dict) else None
     cwd = fg.get("cwd") if isinstance(fg, dict) else None
-    return cwd if isinstance(cwd, str) and cwd else str(detail.get("cwd") or "")
+    return cwd if isinstance(cwd, str) else ""
 
 
 def _caller_space(runner: Runner) -> str:
@@ -611,7 +652,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Serialise launches from the checks through verification, so two callers cannot both pass the cap or the
     # duplicate check. The lock is released when this process exits.
     lock = (roster / ".launch.lock").open("a")
-    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.stderr.write(
+                    f"agents:launch: refused: another launch held {roster / '.launch.lock'} for {LOCK_WAIT_SECONDS:g}s\n"
+                )
+                return EX_REFUSED
+            time.sleep(1)
     plan = check(args.slug, caller=caller, space=args.space)
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
