@@ -7,17 +7,22 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
 ## Host side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 - **Source of values:** Doppler project `agent-containers`, config `prd`. It holds only what guests
-  may receive: `AGENTS_APP_CLIENT_ID`, `AGENTS_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
-  `AGY_OAUTH_TOKEN_JSON`. Each host reads it with its own read-only service token
+  may receive: `AGENTS_APP_CLIENT_ID`, `AGENTS_APP_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
+  `AGY_OAUTH_TOKEN_JSON` and `PRIVATE_PATTERNS_TXT` (the leak-gate list of owner-private names, one regex per line). Each host reads it with its own read-only service token
   (`mac-host-agents`, `pc-host-agents`) kept in `~/.config/fnox/doppler-agents.env` (0600), so one
   host can be revoked alone.
 - **fnox profile:** `unix/home/.config/fnox/agents.toml`, profile `agents`, always used with
   `--no-defaults`. Its `github-app` leases (App `ray-manaloto-agents`) mint 1-hour installation
   tokens limited to one repository each. Add a `[leases.gh-<repo>]` table when a new repository
-  gets guests. A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
+  gets guests. Every lease requests the same permissions (`contents`, `pull_requests` and `workflows` write,
+  `issues`, `actions`, `checks` and `statuses` read). GitHub mints exactly the requested set, so a grant the App and installation add stays
+  unused until every table requests it. The `guest-lease-permissions` check keeps the tables identical
+  (`mise doctor project`) and compares them with the installation and the App (`mise run doctor:online`). A strict, rule-less `[proxy]` keeps the file inert under `fnox proxy run`.
 - **Writer:** `mise run agents:secrets-write` fills every registered folder under
-  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `gh-token.env`, `claude-oauth-token`, `agy-oauth-token`
-  and `git-identity` (0600, atomic). It skips a guest when both GitHub files match and are under 30 minutes old.
+  `~/.local/state/agent-secrets/<guest>/` with `gh-token`, `gh-token.env`, `claude-oauth-token`, `agy-oauth-token`,
+  `git-identity` and `private-patterns` (0600, atomic). After each mint it records the requested permissions in
+  `gh-token.permissions.json` (not secret; fnox does not return the token's own permissions object).
+  `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. The writer skips a guest when both GitHub files match and are under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
 - **GitHub lease migration:** The writer publishes the same repository lease in the legacy raw
   `gh-token` and the keyed `gh-token.env`. Each file is replaced by rename with mode 0600.
@@ -53,6 +58,10 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   `DOTFILES_GH_TOKEN_OVERRIDE=1` and `GH_TOKEN` for that command. The guest Claude launcher requires
   the current mounted Claude login. Other commands can run while that login is unavailable.
   Per-project guests: [project-containers.md](project-containers.md).
+- `private-patterns` is linked from `~/.config/agents/private-patterns.txt`, the path leak gates read (for
+  example knowledge-base-v2 `prototype/ship.py`). `env.sh` creates the link when the path is free and never
+  replaces a file or link already there. The user-level doctor check `agent-private-patterns` reports a link
+  that is missing, points elsewhere, is not mode 600 or is empty, without reading the patterns.
 - `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
   its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the

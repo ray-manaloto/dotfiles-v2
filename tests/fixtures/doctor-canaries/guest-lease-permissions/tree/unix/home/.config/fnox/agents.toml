@@ -1,0 +1,31 @@
+#:schema https://fnox.jdx.dev/schema.json
+# Known-bad canary: one guest lease lacks issues = "read" that the reference lease grants.
+
+[leases.gh-dotfiles-v2]
+type = "github-app"
+app_id = "1"
+installation_id = "1"
+repositories = ["one"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-dotfiles-v2.permissions]
+contents = "write"
+issues = "read"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-two]
+type = "github-app"
+app_id = "1"
+installation_id = "1"
+repositories = ["two"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-two.permissions]
+contents = "write"
+actions = "read"
+checks = "read"
+statuses = "read"

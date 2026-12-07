@@ -231,6 +231,14 @@ else
 	printf 'SKIP  zcode-doctor (zcode not installed)\n'
 fi
 
+# Guest GitHub App leases: tables vs installation vs App, and each registered guest's last mint and own token.
+if python3 -I -B "${repo_root}/tasks/py/guest_lease_permissions.py" live; then
+	printf 'PASS  guest-lease-permissions\n'
+else
+	printf 'FAIL  guest-lease-permissions\n' >&2
+	fail_count=$((fail_count + 1))
+fi
+
 if [[ ${fail_count} -ne 0 ]]; then
 	printf 'doctor:online: %d check(s) failed\n' "${fail_count}" >&2
 	exit 1
