@@ -42,4 +42,4 @@ the task then failed. A skip on a busy lock should not fail the job.
   any job not in the declared set (mise bootstrap config, pitchfork config, pc:apply-system assets) and not
   on a vendor allowlist kept in the repo. Red first: today it flags 1-3.
 - host-reclaim: a lock-timeout SKIP should exit 0 (or a distinct "partial" code that pitchfork does not treat as errored).
-- Gates via gate:pc until sanctioned-shim-shrink lands; pr:ship to READY.
+- Gates: sanctioned-shim-shrink has landed, so the temporary gate:pc-only routing no longer applies. Run `mise run gate:slot -- mise run pr:ship-gates`, plus `mise run gate:pc` for Python changes as the task-agent-brief says; then pr:ship to READY.
