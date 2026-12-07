@@ -111,8 +111,19 @@ def test_tera_fragment_keys(tmp_path):
     assert hcd.fragment_keys(frag) == {"env": {"CAP": "1620"}}
 
 
+def _registry(config_dir, entries):
+    (config_dir / "plugins").mkdir(parents=True, exist_ok=True)
+    (config_dir / "plugins/known_marketplaces.json").write_text(json.dumps(entries))
+
+
 def _fixture(
-    tmp_path, settings, claude_json=None, state="applied", src_dir=None, plugin=True
+    tmp_path,
+    settings,
+    claude_json=None,
+    state="applied",
+    src_dir=None,
+    plugin=True,
+    registry=True,
 ):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
@@ -122,6 +133,12 @@ def _fixture(
             settings, enabledPlugins={"p@m": True, **settings.get("enabledPlugins", {})}
         )
     (home / ".claude/settings.json").write_text(json.dumps(settings))
+    if registry:
+        # The declared reviewer marketplace is registered with Claude unless the test sets it.
+        _registry(
+            home / ".claude",
+            {"m": {"source": {"source": "github", "repo": "o/r", "ref": "abc"}}},
+        )
     if claude_json is not None:
         (home / ".claude.json").write_text(json.dumps(claude_json))
     src_dir = src_dir or hcd.ASSETS / "claude"
@@ -388,3 +405,129 @@ def test_repo_manifest_matches_its_schema():
     assert list(validator.iter_errors(dup)), (
         "a duplicate govern key must fail the schema"
     )
+
+
+def test_declared_marketplace_missing_from_the_registry_fails(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(tmp_path, common, registry=False)
+    _registry(home / ".claude", {"other": {}})
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [
+        "value ~/.claude/plugins/known_marketplaces.json: marketplace m is not registered, but "
+        "reviewer-plugins.json declares it; run `mise run bootstrap:reviewer-plugins` "
+        "(or drop it from the manifest)"
+    ]
+
+
+def test_marketplace_registered_only_in_the_registry_passes(tmp_path):
+    # The real host: declared marketplaces are registered with Claude but absent from settings.json.
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    names = [
+        "astral-sh",
+        "claude-community",
+        "claude-plugins-official",
+        "last30days-skill",
+        "mattpocock",
+        "openai-codex",
+    ]
+    settings = dict(common, enabledPlugins={f"p@{n}": True for n in names})
+    home, status, manifest, reviewer = _fixture(
+        tmp_path, settings, plugin=False, registry=False
+    )
+    reviewer["claude"]["marketplaces"] = {n: f"o/{n}" for n in names}
+    reviewer["claude"]["plugins"] = [f"p@{n}" for n in names]
+    _registry(
+        home / ".claude",
+        {n: {"source": {"source": "github", "repo": f"o/{n}"}} for n in names},
+    )
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == []
+
+
+def test_missing_registry_file_fails_when_marketplaces_are_declared(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(tmp_path, common, registry=False)
+    failures, _ = hcd.check(home, status, manifest, reviewer)
+    assert failures == [
+        "value ~/.claude/plugins/known_marketplaces.json: the marketplace registry is absent, but "
+        "reviewer-plugins.json declares 1 marketplaces; run `mise run bootstrap:reviewer-plugins` "
+        "(or drop it from the manifest)"
+    ]
+
+
+def test_registry_follows_claude_config_dir(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(tmp_path, common, registry=False)
+    moved = tmp_path / "elsewhere"
+    _registry(
+        moved, {"m": {"source": {"source": "github", "repo": "o/r", "ref": "abc"}}}
+    )
+    env = {"CLAUDE_CONFIG_DIR": str(moved)}
+    failures, _ = hcd.check(home, status, manifest, reviewer, env=env)
+    assert failures == []
+    failures, _ = hcd.check(home, status, manifest, reviewer, env={})
+    assert len(failures) == 1 and "registry is absent" in failures[0]
+
+
+def test_registry_entry_must_name_the_declared_source(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    for name, entry in {
+        "null": None,
+        "empty": {},
+        "other-repo": {"source": {"source": "github", "repo": "evil/other"}},
+        "other-ref": {"source": {"source": "github", "repo": "o/r", "ref": "def"}},
+    }.items():
+        home, status, manifest, reviewer = _fixture(
+            tmp_path / name, common, registry=False
+        )
+        _registry(home / ".claude", {"m": entry})
+        failures, _ = hcd.check(home, status, manifest, reviewer)
+        assert failures == [
+            "value ~/.claude/plugins/known_marketplaces.json: marketplace m is not the github source "
+            "o/r@abc that reviewer-plugins.json declares; run `mise run bootstrap:reviewer-plugins` "
+            "(or drop it from the manifest)"
+        ], name
+    home, status, manifest, reviewer = _fixture(tmp_path / "ok", common, registry=False)
+    _registry(
+        home / ".claude",
+        {"m": {"source": {"source": "github", "repo": "o/r", "ref": "abc"}}},
+    )
+    assert hcd.check(home, status, manifest, reviewer)[0] == []
+
+
+def test_malformed_registry_is_one_failure_not_a_crash(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    for name, raw in {"truncated": '{"m": {', "empty": "", "list": "[]"}.items():
+        home, status, manifest, reviewer = _fixture(
+            tmp_path / name, dict(common, spinnerTipsEnabled=False)
+        )
+        (home / ".claude/plugins/known_marketplaces.json").write_text(raw)
+        failures, _ = hcd.check(home, status, manifest, reviewer)
+        assert any("unowned" in f and "spinnerTipsEnabled" in f for f in failures), name
+        assert any("known_marketplaces.json" in f for f in failures), name
+
+
+def test_mise_failure_reports_the_exit_code_never_its_stderr(tmp_path, monkeypatch):
+    secret = "resolved-" + "config-value"
+
+    def fake_run(*_args, **_kwargs):
+        return hcd.subprocess.CompletedProcess(["mise"], 3, "", secret)
+
+    monkeypatch.setattr(hcd.subprocess, "run", fake_run)
+    try:
+        hcd.dot_status(tmp_path)
+    except hcd.DriftError as exc:
+        assert "exited 3" in str(exc)
+        assert secret not in str(exc)
+    else:
+        raise AssertionError("a failing mise must raise DriftError")
+
+
+def test_registry_directory_source_is_the_deferred_case_not_a_failure(tmp_path):
+    common = json.loads((hcd.ASSETS / "claude/settings-common.json").read_text())
+    home, status, manifest, reviewer = _fixture(tmp_path, common, registry=False)
+    _registry(
+        home / ".claude",
+        {"m": {"source": {"source": "directory", "path": "/some/local/checkout"}}},
+    )
+    assert hcd.check(home, status, manifest, reviewer)[0] == []

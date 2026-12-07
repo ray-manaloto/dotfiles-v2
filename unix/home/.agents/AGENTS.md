@@ -139,7 +139,9 @@ Claude tab (`--task` or final `--argv` element), verify delivery with
 `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
 `ListAgents` shows its delivery name. Use the tab name as the session title
 when the harness supports it. Close temporary tabs when finished and refer to terminals
-as `tab-name (id)`.
+as `tab-name (id)`. In dotfiles-v2, start a queued task-agent stream only with
+`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md);
+no permission rule allows `herdr-app do tab.new` directly.
 
 ## Environment credentials and Doppler
 
@@ -148,7 +150,9 @@ provider authentication. The fnox Doppler provider reads secrets. Manage Doppler
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
 new name, which refuses an existing one; `set --replace` to change an existing
-name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
+name, `delete` with owner approval, `list`, and `doctor`). Check names
+in any config with `secret:list --project <p> --config <c>` (names only;
+`--has <NAME>` exits 0/1/2), never `doppler` directly. `secret:set` fails
 closed: any run aborts on an unreadable Doppler names listing, and `--replace`
 also refuses a missing name, an unreadable current value, or a `${...}`
 reference (change that at the referenced config). Only the owner's terminal may

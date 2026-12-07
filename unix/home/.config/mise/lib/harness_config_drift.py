@@ -180,6 +180,62 @@ def reviewer_owned(manifest: dict) -> tuple[dict, dict[str, str]]:
     return tree, markets
 
 
+def _registry_source_differs(entry: Any, want: str) -> bool:
+    """True when a registry entry is malformed or is a github source other than `want`.
+
+    A non-github source (a local directory marketplace) is the deferred G32-3 case, as in settings.json.
+    """
+    src = entry.get("source") if isinstance(entry, dict) else None
+    if not isinstance(src, dict):
+        return True
+    return src.get("source") == "github" and _marketplace_repo(entry) != want
+
+
+def _registry_failures(
+    home: Path, env: Mapping[str, str], markets: dict[str, str]
+) -> list[str]:
+    """Declared marketplaces must be registered with Claude (`<config dir>/plugins/known_marketplaces.json`).
+
+    settings.json `extraKnownMarketplaces` is not the registry: a registered marketplace need not appear there.
+    """
+    if not markets:
+        return []
+    moved = env.get("CLAUDE_CONFIG_DIR")
+    path = (
+        Path(moved) if moved else home / ".claude"
+    ) / "plugins/known_marketplaces.json"
+    try:
+        shown = f"~/{path.relative_to(home)}"
+    except ValueError:
+        shown = str(path)
+    fix = "run `mise run bootstrap:reviewer-plugins` (or drop it from the manifest)"
+    if not path.exists():
+        return [
+            f"value {shown}: the marketplace registry is absent, but reviewer-plugins.json declares "
+            f"{len(markets)} marketplaces; {fix}"
+        ]
+    try:
+        registry = _load_json(path)
+    except DriftError:
+        return [
+            f"value {shown}: the marketplace registry is unreadable or not valid JSON; {fix}"
+        ]
+    if not isinstance(registry, dict):
+        return [f"value {shown}: the marketplace registry is not a JSON object; {fix}"]
+    out = []
+    for name, want in markets.items():
+        if name not in registry:
+            out.append(
+                f"value {shown}: marketplace {name} is not registered, but reviewer-plugins.json declares it; {fix}"
+            )
+        elif _registry_source_differs(registry[name], want):
+            out.append(
+                f"value {shown}: marketplace {name} is not the github source {want} that "
+                f"reviewer-plugins.json declares; {fix}"
+            )
+    return out
+
+
 def dot_status(home: Path) -> dict:
     try:
         proc = subprocess.run(
@@ -193,8 +249,9 @@ def dot_status(home: Path) -> dict:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise DriftError(f"`mise dot status --json` did not run: {exc}") from exc
     if proc.returncode != 0:
+        # Never relay the child's stderr: it can carry resolved config values, and this check logs key paths only.
         raise DriftError(
-            f"`mise dot status --json` exited {proc.returncode}: {proc.stderr.strip()[:300]}"
+            f"`mise dot status --json` exited {proc.returncode}; run `mise dot status` locally for its diagnostics"
         )
     try:
         return json.loads(proc.stdout)
@@ -303,6 +360,7 @@ def check(
             live_markets = live.get("extraKnownMarketplaces") or {}
             if not isinstance(live_markets, dict):
                 live_markets = {}  # reported as `(not an object)` by walk()
+            failures += _registry_failures(home, env, markets)
             for name, entry in live_markets.items():
                 want = markets.get(name)
                 if want is None or _marketplace_repo(entry) == want:

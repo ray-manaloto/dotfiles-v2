@@ -10,12 +10,13 @@ walks the governed live files and fails on any key that nothing here renders.
 | Live file | Rendered from | Targets |
 | --- | --- | --- |
 | `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common,ui-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `config.toml`) | every target |
-| `~/.claude/settings.json` | `assets/claude/{hooks-preskill,ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only <!-- env-policy: ok the Mac host owns the GUI and Remote Control keys; no other target has them --> |
+| `~/.claude/settings.json` | `assets/claude/hooks-preskill.json` (`macos-host` group in `config.macos.toml`) | Mac host only <!-- env-policy: ok PreSkillShellCommand opens a blocking startup dialog before Claude Code 2.1.332, a version gate (a mechanism) until the guests reach that version -->|
+| `~/.claude/settings.json` | `assets/claude/{ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only; terminal and notification UI keys only <!-- env-policy: ok Mac GUI terminal UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
 | `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`) | every target |
 | `~/.claude.json` `mcpServers` (guests: `~/.claude/.claude.json`, because the image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`) | `assets/claude/mcp-browse.json`, `assets/claude/mcp-claude.json` | every target |
-| `~/.claude.json` Global config keys | `assets/claude/global-config-mac.json` | Mac host only <!-- env-policy: ok the Mac host owns the GUI and Remote Control keys; no other target has them --> |
+| `~/.claude.json` Global config keys (guests: `~/.claude/.claude.json`) | `assets/claude/global-config-common.json`; `assets/claude/global-config-mac.json` (IDE and AgentsView UI keys only) | every target; Mac host only <!-- env-policy: ok Mac GUI IDE and app UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
 | `~/.claude.json` `hasCompletedOnboarding` (guests: `~/.claude/.claude.json`) | `assets/claude/onboarding.json` | every target |
-| `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | `subagent-statusline.sh`: Mac host only <!-- env-policy: ok the Mac host owns the GUI and Remote Control keys; no other target has them --> |
+| `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | every target |
 | Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
 
 ## Other harnesses

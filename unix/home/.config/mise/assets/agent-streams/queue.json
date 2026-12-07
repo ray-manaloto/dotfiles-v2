@@ -1,0 +1,16 @@
+{
+  "queued": [
+    {
+      "slug": "guest-firstrun-zero-touch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-firstrun-zero-touch.md"
+    },
+    {
+      "slug": "shipkit-release-flock-fix",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/shipkit-release-flock-fix.md"
+    },
+    {
+      "slug": "claude-tui-fullscreen",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/claude-tui-fullscreen.md"
+    }
+  ]
+}

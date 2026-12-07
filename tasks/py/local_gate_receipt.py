@@ -39,8 +39,8 @@ def show_caller_config() -> None:
 
     dotfiles-sanctioned hides the caller worktree's config from the trusted task (MISE_IGNORED_CONFIG_PATHS) so it
     cannot redirect which task runs. Every subprocess here (hk, pytest, doctor) judges that worktree and must read its
-    config exactly as a direct run does. Only this variable is dropped: DOTFILES_TRUSTED_ROOT and the `mise` shim stay,
-    so a nested `mise run` still resolves its task from the trusted export.
+    config exactly as a direct run does. Only this variable is dropped; a nested `mise run` in launcher-run code names
+    its trusted root explicitly (hk step sanctioned-pinned-mise), so showing the config cannot redirect it.
     """
     os.environ.pop("MISE_IGNORED_CONFIG_PATHS", None)
 
