@@ -430,7 +430,9 @@ def test_marketplace_registered_only_in_the_registry_passes(tmp_path):
         "mattpocock",
         "openai-codex",
     ]
-    settings = dict(common, enabledPlugins={f"p@{n}": True for n in names})
+    # The native manifest lists marketplaces in settings-common.json; drop them to keep this premise.
+    settings = {k: v for k, v in common.items() if k != "extraKnownMarketplaces"}
+    settings["enabledPlugins"] = {f"p@{n}": True for n in names}
     home, status, manifest, reviewer = _fixture(
         tmp_path, settings, plugin=False, registry=False
     )
