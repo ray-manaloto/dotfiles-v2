@@ -4,6 +4,7 @@
   "attribution": {
     "sessionUrl": false
   },
+  "autoCompactWindow": 400000,
   "autoDreamEnabled": true,
   "autoUpdatesChannel": "latest",
   "cleanupPeriodDays": 30,
