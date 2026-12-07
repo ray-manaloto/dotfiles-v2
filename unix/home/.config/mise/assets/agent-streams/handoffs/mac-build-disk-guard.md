@@ -12,4 +12,4 @@ Rules: merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY
 
 ## Post-merge rebuild owner (queue PR review, 2026-12-06)
 
-The task agent stops at READY. The first ctr-mac rebuild after the hold is lifted belongs to the lead, run manually as `container:up --target mac` with the lead's approval, never merge-triggered. Record the `df` readings before, during and after the build in the PR evidence (the lead pastes them in the merge note).
+The task agent stops at READY. The first ctr-mac rebuild after the hold is lifted belongs to the lead, run manually as `container:up --target mac` with the lead's approval, never merge-triggered. Clearing a file-backed hold starts a catch-up sync, so before lifting it the lead checks that no pending ctr-mac recreate would let that sync rebuild first; if one would, the hold stays until the lead's manual build is armed to record `df`. Record the `df` readings before, during and after the build in the PR evidence (the lead pastes them in the merge note).
