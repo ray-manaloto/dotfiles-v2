@@ -14,9 +14,9 @@ Owner approval (2026-12-06, verbatim): "yes, hand the VM private-patterns link g
 4. **env.sh stays as it is**, the login-time fallback that only creates a missing link. Don't widen it.
 5. **Verify on the real VM.** Make the link stale on the VM (point it somewhere else), run `mise run vm:sync`, then run `mise run doctor project` in the guest and check that `agent-private-patterns` passes. Record the commands and output in Stage 2. This never prints the patterns, only names and modes.
 
-### Constraints
+#### Constraints
 
 - Never copy credentials into the guest. The share stays read-only; this step only creates a symlink in the guest HOME.
 - No `/Users` paths or private hostnames in commits.
 
-Queue PR 3, with the four retro handoffs; agents-launch-pin-handoff stays last. Ship to READY with pr:ship and stop. The lead merges.
+Ship to READY with pr:ship and stop. The lead merges.

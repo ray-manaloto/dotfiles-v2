@@ -16,4 +16,4 @@ Do:
    - Red-first unit tests in `tests/test_agents_launch.py`: clean path pins and commits; staged, unstaged and untracked edits each refuse.
 2. **Shrink `docs/agent-streams.md:37`** (the manual checkout plus commit step) to the one command, keeping queue PR 2's precheck wording only if the launcher can be bypassed.
 
-Serialise after queue PR 2 merges (same doc). Ship to READY with pr:ship and stop. The lead merges.
+Queue PR 2 (#619) is merged, so the doc is current. Ship to READY with pr:ship and stop. The lead merges.
