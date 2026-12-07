@@ -1565,6 +1565,19 @@ def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
         "pr-merge 661",
         "hc send t4fn 'Wake doorbell: check'",
         "if true; then dotfiles-sanctioned pr:ship; fi",
+        "cat <<$'EOF'\nhello\nEOF\ndotfiles-sanctioned pr:ship",
+        "cat <<$'#EOF'\nhello\n#EOF\ndotfiles-sanctioned pr:ship",
+        "bash -c $'git push'",
+        "printf '%s\\n' \"$(git commit -m wip)\"",
+        'printf "%s\\n" "$(git commit -m "wip")"',
+        'printf "%s\\n" "`git commit -m wip`"',
+        'echo ">"&dotfiles-sanctioned pr:ship',
+        r"echo \>&dotfiles-sanctioned pr:ship",
+        "git commit>/tmp/commit.log -m wip",
+        ">/tmp/log dotfiles-sanctioned pr:ship",
+        "(mise run worktree:new demo)",
+        'commands=("$(git commit -m wip)")',
+        'git commit -m "Document mise run worktree:rm old-wt usage"',
         "git commit -F - <<'EOF'\nfix: don't break on apostrophe\nEOF",
         "cat <<'EOF' > /tmp/out && dotfiles-sanctioned pr:ship\nhello\nEOF",
         "cat <<'EOF'\nhello\nEOF\ndotfiles-sanctioned pr:ship",
@@ -1640,6 +1653,14 @@ def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
         "cat <<-EOF\n\tdotfiles-sanctioned pr:ship\n\tEOF",
         "cat <<-EOF\n  EOF\ndotfiles-sanctioned pr:ship\nEOF",
         "cat <<\\EOF\ngit merge origin/main\nEOF",
+        "cat <<'EOF'\nhello\nEOF\r\ndotfiles-sanctioned pr:ship\nEOF\n",
+        "printf '%s\\n' '$(git commit -m wip)'",
+        'printf "%s\\n" "\\$(git commit -m wip)"',
+        "dotfiles-sanctioned pr:ship --title $(echo hi) --dry-run",
+        "dotfiles-sanctioned pr:reship slug --dry-run>/tmp/reship.log",
+        "bash -c 'commands=(mise run worktree:new demo)'",
+        "local -a cmds=(mise run worktree:new demo)",
+        "mise run worktree:rm -f --help",
         "diff <(cat <<'A') <(cat <<'B')\ndotfiles-sanctioned pr:ship\nA\ngit push origin main\nB",
         "bash -c \"cat <<'EOF'\ndotfiles-sanctioned pr:ship\nEOF\"",
         "echo ok # note; dotfiles-sanctioned pr:ship",
@@ -1766,6 +1787,69 @@ def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
             }
         )
         assert res_ro == {}, res_ro
+
+        reviews_path = Path(root / "xdg-state" / "agy-learn" / "reviews.jsonl")
+        reviews_path.parent.mkdir(parents=True, exist_ok=True)
+        reviews_path.write_text(
+            json.dumps(
+                {
+                    "review_id": "rev-old-wt",
+                    "plan_key": str(
+                        root
+                        / "repo-old-wt"
+                        / ".planning"
+                        / "2026-11-23-old-wt"
+                        / "task_plan.md"
+                    ),
+                    "plan_sha256": "deadbeef",
+                    "outcome": "no_new_proposals",
+                    "worktree_slug": "old-wt",
+                    "timestamp_unix_ns": 1000,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tr_quoted_wt = root / "quoted_wt.jsonl"
+        art_quoted_wt = root / "art_quoted_wt"
+        art_quoted_wt.mkdir()
+        tr_quoted_wt.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Commit doc update</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": 'git commit -m "Document mise run worktree:rm old-wt usage"'
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_quoted_wt = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_quoted_wt),
+                "artifactDirectoryPath": str(art_quoted_wt),
+                "cwd": str(ws),
+            }
+        )
+        assert res_quoted_wt.get("decision") == "continue", res_quoted_wt
 
 
 def _load_doctor_checks():

@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -180,9 +179,24 @@ _SHELL_PREFIX_KEYWORDS = frozenset(
     {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "nohup"}
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-WORKTREE_RM_RE = re.compile(
-    r"\bmise\s+(?:(?:-C|--cd)\s+\S+\s+)?run\s+worktree:rm\b([^\n;&|]*)"
-)
+_ANSI_C_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+_ARRAY_ASSIGN_PREFIX_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]+\])?\+?=$")
+_SEGMENT_BOUNDARY_OPS = _SHELL_SEPARATORS | frozenset({"(", ")", "<(", ">("})
+_WORKTREE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 SHIP_CLOSEOUT_RE = re.compile(r"(?:^|[\s/])ship\.py\s+(merge|cleanup)\b")
 USER_REQUEST_RE = re.compile(r"<USER_REQUEST>([\s\S]*?)</USER_REQUEST>")
 USER_LEARN_CMD_RE = re.compile(r"^\s*/learn(?:\s|$)")
@@ -1022,42 +1036,25 @@ def _plan_sha256(plan_path: Path) -> str | None:
         return None
 
 
-def _extract_worktree_rm_slugs(command: str) -> tuple[list[str], list[tuple[int, int]]]:
-    slugs: list[str] = []
-    spans: list[tuple[int, int]] = []
-    for match in WORKTREE_RM_RE.finditer(command):
-        tail = match.group(1).strip()
-        if not tail:
+def _extract_worktree_rm_slug_from_args(args: list[str]) -> str | None:
+    idx = 0
+    after_dash = False
+    while idx < len(args):
+        tok = args[idx]
+        if not after_dash and tok == "--":
+            after_dash = True
+            idx += 1
             continue
-        try:
-            tokens = shlex.split(tail)
-        except ValueError:
-            tokens = tail.split()
-        for token in tokens:
-            if token.startswith("-"):
-                continue
-            if re.fullmatch(r"[a-z0-9][a-z0-9_-]*", token):
-                slugs.append(token)
-                spans.append(match.span())
-            break
-    return slugs, spans
+        if not after_dash and tok.startswith("-"):
+            idx += 1
+            continue
+        return tok if _WORKTREE_SLUG_RE.match(tok) else None
+    return None
 
 
 def _extract_worktree_rm_slug(command: str) -> str | None:
-    slugs, _ = _extract_worktree_rm_slugs(command)
+    _, slugs = _analyze_shell_command(command)
     return slugs[0] if slugs else None
-
-
-def _strip_spans(command: str, spans: list[tuple[int, int]]) -> str:
-    if not spans:
-        return command
-    parts: list[str] = []
-    cursor = 0
-    for start, end in spans:
-        parts.append(command[cursor:start])
-        cursor = end
-    parts.append(command[cursor:])
-    return "".join(parts)
 
 
 def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
@@ -1140,6 +1137,65 @@ def _strip_cmd_env_prefix(segment: list[str]) -> list[str]:
     return segment[idx:]
 
 
+def _read_ansi_c_quote(command: str, i: int) -> tuple[str, int] | None:
+    """Decode bash `$'...'` ANSI-C string starting at `$`; return (decoded, next_idx) or None."""
+    n = len(command)
+    i += 2
+    out: list[str] = []
+    while i < n:
+        ch = command[i]
+        if ch == "'":
+            return "".join(out), i + 1
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            return None
+        esc = command[i]
+        if esc in _ANSI_C_ESCAPES:
+            out.append(_ANSI_C_ESCAPES[esc])
+            i += 1
+        elif esc in {"x", "u", "U"}:
+            max_len = 2 if esc == "x" else (4 if esc == "u" else 8)
+            j = i + 1
+            while (
+                j < n
+                and j - (i + 1) < max_len
+                and command[j] in "0123456789abcdefABCDEF"
+            ):
+                j += 1
+            if j > i + 1:
+                cp = int(command[i + 1 : j], 16)
+                if 0 <= cp <= 0x10FFFF:
+                    out.append(chr(cp))
+                i = j
+            else:
+                out.append("\\" + esc)
+                i += 1
+        elif "0" <= esc <= "7":
+            j = i
+            while j < n and j - i < 3 and "0" <= command[j] <= "7":
+                j += 1
+            out.append(chr(int(command[i:j], 8) & 0xFF))
+            i = j
+        elif esc == "c":
+            if i + 1 >= n:
+                return None
+            ctrl = command[i + 1]
+            if ctrl == "\\" and i + 2 < n and command[i + 2] == "\\":
+                out.append(chr(ord("\\") ^ 0x40))
+                i += 3
+            else:
+                out.append("\x7f" if ctrl == "?" else chr(ord(ctrl.upper()) ^ 0x40))
+                i += 2
+        else:
+            out.append("\\" + esc)
+            i += 1
+    return None
+
+
 def _read_heredoc_delimiter(command: str, i: int) -> tuple[str | None, int] | None:
     """Parse one shell heredoc delimiter word; return (delimiter, next_idx), (None, next_idx), or None on unclosed quote."""
     n = len(command)
@@ -1153,7 +1209,16 @@ def _read_heredoc_delimiter(command: str, i: int) -> tuple[str | None, int] | No
         ch = command[i]
         if ch in " \t\r\n;|&()<>":
             break
-        if ch == "'":
+        if ch == "$" and command[i : i + 2] == "$'":
+            parsed = _read_ansi_c_quote(command, i)
+            if parsed is None:
+                return None
+            dec, i = parsed
+            got_word = True
+            buf.append(dec)
+        elif ch == "$" and command[i : i + 2] == '$"':
+            i += 1
+        elif ch == "'":
             got_word = True
             end = command.find("'", i + 1)
             if end < 0:
@@ -1201,21 +1266,340 @@ def _read_heredoc_delimiter(command: str, i: int) -> tuple[str | None, int] | No
     return ("".join(buf), i) if got_word else (None, i)
 
 
-def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
-    """Tokenize shell command preserving quote/escape provenance for operators."""
-    tokens: list[tuple[str, bool]] = []
+def _read_arith_subst(command: str, i: int) -> tuple[str, int] | None:
+    """Read balanced `$((...))` starting at `$`; return (source_slice, next_idx) or None."""
+    start = i
+    i += 3
+    n = len(command)
+    depth = 2
+    while i < n and depth > 0:
+        c = command[i]
+        if c == "$" and command[i : i + 2] == "$'":
+            parsed = _read_ansi_c_quote(command, i)
+            if parsed is None:
+                return None
+            _, i = parsed
+        elif c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            i = end + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "\\":
+                    if j + 1 >= n:
+                        return None
+                    j += 2
+                else:
+                    j += 1
+            if j >= n:
+                return None
+            i = j + 1
+        elif c == "\\":
+            if i + 1 >= n:
+                return None
+            i += 2
+        elif c == "(":
+            depth += 1
+            i += 1
+        elif c == ")":
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    if depth != 0:
+        return None
+    return command[start:i], i
+
+
+def _read_backtick_subst(
+    command: str, i: int, in_double_quotes: bool
+) -> tuple[str, int] | None:
+    """Read `` `...` `` command substitution starting at opening backtick; return (inner, next_idx) or None."""
+    n = len(command)
+    i += 1
+    out: list[str] = []
+    unescape = {"\\", "`", "$"} | ({'"'} if in_double_quotes else set())
+    while i < n:
+        c = command[i]
+        if c == "`":
+            return "".join(out), i + 1
+        if c == "\\":
+            if i + 1 >= n:
+                return None
+            nxt = command[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            if nxt in unescape:
+                out.append(nxt)
+            else:
+                out.append("\\" + nxt)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return None
+
+
+def _read_cmd_subst(command: str, i: int) -> tuple[str, int] | None:
+    """Read `$(...)` starting at `$` (not `$(("); return (inner, next_idx) or None."""
+    start = i + 2
+    i = start
+    n = len(command)
+    depth = 1
+    in_word = False
+    pending_heredocs: list[tuple[str, bool]] = []
+    while i < n and depth > 0:
+        c = command[i]
+        if c in " \t\r":
+            in_word = False
+            i += 1
+        elif c == "\n":
+            in_word = False
+            i += 1
+            while pending_heredocs and i < n:
+                delim, strip_tabs = pending_heredocs.pop(0)
+                while i < n:
+                    nl = command.find("\n", i)
+                    line_end = n if nl < 0 else nl
+                    line = command[i:line_end]
+                    candidate = line.lstrip("\t") if strip_tabs else line
+                    i = n if nl < 0 else nl + 1
+                    if candidate == delim:
+                        break
+        elif c == "#" and not in_word:
+            end = command.find("\n", i + 1)
+            i = n if end < 0 else end
+        elif c == "$" and command[i : i + 2] == "$'":
+            parsed = _read_ansi_c_quote(command, i)
+            if parsed is None:
+                return None
+            _, i = parsed
+            in_word = True
+        elif c == "$" and command[i : i + 3] == "$((":
+            parsed = _read_arith_subst(command, i)
+            if parsed is None:
+                return None
+            _, i = parsed
+            in_word = True
+        elif c == "$" and command[i : i + 2] == "$(":
+            parsed = _read_cmd_subst(command, i)
+            if parsed is None:
+                return None
+            _, i = parsed
+            in_word = True
+        elif c == "`":
+            parsed = _read_backtick_subst(command, i, False)
+            if parsed is None:
+                return None
+            _, i = parsed
+            in_word = True
+        elif c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            i = end + 1
+            in_word = True
+        elif c == '"':
+            i += 1
+            while i < n and command[i] != '"':
+                qc = command[i]
+                if qc == "\\":
+                    if i + 1 >= n:
+                        return None
+                    i += 2
+                elif qc == "$" and command[i : i + 3] == "$((":
+                    parsed = _read_arith_subst(command, i)
+                    if parsed is None:
+                        return None
+                    _, i = parsed
+                elif qc == "$" and command[i : i + 2] == "$(":
+                    parsed = _read_cmd_subst(command, i)
+                    if parsed is None:
+                        return None
+                    _, i = parsed
+                elif qc == "`":
+                    parsed = _read_backtick_subst(command, i, True)
+                    if parsed is None:
+                        return None
+                    _, i = parsed
+                else:
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+            in_word = True
+        elif c == "\\":
+            if i + 1 >= n:
+                return None
+            i += 2
+            in_word = True
+        elif c == "<":
+            if command[i : i + 3] == "<<<":
+                i += 3
+            elif command[i : i + 2] == "<<":
+                strip_tabs = command[i + 2 : i + 3] == "-"
+                i += 3 if strip_tabs else 2
+                hd = _read_heredoc_delimiter(command, i)
+                if hd is None:
+                    return None
+                delim, i = hd
+                if delim is not None:
+                    pending_heredocs.append((delim, strip_tabs))
+            else:
+                i += 1
+            in_word = False
+        elif c in ">;|&":
+            i += 1
+            in_word = False
+        elif c == "(":
+            depth += 1
+            i += 1
+            in_word = False
+        elif c == ")":
+            depth -= 1
+            i += 1
+            in_word = False
+        else:
+            i += 1
+            in_word = True
+    if depth != 0:
+        return None
+    return command[start : i - 1], i
+
+
+def _read_array_literal(
+    command: str, i: int, embedded_cmds: list[str]
+) -> tuple[str, int] | None:
+    """Read balanced `(...)` array literal starting at `(` and collect embedded substitutions."""
+    start = i
+    i += 1
+    n = len(command)
+    depth = 1
+    in_word = False
+    while i < n and depth > 0:
+        c = command[i]
+        if c in " \t\r\n":
+            in_word = False
+            i += 1
+        elif c == "#" and not in_word:
+            end = command.find("\n", i + 1)
+            i = n if end < 0 else end
+        elif c == "$" and command[i : i + 2] == "$'":
+            parsed = _read_ansi_c_quote(command, i)
+            if parsed is None:
+                return None
+            _, i = parsed
+            in_word = True
+        elif c == "$" and command[i : i + 3] == "$((":
+            parsed = _read_arith_subst(command, i)
+            if parsed is None:
+                return None
+            _, i = parsed
+            in_word = True
+        elif c == "$" and command[i : i + 2] == "$(":
+            parsed = _read_cmd_subst(command, i)
+            if parsed is None:
+                return None
+            inner, i = parsed
+            embedded_cmds.append(inner)
+            in_word = True
+        elif c == "`":
+            parsed = _read_backtick_subst(command, i, False)
+            if parsed is None:
+                return None
+            inner, i = parsed
+            embedded_cmds.append(inner)
+            in_word = True
+        elif c == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                return None
+            i = end + 1
+            in_word = True
+        elif c == '"':
+            i += 1
+            while i < n and command[i] != '"':
+                qc = command[i]
+                if qc == "\\":
+                    if i + 1 >= n:
+                        return None
+                    i += 2
+                elif qc == "$" and command[i : i + 3] == "$((":
+                    parsed = _read_arith_subst(command, i)
+                    if parsed is None:
+                        return None
+                    _, i = parsed
+                elif qc == "$" and command[i : i + 2] == "$(":
+                    parsed = _read_cmd_subst(command, i)
+                    if parsed is None:
+                        return None
+                    inner, i = parsed
+                    embedded_cmds.append(inner)
+                elif qc == "`":
+                    parsed = _read_backtick_subst(command, i, True)
+                    if parsed is None:
+                        return None
+                    inner, i = parsed
+                    embedded_cmds.append(inner)
+                else:
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+            in_word = True
+        elif c == "\\":
+            if i + 1 >= n:
+                return None
+            i += 2
+            in_word = True
+        elif c == "(":
+            depth += 1
+            in_word = False
+            i += 1
+        elif c == ")":
+            depth -= 1
+            in_word = False
+            i += 1
+        else:
+            in_word = True
+            i += 1
+    if depth != 0:
+        return None
+    return command[start:i], i
+
+
+def _scan_shell_tokens(
+    command: str,
+) -> tuple[list[tuple[str, str]], list[str]] | None:
+    """Tokenize shell command into (text, kind) tokens and embedded command substitutions."""
+    tokens: list[tuple[str, str]] = []
+    embedded_cmds: list[str] = []
     buf: list[str] = []
     pending_heredocs: list[tuple[str, bool]] = []
     in_token = False
+    tok_quoted = False
     i = 0
     n = len(command)
 
     def _flush() -> None:
-        nonlocal in_token
+        nonlocal in_token, tok_quoted
         if in_token:
-            tokens.append(("".join(buf), False))
+            tokens.append(("".join(buf), "word"))
             buf.clear()
             in_token = False
+            tok_quoted = False
+
+    def _flush_or_drop_fd() -> None:
+        nonlocal in_token, tok_quoted
+        if in_token and not tok_quoted and "".join(buf).isdigit():
+            buf.clear()
+            in_token = False
+            tok_quoted = False
+        else:
+            _flush()
 
     while i < n:
         ch = command[i]
@@ -1224,7 +1608,7 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
             i += 1
         elif ch == "\n":
             _flush()
-            tokens.append(("\n", True))
+            tokens.append(("\n", "op"))
             i += 1
             while pending_heredocs and i < n:
                 delim, strip_tabs = pending_heredocs.pop(0)
@@ -1232,8 +1616,6 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
                     nl = command.find("\n", i)
                     line_end = n if nl < 0 else nl
                     line = command[i:line_end]
-                    if line.endswith("\r"):
-                        line = line[:-1]
                     candidate = line.lstrip("\t") if strip_tabs else line
                     i = n if nl < 0 else nl + 1
                     if candidate == delim:
@@ -1241,15 +1623,48 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
         elif ch == "#" and not in_token:
             end = command.find("\n", i + 1)
             i = n if end < 0 else end
+        elif ch == "$" and command[i : i + 2] == "$'":
+            parsed = _read_ansi_c_quote(command, i)
+            if parsed is None:
+                return None
+            dec, i = parsed
+            buf.append(dec)
+            in_token = True
+            tok_quoted = True
+        elif ch == "$" and command[i : i + 3] == "$((":
+            parsed = _read_arith_subst(command, i)
+            if parsed is None:
+                return None
+            text, i = parsed
+            buf.append(text)
+            in_token = True
+        elif ch == "$" and command[i : i + 2] == "$(":
+            parsed = _read_cmd_subst(command, i)
+            if parsed is None:
+                return None
+            inner, i = parsed
+            embedded_cmds.append(inner)
+            buf.append("$(" + inner + ")")
+            in_token = True
+        elif ch == "`":
+            parsed = _read_backtick_subst(command, i, False)
+            if parsed is None:
+                return None
+            inner, i = parsed
+            embedded_cmds.append(inner)
+            buf.append("`" + inner + "`")
+            in_token = True
         elif ch == "'":
             end = command.find("'", i + 1)
             if end < 0:
                 return None
             buf.append(command[i + 1 : end])
             in_token = True
+            tok_quoted = True
             i = end + 1
         elif ch == '"':
             in_token = True
+            tok_quoted = True
             i += 1
             while i < n and command[i] != '"':
                 c = command[i]
@@ -1266,6 +1681,26 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
                         buf.append(c)
                         buf.append(nxt)
                     i += 2
+                elif c == "$" and command[i : i + 3] == "$((":
+                    parsed = _read_arith_subst(command, i)
+                    if parsed is None:
+                        return None
+                    text, i = parsed
+                    buf.append(text)
+                elif c == "$" and command[i : i + 2] == "$(":
+                    parsed = _read_cmd_subst(command, i)
+                    if parsed is None:
+                        return None
+                    inner, i = parsed
+                    embedded_cmds.append(inner)
+                    buf.append("$(" + inner + ")")
+                elif c == "`":
+                    parsed = _read_backtick_subst(command, i, True)
+                    if parsed is None:
+                        return None
+                    inner, i = parsed
+                    embedded_cmds.append(inner)
+                    buf.append("`" + inner + "`")
                 else:
                     buf.append(c)
                     i += 1
@@ -1282,58 +1717,19 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
                 continue
             buf.append(nxt)
             in_token = True
+            tok_quoted = True
             i += 2
-        elif ch == "$" and command[i : i + 3] == "$((":
-            buf.append("$((")
-            in_token = True
-            i += 3
-            depth = 2
-            while i < n and depth > 0:
-                c = command[i]
-                if c == "'":
-                    end = command.find("'", i + 1)
-                    if end < 0:
-                        return None
-                    buf.append(command[i : end + 1])
-                    i = end + 1
-                elif c == '"':
-                    j = i + 1
-                    while j < n and command[j] != '"':
-                        if command[j] == "\\":
-                            if j + 1 >= n:
-                                return None
-                            j += 2
-                        else:
-                            j += 1
-                    if j >= n:
-                        return None
-                    buf.append(command[i : j + 1])
-                    i = j + 1
-                elif c == "\\":
-                    if i + 1 >= n:
-                        return None
-                    buf.append(command[i : i + 2])
-                    i += 2
-                elif c == "(":
-                    depth += 1
-                    buf.append(c)
-                    i += 1
-                elif c == ")":
-                    depth -= 1
-                    buf.append(c)
-                    i += 1
-                else:
-                    buf.append(c)
-                    i += 1
-            if depth != 0:
-                return None
         elif ch == "<":
-            if command[i : i + 3] == "<<<":
-                buf.append("<<<")
-                in_token = True
+            if command[i : i + 2] == "<(":
+                _flush()
+                tokens.append(("<(", "op"))
+                i += 2
+            elif command[i : i + 3] == "<<<":
+                _flush_or_drop_fd()
+                tokens.append(("<<<", "redir"))
                 i += 3
             elif command[i : i + 2] == "<<":
-                _flush()
+                _flush_or_drop_fd()
                 strip_tabs = command[i + 2 : i + 3] == "-"
                 i += 3 if strip_tabs else 2
                 parsed = _read_heredoc_delimiter(command, i)
@@ -1342,28 +1738,57 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
                 delim, i = parsed
                 if delim is not None:
                     pending_heredocs.append((delim, strip_tabs))
+            elif command[i : i + 2] in {"<&", "<>"}:
+                _flush_or_drop_fd()
+                tokens.append((command[i : i + 2], "redir"))
+                i += 2
             else:
-                buf.append("<")
-                in_token = True
+                _flush_or_drop_fd()
+                tokens.append(("<", "redir"))
+                i += 1
+        elif ch == ">":
+            if command[i : i + 2] == ">(":
+                _flush()
+                tokens.append((">(", "op"))
+                i += 2
+            elif command[i : i + 2] in {">>", ">&", ">|"}:
+                _flush_or_drop_fd()
+                tokens.append((command[i : i + 2], "redir"))
+                i += 2
+            else:
+                _flush_or_drop_fd()
+                tokens.append((">", "redir"))
                 i += 1
         elif ch in ";|&()":
-            if ch == "&" and in_token and buf and buf[-1] in {">", "<"}:
-                buf.append("&")
-                i += 1
+            if (
+                ch == "("
+                and in_token
+                and not tok_quoted
+                and _ARRAY_ASSIGN_PREFIX_RE.match("".join(buf))
+            ):
+                parsed = _read_array_literal(command, i, embedded_cmds)
+                if parsed is None:
+                    return None
+                arr_text, i = parsed
+                buf.append(arr_text)
+                continue
+            if ch == "&" and command[i : i + 3] == "&>>":
+                _flush()
+                tokens.append(("&>>", "redir"))
+                i += 3
                 continue
             if ch == "&" and command[i : i + 2] == "&>":
                 _flush()
-                buf.append("&>")
-                in_token = True
+                tokens.append(("&>", "redir"))
                 i += 2
                 continue
             _flush()
             two = command[i : i + 2]
             if two in {"&&", "||"}:
-                tokens.append((two, True))
+                tokens.append((two, "op"))
                 i += 2
             else:
-                tokens.append((ch, True))
+                tokens.append((ch, "op"))
                 i += 1
         else:
             buf.append(ch)
@@ -1371,27 +1796,34 @@ def _scan_shell_tokens(command: str) -> list[tuple[str, bool]] | None:
             i += 1
 
     _flush()
-    return tokens
+    return tokens, embedded_cmds
 
 
 def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
     scanned = _scan_shell_tokens(command)
     if scanned is None:
         return []
+    tokens, embedded_cmds = scanned
 
     raw_segments: list[list[str]] = []
     cur: list[str] = []
-    for tok, is_op in scanned:
-        if is_op and (tok in _SHELL_SEPARATORS or tok in {"(", ")"}):
+    skip_redir_target = False
+    for tok, kind in tokens:
+        if kind == "op" and tok in _SEGMENT_BOUNDARY_OPS:
+            skip_redir_target = False
             if cur:
                 raw_segments.append(cur)
                 cur = []
+        elif kind == "redir":
+            skip_redir_target = True
+        elif skip_redir_target:
+            skip_redir_target = False
         else:
             cur.append(tok)
     if cur:
         raw_segments.append(cur)
 
-    if _depth >= 2:
+    if _depth >= 3:
         return raw_segments
 
     segments: list[list[str]] = []
@@ -1451,6 +1883,8 @@ def _split_cmd_segments(command: str, _depth: int = 0) -> list[list[str]]:
                 segments.extend(inner_segs)
                 continue
         segments.append(seg)
+    for emb in embedded_cmds:
+        segments.extend(_split_cmd_segments(emb, _depth=_depth + 1))
     return segments
 
 
@@ -1507,16 +1941,16 @@ def _split_mise_task_groups(tokens: list[str]) -> list[list[str]]:
     return groups
 
 
-def _segment_is_tracked_task(segment: list[str]) -> bool:
+def _analyze_segment(segment: list[str]) -> tuple[bool, list[str]]:
     stripped = _strip_cmd_env_prefix(segment)
     if not stripped:
-        return False
+        return False, []
     prog = Path(stripped[0]).name
     if prog == "dotfiles-sanctioned":
         found = _first_positional_after_flags(stripped[1:])
         if found is None or found[1] not in SANCTIONED_TRACKED_TASKS:
-            return False
-        return not _has_help_or_dry_run(stripped[1:])
+            return False, []
+        return not _has_help_or_dry_run(stripped[1:]), []
     if prog == "mise":
         idx = 1
         found_run = False
@@ -1530,16 +1964,16 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
                 idx += 2
                 continue
             if tok in {"--help", "-h", "--dry-run", "-n", "--version", "-V"}:
-                return False
+                return False, []
             if tok.startswith("-"):
                 idx += 1
                 continue
-            return False
+            return False, []
         if not found_run or idx >= len(stripped):
-            return False
+            return False, []
         groups = _split_mise_task_groups(stripped[idx:])
         if not groups:
-            return False
+            return False, []
         first_pre_dash = (
             groups[0][: groups[0].index("--")] if "--" in groups[0] else groups[0]
         )
@@ -1548,31 +1982,59 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
             first_pre_dash[: first_pos[0]] if first_pos is not None else first_pre_dash
         )
         if _has_help_or_dry_run(leading_opts, _MISE_SUPPRESS_FLAGS):
-            return False
+            return False, []
+        has_other = False
+        wt_slugs: list[str] = []
         for group in groups:
             dash = group.index("--") if "--" in group else None
             pre_dash = group[:dash] if dash is not None else group
             found = _first_positional_after_flags(pre_dash)
             if found is None:
                 continue
-            if _has_help_or_dry_run(pre_dash, _MISE_SUPPRESS_FLAGS):
+            task_idx, task = found
+            if _has_help_or_dry_run(pre_dash[:task_idx], _MISE_SUPPRESS_FLAGS):
                 continue
-            task = found[1]
+            task_pre_args = pre_dash[task_idx + 1 :]
             if task == "gate:slot":
-                if _has_help_or_dry_run(pre_dash, _GATE_SLOT_SUPPRESS_FLAGS):
+                if _has_help_or_dry_run(task_pre_args, _GATE_SLOT_SUPPRESS_FLAGS):
                     continue
-                if dash is not None and _segment_is_tracked_task(group[dash + 1 :]):
-                    return True
+                if dash is not None:
+                    sub_has, sub_slugs = _analyze_segment(group[dash + 1 :])
+                    if sub_has:
+                        has_other = True
+                    wt_slugs.extend(sub_slugs)
+                continue
+            if task == "worktree:rm":
+                post_args = group[dash + 1 :] if dash is not None else []
+                if _has_help_or_dry_run(
+                    task_pre_args, _MISE_SUPPRESS_FLAGS, value_flags=frozenset()
+                ) or (
+                    dash is not None
+                    and _has_help_or_dry_run(post_args, value_flags=frozenset())
+                ):
+                    continue
+                all_args = (
+                    [*task_pre_args, "--", *post_args]
+                    if dash is not None
+                    else task_pre_args
+                )
+                slug = _extract_worktree_rm_slug_from_args(all_args)
+                if slug is not None:
+                    wt_slugs.append(slug)
+                else:
+                    has_other = True
                 continue
             if task in MISE_TRACKED_TASKS:
-                if dash is not None and _has_help_or_dry_run(group[dash + 1 :]):
+                if _has_help_or_dry_run(task_pre_args, _MISE_SUPPRESS_FLAGS) or (
+                    dash is not None and _has_help_or_dry_run(group[dash + 1 :])
+                ):
                     continue
-                return True
-        return False
+                has_other = True
+        return has_other, wt_slugs
     if prog == "git":
         found = _first_positional_after_flags(stripped[1:], _GIT_GLOBAL_VALUE_ARGS)
         if found is None:
-            return False
+            return False, []
         sub_idx, sub = found
         global_opts = stripped[1 : 1 + sub_idx]
         if _has_help_or_dry_run(
@@ -1580,54 +2042,58 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
             frozenset({"--version", "-v"}),
             value_flags=_GIT_GLOBAL_VALUE_ARGS,
         ):
-            return False
+            return False, []
         sub_args = stripped[1 + sub_idx + 1 :]
         if sub in _GIT_TRACKED_SUBCMDS:
             extra = frozenset({"-n"}) if sub in _GIT_DRY_RUN_N_SUBCMDS else frozenset()
-            return not _has_help_or_dry_run(
-                sub_args, extra, value_flags=_GIT_SUBCMD_VALUE_ARGS
+            return (
+                not _has_help_or_dry_run(
+                    sub_args, extra, value_flags=_GIT_SUBCMD_VALUE_ARGS
+                ),
+                [],
             )
         if sub == "worktree":
             wt_found = _first_positional_after_flags(sub_args, _GIT_SUBCMD_VALUE_ARGS)
             if wt_found is None or wt_found[1] != "remove":
-                return False
-            return not _has_help_or_dry_run(
-                sub_args, value_flags=_GIT_SUBCMD_VALUE_ARGS
+                return False, []
+            return (
+                not _has_help_or_dry_run(sub_args, value_flags=_GIT_SUBCMD_VALUE_ARGS),
+                [],
             )
-        return False
+        return False, []
     if prog == "gh":
         found = _first_positional_after_flags(stripped[1:], _GH_VALUE_ARGS)
         if found is None or found[1] != "pr":
-            return False
+            return False, []
         pr_idx = found[0]
         if _has_help_or_dry_run(
             stripped[1 : 1 + pr_idx],
             frozenset({"--version"}),
             value_flags=_GH_VALUE_ARGS,
         ):
-            return False
+            return False, []
         pr_args = stripped[1 + pr_idx + 1 :]
         sub_found = _first_positional_after_flags(pr_args, _GH_VALUE_ARGS)
         if sub_found is None or sub_found[1] not in {"create", "merge"}:
-            return False
-        return not _has_help_or_dry_run(pr_args, value_flags=_GH_VALUE_ARGS)
+            return False, []
+        return not _has_help_or_dry_run(pr_args, value_flags=_GH_VALUE_ARGS), []
     if prog == "repotools":
         found = _first_positional_after_flags(stripped[1:])
         if found is None or found[1] not in {"pr-create", "pr-merge"}:
-            return False
-        return not _has_help_or_dry_run(stripped[1:])
+            return False, []
+        return not _has_help_or_dry_run(stripped[1:]), []
     if prog == "pr-merge":
-        return not _has_help_or_dry_run(stripped[1:])
+        return not _has_help_or_dry_run(stripped[1:]), []
     if prog == "hc":
         found = _first_positional_after_flags(stripped[1:], _HC_VALUE_ARGS)
         if found is None or found[1] != "send":
-            return False
-        return not _has_help_or_dry_run(stripped[1:], value_flags=_HC_VALUE_ARGS)
+            return False, []
+        return not _has_help_or_dry_run(stripped[1:], value_flags=_HC_VALUE_ARGS), []
     if prog == "ship.py":
         found = _first_positional_after_flags(stripped[1:])
         if found is None or found[1] not in _SHIP_PY_SUBCMDS:
-            return False
-        return not _has_help_or_dry_run(stripped[1:])
+            return False, []
+        return not _has_help_or_dry_run(stripped[1:]), []
     if _PYTHON_BIN_RE.match(prog):
         idx = 1
         while idx < len(stripped):
@@ -1646,24 +2112,43 @@ def _segment_is_tracked_task(segment: list[str]) -> bool:
                 and not tok.startswith("--")
                 and any(ch in tok[1:] for ch in ("c", "m", "h", "V"))
             ):
-                return False
+                return False, []
             if tok.startswith("-"):
                 idx += 1
                 continue
             break
         if idx >= len(stripped) or Path(stripped[idx]).name != "ship.py":
-            return False
+            return False, []
         script_args = stripped[idx + 1 :]
         found = _first_positional_after_flags(script_args)
         if found is None or found[1] not in _SHIP_PY_SUBCMDS:
-            return False
-        return not _has_help_or_dry_run(script_args)
-    return False
+            return False, []
+        return not _has_help_or_dry_run(script_args), []
+    return False, []
+
+
+def _segment_is_tracked_task(segment: list[str]) -> bool:
+    has_other, wt_slugs = _analyze_segment(segment)
+    return bool(has_other or wt_slugs)
+
+
+def _analyze_shell_command(command: str) -> tuple[bool, list[str]]:
+    has_other = False
+    wt_slugs: list[str] = []
+    for seg in _split_cmd_segments(command):
+        seg_other, seg_slugs = _analyze_segment(seg)
+        if seg_other:
+            has_other = True
+        for slug in seg_slugs:
+            if slug not in wt_slugs:
+                wt_slugs.append(slug)
+    return has_other, wt_slugs
 
 
 def _has_task_cmd(command: str) -> bool:
     """Return True if command runs a tracked mutating/shipping command (excluding --dry-run/--help/-h)."""
-    return any(_segment_is_tracked_task(seg) for seg in _split_cmd_segments(command))
+    has_other, wt_slugs = _analyze_shell_command(command)
+    return bool(has_other or wt_slugs)
 
 
 def _match_tool_result_in_slice(
@@ -1894,12 +2379,11 @@ def _analyze_slice(
                         turn_entries, idx, entry, tc_idx, tc, full_records
                     ):
                         last_learn_pos = pos
-                    wt_slugs, wt_spans = _extract_worktree_rm_slugs(cmd)
+                    has_other_task, wt_slugs = _analyze_shell_command(cmd)
                     for slug in wt_slugs:
                         if slug not in closed_worktree_slugs:
                             closed_worktree_slugs.append(slug)
-                    cmd_without_wt = _strip_spans(cmd, wt_spans)
-                    if _has_task_cmd(cmd_without_wt):
+                    if has_other_task:
                         has_task_work = True
                         last_work_pos = pos
                     ship_match = SHIP_CLOSEOUT_RE.search(cmd)
