@@ -5080,6 +5080,32 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
             errors.append(
                 f"skills-6harness-parity: missing executable {p.relative_to(repo_root)}"
             )
+    # mise links global tool skills into Claude's dir itself; bootstrap:skills mirrors only the rest.
+    mise_dir = repo_root / "unix" / "home" / ".config" / "mise"
+    try:
+        skills_settings = (
+            _mise_config_files()
+            .global_config(mise_dir)
+            .get("settings", {})
+            .get("skills", {})
+        )
+    except (OSError, ValueError) as exc:
+        skills_settings = {}
+        errors.append(
+            f"skills-6harness-parity: cannot read the global mise config: {exc}"
+        )
+    global_dirs = (
+        skills_settings.get("global_dirs")
+        if isinstance(skills_settings, dict)
+        else None
+    )
+    if not isinstance(global_dirs, list) or not {
+        ".agents/skills",
+        ".claude/skills",
+    } <= set(global_dirs):
+        errors.append(
+            "skills-6harness-parity: [settings.skills] global_dirs must list .agents/skills and .claude/skills"
+        )
     if _live_host_skipped():
         return errors, _skip_reason("repo-level 6-harness skill structure verified")
 
@@ -5129,6 +5155,24 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
                 errors.append(
                     f"skills-6harness-parity: ~/.claude/skills/{skill_entry.name} missing/invalid against {skill_entry}"
                 )
+
+    def _mise_skill_links(skills_dir: Path) -> set[str]:
+        try:
+            data = json.loads(
+                (skills_dir / ".mise-skills.json").read_text(encoding="utf-8")
+            )
+        except OSError, json.JSONDecodeError:
+            return set()
+        links = data.get("links") if isinstance(data, dict) else None
+        return set(links) if isinstance(links, dict) else set()
+
+    # Every global skill mise links into ~/.agents/skills it must also link into ~/.claude/skills
+    # (global_dirs), not leave to the bootstrap:skills mirror.
+    claude_mise = _mise_skill_links(claude_skills)
+    for name in sorted(_mise_skill_links(agents_skills) - claude_mise):
+        errors.append(
+            f"skills-6harness-parity: ~/.claude/skills/{name} is not linked by mise (global_dirs); run `mise run bootstrap:skills`"
+        )
     zcode_skills = home / ".zcode" / "skills"
     if zcode_skills.is_symlink():
         if zcode_skills.resolve(strict=False) == agents_skills.resolve(strict=False):

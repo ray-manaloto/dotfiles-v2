@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Sync mise/jdx tool skills, install agentsview skills, mirror ~/.agents/skills into ~/.claude/skills, retire ~/.zcode/skills mirrors, and configure Hermes external_dirs"
+#MISE description="Sync mise/jdx tool skills into ~/.agents/skills and ~/.claude/skills, install agentsview skills, mirror the rest of ~/.agents/skills into ~/.claude/skills, retire ~/.zcode/skills mirrors, and configure Hermes external_dirs"
 set -euo pipefail
 
 # Never bake temporary Docker Phase 1b paths into image layers.
@@ -50,7 +50,10 @@ mkdir -p "${agents_dir}" "${claude_dir}"
 # Clear any self-referential ../../.agents/skills/ loops left by prior symlinked dirs,
 # and unlink legacy pre-manifest ~/.agents/skills/<name> symlinks pointing into mise installs
 # so `mise skills sync --global --prune` cleanly adopts them and writes .mise-skills.json.
-python3 - "${agents_dir}" "${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs" <<'PY'
+# The same sync links into ~/.claude/skills too ([settings.skills] global_dirs), but it skips a
+# name that holds a link it did not make, so first unlink the mirror's ../../.agents/skills/<name>
+# links there for the skills mise manages.
+python3 - "${agents_dir}" "${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs" "${claude_dir}" <<'PY'
 import json
 import os
 import subprocess
@@ -59,20 +62,27 @@ from pathlib import Path
 
 agents_dir = Path(sys.argv[1])
 installs_dir = Path(sys.argv[2])
+claude_dir = Path(sys.argv[3])
 
 for entry in sorted(agents_dir.iterdir()):
     if entry.is_symlink() and os.readlink(entry).startswith("../../.agents/skills/"):
         entry.unlink()
 
-manifest_path = agents_dir / ".mise-skills.json"
-recorded: set[str] = set()
-if manifest_path.is_file():
+
+def recorded_links(skills_dir: Path) -> set[str]:
+    manifest_path = skills_dir / ".mise-skills.json"
+    if not manifest_path.is_file():
+        return set()
     try:
         manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if isinstance(manifest_data, dict) and isinstance(manifest_data.get("links"), dict):
-            recorded = set(manifest_data["links"].keys())
     except (OSError, json.JSONDecodeError):
-        recorded = set()
+        return set()
+    if isinstance(manifest_data, dict) and isinstance(manifest_data.get("links"), dict):
+        return set(manifest_data["links"].keys())
+    return set()
+
+
+recorded = recorded_links(agents_dir)
 
 try:
     ls_out = subprocess.check_output(
@@ -102,6 +112,12 @@ for name in sorted(managed_names):
     raw_target = os.readlink(link)
     resolved_target = str(link.resolve(strict=False))
     if any(m in raw_target or m in resolved_target for m in installs_markers):
+        link.unlink()
+
+claude_recorded = recorded_links(claude_dir)
+for name in sorted(managed_names - claude_recorded):
+    link = claude_dir / name
+    if link.is_symlink() and os.readlink(link) == f"../../.agents/skills/{name}":
         link.unlink()
 PY
 
@@ -166,6 +182,7 @@ fi
 
 python3 - "${agents_dir}" "${claude_dir}" "${zcode_dir}" <<'PY'
 import errno
+import json
 import os
 import sys
 from pathlib import Path
@@ -177,6 +194,15 @@ zcode_dir = Path(sys.argv[3])
 def is_skill_dir(entry: Path) -> bool:
     return (entry.is_dir() or entry.is_symlink()) and (entry / "SKILL.md").is_file()
 
+def mise_owned(target_dir: Path) -> set[str]:
+    # Names `mise skills sync --global` linked into target_dir itself ([settings.skills] global_dirs).
+    try:
+        data = json.loads((target_dir / ".mise-skills.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    links = data.get("links") if isinstance(data, dict) else None
+    return set(links) if isinstance(links, dict) else set()
+
 def mirror_skills_dir(source_dir: Path, target_dir: Path) -> None:
     if target_dir.resolve() == source_dir.resolve():
         return
@@ -185,8 +211,11 @@ def mirror_skills_dir(source_dir: Path, target_dir: Path) -> None:
         if dst.is_symlink() and not dst.exists():
             if os.readlink(dst) == f"../../.agents/skills/{dst.name}":
                 dst.unlink()
+    # Mirror only what mise does not link here itself: hand-written skills from
+    # [dotfile_groups.agents-skills], agentsview's, and other independently installed ones.
+    owned = mise_owned(target_dir)
     for entry in sorted(source_dir.iterdir()):
-        if not is_skill_dir(entry):
+        if not is_skill_dir(entry) or entry.name in owned:
             continue
         dst = target_dir / entry.name
         desired = f"../../.agents/skills/{entry.name}"
