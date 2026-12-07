@@ -49,7 +49,7 @@ def _scratch_repo(tmp_path):
 
 
 def _run_task(
-    tmp_path, project: str, ref: str = "HEAD", cwd=REPO_ROOT
+    tmp_path, project: str, ref: str = "HEAD", cwd=REPO_ROOT, extra=None
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -63,6 +63,7 @@ def _run_task(
         "SSH_LOG": str(log),
         "usage_project": project,
         "usage_ref": ref,
+        **(extra or {}),
     }
     proc = subprocess.run(
         ["bash", str(TASK)],
@@ -131,6 +132,30 @@ def test_driver_comes_from_a_committed_revision_and_is_reported(tmp_path) -> Non
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "ssh.log.driver").read_text() == "echo committed-driver\n"
     assert f"driver={head} config={head}" in proc.stdout
+
+
+def test_driver_is_always_this_checkouts_head_never_a_chosen_commit(tmp_path) -> None:
+    # The probe executes code in the live guest, so the driver is not selectable: an older or
+    # arbitrary commit passed the old way is ignored, and HEAD's committed driver runs.
+    repo = _scratch_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    older = _git(repo, "rev-parse", "HEAD~1")
+    proc, _ = _run_task(
+        tmp_path, "ray-manaloto/cpp-core", cwd=repo, extra={"usage_driver": older}
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "ssh.log.driver").read_text() == "echo committed-driver\n"
+    assert f"driver={head}" in proc.stdout
+
+
+def test_ref_outside_this_checkouts_history_is_refused_before_ssh(tmp_path) -> None:
+    # --ref picks config whose tasks run in the live guest: only commits already in HEAD's history.
+    repo = _scratch_repo(tmp_path)
+    side = _git(repo, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+    proc, calls = _run_task(tmp_path, "ray-manaloto/cpp-core", ref=side, cwd=repo)
+    assert proc.returncode != 0
+    assert calls == []
+    assert "not in the history of HEAD" in proc.stderr
 
 
 def _run_guest(tmp_path, keep: bool) -> subprocess.CompletedProcess:

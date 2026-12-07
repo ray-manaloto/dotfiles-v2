@@ -15,6 +15,7 @@ access token, and prints the one-liner that finishes it. It prints server names 
 token, and only reads the two files. The login itself stays the one human step.
 """
 
+import json
 import re
 import shlex
 import subprocess
@@ -39,10 +40,10 @@ done
 # guest has no credentials file and no needs-auth cache yet, so the expected set is declared, not inferred.
 EXPECTED = ("plugin:coderabbit:coderabbit", "plugin:graphify:graphify")
 
-# Runs in the guest. Prints `needs=<server>` per server with no access token and `state=ok|unreadable`; booleans
-# and server names only (the credentials file is read for key names and whether a token exists, never printed).
-# The credentials file is the authority: a server is signed in when any mcpOAuth entry for it holds an access
-# token, whatever the cache says (a signed bare name such as `graphify` also clears its plugin form); the cache only adds servers Claude flagged that are not in EXPECTED.
+# Runs in the guest. Prints one JSON object, {"state": "ok", "needs": [<server>, ...]} or {"state": "unreadable"};
+# server names only (the credentials file is read for key names and whether a token exists, never printed).
+# The credentials file is the authority: a server is signed in when any mcpOAuth entry for it holds a nonblank
+# string access token, whatever the cache says (a signed bare name such as `graphify` also clears its plugin form); the cache only adds servers Claude flagged that are not in EXPECTED.
 GUEST_PROBE = r"""
 import json, os, sys
 EXPECTED = __EXPECTED__
@@ -63,16 +64,16 @@ try:
     for key, entry in creds.items():
         entry = entry if isinstance(entry, dict) else {}
         name = entry.get('serverName') or str(key).split('|')[0]
-        flagged.add(name)
-        if entry.get('accessToken'):
-            signed.add(name)
+        flagged.add(str(name))
+        token = entry.get('accessToken')
+        # Only a nonblank string is a login; any other shape is malformed and still needs one.
+        if isinstance(token, str) and token.strip():
+            signed.add(str(name))
     bare = {name for name in signed if ':' not in name}
-    print('state=ok')
-    for name in sorted(flagged):
-        if name not in signed and name.rsplit(':', 1)[-1] not in bare:
-            print('needs=' + name)
+    needs = sorted(n for n in flagged if n not in signed and n.rsplit(':', 1)[-1] not in bare)
+    print(json.dumps({'state': 'ok', 'needs': needs}))
 except Exception:
-    print('state=unreadable')
+    print(json.dumps({'state': 'unreadable'}))
 """
 
 
@@ -92,15 +93,21 @@ def output(command: list[str], timeout: int = 30) -> str:
 
 def judge(report: str, project: str | None = None) -> list[str]:
     """Return the problems a probe report shows; an empty list means no MCP server needs the owner's login."""
-    facts = [line.split("=", 1) for line in report.splitlines() if "=" in line]
-    if ["state", "ok"] not in facts:
+    # One JSON object, so a server name can never forge a record; each decoded name is validated whole.
+    try:
+        data = json.loads(report)
+    except ValueError:
+        data = None
+    needs = data.get("needs") if isinstance(data, dict) else None
+    if (
+        not isinstance(data, dict)
+        or data.get("state") != "ok"
+        or not isinstance(needs, list)
+    ):
         return ["MCP credential files unreadable or probe silent: fail closed"]
     problems = []
-    for key, server in facts:
-        if key != "needs":
-            continue
-        server = server.strip()
-        if not SERVER_NAME.fullmatch(server):
+    for server in needs:
+        if not isinstance(server, str) or not SERVER_NAME.fullmatch(server):
             # Read from guest files: never echo it (shell metacharacters, terminal escapes).
             problems.append(
                 f"an MCP server with an unexpected name needs login: {ODD_NAME}"

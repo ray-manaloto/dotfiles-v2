@@ -19,14 +19,17 @@ GRAPHIFY = "plugin:graphify:graphify"
 FAKE_TOKEN = "not" + "-a-real-token"
 
 
+def _report(*needs: str) -> str:
+    """A probe report as the guest prints it: one JSON object."""
+    return json.dumps({"state": "ok", "needs": list(needs)})
+
+
 def test_ok_report_has_no_problems() -> None:
-    assert judge("state=ok\n", "ray-manaloto/shipkit") == []
+    assert judge(_report(), "ray-manaloto/shipkit") == []
 
 
 def test_each_server_needing_login_gets_its_own_owner_step() -> None:
-    problems = judge(
-        f"state=ok\nneeds={CODERABBIT}\nneeds={GRAPHIFY}\n", "ray-manaloto/shipkit"
-    )
+    problems = judge(_report(CODERABBIT, GRAPHIFY), "ray-manaloto/shipkit")
     assert len(problems) == 2
     assert f'claude mcp login "{CODERABBIT}" --no-browser' in problems[0]
     assert "--project ray-manaloto/shipkit" in problems[0]
@@ -38,7 +41,7 @@ def test_owner_step_uses_the_registered_project_not_a_guessed_owner() -> None:
     # The project comes from the guest's registration (`<name>/repo`), never rebuilt from the guest name.
     usable = DOCTOR["usable_project"]
     assert usable("proj-shipkit", "ray-manaloto/ShipKit") == "ray-manaloto/shipkit"
-    problems = judge(f"state=ok\nneeds={CODERABBIT}\n", "ray-manaloto/shipkit")
+    problems = judge(_report(CODERABBIT), "ray-manaloto/shipkit")
     assert "--project ray-manaloto/shipkit" in problems[0]
 
 
@@ -100,7 +103,7 @@ def test_inventory_script_reads_each_registration_repo_file(tmp_path) -> None:
 
 def test_silent_or_unreadable_probe_fails_closed() -> None:
     assert judge("", "ray-manaloto/x")
-    assert judge("state=unreadable\n", "ray-manaloto/x")
+    assert judge(json.dumps({"state": "unreadable"}), "ray-manaloto/x")
 
 
 def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
@@ -112,7 +115,7 @@ def test_odd_server_name_is_not_placed_in_a_shell_line() -> None:
 def test_odd_server_name_is_never_echoed_in_the_verdict() -> None:
     # A name read from guest files (shell metacharacters, terminal escapes) is reported by a fixed line only.
     hostile = "x$(touch /tmp/pwn)\x1b[2J"
-    problems = judge(f"state=ok\nneeds={hostile}\n", "ray-manaloto/x")
+    problems = judge(_report(hostile), "ray-manaloto/x")
     assert len(problems) == 1
     assert "touch" not in problems[0]
     assert "\x1b" not in problems[0]
@@ -149,7 +152,7 @@ def test_probe_red_stub_login_and_flagged_cache_need_login(tmp_path) -> None:
         {"mcpOAuth": {f"{GRAPHIFY}|abc": stub}},
         {CODERABBIT: {"timestamp": 1}},
     )
-    assert out.splitlines() == ["state=ok", f"needs={CODERABBIT}", f"needs={GRAPHIFY}"]
+    assert json.loads(out) == {"state": "ok", "needs": [CODERABBIT, GRAPHIFY]}
 
 
 def test_probe_green_when_every_flagged_server_holds_a_token(tmp_path) -> None:
@@ -160,7 +163,7 @@ def test_probe_green_when_every_flagged_server_holds_a_token(tmp_path) -> None:
         {"mcpOAuth": {f"{GRAPHIFY}|a": done, f"{CODERABBIT}|b": other}},
         {CODERABBIT: {"timestamp": 1}},
     )
-    assert out == "state=ok\n"
+    assert json.loads(out) == {"state": "ok", "needs": []}
     assert FAKE_TOKEN not in out
 
 
@@ -168,7 +171,7 @@ def test_probe_with_no_files_at_all_still_demands_the_expected_servers(
     tmp_path,
 ) -> None:
     out = _probe(tmp_path, None, None)
-    assert out.splitlines() == ["state=ok", f"needs={CODERABBIT}", f"needs={GRAPHIFY}"]
+    assert json.loads(out) == {"state": "ok", "needs": [CODERABBIT, GRAPHIFY]}
 
 
 def test_probe_bare_signed_name_clears_its_plugin_form(tmp_path) -> None:
@@ -177,7 +180,7 @@ def test_probe_bare_signed_name_clears_its_plugin_form(tmp_path) -> None:
         for n in ("coderabbit", "graphify")
     }
     out = _probe(tmp_path, {"mcpOAuth": both}, None)
-    assert out == "state=ok\n"
+    assert json.loads(out) == {"state": "ok", "needs": []}
 
 
 def test_probe_same_tail_under_another_plugin_does_not_hide_the_expected_server(
@@ -190,7 +193,7 @@ def test_probe_same_tail_under_another_plugin_does_not_hide_the_expected_server(
         }
     }
     out = _probe(tmp_path, {"mcpOAuth": other}, None)
-    assert f"needs={GRAPHIFY}" in out.splitlines()
+    assert GRAPHIFY in json.loads(out)["needs"]
 
 
 def test_probe_non_object_credentials_are_unreadable(tmp_path) -> None:
@@ -205,13 +208,13 @@ def test_probe_non_object_credentials_are_unreadable(tmp_path) -> None:
         text=True,
         check=True,
     ).stdout
-    assert out == "state=unreadable\n"
+    assert json.loads(out) == {"state": "unreadable"}
 
 
 def test_probe_adds_a_flagged_server_that_is_not_expected(tmp_path) -> None:
     extra = "plugin:repowise:repowise"
     out = _probe(tmp_path, None, {extra: {}})
-    assert f"needs={extra}" in out.splitlines()
+    assert extra in json.loads(out)["needs"]
 
 
 def test_probe_unreadable_credentials_say_so(tmp_path) -> None:
@@ -226,7 +229,7 @@ def test_probe_unreadable_credentials_say_so(tmp_path) -> None:
         text=True,
         check=True,
     ).stdout
-    assert out == "state=unreadable\n"
+    assert json.loads(out) == {"state": "unreadable"}
 
 
 def test_empty_guest_value_is_an_error_not_every_guest(monkeypatch, capsys) -> None:
@@ -243,3 +246,40 @@ def test_empty_guest_value_is_an_error_not_every_guest(monkeypatch, capsys) -> N
 def test_probe_workers_are_capped_at_four_and_at_least_one() -> None:
     workers = DOCTOR["worker_count"]
     assert [workers(n) for n in (0, 1, 3, 4, 10)] == [1, 1, 3, 4, 4]
+
+
+def test_probe_counts_only_a_nonblank_string_token_as_signed_in(tmp_path) -> None:
+    # A boolean, object, number or whitespace accessToken is malformed: the server still needs login.
+    for index, bad in enumerate((True, {"v": 1}, 7, "   ", "")):
+        case = tmp_path / str(index)
+        case.mkdir()
+        entry = {"serverName": GRAPHIFY, "accessToken": bad}
+        other = {"serverName": CODERABBIT, "accessToken": FAKE_TOKEN}
+        out = _probe(case, {"mcpOAuth": {"g|a": entry, "c|b": other}}, None)
+        assert json.loads(out) == {"state": "ok", "needs": [GRAPHIFY]}, bad
+
+
+def test_a_newline_in_a_server_name_cannot_forge_a_second_record(tmp_path) -> None:
+    # The probe result is one JSON object; a decoded name is validated whole, so an embedded
+    # newline yields one odd-name problem, never a separate `needs` entry for another server.
+    forged = f"x\nneeds={CODERABBIT}"
+    out = _probe(tmp_path, None, {forged: {}})
+    needs = json.loads(out)["needs"]
+    assert forged in needs
+    problems = judge(out, "ray-manaloto/x")
+    odd = [p for p in problems if "unexpected name" in p]
+    assert len(odd) == 1
+    assert not any(p.startswith("x") for p in problems)
+
+
+def test_malformed_report_shapes_fail_closed() -> None:
+    for report in (
+        "[]",
+        '{"state": "ok"}',
+        '{"state": "ok", "needs": "x"}',
+        "state=ok\n",
+        "{",
+    ):
+        assert judge(report, "ray-manaloto/x"), report
+    problems = judge(json.dumps({"state": "ok", "needs": [7]}), "ray-manaloto/x")
+    assert problems and "unexpected name" in problems[0]

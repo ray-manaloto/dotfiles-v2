@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Prove a ref's managed config gives a project guest a first Claude launch with no interstitial prompt (scratch HOME, env -i, nothing live is touched)"
 #USAGE flag "-p --project <project>" default="ray-manaloto/cpp-core" help="ray-manaloto/<repo> for its project guest proj-<repo> on pc"
-#USAGE flag "--ref <ref>" default="HEAD" help="Git ref whose unix/home is applied in the scratch HOME (origin/main shows the red state)"
-#USAGE flag "--driver <rev>" default="HEAD" help="Committed revision whose guest probe script runs (git show, never the working tree); keep it fixed across red and green runs"
+#USAGE flag "--ref <ref>" default="HEAD" help="Commit in HEAD's history whose unix/home is applied in the scratch HOME (origin/main shows the red state)"
 #USAGE flag "--keep" help="Keep the guest's private scratch dir (printed as SCRATCH_LEFT) instead of removing it on exit"
 # The first-run loop behind docs/project-containers.md: it renders the ref's managed Claude config
 # (`mise dot apply`) and trust (`host:trust`) into a scratch HOME inside the guest, launches the guest's
@@ -11,6 +10,10 @@
 # picker, the folder-trust prompt or the fullscreen upsell, or when the managed config does not apply. It cannot
 # log in, so it cannot show the MCP sign-in notice or the autocompact offer (the guest-mcp-auth doctor check
 # covers MCP; the autocompact offer needs a logged-in session). The login stays the human step. Exit 0 = both launches reached the REPL.
+# It executes code inside the LIVE guest: the driver script and the --ref config's tasks (mise dot apply,
+# host:trust). A scratch HOME keeps them off the guest's home state, but not off its mounted volumes or other
+# writable guest state, so only trusted revisions run: the driver is always this checkout's committed HEAD, and
+# --ref must be a commit already in HEAD's history (origin/main after a merge is).
 set -euo pipefail
 
 project="${usage_project:-ray-manaloto/cpp-core}"
@@ -26,22 +29,19 @@ repo="$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
 guest="proj-${repo}"
 root="$(git rev-parse --show-toplevel)"
 cd "${root}"
-# Both revisions are committed and resolved up front: the config under test (--ref) and the guest driver
-# (--driver, read with git show, never the working tree), so a red run and a green run use one driver.
-driver="${usage_driver:-HEAD}"
+# Both revisions are committed and resolved up front, before any ssh: the guest driver is HEAD (read with git
+# show, never the working tree), so a red run and a green run use one driver, and the config under test (--ref)
+# must already be in HEAD's history.
+driver_sha="$(git rev-parse --verify 'HEAD^{commit}')"
 config_sha="$(git rev-parse --verify --quiet "${ref}^{commit}")" || {
 	echo "container:firstrun-probe: --ref '${ref}' is not a commit" >&2
 	exit 1
 }
-driver_sha="$(git rev-parse --verify --quiet "${driver}^{commit}")" || {
-	echo "container:firstrun-probe: --driver '${driver}' is not a commit" >&2
+git merge-base --is-ancestor "${config_sha}" "${driver_sha}" || {
+	echo "container:firstrun-probe: --ref ${config_sha} is not in the history of HEAD; only trusted revisions run in the live guest" >&2
 	exit 1
 }
 driver_path=unix/home/.config/mise/assets/container/firstrun-probe-guest.sh
-git cat-file -e "${driver_sha}:${driver_path}" 2>/dev/null || {
-	echo "container:firstrun-probe: --driver ${driver_sha} has no ${driver_path}; pick a revision that has it" >&2
-	exit 1
-}
 echo "container:firstrun-probe: driver=${driver_sha} config=${config_sha}"
 
 # One archive per run (mktemp in the guest), so concurrent probes never share one. The path is allocated and its
