@@ -120,6 +120,8 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
                 argv, env=GIT_ENV, capture_output=True, text=True, check=False
             )
             return proc.returncode, proc.stdout
+        if argv[:3] == ["gh", "pr", "list"]:
+            return world.get("prs", (0, "[]"))
         if argv[:2] == ["hc", "ls"]:
             return 0, json.dumps({"terminals": world["terminals"]})
         if argv[:2] == ["hc", "get"]:
@@ -750,3 +752,100 @@ def test_refuses_a_handoff_hidden_from_the_diff(world: dict, mode: str) -> None:
         reason = "assume-unchanged or skip-worktree"
     edited.write_text("# do something else\n", encoding="utf-8")
     _refusal(_check(world, space="spc1"), reason)
+
+
+# --- finished-unshipped work re-ships before new work launches (lib/stream_state.py) --------------------------------
+
+
+def _finish_vm_rc(world: dict, *, recorded_ns: int) -> dict:
+    """wt/vm-rc as on 2026-12-06: Stage 1 and Stage 2 at a head one commit past its PR #607 head."""
+    wt = world["main"].parent / "repo-vm-rc"
+    _git(world["main"], "worktree", "add", "-q", "-b", "wt/vm-rc", str(wt))
+    (wt / "f").write_text("fixed\n", encoding="utf-8")
+    pr_head = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "commit", "-q", "-am", "fix")
+    head, tree = _git(wt, "rev-parse", "HEAD", "HEAD^{tree}").split()
+    common = Path(_git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    entry = {
+        "commit_sha": head,
+        "tree_sha": tree,
+        "recorded_at_unix_ns": recorded_ns,
+        "review_report": {"path": ".planning/p/reviews/stage1.md"},
+        "verification": {
+            "verified_at_unix_ns": recorded_ns,
+            "proof": "seen",
+            "commands": [{"exit_code": 0}],
+        },
+    }
+    (common / "agy-code-review-receipt.json").write_text(
+        json.dumps({"receipts": {head: entry}})
+    )
+    world["prs"] = (
+        0,
+        json.dumps([{"number": 607, "headRefName": "wt/vm-rc", "headRefOid": pr_head}]),
+    )
+    return {"path": wt, "head": head}
+
+
+NOW_NS = 2_000_000_000 * 10**9
+
+
+def test_refuses_a_new_slug_while_finished_work_waits_over_an_hour(world: dict) -> None:
+    vm = _finish_vm_rc(world, recorded_ns=NOW_NS - 2 * 3600 * 10**9)
+    plan = _check(world, now_ns=NOW_NS)
+    _refusal(plan, "finished-unshipped worktree(s) waiting over 1 h")
+    _refusal(plan, f"{vm['path']} (wt/vm-rc at {vm['head'][:8]}; Stage 1+2 at HEAD")
+    _refusal(plan, "PR #607 head")
+    _refusal(plan, "dotfiles-sanctioned pr:reship <worktree>")
+
+
+def test_finished_under_an_hour_or_with_a_live_session_does_not_refuse(
+    world: dict,
+) -> None:
+    vm = _finish_vm_rc(world, recorded_ns=NOW_NS - 600 * 10**9)
+    assert _check(world, now_ns=NOW_NS, space="spc1").reasons == []
+    world["details"]["t2"]["foreground"]["cwd"] = str(vm["path"])
+    assert _check(world, now_ns=NOW_NS + 7200 * 10**9, space="spc1").reasons == []
+
+
+def test_reason_overrides_and_is_logged(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _finish_vm_rc(world, recorded_ns=NOW_NS - 2 * 3600 * 10**9)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+    plan = _check(world, now_ns=NOW_NS, space="spc1", reason="P0 secret leak")
+    assert (
+        plan.reasons == []
+        and plan.reason == "P0 secret leak"
+        and len(plan.finished) == 1
+    )
+    world["details"]["t9"] = {
+        "cwd": str(world["worktree"]),
+        "foreground": {
+            "cwd": str(world["worktree"]),
+            "argv": ["claude", "--name", "demo", "--permission-mode", "auto"],
+        },
+    }
+    world["screen"] = "> Do the work ... Your worktree is this folder (...)"
+    assert al.launch(plan, runner=_runner(world), verify_seconds=0) == 0
+    record = json.loads(
+        (world["state"] / "launches.jsonl").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert record["reason"] == "P0 secret leak"
+    assert record["finished_unshipped"] == plan.finished
+
+
+def test_an_unreadable_pr_list_refuses_unless_a_reason_is_given(world: dict) -> None:
+    world["prs"] = (1, "")
+    _refusal(_check(world), "finished-unshipped check failed: cannot list open PRs")
+    assert _check(world, reason="GitHub down", space="spc1").reasons == []
+
+
+def test_stream_state_parses_on_the_oldest_system_python() -> None:
+    py = Path("/usr/bin/python3")
+    if not py.exists():
+        pytest.skip("no system python3")
+    proc = subprocess.run([str(py), "-I", "-B", "-c", f"import ast; ast.parse(open({str(LIB / 'stream_state.py')!r}).read())"],
+                          capture_output=True, text=True, check=False)  # fmt: skip
+    assert proc.returncode == 0, proc.stderr

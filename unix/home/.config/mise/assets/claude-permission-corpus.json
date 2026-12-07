@@ -224,6 +224,19 @@
       "verdict": "allow"
     },
     {
+      "command": "~/.local/bin/dotfiles-sanctioned pr:reship ../dotfiles-v2-vm-rc",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned pr:reship ../dotfiles-v2-vm-rc --dry-run",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run pr:reship ../dotfiles-v2-vm-rc",
+      "verdict": "free",
+      "reason": "The worktree-resolved form runs the caller's own copy of the task, so it is never allowed; only the pinned launcher form is."
+    },
+    {
       "command": "mise run agents:launch fix-flake",
       "verdict": "free",
       "reason": "The worktree-resolved form runs the caller's own copy of the task, so it is never allowed; only the pinned launcher form is."

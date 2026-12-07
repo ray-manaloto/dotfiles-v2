@@ -11,7 +11,10 @@ export of origin/main; the caller's checkout is data only. It refuses (exit 2, o
 - no live tab is already named <slug> or sits in that worktree;
 - the gate slots admit work and have a free lane, the Mac agent-tab cap is not reached, and load is under 2x cores;
 - the managed Claude `permissions.defaultMode` is an allowed mode (never bypassPermissions or dontAsk) and the live
-  ~/.claude/settings.json carries the same mode.
+  ~/.claude/settings.json carries the same mode;
+- no other worktree of the caller's repository has been `finished-unshipped` (lib/stream_state.py) for over an hour
+  without a live session: finished work re-ships first (`dotfiles-sanctioned pr:reship <worktree>`). `--reason`
+  overrides this one refusal and is written to the launch record.
 
 It then opens `claude --name <slug> --permission-mode <mode> <prompt>` in a new tab whose folder is the worktree,
 waits until the tab's `foreground.cwd` is the worktree and the pointer is on screen, and appends one record to
@@ -38,6 +41,9 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stream_state
 
 EX_REFUSED = 2
 EX_FAILED = 1
@@ -297,6 +303,8 @@ class Plan:
         self.handoff = ""
         self.mode = ""
         self.space = ""
+        self.reason = ""
+        self.finished: list[str] = []
 
     def refuse(self, reason: str) -> None:
         self.reasons.append(reason)
@@ -313,9 +321,12 @@ def check(
     live_settings: Path | None = None,
     load: float | None = None,
     cores: int | None = None,
+    reason: str = "",
+    now_ns: int | None = None,
 ) -> Plan:
     """Evaluate every precondition; the plan carries all refusal reasons, not only the first."""
     plan = Plan(slug)
+    plan.reason = reason.strip()
     if not SLUG.fullmatch(slug):
         plan.refuse(f"slug {slug!r} must match {SLUG.pattern}")
         return plan
@@ -390,18 +401,22 @@ def check(
     else:
         if any(tab_name(t.get("where")) == slug for t in terminals):
             plan.refuse(f"a live tab is already named {slug}")
-        if plan.worktree:
-            for t in terminals:
-                cwd = _foreground_cwd(runner, str(t.get("address")))
-                if not cwd:
-                    plan.refuse(
-                        f"cannot read foreground.cwd of {t.get('address')} (`hc get` failed)"
-                    )
-                elif _inside(cwd, plan.worktree):
-                    plan.refuse(
-                        f"{tab_name(t.get('where'))} ({t.get('address')}) already sits in {plan.worktree} "
-                        f"(foreground.cwd {cwd})"
-                    )
+        tabs: list[tuple[str, str]] = []
+        for t in terminals:
+            cwd = _foreground_cwd(runner, str(t.get("address")))
+            tabs.append((tab_name(t.get("where")), cwd))
+            if not plan.worktree:
+                continue
+            if not cwd:
+                plan.refuse(
+                    f"cannot read foreground.cwd of {t.get('address')} (`hc get` failed)"
+                )
+            elif _inside(cwd, plan.worktree):
+                plan.refuse(
+                    f"{tab_name(t.get('where'))} ({t.get('address')}) already sits in {plan.worktree} "
+                    f"(foreground.cwd {cwd})"
+                )
+        finished_refusal(plan, runner, caller, tabs, now_ns)
         busy = busy_agent_tabs(terminals)
         if len(busy) >= MAX_AGENT_TABS:
             plan.refuse(
@@ -600,6 +615,33 @@ def verify(
         time.sleep(VERIFY_POLL)
 
 
+def finished_refusal(
+    plan: Plan,
+    runner: Runner,
+    caller: Path,
+    tabs: Sequence[tuple[str, str]],
+    now_ns: int | None,
+) -> None:
+    """Refuse a new slug while another worktree has waited finished-unshipped for over an hour (re-ship first).
+    `--reason` overrides it; the waiting worktrees still go to the launch record."""
+    facts, error = stream_state.collect(runner, caller)
+    if error:
+        waiting: list[str] = [f"finished-unshipped check failed: {error}"]
+    else:
+        now = time.time_ns() if now_ns is None else now_ns
+        waiting = [
+            stream_state.describe(f)
+            for f in stream_state.finished_waiting(facts, tabs, now, exclude=plan.slug)
+        ]
+    plan.finished = waiting
+    if waiting and not plan.reason:
+        plan.refuse(
+            f"finished-unshipped worktree(s) waiting over {stream_state.FINISHED_WAIT_SECONDS // 3600} h; re-ship "
+            'them first (`~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`) or pass --reason "<why>": '
+            + "; ".join(waiting)
+        )
+
+
 def launch(
     plan: Plan, runner: Runner = run, verify_seconds: float = VERIFY_SECONDS
 ) -> int:
@@ -632,6 +674,8 @@ def launch(
         "verified": ok,
         "detail": detail,
         "settings_unchanged": settings_unchanged,
+        "reason": plan.reason,
+        "finished_unshipped": plan.finished,
     }
     log = state_dir() / "launches.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -752,11 +796,28 @@ def audit_live() -> tuple[list[str], str]:
     return warnings, f"{len(terminals)} live local tabs checked"
 
 
+def live_tabs(runner: Runner = run) -> list[tuple[str, str]] | None:
+    """(tab name, foreground.cwd) of every live local tab, or None when herdr cannot be read (stream_state input)."""
+    code, out = runner(["hc", "ls", "--json"])
+    data = _json(out) if code == 0 else None
+    if not isinstance(data, dict):
+        return None
+    return [
+        (tab_name(t.get("where")), _foreground_cwd(runner, str(t.get("address"))))
+        for t in local_terminals(data)
+    ]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agents:launch")
     parser.add_argument("slug")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--space", default="")
+    parser.add_argument(
+        "--reason",
+        default="",
+        help="launch although finished-unshipped worktrees wait; logged to launches.jsonl",
+    )
     args = parser.parse_args(argv)
     caller = Path(os.environ.get("DOTFILES_CALLER_DIR") or os.getcwd())
     trusted = os.environ.get("DOTFILES_TRUSTED_ROOT", "")
@@ -783,10 +844,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return EX_REFUSED
             time.sleep(1)
-    plan = check(args.slug, caller=caller, space=args.space)
+    plan = check(args.slug, caller=caller, space=args.space, reason=args.reason)
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
         return EX_REFUSED
+    if plan.finished:
+        sys.stdout.write(
+            f"agents:launch: --reason {plan.reason!r} overrides waiting finished-unshipped work: "
+            + "; ".join(plan.finished)
+            + "\n"
+        )
     if args.dry_run:
         sys.stdout.write("agents:launch: dry run, all preconditions hold; would run:\n")
         sys.stdout.write(json.dumps(tab_new_argv(plan)) + "\n")

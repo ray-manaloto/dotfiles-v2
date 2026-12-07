@@ -1,0 +1,155 @@
+"""pr:reship (tasks/py/pr_reship.py): a finished, gated worktree head ships with no session or gate lane.
+
+Red cases model 2026-12-06: wt/vm-rc at a head with Stage 1, Stage 2 and the local-gate receipt over PR #607's older
+head is re-shippable; each missing precondition exits 2 and is named."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "tests"))
+_SPEC = importlib.util.spec_from_file_location(
+    "pr_reship", REPO / "tasks/py/pr_reship.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+pr_reship = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(pr_reship)
+from test_stream_state import GIT_ENV, build_repo, git, runner_for  # noqa: E402
+
+SCRIPT = REPO / "tasks/py/pr_reship.py"
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> dict:
+    return build_repo(tmp_path)
+
+
+def check(repo: dict, **kw) -> list[str]:
+    reasons, _ = pr_reship.check(
+        str(repo["wt"]), repo["main"], runner=runner_for(repo["prs"]), **kw
+    )
+    return reasons
+
+
+def test_finished_head_over_stale_pr_is_reshippable(repo: dict) -> None:
+    reasons, facts = pr_reship.check(
+        str(repo["wt"]), repo["main"], runner=runner_for(repo["prs"])
+    )
+    assert reasons == []
+    assert facts["pr"] == {"number": 607, "head": repo["pr_head"]}
+
+
+def test_every_missing_precondition_is_named(repo: dict) -> None:
+    (repo["common"] / "agy-code-review-receipt.json").unlink()
+    Path(
+        git(
+            repo["wt"],
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "dotfiles-local-gates-v2",
+        )
+    ).unlink()
+    (repo["wt"] / "scratch").write_text("wip\n")
+    reasons = check(repo)
+    assert len(reasons) == 4
+    assert [r.split(" ")[0:2] for r in reasons] == [
+        ["the", "tree"],
+        ["no", "Stage"],
+        ["no", "Stage"],
+        ["no", "local-gate"],
+    ]
+
+
+def test_not_a_fast_forward_over_the_pr_head(repo: dict) -> None:
+    git(repo["wt"], "checkout", "-q", "-b", "side", "HEAD~2")
+    (repo["wt"] / "h").write_text("other\n")
+    git(repo["wt"], "add", "h")
+    git(repo["wt"], "commit", "-q", "-m", "other line")
+    repo["prs"][0]["headRefOid"] = git(repo["wt"], "rev-parse", "HEAD")
+    git(repo["wt"], "checkout", "-q", "wt/vm-rc")
+    assert any("does not contain PR #607 head" in r for r in check(repo))
+
+
+def test_no_pr_needs_plan_pin_and_title(repo: dict) -> None:
+    repo["prs"] = []
+    reasons = check(repo)
+    assert any("pins no PLAN_ID" in r for r in reasons)
+    assert any("pass --title and --body-file" in r for r in reasons)
+    (repo["wt"] / "mise.local.toml").write_text('[env]\nPLAN_ID = "p"\n')
+    with (repo["common"] / "info/exclude").open("a") as fh:
+        fh.write("mise.local.toml\n")
+    assert check(repo, title="t", body_file="/b") == []
+
+
+def test_main_checkout_and_non_wt_branch_refused(repo: dict, tmp_path: Path) -> None:
+    assert "main checkout" in check({**repo, "wt": repo["main"]})[0]
+    other = tmp_path / "other"
+    git(repo["main"], "worktree", "add", "-q", "-b", "feature", str(other))
+    assert "not a wt/* branch" in check({**repo, "wt": other})[0]
+    assert "is not a worktree" in check({**repo, "wt": tmp_path})[0]
+
+
+def test_gh_failure_refuses(repo: dict) -> None:
+    repo["prs"] = None
+    assert check(repo) == [
+        "cannot list open PRs (`gh pr list` failed); retry when GitHub answers"
+    ]
+
+
+def test_ship_argv_skips_gates_and_takes_no_slot() -> None:
+    argv = pr_reship.ship_argv(Path("/export"), "", "")
+    assert argv == ["mise", "-C", "/export", "run", "pr:ship", "--skip-local-gates"]
+    assert "gate:slot" not in argv
+
+
+def _cli(
+    repo: dict, tmp_path: Path, *args: str, trusted: str
+) -> subprocess.CompletedProcess:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    gh = bin_dir / "gh"
+    gh.write_text("#!/bin/sh\ncat <<'EOF'\n" + json.dumps(repo["prs"]) + "\nEOF\n")
+    gh.chmod(0o755)
+    env = dict(
+        GIT_ENV,
+        PATH=f"{bin_dir}:/usr/bin:/bin",
+        DOTFILES_TRUSTED_ROOT=trusted,
+        DOTFILES_CALLER_DIR=str(repo["main"]),
+    )
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), str(repo["wt"]), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_cli_dry_run_and_direct_run_refusal(repo: dict, tmp_path: Path) -> None:
+    proc = _cli(repo, tmp_path, "--dry-run", trusted=str(REPO))
+    assert proc.returncode == 0, proc.stderr
+    assert "fast-forward over PR #607" in proc.stdout
+    assert "run pr:ship --skip-local-gates" in proc.stdout
+    proc = _cli(repo, tmp_path, "--dry-run", trusted=str(tmp_path))
+    assert proc.returncode == 2 and "dotfiles-sanctioned pr:reship" in proc.stderr
+
+
+def test_cli_exit_2_lists_reasons(repo: dict, tmp_path: Path) -> None:
+    (repo["common"] / "agy-code-review-receipt.json").unlink()
+    proc = _cli(repo, tmp_path, "--dry-run", trusted=str(REPO))
+    assert proc.returncode == 2
+    assert proc.stderr.count("pr:reship: refused:") == 2
+
+
+@pytest.mark.parametrize("name", ["pr:reship"])
+def test_sanctioned_launcher_knows_the_task(name: str) -> None:
+    text = (REPO / "unix/home/.local/bin/dotfiles-sanctioned").read_text()
+    assert f'"{name}"' in text

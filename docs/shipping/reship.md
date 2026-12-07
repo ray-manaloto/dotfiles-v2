@@ -1,0 +1,46 @@
+# Re-shipping a finished head
+
+A worktree is finished when its head has a recorded review and verification and has passed the local gates. All
+that is left is to push it and wait for CI. That step needs no agent session, no gate lane and no roster entry:
+
+```sh
+~/.local/bin/dotfiles-sanctioned pr:reship <worktree>            # check, then push and wait for READY
+~/.local/bin/dotfiles-sanctioned pr:reship <worktree> --dry-run  # check every precondition, print the pr:ship command
+```
+
+The shepherd runs it on its tick for every `finished-unshipped` worktree ([stream state](../agent-streams.md#stream-state)).
+The managed Claude settings allow exactly the sanctioned form (`Bash(~/.local/bin/dotfiles-sanctioned pr:reship *)`,
+D129 form). `mise run pr:reship` (sanctioned-legacy-ok) would run the caller's own copy of the task, so it is never allowed.
+
+## Preconditions
+
+`pr:reship` exits 2 and prints one `pr:reship: refused: <reason>` line for every failing precondition:
+
+- the path is a linked worktree of the caller's repository (not the main checkout), on a `wt/*` branch that has an open
+  PR or pins a PLAN_ID in its `mise.local.toml`;
+- the tree is clean;
+- the Stage 1 and Stage 2 receipts are at HEAD (the shared receipt store in the git common dir);
+- the local-gate receipt (`pr:ship-gates`: `hk check --all` and the repo doctor) is at HEAD;
+- HEAD is not on origin/main already;
+- HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
+- with no open PR, `--title` and `--body-file` are given.
+
+When a precondition fails, the head is not finished. It goes back to a normal stream: record the missing receipt or run
+the gates, then ship through `pr:ship`.
+
+## What it runs
+
+With every precondition met, it runs `mise -C <trusted export> run pr:ship --skip-local-gates` in the worktree (with
+`PLAN_ID` set to the worktree's pin). This is the same push and READY path as `pr:ship`:
+
+- the receipt gates (`pr_ship_receipts.py`) and the pre-push receipt checks still run;
+- the gates are not rerun, because the pre-push hook reuses the local-gate receipt for the same clean commit;
+- no gate:slot lane is taken (`pr:reship` is not a `--slot` task).
+
+`pr:ship` prints the READY line. The lead merges with `pr:finish` as usual.
+
+## Known limits
+
+- The shared receipt store keeps the newest 32 receipts across all worktrees (`MAX_STORED_RECEIPTS` in the review
+  guard). A finished worktree whose receipts have been dropped from it is no longer `finished-unshipped`, and
+  `pr:reship` names the missing Stage 1 and Stage 2. Re-record them from the worktree's existing `reviews/stage1.md`.

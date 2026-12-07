@@ -1,0 +1,261 @@
+"""lib/stream_state.py: stream states derived from worktree facts, and the typed-roster drift rule.
+
+Fixtures model 2026-12-06: wt/vm-rc at a head with Stage 1, Stage 2 and the local-gate receipt, its PR head one commit
+behind, and the roster line "HOLD; new head <sha> needs gates"."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "unix/home/.config/mise/lib"))
+import stream_state as ss  # noqa: E402
+
+GIT_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    "HK": "0",
+}
+NOW = 2_000_000_000 * 1_000_000_000
+HOUR = 3600 * 1_000_000_000
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def runner_for(prs: list[dict] | None):
+    def runner(argv):
+        argv = list(argv)
+        if argv[0] == "git":
+            proc = subprocess.run(
+                argv, env=GIT_ENV, capture_output=True, text=True, check=False
+            )
+            return proc.returncode, proc.stdout
+        if argv[:3] == ["gh", "pr", "list"]:
+            return (0, json.dumps(prs)) if prs is not None else (1, "")
+        raise AssertionError(f"unexpected command {argv}")
+
+    return runner
+
+
+def record(
+    common: Path, head: str, tree: str, *, stage2: bool = True, at: int = NOW - 2 * HOUR
+) -> None:
+    path = common / ss.RECEIPT_FILENAME
+    data = json.loads(path.read_text()) if path.exists() else {"receipts": {}}
+    entry = {
+        "commit_sha": head,
+        "tree_sha": tree,
+        "recorded_at_unix_ns": at,
+        "review_report": {"path": ".planning/p/reviews/stage1.md", "sha256": "0" * 64},
+    }
+    if stage2:
+        entry["verification"] = {
+            "verified_at_unix_ns": at + 1,
+            "proof": "observed the refusal",
+            "commands": [{"command": "true", "exit_code": 0}],
+        }
+    data["receipts"][head] = entry
+    path.write_text(json.dumps(data))
+
+
+def build_repo(tmp_path: Path) -> dict:
+    main = tmp_path / "repo"
+    main.mkdir()
+    git(main, "init", "-q", "-b", "main")
+    (main / "f").write_text("x\n")
+    git(main, "add", "f")
+    git(main, "commit", "-q", "-m", "one")
+    git(main, "remote", "add", "origin", "https://github.com/ray-manaloto/demo.git")
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    wt = tmp_path / "repo-vm-rc"
+    git(main, "worktree", "add", "-q", "-b", "wt/vm-rc", str(wt))
+    (wt / "g").write_text("pushed\n")
+    git(wt, "add", "g")
+    git(wt, "commit", "-q", "-m", "pushed head")
+    pr_head = git(wt, "rev-parse", "HEAD")
+    (wt / "g").write_text("fixed\n")
+    git(wt, "commit", "-q", "-am", "fix")
+    head = git(wt, "rev-parse", "HEAD")
+    tree = git(wt, "rev-parse", "HEAD^{tree}")
+    common = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    record(common, head, tree)
+    gate = Path(
+        git(wt, "rev-parse", "--path-format=absolute", "--git-path", ss.GATE_RECEIPT)
+    )
+    gate.write_text(head + "\n")
+    prs = [{"number": 607, "headRefName": "wt/vm-rc", "headRefOid": pr_head}]
+    return {
+        "main": main,
+        "wt": wt,
+        "head": head,
+        "tree": tree,
+        "pr_head": pr_head,
+        "common": common,
+        "prs": prs,
+    }
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> dict:
+    return build_repo(tmp_path)
+
+
+def facts_of(repo: dict) -> dict:
+    facts, err = ss.collect(runner_for(repo["prs"]), repo["main"])
+    assert not err
+    (only,) = facts
+    return only
+
+
+def test_finished_unshipped_with_stale_pr(repo: dict) -> None:
+    f = facts_of(repo)
+    assert (f["slug"], f["stage1"], f["stage2"], f["gate"], f["clean"]) == (
+        "vm-rc",
+        True,
+        True,
+        True,
+        True,
+    )
+    assert ss.derive("vm-rc", f, [], []) == "finished-unshipped"
+    assert ss.finished_waiting([f], [], NOW) == [f]
+
+
+def test_pr_already_at_head_is_not_unshipped(repo: dict) -> None:
+    repo["prs"][0]["headRefOid"] = repo["head"]
+    assert ss.derive("vm-rc", facts_of(repo), [], []) == "none"
+
+
+def test_missing_stage2_dirty_tree_or_merged_is_not_finished(repo: dict) -> None:
+    record(repo["common"], repo["head"], repo["tree"], stage2=False)
+    assert ss.derive("vm-rc", facts_of(repo), ["vm-rc"], []) == "staged"
+    record(repo["common"], repo["head"], repo["tree"])
+    (repo["wt"] / "scratch").write_text("wip\n")
+    assert not ss.is_finished_unshipped(facts_of(repo))
+    (repo["wt"] / "scratch").unlink()
+    git(repo["main"], "update-ref", "refs/remotes/origin/main", repo["head"])
+    assert not ss.is_finished_unshipped(facts_of(repo))
+
+
+def test_live_session_wins_and_recent_finish_waits(repo: dict) -> None:
+    f = facts_of(repo)
+    assert ss.derive("vm-rc", f, [], [("other", str(repo["wt"] / "sub"))]) == "launched"
+    assert ss.finished_waiting([f], [("vm-rc", "/elsewhere")], NOW) == []
+    assert ss.finished_waiting([f], [], f["finished_ns"] + HOUR // 2) == []
+    assert ss.finished_waiting([f], [], NOW, exclude="vm-rc") == []
+
+
+def test_queue_states_and_gh_failure(repo: dict) -> None:
+    assert ss.derive("new-slug", None, ["new-slug"], []) == "queued"
+    assert ss.derive("new-slug", None, [], []) == "none"
+    facts, err = ss.collect(runner_for(None), repo["main"])
+    assert (facts, err) == ([], "cannot list open PRs (`gh pr list` failed)")
+
+
+ROSTER = """\
+| stream | PR | state |
+|---|---|---|
+| vm:rc | #607 | HOLD; new head {head} needs gates |
+| container:trash | #608 | queued |
+| decisions-findable | none | RUNNING |
+| guest-tool-state | - | pr:ship running (a note, no claim) |
+"""
+
+
+def test_typed_hold_against_finished_head_is_drift(repo: dict) -> None:
+    rows = ss.parse_roster(ROSTER.format(head=repo["head"][:8]))
+    assert [(r["slug"], r["line"]) for r in rows] == [
+        ("vm-rc", 3),
+        ("container-trash", 4),
+        ("decisions-findable", 5),
+        ("guest-tool-state", 6),
+    ]
+    f = facts_of(repo)
+    why = ss.drift(rows[0], ss.derive("vm-rc", f, [], []), f)
+    assert (
+        why.startswith("typed 'HOLD; new head") and "derived finished-unshipped" in why
+    )
+    assert "gate receipt at HEAD" in why and "PR #607 head" in why
+
+
+def test_needs_gates_against_gate_receipt_is_drift_even_without_stage_receipts(
+    repo: dict,
+) -> None:
+    """Today's vm-rc: its Stage receipts were evicted, but the typed "needs gates" still contradicts the gate receipt."""
+    (repo["common"] / ss.RECEIPT_FILENAME).unlink()
+    f = facts_of(repo)
+    rows = ss.parse_roster(ROSTER.format(head=repo["head"][:8]))
+    assert "local-gate receipt is at HEAD" in ss.drift(
+        rows[0], ss.derive("vm-rc", f, [], []), f
+    )
+
+
+def test_matching_and_note_rows_are_not_drift() -> None:
+    rows = ss.parse_roster(ROSTER.format(head="779cfb4b"))
+    assert ss.drift(rows[1], "staged", None) == ""
+    assert ss.drift(rows[1], "none", None) == "typed 'queued' but derived none"
+    assert ss.drift(rows[2], "launched", None) == ""
+    assert ss.drift(rows[3], "none", None) == ""
+
+
+def test_roster_path_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(ss.ROSTER_ENV, str(tmp_path / "r.md"))
+    assert ss.roster_path() == tmp_path / "r.md"
+    monkeypatch.delenv(ss.ROSTER_ENV)
+    assert ss.roster_path().parts[-3:] == ("dotfiles-v2", "agent-streams", "roster.md")
+
+
+def _doctor():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "doctor_checks", REPO / "tasks/py/doctor_checks.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_doctor_row_fails_on_drift_and_warns_without_a_roster(
+    repo: dict, tmp_path: Path
+) -> None:
+    dc = _doctor()
+    roster = tmp_path / "roster.md"
+    roster.write_text(ROSTER.format(head=repo["head"][:8]))
+    errors, warns, _ = dc.check_roster_state_drift(
+        repo["main"], roster, runner_for(repo["prs"]), []
+    )
+    assert warns == []
+    assert (
+        len(errors) == 3
+    )  # vm-rc HOLD vs finished; container-trash queued but not committed; RUNNING with no tab
+    assert errors[0].startswith("roster-state-drift: roster.md:3 vm-rc: typed 'HOLD;")
+    roster.write_text("| stream | state |\n|---|---|\n| vm-rc | finished-unshipped |\n")
+    assert (
+        dc.check_roster_state_drift(repo["main"], roster, runner_for(repo["prs"]), [])[
+            0
+        ]
+        == []
+    )
+    errors, warns, _ = dc.check_roster_state_drift(
+        repo["main"], tmp_path / "none.md", runner_for(repo["prs"]), []
+    )
+    assert errors == [] and "no typed roster" in warns[0]
+    errors, warns, _ = dc.check_roster_state_drift(
+        repo["main"], roster, runner_for(None), []
+    )
+    assert errors == [] and "cannot list open PRs" in warns[0]
