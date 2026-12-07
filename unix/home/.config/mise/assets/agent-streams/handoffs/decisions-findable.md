@@ -11,7 +11,7 @@ Approved fixes 1-5: cited-id gate, cpp-standard import (`cs:D<n>`), rulings impo
 path-to-scope map enforced by `pr:ship`, research-sweep route 0. Fix 6 (lead, from retro-2026-12-06-decision-scope.md, folded in): decisions get a scope, because D67 widened to all repos and nothing recorded it.
 Git is the source of truth; the Vercel board is not involved.
 Ship to READY with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`, then stop; the lead merges. Reply format owed to the lead:
-PR number, head sha, ids back-filled versus unsourced. Stop rule: 2 review rounds, then only critical or high findings get commits.
+PR number, head sha, ids back-filled versus unsourced. Stop rule: 2 review rounds, then only critical, high or medium findings get commits (a medium is fixed or rejected with a reason; see the review amendments).
 
 Background reading (do not copy): `~/dev/tmp/lead-2026-11-30/diag-lost-decisions-2026-12-06.md`,
 `~/dev/tmp/lead-2026-11-30/research-llvm-endstate-and-decision-store.md` (section B), ROADMAP G44 / D100.
@@ -66,7 +66,7 @@ supersession (lead ruling 4 below); F9, F10 left as nits.
    `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`. Fix hk complaints if any (hk is slow: agnix output is long).
 3. `MISE_YES=1 mise run gate:pc </dev/null` on the committed head; require exit 0. Inspect `JUnit:` path on failure.
 4. Stage 1 round 2: independent read-only reviewer on `git diff origin/main...HEAD` (never `code-review` branch target). Fix only
-   critical/high after that round. Fill `research` (8 routes), `verification_altitude` (`both`: hk/doctor check for repo-file facts,
+   critical, high or medium findings after that round (a medium is fixed or rejected with a reason). Fill `research` (8 routes), `verification_altitude` (`both`: hk/doctor check for repo-file facts,
    unit tests for gate logic), then `agy-code-review-guard.py --print-template --head <sha> --review-report <path>`, `--record`,
    `--verify --run ... --proof ...` (Stage 2 must be able to fail; use `--red-run` with the origin/main-tree red proof).
 5. `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`, then merge `origin/main` (never rebase) if it moved, redo 3-5 for the new head.
