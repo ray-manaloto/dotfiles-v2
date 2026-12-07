@@ -6232,7 +6232,8 @@ def _codex_catalog_backoff_note(warm: ModuleType, home: Path, now: datetime) -> 
 def check_agent_tabs_launched_right(
     repo_root: Path,
 ) -> tuple[list[str], list[str], str]:
-    """Mixed severity. Fails when the managed Claude defaultMode (the mode agents:launch launches with) is not an
+    """Mixed severity. Fails when the committed agent-streams roster has a broken entry, or when the managed Claude
+    defaultMode (the mode agents:launch launches with) is not an
     allowed launch mode. Warns for live local tabs: agents outside a wt/ worktree by foreground.cwd, Claude tabs
     without --name or in a refused mode, non-agent panes inside a wt/ worktree. Logic: lib/agents_launch.py."""
     lib = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
@@ -6247,6 +6248,12 @@ def check_agent_tabs_launched_right(
         f"agent-tabs-launched-right: unix/home/.config/mise/assets/claude/settings-common.json: {reason}"
         for reason in launch.mode_refusals(mode, mode)
     ]
+    # The committed roster: every queued stream has its prompt and committed handoff (agents:launch reads them
+    # from the pinned export, so a broken entry would only surface at launch time).
+    errors.extend(
+        f"agent-tabs-launched-right: {reason}"
+        for reason in launch.roster_errors(repo_root)
+    )
     if _live_host_skipped():
         return errors, [], f"managed mode {mode}; {_skip_reason('live herdr tabs')}"
     if shutil.which("hc") is None:

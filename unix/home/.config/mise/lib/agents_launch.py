@@ -3,17 +3,20 @@
 `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md) runs this module from the pinned
 export of origin/main; the caller's checkout is data only. It refuses (exit 2, one line per reason) unless:
 
-- the slug is queued in the roster (`$DOTFILES_AGENT_ROSTER`, default ~/.local/state/dotfiles-v2/agent-streams:
-  `queue.json`, `prompts/<slug>.md`, `launches.jsonl`), its prompt exists and names its handoff, and the handoff exists;
+- it runs through dotfiles-sanctioned (DOTFILES_TRUSTED_ROOT is this module's own pinned export);
+- the slug is queued in the committed roster (ROSTER_REL: `queue.json`, `prompts/<slug>.md`) read from that export,
+  never from the caller's checkout or a local file, so only a merged PR can queue a stream; its prompt names its
+  handoff and the handoff is a committed repository file;
 - a `wt/<slug>` worktree of the caller's repository exists and pins a PLAN_ID in its mise.local.toml;
 - no live tab is already named <slug> or sits in that worktree;
 - the gate slots admit work and have a free lane, the Mac agent-tab cap is not reached, and load is under 2x cores;
 - the managed Claude `permissions.defaultMode` is an allowed mode (never bypassPermissions or dontAsk) and the live
   ~/.claude/settings.json carries the same mode.
 
-It then opens `claude --name <slug> --permission-mode <mode> <pointer>` in a new tab whose folder is the worktree,
+It then opens `claude --name <slug> --permission-mode <mode> <prompt>` in a new tab whose folder is the worktree,
 waits until the tab's `foreground.cwd` is the worktree and the pointer is on screen, and appends one record to
-`launches.jsonl`. It never changes its caller's working directory: every command runs as a subprocess.
+`launches.jsonl` under the local state directory. It never changes its caller's working directory: every command runs
+as a subprocess.
 
 `audit` is the doctor row `agent-tabs-launched-right`: it reads `foreground.cwd` (top-level `cwd` in `hc get --json`
 is the folder a tab was opened in, not where it is now) and `foreground.argv`.
@@ -79,7 +82,12 @@ GATE_SLOT = REPO / "tasks/py/gate_slot.py"
 VERIFY_SECONDS = 60.0
 VERIFY_POLL = 2.0
 LOCK_WAIT_SECONDS = 180.0
-POINTER = "Read and execute {prompt}. Your worktree is this folder ({worktree}, branch wt/{slug}); skip worktree:new."
+# The committed roster (owner ruling 2026-12-06, "Close with a real fix"): queueing a stream is a merged PR.
+ROSTER_REL = "unix/home/.config/mise/assets/agent-streams"
+FOOTER = (
+    "Your worktree is this folder ({worktree}, branch wt/{slug}); skip worktree:new."
+)
+MARKER = "Your worktree is this folder"
 
 Runner = Callable[[Sequence[str]], tuple[int, str]]
 
@@ -100,10 +108,10 @@ def run(argv: Sequence[str], timeout: float = 60.0) -> tuple[int, str]:
     return proc.returncode, proc.stdout
 
 
-def roster_dir() -> Path:
-    """The roster. DOTFILES_AGENT_ROSTER is a test override: dotfiles-sanctioned drops it, so real launches always
-    use the default."""
-    raw = os.environ.get("DOTFILES_AGENT_ROSTER", "")
+def state_dir() -> Path:
+    """Launch log and lock (never trust input). DOTFILES_AGENT_STREAMS_STATE is a test override: dotfiles-sanctioned
+    drops it, so real launches always use the default."""
+    raw = os.environ.get("DOTFILES_AGENT_STREAMS_STATE", "")
     return (
         Path(raw).expanduser()
         if raw
@@ -214,6 +222,69 @@ def worktree_for(porcelain: str, slug: str) -> tuple[str, str]:
     return found, main
 
 
+def roster_entry(repo_root: Path, slug: str) -> tuple[dict | None, list[str]]:
+    """The committed queue entry for `slug` and the reasons it cannot launch: queued in ROSTER_REL/queue.json, a
+    non-empty prompts/<slug>.md that names its handoff, and a handoff that is a repository-relative committed file."""
+    roster = repo_root / ROSTER_REL
+    queue_file = roster / "queue.json"
+    queue = (
+        _json(queue_file.read_text(encoding="utf-8")) if queue_file.is_file() else None
+    )
+    entries = queue.get("queued") if isinstance(queue, dict) else None
+    entry = next(
+        (
+            e
+            for e in (entries if isinstance(entries, list) else [])
+            if isinstance(e, dict) and e.get("slug") == slug
+        ),
+        None,
+    )
+    if entry is None:
+        return None, [
+            f"{slug} is not queued in the committed roster {ROSTER_REL}/queue.json (queue it with a PR)"
+        ]
+    reasons = []
+    handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) else ""
+    rel = Path(handoff)
+    if (
+        not handoff
+        or rel.is_absolute()
+        or ".." in rel.parts
+        or not (repo_root / rel).is_file()
+    ):
+        reasons.append(
+            f"queue entry for {slug} names no committed repository handoff file ({handoff or 'none'})"
+        )
+    prompt = roster / "prompts" / f"{slug}.md"
+    text = prompt.read_text(encoding="utf-8") if prompt.is_file() else ""
+    if not text.strip():
+        reasons.append(f"prompt {ROSTER_REL}/prompts/{slug}.md is missing or empty")
+    elif handoff and handoff not in text:
+        reasons.append(
+            f"prompt {ROSTER_REL}/prompts/{slug}.md does not name its handoff {handoff}"
+        )
+    return (entry if not reasons else None), reasons
+
+
+def roster_errors(repo_root: Path) -> list[str]:
+    """Every committed queue entry must be launchable as far as the repository goes (doctor row)."""
+    queue_file = repo_root / ROSTER_REL / "queue.json"
+    queue = (
+        _json(queue_file.read_text(encoding="utf-8")) if queue_file.is_file() else None
+    )
+    entries = queue.get("queued") if isinstance(queue, dict) else None
+    if not isinstance(entries, list):
+        return [f"{ROSTER_REL}/queue.json is missing or has no queued list"]
+    errors = []
+    for e in entries:
+        slug = e.get("slug") if isinstance(e, dict) else None
+        if not isinstance(slug, str) or not SLUG.fullmatch(slug):
+            errors.append(f"{ROSTER_REL}/queue.json: bad entry {e!r}")
+            continue
+        errors.extend(roster_entry(repo_root, slug)[1])
+    return errors
+
+
 class Plan:
     def __init__(self, slug: str) -> None:
         self.slug = slug
@@ -222,6 +293,7 @@ class Plan:
         self.plan_id = ""
         self.prompt = Path()
         self.prompt_sha = ""
+        self.prompt_text = ""
         self.mode = ""
         self.space = ""
 
@@ -235,7 +307,7 @@ def check(
     caller: Path,
     space: str = "",
     runner: Runner = run,
-    roster: Path | None = None,
+    repo_root: Path = REPO,
     managed_settings: Path = MANAGED_SETTINGS,
     live_settings: Path | None = None,
     load: float | None = None,
@@ -246,41 +318,12 @@ def check(
     if not SLUG.fullmatch(slug):
         plan.refuse(f"slug {slug!r} must match {SLUG.pattern}")
         return plan
-    roster = roster or roster_dir()
-
-    # Roster: queued entry, prompt naming its handoff, handoff present.
-    queue = (
-        _json((roster / "queue.json").read_text(encoding="utf-8"))
-        if (roster / "queue.json").is_file()
-        else None
-    )
-    entries = queue.get("queued") if isinstance(queue, dict) else None
-    entry = next(
-        (
-            e
-            for e in (entries if isinstance(entries, list) else [])
-            if isinstance(e, dict) and e.get("slug") == slug
-        ),
-        None,
-    )
-    handoff = ""
-    if entry is None:
-        plan.refuse(f"{slug} is not queued in {roster / 'queue.json'}")
-    else:
-        handoff = entry.get("handoff") if isinstance(entry.get("handoff"), str) else ""
-        if not handoff or not Path(handoff).expanduser().is_file():
-            plan.refuse(
-                f"queue entry for {slug} names no existing handoff file ({handoff or 'none'})"
-            )
-    plan.prompt = roster / "prompts" / f"{slug}.md"
-    if not plan.prompt.is_file() or not plan.prompt.read_text(encoding="utf-8").strip():
-        plan.refuse(f"prompt {plan.prompt} is missing or empty")
-    else:
-        text = plan.prompt.read_text(encoding="utf-8")
-        plan.prompt_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        names = {handoff, str(Path(handoff).expanduser())} - {""}
-        if handoff and not any(n in text for n in names):
-            plan.refuse(f"prompt {plan.prompt} does not name its handoff {handoff}")
+    entry, reasons = roster_entry(repo_root, slug)
+    plan.reasons.extend(reasons)
+    if entry is not None:
+        plan.prompt = repo_root / ROSTER_REL / "prompts" / f"{slug}.md"
+        plan.prompt_text = plan.prompt.read_text(encoding="utf-8")
+        plan.prompt_sha = hashlib.sha256(plan.prompt_text.encode("utf-8")).hexdigest()
 
     # Worktree: wt/<slug> of the caller's repository, PLAN_ID pinned.
     code, porcelain = runner(
@@ -467,8 +510,12 @@ def _caller_space(runner: Runner) -> str:
 
 
 def claude_argv(plan: Plan) -> list[str]:
-    pointer = POINTER.format(prompt=plan.prompt, worktree=plan.worktree, slug=plan.slug)
-    return ["claude", "--name", plan.slug, "--permission-mode", plan.mode, pointer]
+    prompt = (
+        plan.prompt_text.rstrip()
+        + "\n\n"
+        + FOOTER.format(worktree=plan.worktree, slug=plan.slug)
+    )
+    return ["claude", "--name", plan.slug, "--permission-mode", plan.mode, prompt]
 
 
 def tab_new_argv(plan: Plan) -> list[str]:
@@ -496,15 +543,15 @@ def verify(
     plan: Plan, terminal: str, runner: Runner, deadline: float
 ) -> tuple[bool, str]:
     """Wait until the new tab runs Claude in the worktree (foreground.cwd) and shows the pointer."""
-    marker = "Read and execute"
+    marker = MARKER
     last = "no reading yet"
     while True:
         cwd = _foreground_cwd(runner, terminal)
         if cwd and _real(cwd) == _real(plan.worktree):
             code, screen = runner(["hc", "read", terminal])
             if code == 0 and marker in screen:
-                return True, f"{terminal} runs in {cwd} and shows the prompt pointer"
-            last = f"foreground.cwd {cwd}; prompt pointer not on screen yet"
+                return True, f"{terminal} runs in {cwd} and shows the prompt"
+            last = f"foreground.cwd {cwd}; prompt not on screen yet"
         else:
             last = f"foreground.cwd {cwd or '(unknown)'} is not {plan.worktree}"
         if time.monotonic() >= deadline:
@@ -545,7 +592,7 @@ def launch(
         "detail": detail,
         "settings_unchanged": settings_unchanged,
     }
-    log = roster_dir() / "launches.jsonl"
+    log = state_dir() / "launches.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, sort_keys=True) + "\n")
@@ -671,7 +718,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--space", default="")
     args = parser.parse_args(argv)
     caller = Path(os.environ.get("DOTFILES_CALLER_DIR") or os.getcwd())
-    roster = roster_dir()
+    trusted = os.environ.get("DOTFILES_TRUSTED_ROOT", "")
+    if not trusted or _real(trusted) != _real(str(REPO)):
+        sys.stderr.write(
+            "agents:launch: refused: run it as `~/.local/bin/dotfiles-sanctioned agents:launch <slug>`; the roster is "
+            f"read only from the pinned origin/main export (this copy is {REPO})\n"
+        )
+        return EX_REFUSED
+    roster = state_dir()
     roster.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Serialise launches from the checks through verification, so two callers cannot both pass the cap or the
     # duplicate check. The lock is released when this process exits.

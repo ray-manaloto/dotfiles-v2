@@ -12,24 +12,30 @@ The managed Claude settings allow exactly that form (`Bash(~/.local/bin/dotfiles
 decision 2026-12-06 "Sanctioned form + drop tab.new allow"). `herdr-app do tab.new` itself has no allow rule, so a
 hand-built launch goes through the auto-mode classifier like any other unlisted command.
 
-## What the shepherd prepares
+## Queueing a stream: a merged PR
 
-The roster lives in `~/.local/state/dotfiles-v2/agent-streams/` (`DOTFILES_AGENT_ROSTER` overrides it in tests only;
-dotfiles-sanctioned drops it):
+The roster is committed in `unix/home/.config/mise/assets/agent-streams/`, and the launcher reads it only from the
+pinned origin/main export that `dotfiles-sanctioned` runs it from. A queue entry or prompt written in a worktree, in
+the main checkout or in any local file is never seen, so only a merged PR (reviewed, merged by the lead) queues a
+stream (owner ruling 2026-12-06, "Close with a real fix"). The repository is public: prompts and handoffs must hold no
+secrets, private paths or hostnames (the private-paths hooks enforce it).
 
 | File | Written by | Content |
 |---|---|---|
-| `queue.json` | shepherd | `{"queued": [{"slug": "<slug>", "handoff": "<absolute path of the handoff>"}]}` |
-| `prompts/<slug>.md` | shepherd | the stream's prompt; it must name its handoff path |
-| `launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged |
+| `queue.json` | a PR the lead merges | `{"queued": [{"slug": "<slug>", "handoff": "<repository-relative path of a committed handoff>"}]}` |
+| `prompts/<slug>.md` | the same PR | the stream's prompt; it must name its handoff path. The launcher passes its text to Claude |
+| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged (never trust input) |
 
 The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
+The doctor row below fails when a committed entry lacks its prompt or handoff.
 
 ## What the launcher refuses
 
 `agents:launch` exits 2 and prints one `agents:launch: refused: <reason>` line per failing precondition:
 
-- the slug is not `[a-z0-9][a-z0-9_-]*`, is not queued, has no prompt, or its prompt does not name an existing handoff;
+- it is not run through `dotfiles-sanctioned` (no pinned `DOTFILES_TRUSTED_ROOT` equal to its own export);
+- the slug is not `[a-z0-9][a-z0-9_-]*`, is not queued in the committed roster, has no prompt, its prompt does not
+  name its handoff, or the handoff is not a repository-relative committed file;
 - no `wt/<slug>` worktree of the caller's repository exists, or it pins no PLAN_ID;
 - the repository's origin is not a `github.com/ray-manaloto/*` repository;
 - the worktree's `.claude/`, `.mcp.json`, `CLAUDE.md` or `CLAUDE.local.md` differ from the main checkout's HEAD
@@ -50,7 +56,7 @@ The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN
 - no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given.
 
 It accepts no pass-through arguments: the mode and the argv are fixed. Launches are serialised by an flock on
-`<roster>/.launch.lock`, held from the checks through verification; a launcher waits at most 180 s for it.
+`~/.local/state/dotfiles-v2/agent-streams/.launch.lock`, held from the checks through verification; a launcher waits at most 180 s for it.
 
 ## What a launch does
 
@@ -58,11 +64,11 @@ It runs, as a subprocess (the caller's working directory never changes):
 
 ```sh
 herdr-app do tab.new --space <space> --name <slug> --folder <worktree> --focus false \
-  --argv '["claude","--name","<slug>","--permission-mode","<managed mode>","Read and execute <prompt> ..."]'
+  --argv '["claude","--name","<slug>","--permission-mode","<managed mode>","<prompt text> ... Your worktree is this folder (...)"]'
 ```
 
 It then waits up to 60 s until the new terminal's `foreground.cwd` is the worktree and `hc read` shows the prompt
-pointer, and appends the record to `launches.jsonl`. An unverified launch exits 1 and is still logged. After it
+footer, and appends the record to `launches.jsonl`. An unverified launch exits 1 and is still logged. After it
 succeeds, confirm the session in `ListAgents` under `<slug>`.
 
 ## Reading herdr state: `foreground.cwd`, not `cwd`
@@ -83,9 +89,6 @@ A mode switched inside a running session does not show in its argv, so the row c
 
 ## Known limits
 
-- The roster is a plain directory the user owns, so any agent running as that user can write a queue entry and a
-  prompt. The launcher bounds what a launch can be (an owner repository, a worktree.new worktree, a fixed argv
-  and the managed mode, under the same classifier and hooks as every session), not who queued it.
 - Another tab started by hand, for example `claude --bg` or `herdr-app do tab.new` approved by the classifier, is
   not checked by the launcher; the doctor row reports it afterwards.
 - The plain `mise run agents:launch` form (never use it; sanctioned-legacy-ok) runs the copy of the task in the

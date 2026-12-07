@@ -59,17 +59,19 @@ def world(tmp_path: Path) -> dict:
         '#:schema https://mise.jdx.dev/schema/mise.json\n\n[env]\nPLAN_ID = "2026-12-06-demo"\n',
         encoding="utf-8",
     )
-    roster = tmp_path / "roster"
+    # The trusted root stands in for the pinned origin/main export the sanctioned launcher runs from.
+    trusted = tmp_path / "export"
+    roster = trusted / al.ROSTER_REL
     (roster / "prompts").mkdir(parents=True)
-    handoff = tmp_path / "handoffs/demo.md"
-    handoff.parent.mkdir()
+    handoff = trusted / "docs/handoffs/demo.md"
+    handoff.parent.mkdir(parents=True)
     handoff.write_text("# demo\n", encoding="utf-8")
     (roster / "queue.json").write_text(
-        json.dumps({"queued": [{"slug": "demo", "handoff": str(handoff)}]}),
+        json.dumps({"queued": [{"slug": "demo", "handoff": "docs/handoffs/demo.md"}]}),
         encoding="utf-8",
     )
     (roster / "prompts/demo.md").write_text(
-        f"Do the work in {handoff}.\n", encoding="utf-8"
+        "Do the work in docs/handoffs/demo.md.\n", encoding="utf-8"
     )
     managed = tmp_path / "managed.json"
     live = tmp_path / "live.json"
@@ -81,8 +83,10 @@ def world(tmp_path: Path) -> dict:
         "main": main,
         "worktree": worktree,
         "roster": roster,
+        "trusted": trusted,
         "handoff": handoff,
         "managed": managed,
+        "state": tmp_path / "state",
         "live": live,
         "terminals": [
             {
@@ -142,7 +146,7 @@ def _check(world: dict, slug: str = "demo", calls: list | None = None, **kw) -> 
         slug,
         caller=world["main"],
         runner=_runner(world, calls),
-        roster=world["roster"],
+        repo_root=world["trusted"],
         managed_settings=world["managed"],
         live_settings=world["live"],
         **kw,
@@ -155,7 +159,7 @@ def _scrub(monkeypatch: pytest.MonkeyPatch) -> None:
         "HC_TERMINAL_ID",
         "HC_TERMINAL_SOCKET",
         "HC_SCOPE",
-        "DOTFILES_AGENT_ROSTER",
+        "DOTFILES_AGENT_STREAMS_STATE",
         "DOTFILES_GATE_LOAD",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -174,7 +178,10 @@ def test_all_preconditions_hold_and_the_argv_is_pinned(
     assert argv[argv.index("--folder") + 1] == str(world["worktree"])
     claude = json.loads(argv[argv.index("--argv") + 1])
     assert claude[:5] == ["claude", "--name", "demo", "--permission-mode", "auto"]
-    assert str(world["roster"] / "prompts/demo.md") in claude[5]
+    assert claude[5].startswith("Do the work in docs/handoffs/demo.md.")
+    assert claude[5].endswith(
+        f"Your worktree is this folder ({world['worktree']}, branch wt/demo); skip worktree:new."
+    )
 
 
 def _refusal(plan: al.Plan, needle: str) -> None:
@@ -193,7 +200,7 @@ def test_refuses_a_stream_that_is_not_queued(world: dict) -> None:
 
 def test_refuses_a_missing_handoff(world: dict) -> None:
     world["handoff"].unlink()
-    _refusal(_check(world, space="spc1"), "names no existing handoff")
+    _refusal(_check(world, space="spc1"), "names no committed repository handoff file")
 
 
 def test_refuses_a_missing_prompt(world: dict) -> None:
@@ -276,7 +283,7 @@ def test_refuses_when_hc_is_unavailable(world: dict) -> None:
     def broken(argv):
         return (127, "") if list(argv)[:2] == ["hc", "ls"] else runner(argv)
 
-    plan = al.check("demo", caller=world["main"], runner=broken, roster=world["roster"], space="spc1",
+    plan = al.check("demo", caller=world["main"], runner=broken, repo_root=world["trusted"], space="spc1",
                     managed_settings=world["managed"], live_settings=world["live"], load=1.0, cores=8)  # fmt: skip
     _refusal(plan, "hc ls --json")
 
@@ -355,23 +362,21 @@ def test_launch_verifies_foreground_cwd_and_logs_the_record(
     world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DOTFILES_AGENT_ROSTER", str(world["roster"]))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
     plan = _check(world, space="spc1")
     assert plan.reasons == []
     world["details"]["t9"] = {
         "cwd": str(world["worktree"]),
         "foreground": {"cwd": str(world["worktree"])},
     }
-    world["screen"] = "> Read and execute .../prompts/demo.md"
+    world["screen"] = "> Do the work ... Your worktree is this folder (...)"
     calls: list = []
     before = os.getcwd()
     assert al.launch(plan, runner=_runner(world, calls), verify_seconds=0) == 0
     assert os.getcwd() == before  # the launcher never changes its caller's directory
     assert any(c[:3] == ["herdr-app", "do", "tab.new"] for c in calls)
     record = json.loads(
-        (world["roster"] / "launches.jsonl")
-        .read_text(encoding="utf-8")
-        .splitlines()[-1]
+        (world["state"] / "launches.jsonl").read_text(encoding="utf-8").splitlines()[-1]
     )
     assert (
         record["slug"] == "demo"
@@ -386,16 +391,14 @@ def test_launch_fails_when_the_tab_is_not_in_the_worktree(
     world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DOTFILES_AGENT_ROSTER", str(world["roster"]))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
     plan = _check(world, space="spc1")
     world["details"]["t9"] = {
         "cwd": str(world["worktree"]),
         "foreground": {"cwd": str(world["main"])},
     }
     assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
-    record = json.loads(
-        (world["roster"] / "launches.jsonl").read_text(encoding="utf-8")
-    )
+    record = json.loads((world["state"] / "launches.jsonl").read_text(encoding="utf-8"))
     assert record["verified"] is False and "is not" in record["detail"]
 
 
@@ -403,7 +406,7 @@ def test_launch_fails_when_tab_new_fails(
     world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("DOTFILES_AGENT_ROSTER", str(world["roster"]))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
     plan = _check(world, space="spc1")
     world["tab_new"] = (1, "boom")
     assert al.launch(plan, runner=_runner(world), verify_seconds=0) == al.EX_FAILED
@@ -420,12 +423,15 @@ def test_cli_dry_run_refuses_with_exit_2_and_never_runs_herdr(tmp_path: Path) ->
     (bin_dir / "hc").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
     for name in ("herdr-app", "hc"):
         (bin_dir / name).chmod(0o755)
-    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_AGENT_ROSTER": str(tmp_path / "r"),
-           "DOTFILES_CALLER_DIR": str(tmp_path)}  # fmt: skip
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_AGENT_STREAMS_STATE": str(tmp_path / "r"),
+           "DOTFILES_CALLER_DIR": str(tmp_path), "DOTFILES_TRUSTED_ROOT": str(REPO)}  # fmt: skip
     proc = subprocess.run([sys.executable, "-I", "-B", str(MODULE), "demo", "--dry-run"], env=env, cwd=tmp_path,
                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)  # fmt: skip
     assert proc.returncode == al.EX_REFUSED
-    assert "agents:launch: refused: demo is not queued" in proc.stderr
+    assert (
+        "agents:launch: refused: demo is not queued in the committed roster"
+        in proc.stderr
+    )
     assert not marker.exists()
 
 
@@ -593,7 +599,8 @@ def test_cli_serialises_launches_with_a_roster_lock(tmp_path: Path) -> None:
     roster.mkdir()
     lock = (roster / ".launch.lock").open("a")
     fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_AGENT_ROSTER": str(roster),
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_AGENT_STREAMS_STATE": str(roster),
+           "DOTFILES_TRUSTED_ROOT": str(REPO),
            "DOTFILES_CALLER_DIR": str(tmp_path)}  # fmt: skip
     proc = subprocess.Popen([sys.executable, "-I", "-B", str(MODULE), "demo", "--dry-run"], env=env, cwd=tmp_path,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)  # fmt: skip
@@ -602,3 +609,73 @@ def test_cli_serialises_launches_with_a_roster_lock(tmp_path: Path) -> None:
     fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     lock.close()
     assert proc.wait(timeout=30) == al.EX_REFUSED
+
+
+# --- F2: the roster is committed and read only from the pinned export ---------------------------------------------
+
+
+def test_a_locally_written_queue_entry_is_refused(world: dict, tmp_path: Path) -> None:
+    """Red first for F2: an agent writing a queue entry and prompt in its worktree, or in the local state dir the
+    roster used to live in, does not queue a stream; only the pinned export's committed roster counts."""
+    (world["roster"] / "queue.json").write_text('{"queued": []}', encoding="utf-8")
+    for root in (world["worktree"], world["main"], tmp_path / "state"):
+        local = root / al.ROSTER_REL if root != tmp_path / "state" else root
+        (local / "prompts").mkdir(parents=True, exist_ok=True)
+        (local / "queue.json").write_text(
+            json.dumps(
+                {"queued": [{"slug": "demo", "handoff": "docs/handoffs/demo.md"}]}
+            ),
+            encoding="utf-8",
+        )
+        (local / "prompts/demo.md").write_text(
+            "Do the work in docs/handoffs/demo.md.\n", encoding="utf-8"
+        )
+    _refusal(_check(world, space="spc1"), "demo is not queued in the committed roster")
+
+
+@pytest.mark.parametrize(
+    "handoff", ["/etc/passwd", "../outside.md", "docs/handoffs/missing.md", ""]
+)
+def test_refuses_a_handoff_that_is_not_a_committed_repository_file(
+    world: dict, handoff: str
+) -> None:
+    (world["roster"] / "queue.json").write_text(
+        json.dumps({"queued": [{"slug": "demo", "handoff": handoff}]}), encoding="utf-8"
+    )
+    (world["roster"] / "prompts/demo.md").write_text(
+        f"Do the work in {handoff}.\n", encoding="utf-8"
+    )
+    _refusal(_check(world, space="spc1"), "names no committed repository handoff file")
+
+
+def test_cli_refuses_outside_the_sanctioned_export(tmp_path: Path) -> None:
+    """`mise run agents:launch` (or a direct run) from a worktree copy is refused: no pinned DOTFILES_TRUSTED_ROOT."""
+    for trusted in ("", str(tmp_path)):
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DOTFILES_CALLER_DIR": str(tmp_path),
+               "DOTFILES_TRUSTED_ROOT": trusted}  # fmt: skip
+        proc = subprocess.run([sys.executable, "-I", "-B", str(MODULE), "demo", "--dry-run"], env=env, cwd=tmp_path,
+                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)  # fmt: skip
+        assert proc.returncode == al.EX_REFUSED
+        assert "dotfiles-sanctioned agents:launch" in proc.stderr
+
+
+def test_committed_roster_is_valid() -> None:
+    assert al.roster_errors(REPO) == []
+
+
+def test_roster_errors_name_a_broken_committed_entry(world: dict) -> None:
+    world["handoff"].unlink()
+    (world["roster"] / "queue.json").write_text(
+        json.dumps(
+            {
+                "queued": [
+                    {"slug": "demo", "handoff": "docs/handoffs/demo.md"},
+                    {"slug": "Bad"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    errors = al.roster_errors(world["trusted"])
+    assert any("names no committed repository handoff file" in e for e in errors)
+    assert any("bad entry" in e for e in errors)
