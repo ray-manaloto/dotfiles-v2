@@ -202,3 +202,12 @@ def test_exec_env_binds_pr_ship_to_the_validated_head(repo: dict) -> None:
 def test_plan_pin_with_invalid_utf8_is_unreadable(repo: dict) -> None:
     (repo["wt"] / "mise.local.toml").write_bytes(b"[env]\nPLAN_ID = '\xff\xfe'\n")
     assert pr_reship.plan_id(repo["wt"]) == ""
+
+
+def test_a_prunable_target_is_named(repo: dict) -> None:
+    import shutil
+
+    shutil.rmtree(repo["wt"])
+    assert check(repo) == [
+        f"{repo['wt']} is prunable (its directory or .git file is gone); run `git worktree prune`"
+    ]

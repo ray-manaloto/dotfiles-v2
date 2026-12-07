@@ -388,7 +388,11 @@ def collect(runner: Runner, caller: Path) -> tuple[list[dict], str]:
     rows = [
         wt
         for wt in worktrees(porcelain)
-        if not wt["main"] and not wt["prunable"] and wt["branch"].startswith("wt/")
+        if not wt["main"]
+        and wt["branch"].startswith("wt/")
+        # Only a vanished directory holds no work; a prunable row whose directory exists (its .git file is gone)
+        # stays, so its failed reads make the state unknown.
+        and not (wt["prunable"] and not os.path.isdir(wt["path"]))
     ]
     facts = [worktree_facts(runner, wt, receipts, prs, origin.strip()) for wt in rows]
     broken = [f"{f['path']}: {f['error']}" for f in facts if f["error"]]

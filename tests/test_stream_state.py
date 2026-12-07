@@ -516,3 +516,13 @@ def test_a_worktree_whose_directory_is_gone_is_skipped_not_an_error(
     shutil.rmtree(gone)
     facts, err = ss.collect(runner_for(repo["prs"]), repo["main"])
     assert not err and [f["branch"] for f in facts] == ["wt/vm-rc"]
+
+
+def test_a_prunable_worktree_whose_directory_remains_is_an_error(
+    repo: dict, tmp_path: Path
+) -> None:
+    kept = tmp_path / "repo-kept"
+    git(repo["main"], "worktree", "add", "-q", "-b", "wt/kept", str(kept))
+    (kept / ".git").unlink()
+    facts, err = ss.collect(runner_for(repo["prs"]), repo["main"])
+    assert facts == [] and str(kept) in err

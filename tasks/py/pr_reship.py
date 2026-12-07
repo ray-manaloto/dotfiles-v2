@@ -65,6 +65,10 @@ def check(
     if not match:
         return [f"{worktree} is not a worktree of the repository at {caller}"], {}
     wt = match[0]
+    if wt["prunable"]:
+        return [
+            f"{worktree} is prunable (its directory or .git file is gone); run `git worktree prune`"
+        ], {}
     if wt["main"]:
         return [
             f"{worktree} is the main checkout; pr:reship ships only a wt/* worktree"
