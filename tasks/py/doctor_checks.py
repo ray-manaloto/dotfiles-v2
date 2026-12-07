@@ -1769,6 +1769,82 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+def check_mac_build_disk_guard(repo_root: Path) -> list[str]:
+    """Verify every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py."""
+    errors: list[str] = []
+    guard = repo_root / "tasks" / "py" / "mac_build_guard.py"
+    if not guard.is_file():
+        errors.append("mac-build-disk-guard: tasks/py/mac_build_guard.py is missing")
+
+    up_path = repo_root / "tasks" / "container" / "up"
+    if not up_path.is_file():
+        errors.append("mac-build-disk-guard: tasks/container/up is missing")
+    else:
+        desktop_builds = [
+            (lineno, line)
+            for lineno, line in enumerate(
+                up_path.read_text(encoding="utf-8").splitlines(), start=1
+            )
+            if "--builder desktop-linux" in line and not line.lstrip().startswith("#")
+        ]
+        if not desktop_builds:
+            errors.append(
+                "mac-build-disk-guard: no Mac desktop-linux buildx build found in tasks/container/up"
+            )
+        for lineno, line in desktop_builds:
+            if "mac_build_guard.py" not in line:
+                errors.append(
+                    f"mac-build-disk-guard: unguarded Mac build in tasks/container/up:{lineno}"
+                )
+
+    cert_path = repo_root / "tasks" / "cpp" / "cert"
+    if not cert_path.is_file():
+        errors.append("mac-build-disk-guard: tasks/cpp/cert is missing")
+    else:
+        run_line = 'env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"'
+        cond_line = ""
+        guard_cond = ""
+        guard_lineno = -1
+        run_lineno = -1
+        for lineno, line in enumerate(
+            cert_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                continue
+            if stripped.startswith("if "):
+                cond_line = stripped
+            elif stripped == "fi" or stripped.startswith("fi "):
+                cond_line = ""
+            if (
+                guard_lineno < 0
+                and "bcmd=(" in stripped
+                and "mac_build_guard.py" in stripped
+            ):
+                guard_lineno = lineno
+                guard_cond = cond_line
+            if run_lineno < 0 and run_line in stripped:
+                run_lineno = lineno
+        if guard_lineno < 0 or run_lineno < 0:
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert must wrap Mac bcmd with mac_build_guard.py"
+            )
+        elif guard_lineno > run_lineno:
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert wraps bcmd after executing buildx build"
+            )
+        elif not (
+            "== mac" in guard_cond
+            and "== local" in guard_cond
+            and "Darwin" in guard_cond
+            and "DOCKER_HOST" in guard_cond
+        ):
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert guard condition must cover both label==mac and Darwin non-ssh label==local"
+            )
+    return errors
+
+
 _HUB_WRITER_RE = re.compile(
     r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
     r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s(?:-[oO]|--output(?:-document)?)\b|\bof="
@@ -10157,6 +10233,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("mac-build-disk-guard")
     sub.add_parser("hub-managed-paths")
     sub.add_parser("image-build-cache")
     sub.add_parser("ci-health-contract")
@@ -10281,6 +10358,12 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "mac-build-disk-guard":
+        return _report(
+            "mac-build-disk-guard",
+            check_mac_build_disk_guard(repo_root),
+            "every Mac Docker Desktop image build runs through tasks/py/mac_build_guard.py",
         )
     if args.cmd == "apt-mirror-pin":
         return _report(

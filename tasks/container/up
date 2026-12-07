@@ -959,9 +959,12 @@ up_mac() {
 		# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
 		apt_mirror_image="$(apt_mirror_image env -u DOCKER_HOST docker --context desktop-linux)" || return 1
 		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
-		if ! DOCKER_BUILDKIT=1 env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}"; then
+		# Every Mac build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB (tasks/py/mac_build_guard.py).
+		local build_rc=0
+		DOCKER_BUILDKIT=1 python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_rc=$?
+		if [[ ${build_rc} -ne 0 ]]; then
 			rm -f "${iid_tmp}"
-			exit 1
+			exit "${build_rc}"
 		fi
 		want_image="$(read_build_image_id "${iid_tmp}")" || {
 			rm -f "${iid_tmp}"
