@@ -11,5 +11,5 @@
 3. Bump the dotfiles-v2 shipkit pin to 0.1.6 through the usual deps path.
 4. Optional hardening, ours: decide whether `local_gate_receipt.py` should keep its flock file in the gitdir at all. Record the decision in the PR.
 
-**Interim, lead ruling 2026-12-06:** for a land refused this way, soft-delete (`trash`) only `dotfiles-local-*-v2.lock` files that `lsof` shows no holder for, then rerun pr:land. That is exactly what 630d8ab decides; no control is relaxed. The lsof check alone does not prevent a race: a gate started between the check and the trash would lock the old inode, so no gate may run in that worktree until the trash and the pr:land rerun have finished.
+**Interim (lead ruling, corrected 2026-12-06):** shipkit 630d8ab never deletes lock files; it only probes for a holder. For a land refused this way, wait for the shipkit 0.1.6 pin, or rerun pr:land once no gate is running in that worktree. Deleting a lock file is never a step.
 Added bound (lead ruling 2026-12-06): the v0.1.6 release contains only shipkit main up to and including 630d8ab plus what is already on main; no new code goes in. If main has unreleased changes beyond the fix, list them in the report. No owner approval needed for the release itself (internal repo; v0.1.3-v0.1.5 cut the same way).
