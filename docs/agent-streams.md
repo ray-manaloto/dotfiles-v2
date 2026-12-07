@@ -34,8 +34,7 @@ The doctor row below fails when a committed entry lacks its prompt or handoff.
 The slug must equal the existing worktree's branch name without `wt/` (for example `guest-firstrun-zero-touch` for
 `wt/guest-firstrun-zero-touch`). The worktree cannot hold the new handoff yet, and the launcher refuses a handoff that
 differs from the main checkout's HEAD. After the queue PR merges and the main checkout is fast-forwarded, commit the
-handoff in that worktree before launching: `git -C <worktree> checkout "$(git -C <main checkout> rev-parse HEAD)" -- <handoff path>` (the launcher compares against the main checkout's HEAD) then `git -C <worktree> commit -m "chore: add stream handoff"`. The next merge
-of `origin/main` is clean because both sides add the same file. Only the handoff may differ; any protected path that differs is still refused.
+handoff in that worktree before launching: `git -C <worktree> checkout "$(git -C <main checkout> rev-parse HEAD)" -- <handoff path>` (the launcher compares against the main checkout's HEAD) then `git -C <worktree> commit -m "chore: add stream handoff" -- <handoff path>` (the path limit keeps any other staged change out of the commit). The handoff file itself merges cleanly later because both sides hold identical content; any other conflict is resolved as usual. Only the handoff may differ; any protected path that differs is still refused.
 
 ## What the launcher refuses
 
