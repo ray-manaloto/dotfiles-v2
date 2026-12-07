@@ -259,3 +259,51 @@ def test_doctor_row_fails_on_drift_and_warns_without_a_roster(
         repo["main"], roster, runner_for(None), []
     )
     assert errors == [] and "cannot list open PRs" in warns[0]
+
+
+def test_stage2_mirrors_the_guard(repo: dict) -> None:
+    guard = (
+        REPO / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
+    ).read_text()
+    assert f"MIN_PROOF_LEN = {ss.MIN_PROOF_LEN}\n" in guard
+    assert f"MIN_EVIDENCE_LEN = {ss.MIN_EVIDENCE_LEN}\n" in guard
+    path = repo["common"] / ss.RECEIPT_FILENAME
+    data = json.loads(path.read_text())
+    ver = data["receipts"][repo["head"]]["verification"]
+    ver["proof"] = "ok"
+    path.write_text(json.dumps(data))
+    assert facts_of(repo)["stage2"] is False  # a proof under 15 chars is no Stage 2
+    ver.update(
+        proof="observed the refusal",
+        commands=[],
+        evidence="read the doctor output line",
+    )
+    path.write_text(json.dumps(data))
+    assert (
+        facts_of(repo)["stage2"] is True
+    )  # evidence instead of a passing command, as the guard allows
+
+
+def test_missing_base_ref_fails_closed(repo: dict) -> None:
+    git(repo["main"], "update-ref", "-d", "refs/remotes/origin/main")
+    facts, err = ss.collect(runner_for(repo["prs"]), repo["main"])
+    assert facts == [] and "refs/remotes/origin/main is missing" in err
+
+
+def test_canary_seam_needs_the_canary_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    dc = _doctor()
+    tree = tmp_path / "tree"
+    shutil.copytree(
+        REPO / "tests/fixtures/doctor-canaries/roster-state-drift/tree", tree
+    )
+    monkeypatch.delenv("DOTFILES_DOCTOR_CANARY", raising=False)
+    monkeypatch.setenv("CI", "1")
+    assert (
+        dc.check_roster_state_drift(tree)[0] == []
+    )  # no flag: the recorded facts are ignored
+    monkeypatch.setenv("DOTFILES_DOCTOR_CANARY", "1")
+    assert "derived finished-unshipped" in dc.check_roster_state_drift(tree)[0][0]

@@ -53,6 +53,7 @@ def world(tmp_path: Path) -> dict:
     _git(main, "add", "f", ".gitignore", ".claude/keep.json")
     _git(main, "commit", "-q", "-m", "one")
     _git(main, "remote", "add", "origin", "https://github.com/ray-manaloto/demo.git")
+    _git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
     worktree = tmp_path / "repo-demo"
     _git(main, "worktree", "add", "-q", "-b", "wt/demo", str(worktree))
     (worktree / "mise.local.toml").write_text(
@@ -773,7 +774,7 @@ def _finish_vm_rc(world: dict, *, recorded_ns: int) -> dict:
         "review_report": {"path": ".planning/p/reviews/stage1.md"},
         "verification": {
             "verified_at_unix_ns": recorded_ns,
-            "proof": "seen",
+            "proof": "seen the refusal line",
             "commands": [{"exit_code": 0}],
         },
     }

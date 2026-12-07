@@ -6281,7 +6281,8 @@ def check_roster_state_drift(
     # Canary seam (tests/fixtures/doctor-canaries/roster-state-drift): recorded facts replace the live reads, the way
     # ready-table-policy.json's "snapshot" replaces the live ready:table snapshot. The repository never commits it.
     recorded = repo_root / ".roster-state-drift" / "facts.json"
-    if roster is None and recorded.is_file():
+    canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1"
+    if roster is None and canary and recorded.is_file():
         data = json.loads(recorded.read_text(encoding="utf-8"))
         text = (recorded.parent / "roster.md").read_text(encoding="utf-8")
         tabs = [(str(n), str(c)) for n, c in data.get("tabs", [])]

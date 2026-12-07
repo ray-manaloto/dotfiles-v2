@@ -92,6 +92,13 @@ def check(
         ]
     )
     receipts = ss.load_receipts(Path(common.strip())) if code == 0 else {}
+    if (
+        runner(
+            ["git", "-C", wt["path"], "rev-parse", "--verify", "--quiet", ss.BASE_REF]
+        )[0]
+        != 0
+    ):
+        return [f"{ss.BASE_REF} is missing; run `git fetch origin main` first"], {}
     facts = ss.worktree_facts(runner, wt, receipts, prs)
     head, pr = facts["head"][:8], facts["pr"]
     if not pr and not plan_id(Path(wt["path"])):
@@ -151,6 +158,20 @@ def ship_argv(trusted: Path, title: str, body_file: str) -> list[str]:
     return argv
 
 
+def exec_env(base: dict, worktree: str) -> dict:
+    """The environment pr:ship runs with in `worktree` (split out for tests)."""
+    env = dict(base, DOTFILES_CALLER_DIR=worktree)
+    hidden = [p for p in env.get("MISE_IGNORED_CONFIG_PATHS", "").split(":") if p]
+    if not REPO.resolve().is_relative_to(Path(worktree).resolve()):
+        hidden.append(worktree)
+    if hidden:
+        env["MISE_IGNORED_CONFIG_PATHS"] = ":".join(dict.fromkeys(hidden))
+    pinned = plan_id(Path(worktree))
+    if pinned:
+        env["PLAN_ID"] = pinned
+    return env
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pr:reship")
     parser.add_argument("worktree")
@@ -193,10 +214,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     sys.stdout.flush()
-    env = dict(os.environ, DOTFILES_CALLER_DIR=facts["path"])
-    pinned = plan_id(Path(facts["path"]))
-    if pinned:
-        env["PLAN_ID"] = pinned
+    # dotfiles-sanctioned hides only the caller's mise config (MISE_IGNORED_CONFIG_PATHS); pr:ship now runs in the
+    # target worktree, so exec_env hides that one too, or its mise.toml could shadow the export's tasks and hooks.
+    env = exec_env(dict(os.environ), facts["path"])
     os.chdir(facts["path"])
     os.execvpe(command[0], command, env)
     return 1  # pragma: no cover - execvpe does not return

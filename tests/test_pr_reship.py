@@ -153,3 +153,18 @@ def test_cli_exit_2_lists_reasons(repo: dict, tmp_path: Path) -> None:
 def test_sanctioned_launcher_knows_the_task(name: str) -> None:
     text = (REPO / "unix/home/.local/bin/dotfiles-sanctioned").read_text()
     assert f'"{name}"' in text
+
+
+def test_exec_env_hides_the_target_worktree_config(repo: dict) -> None:
+    env = pr_reship.exec_env({"MISE_IGNORED_CONFIG_PATHS": "/caller"}, str(repo["wt"]))
+    assert env["MISE_IGNORED_CONFIG_PATHS"] == f"/caller:{repo['wt']}"
+    assert env["DOTFILES_CALLER_DIR"] == str(repo["wt"])
+    (repo["wt"] / "mise.local.toml").write_text('[env]\nPLAN_ID = "p-1"\n')
+    assert pr_reship.exec_env({}, str(repo["wt"]))["PLAN_ID"] == "p-1"
+
+
+def test_missing_base_ref_refuses(repo: dict) -> None:
+    git(repo["main"], "update-ref", "-d", "refs/remotes/origin/main")
+    assert check(repo) == [
+        "refs/remotes/origin/main is missing; run `git fetch origin main` first"
+    ]

@@ -30,6 +30,8 @@ from pathlib import Path
 
 STATES = ("launched", "staged", "queued", "finished-unshipped", "none")
 FINISHED_WAIT_SECONDS = 3600
+MIN_PROOF_LEN = 15  # agy-code-review-guard.py MIN_PROOF_LEN / MIN_EVIDENCE_LEN (tests pin them equal)
+MIN_EVIDENCE_LEN = 20
 RECEIPT_FILENAME = "agy-code-review-receipt.json"
 GATE_RECEIPT = "dotfiles-local-gates-v2"
 BASE_REF = "refs/remotes/origin/main"
@@ -127,15 +129,26 @@ def stage_receipts(receipts: dict, head: str, tree: str) -> tuple[bool, bool, in
     stage1 = isinstance(entry.get("review_report"), dict)
     recorded = _int(entry.get("recorded_at_unix_ns"))
     ver = entry.get("verification")
-    commands = ver.get("commands") if isinstance(ver, dict) else None
-    verified = _int(ver.get("verified_at_unix_ns")) if isinstance(ver, dict) else 0
+    ver = ver if isinstance(ver, dict) else {}
+    verified = _int(ver.get("verified_at_unix_ns"))
+    commands = ver.get("commands")
+    proof = ver.get("proof")
+    evidence = ver.get("evidence")
     stage2 = (
         stage1
-        and isinstance(commands, list)
-        and any(isinstance(c, dict) and c.get("exit_code") == 0 for c in commands)
-        and isinstance(ver.get("proof"), str)  # type: ignore[union-attr]
-        and bool(ver.get("proof", "").strip())  # type: ignore[union-attr]
+        and isinstance(proof, str)
+        and len(proof.strip()) >= MIN_PROOF_LEN
+        and (
+            (
+                isinstance(commands, list)
+                and any(
+                    isinstance(c, dict) and c.get("exit_code") == 0 for c in commands
+                )
+            )
+            or (isinstance(evidence, str) and len(evidence.strip()) >= MIN_EVIDENCE_LEN)
+        )
         and verified >= recorded
+        and verified > 0
     )
     return stage1, stage2, max(recorded, verified)
 
@@ -260,6 +273,16 @@ def collect(
         ]
     )
     receipts = load_receipts(Path(common.strip())) if code == 0 else {}
+    if (
+        runner(
+            ["git", "-C", str(caller), "rev-parse", "--verify", "--quiet", BASE_REF]
+        )[0]
+        != 0
+    ):
+        return (
+            [],
+            f"{BASE_REF} is missing (`git fetch origin main`); cannot tell merged work from unshipped",
+        )
     if prs is None:
         _, origin = runner(
             ["git", "-C", str(caller), "config", "--get", "remote.origin.url"]

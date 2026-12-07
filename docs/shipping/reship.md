@@ -44,3 +44,7 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 - The shared receipt store keeps the newest 32 receipts across all worktrees (`MAX_STORED_RECEIPTS` in the review
   guard). A finished worktree whose receipts have been dropped from it is no longer `finished-unshipped`, and
   `pr:reship` names the missing Stage 1 and Stage 2. Re-record them from the worktree's existing `reviews/stage1.md`.
+- A finished head is told apart from merged work by the local `refs/remotes/origin/main`. A missing ref refuses (fetch
+  it); a stale one can show merged work as finished until the next fetch.
+- `pr:reship` runs `pr:ship` in the target worktree and adds that worktree to `MISE_IGNORED_CONFIG_PATHS`, so its own
+  mise config cannot shadow the trusted export.
