@@ -2061,7 +2061,14 @@ def test_cpp_cert_platform_aware_target_default_and_fail_fast(
 @pytest.mark.parametrize(
     ("probe", "command", "args", "output", "success", "failure"),
     [
-        ("V2", "unshare", "-Ur id -u", "0", "mapped the caller", "V2    FAIL"),
+        (
+            "V2",
+            "unshare",
+            "--user --map-root-user --pid --fork --mount-proc id -u",
+            "0",
+            "with fresh /proc",
+            "V2    FAIL",
+        ),
         (
             "V6",
             "chrt",

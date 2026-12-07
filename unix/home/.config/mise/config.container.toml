@@ -46,7 +46,7 @@ path = ["/usr/lib/llvm-23/bin"]
 # (/usr/lib/llvm-23/bin) owns clang, clang++, clangd, clang-tidy, clang-format, lldb, lldb-dap, opt and llvm-bolt.
 # mise still installs the tool; `mise which --tool` and `mise run cpp:reflection` reach it, and its unique names
 # (include-what-you-use, flang, mlir-opt) keep their shims. This list replaces the one in config.toml (settings
-# arrays replace across layers), so it repeats agentsview, board and vb. The macOS host keeps its shims: a
+# arrays replace across layers), so it repeats agentsview, board, pinact and vb. The macOS host keeps its shims: a
 # shim-only shell there has no Homebrew LLVM on PATH, so excluding them would drop clang-format and friends.
 # `http:tailscale` is container-only; keep the backend allowlist scoped here.
 [settings]
@@ -64,12 +64,17 @@ shims.exclude = [
   "lldb-dap",
   "llvm-bolt",
   "opt",
+  "pinact",
   "vb",
 ]
 
 # Guest gh reads the rotating installation token on each call, including under mise exec.
 [wrappers.gh]
 command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
+
+# Guest pinact (hk's pinact step) gets the lease the same way; unauthenticated it hits the 60-call GitHub limit.
+[wrappers.pinact]
+command = "{{env.HOME}}/.config/agent-secrets/bin/pinact"
 
 [bootstrap.packages]
 "apt:ca-certificates" = "20261130ubuntu0.26.10.1"
@@ -319,4 +324,5 @@ emulate sh -c '. /etc/profile.d/dotfiles-v2-env.sh && . /etc/profile.d/agent-sec
 # ~/.claude/.claude.json and ignores ~/.claude.json: render the same MCP fragments there.
 "~/.claude/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.claude/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+"~/.claude/.claude.json/onboarding" = { source = "assets/claude/onboarding.json", merge = true, permissions = "0600" }
 "~/.claude/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }
