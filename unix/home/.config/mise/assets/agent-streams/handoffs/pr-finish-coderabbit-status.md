@@ -21,4 +21,4 @@ Do:
    - One rule in `unix/home/.agents/review-standards.md`: an `--allow-openai-findings` reason names the command whose output justifies it (for example "status --porcelain on <worktree> empty"), not the author's intent.
    - One line saying the same in the pr:finish doc (find it with `git grep -l allow-openai-findings docs`).
 
-Serialise after queue PR 2 merges. Ship to READY with pr:ship and stop. The lead merges.
+Queue PR 2 (#619) is merged. This is the first of the pr_finish.py streams; pr-finish-error-refs and plan-errors-parser follow it. Ship to READY with pr:ship and stop. The lead merges.

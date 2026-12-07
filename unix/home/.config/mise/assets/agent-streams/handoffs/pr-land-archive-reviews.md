@@ -16,4 +16,4 @@ Do:
 2. **Red-first unit test** for the copy-then-remove order and the refusal on copy failure, next to the existing pr:land tests.
 3. **One line in `docs/pr-shipping-protocol.md`** naming where landed reviews live.
 
-Ship to READY with pr:ship and stop. The lead merges.
+Serialise after pr-finish-error-refs merges (shared pr:finish and pr:land doc). Ship to READY with pr:ship and stop. The lead merges.

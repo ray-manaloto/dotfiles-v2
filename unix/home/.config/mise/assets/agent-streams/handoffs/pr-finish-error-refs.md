@@ -15,4 +15,4 @@ When a no_new_proposals review lacks `--plan-error-ref`, pr:finish refuses with 
 2. Make `count_plan_errors` (line 195), or a sibling, return the line numbers, and print the refs in the refusal. The gate is unchanged: the caller still passes the refs explicitly.
 3. Add one line in the pr:finish section of docs/pr-shipping-protocol.md.
 
-Ship to READY with pr:ship and stop. The lead merges.
+Serialise after pr-finish-coderabbit-status merges (same file and doc). Ship to READY with pr:ship and stop. The lead merges.

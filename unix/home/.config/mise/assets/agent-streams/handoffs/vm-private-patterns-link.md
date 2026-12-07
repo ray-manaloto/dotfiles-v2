@@ -19,4 +19,4 @@ PR #618 (merged 8adbee7d) links `~/.config/agents/private-patterns.txt` to the d
 - Never copy credentials into the guest. The share stays read-only; this step only creates a symlink in the guest HOME.
 - No `/Users` paths or private hostnames in commits.
 
-Queue PR 3, with the four retro handoffs; agents-launch-pin-handoff stays last. Ship to READY with pr:ship and stop. The lead merges.
+Ship to READY with pr:ship and stop. The lead merges.
