@@ -7,7 +7,7 @@ Source: ~/dev/tmp/lead-2026-11-30/retro-2026-12-06-lead-subagents.md (owner: "tu
 ## Scope
 
 Fixes 1-4 of the retro: PreToolUse hook `lead-agent-guard` (matcher `Agent`) + `shepherd:takeover`/`shepherd:release` mise tasks writing/clearing `$XDG_STATE_HOME/dotfiles-v2/shepherd-owns-work`; doctor row; hk registration step; warn-only Stop hook showing running subagents and lead-parented pr:ship/gate:slot processes.
-Model it on the existing `heredoc-script-hint` hook (mise.toml:623-632, unix/home/.gemini/config/hooks/heredoc-script-hint.py, registered for Claude via unix/home/.config/mise/assets/claude/dcg-hooks.json). Append any new `PreToolUse` `Agent` entry AFTER the existing `Bash` entry (`tests/test_dcg_hooks.py:24` indexes `PreToolUse[0]`), and verify the hook payload carries the session name (or use `CLAUDE_CODE_SESSION_NAME`) on Claude Code 2.1.337 before relying on it; the shepherd session stays allowed.
+Model it on the existing `heredoc-script-hint` hook (mise.toml:629-638, unix/home/.gemini/config/hooks/heredoc-script-hint.py, registered for Claude via unix/home/.config/mise/assets/claude/dcg-hooks.json). Append any new `PreToolUse` `Agent` entry AFTER the existing `Bash` entry (`tests/test_dcg_hooks.py:24` indexes `PreToolUse[0]`), and verify the hook payload carries the session name (or use `CLAUDE_CODE_SESSION_NAME`) on Claude Code 2.1.337 before relying on it; the shepherd session stays allowed.
 
 ## Order
 
