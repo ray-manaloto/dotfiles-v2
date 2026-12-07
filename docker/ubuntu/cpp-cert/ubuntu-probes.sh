@@ -360,7 +360,9 @@ if want B2; then
 	if [[ -e ${cert_project}/.git ]]; then
 		project_trees=("${cert_project}")
 		# A listed path only counts while it is still a worktree of this repository: a deleted worktree's
-		# directory reused by an unrelated checkout has another git common directory.
+		# directory reused by an unrelated checkout has another git common directory, and a stale path recreated
+		# as a plain directory inside the checkout shares the common directory by discovery but is not a
+		# worktree root (git's top level is the enclosing checkout).
 		project_common="$(git -C "${cert_project}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 		# -z ends each field with NUL, so a worktree path containing a newline stays one field; line porcelain
 		# prints the path raw and would split it across two lines.
@@ -368,7 +370,11 @@ if want B2; then
 			[[ ${field} == "worktree "* ]] || continue
 			tree="${field#worktree }"
 			[[ -d ${tree} && ${tree} != "${cert_project}" && -n ${project_common} ]] || continue
-			[[ "$(git -C "${tree}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)" == "${project_common}" ]] &&
+			[[ "$(git -C "${tree}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)" == "${project_common}" ]] ||
+				continue
+			# Compare the canonical (symlink-resolved) directory with git's canonical top level.
+			tree_real="$(cd -P -- "${tree}" 2>/dev/null && pwd -P)" || continue
+			[[ "$(git -C "${tree}" rev-parse --show-toplevel 2>/dev/null || true)" == "${tree_real}" ]] &&
 				project_trees+=("${tree}")
 		done < <(git -C "${cert_project}" worktree list --porcelain -z 2>/dev/null)
 	fi

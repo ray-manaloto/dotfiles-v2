@@ -248,6 +248,82 @@ def test_cert_b2_accepts_shims_active_in_the_project_checkout(tmp_path: Path) ->
     )
 
 
+def test_cert_b2_rejects_a_stale_worktree_path_recreated_inside_the_checkout(
+    tmp_path: Path,
+) -> None:
+    """Real git: a listed worktree path inside /project that is now a plain directory shares /project's
+    common dir by discovery, but it is no longer a worktree root, so its mise config cannot exempt a shim."""
+    git_bin = shutil.which("git")
+    assert git_bin
+    project = tmp_path / "project"
+    project.mkdir()
+    genv = {
+        "PATH": os.defpath,
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+
+    def git(*args: str) -> None:
+        subprocess.run([git_bin, *args], env=genv, check=True, capture_output=True)
+
+    git("init", "-q", str(project))
+    git("-C", str(project), "commit", "-q", "--allow-empty", "-m", "init")
+    live = tmp_path / "wt-live"
+    git("-C", str(project), "worktree", "add", "-q", "--detach", str(live))
+    stale = project / "wt-stale"
+    git("-C", str(project), "worktree", "add", "-q", "--detach", str(stale))
+    # The worktree's .git file is removed and the path is now a plain directory; git still lists it.
+    (stale / ".git").unlink()
+
+    probes_dir = tmp_path / "probes"
+    probes_dir.mkdir()
+    shims = tmp_path / "mise" / "shims"
+    shims.mkdir(parents=True)
+    for name in ("livetool", "staletool"):
+        (shims / name).write_text("#!/bin/sh\n", encoding="utf-8")
+        (shims / name).chmod(0o755)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("cut", "grep", "mktemp", "rm", "tr", "wc", "readlink", "cat", "sed"):
+        resolved = shutil.which(tool)
+        if resolved:
+            (bindir / tool).symlink_to(resolved)
+    (bindir / "git").symlink_to(git_bin)
+    fake = bindir / "mise"
+    fake.write_text(
+        "#!/bin/bash\n"
+        f'[[ "$1" == -C && "$(cd "$2" && pwd -P)" == "$(cd "{live}" && pwd -P)" && "$4" == livetool ]] && exit 0\n'
+        f'[[ "$1" == -C && "$(cd "$2" && pwd -P)" == "$(cd "{stale}" && pwd -P)" && "$4" == staletool ]] && exit 0\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    res = subprocess.run(
+        [
+            "/bin/bash",
+            str(REPO / "docker/ubuntu/cpp-cert/ubuntu-probes.sh"),
+            "--probes",
+            str(probes_dir),
+            "--only",
+            "B2",
+        ],
+        cwd=tmp_path,
+        env={**genv, "PATH": f"{bindir}:{shims}", "CPP_CERT_PROJECT": str(project)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("B2 "))
+    stray = line.split("stray shims:", 1)[1].split(";", 1)[0].split()
+    assert stray == ["staletool"], line
+
+
 def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     tmp_path: Path,
 ) -> None:
@@ -308,6 +384,11 @@ def test_cert_b2_accepts_shims_pinned_by_a_linked_worktree_of_the_project(
     git = bindir / "git"
     git.write_text(
         "#!/bin/bash\n"
+        # Every listed tree here is a worktree root: git's top level is the directory itself.
+        'if [[ "$3" == rev-parse && "$4" == --show-toplevel ]]; then\n'
+        '  cd -P -- "$2" && pwd -P\n'
+        "  exit 0\n"
+        "fi\n"
         'if [[ "$3" == rev-parse ]]; then\n'
         f'  [[ "$2" == "{reused}" ]] && echo "{reused}/.git" || echo "{project}/.git"\n'
         "  exit 0\n"
