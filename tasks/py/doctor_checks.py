@@ -1879,7 +1879,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "bb34edd9b193c9900ae4dee8c211c112ca0ba927b694e273a19d06c1e671ec43"
+    "29a840ce7d7d9e69244745afd4e459b0dcc8657d8b2ddf9f6fc71da1318db620"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
@@ -1953,13 +1953,28 @@ def _run_instructions(body: str) -> list[str]:
     return runs
 
 
+# A Renovate-managed mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step) is masked
+# before hashing, so a routine mise bump does not trip apt-mirror-pin's review gate; every
+# other byte stays pinned. Renovate cannot recompute this digest (it is no datasource
+# value, and the Mend-hosted app runs no postUpgradeTasks).
+_DIGEST_MASKS = (
+    (
+        re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
+        r"\1<mise-calver>",
+    ),
+)
+
+
 def _normalized_digest(text: str) -> str:
-    """sha256 of *text* without comment-only lines, blank lines and trailing whitespace."""
-    lines = [
-        ln.rstrip()
-        for ln in text.splitlines()
-        if ln.strip() and not ln.lstrip().startswith("#")
-    ]
+    """sha256 of *text* without comment/blank lines, trailing space and Renovate pins."""
+    lines = []
+    for ln in text.splitlines():
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        ln = ln.rstrip()
+        for pat, repl in _DIGEST_MASKS:
+            ln = pat.sub(repl, ln)
+        lines.append(ln)
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
