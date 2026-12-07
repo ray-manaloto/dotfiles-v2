@@ -139,6 +139,12 @@ bootstrap_phase2() {
 			exit
 		fi
 		workspace_ready "${2:-}"
+		# Leak gates read ~/.config/agents/private-patterns.txt: link it here, not only in a login shell
+		# (env.sh). Refs older than the helper skip it; a failure warns and the doctor check reports it.
+		if [ -f /workspace/tasks/lib/link-private-patterns.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-private-patterns.sh /run/agent-secrets ||
+				echo "container:sync: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
+		fi
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
