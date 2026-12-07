@@ -29,6 +29,14 @@ secrets, private paths or hostnames (the private-paths hooks enforce it).
 The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
 The doctor row below fails when a committed entry lacks its prompt or handoff.
 
+## Queueing work on an existing branch
+
+The slug must equal the existing worktree's branch name without `wt/` (for example `guest-firstrun-zero-touch` for
+`wt/guest-firstrun-zero-touch`). The worktree cannot hold the new handoff yet, and the launcher refuses a handoff that
+differs from the main checkout's HEAD. After the queue PR merges and the main checkout is fast-forwarded, stage the
+handoff in that worktree before launching: `git -C <worktree> checkout origin/main -- <handoff path>`. The stream commits it
+with its next merge of `origin/main`. Only the handoff may differ; any protected path that differs is still refused.
+
 ## What the launcher refuses
 
 `agents:launch` exits 2 and prints one `agents:launch: refused: <reason>` line per failing precondition:
