@@ -65,7 +65,7 @@ project guests, and its preflight) and the `cpp:cert` throwaway guests all use i
 - `--init` and `-e container=docker`. Docker starts its init only in a private PID namespace, so under
   `--pid host` the guest command runs under `containerd-shim-runc-v2`, a child subreaper that reaps
   the guest's orphaned processes;
-- on pc only, binds of the host's `/sys/kernel/tracing`, `/sys/kernel/debug`, `/sys/fs/bpf` and
+- on pc only, binds of the host's `/sys/kernel/tracing`, `/sys/kernel/debug`, `/sys/fs/bpf` and <!-- env-policy: ok tracefs and debugfs exist only on pc, a mechanism -->
   (read-only) `/sys/kernel/btf`. A privileged guest gets a fresh sysfs without these nested mounts.
   On Docker Desktop the bind sources are not the Linux VM's kernel filesystems, so tracing and eBPF
   report unsupported-on-target there.
@@ -113,7 +113,7 @@ To update a running project guest in place, run
 pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
 and leased checkout at `/project`, pauses the guest while updating its workspace volume,
 then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
-After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then
+After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then <!-- env-policy: ok the in-guest fast-forward is the sync mechanism, not a rule -->
 `git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
 revert or bisect in progress, has no modified or untracked files (including edits hidden by `assume-unchanged` or `skip-worktree`), and is 0 ahead and at least 1 behind.
 Otherwise it leaves the working tree, branch and local commits untouched (only the `origin/main` tracking ref
@@ -166,57 +166,23 @@ unit's last result and whether the hook is executable.
 
 After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview with `mise run pc:apply-system`. The classifier treats new system resources as protected. Once runner slots are idle, use `mise run pc:apply-system --apply --allow-runner-change`. The task checks slot activity and restores previously active slots after the apply.
 
-## GitHub and Claude logins inside a guest
+## GitHub and Claude logins in a project guest
+
+These are credential-delivery mechanisms; the rules an agent follows are the same as on any machine (D103).
 
 - **gh and git:** the host writes a 1-hour GitHub App installation token, limited to the guest's
   repository, to the raw `gh-token` and keyed `gh-token.env` in the same read-only mount. Both refresh after 30 minutes. The guest's `gh` is a
   wrapper (`~/.config/agent-secrets/bin/gh`, first on `PATH`) that reads the file at each call and
   passes the token to the real gh in its environment, so a long-running agent never holds an expired
   token and the token is never in argv or `docker inspect`. git uses it through the managed
-  `credential.https://github.com.helper = !gh auth git-credential`. Do not run `gh auth login` or
-  `gh auth setup-git` in a guest.
+  `credential.https://github.com.helper = !gh auth git-credential`. The lease owns the gh and git credentials, so `gh auth login` and
+  `gh auth setup-git` would only replace it.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
-- **agy:** Log in inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
-  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume. The guest skips the host login seed.
+- **agy:** Its login is per volume: sign in once inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
+  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume, so no login seed is copied in.
   Older guests with this directory in their writable layer are retained for operator migration.
-- Details of the host side: [secrets.md](secrets.md).
-
-## Shipping from a guest
-
-Guest agents follow the host's PR workflow with the host's privileges (D46). They push and open
-PRs only through the project repo's `ship` mise task, a thin wrapper around shipkit's
-`shipkit pr ship`, the same way the host ships through `mise run pr:ship`. The managed Claude
-settings (`assets/claude/settings-common.json`) allow `mise run ship *` on every target, and a
-raw `git push` stays denied everywhere, so a routine push never needs the owner.
-
-Convention: a non-comment line of the project's `ship` task (its `run` script or task file)
-calls `shipkit pr ship` literally, for example `run = 'shipkit pr ship "$@"'`. The allow rule
-trusts whatever the repo defines as `ship`, as `pr:ship` does on the host. The check below
-detects drift from the convention but is not a security boundary, because the guest agent can
-edit its own repo. The enforced limits are the lease (one repository, `contents` and
-`pull_requests` write, no admin) and branch protection with required review on the default
-branch.
-
-The `guest-ship-route` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails
-for any registered `proj-*` guest (and when none is registered) if:
-
-- `/project` has no `ship` task, or no non-comment line of it calls `shipkit pr ship`;
-- under the guest's live Claude settings, the real permission engine
-  (`tasks/py/claude_permission_probe.py --match "mise run ship"`) does not allow the sanctioned
-  forms or does not deny `mise run ship && git push`;
-- `gh auth status` fails, or the GitHub lease does not cover the guest's repository with
-  `contents` and `pull_requests` write in `unix/home/.config/fnox/agents.toml`.
-
-The check proves only that a guest can take a PR to READY. It never tests a merge.
-
-### Merging a guest's PR
-
-Guests stop at READY. The merge runs on the host under the owner identity through the
-`pr:finish` route: `gh pr merge --match-head-commit <READY sha>` with the owner's noreply
-`--author-email`. No user-scoped credential ever enters a guest. A guest's GitHub App
-installation token cannot author a merge as the owner: GitHub rejects it with
-`GraphQL: Invalid email address (mergePullRequest)`.
+- Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 ## Entering a project guest
 
@@ -227,11 +193,42 @@ mise run container:shell --project ray-manaloto/agent-pipelines            # int
 mise run container:shell --project ray-manaloto/agent-pipelines 'gh pr list'
 ```
 
-That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. Over Tailscale SSH,
-as `dev`: `ssh dev@proj-<repo>-pc`, then `cd /project`. A Herdr tab for an agent:
+That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on pc. With a command,
+`container:shell` also allocates a TTY whenever its own stdin and stdout are terminals, so interactive programs
+(`claude`, `htop`) work; piped use stays non-TTY. Over Tailscale SSH, as `dev`: `ssh dev@proj-<repo>-pc`, then
+`cd /project`.
+
+A recreated guest has new Tailscale SSH host keys. `container:up --project` then runs `container:hostkey`, which reads
+the guest's own host key (`ssh-keygen -y` through `docker exec`) and replaces the stale `proj-<repo>-pc` line in
+`~/.ssh/known_hosts`. Without a recreate, a key that differs from the one on file is refused, never replaced. Run it by
+hand with `mise run container:hostkey --project ray-manaloto/<repo> [--recreated]`.
+
+### Launching a guest agent the Claude app and other sessions can reach
 
 ```sh
-herdr-app do tab.new --space <id> --name <repo> --folder ~ --argv '["ssh", "-t", "dev@proj-<repo>-pc", "cd /project && claude --name <repo>"]'
+mise run container:rc --project ray-manaloto/<repo> [--name <tab>] ['first prompt']
+```
+
+starts the guest's Claude as `claude --name <tab> --remote-control <tab>` (default name `<repo>-claude`) in a TTY. It
+registers with Remote Control: the owner's Claude app lists it, and other Claude sessions reach it with `SendMessage`
+by that name. Open a watched agent as a Herdr tab running this task:
+
+```sh
+herdr-app do tab.new --space <id> --name <tab> --folder <worktree> --argv '["mise", "run", "container:rc", "--project", "ray-manaloto/<repo>", "--name", "<tab>"]'
+```
+
+Hand-rolled `docker exec ... claude` or `ssh ... claude` launches skip `--remote-control`, cannot be reached, and are
+unsupported. `mise run doctor:guest-agent-rc` (the `guest-agent-rc` doctor row) lists each guest's live agents and
+fails on one that runs without `--remote-control` or holds no Remote Control bridge.
+
+Remote Control needs a full-scope claude.ai login. The guest's `claude` wrapper injects the long-lived
+`CLAUDE_CODE_OAUTH_TOKEN`, which Claude limits to inference, so the launcher runs the native `~/.local/bin/claude` with
+that token removed from the environment. Credentials are never copied into a guest. The login is a human-only step,
+once per guest, stored on the guest's `-claude` volume (it survives a recreate); `container:rc` prints it and exits 2
+while it is missing:
+
+```sh
+mise run container:shell -p ray-manaloto/<repo> 'env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login'
 ```
 
 ## C++26 readiness (D45)
@@ -274,6 +271,26 @@ MAIN_SHA="$(git -C ~/dev/github/ray-manaloto/dotfiles-v2 rev-parse origin/main)"
 mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset project-preset \
   --shipkit ~/dev/github/ray-manaloto/shipkit --ref main --sha "$MAIN_SHA"
 ```
+
+### Scoreboard: `mise run ready:table`
+
+`mise run ready:table` (`--json` for the `ReadyTableResponse`) shows, for mac, pc, vm, ctr-pc, ctr-mac and every running
+`proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
+no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
+(launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
+remote-control session is registered. It exits 1 unless every cell is green. A repo with no
+`/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from
+`cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
+then compiles and runs a tiny C++26 program with the pinned clang-p2996 and again with GCC 16, and prints
+`cpp:smoke: READY` only when every step passed. The full D45 sequence for a host or VM is definition B, the follow-up
+L2-4. `mise run env:doctor` carries the same smoke as a warn-only row for mac-host, vm and every container; the pc host is a runtime host (drivers, Docker and runners for containers), so its (a), (c) and (d) cells read `n/a: runtime host` through `runtime_hosts` in `ready-table-policy.json` (D120); a `runtime ready` condition for it is a follow-up. ctr-mac
+reads `held` and is never probed.
+
+Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
+`cpp:guest-accept` in a `proj-<repo>` guest, or `cpp:smoke` in mac, vm or ctr-pc (stale when the guest's `/project`
+HEAD, or the target's dotfiles-v2 checkout HEAD, moved or the receipt is older than
+`max_receipt_age_hours`). Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
+`fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
 the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
@@ -318,3 +335,23 @@ checkout lives in its workspace volume and is cloned or updated by a throwaway c
 objects with that label, by the container ID it checked, and unregisters the token folder only when it is
 registered for the same repository. A Docker or SSH error, or a same-named object it may not remove, makes
 it exit non-zero and name what was left.
+
+## Parity classes (D103)
+
+An agent's rules, privileges, workflows, tools and review policies are the same on the Mac host, pc, a
+container and the VM. `env-policy-language` fails on environment-keyed policy in agent docs today. G32's `harness-parity` (not yet landed) is to fail on the
+settings, plugin, hook, ship-route, review-route and auth-class classes below unless the difference is a reviewed mechanism with
+one owner and one check.
+
+| Class | Diverges when | Reviewed mechanism (owner) |
+|---|---|---|
+| Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
+| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
+| Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
+| MCP | the MCP server set differs | none |
+| Ship route | an environment lacks `pr:ship` or the READY stop, or has its own merge rule | none |
+| Review route | the review gate or reviewer differs by environment or repository | none |
+| Auth class | the login kind differs | guest Claude token mount and the GitHub App lease (`unix/home/.config/agent-secrets/bin/`) |
+| Limits | a numeric cap differs | subagent cap 16 on the Mac host, 20 elsewhere (D86) |
+| UI | terminal or notification settings differ | `assets/claude/ui-mac.json` (Mac GUI terminal) |
+| Agent docs | policy keyed to an environment | `env-policy: ok <reason>` marker, checked by `env-policy-language` |

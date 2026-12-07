@@ -34,6 +34,8 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
+# dotfiles-sanctioned runs tasks from a pinned copy of origin/main; the caller worktree is the task cwd (data).
+dir = "{{ get_env(name='DOTFILES_CALLER_DIR', default=config_root) }}"
 
 [tasks."py:codegen"]
 description = "Generate Pydantic v2 models from schemas/**/*.schema.json (or verify with --check)"
@@ -176,7 +178,7 @@ done
 hint = "Check the agent:send usage spec, dry-run recipient checks (done delivers, blocked 9, error 69) and managed Claude coordination rule."
 
 [doctor.checks.container-sync-allow]
-description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the sanctioned publish tasks (pr:ship, pr:finish, proof:publish, release:tag and the guest ship task)"
+description = "Claude allow rules for mise tasks stay limited to the in-place pc container:sync --sha form plus the pinned dotfiles-sanctioned launcher and its owner-approved agents:launch and pr:reship forms (the sanctioned tasks are never allowed as worktree-resolved mise run forms, and no rule allows herdr tab.new directly)"
 timeout = "30s"
 run = '''
 set -eu
@@ -185,10 +187,11 @@ jq -e '
   ([.permissions.allow[] | select(test("container:"))] | sort) ==
     ["Bash(MISE_YES=1 mise run container:sync --target pc --sha *)",
      "Bash(mise run container:sync --target pc --sha *)"]
-  and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)
-        | select(test("^Bash\\((MISE_YES=1 )?(mise run gate:slot -- )?mise run (ship|pr:ship|pr:finish|proof:publish|release:tag|gh:dispatch) \\*\\)$") | not)] | length == 0)
-  and (["Bash(mise run pr:ship *)","Bash(mise run proof:publish *)","Bash(mise run release:tag *)","Bash(mise run gh:dispatch *)","Bash(MISE_YES=1 mise run gh:dispatch *)"]
-    - .permissions.allow | length == 0)
+  and ([.permissions.allow[] | select(test("^Bash\\(([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*([^ ]*/)?mise( |\\))")) | select(test("container:sync") | not)] | length == 0)
+  and ([.permissions.allow[] | select(test("pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch")) | select(test("^Bash\\(~/\\.local/bin/dotfiles-sanctioned ") | not)] | length == 0)
+  and ([.permissions.allow[] | select(test("dotfiles-sanctioned"))] == ["Bash(~/.local/bin/dotfiles-sanctioned *)", "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)", "Bash(~/.local/bin/dotfiles-sanctioned pr:reship *)"])
+  and ([.permissions.allow[] | select(test("tab\\.new"))] | length == 0)
+  and (["Edit(~/.local/share/dotfiles-v2/trusted/**)","Edit(~/.local/bin/dotfiles-sanctioned)"] - .permissions.deny | length == 0)
   and (.autoMode.allow | any(startswith("Standing in-place pc resync:")))
   and (["Bash(*container:sync*--target all*)","Bash(*container:sync*--target mac*)","Bash(*container:sync*--target=*)","Bash(*container:sync*--host*)","Bash(*container:sync*--ref*)","Bash(*container:sync* ::: *)","Bash(*container:sync*container:up*)"]
     - .permissions.ask | length == 0)' "$settings" >/dev/null
@@ -309,17 +312,41 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py pitchfork-config"
 hint = "Validate `unix/home/.config/pitchfork/config.toml` with `pitchfork daemons --json`. Details: `mise run doctor:explain pitchfork-config`."
 
+[doctor.checks.hub-managed-paths]
+description = "No tasks/hub/ installer writes a ~/.local/bin path that [dotfiles] manages (it would replace the managed wrapper)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py hub-managed-paths"
+hint = "Let `mise dot apply` own the path; have the hub install the pinned mise tool and verify it instead. Details: `mise run doctor:explain hub-managed-paths`."
+
 [doctor.checks.dockerignore-secret-guard]
 description = ".dockerignore excludes *.local.*, __pycache__, *.pyc, and .DS_Store from Docker build context"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.guest-lease-permissions]
+description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.toml grants the same permissions, including issues=read"
+timeout = "60s"
+run = "python3 -I -B tasks/py/guest_lease_permissions.py static"
+hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"read\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
+
+[doctor.checks.env-policy-language]
+description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/env_policy_language_lint.py"
+hint = "Rewrite the flagged line as one environment-neutral rule, or keep a real technical difference as a mechanism and mark the line `env-policy: ok <reason>`. See `docs/project-containers.md` Parity classes (D103)."
+
 [doctor.checks.image-build-cache]
 description = "CI Image Build reads the per-arch GHCR layer cache; only image-build-export (main push or cache_export dispatch) writes it, with mode=max and ignore-error=true"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
+
+[doctor.checks.ci-image-warnings]
+description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the mise install RUN sets UV_LINK_MODE=copy (live runs: `mise run ci:warnings`)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
+hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy in docker/ubuntu/Dockerfile. Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
 
 [doctor.checks.apt-mirror-pin]
 description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"
@@ -354,6 +381,14 @@ description = "Warn-only: the last all-target (D20) lock-step sync is behind ori
 run = "python3 -I -B tasks/py/lockstep_sync.py doctor"
 timeout = "60s"
 hint = "Run `mise run sync:all` (or wait for the background sync after the next `pr:land`); a held pc is cleared with `mise run sync:hold --off`. Details: `mise run doctor:explain lockstep-sync`."
+
+# Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
+# inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.
+[doctor.checks.cpp-ready-table]
+description = "Warn-only (doctor_mode in assets/ready-table-policy.json flips it to fail): the last `mise run ready:table` snapshot has a red cell (cpp26, doctor, pr:ship route or remote-control) or is older than the policy limit; skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/ready_table.py doctor"
+timeout = "30s"
+hint = "Warn-only rows exit 0, so mise hides their lines: run `mise run doctor:explain cpp-ready-table` for every red cell and why, and `mise run ready:table` for the live table."
 
 [doctor.checks.worktree-stale]
 description = "Warn-only, always passes (mise hides its output; pr:land and doctor:matrix print it, or run `mise run doctor:explain worktree-stale`): branches and worktrees with commits on no remote whose last commit is older than 3 days"
@@ -800,7 +835,7 @@ hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.p
 description = "Warn-only, always passes (env:doctor shows it as a WARN row per guest): no `codex app-server` daemon in a container or the VM, since it re-syncs plugins and can silently invalidate Codex /hooks trust"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-daemon-guest"
 timeout = "30s"
-hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start guest Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
+hint = "Stop it with `codex app-server daemon stop` and `kill` the pids the warning lists (never `pkill`: guests share the host PID namespace), then start Codex with `codex --no-daemon` (re-review /hooks if codex-hook-trust fails)."
 
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
@@ -889,6 +924,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py stale-workaround"
 timeout = "30s"
 hint = "Remove the listed workaround and its watched-issues.json entry. Refresh states with `mise run deps:watch --write`. Details: `mise run doctor:explain stale-workaround`."
 
+[doctor.checks.pc-updates-current]
+description = "pc is current (D121-D125): the pc-update timers and the tracked runner Dockerfile are declared, and no relevant update (kernel, firmware, drivers, container runtime, tailscale, mise, Omarchy, security advisory) has been pending past one nightly window plus 6 h, and no reboot has been owed for 24 h; the live read of the pc detector state is skipped in CI and repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py pc-updates-current"
+timeout = "60s"
+hint = "Run `mise run pc:update --plan` to see what is pending, `mise run pc:update` to update now, or `mise run pc:apply-system --apply` when the detector never ran. Details: `mise run doctor:explain pc-updates-current`."
+
 [doctor.checks.codex-catalog-warmer]
 description = "The Codex catalog warmer LaunchAgent (dev.mise.codex-catalog-warmer) is declared in config.macos.toml for the Mac host and Tart VM: runs `mise run codex:catalog-warm` every 5-20 minutes, no login shell, no credentials, logs under ~/.local/state/dotfiles-v2/codex-catalog-warm"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-warmer"
@@ -901,6 +942,22 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-cache"
 timeout = "30s"
 hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the warmer with `mise run host:services` (Mac) or `mise run vm:up` (VM), or run `mise run codex:catalog-warm` once. Details: `mise run doctor:explain codex-catalog-cache`."
+
+# Mixed severity like agent-tab-health: fails only on the repo fact (the managed Claude defaultMode that
+# agents:launch launches with is an allowed mode); live herdr tab findings are WARN lines (exit 0), so live state
+# never blocks a gate, and CI or repo scope skips them. Reads `foreground.cwd` and `foreground.argv` from
+# `hc get --json` (top-level `cwd` is the folder a tab was opened in). docs/agent-streams.md.
+[doctor.checks.agent-tabs-launched-right]
+description = "Mixed severity: fails when the managed Claude defaultMode is not an allowed agents:launch mode or a committed agent-streams queue entry lacks its prompt or committed handoff; warns (printed by doctor:matrix and doctor:explain) when a live local agent tab (lead and shepherd excepted) is not in a wt/ worktree by foreground.cwd, a Claude tab lacks --name or runs bypassPermissions, dontAsk or a skip-permissions flag, or a non-agent pane sits inside a wt/ worktree"
+run = "python3 -I -B tasks/py/doctor_checks.py agent-tabs-launched-right"
+timeout = "60s"
+hint = "Fix the named entry in unix/home/.config/mise/assets/agent-streams/ (queue.json, prompts/<slug>.md, the committed handoff) or the managed defaultMode; relaunch the named tab with `~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (it opens the tab in its worktree with --name and the managed mode); cd a plain shell out of the worktree or close it. Details: `mise run doctor:explain agent-tabs-launched-right`."
+
+[doctor.checks.roster-state-drift]
+description = "Mixed severity: fails when a typed state in the published stream roster (~/.local/state/dotfiles-v2/agent-streams/roster.md, DOTFILES_ROSTER) contradicts the state derived from worktree facts by lib/stream_state.py (launched, staged, queued, finished-unshipped, none), or a row says it needs gates while the local-gate receipt is at HEAD; warns when no roster is published or herdr/gh cannot be read; skipped on CI and in repo scope"
+run = "python3 -I -B tasks/py/doctor_checks.py roster-state-drift"
+timeout = "120s"
+hint = "Retype the named row's state from the derived one (the first word of the state cell is the claim; free text after it is a note), or re-ship a finished-unshipped worktree with `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`. Details: `mise run doctor:explain roster-state-drift`."
 
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.host-dns]
@@ -957,3 +1014,9 @@ description = "Warn-only: weekly GitHub Actions snapshot freshness and hygiene f
 run = "mise run -q gh:actions-audit --check"
 timeout = "30s"
 hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect the reported findings."
+
+[doctor.checks.pc-cdi-userns-proc]
+description = "NVIDIA CDI refresh env omits disable-device-node-modification (preserving userns mount proc), enforced by pc_stack_doctor and cpp:cert V2"
+run = "python3 -I -B tasks/py/doctor_checks.py pc-cdi-userns-proc"
+timeout = "60s"
+hint = "Keep unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env declared in config.pc.toml, enforced in pc_stack_doctor.py gpu_cdi(), and probed with --mount-proc in ubuntu-probes.sh V2."

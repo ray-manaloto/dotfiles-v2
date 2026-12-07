@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from proc_group import run_in_group
 from stage1_research import ALTITUDE, research
 from tasks_py_loader import load_module
 
@@ -755,13 +756,10 @@ def test_suite_arguments_run_uncached_and_are_forwarded(
     )
     assert not receipt.exists()
     env["UV_WORKING_DIR"] = str(repo.work / "tests")
-    proc = subprocess.run(
+    proc = run_in_group(
         ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), "suite"],
         cwd=repo.work,
         env=env,
-        text=True,
-        capture_output=True,
-        check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert Path(env["SUITE_CWD_LOG"]).read_text().splitlines() == [
@@ -813,13 +811,10 @@ def test_suite_falls_back_when_git_cache_is_unwritable(
         "SUITE_LOG": str(count),
         "SUITE_CWD_LOG": str(tmp_path / "uv-cwd"),
     }
-    proc = subprocess.run(
+    proc = run_in_group(
         ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), "suite"],
         cwd=repo.work,
         env=env,
-        text=True,
-        capture_output=True,
-        check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert count.read_text().splitlines() == ["run"]
@@ -855,7 +850,7 @@ def test_suite_succeeds_when_receipt_write_fails_after_pytest(
         "SUITE_LOG": str(count),
     }
     try:
-        proc = subprocess.run(
+        proc = run_in_group(
             [
                 "python3",
                 "-I",
@@ -865,9 +860,6 @@ def test_suite_succeeds_when_receipt_write_fails_after_pytest(
             ],
             cwd=repo.work,
             env=env,
-            text=True,
-            capture_output=True,
-            check=False,
         )
     finally:
         cache_dir.chmod(0o755)
@@ -1256,3 +1248,23 @@ def test_unreviewed_commit_that_later_lands_on_origin_main_still_counts(
     mod = load_module("pr_ship_receipts")
     assert mod.unreviewed_commits(repo.work, head, unreviewed) == [unreviewed]
     assert mod.unreviewed_commits(repo.work, unreviewed, head) == ["<unknown>"]
+
+
+def test_push_check_runs_the_trusted_guard_not_the_callers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under dotfiles-sanctioned the receipt check must not execute an edited guard from the shipped worktree."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pr_ship_receipts_under_test", HELPER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    caller, trusted = tmp_path / "caller", tmp_path / "trusted"
+    for root, verdict in ((caller, 1), (trusted, 0)):
+        guard = root / mod.GUARD_REL
+        guard.parent.mkdir(parents=True)
+        guard.write_text(f"import sys\nsys.exit({verdict})\n")
+    assert mod.push_would_pass(caller, "wt/x", "a" * 40, "main") is False
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(trusted))
+    assert mod.push_would_pass(caller, "wt/x", "a" * 40, "main") is True

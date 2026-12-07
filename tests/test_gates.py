@@ -2644,7 +2644,9 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     assert any("lacks managed rule 'Bash(git push)'" in e for e in errors)
     assert any("lacks managed rule 'Bash(gh run list *)'" in e for e in errors)
     assert any("opens with `*`" in e for e in errors)
-    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
     assert lib.live_drift_errors("l", {"permissions": managed}, managed) == []
     # With the corpus, a live ask that blocks a read-only row is reported even when the publish samples pass.
     real = json.loads(
@@ -2659,9 +2661,11 @@ def test_claude_live_drift_reports_missing_managed_rules() -> None:
     errors = lib.live_drift_errors("l", {"permissions": blocked}, real, corpus)
     assert any("should be allow" in e and "gh run list" in e for e in errors)
     # Every rule present, but an extra ask overrides the sanctioned allow: membership is not enough.
-    overridden = {**managed, "ask": ["Bash(mise run pr:ship *)"]}
+    overridden = {**managed, "ask": ["Bash(~/.local/bin/dotfiles-sanctioned *)"]}
     errors = lib.live_drift_errors("l", {"permissions": overridden}, managed)
-    assert any("not effectively allowed" in e and "pr:ship" in e for e in errors)
+    assert any(
+        "not effectively allowed" in e and "dotfiles-sanctioned" in e for e in errors
+    )
 
 
 def test_claude_permission_split_keeps_quoted_and_escaped_separators() -> None:
@@ -3645,6 +3649,39 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     assert needle in proc.stdout + proc.stderr
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
+
+
+@pytest.mark.parametrize("expect", ["match", "moved"])
+def test_pr_ship_binds_to_the_reship_validated_head(tmp_path, expect) -> None:
+    """pr:reship passes the sha it validated (DOTFILES_RESHIP_HEAD); pr:ship refuses before shipkit when HEAD moved."""
+    cmd, env = _pr_ship_sandbox(
+        tmp_path,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    head = subprocess.run(
+        ["git", "-C", env["_WORK"], "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    env["DOTFILES_RESHIP_HEAD"] = head if expect == "match" else "0" * 40
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if expect == "match":
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    else:
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert (
+            f"HEAD is {head[:8]}, not the 00000000 pr:reship validated" in proc.stderr
+        )
+        assert "READY" not in proc.stdout
 
 
 @pytest.mark.parametrize(
@@ -6089,6 +6126,42 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
     ]
 
 
+def test_ci_health_contract_rejects_a_writable_health_job(tmp_path: Path) -> None:
+    doc_mod = _load_task_module("doctor_checks")
+    repo_root = Path(__file__).resolve().parents[1]
+    assert doc_mod.check_ci_health_contract(repo_root) == []
+    base = "unix/home/.config/mise/assets/ci-health/baseline.json"
+    live_wf = (repo_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    old = "      actions: read  # one jobs-API read of this run\n"
+    assert old in live_wf
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / base).parent.mkdir(parents=True)
+    (tmp_path / base).write_text((repo_root / base).read_text(encoding="utf-8"))
+    # Extra write grants, including the contents and actions scopes, all fail.
+    for mutated in (
+        live_wf.replace(old, old + "      packages: write\n"),
+        live_wf.replace(
+            "      actions: read  # one jobs-API",
+            "      actions: write  # one jobs-API",
+        ),
+        live_wf.replace(old, old + "      contents: write\n"),
+    ):
+        (tmp_path / ".github/workflows/ci.yml").write_text(mutated, encoding="utf-8")
+        assert any(
+            "permissions must be exactly" in e
+            for e in doc_mod.check_ci_health_contract(tmp_path)
+        )
+    # A renamed build step silently stops being measured.
+    renamed = live_wf.replace(
+        "- name: Build docker/ubuntu/Dockerfile",
+        "- name: Build docker/ubuntu/Dockerfile now",
+    )
+    (tmp_path / ".github/workflows/ci.yml").write_text(renamed, encoding="utf-8")
+    assert any(
+        "exact step name" in e for e in doc_mod.check_ci_health_contract(tmp_path)
+    )
+
+
 def test_claude_permission_drift_missing_settings_fails_when_claude_installed(
     tmp_path, monkeypatch
 ) -> None:
@@ -6295,12 +6368,6 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
         assert any(
             "changed (normalized sha256" in e for e in errors_for(rel, old, new)
         ), new
-    # Round 7: a block_snapshot proof must not restore mount caches (a cached .deb hides the mirror).
-    dance_if = "        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.block_snapshot) }}\n"
-    assert any(
-        "skipped on a block_snapshot dispatch" in e
-        for e in errors_for(ci, dance_if, "")
-    )
     # Round 3: the whole workflow is pinned (triggers, permissions, env), and so is the CI build step.
     pkg = "  MIRROR_PACKAGE: ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror\n"
     for rel, old, new in (
@@ -6444,3 +6511,36 @@ def test_claude_permission_lists_are_typed_and_unique() -> None:
     live = {"permissions": {"allow": ["x", "x"], "deny": [{}]}}
     got = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
     assert any("repeats 'x'" in e and "claude-permission-drift" in e for e in got)
+
+
+def test_live_drift_rejects_a_leftover_retired_publish_allow() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    common = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "unix/home/.config/mise/assets/claude/settings-common.json"
+        ).read_text()
+    )["permissions"]
+    assert lib.live_drift_errors("l", {"permissions": common}, common) == []
+    stale = {**common, "allow": [*common.get("allow", []), "Bash(mise run pr:ship *)"]}
+    errors = lib.live_drift_errors("l", {"permissions": stale}, common)
+    assert any("retired publish form `mise run pr:ship" in e for e in errors)
+    overridden = {**stale, "ask": [*common.get("ask", []), "Bash(mise run pr:ship *)"]}
+    assert lib.live_drift_errors("l", {"permissions": overridden}, common) == []
+
+
+def test_pc_host_layers_reject_unscoped_toolchain_pins() -> None:
+    """D120: a compiler pin in a layer the minimal pc host reads must be macOS-only."""
+    doc_mod = _load_task_module("doctor_checks")
+    pin = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+    check = doc_mod._pc_host_toolchain_pins
+    bad = {"tools": {pin: {"version": "1"}}}
+    assert check("x/config.linux.toml", "config.linux.toml", bad)
+    both = {"tools": {pin: {"version": "1", "os": ["macos/arm64", "linux/amd64"]}}}
+    assert check("x/config.toml", "config.toml", both)
+    assert check("x/config.pc.toml", "config.pc.toml", {"tools": {"gcc": "16"}})
+    mac_only = {"tools": {pin: {"version": "1", "os": ["macos/arm64"]}}}
+    assert check("x/config.toml", "config.toml", mac_only) == []
+    # Container layers may carry the pin: pc never reads them.
+    assert check("x/config.container.toml", "config.container.toml", bad) == []
+    assert check("x/config.toml", "config.toml", {"tools": {"jq": "1"}}) == []

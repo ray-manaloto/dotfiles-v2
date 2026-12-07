@@ -24,6 +24,12 @@ hosts, Linux containers, and macOS VMs.
   (`mise run container:up --project ray-manaloto/<repo>`) or the VM, never on a bare host (D39).
   Every new project is C++26; its guest is ready only after the C++26 readiness
   checks in `docs/project-containers.md` pass inside it (D45).
+- **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
+  which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
+  Every task agent takes its PR to READY with `pr:ship` and stops; the lead merges with `pr:finish` (or the repo's
+  equivalent) under the owner identity. A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
+  on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
+  `env-policy-language` fails on policy keyed to an environment.
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
   pull request, or claiming completion on a non-documentation change, load the
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
@@ -52,10 +58,11 @@ hosts, Linux containers, and macOS VMs.
   `antigravity-cli` sessions; run the agy-history-fallback skill only when
   AgentsView misses something known to be agy-only, such as `brain/` artifacts).
   Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
-  for Node 26 CLI TLS, and on Env 2-4 guests use
+  for Node 26 CLI TLS, and any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
   Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
   for mise configs.
+- **Harness config:** harness settings, env vars and feature flags change only through mise-managed assets; live edits are drift (dotfiles-v2 `docs/harness-config.md`, check `harness-config-drift`).
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
   (`mise run doctor:explain mcp-policy`).
 - **Schemas and verification:** Declare public `$schema` / `#:schema` headers on
@@ -132,7 +139,9 @@ Claude tab (`--task` or final `--argv` element), verify delivery with
 `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
 `ListAgents` shows its delivery name. Use the tab name as the session title
 when the harness supports it. Close temporary tabs when finished and refer to terminals
-as `tab-name (id)`.
+as `tab-name (id)`. In dotfiles-v2, start a queued task-agent stream only with
+`~/.local/bin/dotfiles-sanctioned agents:launch <slug>` (docs/agent-streams.md);
+no permission rule allows `herdr-app do tab.new` directly.
 
 ## Environment credentials and Doppler
 
@@ -141,7 +150,9 @@ provider authentication. The fnox Doppler provider reads secrets. Manage Doppler
 <!-- agnix-disable-next-line CDX-AG-002 -->
 only through the `secret` mise tasks (`pbpaste | mise run secret:set` to add a
 new name, which refuses an existing one; `set --replace` to change an existing
-name, `delete` with owner approval, `list`, and `doctor`). `secret:set` fails
+name, `delete` with owner approval, `list`, and `doctor`). Check names
+in any config with `secret:list --project <p> --config <c>` (names only;
+`--has <NAME>` exits 0/1/2), never `doppler` directly. `secret:set` fails
 closed: any run aborts on an unreadable Doppler names listing, and `--replace`
 also refuses a missing name, an unreadable current value, or a `${...}`
 reference (change that at the referenced config). Only the owner's terminal may
@@ -152,9 +163,11 @@ select the personal login with `--owner --project dotfiles --config pc`.
 - **Mac Spotlight:** `~/dev` is excluded from Spotlight (`~/dev/tmp/<task>` for
   scratch); outside `~/dev`, place bulky clones, caches, and build trees inside
   directories ending in `.noindex`.
-- **Remote Linux host (`pc`) upgrades:** Upgrade `pc` only with owner approval
-  via `OMARCHY_PATH=/usr/share/omarchy omarchy update -y` instead of
-  `pacman -Syu`.
+- **Remote Linux host (`pc`) upgrades (D121-D125):** `pc` updates itself
+  automatically in a nightly window and the owner is told afterwards (D123,
+  superseding the earlier owner-approval rule). The wrapper is `mise run pc:update`
+  (drain runners, stop containers, `omarchy update -y`, reboot only when required);
+  never run `pacman -Syu`.
 - **Sunset repositories:** `ray-manaloto/cpp-standard` and
   `ray-manaloto/dotfiles-legacy` are archived. File and fix in `dotfiles-v2`.
 - **Remote soft-delete:** `mise run pc:trash '<path>'` (never `rm` on pc; see

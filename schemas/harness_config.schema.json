@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/harness_config.schema.json",
+  "title": "HarnessConfig",
+  "description": "The harness config files the `harness-config-drift` doctor check governs, and the live key paths it accepts without a rendering repo source (runtime state, or deferred to a named stacked layer).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "targets", "allowlist", "deferred"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "targets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Target"
+      }
+    },
+    "allowlist": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Allowed"
+      }
+    },
+    "deferred": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Deferred"
+      }
+    }
+  },
+  "$defs": {
+    "HomePath": {
+      "type": "string",
+      "pattern": "^~/[^\\s]+$",
+      "description": "A live file path relative to the home directory, written as `mise dot status` prints it."
+    },
+    "KeyPath": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "description": "Key path segments from the document root; each segment is an fnmatch glob."
+    },
+    "Reason": {
+      "type": "string",
+      "minLength": 20,
+      "description": "Why the entry exists; cite the doc or source that shows the harness writes the key itself."
+    },
+    "Target": {
+      "type": "object",
+      "description": "One live harness file the check walks.",
+      "additionalProperties": false,
+      "required": ["harness", "file", "format", "govern", "reason"],
+      "properties": {
+        "harness": {
+          "enum": ["claude", "codex", "agy", "opencode", "hermes", "zcode"]
+        },
+        "file": {
+          "$ref": "#/$defs/HomePath"
+        },
+        "format": {
+          "enum": ["json"]
+        },
+        "config_dir_env": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "description": "Environment variable that relocates this file: when set to a directory under HOME, the harness reads <dir>/<basename of file> instead (Claude Code's CLAUDE_CONFIG_DIR moves .claude.json). Allowlist, deferred and shadowed_by entries keep using `file`."
+        },
+        "govern": {
+          "description": "`all` governs every top-level key; a list governs only those top-level keys (the rest of the file is harness-written state).",
+          "oneOf": [
+            {
+              "const": "all"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/Reason"
+        },
+        "shadowed_by": {
+          "type": "object",
+          "description": "Fallback keys this file holds that another governed file overrides: a live copy passes while that file renders the key.",
+          "additionalProperties": false,
+          "required": ["file", "keys", "reason"],
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/HomePath"
+            },
+            "keys": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            },
+            "reason": {
+              "$ref": "#/$defs/Reason"
+            }
+          }
+        }
+      }
+    },
+    "Allowed": {
+      "type": "object",
+      "description": "A live key path the harness writes for itself; never configuration.",
+      "additionalProperties": false,
+      "required": ["file", "path", "reason"],
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/HomePath"
+        },
+        "path": {
+          "$ref": "#/$defs/KeyPath"
+        },
+        "reason": {
+          "$ref": "#/$defs/Reason"
+        }
+      }
+    },
+    "Deferred": {
+      "type": "object",
+      "description": "A live key path a named stacked layer brings under management; temporary by design.",
+      "additionalProperties": false,
+      "required": ["file", "path", "layer", "reason"],
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/HomePath"
+        },
+        "path": {
+          "$ref": "#/$defs/KeyPath"
+        },
+        "layer": {
+          "type": "string",
+          "pattern": "^G32-[2-4]$",
+          "description": "The G32 stacked layer that removes this entry."
+        },
+        "reason": {
+          "$ref": "#/$defs/Reason"
+        }
+      }
+    }
+  }
+}

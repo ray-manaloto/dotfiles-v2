@@ -10,6 +10,7 @@ enforced by an `hk` step or a `mise` doctor check.
   under `unix/home/`, orchestration tasks under `tasks/`, and live
   cross-environment diagnostics under `mise/doctor/`. Never put code or
   Dockerfiles under `docs/`.
+- **Vocabulary:** `GLOSSARY.md` defines C++-ready target, ready table, lock-step sync, held target and the other shared terms.
 - **Tool scope:** User/global tools and skills live in
   `unix/home/.config/mise/config.toml`; root `mise.toml` stays tool-free. A tool
   absent from `mise registry` uses an explicit backend and never blocks adoption.
@@ -117,7 +118,7 @@ enforced by an `hk` step or a `mise` doctor check.
   interactive/agent CLIs inside `bash -s` / `docker exec -i` / `tart exec -i`
   heredocs, and avoid creating the container user home directory or `/opt/mise`
   subtrees as `root` before `dev (1000:1000)` exists.
-- **Shipping:** Ship through `mise run pr:ship` per `docs/pr-shipping-protocol.md`
+- **Shipping:** Ship through `~/.local/bin/dotfiles-sanctioned pr:ship` per `docs/pr-shipping-protocol.md`
   and load the `task-agent-brief` skill for the review and receipt steps. The
   `review-receipts`, `betterleaks-commits` and `private-paths-outgoing` pre-push
   steps gate the push.

@@ -1,0 +1,6 @@
+# Handoff: harness:snapshot real-host fixture + Stage 2 live-run for doctor-check PRs (owner-requested via lead, retro-2026-12-06 section A)
+
+unblocks: none
+Source: retro-2026-12-06-cpp-ready-blockers.md is section C; this item is section A of the same night's retros (three review bots assumed Claude marketplaces live in settings.json). Owner-requested; placed by the shepherd after the goal block (needs #567 harness-config-managed merged first, same files).
+Do: (1) add `mise run harness:snapshot`: capture the real host's harness state (settings, marketplaces, plugin lists, MCP lists) as a redacted fixture checked into tests/fixtures so doctor checks and bot-facing docs are tested against what the host really has, not an assumed shape. Names only; no tokens or private hostnames; build any fake secret from pieces. (2) Stage 2 requirement: a PR that adds or changes a doctor check must include a live run of that check on a real host (mac or pc) with the command and output line, or "inferred". Put the requirement in docs/pr-shipping-protocol.md and a doctor/hk pin if the verification-altitude skill says a file fact; unit test for logic.
+Red first: a doctor check test that fails against the assumed-shape fixture and passes against the snapshot. Merge main (not rebase). Gates via gate:slot / gate:pc. pr:ship to READY; the lead merges.

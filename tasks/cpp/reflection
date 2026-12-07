@@ -58,6 +58,12 @@ if [[ ! -x ${cxx} ]]; then
 	exit 1
 fi
 
+# cpp:smoke reuses this pin resolution for its ordinary C++26 build.
+if [[ ${1:-} == --print-cxx ]]; then
+	printf '%s\n' "${cxx}"
+	exit 0
+fi
+
 dir="$(mktemp -d)"
 trap 'rm -f -- "${dir}/reflection"; rmdir -- "${dir}"' EXIT
 # Leave header, SDK and runtime discovery to the packaged driver configuration.

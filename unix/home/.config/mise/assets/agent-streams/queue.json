@@ -1,0 +1,132 @@
+{
+  "queued": [
+    {
+      "slug": "guest-firstrun-zero-touch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-firstrun-zero-touch.md"
+    },
+    {
+      "slug": "shipkit-release-flock-fix",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/shipkit-release-flock-fix.md"
+    },
+    {
+      "slug": "claude-tui-fullscreen",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/claude-tui-fullscreen.md"
+    },
+    {
+      "slug": "guest-tool-state",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-tool-state.md"
+    },
+    {
+      "slug": "reship-without-session",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/reship-without-session.md"
+    },
+    {
+      "slug": "reship-batch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/reship-batch.md"
+    },
+    {
+      "slug": "stage1-guard-id-drift",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/stage1-guard-id-drift.md"
+    },
+    {
+      "slug": "ready-table-blocker-owners",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ready-table-blocker-owners.md"
+    },
+    {
+      "slug": "held-reship-visibility",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/held-reship-visibility.md"
+    },
+    {
+      "slug": "pr-status-verdict",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-status-verdict.md"
+    },
+    {
+      "slug": "stream-asset-commands",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/stream-asset-commands.md"
+    },
+    {
+      "slug": "pr-finish-coderabbit-status",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-finish-coderabbit-status.md"
+    },
+    {
+      "slug": "pr-finish-error-refs",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-finish-error-refs.md"
+    },
+    {
+      "slug": "plan-errors-parser",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/plan-errors-parser.md"
+    },
+    {
+      "slug": "pr-land-archive-reviews",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pr-land-archive-reviews.md"
+    },
+    {
+      "slug": "gh-hint-trim",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/gh-hint-trim.md"
+    },
+    {
+      "slug": "vm-private-patterns-link",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/vm-private-patterns-link.md"
+    },
+    {
+      "slug": "agents-close",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/agents-close.md"
+    },
+    {
+      "slug": "agents-launch-pin-handoff",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/agents-launch-pin-handoff.md"
+    },
+    {
+      "slug": "ready-table-cached",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ready-table-cached.md"
+    },
+    {
+      "slug": "ci-flake-sweep",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/ci-flake-sweep.md"
+    },
+    {
+      "slug": "roster-check",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/roster-check.md"
+    },
+    {
+      "slug": "harness-snapshot-real-host-fixture",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/harness-snapshot-real-host-fixture.md"
+    },
+    {
+      "slug": "trusted-base-all-repos",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/trusted-base-all-repos.md"
+    },
+    {
+      "slug": "project-template",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/project-template.md"
+    },
+    {
+      "slug": "guest-capability-parity",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/guest-capability-parity.md"
+    },
+    {
+      "slug": "pytest-latency-egm",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pytest-latency-egm.md"
+    },
+    {
+      "slug": "scheduled-jobs-mise-managed",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/scheduled-jobs-mise-managed.md"
+    },
+    {
+      "slug": "last30days-launch",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/last30days-launch.md"
+    },
+    {
+      "slug": "pc-unattended-boot",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/pc-unattended-boot.md"
+    },
+    {
+      "slug": "deps-bulk-mise-pins",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-mise-pins.md"
+    },
+    {
+      "slug": "deps-bulk-publish-error",
+      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/deps-bulk-publish-error.md"
+    }
+  ]
+}

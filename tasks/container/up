@@ -229,6 +229,12 @@ run_phase2_bootstrap() {
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
+		# Leak gates read ~/.config/agents/private-patterns.txt: link it now, not at the first login shell
+		# (env.sh). A failure warns and the doctor check agent-private-patterns reports it.
+		if [ -f /workspace/tasks/lib/link-private-patterns.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-private-patterns.sh /run/agent-secrets ||
+				echo "container:up: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
+		fi
 		MISE_LOCKED=1 /bin/bash -c "$2" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
@@ -692,6 +698,7 @@ up_pc() {
 	pending_key="pc"
 	[[ -z ${project_repo} ]] || pending_key="${name}"
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
+	local did_recreate=false
 	local old_id=none launch_name="${name}" launch=(run -d)
 	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
 	local apt_mirror_image
@@ -776,6 +783,7 @@ up_pc() {
 	if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" pc "${pc_docker[@]}" || return 1
+		did_recreate=true
 		if [[ -n ${project_repo} ]]; then
 			# Stop the old guest so nothing writes /workspace between this check and the switch below. Until
 			# it is removed, every failure starts it again (restart_stopped_guest in the EXIT trap), so the
@@ -875,6 +883,11 @@ up_pc() {
 	meta_tmp=""
 	clear_pending_recreate
 	if [[ -n ${project_repo} ]]; then
+		# A recreated guest has new Tailscale SSH host keys: refresh the operator's known_hosts entry, verified
+		# against the guest itself. Without a recreate a changed key is refused. Never fails the bring-up.
+		hostkey_args=(--project "${project_repo}" --host "${host}")
+		if [[ ${did_recreate} == true ]]; then hostkey_args+=(--recreated); fi
+		(cd "${root}" && mise run -q container:hostkey "${hostkey_args[@]}") || echo "container:up: WARN known_hosts for ${ts_hostname} not refreshed (see above); ssh may fail host key verification" >&2
 		printf 'Enter: mise run container:shell --project %s   (or: ssh dev@%s, then cd /project)\n' "${project_repo}" "${ts_hostname}"
 	fi
 }

@@ -31,6 +31,7 @@
   },
   "subagentPromptCacheTtl": "1h",
   "teammateMode": "in-process",
+  "tui": "fullscreen",
   "autoMode": {
     "allow": [
       "$defaults",
@@ -54,6 +55,7 @@
     "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1",
     "CLAUDE_CODE_BRIEF": "1",
     "CLAUDE_CODE_FORK_SUBAGENT": "1",
+    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "3",
     "CLAUDE_CODE_NEW_INIT": "1",
     "CLAUDE_CODE_SUBAGENT_EFFORT": "medium",
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
@@ -148,21 +150,9 @@
       "Bash(gh api repos/*)",
       "Bash(gh api /repos/*)",
       "Bash(gh api rate_limit)",
-      "Bash(mise run proof:publish *)",
-      "Bash(mise run release:tag *)",
-      "Bash(mise run gh:dispatch *)",
-      "Bash(MISE_YES=1 mise run gh:dispatch *)",
-      "Bash(mise run pr:finish *)",
-      "Bash(MISE_YES=1 mise run pr:finish *)",
-      "Bash(mise run gate:slot -- mise run pr:finish *)",
-      "Bash(MISE_YES=1 mise run gate:slot -- mise run pr:finish *)",
-      "Bash(mise run pr:ship *)",
-      "Bash(MISE_YES=1 mise run pr:ship *)",
-      "Bash(mise run gate:slot -- mise run pr:ship *)",
-      "Bash(MISE_YES=1 mise run gate:slot -- mise run pr:ship *)",
-      "Bash(mise run ship *)",
-      "Bash(MISE_YES=1 mise run ship *)",
-      "Bash(herdr-app do tab.new *)"
+      "Bash(~/.local/bin/dotfiles-sanctioned *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned pr:reship *)"
     ],
     "ask": [
       "Bash(*container:sync*--target all*)",
@@ -204,7 +194,8 @@
       "Bash(gh api --field*)",
       "Bash(gh api --raw-field*)",
       "Bash(gh api --input*)",
-      "Bash(mise run * ::: *)"
+      "Bash(mise run * ::: *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned * ::: *)"
     ],
     "defaultMode": "auto",
     "deny": [
@@ -212,6 +203,8 @@
       "Read(~/.config/agentsview/server-token)",
       "Read(~/.config/fnox/**/*.age)",
       "Read(~/.config/fnox/age.txt)",
+      "Edit(~/.local/share/dotfiles-v2/trusted/**)",
+      "Edit(~/.local/bin/dotfiles-sanctioned)",
       "Bash(fnox exec *)",
       "Bash(fnox get *)",
       "Bash(fnox export *)",
@@ -444,5 +437,18 @@
       "Bash(gh secret*)",
       "Bash(herdr-app *--no-verify*)"
     ]
+  },
+  "autoCompactEnabled": true,
+  "fastMode": false,
+  "skipAutoPermissionPrompt": true,
+  "skipDangerousModePermissionPrompt": true,
+  "skipWorkflowUsageWarning": true,
+  "subagentStatusLine": {
+    "type": "command",
+    "command": "$HOME/.claude/subagent-statusline.sh"
+  },
+  "workflowSizeGuideline": "medium",
+  "worktree": {
+    "baseRef": "fresh"
   }
 }

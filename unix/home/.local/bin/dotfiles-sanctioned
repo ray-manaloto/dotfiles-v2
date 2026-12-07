@@ -1,0 +1,484 @@
+#!/usr/bin/python3 -IB
+"""Run a sanctioned task from a pinned, verified copy of origin/main, never from the caller's worktree.
+
+The managed Claude permissions let agents run `pr:ship`, `pr:finish`, `proof:publish`, `release:tag`,
+`gh:dispatch`, `gh:reply`, `agents:launch` (docs/agent-streams.md) and `pr:reship` (docs/shipping/reship.md) without a prompt. `mise run <task>`
+resolves the task, its Python library and its allowlist assets from the caller's own working copy, so an agent that edits them widens what runs prompt-free. The
+allow rules therefore name THIS file by absolute path (`~/.local/bin/dotfiles-sanctioned`, a managed link to
+the main checkout, never a worktree) and this launcher:
+
+1. fetches `main` from the pinned GitHub URL into its own bare repository (global and system git config
+   disabled, so no `url.insteadOf` or `.git/config` of any worktree can redirect it) and fails closed when
+   the fetch fails;
+2. materialises that commit once under `~/.local/share/dotfiles-v2/trusted/exports/<sha>` (read-only, built
+   under a lock, then renamed into place);
+3. verifies on every run that the export is byte-for-byte that commit (file set, executable bits, blob ids,
+   symlink targets) and refuses when anything is added, removed or edited;
+4. execs `mise -C <export> run <task>` with a rebuilt environment: a fixed PATH with no shim, the caller's
+   worktree config hidden from every `mise` the task starts (MISE_IGNORED_CONFIG_PATHS), and the caller's
+   PYTHONPATH, BASH_ENV, GIT_*, MISE_* (except MISE_YES), DOTFILES_* internals and MISE_PROJECT_ROOT dropped.
+   Every nested `mise run` in the code the export runs names its root explicitly (`mise -C <root> run`, hk step
+   sanctioned-pinned-mise), so it resolves from the export by construction; no PATH shim rewrites it.
+
+The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
+DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
+
+Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch> [task args...]
+`--slot` runs pr:ship or pr:finish under the export's `gate:slot`, whose payload is the same pinned
+`<mise> -C <export> run <task>`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+PINNED_URL = "https://github.com/ray-manaloto/dotfiles-v2.git"
+PINNED_BRANCH = "main"
+TASKS = frozenset(
+    {
+        "pr:ship",
+        "pr:finish",
+        "proof:publish",
+        "release:tag",
+        "gh:dispatch",
+        "gh:reply",
+        "agents:launch",
+        "pr:reship",
+    }
+)
+SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
+EX_REFUSED = 2
+KEEP_EXPORTS = 3
+PRUNE_MIN_AGE = 24 * 3600
+FETCH_TIMEOUT = 180
+GIT_CANDIDATES = ("/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git")
+MISE_CANDIDATES = ("/usr/local/bin/mise", "{home}/.local/bin/mise")
+SYSTEM_PATH = (
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+)
+ENV_EXACT = frozenset(
+    {
+        "USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "SHELL", "COLORTERM", "NO_COLOR", "CI",
+        "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "MISE_YES", "PLAN_ID",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+        "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY", "SSL_CERT_FILE", "DOTFILES_TS_PROXY_PORT",
+        "HC_TERMINAL_ID", "HERDR_TERMINAL",
+    }
+)  # fmt: skip
+ENV_PREFIX = ("LC_",)
+GUEST_MISE_DATA = "/opt/mise"
+# Shared locks on the exports a launched task still uses; the open file stays held across `execve` for as long as
+# the task (or any child, including a daemon it leaves behind) lives, so `_prune` can tell a live export from a
+# stale one. A lingering holder only delays pruning that export; it never lets one be removed early.
+_HELD: list[int] = []
+HEX40 = re.compile(r"[0-9a-f]{40}")
+
+
+# A named tuple: /usr/bin/python3 is 3.9, where `except A, B:` (3.14 syntax, which ruff may rewrite to) is a SyntaxError.
+RUN_ERRORS = (OSError, subprocess.SubprocessError)
+
+
+class Refused(Exception):
+    """A request the launcher will not perform; the message names the rule."""
+
+
+def home_dir() -> Path:
+    """The account's home from the passwd database, never from $HOME (the caller controls that)."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def state_dir(home: Path | None = None) -> Path:
+    return (home or home_dir()) / ".local/share/dotfiles-v2/trusted"
+
+
+def _first_executable(candidates: Sequence[str], home: Path, what: str) -> str:
+    for template in candidates:
+        path = template.format(home=home)
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    raise Refused(f"no {what} at any pinned location ({', '.join(candidates)})")
+
+
+def git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """A git environment that reads no user, system or worktree configuration."""
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home_dir()),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ATTR_NOSYSTEM": "1",
+        "LC_ALL": "C",
+    }
+    for key in ENV_EXACT & {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy",
+                            "https_proxy", "all_proxy", "no_proxy"}:  # fmt: skip
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env.update(extra or {})
+    return env
+
+
+def run_git(git: str, repo: Path, args: Sequence[str], *, extra_env: dict[str, str] | None = None,
+            timeout: int = 60) -> bytes:  # fmt: skip
+    try:
+        proc = subprocess.run(
+            [git, "--git-dir", str(repo), *args],
+            capture_output=True,
+            check=False,
+            env=git_env(extra_env),
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+    except RUN_ERRORS as exc:
+        raise Refused(f"git {args[0]} did not run: {exc}") from exc
+    if proc.returncode != 0:
+        tail = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+        raise Refused(f"git {args[0]} failed ({proc.returncode}): {tail}")
+    return proc.stdout
+
+
+def fetch_pinned(git: str, repo: Path, url: str) -> str:
+    """Fetch the pinned branch and return its commit; any failure refuses (fail closed, no stale fallback)."""
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run([git, "init", "--bare", "--quiet", "--template=", str(repo)], check=True, capture_output=True,
+                       env=git_env(), stdin=subprocess.DEVNULL, timeout=60)  # fmt: skip
+    except RUN_ERRORS as exc:
+        raise Refused(f"git init failed: {exc}") from exc
+    refspec = f"+refs/heads/{PINNED_BRANCH}:refs/pinned/{PINNED_BRANCH}"
+    run_git(
+        git,
+        repo,
+        ["fetch", "--quiet", "--no-tags", "--depth=1", url, refspec],
+        timeout=FETCH_TIMEOUT,
+    )
+    sha = (
+        run_git(
+            git,
+            repo,
+            ["rev-parse", "--verify", f"refs/pinned/{PINNED_BRANCH}^{{commit}}"],
+        )
+        .decode()
+        .strip()
+    )
+    if not HEX40.fullmatch(sha):
+        raise Refused(f"fetched ref is not a 40-hex sha: {sha!r}")
+    return sha
+
+
+def _expected_tree(git: str, repo: Path, sha: str) -> dict[str, tuple[str, str]]:
+    """path -> (mode, blob id) for every file and symlink in the commit (submodule entries are not content)."""
+    if (
+        run_git(git, repo, ["rev-parse", "--show-object-format"]).decode().strip()
+        != "sha1"
+    ):
+        raise Refused("only sha1 object-format repositories can be verified")
+    raw = run_git(git, repo, ["ls-tree", "-r", "-z", "--full-tree", sha], timeout=120)
+    out: dict[str, tuple[str, str]] = {}
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        meta, _, path = entry.partition(b"\t")
+        mode, kind, blob = meta.decode().split(" ")
+        if kind == "blob":
+            out[path.decode("utf-8", "surrogateescape")] = (mode, blob)
+    return out
+
+
+def _blob_id(path: Path, is_link: bool) -> str:
+    data = (
+        os.readlink(path).encode("utf-8", "surrogateescape")
+        if is_link
+        else path.read_bytes()
+    )
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def verify_export(git: str, repo: Path, sha: str, export: Path) -> None:
+    """Refuse unless `export` is exactly the commit: same files, executable bits, blob ids and symlink targets."""
+    expected = _expected_tree(git, repo, sha)
+    seen: dict[str, tuple[str, str]] = {}
+    for dirpath, dirnames, filenames in os.walk(export, followlinks=False):
+        for name in list(dirnames):
+            full = Path(dirpath) / name
+            if full.is_symlink():
+                dirnames.remove(name)
+                filenames.append(name)
+        for name in filenames:
+            full = Path(dirpath) / name
+            rel = str(full.relative_to(export))
+            info = full.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                seen[rel] = ("120000", _blob_id(full, True))
+            elif stat.S_ISREG(info.st_mode):
+                mode = "100755" if info.st_mode & 0o111 else "100644"
+                seen[rel] = (mode, _blob_id(full, False))
+            else:
+                seen[rel] = ("special", "")
+    extra = sorted(set(seen) - set(expected))
+    missing = sorted(set(expected) - set(seen))
+    changed = sorted(p for p in set(seen) & set(expected) if seen[p] != expected[p])
+    if extra or missing or changed:
+        parts = []
+        for label, items in (
+            ("added", extra),
+            ("missing", missing),
+            ("edited", changed),
+        ):
+            if items:
+                parts.append(
+                    f"{label}: {', '.join(items[:5])}{' ...' if len(items) > 5 else ''}"
+                )
+        raise Refused(
+            f"trusted copy {export} is not commit {sha[:12]} ({'; '.join(parts)}); "
+            "it is never repaired in place. Ask the owner to remove that directory so it is exported again"
+        )
+
+
+def _lock(state: Path):
+    state.mkdir(parents=True, exist_ok=True)
+    handle = open(state / ".lock", "a+")  # noqa: SIM115 - held for the caller's critical section
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+def _writable(root: Path) -> None:
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        os.chmod(dirpath, 0o755)
+        for name in filenames:
+            full = Path(dirpath) / name
+            if not full.is_symlink():
+                os.chmod(full, 0o644 | (full.stat().st_mode & 0o111))
+
+
+def _read_only(root: Path) -> None:
+    for dirpath, _dirnames, filenames in os.walk(
+        root, topdown=False, followlinks=False
+    ):
+        for name in filenames:
+            full = Path(dirpath) / name
+            if not full.is_symlink():
+                os.chmod(full, full.stat().st_mode & ~0o222)
+        os.chmod(dirpath, 0o555)
+
+
+def _hold_export(state: Path, sha: str) -> int:
+    """Take a shared flock on the export's lock file and keep it open (inherited by the task) until the process ends."""
+    locks = state / "locks"
+    try:
+        locks.mkdir(parents=True, exist_ok=True)
+        fd = os.open(locks / sha, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        os.set_inheritable(fd, True)
+    except OSError as exc:
+        raise Refused(f"cannot hold export {sha[:12]}: {exc}") from exc
+    _HELD.append(fd)
+    return fd
+
+
+def release_held() -> None:
+    while _HELD:
+        os.close(_HELD.pop())
+
+
+def _prune(exports: Path, keep: Path) -> None:
+    now = time.time()
+    locks = exports.parent / "locks"
+    others = sorted(
+        (p for p in exports.iterdir() if p != keep and not p.name.startswith(".")),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for stale in others[KEEP_EXPORTS - 1 :]:
+        if now - stale.stat().st_mtime < PRUNE_MIN_AGE:
+            continue  # may still serve a long-running task
+        lock_path = locks / stale.name
+        lock_fd = None
+        if lock_path.exists():
+            lock_fd = os.open(lock_path, os.O_RDWR)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(lock_fd)
+                continue  # a running task still holds this export
+        try:
+            _writable(stale)
+            shutil.rmtree(stale, ignore_errors=True)
+            lock_path.unlink(missing_ok=True)
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
+
+
+def trusted_export(
+    url: str | None = None, home: Path | None = None, *, hold: bool = False
+) -> tuple[Path, str]:
+    """The verified export of the pinned branch's current commit, creating it when the branch moved.
+
+    With `hold`, a shared lock on the export is taken before the launcher lock is released and stays open for the
+    life of the process (and the task it execs), so a concurrent launcher's `_prune` never removes it."""
+    url = url or PINNED_URL
+    home = home or home_dir()
+    git = _first_executable(GIT_CANDIDATES, home, "git")
+    state = state_dir(home)
+    exports = state / "exports"
+    lock = _lock(state)
+    for old in state.glob("fetch-*"):
+        with contextlib.suppress(OSError):
+            if time.time() - old.stat().st_mtime > 600:
+                _writable(old)
+                shutil.rmtree(old, ignore_errors=True)
+    scratch = Path(tempfile.mkdtemp(prefix="fetch-", dir=state))
+    repo = scratch / "repo.git"
+    try:
+        sha = fetch_pinned(git, repo, url)
+        export = exports / sha
+        if not export.exists():
+            exports.mkdir(parents=True, exist_ok=True)
+            staging = exports / f".staging-{os.getpid()}"
+            if staging.exists():
+                _writable(staging)
+                shutil.rmtree(staging)
+            staging.mkdir()
+            index = staging.parent / f".index-{os.getpid()}"
+            try:
+                run_git(
+                    git,
+                    repo,
+                    ["read-tree", sha],
+                    extra_env={"GIT_INDEX_FILE": str(index)},
+                )
+                run_git(git, repo, ["checkout-index", "--all", f"--prefix={staging}/"], timeout=300,
+                        extra_env={"GIT_INDEX_FILE": str(index), "GIT_WORK_TREE": str(staging)})  # fmt: skip
+            finally:
+                index.unlink(missing_ok=True)
+            try:
+                verify_export(git, repo, sha, staging)
+            except Refused:
+                _writable(staging)
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            _read_only(staging)
+            os.rename(staging, export)
+            _prune(exports, export)
+        verify_export(git, repo, sha, export)
+        if hold:
+            _hold_export(state, sha)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        lock.close()
+    return export, sha
+
+
+def caller_dir(git: str) -> Path:
+    """The caller's git top level (its worktree), else its working directory. It is data, never code."""
+    cwd = Path.cwd()
+    try:
+        proc = subprocess.run([git, "rev-parse", "--show-toplevel"], capture_output=True, check=False,
+                              env=git_env(), stdin=subprocess.DEVNULL, timeout=30, cwd=cwd)  # fmt: skip
+    except RUN_ERRORS:
+        return cwd
+    top = proc.stdout.decode("utf-8", "replace").strip()
+    return Path(top) if proc.returncode == 0 and top else cwd
+
+
+def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[str, str]:
+    """The environment the trusted task sees: an allowlist of the caller's values plus pinned launcher values."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k in ENV_EXACT or k.startswith(ENV_PREFIX)
+    }
+    path = [
+        str(Path(real_mise).parent),
+        f"{home}/.local/bin",
+        *SYSTEM_PATH,
+        f"{home}/.local/share/mise/shims",
+    ]
+    if Path(GUEST_MISE_DATA, "installs").is_dir():
+        # A dotfiles guest installs its tools under a fixed root-owned directory; select it by its layout, never from
+        # the caller's MISE_DATA_DIR.
+        env["MISE_DATA_DIR"] = GUEST_MISE_DATA
+        env["MISE_CACHE_DIR"] = f"{GUEST_MISE_DATA}/cache"
+    if not export.is_relative_to(caller):
+        env["MISE_IGNORED_CONFIG_PATHS"] = str(caller)
+    env.update(
+        {
+            "HOME": str(home),
+            "PATH": ":".join(dict.fromkeys(path)),
+            "DOTFILES_TRUSTED_ROOT": str(export),
+            "DOTFILES_CALLER_DIR": str(caller),
+            "MISE_TRUSTED_CONFIG_PATHS": str(export),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+    return env
+
+
+def build_argv(
+    real_mise: str, export: Path, task: str, rest: Sequence[str], slot: bool
+) -> list[str]:
+    pinned = [real_mise, "-C", str(export), "run"]
+    if slot:
+        return [*pinned, "gate:slot", "--", *pinned, task, *rest]
+    return [*pinned, task, *rest]
+
+
+def parse(args: Sequence[str]) -> tuple[str, list[str], bool]:
+    slot = False
+    rest = list(args)
+    if rest and rest[0] == "--slot":
+        slot = True
+        rest = rest[1:]
+    if not rest or rest[0] not in TASKS:
+        raise Refused(
+            f"usage: dotfiles-sanctioned [--slot] <{'|'.join(sorted(TASKS))}> [args...]"
+        )
+    task, rest = rest[0], rest[1:]
+    if slot and task not in SLOT_TASKS:
+        raise Refused(f"--slot applies only to {', '.join(sorted(SLOT_TASKS))}")
+    if ":::" in rest:
+        raise Refused("`:::` would chain other tasks onto a sanctioned one")
+    return task, rest, slot
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        task, rest, slot = parse(sys.argv[1:] if argv is None else argv)
+        home = home_dir()
+        real_mise = _first_executable(MISE_CANDIDATES, home, "standalone mise")
+        git = _first_executable(GIT_CANDIDATES, home, "git")
+        caller = caller_dir(git)
+        export, _sha = trusted_export(home=home, hold=True)
+        env = build_env(export, real_mise, caller, home)
+        command = build_argv(real_mise, export, task, rest, slot)
+    except Refused as exc:
+        sys.stderr.write(f"dotfiles-sanctioned: refused: {exc}\n")
+        return EX_REFUSED
+    os.chdir(caller)
+    os.execve(real_mise, command, env)
+    return 1  # pragma: no cover - execve does not return
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

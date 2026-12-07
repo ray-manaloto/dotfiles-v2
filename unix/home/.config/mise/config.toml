@@ -59,7 +59,7 @@ fzf = "0.75.0"
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
 "github:openai/openai-cli" = { version = "1.60.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
-"github:ray-manaloto/shipkit" = { version = "0.1.5", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "0.1.6", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.1"
 hadolint = "2.15.1"
@@ -271,12 +271,16 @@ exclude = ["*"]
 
 [dotfiles]
 "~/.claude.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
+# Claude-only MCP keys: the user-wide OpenWiki server (mcp-policy.json `keep`) and the transport Claude records for browse.
+"~/.claude.json/mcp-claude" = { source = "assets/claude/mcp-claude.json", merge = true, permissions = "0600" }
+"~/.claude.json/global-config-common" = { source = "assets/claude/global-config-common.json", merge = true, permissions = "0600" }
 "~/.gemini/config/mcp_config.json/browse" = { source = "assets/claude/mcp-browse.json", merge = true, permissions = "0600" }
 "~/.hermes/config.yaml/browse" = { source = "assets/hermes/mcp-browse.yaml", merge = true, permissions = "0600" }
 "~/.agents/AGENTS.md" = { main_checkout = true }
 "~/.agents/review-standards.md" = { main_checkout = true }
 "~/.config/agent-secrets/bin/claude" = { main_checkout = true }
 "~/.config/agent-secrets/bin/gh" = { main_checkout = true }
+"~/.config/agent-secrets/bin/pinact" = { main_checkout = true }
 "~/.config/agent-secrets/env.sh" = { main_checkout = true }
 "~/.config/dcg/config.toml" = { main_checkout = true }
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
@@ -316,6 +320,7 @@ exclude = ["*"]
 # Mac-only mods; VM, containers and pc: cap 20 and where-line alone (D86).
 "~/.claude/settings.json/env-common" = { source = "assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
+"~/.claude/subagent-statusline.sh" = { main_checkout = true }
 "~/.codex/AGENTS.md" = { source = "assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
 ] }
@@ -403,6 +408,7 @@ exclude = ["*"]
 "~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
 "~/.local/bin/agy-statusline" = { main_checkout = true }
 "~/.local/bin/claude-where" = { main_checkout = true }
+"~/.local/bin/dotfiles-sanctioned" = { main_checkout = true }
 "~/.local/bin/shipkit-land-gh" = { main_checkout = true }
 "~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
 "~/.local/bin/vb" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }
@@ -629,6 +635,12 @@ run = '"$(mise -C "$HOME" which python)" -I -B "${MISE_CONFIG_DIR:-$HOME/.config
 hint = "Fix the file each diagnostic names. Servers need an approved decision in unix/home/.config/mise/assets/mcp-policy.json; never pin plugins or versions, disable hooks, or commit literal credentials. In checkouts owned by another GitHub owner, unlisted or denied MCP servers only warn; owners are PROJECT_HARNESS_OWNED_OWNERS (comma list, default ray-manaloto) and a repo with no remote counts as yours. Rules: unix/home/.config/mise/lib/project_harness_overrides.py."
 timeout = "30s"
 
+[doctor.checks.harness-config-drift]
+description = "Every governed key in this host's live harness config (assets/harness-config.json) is rendered from the repo or allowlisted as harness-written state; live edits are drift"
+run = "mise -C ~ run --skip-tools harness:config-drift"
+hint = "Render the key from a merge fragment under unix/home/.config/mise/assets and run `mise dot apply`, or allowlist harness-written state in assets/harness-config.json with a cited reason. Keys deleted from a fragment stay live (mise merge never removes keys). Details: docs/harness-config.md and `mise run doctor:explain harness-config-drift`."
+timeout = "2m"
+
 [doctor.checks.gh-ssh]
 description = "SSH to GitHub authenticates"
 os = "macos"
@@ -651,6 +663,14 @@ description = "In containers, mise's fallback data dir is empty and read-only"
 os = "linux"
 run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
 hint = "Something ran mise without MISE_DATA_DIR (/opt/mise) and started a second toolset in ~/.local/share/mise, or the dir lost its 0555 mode. Rename the whole dir aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`), then rerun `mise bootstrap` for the container; the repowise plugin MCP server must stay disabled (assets/codex/config-container.toml)."
+
+# Guests only (a mounted agent-secrets folder): the leak-gate patterns agents:secrets-write delivers are linked where
+# tools read them. Checks the link target, mode and size; never reads or prints the patterns.
+[doctor.checks.agent-private-patterns]
+description = "In guests, ~/.config/agents/private-patterns.txt links to the delivered private-patterns, mode 600 and nonempty"
+run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; do [ -d "$d" ] || continue; p="$HOME/.config/agents/private-patterns.txt"; m="$(stat -L -c %a "$p" 2>/dev/null || stat -L -f %Lp "$p" 2>/dev/null)"; if [ -L "$p" ] && [ "$(readlink "$p")" = "$d/private-patterns" ] && [ -s "$p" ] && [ "$m" = 600 ]; then exit 0; fi; echo "agent-private-patterns: ~/.config/agents/private-patterns.txt is not a nonempty mode-600 link to $d/private-patterns (mode ${m:-missing})" >&2; exit 1; done'''
+hint = "On the host serving this guest, run `mise run agents:secrets-write --only <guest> --force` (PRIVATE_PATTERNS_TXT in Doppler agent-containers/prd), then, in a container, run container:sync (it creates the link and replaces a stale one; move aside a regular file at that path first); in the VM, move aside any other file or link at that path and open a new shell (env.sh creates a missing link only)."
+timeout = "15s"
 
 [settings]
 # mise is pinned (Renovate, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.

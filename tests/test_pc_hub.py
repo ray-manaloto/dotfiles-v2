@@ -246,7 +246,7 @@ def test_render_env_systemd_and_launchd_plists() -> None:
     ollama_unit = units["dev.mise.ollama-hub.service"]
     assert "Environment=OLLAMA_HOST=127.0.0.1:11434" in ollama_unit
     assert "Environment=OLLAMA_NO_CLOUD=1" in ollama_unit
-    assert "ExecStart=/home/dev/.local/bin/ollama serve" in ollama_unit
+    assert "ExecStart=/home/dev/.local/share/mise/shims/ollama serve" in ollama_unit
     assert (
         f"Description=dotfiles-v2 Ollama v{OLLAMA_VERSION} local embeddings server"
         in ollama_unit
@@ -695,21 +695,16 @@ def test_hub_up_script_invariants() -> None:
     assert 'mv -f "${key_priv}.pub" "${key_pub}"' in up_text
     assert 'rm -f "${key_priv}" "${key_priv}.pub" "${key_pub}"' in up_text
 
-    # pc host lacks ~/.config/mise/config.toml, so hub:up owns the AgentsView pin/link.
-    # It identifies a stale AgentsView executable by its version, rejects an unrelated executable,
-    # and verifies the service path resolves to the pinned mise install before service restart.
+    # ~/.local/bin/agentsview and ~/.local/bin/vb are [dotfiles]-managed wrappers (sole writer: mise dot
+    # apply). hub:up installs and verifies the pinned AgentsView binary but never links over the wrapper.
     assert 'av_ver="0.49.1"' in up_text
-    assert "if [[ -e ${av_bin} ]]; then" in up_text
-    assert "refusing to replace non-executable entry at ${av_bin}" in up_text
-    assert '"${av_bin}" version </dev/null' in up_text
-    assert "refusing to replace unrecognized executable at ${av_bin}" in up_text
-    assert (
-        "if [[ ${av_current_ver} != ${av_ver} || ${av_current} != ${av_expected} ]]; then"
-        in up_text
-    )
-    assert 'ln -sfn "${av_dir}/agentsview" "${av_bin}"' in up_text
-    assert "if [[ ${av_actual} != ${av_expected} ]] ||" in up_text
-    assert up_text.index("if [[ ${av_actual} != ${av_expected} ]] ||") < up_text.index(
+    assert 'av_out="$("${av_bin}" version </dev/null' in up_text
+    assert "does not resolve to the pinned agentsview ${av_ver}" in up_text
+    assert "if [[ ! -x ${av_bin} ]]; then" in up_text
+    assert "run mise run pc:sync first" in up_text
+    assert 'ln -sfn "${av_dir}/agentsview"' not in up_text
+    assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' not in up_text
+    assert up_text.index("if [[ ! -x ${av_bin} ]]; then") < up_text.index(
         "systemctl --user restart dev.mise.vercel-board.service dev.mise.agentsview-hub.service"
     )
     assert (
@@ -720,14 +715,17 @@ def test_hub_up_script_invariants() -> None:
         'mise -C "${REMOTE_HOME}" install "github:DeusData/codebase-memory-mcp[asset_pattern=codebase-memory-mcp-linux-amd64-portable.tar.gz]@${cbm_ver}"'
         in up_text
     )
-    assert (
-        'install -m 0755 "${cbm_dir}/codebase-memory-mcp" "${cbm_bin}.new"' in up_text
-    )
+    # Nothing hub-owned lands in ~/.local/bin for tools the global mise config also declares: a copy or
+    # link there shadows the mise shim and fails mise-doctor-clean.
+    assert 'install -m 0755 "${cbm_dir}/codebase-memory-mcp"' not in up_text
     assert 'ln -sfn "${cbm_dir}/codebase-memory-mcp"' not in up_text
-    assert '"not a dynamic|statically linked" <<<"${cbm_ldd}"' in up_text
-    assert 'cbm_ldd="$(ldd "${cbm_bin}" 2>&1 || true)"' in up_text
-    assert 'cbm_out="$( ("${cbm_bin}" --version) 2>/dev/null || true)"' in up_text
-    assert 'grep -Fq "${cbm_ver}" <<<"${cbm_out}"; then' in up_text
+    assert 'ln -sfn "${ollama_dir}/bin/ollama"' not in up_text
+    assert '--ollama-bin "${ollama_bin}"' in up_text
+    assert (
+        'cbm_out="$( ("${cbm_dir}/codebase-memory-mcp" --version) 2>/dev/null || true)"'
+        in up_text
+    )
+    assert 'grep -Fq "${cbm_ver}" <<<"${cbm_out}"' in up_text
     assert (
         'mise -C "${REMOTE_HOME}" where "github:DeusData/codebase-memory-mcp@${cbm_ver}"'
         in up_text
@@ -743,7 +741,7 @@ def test_hub_up_script_invariants() -> None:
         'npm install --no-audit --no-fund --prefix "${board_prefix}" '
         f'"@vercel/board@{board_version}"' in up_text
     )
-    assert 'ln -sfn "${vb_bin}" "${REMOTE_HOME}/.local/bin/vb"' in up_text
+    assert 'ln -sfn "${vb_bin}"' not in up_text
     assert 'mise -C "${REMOTE_HOME}" where "npm:@vercel/board@' not in up_text
     assert (
         'if [[ -x "$HOME/.local/bin/agentsview" ]]; then printf "%s/.local/bin/agentsview" "$HOME";'

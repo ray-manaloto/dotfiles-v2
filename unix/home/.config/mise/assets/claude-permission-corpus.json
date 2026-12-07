@@ -154,32 +154,53 @@
       "verdict": "allow"
     },
     {
-      "command": "mise run pr:ship --title \"docs: how a push is gated\"",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title \"docs: how a push is gated\"",
       "verdict": "allow"
     },
     {
-      "command": "mise run gate:slot -- mise run pr:ship --title x",
+      "command": "~/.local/bin/dotfiles-sanctioned --slot pr:ship --title x",
       "verdict": "allow"
     },
     {
-      "command": "mise run pr:finish --pr 5 --sha abc1234",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:finish --pr 5 --sha abc1234",
       "verdict": "allow"
     },
     {
-      "command": "mise run proof:publish --worktree /x --branch g17-proof",
+      "command": "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /x --branch g17-proof",
       "verdict": "allow"
     },
     {
-      "command": "mise run release:tag --repo shipkit --tag v0.1.6",
+      "command": "~/.local/bin/dotfiles-sanctioned release:tag --repo shipkit --tag v0.1.6",
       "verdict": "allow"
     },
     {
-      "command": "mise run gh:dispatch --workflow openai-pr-review.yml -f pr_number=564",
+      "command": "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564",
       "verdict": "allow"
     },
     {
-      "command": "MISE_YES=1 mise run gh:dispatch --workflow ci.yml --ref main -f block_snapshot=true",
+      "command": "~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow ci.yml --ref main -f block_snapshot=true",
       "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:reply --pr 564 --comment-id 4813459899 --body-file /tmp/reply.md",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned gh:reply --issue 564 --body-file /tmp/reply.md",
+      "verdict": "allow"
+    },
+    {
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/pulls/564/comments/4813459899/replies -f body=hi",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh api repos/ray-manaloto/dotfiles-v2/issues/564/comments -f body=hi",
+      "verdict": "ask"
+    },
+    {
+      "command": "gh issue comment 564 --body hi",
+      "verdict": "free",
+      "reason": "No allow rule names `gh issue comment`, so it prompts; agents use the pinned gh:reply task instead."
     },
     {
       "command": "gh workflow run openai-pr-review.yml -f pr_number=564",
@@ -191,7 +212,38 @@
     },
     {
       "command": "herdr-app do tab.new --space 1 --name t --folder /x",
+      "verdict": "free",
+      "reason": "No rule allows herdr tab.new directly (owner decision 2026-12-06: sanctioned form, drop the tab.new allow); agent tabs open through dotfiles-sanctioned agents:launch."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake",
       "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned agents:launch --dry-run fix-flake",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned pr:reship ../dotfiles-v2-vm-rc",
+      "verdict": "allow"
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned pr:reship ../dotfiles-v2-vm-rc --dry-run",
+      "verdict": "allow"
+    },
+    {
+      "command": "mise run pr:reship ../dotfiles-v2-vm-rc",
+      "verdict": "free",
+      "reason": "The worktree-resolved form runs the caller's own copy of the task, so it is never allowed; only the pinned launcher form is."
+    },
+    {
+      "command": "mise run agents:launch fix-flake",
+      "verdict": "free",
+      "reason": "The worktree-resolved form runs the caller's own copy of the task, so it is never allowed; only the pinned launcher form is."
+    },
+    {
+      "command": "~/.local/bin/dotfiles-sanctioned agents:launch fix-flake && touch /tmp/x",
+      "verdict": "free"
     },
     {
       "command": "git log --grep push",
@@ -402,39 +454,15 @@
       "verdict": "deny"
     },
     {
-      "command": "mise run proof:publish --worktree /x --branch a-proof ::: pc:other",
+      "command": "~/.local/bin/dotfiles-sanctioned proof:publish --worktree /x --branch a-proof ::: pc:other",
       "verdict": "ask"
     },
     {
-      "command": "mise run pr:ship --title x ::: run foo",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title x ::: run foo",
       "verdict": "ask"
     },
     {
-      "command": "mise run ship",
-      "verdict": "allow"
-    },
-    {
-      "command": "mise run ship --title \"feat: guest ship route\"",
-      "verdict": "allow"
-    },
-    {
-      "command": "MISE_YES=1 mise run ship --title x",
-      "verdict": "allow"
-    },
-    {
-      "command": "mise run ship --title x ::: run foo",
-      "verdict": "ask"
-    },
-    {
-      "command": "mise run shipx",
-      "verdict": "free"
-    },
-    {
-      "command": "mise run ship && git push",
-      "verdict": "deny"
-    },
-    {
-      "command": "mise run pr:ship --help && touch probe-mixed",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --help && touch probe-mixed",
       "verdict": "free",
       "engine": "refuse",
       "reason": "An allowed segment next to an unmatched one still asks (measured with the real engine, F4): a compound command is allowed only when every segment is."
@@ -620,10 +648,6 @@
       "verdict": "allow"
     },
     {
-      "command": "MISE_YES=1 mise run gate:slot -- mise run pr:ship --title x",
-      "verdict": "allow"
-    },
-    {
       "command": "git config --get user.name",
       "verdict": "free"
     },
@@ -676,12 +700,42 @@
       "verdict": "deny"
     },
     {
-      "command": "mise run pr:ship --title \"GH_HOST=x harmless\"",
+      "command": "~/.local/bin/dotfiles-sanctioned pr:ship --title \"GH_HOST=x harmless\"",
       "verdict": "allow"
     },
     {
-      "command": "MISE_YES=1 mise run gate:slot -- mise run pr:ship --title \"gate:slot -- git x\"",
+      "command": "~/.local/bin/dotfiles-sanctioned --slot pr:ship --title \"gate:slot -- git x\"",
       "verdict": "allow"
+    },
+    {
+      "command": "mise run pr:ship --title x",
+      "verdict": "free",
+      "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
+    },
+    {
+      "command": "mise run gate:slot -- mise run pr:ship --title x",
+      "verdict": "free",
+      "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
+    },
+    {
+      "command": "MISE_YES=1 mise run gh:dispatch --workflow ci.yml",
+      "verdict": "free",
+      "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
+    },
+    {
+      "command": "MISE_YES=1 mise run gh:reply --issue 5 --body-file /tmp/reply.md",
+      "verdict": "free",
+      "reason": "The sanctioned tasks resolve their code and allowlists from the caller's worktree under `mise run`, so only the pinned dotfiles-sanctioned launcher is allowed (D93 follow-up, issue 568)."
+    },
+    {
+      "command": "/tmp/x/dotfiles-sanctioned gh:dispatch --workflow ci.yml",
+      "verdict": "free",
+      "reason": "The allow rule names the managed launcher path exactly, so a path-qualified lookalike (basename match) prompts."
+    },
+    {
+      "command": "MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship --title x",
+      "verdict": "free",
+      "reason": "A NAME=value prefix defeats the exact-path rule so it prompts; the launcher sets MISE_YES itself."
     }
   ],
   "known_gaps": [
