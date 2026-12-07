@@ -8571,7 +8571,9 @@ def check_freshness(
     if not venv_py.is_file():
         msg = "freshness: missing .venv/bin/python (run `mise deps uv`)"
         return ([msg], "") if scope == "repo" and not warn_only else ([], f"WARN {msg}")
-    lib_dir = repo_root / "unix" / "home" / ".config" / "mise" / "lib"
+    # Audit code comes from this checkout; only the policy data is read from repo_root, so a
+    # canary tree (tests/fixtures/doctor-canaries/freshness) needs no copy of the library.
+    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
     try:
         proc = subprocess.run(
             [

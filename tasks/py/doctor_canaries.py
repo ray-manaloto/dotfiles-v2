@@ -8,6 +8,8 @@ is named after a registered `[doctor.checks.<name>]` and holds:
 
 The runner executes the check's registered `run` command against `tree/` (paths beginning with
 `tasks/` resolve to the real repo scripts) and requires a non-zero exit plus the substring.
+It runs with DOTFILES_DOCTOR_SCOPE=repo, as CI (CI=true) already does: a known-bad tree is
+committed data, so a live-host or networked probe must never decide whether a canary fires.
 
 `uncovered.txt` is a ratchet: it lists registered checks with no canary yet. A registered check
 that is neither covered nor listed fails (a new check enters with its canary), and so does a
@@ -16,6 +18,7 @@ listed name that is unregistered or already covered (delete the stale line).
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 import sys
@@ -106,6 +109,7 @@ def run_canary(repo: Path, name: str, run: str, case: Path) -> str | None:
             text=True,
             timeout=TIMEOUT_SECONDS,
             check=False,
+            env={**os.environ, "DOTFILES_DOCTOR_SCOPE": "repo"},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"{name}: could not run `{run}` ({exc})"

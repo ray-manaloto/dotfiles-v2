@@ -1,0 +1,1 @@
+FAIL freshness-allowlist claude-plugin:canary@canary: ? -> ? (allowlist entry expired 2026-02-01
