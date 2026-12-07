@@ -90,6 +90,7 @@ def _run_round(
     transient_first: bool = False,
     never_deregisters: bool = False,
     sleep_cost: int = 0,
+    real_delay: str = "0",
     expected_rc: int | None = None,
 ) -> tuple[list[str], str]:
     bash = shutil.which("bash")
@@ -102,6 +103,10 @@ def _run_round(
     deletes = tmp_path / "deletes"
     script = f"""\
 set -euo pipefail
+# Bash's SECONDS follows the real clock; unset, it is a plain variable that only the faked sleep advances,
+# so the budget arithmetic cannot drift by a real second under load.
+unset SECONDS
+SECONDS=0
 EVENTS={json.dumps(str(events))}
 DELETES={json.dumps(str(deletes))}
 MAXTIMES={json.dumps(str(tmp_path / "maxtimes"))}
@@ -137,7 +142,7 @@ stat() {{ printf '0:555'; }}
 flock() {{ :; }}
 timeout() {{ shift 2; "$@"; (( ! DRAIN_EXPIRES )) || return 124; }}
 SLEEP_COST={sleep_cost}
-sleep() {{ SECONDS=$((SECONDS + SLEEP_COST)); }}
+sleep() {{ command sleep {real_delay}; SECONDS=$((SECONDS + SLEEP_COST)); }}
 owner_args() {{ OWNER_ARGS=(--label gha-slot.owner-pid=1); }}
 mapfile() {{ args=(run -d --name runner); }}
 job_args() {{ printf '%s\\n' run -d --name "$1"; }}
@@ -322,6 +327,7 @@ def test_post_drain_delete_attempts_are_capped_to_the_remaining_budget(
         drain_expires=True,
         never_deregisters=True,
         sleep_cost=30,
+        real_delay="0.4",  # real time burnt per sleep must not leak into the budget clock
         expected_rc=1,
     )
 
