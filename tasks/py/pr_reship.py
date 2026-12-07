@@ -81,8 +81,7 @@ def check(
             f"{wt['path']} has no GitHub origin ({origin.strip() or 'remote.origin.url unset'})"
         ], {}
     prs = ss.open_prs(runner, origin)
-    merged = ss.merged_heads(runner, origin)
-    if prs is None or merged is None:
+    if prs is None:
         return [
             "cannot list open PRs (`gh pr list` failed); retry when GitHub answers"
         ], {}
@@ -96,7 +95,11 @@ def check(
             "--git-common-dir",
         ]
     )
-    receipts = ss.load_receipts(Path(common.strip())) if code == 0 else {}
+    receipts = ss.load_receipts(Path(common.strip())) if code == 0 else None
+    if receipts is None:
+        return [
+            f"cannot read the review receipts ({ss.RECEIPT_FILENAME} in the git common dir)"
+        ], {}
     if (
         runner(
             ["git", "-C", wt["path"], "rev-parse", "--verify", "--quiet", ss.BASE_REF]
@@ -104,7 +107,9 @@ def check(
         != 0
     ):
         return [f"{ss.BASE_REF} is missing; run `git fetch origin main` first"], {}
-    facts = ss.worktree_facts(runner, wt, receipts, prs, merged)
+    facts = ss.worktree_facts(runner, wt, receipts, prs, origin.strip())
+    if facts["error"]:
+        return [f"cannot read {wt['path']}: {facts['error']}"], facts
     head, pr = facts["head"][:8], facts["pr"]
     if not pr and not plan_id(Path(wt["path"])):
         reasons.append(
@@ -177,7 +182,7 @@ def exec_env(base: dict, worktree: str, head: str = "") -> dict:
         env["DOTFILES_RESHIP_HEAD"] = head
     hidden = [p for p in env.get("MISE_IGNORED_CONFIG_PATHS", "").split(":") if p]
     if not REPO.resolve().is_relative_to(Path(worktree).resolve()):
-        hidden.append(worktree)
+        hidden += [worktree, os.path.realpath(worktree)]
     if hidden:
         env["MISE_IGNORED_CONFIG_PATHS"] = ":".join(dict.fromkeys(hidden))
     pinned = plan_id(Path(worktree))

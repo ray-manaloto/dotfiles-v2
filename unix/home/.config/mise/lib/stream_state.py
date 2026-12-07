@@ -31,7 +31,7 @@ from pathlib import Path
 
 STATES = ("launched", "staged", "queued", "finished-unshipped", "none")
 FINISHED_WAIT_SECONDS = 3600
-MERGED_LIMIT = 200
+MERGED_LIMIT = 100  # merged PRs of one branch into main; a full page answers "unknown"
 PR_LIMIT = (
     1000  # a full page means the list may be truncated: open_prs then answers "unknown"
 )
@@ -40,7 +40,7 @@ RECEIPT_FILENAME = "agy-code-review-receipt.json"
 GATE_RECEIPT = "dotfiles-local-gates-v2"
 BASE_REF = "refs/remotes/origin/main"
 GH_REPO = re.compile(
-    r"github\.com[:/]+(?P<repo>[A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$"
+    r"(?:^|[/@])github\.com[:/]+(?P<repo>[A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$"
 )
 ROSTER_ENV = "DOTFILES_ROSTER"
 
@@ -104,14 +104,17 @@ def worktrees(porcelain: str) -> list[dict]:
     return out
 
 
-def load_receipts(common_dir: Path) -> dict:
-    """The Stage 1/2 receipts shared by every worktree through the git common dir (read-only, never locked)."""
+def load_receipts(common_dir: Path) -> dict | None:
+    """The Stage 1/2 receipts shared by every worktree through the git common dir (read-only, never locked). {} when
+    no receipt was ever recorded; None when the store cannot be read or parsed (the state is then unknown)."""
     try:
         raw = json.loads((common_dir / RECEIPT_FILENAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        return None
     receipts = raw.get("receipts") if isinstance(raw, dict) else None
-    return receipts if isinstance(receipts, dict) else {}
+    return receipts if isinstance(receipts, dict) else None
 
 
 def _int(value: object) -> int:
@@ -153,7 +156,11 @@ def stage_receipts(
     recorded = _int(entry.get("recorded_at_unix_ns"))
     ver = entry.get("verification")
     ver = ver if isinstance(ver, dict) else {}
-    verified = _int(ver.get("verified_at_unix_ns"))
+    verified = (
+        _int(ver.get("verified_at_unix_ns"))
+        if ver.get("verified_at") and isinstance(ver.get("verified_at"), str)
+        else 0
+    )
     commands = ver.get("commands")
     proof = ver.get("proof")
     stage2 = (
@@ -168,7 +175,9 @@ def stage_receipts(
     return stage1, stage2, max(recorded, verified)
 
 
-def _pr_rows(runner: Runner, origin: str, state: str, limit: int) -> list | None:
+def _pr_rows(
+    runner: Runner, origin: str, state: str, limit: int, extra: Sequence[str] = ()
+) -> list | None:
     """Same-repository PR rows (forks dropped) in `state`, or None when gh fails or the page may be truncated."""
     match = GH_REPO.search(origin.strip())
     if not match:
@@ -184,6 +193,7 @@ def _pr_rows(runner: Runner, origin: str, state: str, limit: int) -> list | None
             state,
             "--limit",
             str(limit),
+            *extra,
             "--json",
             "number,headRefName,headRefOid,isCrossRepository",
         ]
@@ -192,7 +202,7 @@ def _pr_rows(runner: Runner, origin: str, state: str, limit: int) -> list | None
         rows = json.loads(out) if code == 0 else None
     except ValueError:
         rows = None
-    if not isinstance(rows, list) or (state == "open" and len(rows) >= limit):
+    if not isinstance(rows, list) or len(rows) >= limit:
         return None
     return [r for r in rows if isinstance(r, dict) and not r.get("isCrossRepository")]
 
@@ -215,11 +225,18 @@ def open_prs(runner: Runner, origin: str) -> dict | None:
     return out
 
 
-def merged_heads(runner: Runner, origin: str) -> set | None:
-    """Head shas of the most recently merged same-repository PRs: merged work whose base ref is not fetched yet is
-    shipped, not finished-unshipped. None when gh fails."""
-    rows = _pr_rows(runner, origin, "merged", MERGED_LIMIT)
-    return None if rows is None else {str(r.get("headRefOid") or "") for r in rows}
+def merged_into_main(
+    runner: Runner, origin: str, branch: str, head: str
+) -> bool | None:
+    """Whether a same-repository PR from `branch` with head `head` was merged into main (a squash or rebase merge never
+    puts the head on origin/main). Asked per branch, so no global page truncates it; None when gh fails or the
+    branch's page is full. A PR merged into another branch (a stacked parent) is not shipped."""
+    rows = _pr_rows(
+        runner, origin, "merged", MERGED_LIMIT, ("--head", branch, "--base", "main")
+    )
+    if rows is None:
+        return None
+    return any(str(r.get("headRefOid") or "") == head for r in rows)
 
 
 def worktree_facts(
@@ -227,17 +244,25 @@ def worktree_facts(
     wt: dict,
     receipts: dict,
     prs: dict,
-    merged: frozenset | set = frozenset(),
+    origin: str = "",
 ) -> dict:
-    """Everything the states need about one wt/* worktree."""
+    """Everything the states need about one wt/* worktree. A read that fails sets "error" (the state is then unknown,
+    never "nothing waiting")."""
     path = wt["path"]
+    errors = []
     code, out = runner(["git", "-C", path, "rev-parse", "HEAD", "HEAD^{tree}"])
     head, tree = [*out.split(), "", ""][:2] if code == 0 else ("", "")
+    if not head:
+        errors.append("git rev-parse HEAD failed")
     code, status = runner(
         ["git", "-C", path, "status", "--porcelain=v1", "--untracked-files=all"]
     )
+    if code != 0:
+        errors.append("git status failed")
     # A commit between the two reads would pair the old HEAD's receipts with a clean tree: read HEAD again.
     again = runner(["git", "-C", path, "rev-parse", "HEAD"])
+    if again[0] != 0:
+        errors.append("git rev-parse HEAD failed")
     clean = (
         code == 0 and not status.strip() and again[0] == 0 and again[1].strip() == head
     )
@@ -253,6 +278,8 @@ def worktree_facts(
             GATE_RECEIPT,
         ]
     )
+    if code != 0:
+        errors.append("git rev-parse --git-path failed")
     try:
         gate = (
             code == 0
@@ -261,14 +288,32 @@ def worktree_facts(
         )
     except OSError:
         gate = False
-    on_base = (
-        bool(head)
-        and runner(["git", "-C", path, "merge-base", "--is-ancestor", head, BASE_REF])[
-            0
-        ]
-        == 0
+    ancestor = (
+        runner(["git", "-C", path, "merge-base", "--is-ancestor", head, BASE_REF])[0]
+        if head
+        else 1
     )
+    if ancestor not in (0, 1):
+        errors.append("git merge-base failed")
+    on_base = ancestor == 0
     pr = prs.get(wt["branch"])
+    # Any open same-repository PR whose head is HEAD ships it, whatever its branch is called.
+    pr_at_head = bool(head) and any(p.get("head") == head for p in prs.values())
+    if (
+        origin
+        and head
+        and clean
+        and stage1
+        and stage2
+        and not on_base
+        and not pr_at_head
+    ):
+        merged = merged_into_main(runner, origin, wt["branch"], head)
+        if merged is None:
+            errors.append(
+                f"cannot list merged PRs of {wt['branch']} (`gh pr list` failed or hit its limit)"
+            )
+        on_base = bool(merged)
     return {
         "path": path,
         "branch": wt["branch"],
@@ -279,8 +324,10 @@ def worktree_facts(
         "stage2": stage2,
         "finished_ns": finished_ns,
         "gate": gate,
-        "on_base": on_base or (bool(head) and head in merged),
+        "on_base": on_base,
         "pr": pr,
+        "pr_at_head": pr_at_head,
+        "error": "; ".join(dict.fromkeys(errors)),
     }
 
 
@@ -292,13 +339,12 @@ def is_finished_unshipped(facts: dict) -> bool:
         and facts.get("stage1")
         and facts.get("stage2")
         and not facts.get("on_base")
+        and not facts.get("pr_at_head")
         and not (pr and pr.get("head") == facts.get("head"))
     )
 
 
-def collect(
-    runner: Runner, caller: Path, prs: dict | None = None
-) -> tuple[list[dict], str]:
+def collect(runner: Runner, caller: Path) -> tuple[list[dict], str]:
     """Facts for every wt/* worktree of the caller's repository; (facts, error) where error names a failed read."""
     code, porcelain = runner(
         ["git", "-C", str(caller), "worktree", "list", "--porcelain"]
@@ -315,7 +361,12 @@ def collect(
             "--git-common-dir",
         ]
     )
-    receipts = load_receipts(Path(common.strip())) if code == 0 else {}
+    receipts = load_receipts(Path(common.strip())) if code == 0 else None
+    if receipts is None:
+        return (
+            [],
+            f"cannot read the review receipts ({RECEIPT_FILENAME} in the git common dir)",
+        )
     if (
         runner(
             ["git", "-C", str(caller), "rev-parse", "--verify", "--quiet", BASE_REF]
@@ -326,22 +377,22 @@ def collect(
             [],
             f"{BASE_REF} is missing (`git fetch origin main`); cannot tell merged work from unshipped",
         )
+    _, origin = runner(
+        ["git", "-C", str(caller), "config", "--get", "remote.origin.url"]
+    )
+    prs = open_prs(runner, origin)
     if prs is None:
-        _, origin = runner(
-            ["git", "-C", str(caller), "config", "--get", "remote.origin.url"]
-        )
-        prs = open_prs(runner, origin)
-        merged = merged_heads(runner, origin)
-        if prs is None or merged is None:
-            return [], "cannot list open PRs (`gh pr list` failed or hit its limit)"
-    else:
-        merged = set()
+        return [], "cannot list open PRs (`gh pr list` failed or hit its limit)"
     rows = [
         wt
         for wt in worktrees(porcelain)
         if not wt["main"] and wt["branch"].startswith("wt/")
     ]
-    return [worktree_facts(runner, wt, receipts, prs, merged) for wt in rows], ""
+    facts = [worktree_facts(runner, wt, receipts, prs, origin.strip()) for wt in rows]
+    broken = [f"{f['path']}: {f['error']}" for f in facts if f["error"]]
+    if broken:
+        return [], "cannot read " + "; ".join(broken)
+    return facts, ""
 
 
 def launched(slug: str, worktree: str, tabs: Sequence[tuple[str, str]]) -> bool:
@@ -382,7 +433,10 @@ def finished_waiting(
         if f["slug"] != exclude
         and is_finished_unshipped(f)
         and not launched(f["slug"], f["path"], tabs)
-        and now_ns - f["finished_ns"] > wait_seconds * 1_000_000_000
+        and (
+            now_ns - f["finished_ns"] > wait_seconds * 1_000_000_000
+            or f["finished_ns"] > now_ns
+        )
     ]
 
 
@@ -435,7 +489,7 @@ def parse_roster(text: str) -> list[dict]:
             cols = None
             continue
         cells = _cells(line)
-        lowered = [c.lower() for c in cells]
+        lowered = [c.strip("*`_ ").lower() for c in cells]
         if "stream" in lowered and "state" in lowered:
             cols = (lowered.index("stream"), lowered.index("state"))
             continue

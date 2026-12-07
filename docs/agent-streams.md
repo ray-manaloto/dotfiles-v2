@@ -112,7 +112,7 @@ precedence order:
 | State | Derived from |
 |---|---|
 | `launched` | a live herdr tab is named `<slug>`, or its `foreground.cwd` is inside the `wt/<slug>` worktree |
-| `finished-unshipped` | the worktree is clean; HEAD has the Stage 1 and Stage 2 receipts that `--check-push` accepts (report unchanged and naming HEAD, a passing `--run`); HEAD is not on origin/main and is not a recently merged PR head; no open same-repository PR has HEAD as its head (no PR, or a stale one) |
+| `finished-unshipped` | the worktree is clean; HEAD has the Stage 1 and Stage 2 receipts that `--check-push` accepts (report unchanged and naming HEAD, a passing `--run`); HEAD is not on origin/main and is not the head of a PR from this branch merged into main; no open same-repository PR (on any branch) has HEAD as its head. Any failed git, gh or receipt read makes the state unknown, and launches refuse |
 | `staged` | queued in the committed `queue.json` and the worktree exists |
 | `queued` | queued in the committed `queue.json` with no worktree |
 | `none` | anything else |

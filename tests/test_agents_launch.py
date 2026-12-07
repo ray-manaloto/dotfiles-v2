@@ -784,6 +784,7 @@ def _finish_vm_rc(world: dict, *, recorded_ns: int) -> dict:
         },
         "verification": {
             "verified_at_unix_ns": recorded_ns,
+            "verified_at": "20261206T000000.000000000+0000",
             "proof": "seen the refusal line",
             "commands": [{"exit_code": 0}],
         },
@@ -868,3 +869,13 @@ def test_live_tabs_is_unknown_when_a_foreground_cannot_be_read(world: dict) -> N
     assert al.live_tabs(_runner(world)) is not None
     del world["details"]["t2"]
     assert al.live_tabs(_runner(world)) is None
+
+
+def test_facade_passes_a_dash_leading_reason_attached() -> None:
+    facade = (
+        Path(__file__).resolve().parents[1]
+        / "unix/home/.config/mise/tasks/agents/launch"
+    ).read_text()
+    assert (
+        '--reason="${usage_reason}"' in facade and '--space="${usage_space}"' in facade
+    )

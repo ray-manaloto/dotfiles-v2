@@ -10,6 +10,6 @@ set -euo pipefail
 lib="$(dirname "${BASH_SOURCE[0]}")/../../lib"
 args=("${usage_slug:?}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
-[[ -n ${usage_space:-} ]] && args+=(--space "${usage_space}")
-[[ -n ${usage_reason:-} ]] && args+=(--reason "${usage_reason}")
+[[ -n ${usage_space:-} ]] && args+=(--space="${usage_space}")
+[[ -n ${usage_reason:-} ]] && args+=(--reason="${usage_reason}")
 exec python3 -I -B "${lib}/agents_launch.py" "${args[@]}"

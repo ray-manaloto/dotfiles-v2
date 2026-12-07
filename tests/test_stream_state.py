@@ -47,8 +47,17 @@ def runner_for(prs: list[dict] | None, merged: list[dict] | None = None):
             )
             return proc.returncode, proc.stdout
         if argv[:3] == ["gh", "pr", "list"]:
-            rows = merged or [] if argv[argv.index("--state") + 1] == "merged" else prs
-            return (0, json.dumps(rows)) if prs is not None else (1, "")
+            if prs is None:
+                return 1, ""
+            if argv[argv.index("--state") + 1] != "merged":
+                return 0, json.dumps(prs)
+            rows = [
+                r
+                for r in merged or []
+                if r["headRefName"] == argv[argv.index("--head") + 1]
+                and r.get("baseRefName", "main") == argv[argv.index("--base") + 1]
+            ]
+            return 0, json.dumps(rows)
         raise AssertionError(f"unexpected command {argv}")
 
     return runner
@@ -93,6 +102,7 @@ def record(
     if stage2:
         entry["verification"] = {
             "verified_at_unix_ns": at + 1,
+            "verified_at": "20261206T000000.000000001+0000",
             "proof": "observed the refusal",
             "commands": [{"command": "true", "exit_code": 0}],
         }
@@ -406,3 +416,90 @@ def test_head_moving_during_status_is_not_clean(repo: dict) -> None:
 
     facts, _ = ss.collect(racing, repo["main"])
     assert calls["n"] == 1 and facts[0]["clean"] is False
+
+
+def _pin_pr_elsewhere(repo: dict) -> list[dict]:
+    """Open PRs where wt/vm-rc's own PR is gone and another branch's PR points at HEAD."""
+    return [{"number": 700, "headRefName": "wt/renamed", "headRefOid": repo["head"]}]
+
+
+def test_an_open_pr_at_head_on_another_branch_means_shipped(repo: dict) -> None:
+    facts, err = ss.collect(runner_for(_pin_pr_elsewhere(repo)), repo["main"])
+    assert not err and ss.is_finished_unshipped(facts[0]) is False
+
+
+def test_a_merge_older_than_any_page_is_found_by_branch(repo: dict) -> None:
+    """The merged check asks for this branch's merged PRs into main, so no global page can truncate it."""
+    merged = [{"number": 1, "headRefName": "wt/vm-rc", "headRefOid": repo["head"]}]
+    facts, err = ss.collect(runner_for([], merged), repo["main"])
+    assert not err and facts[0]["on_base"] is True
+
+
+def test_a_pr_merged_into_a_non_main_base_is_not_shipped(repo: dict) -> None:
+    merged = [
+        {
+            "number": 2,
+            "headRefName": "wt/vm-rc",
+            "headRefOid": repo["head"],
+            "baseRefName": "wt/parent",
+        }
+    ]
+    facts, err = ss.collect(runner_for([], merged), repo["main"])
+    assert not err and facts[0]["on_base"] is False
+    assert ss.is_finished_unshipped(facts[0])
+
+
+def test_a_failed_worktree_read_is_an_error_not_nothing_waiting(repo: dict) -> None:
+    real = runner_for([])
+
+    def broken(argv):
+        argv = list(argv)
+        if argv[-1:] == ["--untracked-files=all"]:
+            return 128, ""
+        return real(argv)
+
+    facts, err = ss.collect(broken, repo["main"])
+    assert facts == [] and "git status" in err and str(repo["wt"]) in err
+
+
+def test_a_corrupt_receipt_store_is_an_error(repo: dict) -> None:
+    (repo["common"] / ss.RECEIPT_FILENAME).write_text("{not json")
+    facts, err = ss.collect(runner_for([]), repo["main"])
+    assert facts == [] and ss.RECEIPT_FILENAME in err
+    (repo["common"] / ss.RECEIPT_FILENAME).unlink()
+    facts, err = ss.collect(runner_for([]), repo["main"])
+    assert not err and facts[0]["stage1"] is False
+
+
+def test_stage2_needs_the_verified_at_string_the_guard_needs(repo: dict) -> None:
+    path = repo["common"] / ss.RECEIPT_FILENAME
+    data = json.loads(path.read_text())
+    del data["receipts"][repo["head"]]["verification"]["verified_at"]
+    path.write_text(json.dumps(data))
+    assert facts_of(repo)["stage2"] is False
+
+
+def test_a_future_finish_time_counts_as_waiting(repo: dict) -> None:
+    facts, _ = ss.collect(runner_for([]), repo["main"])
+    facts[0]["finished_ns"] = NOW + HOUR
+    assert ss.finished_waiting(facts, [], NOW) == facts
+
+
+@pytest.mark.parametrize(
+    ("origin", "repo_name"),
+    [
+        ("https://github.com/a/b.git", "a/b"),
+        ("git@github.com:a/b.git", "a/b"),
+        ("ssh://git@github.com/a/b", "a/b"),
+        ("https://notgithub.com/a/b.git", None),
+        ("https://github.example.com/a/b.git", None),
+    ],
+)
+def test_origin_host_must_be_github(origin: str, repo_name: str | None) -> None:
+    match = ss.GH_REPO.search(origin)
+    assert (match.group("repo") if match else None) == repo_name
+
+
+def test_roster_header_may_be_emphasised() -> None:
+    rows = ss.parse_roster("| **Stream** | `State` |\n|---|---|\n| vm-rc | HOLD |\n")
+    assert [r["slug"] for r in rows] == ["vm-rc"]

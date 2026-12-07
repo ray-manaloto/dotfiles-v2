@@ -23,7 +23,7 @@ That read is reported alone, because the other checks depend on it.
 - the tree is clean;
 - the Stage 1 and Stage 2 receipts are at HEAD (the shared receipt store in the git common dir);
 - the local-gate receipt (`pr:ship-gates`: `hk check --all` and the repo doctor) is at HEAD;
-- HEAD is not on origin/main already and is not the head of a recently merged PR;
+- HEAD is not on origin/main already and is not the head of a PR from this branch that was merged into main;
 - HEAD contains the open PR's head, so the push is a fast-forward (it never force-pushes);
 - with no open PR, `--title` and `--body-file` are given.
 
@@ -48,7 +48,7 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
   `pr:reship` names the missing Stage 1 and Stage 2. Re-record Stage 1 from the worktree's existing
   `reviews/stage1.md` (`--record --review-report`), then Stage 2 with a fresh `--verify --run ... --proof ...`.
 - A finished head is told apart from merged work by the local `refs/remotes/origin/main`. A missing ref refuses (fetch
-  it). A stale ref is backed by the list of recently merged PR heads.
+  it). A stale ref is backed by asking GitHub for the branch's PRs merged into main.
 - `pr:reship` passes the sha it validated to `pr:ship` (`DOTFILES_RESHIP_HEAD`). `pr:ship` refuses, exit 2,
   when HEAD is any other commit just before shipkit starts. A commit made after that point fails the pre-push receipt
   checks. The caller's `PLAN_ID` is never passed on; only the target's own pin is.
