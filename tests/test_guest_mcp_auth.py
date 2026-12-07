@@ -291,3 +291,11 @@ def test_deeply_nested_report_fails_closed_instead_of_crashing() -> None:
     hostile = "[" * 100_000 + "]" * 100_000
     problems = judge(hostile, "ray-manaloto/x")
     assert problems and "fail closed" in problems[0]
+
+
+def test_invalid_utf8_from_a_guest_is_decoded_not_raised() -> None:
+    # Guest bytes are untrusted: a stray 0xff must not raise UnicodeDecodeError out of the worker
+    # pool (losing every guest's verdict); it decodes with replacement and then fails closed.
+    text = DOCTOR["output"](["printf", "\\377needs"])
+    assert isinstance(text, str)
+    assert judge(text, "ray-manaloto/x")
