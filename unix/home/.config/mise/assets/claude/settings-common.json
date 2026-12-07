@@ -151,7 +151,8 @@
       "Bash(gh api /repos/*)",
       "Bash(gh api rate_limit)",
       "Bash(~/.local/bin/dotfiles-sanctioned *)",
-      "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)"
+      "Bash(~/.local/bin/dotfiles-sanctioned agents:launch *)",
+      "Bash(~/.local/bin/dotfiles-sanctioned pr:reship *)"
     ],
     "ask": [
       "Bash(*container:sync*--target all*)",

@@ -81,6 +81,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:btrfs-scrub@-.timer",
     "file:~/.local/bin/agent-secrets",
     "file:/etc/cdi/nvidia.yaml",
+    "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env",
     "service:gha-fence.service",
     "service:ufw",
     "service:gha-slot@glaze",
@@ -329,21 +330,7 @@ def privileged() -> str:
     )
 
 
-def gpu_cdi() -> str:
-    run(
-        "pacman",
-        "-Q",
-        "nvidia-container-toolkit",
-        "libnvidia-container",
-        "nvidia-utils",
-    )
-    run(
-        "systemctl",
-        "is-enabled",
-        "--quiet",
-        "nvidia-cdi-refresh.path",
-    )
-    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+def _check_cdi_refresh_unit() -> None:
     show = (
         "systemctl",
         "show",
@@ -361,11 +348,36 @@ def gpu_cdi() -> str:
         "Result": "success",
     }:
         raise ValueError("CDI refresh service is outside its successful oneshot state")
-    if (
-        os.path.lexists("/etc/cdi/nvidia.yaml")
-        or not Path("/run/cdi/nvidia.yaml").is_file()
-    ):
+
+
+def gpu_cdi() -> str:
+    run(
+        "pacman",
+        "-Q",
+        "nvidia-container-toolkit",
+        "libnvidia-container",
+        "nvidia-utils",
+    )
+    run("systemctl", "is-enabled", "--quiet", "nvidia-cdi-refresh.path")
+    run("systemctl", "is-active", "--quiet", "nvidia-cdi-refresh.path")
+    _check_cdi_refresh_unit()
+    cdi_spec = Path("/run/cdi/nvidia.yaml")
+    if os.path.lexists("/etc/cdi/nvidia.yaml") or not cdi_spec.is_file():
         raise ValueError("expected the NVIDIA CDI spec in /run/cdi only")
+    try:
+        raw_spec = cdi_spec.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError("cannot read /run/cdi/nvidia.yaml") from error
+    uncommented = "\n".join(
+        re.sub(r"(?:^|\s)#.*$", "", line) for line in raw_spec.splitlines()
+    )
+    if re.search(r"\bdisable-device-node-modification\b", uncommented):
+        raise ValueError(
+            "CDI spec includes disable-device-node-modification "
+            "(overmounts /proc/driver/nvidia/params and breaks unprivileged userns mount proc); "
+            "run mise run pc:sync, mise run pc:apply-system --apply --allow-runner-change, "
+            "sudo systemctl start nvidia-cdi-refresh.service, and recreate any running --cuda containers (dotfiles-v2)"
+        )
     devices = run("nvidia-ctk", "cdi", "list").stdout.splitlines()
     if devices.count("nvidia.com/gpu=all") != 1:
         raise ValueError("nvidia.com/gpu=all does not resolve exactly once")

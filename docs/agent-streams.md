@@ -61,9 +61,15 @@ handoff in that worktree before launching. First `git -C <worktree> status --por
   or the 1-minute load is over 2x the core count;
 - the managed `permissions.defaultMode` (settings-common.json) is not `auto`, `default`, `acceptEdits` or `plan`
   (`bypassPermissions` and `dontAsk` are always refused), or the live `~/.claude/settings.json` carries another mode;
-- no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given.
+- no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given;
+- another `wt/*` worktree of the repository has been [`finished-unshipped`](#stream-state) for over an hour with no
+  live session (or the open PR list cannot be read). The refusal lists each such worktree with its head, gate receipt
+  and PR head. Finished work ships first: `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`, adding
+  `--title` and `--body-file` when it has no open PR ([re-shipping](shipping/reship.md)). When the open PR list cannot
+  be read (gh fails or returns a full page), the state is unknown and the launch is refused with that reason. `--reason "<text>"` overrides this one refusal; the reason and the waiting
+  worktrees go into the launch record.
 
-It accepts no pass-through arguments: the mode and the argv are fixed. Launches are serialised by an flock on
+It accepts no pass-through arguments: the mode and the argv are fixed (`--reason` is only recorded). Launches are serialised by an flock on
 `~/.local/state/dotfiles-v2/agent-streams/.launch.lock`, held from the checks through verification; a launcher waits at most 180 s for it.
 
 ## What a launch does
@@ -96,6 +102,55 @@ passes (CI and repo scope skip them): every live local agent tab whose `foregrou
 or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
 and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.
 A mode switched inside a running session does not show in its argv, so the row cannot see it.
+
+## Stream state
+
+A stream's state is computed from facts, never typed by hand. One helper, `unix/home/.config/mise/lib/stream_state.py`,
+derives it, and agents:launch, `pr:reship`, the doctor row below and ready:table's blocker owners all reuse it. In
+precedence order:
+
+| State | Derived from |
+|---|---|
+| `launched` | a live herdr tab is named `<slug>`, or its `foreground.cwd` is inside the `wt/<slug>` worktree |
+| `finished-unshipped` | the worktree is clean; HEAD has the Stage 1 and Stage 2 receipts that `--check-push` accepts (report unchanged and naming HEAD, a passing `--run`); HEAD is not on origin/main and is not the head of a PR from this branch merged into main; no open same-repository PR (on any branch) has HEAD as its head. Any failed git, gh or receipt read makes the state unknown, and launches refuse |
+| `staged` | queued in the committed `queue.json` and the worktree exists |
+| `queued` | queued in the committed `queue.json` with no worktree |
+| `none` | anything else |
+
+The local-gate receipt is not part of `finished-unshipped`. It is a `pr:reship` precondition, and the refusal and the
+doctor row report it.
+
+### The published roster and doctor row `roster-state-drift`
+
+The shepherd publishes its stream order to `~/.local/state/dotfiles-v2/agent-streams/roster.md` (`DOTFILES_ROSTER`
+overrides the path). It is outside the repository because the order names private context. The file is Markdown. Any
+table whose header has a `stream` column and a `state` column is read, and other columns and prose are ignored:
+
+```markdown
+| stream | state | note |
+|---|---|---|
+| vm-rc | finished-unshipped | #607; re-ship next |
+| container-trash | hold | #608; needs gates |
+| guest-tool-state | launched | cert B2 |
+```
+
+- `stream` is the slug. `wt/<slug>`, `vm:rc` and `**vm-rc**` all read as `vm-rc`.
+- The first word of `state` is the claim, and the rest of the cell is a note. `launched` (or `running`, `working`)
+  claims `launched`. `staged` claims `staged`. `queued` claims `queued` or `staged`. `hold`, `held` and `waiting` claim
+  "not launched and not finished". `finished-unshipped` and `none` claim themselves.
+- Any other first word, such as `pr:ship running`, claims nothing.
+
+Doctor row `roster-state-drift` is mixed severity (`mise run doctor:explain roster-state-drift`). It fails on each row
+whose claim contradicts the derived state. It also fails on a row whose text says `needs gates` while the local-gate
+receipt is at HEAD. Example: "HOLD; new head 779cfb4b needs gates" after the gates passed on 779cfb4b.
+
+It warns, and passes, in these cases:
+
+- no roster is published;
+- the roster has no stream/state table;
+- herdr or `gh pr list` cannot be read.
+
+CI and repo scope skip it.
 
 ## Known limits
 

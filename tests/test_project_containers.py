@@ -1126,6 +1126,29 @@ def test_vm_missing_mount_requires_explicit_override(
         assert not out.exists()
 
 
+@pytest.mark.parametrize(
+    "guest",
+    [
+        {"MISE_ENV": "container"},
+        {"MISE_ENV": "container,linux"},
+        {"MISE_ENV": "linux,vm"},
+        {"DOTFILES_GH_REQUIRE_LEASE": "1"},
+    ],
+)
+def test_configured_guest_without_a_lease_never_uses_a_stored_login(
+    tmp_path: Path, guest: dict[str, str]
+) -> None:
+    """No mount and no container=docker: a configured guest still refuses instead of running gh's own login."""
+    env, out = _wrapper_env(tmp_path, None)
+    env.update(guest)
+    res = subprocess.run(
+        ["gh", "auth", "token"], env=env, capture_output=True, check=False
+    )
+    assert res.returncode == 1
+    assert b"guest GitHub lease unavailable" in res.stderr
+    assert not out.exists(), "the real gh must not run with its stored login"
+
+
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:
     wrapper_dir = tmp_path / "wrap"
     wrapper_dir.mkdir()
