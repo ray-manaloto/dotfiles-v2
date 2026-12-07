@@ -493,6 +493,7 @@ def test_a_future_finish_time_counts_as_waiting(repo: dict) -> None:
         ("ssh://git@github.com/a/b", "a/b"),
         ("https://notgithub.com/a/b.git", None),
         ("https://github.example.com/a/b.git", None),
+        ("https://evil.example/github.com/a/b.git", None),
     ],
 )
 def test_origin_host_must_be_github(origin: str, repo_name: str | None) -> None:
@@ -503,3 +504,15 @@ def test_origin_host_must_be_github(origin: str, repo_name: str | None) -> None:
 def test_roster_header_may_be_emphasised() -> None:
     rows = ss.parse_roster("| **Stream** | `State` |\n|---|---|\n| vm-rc | HOLD |\n")
     assert [r["slug"] for r in rows] == ["vm-rc"]
+
+
+def test_a_worktree_whose_directory_is_gone_is_skipped_not_an_error(
+    repo: dict, tmp_path: Path
+) -> None:
+    import shutil
+
+    gone = tmp_path / "repo-gone"
+    git(repo["main"], "worktree", "add", "-q", "-b", "wt/gone", str(gone))
+    shutil.rmtree(gone)
+    facts, err = ss.collect(runner_for(repo["prs"]), repo["main"])
+    assert not err and [f["branch"] for f in facts] == ["wt/vm-rc"]

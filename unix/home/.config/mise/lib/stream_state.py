@@ -40,7 +40,7 @@ RECEIPT_FILENAME = "agy-code-review-receipt.json"
 GATE_RECEIPT = "dotfiles-local-gates-v2"
 BASE_REF = "refs/remotes/origin/main"
 GH_REPO = re.compile(
-    r"(?:^|[/@])github\.com[:/]+(?P<repo>[A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$"
+    r"^(?:[a-z+]+://)?(?:[^@/]+@)?github\.com[:/]+(?P<repo>[A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$"
 )
 ROSTER_ENV = "DOTFILES_ROSTER"
 
@@ -85,7 +85,8 @@ def inside(path: str, root: str) -> bool:
 
 
 def worktrees(porcelain: str) -> list[dict]:
-    """Every worktree from `git worktree list --porcelain`: path, head, branch (short), main (first entry)."""
+    """Every worktree from `git worktree list --porcelain`: path, head, branch (short), main (first entry), prunable
+    (its directory is gone: it holds no work, and `git worktree prune` drops it)."""
     out = []
     for index, block in enumerate(porcelain.strip().split("\n\n")):
         fields = dict(
@@ -99,6 +100,7 @@ def worktrees(porcelain: str) -> list[dict]:
                 "head": fields.get("HEAD", ""),
                 "branch": fields.get("branch", "").replace("refs/heads/", "", 1),
                 "main": index == 0,
+                "prunable": "prunable" in fields,
             }
         )
     return out
@@ -386,7 +388,7 @@ def collect(runner: Runner, caller: Path) -> tuple[list[dict], str]:
     rows = [
         wt
         for wt in worktrees(porcelain)
-        if not wt["main"] and wt["branch"].startswith("wt/")
+        if not wt["main"] and not wt["prunable"] and wt["branch"].startswith("wt/")
     ]
     facts = [worktree_facts(runner, wt, receipts, prs, origin.strip()) for wt in rows]
     broken = [f"{f['path']}: {f['error']}" for f in facts if f["error"]]
