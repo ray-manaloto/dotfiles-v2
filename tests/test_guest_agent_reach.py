@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pty
 import runpy
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -234,15 +237,17 @@ def test_vm_launch_needs_a_tty() -> None:
     assert result.returncode == 1 and "needs a TTY" in result.stderr
 
 
-@pytest.mark.parametrize(("login_rc", "expected"), [("1", 2), ("4", 1), ("2", 1)])
+@pytest.mark.parametrize(
+    ("login_rc", "expected"), [("42", 2), ("1", 1), ("3", 1), ("5", 1), ("127", 1)]
+)
 def test_vm_launch_exit_2_only_for_a_parsed_not_logged_in_verdict(
     tmp_path: Path, login_rc: str, expected: int
 ) -> None:
     fake_mise = tmp_path / "bin/mise"
     fake_mise.parent.mkdir()
-    # the VM answers the prerequisite probe, but the login probe fails: a token-only login
+    # the VM answers the prerequisite probe, and the login probe exits with LOGIN_RC.
     fake_mise.write_text(
-        '#!/bin/sh\ncase "$*" in *"command -v jq"*) exit 0;; esac\nexit "${LOGIN_RC:-1}"\n'
+        '#!/bin/sh\ncase "$*" in *"command -v jq"*) exit 0;; esac\nexit "${LOGIN_RC:-42}"\n'
     )
     fake_mise.chmod(0o755)
     master, slave = pty.openpty()
@@ -267,17 +272,133 @@ def test_vm_launch_exit_2_only_for_a_parsed_not_logged_in_verdict(
         assert "could not read" in result.stderr and "auth login" not in result.stderr
 
 
-def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None:
-    """No /proc on macOS: the probe reads `ps`, and still ignores a process that is not claude."""
-    import json
-    import sys
+@pytest.mark.parametrize(("login_rc", "expected"), [("42", 2), ("1", 1), ("3", 1)])
+def test_container_rc_exit_2_only_for_a_parsed_not_logged_in_verdict(
+    tmp_path: Path, login_rc: str, expected: int
+) -> None:
+    fake_mise = tmp_path / "bin/mise"
+    fake_mise.parent.mkdir()
+    fake_mise.write_text('#!/bin/sh\nexit "${LOGIN_RC:-42}"\n')
+    fake_mise.chmod(0o755)
+    master, slave = pty.openpty()
+    try:
+        result = subprocess.run(
+            [str(RC)],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env={
+                "PATH": f"{fake_mise.parent}:/usr/bin:/bin",
+                "usage_project": "ray-manaloto/x",
+                "usage_target": "mac",
+                "LOGIN_RC": login_rc,
+            },
+        )
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert result.returncode == expected
+    assert "exec " not in result.stderr
+    if expected == 2:
+        assert (
+            "mise run container:shell" in result.stderr
+            and "auth login" in result.stderr
+        )
+    else:
+        assert "could not read" in result.stderr and "auth login" not in result.stderr
 
+
+def test_login_probe_distinguishes_verdict_from_probe_failures(tmp_path: Path) -> None:
+    jq_bin = shutil.which("jq")
+    assert jq_bin is not None
+    probe_out = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            f'source "{REPO_ROOT / "tasks/lib/guest-rc.sh"}" && guest_rc_login_probe',
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    probe = probe_out.stdout
+    fake_claude = tmp_path / ".local/bin/claude"
+    fake_claude.parent.mkdir(parents=True)
+    fake_claude.write_text(
+        "#!/bin/sh\n"
+        'if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then\n'
+        "  exit 9\n"
+        "fi\n"
+        'printf "%s" "${FAKE_CLAUDE_OUT:-}"\n'
+        'exit "${FAKE_CLAUDE_RC:-0}"\n',
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    shells = ["/bin/bash"]
+    if Path("/bin/zsh").is_file():
+        shells.append("/bin/zsh")
+    cases = [
+        ("0", '{"loggedIn": true, "authMethod": "claude.ai"}', 0),
+        ("0", '{"loggedIn": true, "authMethod": "oauth_token"}', 42),
+        ("1", '{"loggedIn": false, "authMethod": "none"}', 42),
+        ("1", "", 3),
+        ("0", "{broken", 5),
+        ("0", "{}", 3),
+        ("0", '{"loggedIn": true}', 3),
+        ("1", '{"loggedIn": true, "authMethod": "claude.ai"}', 3),
+        ("42", '{"loggedIn": false}', 3),
+        ("2", '{"loggedIn": false}', 2),
+    ]
+    probe_env_base = {
+        "HOME": str(tmp_path),
+        "PATH": f"{Path(jq_bin).parent}{os.pathsep}/usr/bin:/bin",
+        "CLAUDE_CODE_OAUTH_TOKEN": "should-be-unset",
+        "ANTHROPIC_API_KEY": "should-be-unset",
+        "ANTHROPIC_AUTH_TOKEN": "should-be-unset",
+    }
+    for shell in shells:
+        for fake_rc, fake_out, want_rc in cases:
+            done = subprocess.run(
+                [shell, "-c", probe],
+                capture_output=True,
+                text=True,
+                check=False,
+                env={
+                    **probe_env_base,
+                    "FAKE_CLAUDE_RC": fake_rc,
+                    "FAKE_CLAUDE_OUT": fake_out,
+                },
+            )
+            assert done.returncode == want_rc, (shell, fake_rc, fake_out, done.stderr)
+        short_circuit = subprocess.run(
+            [shell, "-c", f"false && {probe}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **probe_env_base,
+                "FAKE_CLAUDE_RC": "1",
+                "FAKE_CLAUDE_OUT": '{"loggedIn": false, "authMethod": "none"}',
+            },
+        )
+        assert short_circuit.returncode == 1, shell
+
+
+def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None:
+    """Forced ps fallback (PROC_ROOT absent): checks `ps -ww` past 180 cols and ignores non-claude / post-`--` flags."""
     sessions = tmp_path / ".claude/sessions"
     sessions.mkdir(parents=True)
     sleeper = "import time; time.sleep(30)"
     # argv[0] is `claude`, so ps (and /proc on Linux) shows a Claude agent started with --remote-control.
     agent = subprocess.Popen(
         ["claude", "-c", sleeper, "--remote-control"], executable=sys.executable
+    )
+    long_agent = subprocess.Popen(
+        ["claude", "-c", sleeper, "--model", "x" * 160, "--remote-control"],
+        executable=sys.executable,
     )
     other = subprocess.Popen(["-c", sleeper], executable=sys.executable)
     # the flag only counts before `--`: a prompt that mentions it must not make the agent look reachable
@@ -287,6 +408,7 @@ def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None
     try:
         for pid, name in (
             (agent.pid, "vm-claude"),
+            (long_agent.pid, "long-vm-claude"),
             (other.pid, "not-claude"),
             (prompt.pid, "prompted"),
         ):
@@ -302,19 +424,54 @@ def test_vm_doctor_probe_judges_a_macos_agent_through_ps(tmp_path: Path) -> None
             )
         done = subprocess.run(
             [sys.executable, "-I", "-c", DOCTOR["PROBE"]],
-            env={"HOME": str(tmp_path)},
+            env={
+                "HOME": str(tmp_path),
+                "PROC_ROOT": str(tmp_path / "no-proc"),
+                "COLUMNS": "40",
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            },
             capture_output=True,
             text=True,
             check=True,
         )
     finally:
-        agent.kill()
-        other.kill()
-        prompt.kill()
+        for proc in (agent, long_agent, other, prompt):
+            proc.kill()
+            proc.wait()
     assert sorted(done.stdout.splitlines()) == [
+        "agent|long-vm-claude|yes|yes",
         "agent|prompted|no|yes",
         "agent|vm-claude|yes|yes",
     ]
+
+
+def test_vm_doctor_probe_fails_closed_when_ps_missing(tmp_path: Path) -> None:
+    sessions = tmp_path / ".claude/sessions"
+    sessions.mkdir(parents=True)
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    (sessions / "99999.json").write_text(
+        json.dumps(
+            {
+                "pid": 99999,
+                "kind": "interactive",
+                "name": "vm-claude",
+                "bridgeSessionId": "b",
+            }
+        )
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", DOCTOR["PROBE"]],
+        env={
+            "HOME": str(tmp_path),
+            "PROC_ROOT": str(tmp_path / "no-proc"),
+            "PATH": str(empty_bin),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode != 0 and "FileNotFoundError" in done.stderr
 
 
 def test_vm_is_inspected_through_tart() -> None:

@@ -34,15 +34,10 @@ if ! mise run -q vm:shell 'command -v jq >/dev/null && test -x "${HOME}/.local/b
 fi
 
 # The one human step: a full-scope claude.ai login in the VM. Never automated here.
-# jq -e exits 1 only for a parsed "not fully logged in"; any other status (claude crashed, bad JSON, lost
-# connection) is a probe failure, not a login verdict.
+# guest_rc_login_probe exits 42 only for a parsed "not fully logged in" verdict; any other non-zero status
+# (transport/vm:shell failure, claude crashed, bad/empty JSON) is a probe failure and exits 1.
 login_rc=0
 mise run -q vm:shell "$(guest_rc_login_probe)" </dev/null || login_rc=$?
-if [[ ${login_rc} -eq 1 ]]; then
-	guest_rc_login_missing vm:rc "the VM" "mise run vm:shell" "stored in the VM user profile"
-elif [[ ${login_rc} -ne 0 ]]; then
-	echo "vm:rc: could not read the VM's claude login state (probe exit ${login_rc}); not treating it as logged out" >&2
-	exit 1
-fi
+guest_rc_handle_login_rc vm:rc "${login_rc}" "the VM" "mise run vm:shell" "stored in the VM user profile"
 
 exec mise run -q vm:shell "${launch}"

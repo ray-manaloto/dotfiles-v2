@@ -31,23 +31,33 @@ done
 # One line per live interactive session: `<name>|<rc flag yes/no>|<bridge yes/no>`.
 PROBE = r"""
 import json, glob, os, subprocess
+proc = os.environ.get("PROC_ROOT", "/proc")
 def argv_of(pid):
-    try:
-        return open(f"/proc/{pid}/cmdline", "rb").read().decode("utf-8", "replace").split("\0")
-    except OSError:
-        pass
-    # macOS has no /proc: the claude-only filter below keeps this to the agent's own command line.
-    out = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, text=True).stdout
-    return out.split()
+    if os.path.isdir(proc):
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as fh:
+                return fh.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            return []
+    # macOS has no /proc: -ww prevents width truncation before --remote-control; missing ps fails closed.
+    proc_res = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, text=True)
+    return proc_res.stdout.split() if proc_res.returncode == 0 else []
 for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), key=lambda p: p):
     try:
-        data = json.load(open(path))
-        argv = argv_of(int(data["pid"]))
-    except (OSError, ValueError, KeyError):
+        with open(path) as fh:
+            data = json.load(fh)
+        raw_pid = data["pid"]
+        if isinstance(raw_pid, bool):
+            continue
+        pid = int(raw_pid)
+    except (OSError, ValueError, KeyError, TypeError):
         continue
-    if data.get("kind") != "interactive" or not argv or "claude" not in argv[0]:
+    if pid <= 0 or data.get("kind") != "interactive":
         continue
-    flags = argv[: argv.index("--")] if "--" in argv else argv  # past `--` is the prompt
+    argv = argv_of(pid)
+    if not argv or "claude" not in os.path.basename(argv[0]):
+        continue
+    flags = argv[1 : argv.index("--")] if "--" in argv else argv[1:]  # past `--` is the prompt
     flag = "yes" if any(a == "--remote-control" or a.startswith("--remote-control=") for a in flags) else "no"
     bridge = "yes" if data.get("bridgeSessionId") else "no"
     name = str(data.get("name") or "unnamed").replace("|", "_")
@@ -85,7 +95,7 @@ def judge(report: str) -> tuple[str, list[str]]:
 
 def guest_command(name: str) -> list[str]:
     if name == VM_NAME:
-        script = f'export PATH="$HOME/.local/share/mise/shims:/usr/bin:$PATH"; python3 -I -c {shlex.quote(PROBE)}'
+        script = f'export PATH="$HOME/.local/share/mise/shims:/usr/bin:/bin:$PATH"; python3 -I -c {shlex.quote(PROBE)}'
         return ["tart", "exec", VM_NAME, "/bin/zsh", "-lc", script]
     return [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",

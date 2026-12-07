@@ -27,11 +27,20 @@ guest_rc_launch() {
 	printf '%s' "${line}"
 }
 
-# guest_rc_login_probe: the guest command that succeeds only for a full-scope claude.ai login.
+# guest_rc_login_missing_rc: exit status emitted by guest_rc_login_probe ONLY when claude auth status
+# returns parseable JSON proving the guest has no eligible full-scope login.
+guest_rc_login_missing_rc=42
+
+# guest_rc_login_probe: the guest command that exits 0 only for a full-scope claude.ai login and
+# exits ${guest_rc_login_missing_rc} (42) only for a parsed JSON verdict showing no eligible login.
+# Any other exit (1 transport/shell failure, 3 empty/unexpected JSON, 5 parse error, 127 missing
+# binary, signal exit) is a probe failure and must never be mistaken for logged out.
 guest_rc_login_probe() {
+	local jq_filter
+	jq_filter='if length == 1 and (.[0] | type == "object" and (.loggedIn | type) == "boolean") then (if $rc == 0 and .[0].loggedIn == true and (.[0].authMethod | type) == "string" and .[0].authMethod != "" and .[0].authMethod != "none" and .[0].authMethod != "oauth_token" then true elif .[0].loggedIn == false or ($rc == 0 and .[0].loggedIn == true and .[0].authMethod == "oauth_token") then (null | halt_error(42)) else (null | halt_error(3)) end) else (null | halt_error(3)) end'
 	# shellcheck disable=SC2016
-	printf '%s %s auth status 2>/dev/null | jq -er %s >/dev/null' \
-		"${guest_rc_unset_env}" "${guest_rc_bin}" "'.loggedIn == true and .authMethod != \"oauth_token\"'"
+	printf '{ rc=0; out="$(%s %s auth status 2>/dev/null)" || rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || { [ "$rc" -eq 42 ] && exit 3 || exit "$rc"; }; printf "%%s" "$out" | jq -se --argjson rc "$rc" '\''%s'\'' >/dev/null 2>&1; }' \
+		"${guest_rc_unset_env}" "${guest_rc_bin}" "${jq_filter}"
 }
 
 # guest_rc_need_tty <task>: exit 1 without a terminal on stdin and stdout.
@@ -51,4 +60,20 @@ guest_rc_login_missing() {
 		printf 'Then run this task again.\n'
 	} >&2
 	exit 2
+}
+
+# guest_rc_handle_login_rc <task> <rc> <label> <shell-task command line> [where the login is stored]:
+# return 0 on full login; print owner step and exit 2 only for parsed not-logged-in (42);
+# otherwise print a probe-failed error and exit 1.
+guest_rc_handle_login_rc() {
+	local task="$1" rc="$2" label="$3" shell_cmd="$4" where="${5:-it persists in the guest}"
+	if [[ ${rc} -eq 0 ]]; then
+		return 0
+	fi
+	if [[ ${rc} -eq ${guest_rc_login_missing_rc} ]]; then
+		guest_rc_login_missing "${task}" "${label}" "${shell_cmd}" "${where}"
+	fi
+	printf '%s: could not read %s claude login state (probe exit %s); not treating it as logged out\n' \
+		"${task}" "${label}" "${rc}" >&2
+	exit 1
 }
