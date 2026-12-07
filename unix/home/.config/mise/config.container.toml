@@ -50,7 +50,16 @@ path = ["/usr/lib/llvm-23/bin"]
 # shim-only shell there has no Homebrew LLVM on PATH, so excluding them would drop clang-format and friends.
 # `http:tailscale` is container-only; keep the backend allowlist scoped here.
 [settings]
-enable_backends = ["core", "aqua", "github", "http", "npm", "packslip", "pypi"]
+enable_backends = [
+  "core",
+  "aqua",
+  "github",
+  "http",
+  "npm",
+  "packslip",
+  "pipx",
+  "pypi",
+]
 shims.exclude = [
   "agentsview",
   "board",

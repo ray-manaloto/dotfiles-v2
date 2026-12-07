@@ -1,11 +1,14 @@
-"""guest-ship-route: a project guest ships through the sanctioned task like the host (D46).
+"""guest-ship-route: registered container guests ship through dotfiles-sanctioned and land via shipkit-land-gh.
 
-The doctor check probes live guests on pc; these tests cover its verdict logic on fixed reports.
+These unit tests cover the doctor check's verdict logic on fixed probe reports and the
+`tasks/pr/ship` contract under a guest lease.
 """
 
 from __future__ import annotations
 
+import os
 import runpy
+import subprocess
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,26 +24,55 @@ AGENTS = {
         "gh-ro": {"repositories": ["ro"], "permissions": {"contents": "read"}},
     }
 }
-GREEN = "repo=o/core\ntask=ok\ngh=ok\nlease_repo=ok\nengine=ok\n"
+GREEN = (
+    "repo=o/core\n"
+    "launcher=ok\n"
+    "tools=ok\n"
+    "gh_wrapper=ok\n"
+    "gh=ok\n"
+    "lease_repo=ok\n"
+    "identity=ok\n"
+    "settings=ok\n"
+    "land=ok\n"
+)
 
 
 def test_green_report_has_no_problems() -> None:
     assert judge(GREEN, AGENTS) == []
 
 
-def test_missing_ship_task_and_engine_refusal_are_named() -> None:
-    report = GREEN.replace("task=ok", "task=missing").replace(
-        "engine=ok", "engine=fail 1"
+def test_missing_repo_dir_short_circuits() -> None:
+    assert judge("repo_dir=missing\n", AGENTS) == [
+        "guest repository checkout (/project or /workspace) is missing"
+    ]
+
+
+def test_launcher_tools_and_gh_wrapper_failures_are_named() -> None:
+    report = (
+        GREEN.replace(
+            "launcher=ok", "launcher=missing:/home/dev/.local/bin/dotfiles-sanctioned"
+        )
+        .replace("tools=ok", "tools=missing:/usr/lib/llvm-23/bin/clang-format")
+        .replace("gh_wrapper=ok", "gh_wrapper=fail")
     )
     problems = judge(report, AGENTS)
-    assert len(problems) == 2
-    assert "no sanctioned ship task" in problems[0]
-    assert (
-        "does not give `mise run ship` its sanctioned verdicts (fail 1)" in problems[1]
+    assert len(problems) == 3
+    assert "dotfiles-sanctioned" in problems[0]
+    assert "clang-format" in problems[1]
+    assert "agent-secrets/bin/gh" in problems[2]
+
+
+def test_identity_settings_and_land_failures_are_named() -> None:
+    report = (
+        GREEN.replace("identity=ok", "identity=fail")
+        .replace("settings=ok", "settings=fail:missing-launcher-allow")
+        .replace("land=ok", "land=fail:repo-view")
     )
-    assert judge(GREEN.replace("engine=ok", "engine=fail 124 "), AGENTS) == [
-        "the permission probe timed out after 240 s"
-    ]
+    problems = judge(report, AGENTS)
+    assert len(problems) == 3
+    assert "noreply" in problems[0]
+    assert "missing-launcher-allow" in problems[1]
+    assert "shipkit-land-gh" in problems[2]
 
 
 def test_lease_must_cover_repo_with_write() -> None:
@@ -53,27 +85,186 @@ def test_lease_must_cover_repo_with_write() -> None:
     ]
 
 
-def test_ship_task_that_bypasses_shipkit_is_named() -> None:
-    problems = judge(GREEN.replace("task=ok", "task=not-shipkit"), AGENTS)
+def test_lease_repo_and_gh_auth_failures_are_named() -> None:
+    report = GREEN.replace("gh=ok", "gh=fail").replace(
+        "lease_repo=ok", "lease_repo=lookup-failed"
+    )
+    problems = judge(report, AGENTS)
     assert problems == [
-        "the /project `ship` task does not call `shipkit pr ship`; the allow rule sanctions only the shipkit route"
+        "`gh auth status` fails",
+        "the GitHub lease does not cover o/core (lookup-failed)",
     ]
 
 
-def test_probe_that_cannot_run_is_not_reported_as_a_refusal() -> None:
-    problems = judge(GREEN.replace("engine=ok", "engine=fail 2 no such file"), AGENTS)
-    assert problems == [
-        "the permission probe could not run (stale /workspace checkout or claude not signed in): no such file"
-    ]
+def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
+    tmp_path: Path,
+) -> None:
+    """tasks/pr/ship must accept --author-email, default it from guest git identity under an
+    App lease, resolve mise-shim gh before dropping MISE_IGNORED_CONFIG_PATHS, and unset
+    MISE_IGNORED_CONFIG_PATHS before execing shipkit so project hk shims resolve."""
+    work = tmp_path / "work"
+    work.mkdir()
+    git = ["git", "-C", str(work)]
 
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "HK": "0",
+    }
+    subprocess.run([*git, "init", "-q", "-b", "wt/demo"], env=git_env, check=True)
+    subprocess.run(
+        [*git, "config", "user.name", "Raymond Manaloto"], env=git_env, check=True
+    )
+    subprocess.run(
+        [*git, "config", "user.email", "1428022+sortakool@users.noreply.github.com"],
+        env=git_env,
+        check=True,
+    )
+    subprocess.run(
+        [*git, "commit", "-q", "--allow-empty", "-m", "init"], env=git_env, check=True
+    )
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(origin)], env=git_env, check=True
+    )
+    subprocess.run(
+        [*git, "remote", "add", "origin", str(origin)], env=git_env, check=True
+    )
+    subprocess.run(
+        [*git, "update-ref", "refs/remotes/origin/main", "HEAD"],
+        env=git_env,
+        check=True,
+    )
 
-def test_probe_match_without_rows_exits_2_before_any_claude_call() -> None:
-    probe = runpy.run_path(str(REPO_ROOT / "tasks/py/claude_permission_probe.py"))
-    assert probe["main"](["--match", "no-corpus-row-has-this"]) == 2
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    recorded_argv = tmp_path / "argv.txt"
+    recorded_ignored = tmp_path / "ignored.txt"
+    recorded_draft_gh = tmp_path / "draft_gh.txt"
+    shipkit = bindir / "shipkit"
+    shipkit.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2 $3" = "pr ship --help" ]; then echo "--allow-docs-only-skips"; exit 0; fi\n'
+        f'printf "%s\\n" "$@" > "{recorded_argv}"\n'
+        f'printf "%s\\n" "${{MISE_IGNORED_CONFIG_PATHS:-__UNSET__}}" > "{recorded_ignored}"\n'
+        f'printf "%s\\n" "${{DOTFILES_DRAFT_GH:-__UNSET__}}" > "{recorded_draft_gh}"\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    shipkit.chmod(0o755)
 
+    real_gh = tmp_path / "real-gh"
+    real_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    real_gh.chmod(0o755)
+    (bindir / "mise").write_text(
+        f'#!/bin/sh\nif [ "$*" = "which --tool github-cli gh" ]; then echo "{real_gh}"; exit 0; fi\nexit 1\n',
+        encoding="utf-8",
+    )
+    (bindir / "mise").chmod(0o755)
+    (bindir / "gh").symlink_to(bindir / "mise")
 
-def test_unreadable_ship_task_is_a_probe_error_not_missing() -> None:
-    problems = judge(GREEN.replace("task=ok", "task=probe-error"), AGENTS)
-    assert problems == [
-        "the /project `ship` task could not be read (`mise tasks info ship --json` output did not parse)"
-    ]
+    secrets = tmp_path / "agent-secrets"
+    secrets.mkdir()
+    (secrets / "gh-token.env").write_text("GH_TOKEN=fixture\n", encoding="utf-8")
+    (secrets / "git-identity").write_text(
+        "bot[bot]\n999+bot[bot]@users.noreply.github.com\n", encoding="utf-8"
+    )
+
+    base_env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("usage_")},
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "DOTFILES_SHIPKIT_BIN": str(shipkit),
+        "MISE_IGNORED_CONFIG_PATHS": str(work),
+        "AGENT_SECRETS_DIR": str(secrets),
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "HK": "0",
+    }
+
+    # Case 1: under guest lease, defaults --author-email from git config noreply, resolves shim gh, unsets MISE_IGNORED_CONFIG_PATHS
+    proc = subprocess.run(
+        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+        cwd=work,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    argv = recorded_argv.read_text(encoding="utf-8").splitlines()
+    assert "--author-email" in argv
+    assert (
+        argv[argv.index("--author-email") + 1]
+        == "1428022+sortakool@users.noreply.github.com"
+    )
+    assert recorded_ignored.read_text(encoding="utf-8").strip() == "__UNSET__"
+    assert recorded_draft_gh.read_text(encoding="utf-8").strip() == str(real_gh)
+
+    # Case 2: explicit --author-email (usage_author_email) wins over git config
+    proc2 = subprocess.run(
+        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+        cwd=work,
+        env={**base_env, "usage_author_email": "custom@users.noreply.github.com"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc2.returncode == 0, proc2.stdout + proc2.stderr
+    argv2 = recorded_argv.read_text(encoding="utf-8").splitlines()
+    assert argv2[argv2.index("--author-email") + 1] == "custom@users.noreply.github.com"
+
+    # Case 3: non-noreply git config under guest lease falls back to git-identity line 2
+    subprocess.run(
+        [*git, "config", "user.email", "dev@example.com"], env=git_env, check=True
+    )
+    proc3 = subprocess.run(
+        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+        cwd=work,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc3.returncode == 0, proc3.stdout + proc3.stderr
+    argv3 = recorded_argv.read_text(encoding="utf-8").splitlines()
+    assert (
+        argv3[argv3.index("--author-email") + 1]
+        == "999+bot[bot]@users.noreply.github.com"
+    )
+
+    # Case 4: without any lease mount, --author-email is not auto-added
+    no_lease = tmp_path / "no-lease"
+    no_lease.mkdir()
+    proc4 = subprocess.run(
+        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+        cwd=work,
+        env={**base_env, "AGENT_SECRETS_DIR": str(no_lease)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc4.returncode == 0, proc4.stdout + proc4.stderr
+    argv4 = recorded_argv.read_text(encoding="utf-8").splitlines()
+    assert "--author-email" not in argv4
+
+    # Case 5: a non-mise guest gh wrapper is preserved unchanged as DOTFILES_DRAFT_GH
+    wrapper_bin = tmp_path / "wrapper-bin"
+    wrapper_bin.mkdir()
+    guest_gh = wrapper_bin / "gh"
+    guest_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    guest_gh.chmod(0o755)
+    proc5 = subprocess.run(
+        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+        cwd=work,
+        env={**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc5.returncode == 0, proc5.stdout + proc5.stderr
+    assert recorded_draft_gh.read_text(encoding="utf-8").strip() == str(guest_gh)

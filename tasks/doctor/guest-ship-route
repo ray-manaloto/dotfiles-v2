@@ -1,25 +1,23 @@
 #!/usr/bin/env python3
-"""Fail when a project guest cannot take a PR to READY through the sanctioned ship task like the host (D46).
+"""Fail when a registered container guest cannot ship and land through dotfiles-sanctioned and shipkit-land-gh (G32-0).
 
-Guest agents get the host's privileges and the host's PR workflow (D46): they push and open PRs only
-through the project repo's `mise run ship` task (shipkit `pr ship`), which the managed Claude allow
-rules sanction exactly like `pr:ship` on the host, while a raw `git push` stays denied. For every
-registered `proj-*` guest on pc this check, run as `dev` through `docker exec`, requires:
+Probes every registered `dotfiles-v2` and `proj-*` container on pc via `docker exec` as `dev`, verifying:
+  launcher    `~/.local/bin/dotfiles-sanctioned`, `/usr/local/bin/mise`, `/usr/bin/git` are executable
+  tools       `/opt/mise/{installs,shims}`, `/usr/lib/llvm-23/bin/clang-format`, and `shipkit >= 0.1.3`
+              (`--author-email`, `--allow-docs-only-skips`) are present
+  gh_wrapper  `gh` resolves to `~/.config/agent-secrets/bin/gh`
+  gh          `gh auth status` succeeds
+  lease_repo  the installation lease covers the guest's repository
+  identity    a `@users.noreply.github.com` identity is configured in git or `/run/agent-secrets/git-identity`
+  settings    `~/.claude/settings.json` allows `Bash(~/.local/bin/dotfiles-sanctioned *)` and denies `Bash(git push *)`
+  land        `~/.local/bin/shipkit-land-gh`, `~/.config/fnox/land/guest-linux.toml`, fresh `gh-token.env`,
+              and `shipkit-land-gh repo view --json name` succeed
+  lease       `unix/home/.config/fnox/agents.toml` grants that repository `contents` and `pull_requests` write
 
-  task    /project has a `ship` mise task whose run script or file calls `shipkit pr ship`. The allow
-          rule trusts the repo's task definition (as `pr:ship` does on the host), so the check pins
-          what that task must run.
-  engine  the real Claude permission engine, under the guest's own live ~/.claude/settings.json,
-          runs the allowed `mise run ship` forms and still denies or asks for `ship && git push`
-          and `::: ...` (claude_permission_probe.py --match "mise run ship" from the guest's
-          dotfiles-v2 checkout at /workspace; two headless haiku calls)
-  gh      `gh auth status` succeeds and the lease covers the guest's repository
-  lease   unix/home/.config/fnox/agents.toml grants that repository's lease contents and
-          pull_requests write
-
-Merges are host-side (docs/project-containers.md, "Merging a guest's PR"); this check never tests one.
 Prints names, repositories and verdicts only, never a token.
 """
+
+from __future__ import annotations
 
 import re
 import shlex
@@ -33,8 +31,9 @@ PROBE_ERRORS = (OSError, subprocess.SubprocessError)
 REPO = Path(__file__).resolve().parents[2]
 AGENTS_TOML = REPO / "unix/home/.config/fnox/agents.toml"
 WRITE = ("contents", "pull_requests")
+GUEST_NAME_RE = re.compile(r"^(?:dotfiles-v2|proj-[a-z0-9][a-z0-9-]*)$")
 
-# Only enumerate registration metadata. Never open the mounted lease.
+# Only enumerate registration metadata. Never open mounted token contents.
 INVENTORY = """
 set -eu
 cd "$HOME/.local/state/agent-secrets"
@@ -45,42 +44,120 @@ for dir in */; do
     printf '%s\\n' "${dir%/}"
 done
 """
+
+SETTINGS_CHECK = (
+    "import json, os, sys; "
+    "d = json.load(open(os.path.expanduser('~/.claude/settings.json'), encoding='utf-8')); "
+    "p = d.get('permissions') or {}; "
+    "allow = p.get('allow') or []; deny = p.get('deny') or []; ask = p.get('ask') or []; "
+    "rule = 'Bash(~/.local/bin/dotfiles-sanctioned *)'; "
+    "push = 'Bash(git push *)'; "
+    "bad = []; "
+    "rule not in allow and bad.append('missing-launcher-allow'); "
+    "(rule in deny or rule in ask) and bad.append('launcher-blocked'); "
+    "push not in deny and bad.append('missing-push-deny'); "
+    "print('ok' if not bad else 'fail:' + ','.join(bad))"
+)
+
+LEASE_FRESH_CHECK = (
+    "import os, stat, sys, time; "
+    "p = '/run/agent-secrets/gh-token.env'; "
+    "st = os.lstat(p); "
+    "ok = stat.S_ISREG(st.st_mode) and st.st_size > 0 and 0 <= time.time() - st.st_mtime < 3600; "
+    "sys.exit(0 if ok else 1)"
+)
+
 # One line per fact: `<key>=<value>`.
 PROBE = """
 set -u
-cd /project 2>/dev/null || { echo task=no-project; exit 0; }
-repo=$(git remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\\.git$##')
+guest_name=$1
+case "$guest_name" in
+dotfiles-v2) repo_dir=/workspace ;;
+*) repo_dir=/project ;;
+esac
+test -d "$repo_dir" || { echo repo_dir=missing; exit 0; }
+repo=$(git -C "$repo_dir" remote get-url origin 2>/dev/null | sed -E 's#.*github.com[:/]##; s#\\.git$##')
 printf 'repo=%s\\n' "$repo"
-if ! info=$(mise tasks info ship --json 2>/dev/null); then
-    echo task=missing
-elif verdict=$(printf '%s' "$info" | python3 -I -c "$TASK_BODY" 2>/dev/null); then
-    echo "task=$verdict"
+
+launcher_missing=""
+for bin in "$HOME/.local/bin/dotfiles-sanctioned" /usr/local/bin/mise /usr/bin/git; do
+    test -x "$bin" || launcher_missing="${launcher_missing:+${launcher_missing},}$bin"
+done
+if test -z "$launcher_missing"; then echo launcher=ok; else echo "launcher=missing:$launcher_missing"; fi
+
+tools_missing=""
+test -d /opt/mise/installs || tools_missing="${tools_missing:+${tools_missing},}/opt/mise/installs"
+test -d /opt/mise/shims || tools_missing="${tools_missing:+${tools_missing},}/opt/mise/shims"
+test -x /usr/lib/llvm-23/bin/clang-format || tools_missing="${tools_missing:+${tools_missing},}/usr/lib/llvm-23/bin/clang-format"
+if sk=$(mise -C "$HOME" which shipkit 2>/dev/null) && test -x "$sk"; then
+    sk_help=$("$sk" pr ship --help 2>/dev/null)
+    case "$sk_help" in
+    *--author-email*) ;;
+    *) tools_missing="${tools_missing:+${tools_missing},}shipkit:--author-email" ;;
+    esac
+    case "$sk_help" in
+    *--allow-docs-only-skips*) ;;
+    *) tools_missing="${tools_missing:+${tools_missing},}shipkit:--allow-docs-only-skips" ;;
+    esac
 else
-    echo task=probe-error
+    tools_missing="${tools_missing:+${tools_missing},}shipkit"
 fi
+if test -z "$tools_missing"; then echo tools=ok; else echo "tools=missing:$tools_missing"; fi
+
+gw="$HOME/.config/agent-secrets/bin/gh"
+if test -x "$gw" && resolved=$(command -v gh 2>/dev/null) && test -n "$resolved" && test "$gw" -ef "$resolved"; then
+    echo gh_wrapper=ok
+else
+    echo gh_wrapper=fail
+fi
+
 if gh auth status >/dev/null 2>&1; then echo gh=ok; else echo gh=fail; fi
 if covered=$(gh api --paginate installation/repositories --jq '.repositories[].full_name' 2>/dev/null); then
     if printf '%s\\n' "$covered" | grep -Fixq -- "$repo"; then echo lease_repo=ok; else echo lease_repo=missing; fi
 else
     echo lease_repo=lookup-failed
 fi
-if err=$(timeout 240 python3 -I -B /workspace/tasks/py/claude_permission_probe.py --settings "$HOME/.claude/settings.json" --match 'mise run ship' </dev/null 2>&1 >/dev/null); then
-    echo engine=ok
+
+id_ok=fail
+if email=$(git -C "$repo_dir" config --get user.email 2>/dev/null); then
+    case "$email" in
+    ''|*[[:space:]]*) ;;
+    *@users.noreply.github.com) id_ok=ok ;;
+    esac
+fi
+if test "$id_ok" != ok && test -f /run/agent-secrets/git-identity && test ! -L /run/agent-secrets/git-identity && test -r /run/agent-secrets/git-identity; then
+    if { IFS= read -r _ && { IFS= read -r id_line || test -n "$id_line"; }; } </run/agent-secrets/git-identity; then
+        case "$id_line" in
+        ''|*[[:space:]]*) ;;
+        *@users.noreply.github.com) id_ok=ok ;;
+        esac
+    fi
+fi
+echo "identity=$id_ok"
+
+if s_verdict=$(python3 -I -c "$SETTINGS_CHECK" 2>/dev/null); then
+    echo "settings=$s_verdict"
 else
-    echo "engine=fail $? $(printf '%s\\n' "$err" | tail -n 3 | tr '\\n' ' ' | cut -c1-300)"
+    echo settings=fail:unreadable
+fi
+
+land_bad=""
+test -x "$HOME/.local/bin/shipkit-land-gh" || land_bad="${land_bad:+${land_bad},}helper"
+test -f "$HOME/.config/fnox/land/guest-linux.toml" || land_bad="${land_bad:+${land_bad},}fnox-config"
+python3 -I -c "$LEASE_FRESH_CHECK" 2>/dev/null || land_bad="${land_bad:+${land_bad},}lease-stale"
+if test -z "$land_bad"; then
+    if "$HOME/.local/bin/shipkit-land-gh" repo view --json name >/dev/null 2>&1; then
+        echo land=ok
+    else
+        echo land=fail:repo-view
+    fi
+else
+    echo "land=fail:$land_bad"
 fi
 """
-# Convention for project `ship` tasks (docs/project-containers.md): a non-comment line of the task's run
-# script or file calls `shipkit pr ship` literally. Prints ok or not-shipkit; fails on a missing task.
-TASK_BODY = (
-    "import json, re, sys; d = json.load(sys.stdin); f = d.get('file'); "
-    "text = '\\n'.join(map(str, d.get('run') or [])) + '\\n' + (open(f, encoding='utf-8').read() if f else ''); "
-    "lines = [l for l in text.splitlines() if not l.lstrip().startswith('#')]; "
-    "print('ok' if any(re.search(r'(^|[\\s;&|(])shipkit\\s+pr\\s+ship(\\s|$)', l) for l in lines) else 'not-shipkit')"
-)
 
 
-def output(command: list[str], timeout: int = 30) -> str:
+def output(command: list[str], timeout: int = 60) -> str:
     return subprocess.run(
         command, capture_output=True, text=True, timeout=timeout, check=True
     ).stdout
@@ -99,43 +176,50 @@ def lease_write(repo: str, agents: dict) -> bool:
 
 
 def judge(report: str, agents: dict) -> list[str]:
-    """Return the problems a probe report shows; an empty list means the guest can reach READY."""
+    """Return the problems a probe report shows; an empty list means the guest can ship and land."""
     facts = dict(line.split("=", 1) for line in report.splitlines() if "=" in line)
+    if facts.get("repo_dir") == "missing":
+        return ["guest repository checkout (/project or /workspace) is missing"]
     repo = facts.get("repo", "").strip()
     problems = []
-    task = facts.get("task", "unknown")
-    if task == "not-shipkit":
-        problems.append(
-            "the /project `ship` task does not call `shipkit pr ship`; the allow rule sanctions only the shipkit route"
-        )
-    elif task == "probe-error":
-        problems.append(
-            "the /project `ship` task could not be read (`mise tasks info ship --json` output did not parse)"
-        )
-    elif task != "ok":
-        problems.append(
-            f"no sanctioned ship task in /project ({task}): add a shipkit-based `ship` mise task"
-        )
-    engine = facts.get("engine", "unknown")
-    if engine.startswith("fail 124"):
-        problems.append("the permission probe timed out after 240 s")
-    elif engine.startswith("fail 2 ") or engine == "fail 2":
-        problems.append(
-            f"the permission probe could not run (stale /workspace checkout or claude not signed in): {engine[7:]}"
-        )
-    elif engine != "ok":
-        problems.append(
-            f"the Claude permission engine does not give `mise run ship` its sanctioned verdicts ({engine})"
-        )
+
+    launcher = facts.get("launcher", "unknown")
+    if launcher != "ok":
+        problems.append(f"launcher prerequisites incomplete ({launcher})")
+
+    tools = facts.get("tools", "unknown")
+    if tools != "ok":
+        problems.append(f"guest ship tools incomplete ({tools})")
+
+    if facts.get("gh_wrapper") != "ok":
+        problems.append("`gh` does not resolve to ~/.config/agent-secrets/bin/gh")
+
     if facts.get("gh") != "ok":
         problems.append("`gh auth status` fails")
+
     if facts.get("lease_repo") != "ok":
         problems.append(
-            f"the GitHub lease does not cover {repo or 'the project repository'} ({facts.get('lease_repo', 'unknown')})"
+            f"the GitHub lease does not cover {repo or 'the repository'} ({facts.get('lease_repo', 'unknown')})"
         )
+
+    if facts.get("identity") != "ok":
+        problems.append(
+            "no `@users.noreply.github.com` identity configured in git or git-identity"
+        )
+
+    settings = facts.get("settings", "unknown")
+    if settings != "ok":
+        problems.append(
+            f"~/.claude/settings.json does not sanction dotfiles-sanctioned / deny raw push ({settings})"
+        )
+
+    land = facts.get("land", "unknown")
+    if land != "ok":
+        problems.append(f"shipkit-land-gh check failed ({land})")
+
     if not repo or not lease_write(repo, agents):
         problems.append(
-            f"agents.toml grants no contents and pull_requests write lease for {repo or 'the project repository'}"
+            f"agents.toml grants no contents and pull_requests write lease for {repo or 'the repository'}"
         )
     return problems
 
@@ -143,11 +227,17 @@ def judge(report: str, agents: dict) -> list[str]:
 def inspect_guest(name: str, agents: dict) -> tuple[str, list[str]]:
     command = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
-        shlex.join(["docker", "exec", "-u", "dev", name, "bash", "-lc",
-                    f"TASK_BODY={shlex.quote(TASK_BODY)}\n{PROBE}"]),
+        shlex.join([
+            "docker", "exec", "-u", "dev", name, "bash", "-lc",
+            f"SETTINGS_CHECK={shlex.quote(SETTINGS_CHECK)}\n"
+            f"LEASE_FRESH_CHECK={shlex.quote(LEASE_FRESH_CHECK)}\n"
+            f"{PROBE}",
+            "guest-ship-route",
+            name,
+        ]),
     ]  # fmt: skip
     try:
-        return name, judge(output(command, timeout=330), agents)
+        return name, judge(output(command, timeout=90), agents)
     except subprocess.CalledProcessError as error:
         if "No such container" in (error.stderr or ""):
             return name, [
@@ -170,18 +260,18 @@ def main() -> int:
     except PROBE_ERRORS:
         sys.stdout.write("pc registration inventory unavailable\n")
         return 1
-    guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
+    guests = sorted(n for n in names if GUEST_NAME_RE.fullmatch(n))
     if not guests:
-        sys.stdout.write("no registered project guests found on pc; no verdict\n")
+        sys.stdout.write("no registered container guests found on pc; no verdict\n")
         return 1
     failed = 0
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         for name, problems in pool.map(lambda g: inspect_guest(g, agents), guests):
             sys.stdout.write(
                 f"{name}: {'ok' if not problems else '; '.join(problems)}\n"
             )
             failed += bool(problems)
-    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    sys.stdout.write(f"guests={len(guests)} failing={failed}\n")
     return int(bool(failed))
 
 

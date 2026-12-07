@@ -6,6 +6,7 @@
 #USAGE flag "--skip-local-gates" help="Skip hk/doctor/py:test (already run on this exact head)"
 #USAGE flag "--wait-timeout <dur>" help="Timeout for each gh event listen wait"
 #USAGE flag "--max-waits <n>" help="Maximum event waits before giving up"
+#USAGE flag "--author-email <email>" help="Override noreply author email for the merge hint (under a guest GitHub App lease, defaults from guest git identity)"
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
 
@@ -58,6 +59,36 @@ fi
 # stays under shipkit's 600 s cap (its own default is 60 s, which was too short).
 args+=(--head-wait "${usage_head_wait:-300}")
 
+author_email="${usage_author_email:-}"
+unset usage_author_email
+if [[ -z ${author_email} ]]; then
+	lease_dir=""
+	if [[ -n ${AGENT_SECRETS_DIR:-} ]]; then
+		lease_candidates=("${AGENT_SECRETS_DIR}")
+	else
+		lease_candidates=(/run/agent-secrets "/Volumes/My Shared Files/agent-secrets")
+	fi
+	for d in "${lease_candidates[@]}"; do
+		if [[ -f "${d}/gh-token.env" && ! -L "${d}/gh-token.env" ]] || [[ -f "${d}/gh-token" && ! -L "${d}/gh-token" ]]; then
+			lease_dir="${d}"
+			break
+		fi
+	done
+	if [[ -n ${lease_dir} ]]; then
+		if email="$(git config --get user.email 2>/dev/null)" && [[ ${email} == *@users.noreply.github.com && ${email} != *[[:space:]]* ]]; then
+			author_email="${email}"
+		elif [[ -f "${lease_dir}/git-identity" && ! -L "${lease_dir}/git-identity" && -r "${lease_dir}/git-identity" ]]; then
+			email=""
+			if { IFS= read -r _ && { IFS= read -r email || [[ -n ${email} ]]; }; } <"${lease_dir}/git-identity"; then
+				if [[ ${email} == *@users.noreply.github.com && ${email} != *[[:space:]]* ]]; then
+					author_email="${email}"
+				fi
+			fi
+		fi
+	fi
+fi
+[[ -n ${author_email} ]] && args+=(--author-email "${author_email}")
+
 # Receipt gates (not skippable with --skip-local-gates): stale Stage 1/2 receipts after a merge,
 # and an empty plan Errors table despite review findings. See docs/pr-shipping-protocol.md.
 python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . ${base_args[@]+"${base_args[@]}"} </dev/null || exit 1
@@ -97,6 +128,13 @@ fi
 export DOTFILES_DRAFT_PARENT=$$
 DOTFILES_DRAFT_GIT="${DOTFILES_PR_SHIP_REAL_GIT:-$(command -v git || true)}"
 DOTFILES_DRAFT_GH="$(command -v gh || true)"
+if [[ -L ${DOTFILES_DRAFT_GH} ]]; then
+	if gh_target="$(readlink "${DOTFILES_DRAFT_GH}" 2>/dev/null)" && [[ ${gh_target} == */mise || ${gh_target} == mise ]]; then
+		if real_gh="$(MISE_CONFIG_DIR="${shipkit_config}" mise which --tool github-cli gh </dev/null 2>/dev/null)" && [[ -x ${real_gh} ]]; then
+			DOTFILES_DRAFT_GH="${real_gh}"
+		fi
+	fi
+fi
 [[ -x ${DOTFILES_DRAFT_GH} && -x ${DOTFILES_DRAFT_GIT} ]] || {
 	echo "pr:ship: draft promotion requires executable git and gh" >&2
 	exit 4
@@ -113,4 +151,8 @@ if [[ -n ${DOTFILES_RESHIP_HEAD:-} && $(git rev-parse HEAD) != "${DOTFILES_RESHI
 	printf '%s\n' "pr:ship: refused: HEAD is $(git rev-parse --short=8 HEAD), not the ${DOTFILES_RESHIP_HEAD:0:8} pr:reship validated; run pr:reship again" >&2
 	exit 2
 fi
+# Trusted-export lookups (shipkit_bin, receipts, draft gh) are complete. Drop MISE_IGNORED_CONFIG_PATHS
+# so shipkit's local gates (`hk check --all`) can resolve project-pinned mise shims (e.g. cpplint, gersemi)
+# in repositories that do not wrap hk with local_gate_receipt.py.
+unset MISE_IGNORED_CONFIG_PATHS
 DOTFILES_PR_SHIP=1 exec "${shipkit_bin}" pr ship ${args[@]+"${args[@]}"}
