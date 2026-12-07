@@ -3557,6 +3557,69 @@ def _bootstrap_scope(entry: object) -> tuple[frozenset[str] | None, str]:
     return selector, str(entry.get("phase", ""))
 
 
+_LEASE_WRAPPER_EXEMPT = frozenset({"claude"})
+
+
+def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
+    """Every guest tool that reads the GitHub lease is a wrapper in each guest layer.
+
+    The lease is never exported, so a tool that needs it (gh, pinact) runs through a script in
+    `unix/home/.config/agent-secrets/bin`. That script only wins when `[dotfiles]` links it and both guest
+    layers (container and VM) declare `[wrappers.<name>]` and keep mise from shimming the name; a missing piece
+    leaves the guest tool unauthenticated, which is how pinact hit the 60-call GitHub limit. `claude` is a
+    launcher for another login and is exempt.
+    """
+    bin_dir = repo_root / "unix" / "home" / ".config" / "agent-secrets" / "bin"
+    if not bin_dir.is_dir():
+        return []
+    names = sorted(
+        p.name
+        for p in bin_dir.iterdir()
+        if p.is_file() and p.name not in _LEASE_WRAPPER_EXEMPT
+    )
+    layers: dict[str, dict[str, Any]] = {}
+    for layer in ("config.toml", "config.container.toml", "config.vm.toml"):
+        try:
+            layers[layer] = tomllib.loads(
+                (mise_dir / layer).read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            # A missing layer is not listed by global config discovery, so nothing else would report it.
+            return [
+                f"config-hygiene: {layer} cannot be read ({type(exc).__name__}); the guest lease wrapper "
+                "checks did not run"
+            ]
+    errors: list[str] = []
+    dotfiles = layers["config.toml"].get("dotfiles")
+    for name in names:
+        target = f"~/.config/agent-secrets/bin/{name}"
+        if not isinstance(dotfiles, dict) or target not in dotfiles:
+            errors.append(
+                f"config-hygiene: config.toml [dotfiles] does not link {target}; the guest never gets the wrapper"
+            )
+        for layer in ("config.container.toml", "config.vm.toml"):
+            cfg = layers[layer]
+            wrappers = cfg.get("wrappers")
+            entry = wrappers.get(name) if isinstance(wrappers, dict) else None
+            command = entry.get("command") if isinstance(entry, dict) else None
+            if not isinstance(command, str) or not command.endswith(
+                f"/.config/agent-secrets/bin/{name}"
+            ):
+                errors.append(
+                    f"config-hygiene: {layer} has no [wrappers.{name}] running {target}; mise exec "
+                    f"would reach the unauthenticated {name}"
+                )
+            settings = cfg.get("settings")
+            excluded = settings.get("shims") if isinstance(settings, dict) else None
+            excluded = excluded.get("exclude") if isinstance(excluded, dict) else None
+            if not isinstance(excluded, list) or name not in excluded:
+                errors.append(
+                    f"config-hygiene: {layer} [settings] shims.exclude omits {name!r}; a mise shim "
+                    f"would shadow the lease wrapper (arrays replace across layers, so repeat every name)"
+                )
+    return errors
+
+
 def _check_bootstrap_file_parents(
     repo_root: Path, config_paths: list[Path]
 ) -> list[str]:
@@ -3744,6 +3807,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
 
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
     errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
+    errors.extend(_check_guest_lease_wrappers(repo_root, mise_dir))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
