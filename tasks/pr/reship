@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Re-ship a finished wt/* worktree with no session or gate lane: Stage 1, Stage 2 and local-gate receipts at HEAD, fast-forward over its PR head, then pr:ship --skip-local-gates (run it as `~/.local/bin/dotfiles-sanctioned pr:reship <worktree>`; refuses with exit 2 naming each missing precondition)"
+#USAGE arg "<worktree>" help="Path of the finished wt/* worktree"
+#USAGE flag "--title <title>" help="PR title (only when the branch has no open PR yet)"
+#USAGE flag "--body-file <file>" help="PR body file (only when the branch has no open PR yet)"
+#USAGE flag "--dry-run" help="Check every precondition and print the pr:ship command without running it"
+set -euo pipefail
+# Thin facade: all logic is tasks/py/pr_reship.py (docs/shipping/reship.md).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+args=("${usage_worktree:?}")
+[[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
+[[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
+[[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
+exec python3 -I -B "${here}/../py/pr_reship.py" "${args[@]}"

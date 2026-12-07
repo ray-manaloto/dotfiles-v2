@@ -21,6 +21,10 @@ See [worktree, gate, review, and receipt steps](shipping/review-and-receipts.md#
 
 See the [lock-step sync procedure](shipping/lockstep-sync.md#lock-step-sync).
 
+## Re-shipping a finished head
+
+See [pr:reship](shipping/reship.md#re-shipping-a-finished-head).
+
 ## Stacked pull requests
 
 See the [stacked pull request procedure](shipping/stacked-prs.md#stacked-pull-requests).
