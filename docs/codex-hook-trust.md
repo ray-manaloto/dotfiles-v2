@@ -27,6 +27,12 @@ started earlier fail their hooks until restarted.
   A machine with no human at `/hooks` (a mechanism, not a policy split), so
   container bootstrap (`container:up`, `container:sync`) runs `--repair --trust-managed-user-hooks`, which also records
   trust for the repo-declared user hooks in `hooks.json` (dcg, heredoc hint, learn) and nothing else.
+- Every sync path runs `--repair --managed-plugins-only` right after `host:trust`, on every target (container:up/sync, pc:sync,
+  vm:up/sync, pr:land): only declared Codex plugins whose installed cache tree matches their pinned commit in
+  `reviewer-plugins.json` are approved automatically (D37, D103), with repaired keys printed rather than hidden;
+  other modified, unpinned, or untrusted hooks stay unapproved for explicit review. User hooks still need Codex's
+  `/hooks` review on host/VM. The step is warn-only there; the `codex-hook-trust` and `guest-harness-trust` checks
+  are the gates.
 
 ## Probe and restart-list guarantees
 

@@ -216,6 +216,61 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   identity (`gh pr merge --match-head-commit <READY sha> --author-email ...`); a GitHub App
   installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).
 
+## First-run trust and onboarding in a guest
+
+A recreated guest starts Claude and Codex without anyone at the keyboard. On Claude Code 2.1.337 a fresh
+state file stops at the theme picker, then at the folder-trust prompt, which defaults to "No, exit". Two keys skip
+both, and `theme` is not needed (first runs captured in a scratch copy of a guest's Claude state):
+
+- `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
+- `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
+  root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
+  `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
+  build, so a guest on an older image gets the trust at its next sync. The cost: a trust root also lets mise load
+  `/project`'s own `mise.toml` (its `[env]`, hooks and tasks) without asking, so whoever can change that checkout,
+  including a branch an agent checks out, runs code in the guest. `/project` is only ever a clone of the guest's own
+  `ray-manaloto/<repo>` (bring-up refuses any other origin), the guest exists to build and test that repo, and its
+  agents already run its code; no path outside `/project` is added. The owner accepted this as D130.
+
+The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
+`~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103; container bootstrap also passes `--trust-managed-user-hooks`), which verifies and trusts the same
+managed Codex plugin hooks the host trusts while leaving other modified or untrusted hooks for explicit review. User hooks still need Codex's `/hooks` review on non-container targets.
+
+The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
+registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
+or whose `host:trust --check` or `codex:hook-trust --check` fails. It also fails when no guest is registered.
+
+### First launch with no interstitial prompt, and the one human step
+
+A fresh guest's first `claude` reaches the REPL with nothing to click once the managed config and `host:trust` have
+run: onboarding done (`hasCompletedOnboarding`), `/project` trusted, `tui: "fullscreen"` (D126, which also ends the
+fullscreen upsell) and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` (D127). `mise run container:firstrun-probe
+[--ref <ref>]` proves it with guest home state untouched: it applies the ref's `unix/home` and `host:trust` into a scratch
+HOME inside the guest, runs the trust step and both launches in a disposable project fixture (a fileless git repo with an owner-style origin, in
+the scratch dir, never the real `/project`, so its `.claude` settings, hooks and MCP config are not loaded), launches
+the guest's native claude twice with `env -i`, a scratch `CLAUDE_CONFIG_DIR` and
+`SHELL=/bin/sh` (the guest's `~/.zshenv` would otherwise point it back at live state), and exits non-zero when a launch
+stops at the theme picker, the trust prompt or the fullscreen upsell, or when the managed config fails to apply.
+`--ref origin/main` is the red run. The probe executes code inside the live guest (the guest script and the
+`--ref` config's tasks); the scratch HOME isolates home state but not the mounted volumes, so
+only this checkout's own history runs (the same trust as running the task itself): the guest script always comes from this checkout's committed `HEAD` (read with `git
+show`, never the working tree), and `--ref` must be a commit already in `HEAD`'s history. The probe prints
+`driver=<sha> config=<sha>` so a red and a green run can be compared. A launch that exits with any status other than 0 or the capture timeout is red. Each run uploads its own archive (`mktemp` in the guest) and works in its own
+owner-only scratch dir (`umask 077`, `mktemp -d`); both are removed on exit, the scratch dir kept only with `--keep`,
+so concurrent probes never share state. It cannot log in, so it does not cover the MCP sign-in notice (the
+`guest-mcp-auth` check does) or the autocompact offer (not yet proven; D127).
+
+What stays human, once per guest, kept on the guest's `-claude` volume (survives a recreate):
+
+1. `mise run container:rc` prints the full-scope `claude auth login` step when it is missing (Remote Control rejects
+   the long-lived token).
+2. Each OAuth MCP server (`plugin:coderabbit:coderabbit`, `plugin:graphify:graphify`) needs `claude mcp login
+   "<server>" --no-browser` in the guest (D128). The host keeps its tokens in the macOS Keychain and a login is never
+   copied into a guest, so the guest's `.credentials.json` holds only stub `mcpOAuth` entries. `container:rc` prints
+   every server still needing it, and the `guest-mcp-auth` doctor check
+   (`mise run doctor:guest-mcp-auth [--guest proj-<repo>]`) fails until each holds an access token.
+
 ## Entering a project guest
 
 From the Mac host (or any machine with the repo and Docker over SSH to pc):

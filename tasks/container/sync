@@ -153,6 +153,14 @@ bootstrap_phase2() {
 			--config-dir unix/home/.config/mise \
 			--only dotfiles,tools,task \
 			--force-dotfiles --yes || bootstrap_rc=$?
+		# host:trust writes Claude folder trust only under a trust root. New images list /project in
+		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
+		# guest still lacks it: append /project here (both host:trust calls below) so sync grants it on every image.
+		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
+		*:/project:*) ;;
+		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
+		esac
+		export MISE_TRUSTED_CONFIG_PATHS
 		if [ "${bootstrap_rc}" -ne 0 ]; then
 			# A failed bootstrap must not also leave the guest untrusted (harness-trust); keep its rc.
 			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
@@ -167,10 +175,10 @@ bootstrap_phase2() {
 			echo "container:sync: fix the configured SCCACHE_DIR path in the build volume (the volume is kept)" >&2
 			exit 1
 		fi
-		# A guest has no human to approve hooks in Codex /hooks: trust the pinned plugin hooks and the
-		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flag.
-		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --trust-managed-user-hooks </dev/null ||
-			echo "WARN  codex:hook-trust --repair failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
+		# A guest has no human to approve hooks in Codex /hooks: trust only managed pinned plugin hooks and the
+		# repo-managed user hooks so codex-hook-trust passes on a fresh or synced guest. Older refs lack the flags.
+		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only --trust-managed-user-hooks </dev/null ||
+			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
 		MISE_YES=1 mise -C /workspace deps
 	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}"
 }
