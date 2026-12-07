@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Disk guard for a Mac Docker Desktop image build (#649, mac-disk-incident 2026-12-02 section 10).
+
+`mac_build_guard.py [--start-gib N] [--abort-gib N] [--interval S] -- <build argv...>`
+
+- Refuses to start the build unless the Mac data volume has at least `--start-gib` (default 40) GiB free.
+- While the build runs, polls free space every `--interval` seconds and stops the whole build process group
+  (SIGINT, so buildx cancels its BuildKit solve; SIGKILL after a grace period) once free space drops under
+  `--abort-gib` (default 25) GiB.
+- An unreadable free-space reading fails closed: no start, or an abort mid-build.
+
+Free space comes from `gate_slot.disk_reading()` (#463's mac-disk-guard reader: `statvfs` of the
+`/System/Volumes/Data` volume on macOS, `f_bavail` bytes). Exit status: the build's own on success or
+build failure, 73 when the guard refused or aborted, 64 on usage errors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import math
+import os
+import signal
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from functools import cache
+from pathlib import Path
+
+GIB = 1 << 30
+EX_DISK = 73  # gate_slot's EX_DISK_FULL
+EX_USAGE = 64
+START_GIB = 40.0
+ABORT_GIB = 25.0
+INTERVAL_S = 10.0
+GRACE_S = 20.0
+HERE = Path(__file__).resolve()
+
+
+@cache
+def _gate_slot():
+    spec = importlib.util.spec_from_file_location(
+        "gate_slot_for_mac_build_guard", HERE.parent / "gate_slot.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load gate_slot.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def free_bytes() -> int | None:
+    """Free bytes on the Mac data volume, or None when it cannot be read (callers fail closed)."""
+    if os.environ.get("DOTFILES_GATE_TEST_HOOKS") == "1":
+        # Test hook, honoured only with the gate test switch (gate_slot.disk_hook's rule): a file holding free GiB.
+        stub = os.environ.get("DOTFILES_MAC_BUILD_FREE_GIB_FILE")
+        if stub:
+            # Parenthesized tuple / 3.9 syntax: this file runs under macOS /usr/bin/python3 (3.9.6).
+            try:
+                value = float(Path(stub).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not (math.isfinite(value) and value >= 0):
+                return None
+            try:
+                return int(value * GIB)
+            except OverflowError:
+                return None
+    try:
+        _path, _percent, free = _gate_slot().disk_reading()
+    except SystemExit:  # disk_reading() exits on an unreadable volume
+        return None
+    except Exception:
+        return None
+    if free is None or free < 0:
+        return None
+    return int(free)
+
+
+def say(msg: str) -> None:
+    sys.stderr.write(f"mac-build-guard: {msg}\n")
+    sys.stderr.flush()
+
+
+def gib(value: int) -> str:
+    return f"{value / GIB:.1f} GiB"
+
+
+def stop_group(proc: subprocess.Popen, grace: float) -> None:
+    """SIGINT the build's group (buildx cancels its solve), then SIGKILL whatever is left of it.
+
+    The SIGKILL is sent even when the leader exits in time: a group member that ignores SIGINT (a
+    background job of a non-interactive shell does) would otherwise keep building.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGINT)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=grace)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
+def run(
+    argv: Sequence[str],
+    *,
+    start_gib: float = START_GIB,
+    abort_gib: float = ABORT_GIB,
+    interval: float = INTERVAL_S,
+    grace: float = GRACE_S,
+    reader: Callable[[], int | None] = free_bytes,
+) -> int:
+    free = reader()
+    if free is None:
+        say(
+            "cannot read free space on the Mac data volume; refusing to start the build (fail-closed)"
+        )
+        return EX_DISK
+    if free < start_gib * GIB:
+        say(
+            f"only {gib(free)} free on the Mac data volume, below the {start_gib:g} GiB needed to start an image "
+            "build; the build was not started. Free space first (`mise run host:reclaim`, docs/disk-watch.md)."
+        )
+        return EX_DISK
+    say(
+        f"{gib(free)} free (start floor {start_gib:g} GiB, abort under {abort_gib:g} GiB); starting the build"
+    )
+    # The build runs in its own process group so an abort can stop all of it. A watcher in that group
+    # SIGKILLs the group once the guard is gone (killed by a step timeout, OOM or a crash), so a build can
+    # never outlive its disk guard. `exec` keeps the build in the foreground: a non-interactive shell's
+    # async jobs ignore SIGINT, which must still reach buildx so it cancels its solve.
+    keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
+    try:
+        proc = subprocess.Popen(
+            ["/bin/sh", "-c", keeper, "mac-build-guard", *argv], start_new_session=True
+        )
+    except OSError as exc:
+        say(f"cannot start the build: {exc}")
+        return 127
+
+    class Stop(Exception):
+        pass
+
+    def forward(signum: int, _frame: object) -> None:
+        # Raise out of Popen.wait (releasing its lock) and tear down in the loop, never inside the handler.
+        raise Stop(signum)
+
+    old = {
+        s: signal.signal(s, forward)
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    }
+
+    def teardown() -> None:
+        for s in old:
+            signal.signal(
+                s, signal.SIG_IGN
+            )  # a second signal must not interrupt the teardown
+        stop_group(proc, grace)
+
+    try:
+        while True:
+            try:
+                code = proc.wait(timeout=interval)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(
+                        proc.pid, signal.SIGKILL
+                    )  # the watcher, now that the build is done
+                return code
+            free = reader()
+            if free is None or free < abort_gib * GIB:
+                left = "an unreadable amount of" if free is None else gib(free)
+                say(
+                    f"{left} free on the Mac data volume, under the {abort_gib:g} GiB abort floor; "
+                    "stopping the build (its process group gets SIGINT, then SIGKILL)"
+                )
+                teardown()
+                return EX_DISK
+    except Stop as stop:
+        teardown()
+        return 128 + stop.args[0]
+    finally:
+        for s, handler in old.items():
+            signal.signal(s, handler)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="mac_build_guard.py", description=__doc__.splitlines()[0]
+    )
+    parser.add_argument("--start-gib", type=float, default=START_GIB)
+    parser.add_argument("--abort-gib", type=float, default=ABORT_GIB)
+    parser.add_argument("--interval", type=float, default=INTERVAL_S)
+    parser.add_argument("cmd", nargs=argparse.REMAINDER)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+    if (
+        not cmd
+        or not (
+            math.isfinite(args.start_gib)
+            and math.isfinite(args.abort_gib)
+            and math.isfinite(args.interval)
+        )
+        or not 0 < args.abort_gib <= args.start_gib
+        or args.interval <= 0
+    ):
+        say(
+            "usage: mac_build_guard.py [--start-gib N] [--abort-gib N<=start] [--interval S] -- <build argv>"
+        )
+        return EX_USAGE
+    return run(
+        cmd, start_gib=args.start_gib, abort_gib=args.abort_gib, interval=args.interval
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

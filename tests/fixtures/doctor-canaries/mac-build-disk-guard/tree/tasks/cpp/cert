@@ -1,0 +1,5 @@
+# shellcheck shell=bash
+root="."
+bcmd=(docker buildx build)
+bcmd=(python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- "${bcmd[@]}")
+env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
