@@ -31,4 +31,4 @@ wt/guest-ship-route shows `upstream-gone`: its upstream origin/wt/agent-permissi
 
 ## Acceptance addition (queue PR review, 2026-12-06)
 
-The ready-table marks guest ship cells unverified until origin/main has a `guest-ship-route` doctor entry in `mise/doctor/mise.toml`, and, with `--deep`, a passing `guest-ship-route` row (`tasks/py/ready_table.py`, guest ship cells). Acceptance therefore also requires: the `guest-ship-route` check exists on origin/main and passes in the deep doctor run.
+The ready-table marks guest ship cells unverified until origin/main has a `guest-ship-route` doctor entry in `mise/doctor/mise.toml`, and, with `--deep`, a passing `guest-ship-route` row (`tasks/py/ready_table.py`, guest ship cells). Acceptance therefore also requires: the `guest-ship-route` check (added by this PR) passes in the deep doctor run on the PR head before READY. After the merge, verify that origin/main carries the entry and that the ready table shows the guest ship cells verified; that post-merge check belongs to the lead, not to the PR.

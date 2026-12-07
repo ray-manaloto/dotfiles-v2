@@ -106,7 +106,7 @@ then run `python3 <file>`; no secrets were handled; nothing in this file is sens
 
 ## Merge rule for decisions-log.md (lead, 2026-12-06)
 
-When resolving conflicts after merging origin/main, keep every row from main verbatim: owner quotes must survive byte for byte. As part of Stage 2, diff the owner-quote column of docs/decisions/decisions-log.md before and after the merge (main's copy vs the merged result) and attach the empty diff as evidence.
+When resolving conflicts after merging origin/main, keep every row from main verbatim: owner quotes must survive byte for byte. As part of Stage 2, compare the owner-quote column of docs/decisions/decisions-log.md by decision ID: every row present in origin/main must exist in the merged result with a byte-identical quote (fail on any missing or changed row), and report newly added IDs separately. Attach that comparison as evidence.
 
 ## Scope add (lead, 2026-12-06 18:50)
 
