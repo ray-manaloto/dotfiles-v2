@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Render the credits cache as compact statusline segments (cache reads only, no network)"
+#USAGE flag "--plain" help="Print one compact plain line (the default)"
+#USAGE flag "--json" help="Print segments and sources as JSON"
+#USAGE flag "--width <cells>" help="Max plain-line width; trailing segments drop (0 = unlimited)"
+#USAGE flag "--cache-file <path>" help="Cache file to read (default: XDG state dotfiles-v2/credits/cache.json)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "credits:statusline: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+cmd=("${venv_py}" -I -B "${repo_root}/tasks/py/credits_statusline.py")
+[[ ${usage_plain:-false} == "true" ]] && cmd+=(--plain)
+[[ ${usage_json:-false} == "true" ]] && cmd+=(--json)
+[[ -n ${usage_width:-} ]] && cmd+=(--width "${usage_width}")
+[[ -n ${usage_cache_file:-} ]] && cmd+=(--cache-file "${usage_cache_file}")
+
+exec "${cmd[@]}"

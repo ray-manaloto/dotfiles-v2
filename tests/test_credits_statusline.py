@@ -1,0 +1,216 @@
+"""The credits renderer reads only the cache: segments, staleness, width, JSON.
+
+Cache fixtures are hand-written credits-cache/v1 documents; the renderer is
+driven as a subprocess the way Claude/agy statuslines drive it (payload on
+stdin must be ignored without blocking).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RENDER = ROOT / "tasks/py/credits_statusline.py"
+NOW = 1_700_000_000  # fixed epoch for age math; stamps below derive from it
+
+
+def _stamp(epoch: float) -> str:
+    from datetime import datetime
+
+    local = datetime.fromtimestamp(epoch).astimezone()
+    return f"{local:%Y%m%dT%H%M%S}.{0:09d}{local:%z}"
+
+
+def _cache(generated_at: str | None = None) -> dict:
+    return {
+        "schema": "credits-cache/v1",
+        "generated_at": generated_at or _stamp(NOW),
+        "sources": [
+            {
+                "id": "api-openai",
+                "kind": "ledger",
+                "label": "openai",
+                "value": 37.0,
+                "cap": 50.0,
+                "unit": "USD",
+                "stale": False,
+                "read_at": "2026-12-08T00:00:00Z",
+                "error": None,
+            },
+            {
+                "id": "anthropic-balance",
+                "kind": "browser-carried",
+                "label": "anthropic-bal",
+                "value": 122.36,
+                "cap": None,
+                "unit": "USD",
+                "stale": True,
+                "read_at": "2026-11-27T23:22:41.055Z",
+                "error": None,
+            },
+            {
+                "id": "colab",
+                "kind": "cli",
+                "label": "colab",
+                "value": 1800.0,
+                "cap": None,
+                "unit": "CCU",
+                "stale": False,
+                "read_at": "2026-12-08T00:00:00Z",
+                "error": None,
+            },
+            {
+                "id": "modal",
+                "kind": "cli",
+                "label": "modal",
+                "value": None,
+                "cap": None,
+                "unit": "USD",
+                "stale": False,
+                "read_at": "2026-12-08T00:00:00Z",
+                "error": "modal: token missing",
+            },
+            {
+                "id": "claude-seven_day",
+                "kind": "cache",
+                "label": "claude-wk",
+                "value": 40.0,
+                "cap": 100.0,
+                "unit": "%",
+                "stale": False,
+                "read_at": "2026-12-08T00:00:00Z",
+                "error": None,
+            },
+        ],
+    }
+
+
+def _write(tmp_path: Path, cache: dict) -> Path:
+    path = tmp_path / "cache.json"
+    path.write_text(json.dumps(cache), encoding="utf-8")
+    return path
+
+
+def _run(
+    cache_file: Path, *extra: str, stdin: str | None = None, now: float = NOW
+) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "CREDITS_NOW_EPOCH": str(now)}
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(RENDER),
+            "--cache-file",
+            str(cache_file),
+            *extra,
+        ],
+        env=env,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_plain_segments_with_stale_prefix(tmp_path: Path) -> None:
+    proc = _run(_write(tmp_path, _cache()))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == (
+        "openai $37/$50 · ~anthropic-bal $122.36 · colab 1,800CCU · modal ! · claude-wk 40%"
+    )
+
+
+def test_age_suffix_only_when_cache_is_old(tmp_path: Path) -> None:
+    cache_file = _write(tmp_path, _cache())
+    fresh = _run(cache_file, now=NOW + 600)
+    assert "(~" not in fresh.stdout
+    old = _run(cache_file, now=NOW + 3600)
+    assert old.stdout.strip().endswith("(~60m)")
+
+
+def test_width_drops_trailing_segments_then_ellipsizes(tmp_path: Path) -> None:
+    cache_file = _write(tmp_path, _cache())
+    proc = _run(cache_file, "--width", "20")
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "openai $37/$50"
+    tiny = _run(cache_file, "--width", "5")
+    assert tiny.stdout.strip() == "open…"
+
+
+def test_json_mode_reports_segments_age_and_stale(tmp_path: Path) -> None:
+    proc = _run(_write(tmp_path, _cache()), "--json", now=NOW + 3600)
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout)
+    assert data["segments"][0] == "openai $37/$50"
+    assert data["segments"][1].startswith("~anthropic-bal")
+    assert data["age_seconds"] == 3600
+    assert data["stale"] is True
+    assert len(data["sources"]) == 5
+
+
+def test_missing_and_corrupt_cache_render_empty_not_error(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.json"
+    plain = _run(missing)
+    assert plain.returncode == 0
+    assert plain.stdout == ""
+    as_json = _run(missing, "--json")
+    data = json.loads(as_json.stdout)
+    assert data["segments"] == []
+    assert data["error"] == "cache-unavailable"
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not json", encoding="utf-8")
+    assert _run(corrupt).stdout == ""
+    wrong = tmp_path / "wrong.json"
+    wrong.write_text(
+        json.dumps({"schema": "other/v9", "sources": []}), encoding="utf-8"
+    )
+    assert _run(wrong).stdout == ""
+
+
+def test_harness_stdin_payload_is_ignored(tmp_path: Path) -> None:
+    payload = json.dumps(
+        {"model": {"display_name": "Opus"}, "cost": {"total_cost_usd": 1.5}}
+    )
+    started = time.monotonic()
+    proc = _run(_write(tmp_path, _cache()), stdin=payload)
+    assert time.monotonic() - started < 10
+    assert proc.returncode == 0
+    assert proc.stdout.startswith("openai $37/$50")
+
+
+def test_unknown_unit_and_cap_render_generically(tmp_path: Path) -> None:
+    cache = _cache()
+    cache["sources"] = [
+        {
+            "id": "gcloud-budgets",
+            "kind": "cli",
+            "label": "gcloud",
+            "value": 3.0,
+            "cap": 5.0,
+            "unit": "budgets",
+            "stale": False,
+            "read_at": "2026-12-08T00:00:00Z",
+            "error": None,
+        },
+        {
+            "id": "api-google",
+            "kind": "ledger",
+            "label": "google",
+            "value": 0.0,
+            "cap": 0.0,
+            "unit": "USD",
+            "stale": False,
+            "read_at": "2026-12-08T00:00:00Z",
+            "error": None,
+        },
+    ]
+    proc = _run(_write(tmp_path, cache))
+    assert proc.stdout.strip() == "gcloud 3 budgets/5 · google $0"
