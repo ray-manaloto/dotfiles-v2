@@ -286,6 +286,8 @@ That is `docker exec -it proj-<repo> bash -lc 'cd /project && exec bash -il'` on
 (`claude`, `htop`) work; piped use stays non-TTY. Over Tailscale SSH, as `dev`: `ssh dev@proj-<repo>-pc`, then
 `cd /project`.
 
+To remove scratch inside a guest (`/tmp`, `/var/tmp`, `/build`) use `mise run container:trash --project ray-manaloto/<repo> /tmp/<dir>`: it renames into a per-root `.Trash-<uid>` and frees nothing until `--purge` (daily timer, 7 days) deletes it; see `docs/pc-machine-bootstrap.md` "Removing scratch files in a guest".
+
 A recreated guest has new Tailscale SSH host keys. `container:up --project` then runs `container:hostkey`, which reads
 the guest's own host key (`ssh-keygen -y` through `docker exec`) and replaces the stale `proj-<repo>-pc` line in
 `~/.ssh/known_hosts`. Without a recreate, a key that differs from the one on file is refused, never replaced. Run it by
