@@ -49,6 +49,12 @@ target = "~/.config/herdr-app/mods/env-board-controls"
 mode = "copy"
 exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
 
+[dotfile_groups.herdr-credits-stats]
+root = ".config/herdr-app/mods/credits-stats"
+target = "~/.config/herdr-app/mods/credits-stats"
+mode = "copy"
+exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
+
 [dotfile_groups.herdr-disk-stats]
 root = ".config/herdr-app/mods/disk-stats"
 target = "~/.config/herdr-app/mods/disk-stats"
