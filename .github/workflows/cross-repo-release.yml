@@ -65,6 +65,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      pull-requests: read  # deps:bulk discovery runs `gh pr list`
+      issues: read  # deps:bulk discovery runs `gh issue view` (Dependency Dashboard check)
     env:
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
@@ -205,6 +207,7 @@ jobs:
       - name: Summarize the release and the next action
         if: ${{ steps.validate.outputs.source != '' }}
         env:
+          GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ steps.validate.outputs.source }}
           VERSION: ${{ steps.validate.outputs.version }}
           TAG: ${{ steps.validate.outputs.tag }}
@@ -234,12 +237,15 @@ jobs:
                 echo "- Current: ${header}"
                 echo "- Pinned SHA: \`${pinned_sha}\`"
               } >> "${GITHUB_STEP_SUMMARY}"
-              # github.token is scoped to this repo's installation and cannot read
-              # hk-config; that repo is public, so use an unauthenticated read.
-              if resolved="$(curl -fsSL "https://api.github.com/repos/ray-manaloto/hk-config/commits/${TAG}" 2>/dev/null | jq -r '.sha // empty')"; then
+              # Authenticated read with the job token: a real installation token can
+              # read public repos outside its installation (verified), and this
+              # avoids the shared unauthenticated rate limit. Fall back to the
+              # release page link if the lookup fails or returns no SHA.
+              resolved=""
+              if resolved="$(gh api "repos/ray-manaloto/hk-config/commits/${TAG}" --jq '.sha' 2>/dev/null)" && [[ -n "${resolved}" ]]; then
                 echo "- ${TAG} commit: \`${resolved}\` (pin this SHA in both hk.pkl imports and bump the header version together)" >> "${GITHUB_STEP_SUMMARY}"
               else
-                echo "- Could not resolve ${TAG} via the public API; see https://github.com/ray-manaloto/hk-config/releases/tag/${TAG} before pinning." >> "${GITHUB_STEP_SUMMARY}"
+                echo "- Could not resolve ${TAG} via the API; see https://github.com/ray-manaloto/hk-config/releases/tag/${TAG} before pinning." >> "${GITHUB_STEP_SUMMARY}"
               fi
               echo "- Next action: Renovate opens the hk-config git-refs PR on its overnight run; the preset gates it (dashboard approval, never automerge). Nothing here merges it." >> "${GITHUB_STEP_SUMMARY}"
               ;;

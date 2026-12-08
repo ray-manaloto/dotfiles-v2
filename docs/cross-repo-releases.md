@@ -78,12 +78,14 @@ choice + version) for smoke tests before any sender exists.
 3. **Summarize.** The job summary names the released version, the currently
    pinned value (hk.pkl SHA/header, preset tag, shipkit/toolchains versions),
    and the next action for that source. For hk-config it also resolves the
-   tag to its commit SHA via an unauthenticated public API read (the job
-   token is scoped to this repo's installation and cannot read hk-config) —
+   tag to its commit SHA with the job's authenticated token (a real
+   installation token can read public repos outside its installation) —
    the value to pin in `hk.pkl`.
 
-The receiver has no write permission anywhere (`permissions: {}` at the top,
-`contents: read` on the one job). Applying a bump stays a reviewed worktree
+The receiver has no write permission anywhere (`permissions: {}` at the top;
+`contents: read`, `pull-requests: read` and `issues: read` on the one job —
+the latter two because `deps:bulk` discovery runs `gh pr list` and
+`gh issue view`). Applying a bump stays a reviewed worktree
 change through `deps:bulk --apply` or the normal shipping protocol, and the
 Renovate dashboard gates for hk-config/renovate-config are unchanged.
 
@@ -361,8 +363,10 @@ produce a receiver run with no manual step.
   dispatch endpoint needs push-equivalent auth in the target repo and GitHub
   offers no dispatch-only permission (known grants: `Contents: write` for
   Apps/fine-grained PATs, `repo` scope for classic PATs), so whoever holds
-  the App key or PAT can write to dotfiles-v2 directly (this repo has no
-  branch protection) — the receiver's read-only permissions do not bound
+  the App key or PAT can write to dotfiles-v2 directly (direct pushes to
+  `main` still face the active `main: required CI` ruleset's required
+  checks, but writes to other branches and pull requests do not) — the
+  receiver's read-only permissions do not bound
   the sender token. Least privilege within that constraint: install the App
   on dotfiles-v2 only, mint per-run tokens scoped `repositories: dotfiles-v2`
   (preferred over a standing PAT), keep the master key in Doppler, and
