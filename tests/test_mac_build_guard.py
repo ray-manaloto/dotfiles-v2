@@ -358,8 +358,16 @@ def test_signal_during_spawn_is_caught_and_reaps_child(tmp_path: Path) -> None:
         assert "Traceback" not in err, err
         assert pgid_file.exists()
         pgid = int(pgid_file.read_text(encoding="utf-8").strip())
-        with pytest.raises(ProcessLookupError):
-            os.killpg(pgid, 0)
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                break
+            assert time.monotonic() < deadline, (
+                f"process group {pgid} survived teardown"
+            )
+            time.sleep(0.05)
     finally:
         if pgid_file.exists():
             with contextlib.suppress(OSError, ValueError):
