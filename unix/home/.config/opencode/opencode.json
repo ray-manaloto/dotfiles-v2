@@ -22,6 +22,11 @@
           "DO_NOT_TRACK": "1",
           "REPOWISE_TELEMETRY_DISABLED": "1"
         }
+      },
+      "firecrawl": {
+        "type": "local",
+        "command": ["npx", "-y", "firecrawl-mcp@3.42.0"],
+        "environment": { "FIRECRAWL_API_URL": "http://127.0.0.1:3002" }
       }
     }
   }
