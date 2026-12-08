@@ -47,6 +47,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -77,6 +78,7 @@ EX_LEAF_LOST = 70
 EX_BUSY = 75  # another lock-step sync or runner holds runner.lock
 EX_MOVED = 76  # `run --sha`: origin/<ref> moved after its CI was verified
 STEP_TIMEOUT_S = 3600
+STOP_TIMEOUT_S = 10.0
 KEEP_RECEIPTS = 30
 KEEP_RUNS = 10
 DEFAULT_MAX_MERGES = 3
@@ -1038,6 +1040,18 @@ def _format_runner_holder() -> str:
     return f"pid={pid} sha={sha} started={started} trigger={trigger}"
 
 
+def _try_lock_ex(fd: int, attempts: int = 6, delay: float = 0.05) -> bool:
+    """Acquire non-blocking exclusive flock with bounded retries past brief shared probes."""
+    for attempt in range(attempts):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if attempt + 1 < attempts:
+                time.sleep(delay)
+    return False
+
+
 def acquire_run_lock(lock_fd: int | None, wait: bool) -> tuple[int | None, int]:
     """Acquire `runner.lock` for foreground `cmd_run`, or verify the parent runner's inherited lock fd."""
     lock_path = state_dir() / "runner.lock"
@@ -1080,19 +1094,13 @@ def acquire_run_lock(lock_fd: int | None, wait: bool) -> tuple[int | None, int]:
             sys.stderr.write(
                 f"sync:all: waiting for active lock-step sync ({_format_runner_holder()})\n"
             )
+            sys.stderr.flush()
             fcntl.flock(fd, fcntl.LOCK_EX)
         runner_meta_path().unlink(missing_ok=True)
         return fd, 0
-    for attempt in range(
-        6
-    ):  # a short status probe holds the lock for microseconds: retry before refusing
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            runner_meta_path().unlink(missing_ok=True)
-            return fd, 0
-        except BlockingIOError:
-            if attempt < 5:
-                time.sleep(0.05)
+    if _try_lock_ex(fd):
+        runner_meta_path().unlink(missing_ok=True)
+        return fd, 0
     os.close(fd)
     sys.stderr.write(
         f"sync:all: refused: another lock-step sync is running ({_format_runner_holder()})\n"
@@ -1100,6 +1108,68 @@ def acquire_run_lock(lock_fd: int | None, wait: bool) -> tuple[int | None, int]:
         "`mise run sync:all --trigger`, or wait with `mise run sync:all --wait`\n"
     )
     return None, EX_BUSY
+
+
+def _stop_timeout_s() -> float:
+    raw = os.environ.get("DOTFILES_LOCKSTEP_STOP_TIMEOUT")
+    if raw is not None:
+        try:
+            val = float(raw)
+            if math.isfinite(val) and 0.0 < val < 3600.0:
+                return val
+        except ValueError:
+            pass
+    return STOP_TIMEOUT_S
+
+
+def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
+    """Terminate and reap all live leaf process groups before releasing runner.lock."""
+    alive = [proc for proc in procs if proc.poll() is None and proc.pid > 0]
+    if not alive:
+        return
+    prev = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        for proc in alive:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+        deadline = time.monotonic() + _stop_timeout_s()
+        for proc in alive:
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+        for proc in alive:
+            while time.monotonic() < deadline:
+                try:
+                    os.killpg(proc.pid, 0)
+                except ProcessLookupError, PermissionError:
+                    break
+                time.sleep(0.05)
+            else:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+
+def _release_run_lock(owned_fd: int, root: Path, ref: str) -> None:
+    try:
+        runner_meta_path().unlink(missing_ok=True)
+        if read_dirty() is not None:
+            # Hand the held lock directly to a runner so a trigger arriving during the foreground run is not dropped.
+            _spawn_runner_with_fd(root, ref, owned_fd)
+        else:
+            fcntl.flock(owned_fd, fcntl.LOCK_UN)
+            if (
+                read_dirty() is not None
+                and _try_lock_ex(owned_fd)
+                and read_dirty() is not None
+            ):
+                _spawn_runner_with_fd(root, ref, owned_fd)
+    finally:
+        os.close(owned_fd)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1266,10 +1336,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
                         results[name] = res
         finally:
-            for proc in procs.values():
-                if proc.poll() is None:
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(proc.pid, signal.SIGTERM)
+            _stop_leaf_groups(list(procs.values()))
         ordered = {name: results[name] for name in wanted if name in results}
         # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
         # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
@@ -1301,18 +1368,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1 if receipt["status"] == "failed" else 0
     finally:
         if owned_fd is not None:
-            runner_meta_path().unlink(missing_ok=True)
-            if read_dirty() is not None:
-                # Hand the held lock directly to a runner so a trigger arriving during the foreground run is not dropped.
-                _spawn_runner_with_fd(root, ref, owned_fd)
-                os.close(owned_fd)
-            else:
-                fcntl.flock(owned_fd, fcntl.LOCK_UN)
-                if read_dirty() is not None:
-                    with contextlib.suppress(BlockingIOError):
-                        fcntl.flock(owned_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        _spawn_runner_with_fd(root, ref, owned_fd)
-                os.close(owned_fd)
+            _release_run_lock(owned_fd, root, ref)
 
 
 # --- main CI gate ----------------------------------------------------------------------------------------
@@ -1458,16 +1514,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     except Exception as exc:
         sys.stderr.write(f"sync:all: WARNING behind-check failed: {exc}\n")
     fd = os.open(state / "runner.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    for attempt in range(
-        6
-    ):  # a doctor/status probe may hold the lock for microseconds: retry before deferring
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            if attempt < 5:
-                time.sleep(0.05)
-    else:
+    if not _try_lock_ex(fd):
         os.close(fd)
         sys.stdout.write(
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
@@ -1551,7 +1598,7 @@ def run_once(
             with contextlib.suppress(OSError):
                 proc.terminate()
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 with contextlib.suppress(OSError):
                     proc.kill()
@@ -1645,16 +1692,8 @@ def cmd_runner(args: argparse.Namespace) -> int:
             fcntl.flock(fd, fcntl.LOCK_UN)
             if read_dirty() is None:
                 return 0
-            for attempt in range(
-                6
-            ):  # a doctor probe may hold the lock briefly; a real runner holds it longer
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if attempt == 5:
-                        return 0  # a newer trigger started its own runner
-                    time.sleep(0.05)
+            if not _try_lock_ex(fd):
+                return 0  # a newer trigger started its own runner
     finally:
         runner_meta_path().unlink(missing_ok=True)
 

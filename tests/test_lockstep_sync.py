@@ -9,8 +9,10 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import select
 import subprocess
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -1816,28 +1818,51 @@ def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
     state = lk.state / "dotfiles-v2/lockstep"
     state.mkdir(parents=True, exist_ok=True)
     lock = state / "runner.lock"
-    ready = lk.tmp / "holder.ready"
-    holder = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import fcntl, os, sys, time\n"
-            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
-            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
-            "open(sys.argv[2], 'w').close()\n"
-            "time.sleep(0.8)\n",
-            str(lock),
-            str(ready),
-        ]
-    )
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    waiter: subprocess.Popen[str] | None = None
+    seen_err = ""
     try:
-        _wait_for(ready)
-        waited = lk.run("run", "--wait")
-        assert waited.returncode == 0, waited.stderr
-        assert "waiting for active lock-step sync" in waited.stderr
-        assert lk.last()["status"] == "ok"
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        waiter = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP),
+                "run",
+                "--wait",
+                "--root",
+                str(lk.root),
+            ],
+            env=lk.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert waiter.stderr is not None
+        deadline = time.monotonic() + 15.0
+        while "waiting for active lock-step sync" not in seen_err:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, (
+                f"timed out waiting for stderr diagnostic; got {seen_err!r}"
+            )
+            ready_fds, _, _ = select.select(
+                [waiter.stderr], [], [], min(0.5, remaining)
+            )
+            if ready_fds:
+                line = waiter.stderr.readline()
+                if not line:
+                    break
+                seen_err += line
+        assert "waiting for active lock-step sync" in seen_err, seen_err
+        assert waiter.poll() is None
     finally:
-        holder.wait(timeout=10)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    assert waiter is not None
+    out, rest_err = waiter.communicate(timeout=30)
+    assert waiter.returncode == 0, out + seen_err + rest_err
+    assert lk.last()["status"] == "ok"
 
 
 def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
@@ -1903,3 +1928,82 @@ def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:
         assert not meta.exists()
     finally:
         (lk.fake / "block").unlink(missing_ok=True)
+
+
+def test_stop_leaf_groups_waits_escalates_and_reaps_stubborn_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
+    ready = tmp_path / "leaf.ready"
+    leaf = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "pathlib.Path(sys.argv[1]).touch()\n"
+            "while True: time.sleep(1)\n",
+            str(ready),
+        ],
+        start_new_session=True,
+    )
+    try:
+        _wait_for(ready)
+        mod._stop_leaf_groups([leaf])
+        assert leaf.poll() is not None
+        with pytest.raises(ProcessLookupError):
+            os.killpg(leaf.pid, 0)
+    finally:
+        if leaf.poll() is None:
+            leaf.kill()
+            leaf.wait(timeout=5)
+
+
+def test_release_run_lock_retries_past_transient_shared_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    state = mod.state_dir()
+    lock = state / "runner.lock"
+    owned_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(owned_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    dirty_calls = 0
+    probe_timer: threading.Timer | None = None
+    probe_fd: int | None = None
+
+    def release_probe() -> None:
+        nonlocal probe_fd
+        if probe_fd is not None:
+            fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            os.close(probe_fd)
+            probe_fd = None
+
+    def fake_read_dirty() -> str | None:
+        nonlocal dirty_calls, probe_timer, probe_fd
+        dirty_calls += 1
+        if dirty_calls == 1:
+            return None
+        if dirty_calls == 2:
+            probe_fd = os.open(lock, os.O_RDWR)
+            fcntl.flock(probe_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            probe_timer = threading.Timer(0.08, release_probe)
+            probe_timer.start()
+        return "dirty\n"
+
+    spawned: list[tuple[Path, str]] = []
+    monkeypatch.setattr(mod, "read_dirty", fake_read_dirty)
+    monkeypatch.setattr(
+        mod,
+        "_spawn_runner_with_fd",
+        lambda root, ref, _fd: spawned.append((root, ref)) or True,
+    )
+    try:
+        mod._release_run_lock(owned_fd, tmp_path / "root", "main")
+    finally:
+        if probe_timer is not None:
+            probe_timer.join(timeout=5)
+        release_probe()
+    assert spawned == [(tmp_path / "root", "main")]
+    assert dirty_calls >= 3
