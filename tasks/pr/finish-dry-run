@@ -1,0 +1,22 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Dry-run pr:finish with parsed-argv validation: pr:finish-dry-run --pr <n> --sha <40-hex> [--no-new-proposals --reason <text> | --proposals <file>] [allowlisted flags]; appends --dry-run unconditionally and refuses every other flag with exit 2"
+#USAGE flag "--pr <n>" required=#true help="PR number"
+#USAGE flag "--sha <sha>" required=#true help="Full 40-char lowercase head sha"
+#USAGE flag "--base <branch>" help="Expected PR target (default main)"
+#USAGE flag "--proposals <file>" help="JSON array of learn:propose argument objects"
+#USAGE flag "--no-new-proposals" help="Record a no_new_proposals review (needs --reason)"
+#USAGE flag "--reason <text>" help="Why nothing survived (>= 40 chars)"
+#USAGE flag "--plan-error-ref <ref>" var=#true help="Plan error row provenance ref, repeatable"
+#USAGE flag "--ack-comments <ids>" var=#true help="Bot comment ids triaged, repeatable"
+#USAGE flag "--allow-openai-findings" help="Merge despite open findings (needs --openai-review-reason)"
+#USAGE flag "--skip-openai-review" help="Merge although the OpenAI review run failed (needs --openai-review-reason)"
+#USAGE flag "--openai-review-reason <text>" help="Why the OpenAI review disposition is overridden"
+#USAGE flag "--dry-run" help="Accepted and idempotent; the wrapper always appends it"
+set -euo pipefail
+
+# The sanctioned way for an agent to enumerate pr:finish refusals: raw `pr:finish ... --dry-run` text globs are
+# spoofable via quoted values. Run it as `~/.local/bin/dotfiles-sanctioned pr:finish-dry-run ...`. Arguments are
+# validated in Python after shell parsing; pr:finish always runs with --dry-run appended here.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec python3 -I -B "${root}/tasks/py/pr_finish_dry_run.py" "$@"

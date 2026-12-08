@@ -24,7 +24,7 @@ the main checkout, never a worktree) and this launcher:
 The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
 DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
 
-Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|gh:read|agents:launch> [task args...]
+Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:finish-dry-run|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|gh:read|agents:launch> [task args...]
 `--slot` runs pr:ship or pr:finish under the export's `gate:slot`, whose payload is the same pinned
 `<mise> -C <export> run <task>`.
 """
@@ -52,6 +52,7 @@ TASKS = frozenset(
     {
         "pr:ship",
         "pr:finish",
+        "pr:finish-dry-run",
         "proof:publish",
         "release:tag",
         "gh:dispatch",

@@ -5,12 +5,13 @@ model: "opencode/subq-savant-1.4-free#max"
 steps: 40
 permissions:
   # OpenCode resolves with findLast: the LAST matching rule wins, so broad
-  # catch-all denies come first and specific allows later; narrow denies
-  # that guard an allow (pr:finish `=` forms, shell redirects) come
-  # after the allow they guard. Raw `gh api` is denied outright: its
-  # write flags survive command-text globs via shell quoting, so reads
-  # go through the sanctioned gh:read helper, which validates argv
-  # after shell parsing and pins --method GET.
+  # catch-all denies come first and specific allows later; the redirect
+  # deny comes after the allows it guards. Raw `gh api` and raw
+  # `pr:finish` are denied outright: command-text globs cannot see shell
+  # quoting (`"-""X"`, `"--dry-run"` inside a value), so reads go through
+  # the sanctioned gh:read helper and finish dry-runs through the
+  # pr:finish-dry-run wrapper, both of which validate argv after shell
+  # parsing (gh:read pins GET; the wrapper appends --dry-run itself).
   - action: shell
     resource: "*"
     effect: deny
@@ -47,9 +48,6 @@ permissions:
   - action: shell
     resource: "mise run pr:ship*"
     effect: deny
-  - action: shell
-    resource: "dotfiles-sanctioned --slot pr:finish --pr * --sha *"
-    effect: deny
   - action: read
     resource: "*"
     effect: allow
@@ -81,17 +79,8 @@ permissions:
     resource: "dotfiles-sanctioned gh:read *"
     effect: allow
   - action: shell
-    resource: "dotfiles-sanctioned --slot pr:finish --pr * --sha * --dry-run"
+    resource: "dotfiles-sanctioned pr:finish-dry-run *"
     effect: allow
-  - action: shell
-    resource: "dotfiles-sanctioned --slot pr:finish *--pr=*"
-    effect: deny
-  - action: shell
-    resource: "dotfiles-sanctioned --slot pr:finish *--sha=*"
-    effect: deny
-  - action: shell
-    resource: "dotfiles-sanctioned --slot pr:finish *--reason=*"
-    effect: deny
   - action: shell
     resource: "*>*"
     effect: deny
@@ -112,6 +101,8 @@ replying to it.
    each PR's head SHA.
 2. Classify each PR's gate state: CI checks (`gh pr checks`), the OpenAI
    review verdict, bot comments, and `mergeStateStatus` (`gh pr view`).
+   Page through every page of review comments; triage all pages, not only
+   the first page.
 3. Triage every bot/review finding:
    - Read the cited code first (`path:line`); confirm or refute the finding
      against the code before replying.
@@ -126,17 +117,17 @@ replying to it.
      1200 characters, with no secrets or private paths.
 4. Run the finish dry-run to enumerate the exact refusals; carry them into
    your report verbatim:
-   `dotfiles-sanctioned --slot pr:finish --pr <n> --sha <head-sha> --no-new-proposals --reason "<at least 40 characters>" --dry-run`
+   `dotfiles-sanctioned pr:finish-dry-run --pr <n> --sha <head-sha> --no-new-proposals --reason "<at least 40 characters>"`
    (or `--proposals <file>` instead of `--no-new-proposals --reason ...`).
+   The wrapper validates parsed arguments and appends `--dry-run` itself.
 5. Report one compact table with columns: PR | head | gate blockers |
    disposition | next action.
 
 ## Rules
 
-- NEVER merge or push; the lead merges. `pr:finish` is dry-run only.
-- Permission globs match raw command text: always pass `--dry-run` as the
-  final bare flag and space-form values (`--pr N`, `--sha S`,
-  `--reason "..."`), never `--flag=value` forms.
+- NEVER merge or push; the lead merges. `pr:finish` is dry-run only, and
+  only through the `pr:finish-dry-run` wrapper; raw `pr:finish` in any
+  form is denied.
 - Raw `gh api` is denied. Reads go through
   `dotfiles-sanctioned gh:read repos/ray-manaloto/dotfiles-v2/...`, which
   pins GET after shell parsing. Shell redirects are denied: keep `>` out

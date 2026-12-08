@@ -128,9 +128,10 @@ def test_effective_shell_allows():
         "dotfiles-sanctioned gh:read repos/ray-manaloto/dotfiles-v2/pulls/5/comments",
         "dotfiles-sanctioned gh:reply --pr 5 --comment-id 9 "
         "--body-file .planning/reply.md",
-        "dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc123deadbeef "
+        "dotfiles-sanctioned pr:finish-dry-run --pr 5 "
+        "--sha 0123456789abcdef0123456789abcdef01234567 "
         '--no-new-proposals --reason "triage complete, no new proposals '
-        'arise from these threads" --dry-run',
+        'arise from these threads"',
     ]
     for command in allowed:
         assert _effective(perms, "shell", command) == "allow", command
@@ -145,12 +146,15 @@ def test_effective_shell_denies():
         "mise run pr:ship --pr 5",
         "mise run pr:finish --pr 5 --sha abc123deadbeef",
         "mise run deps:bulk --apply",
-        # Non-dry-run through the sanctioned wrapper.
+        # Raw pr:finish in every form is denied (the dry-run glob spoof):
+        # only the pr:finish-dry-run wrapper, which validates parsed argv
+        # and appends --dry-run itself, may run.
         "dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc123deadbeef "
         '--no-new-proposals --reason "triage complete, no new proposals '
-        'arise from these threads"',
+        'arise from these threads" --dry-run',
+        "mise run pr:finish --pr 5 --sha abc123deadbeef --dry-run",
         # Spoof: --dry-run inside a quoted --reason value (argparse dry_run
-        # stays false); the exact-end allow must not match.
+        # stays false); the wrapper allow must not match the raw form.
         "dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc123deadbeef "
         '--no-new-proposals --reason "evidence gathered --dry-run"',
         # Spoof: --flag=value form smuggling a trailing --dry-run token.
@@ -250,6 +254,8 @@ def test_body_shepherd_loop():
         "gh pr list",
         "mergeStateStatus",
         "gh:read",
+        "pr:finish-dry-run",
+        "every page",
         "gh:reply",
         "--body-file",
         ".planning/",
