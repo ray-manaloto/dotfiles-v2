@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -690,3 +691,215 @@ def test_main_cli_probe_and_ensure_allow_missing_egm(
     )
     ens_out = json.loads(capsys.readouterr().out)
     assert ens_out["terminal"] == "t77"
+
+
+def test_ensure_filters_named_other_space_tabs_and_isolates_hc_bg(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+
+    def runner_named_other_space(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_a",
+                                "state": "live",
+                                "name": "review-savant",
+                                "where": "repo-a / review-savant",
+                            },
+                            {
+                                "address": "t_b",
+                                "state": "live",
+                                "name": "review-savant",
+                                "where": "repo-b / review-savant",
+                            },
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {"id": "spc_a", "machine": None, "folder": str(repo_a)},
+                            {"id": "spc_b", "machine": None, "folder": str(repo_b)},
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv[:2] == ["hc", "get"]:
+            addr = argv[2]
+            if addr == "t_a":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "address": "t_a",
+                            "labels": {"herdr.space": "spc_a", "herdr.tab": "tb_a"},
+                            "foreground": {
+                                "cwd": str(repo_b),
+                                "argv": launch.build_launch_argv(),
+                            },
+                        }
+                    ),
+                    "",
+                )
+            if addr == "t_b":
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "address": "t_b",
+                            "labels": {"herdr.space": "spc_b", "herdr.tab": "tb_b"},
+                            "foreground": {
+                                "cwd": str(repo_b),
+                                "argv": launch.build_launch_argv(),
+                            },
+                        }
+                    ),
+                    "",
+                )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(
+        folder=repo_b, runner=runner_named_other_space, home=home, env={}
+    )
+    assert rc == 0
+    assert info["status"] == "existing"
+    assert info["terminal"] == "t_b"
+
+    launched_bg: list[list[str]] = []
+
+    def runner_hc_bg_skips_gui(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_gui",
+                                "state": "live",
+                                "where": "repo-b / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv[:3] == ["hc", "run", "--bg"]:
+            launched_bg.append(list(argv))
+            return 0, json.dumps({"address": "t_headless", "state": "live"}), ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc_bg, info_bg = launch.ensure_tab(
+        folder=repo_b, runner=runner_hc_bg_skips_gui, home=home, env={}, hc_bg=True
+    )
+    assert rc_bg == 0
+    assert info_bg["status"] == "launched"
+    assert info_bg["transport"] == "hc"
+    assert info_bg["terminal"] == "t_headless"
+    assert len(launched_bg) == 1
+
+
+def test_ensure_serializes_concurrent_calls_with_flock(tmp_path: Path) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    created: list[str] = []
+    entered_ls = threading.Event()
+    release_first = threading.Event()
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            if not created:
+                entered_ls.set()
+                release_first.wait(timeout=5.0)
+                return 0, json.dumps({"terminals": []}), ""
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_first",
+                                "state": "live",
+                                "where": "repo / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t_first", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "address": "t_first",
+                        "labels": {"herdr.space": "spc1", "herdr.tab": "tb1"},
+                        "foreground": {
+                            "cwd": str(repo),
+                            "argv": launch.build_launch_argv(),
+                        },
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {"spaces": [{"id": "spc1", "machine": None, "folder": str(repo)}]}
+                ),
+                "",
+            )
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            created.append("t_first")
+            return (
+                0,
+                json.dumps({"space": "spc1", "tab": "tb1", "terminal": "t_first"}),
+                "",
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    results: list[tuple[int, dict[str, Any]]] = []
+
+    def worker() -> None:
+        results.append(launch.ensure_tab(folder=repo, runner=runner, home=home, env={}))
+
+    t1 = threading.Thread(target=worker)
+    t1.start()
+    assert entered_ls.wait(timeout=5.0)
+    t2 = threading.Thread(target=worker)
+    t2.start()
+    release_first.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert len(results) == 2
+    assert len(created) == 1
+    statuses = sorted(r[1]["status"] for r in results)
+    assert statuses == ["existing", "launched"]
+    assert all(r[0] == 0 and r[1]["terminal"] == "t_first" for r in results)
+    locks = list((home / ".local/state/herdr-opencode-savant").glob("ensure-*.lock"))
+    assert len(locks) == 1

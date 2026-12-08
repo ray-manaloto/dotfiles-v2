@@ -57,10 +57,14 @@ Incorporate confirmed plan improvements before implementing.
 
 Run after committing on `wt/<slug>`, **in parallel** with independent Stage 1 review and local ship gates (`gate:pc`, `pr:ship-gates`) before pushing with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`.
 
-`/review` is provided by OpenCode v2's built-in `opencode.command` plugin (no file is needed under `~/.config/opencode/commands/`). Because OpenCode substitutes all arguments after `/review` into `git diff $ARGUMENTS...HEAD` from `<repo-root>`, prefix `/review <wt/slug> — ...` and add `git -C ../<worktree-dir> diff <base-ref>...HEAD` (relative sibling path, no home-directory path) to force worktree diff orientation. Include the `<caller-tab>` `hc send` callback only for targets that accept it (omit it for Claude Code callers):
+`/review` is provided by OpenCode v2's built-in `opencode.command` plugin (no file is needed under `~/.config/opencode/commands/`). Because OpenCode interpolates everything after `/review` directly into `git show $ARGUMENTS` or `git diff $ARGUMENTS...HEAD`, **never** append prose to a `/review` command. Keep `/review` strictly to one bare commit ref from `<repo-root>`, OR use a plain non-slash prompt naming `git -C ../<worktree-dir> diff <base-ref>...HEAD` (relative sibling path, no home-directory path) for branch diffs and callback instructions. Include the `<caller-tab>` `hc send` callback only for targets that accept it (omit it for Claude Code callers):
 
 ```sh
-hc send "$SAVANT_TAB" "/review <wt/slug> — Read-only review of commit <full-sha> in ../<worktree-dir> (inspect git -C ../<worktree-dir> diff <base-ref>...HEAD against ~/.agents/review-standards.md). Never edit files or mutate git. Report findings ranked by severity (critical/high/medium/low/nit) with exact file:line, then run: hc send <caller-tab> \"savant-done: review <slug> <sha8> <verdict>\""
+# Option A: single committed SHA via built-in /review (no trailing prose)
+hc send "$SAVANT_TAB" "/review <full-sha>"
+
+# Option B: worktree branch diff + review-standards + caller callback (plain prompt)
+hc send "$SAVANT_TAB" "Read-only review of commit <full-sha> in ../<worktree-dir> (inspect git -C ../<worktree-dir> diff <base-ref>...HEAD against ~/.agents/review-standards.md). Never edit files or mutate git. Report findings ranked by severity (critical/high/medium/low/nit) with exact file:line, then run: hc send <caller-tab> \"savant-done: review <slug> <sha8> <verdict>\""
 ```
 
 Triage findings alongside Stage 1:
