@@ -2094,3 +2094,111 @@ def test_tailscale_lock_requires_matching_urls_and_sha256_per_arch(
         deps_bulk_mise._assert_tailscale_lock(
             entries, config, "mise.container.lock", "1.106.4"
         )
+
+
+def test_publish_lock_changes_accepts_reordered_unselected_python_records(
+    tmp_path: Path,
+) -> None:
+    """mise 2026.12.4 re-sorts multi-version python records; that is not a change."""
+    config_dir = tmp_path / "target"
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir()
+    scratch_dir.mkdir()
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    pythons = {
+        version: _python_lock_entry(version, specifier).encode()
+        for version, specifier in (
+            ("3.15.2", "3.15.2"),
+            ("3.14.10", "3.14"),
+            ("3.13.18", "3.13"),
+        )
+    }
+    tool = b'[[tools.ty]]\nversion = "%s"\nbackend = "aqua:astral-sh/ty"\n'
+    before = {
+        config: b'[tools]\nty = "1.1.0"\n',
+        lock: b"lockfile_version = 5\n"
+        + tool % b"1.1.0"
+        + pythons["3.15.2"]
+        + pythons["3.14.10"]
+        + pythons["3.13.18"],
+    }
+    after = {
+        config: b'[tools]\nty = "1.2.0"\n',
+        lock: b"lockfile_version = 5\n"
+        + tool % b"1.2.0"
+        + pythons["3.13.18"]
+        + pythons["3.14.10"]
+        + pythons["3.15.2"],
+    }
+    for relative, content in before.items():
+        (config_dir / relative).write_bytes(content)
+
+    deps_bulk_mise._publish_lock_changes(
+        config_dir,
+        scratch_dir,
+        before,
+        after,
+        {"ty": "1.2.0"},
+        selected_requests={"ty": "1.2.0"},
+        planned_scopes={""},
+    )
+
+    published = tomllib.loads((config_dir / lock).read_text())["tools"]
+    assert published["ty"][0]["version"] == "1.2.0"
+    assert {entry["version"] for entry in published["python"]} == {
+        "3.15.2",
+        "3.14.10",
+        "3.13.18",
+    }
+
+
+def test_publish_lock_changes_accepts_reordered_unselected_records_of_selected_tool(
+    tmp_path: Path,
+) -> None:
+    """Index filtering picks the selected record; the rest compare as a set.
+
+    The new lock interleaves the selected python record between the
+    unselected ones and flips their relative order. Sorting happens after
+    the index-based selected/unselected split, so this must not read as
+    "changed unselected python records".
+    """
+    config_dir = tmp_path / "target"
+    scratch_dir = tmp_path / "scratch"
+    config_dir.mkdir()
+    scratch_dir.mkdir()
+    config = Path("config.toml")
+    lock = Path("mise.lock")
+    before = {
+        config: b'[tools]\npython = "3.15.2"\n',
+        lock: (
+            b"lockfile_version = 5\n"
+            + _python_lock_entry("3.15.2", "3.15.2").encode()
+            + _python_lock_entry("3.14.10", "3.14").encode()
+            + _python_lock_entry("3.13.18", "3.13").encode()
+        ),
+    }
+    after = {
+        config: b'[tools]\npython = "3.15.3"\n',
+        lock: (
+            b"lockfile_version = 5\n"
+            + _python_lock_entry("3.13.18", "3.13").encode()
+            + _python_lock_entry("3.15.3", "3.15.3").encode()
+            + _python_lock_entry("3.14.10", "3.14").encode()
+        ),
+    }
+    for relative, content in before.items():
+        (config_dir / relative).write_bytes(content)
+
+    deps_bulk_mise._publish_lock_changes(
+        config_dir,
+        scratch_dir,
+        before,
+        after,
+        {"python": "3.15.3"},
+        selected_requests={"python": "3.15.3"},
+        planned_scopes={""},
+    )
+
+    actual = tomllib.loads((config_dir / lock).read_text())["tools"]["python"]
+    assert [entry["version"] for entry in actual] == ["3.13.18", "3.15.3", "3.14.10"]
