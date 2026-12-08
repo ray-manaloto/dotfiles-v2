@@ -31,9 +31,10 @@ features; this setup uses only the offline AST surface.
   export), `mcp` (MCP server), `leiden` (clustering).
 - Install pin: `"pypi:graphifyy" = { version = "0.9.128", python = "3.14", extras = "all" }`
   in `unix/home/.config/mise/config.toml` `[tools]` (dependency graph
-  recorded in `mise.lock`). Per mise documentation, `pipx:` is an alias of
-  the `pypi:` backend; `pypi:` is canonical and records the full dependency
-  graph in the lockfile. The installed wheel declares both `graphify` and
+  recorded in `mise.lock`). Per mise documentation, `pipx:` is another name
+  for the same backend as `pypi:` but a distinct mise tool (separate install
+  and lockfile entry); `pypi:` is canonical here and records the full
+  dependency graph in the lockfile. The installed wheel declares both `graphify` and
   `graphify-mcp` console entry points unconditionally (verified via
   `importlib.metadata` on the installed dist and `graphify-mcp --help`);
   `extras = "all"` adds the optional feature dependencies on top.
@@ -64,11 +65,12 @@ All flags are verified against `graphify --help` (0.9.128).
   never modified.
 - `graphify:blast <symbol>` refreshes each repo index and re-registers it in
   the global graph, resolves the symbol there with
-  `def`/`callers`/`importers`/`affected`, and attributes hits to repos via
-  the nodes' `repo` attribute (sequential per-repo fallback if the global
-  query is rejected). Warn-only exit 0. `--repo` limits refresh to one repo
-  and filters attribution; `--no-refresh` queries the stored global graph
-  as-is.
+  `def`/`callers`/`importers`/`affected`, and attributes same-label
+  definition hits to repos via the nodes' `repo` attribute (caller/
+  importer/affected lines are repo-relative and not attributed per repo;
+  sequential per-repo fallback if the global query fails). Warn-only
+  exit 0. `--repo` limits refresh to one repo and filters attribution;
+  `--no-refresh` queries the stored global graph as-is.
 - Direct queries: `mise x pypi:graphifyy -- graphify def <symbol> --graph <path/to/graph.json>`.
 
 ## Index storage and per-repo indexing
@@ -83,6 +85,12 @@ All flags are verified against `graphify --help` (0.9.128).
   the verified `extract --out <dir>` flag, so foreign checkouts stay clean
   (verified: after indexing all four repos below, each checkout has no
   `graphify-out/` residue). `--out <dir>` overrides either default.
+
+- `GRAPHIFY_OUT`: the tasks honor it with graphify's own resolution —
+  relative values join under the storage root (the repo or the state dir),
+  absolute values replace it, unset defaults to `graphify-out/`. For
+  per-worktree indexes set e.g. `GRAPHIFY_OUT=graphify-out-<slug>`; query
+  tasks compute the same path as `index`.
 
 - Caveat: a state-dir index reflects the checkout as of the last index run;
   refresh after pulls. The tasks refresh before querying (see below), which
@@ -103,17 +111,20 @@ All flags are verified against `graphify --help` (0.9.128).
 Per `graphify --help`: `global add <graph.json> --as <tag>` registers a
 per-repo graph in the global graph (`global path` →
 `~/.graphify/global-graph.json`); `global list|remove` manage tags.
-Verified 2026-12-08: all five repos added (`dotfiles-v2` 19812,
+Verified 2026-12-08: all five repos added (`dotfiles-v2` 19647,
 `knowledge-base-v2` 1412, `shipkit` 994, `hk-config` 394,
-`renovate-config` 776 nodes in the global graph; counts differ slightly
-from per-repo graphs due to global-graph pruning/dedup).
+`renovate-config` 776 nodes in the global graph per
+`graphify global list`; counts differ slightly from per-repo graphs due to
+global-graph pruning/dedup).
 
 `graphify:blast` queries the global graph
-(`--graph "$(graphify global path)"`) and attributes hits to repos via the
-nodes' `repo` attribute (CLI text output shows repo-relative paths only, so
-attribution comes from `graph.json`). Each blast run refreshes the relevant
-per-repo indexes and re-registers them with `global add` first. If the
-global query is rejected at runtime, blast falls back to sequential
+(`--graph "$(graphify global path)"`) and attributes same-label definition
+hits to repos via the nodes' `repo` attribute (CLI text output shows
+repo-relative paths only; caller/importer/affected lines are not attributed
+per repo, so attribution comes from `graph.json` definition nodes). Each
+blast run refreshes the relevant per-repo indexes and re-registers them
+with `global add` first. If the global `def` query exits other than 0
+(hit) or 4 (not found), blast reports the rc and falls back to sequential
 per-repo queries (`GRAPHIFY_BLAST_SEQUENTIAL=1` forces the fallback).
 
 Upstream limit #3744: general cross-repo imports are not linked in the
@@ -152,7 +163,8 @@ Re-running after upgrades is the matching `uninstall` + `install` pair
   skip linked worktrees, so in a linked worktree the tasks'
   explicit `update`-before-query is the mechanism of record; when indexing
   from a linked worktree, set `GRAPHIFY_OUT` per worktree so worktrees do
-  not share one output directory.
+  not share one output directory (resolution semantics under Index
+  storage).
 - `graphify watch <path>`: rebuilds on file changes while running
   (per `--help`); not used.
 
@@ -179,8 +191,9 @@ graph-derived hits):
   (observed in extraction logs). Read Pkl files directly.
 - CMake: no extractor in 0.9.128 (extraction skips unclassified files;
   observed across repos). CMake wiring is invisible to the graph.
-- C++: confirm graph hits with `rg` before acting. Upstream resolution
-  bugs #5218/#5219 mislink some C++ symbols in 0.9.128.
+- C++: confirm graph hits with `rg` before acting. Upstream bug #5219
+  still mislinks some C++ symbols in 0.9.128; #5218 angle-include
+  resolution is fixed in 0.9.128.
 - The graph includes non-code structure (e.g. YAML keys); hub labels such
   as `packages` may dominate `god-nodes` without being code symbols.
 - Indexes are per-checkout snapshots (see storage caveat); the global

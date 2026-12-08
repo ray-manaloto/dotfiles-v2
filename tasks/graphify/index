@@ -9,7 +9,15 @@ repo="${usage_repo:-}"
 if [[ -z ${repo} ]]; then
 	repo="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${task_root}")"
 fi
+if [[ ! -d ${repo} ]]; then
+	echo "graphify:index: --repo must be an existing git repository directory: ${repo}" >&2
+	exit 2
+fi
 repo="$(cd "${repo}" && pwd -P)"
+if ! git -C "${repo}" rev-parse --show-toplevel >/dev/null 2>&1; then
+	echo "graphify:index: --repo must be an existing git repository directory: ${repo}" >&2
+	exit 2
+fi
 repo_name="$(basename "${repo}")"
 out="${usage_out:-}"
 in_repo=0
@@ -21,15 +29,29 @@ if [[ -z ${out} ]]; then
 	fi
 fi
 
+# Graph path honoring GRAPHIFY_OUT with graphify's own join semantics:
+# relative values join under the storage root, absolute values replace it,
+# unset defaults to <root>/graphify-out.
+graph_path_for() {
+	if [[ -n ${GRAPHIFY_OUT:-} ]]; then
+		case ${GRAPHIFY_OUT} in
+		/*) printf '%s/graph.json\n' "${GRAPHIFY_OUT}" ;;
+		*) printf '%s/%s/graph.json\n' "$1" "${GRAPHIFY_OUT}" ;;
+		esac
+	else
+		printf '%s/graphify-out/graph.json\n' "$1"
+	fi
+}
+
 run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 
 if [[ ${in_repo} -eq 1 ]]; then
 	run_graphify extract "${repo}" --code-only --no-cluster
-	graph="${repo}/graphify-out/graph.json"
+	graph="$(graph_path_for "${repo}")"
 else
 	mkdir -p "${out}"
 	run_graphify extract "${repo}" --code-only --no-cluster --out "${out}"
-	graph="${out}/graphify-out/graph.json"
+	graph="$(graph_path_for "${out}")"
 fi
 
 counts="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("nodes", [])), len(d.get("edges", [])))' "${graph}")"

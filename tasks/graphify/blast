@@ -20,10 +20,30 @@ else
 		repo_paths+=("${root_base}/${repo_name}")
 	done
 fi
+if [[ -n ${usage_repo:-} ]]; then
+	if [[ ! -d ${usage_repo} ]] || ! git -C "${usage_repo}" rev-parse --show-toplevel >/dev/null 2>&1; then
+		echo "graphify:blast: --repo must be an existing git repository directory: ${usage_repo}" >&2
+		exit 2
+	fi
+fi
 refresh_enabled=1
 if [[ ${usage_no_refresh:-false} == true ]]; then
 	refresh_enabled=0
 fi
+
+# Graph path honoring GRAPHIFY_OUT with graphify's own join semantics:
+# relative values join under the storage root, absolute values replace it,
+# unset defaults to <root>/graphify-out.
+graph_path_for() {
+	if [[ -n ${GRAPHIFY_OUT:-} ]]; then
+		case ${GRAPHIFY_OUT} in
+		/*) printf '%s/graph.json\n' "${GRAPHIFY_OUT}" ;;
+		*) printf '%s/%s/graph.json\n' "$1" "${GRAPHIFY_OUT}" ;;
+		esac
+	else
+		printf '%s/graphify-out/graph.json\n' "$1"
+	fi
+}
 
 run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 
@@ -36,11 +56,11 @@ resolve_repo() {
 	if [[ ${base_name} == dotfiles-v2* ]]; then
 		repo_tag="dotfiles-v2"
 		out_dir=""
-		graph_path="${repo_path}/graphify-out/graph.json"
+		graph_path="$(graph_path_for "${repo_path}")"
 	else
 		repo_tag="${base_name}"
 		out_dir="${HOME}/.local/state/graphify/${base_name}"
-		graph_path="${out_dir}/graphify-out/graph.json"
+		graph_path="$(graph_path_for "${out_dir}")"
 	fi
 }
 
@@ -76,6 +96,11 @@ blast_sequential() {
 			skip_count=$((skip_count + 1))
 			continue
 		fi
+		if ! git -C "${repo_path}" rev-parse --show-toplevel >/dev/null 2>&1; then
+			echo "SKIP ${repo_path}: not a git repository"
+			skip_count=$((skip_count + 1))
+			continue
+		fi
 		resolve_repo "${repo_path}"
 		repo_name="${repo_tag}"
 		if [[ ! -f ${graph_path} ]]; then
@@ -105,13 +130,19 @@ blast_sequential() {
 }
 
 for repo_path in "${repo_paths[@]}"; do
-	if [[ -d ${repo_path} ]]; then
-		refresh_and_register "${repo_path}"
+	if [[ ! -d ${repo_path} ]]; then
+		continue
 	fi
+	if ! git -C "${repo_path}" rev-parse --show-toplevel >/dev/null 2>&1; then
+		echo "SKIP ${repo_path}: not a git repository"
+		continue
+	fi
+	refresh_and_register "${repo_path}"
 done
 
 global_graph="$(run_graphify global path 2>/dev/null || true)"
 use_global=1
+global_fallback_reported=0
 if [[ ${GRAPHIFY_BLAST_SEQUENTIAL:-0} == 1 || -z ${global_graph} || ! -f ${global_graph} ]]; then
 	use_global=0
 fi
@@ -119,12 +150,21 @@ fi
 if [[ ${use_global} -eq 1 ]]; then
 	def_rc=0
 	def_out="$(run_graphify def "${symbol}" --graph "${global_graph}" 2>&1)" || def_rc=$?
-	if [[ ${def_rc} -eq 2 ]]; then
+	# def exit codes: 0 hit and 4 not found are authoritative results; 1
+	# (load/usage), 2 (flag rejection), and 3 (ambiguous) must never be
+	# reported as a result -- fall back to sequential per-repo queries.
+	if [[ ${def_rc} -ne 0 && ${def_rc} -ne 4 ]]; then
+		echo "MISS (global rc=${def_rc}) -> sequential: ${symbol}"
+		printf '%s\n' "${def_out}" | head -n 3 | sed 's/^/  global: /'
 		use_global=0
+		global_fallback_reported=1
 	fi
 fi
 
 if [[ ${use_global} -eq 0 ]]; then
+	if [[ ${global_fallback_reported} -eq 0 && ${GRAPHIFY_BLAST_SEQUENTIAL:-0} != 1 ]]; then
+		echo "global graph unavailable -> sequential: ${global_graph:-<none>}"
+	fi
 	blast_sequential
 	exit 0
 fi
