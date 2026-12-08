@@ -98,7 +98,7 @@ ignore = ["E501", "RUF001"]
 
 [tool.ty.environment]
 python-version = "3.15"
-root = ["unix/home/.config/mise/lib", ".github/openai-review", "."]
+root = ["unix/home/.config/mise/lib", ".github/openai-review", "tasks/py", "."]
 
 [tool.uv]
 package = false
