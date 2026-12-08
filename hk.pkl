@@ -543,6 +543,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/pr_ship_receipts.py",
         "tasks/py/gate_slot.py",
         "unix/home/.config/mise/tasks/learn/*",
+        "unix/home/.config/mise/lib/agy_learn/task-env.sh",
       )
     check = "python3 -I -B tasks/py/sanctioned_pinned_mise_lint.py {{ files }}"
   }

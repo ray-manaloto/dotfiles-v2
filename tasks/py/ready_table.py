@@ -303,7 +303,9 @@ def reach_cell(kind: str, sessions: list[str], hc_agents: int | None) -> dict[st
             )
         return cell(
             "not_yet",
-            "no Claude remote-control session in the target (container:rc rebuild pending)",
+            "no Claude remote-control session in the target (start one with "
+            + ("vm:rc" if kind == "vm" else "container:rc")
+            + ")",
         )
     return cell(
         "not_yet",
