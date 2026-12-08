@@ -29,7 +29,7 @@ else
 	graph="${out}/graphify-out/graph.json"
 fi
 
-run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }
+run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 
 # Refresh: build when missing; in-repo graphs use `graphify update`, --out
 # graphs re-run the incremental extract (manifest + AST cache make it cheap).

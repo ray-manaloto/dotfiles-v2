@@ -16,7 +16,7 @@ else
 	done
 fi
 
-run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }
+run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 
 hit_count=0
 miss_count=0

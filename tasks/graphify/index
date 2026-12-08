@@ -21,7 +21,7 @@ if [[ -z ${out} ]]; then
 	fi
 fi
 
-run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }
+run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 
 if [[ ${in_repo} -eq 1 ]]; then
 	run_graphify extract "${repo}" --code-only --no-cluster

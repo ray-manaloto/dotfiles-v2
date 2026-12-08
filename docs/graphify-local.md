@@ -11,8 +11,8 @@ features; this setup uses only the offline AST surface.
 ## Install
 
 - Package: `graphifyy` 0.9.128 on PyPI. Verified resolution:
-  `mise x pipx:graphifyy@0.9.128 -- graphify --version` prints
-  `graphify 0.9.128` (pipx backend via mise).
+  `mise x pypi:graphifyy@0.9.128 -- graphify --version` prints
+  `graphify 0.9.128` (pypi backend via mise).
 - `Requires-Python` comes from package metadata (`>=3.11.5, <3.15` for
   0.9.128; verified from the installed dist-info and uv resolver output), so
   the repo-default Python 3.15 is unsupported and the highest allowed is
@@ -29,10 +29,14 @@ features; this setup uses only the offline AST surface.
   relevant here:
   `watch` (watch mode), `svg` (SVG export), `neo4j`/`falkordb` (graph-DB
   export), `mcp` (MCP server), `leiden` (clustering).
-- The mise pin for graphifyy is **pending a source-based backend check**
-  (package source, upstream docs, example repos). Until it lands, resolve
-  the CLI ad hoc exactly as verified above. Do not treat any staged pin line
-  as decided.
+- Install pin: `"pypi:graphifyy" = { version = "0.9.128", python = "3.14", extras = "all" }`
+  in `unix/home/.config/mise/config.toml` `[tools]` (dependency graph
+  recorded in `mise.lock`). Per mise documentation, `pipx:` is an alias of
+  the `pypi:` backend; `pypi:` is canonical and records the full dependency
+  graph in the lockfile. The installed wheel declares both `graphify` and
+  `graphify-mcp` console entry points unconditionally (verified via
+  `importlib.metadata` on the installed dist and `graphify-mcp --help`);
+  `extras = "all"` adds the optional feature dependencies on top.
 - `.graphifyrc`: `graphify --help` documents per-project `query_budget` /
   `query_depth` keys (CLI defaults: budget 2000, depth 2). No `.graphifyrc`
   is shipped yet; the supported-key set is [U] pending confirmation from
@@ -62,7 +66,7 @@ All flags are verified against `graphify --help` (0.9.128).
   with `def`/`callers`/`importers`/`affected`, and groups hits by repo.
   Warn-only exit 0. `--repo` limits it to one repo; `--no-refresh` queries
   the stored graphs as-is.
-- Direct queries: `mise x pipx:graphifyy -- graphify def <symbol> --graph <path/to/graph.json>`.
+- Direct queries: `mise x pypi:graphifyy -- graphify def <symbol> --graph <path/to/graph.json>`.
 
 ## Index storage and per-repo indexing
 
