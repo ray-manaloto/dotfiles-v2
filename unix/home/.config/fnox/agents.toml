@@ -6,6 +6,10 @@
 # mint 1-hour GitHub App tokens (one lease per repository) and to write each registered guest's files.
 # Guests receive only those files, read-only; they never hold the App private key or a Doppler token.
 
+# 1-hour GitHub App lease minting and guest secret writes must bypass the fnox daemon cache/fd hold.
+[daemon]
+enabled = false
+
 # Lease and `get` use only (inside agents:secrets-write). Strict egress with no rules is a guard: if this
 # file is ever used with `fnox proxy run`, no secret leaves the machine.
 [proxy]

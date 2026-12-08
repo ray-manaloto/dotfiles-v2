@@ -482,6 +482,7 @@ def _write_fnox_land_fixture(
     ):
         quoted = ", ".join(f'"{p}"' for p in paths)
         (land / fname).write_text(
+            "[daemon]\nenabled = false\n"
             f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
             encoding="utf-8",
         )
@@ -542,6 +543,26 @@ def test_guest_land_paths_reports_non_list_repositories_and_paths(
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
     assert any("repositories must be a list" in err for err in errors), errors
     assert any("proxy.rules[0].paths must be a list" in err for err in errors), errors
+
+
+def test_guest_land_paths_flags_missing_or_enabled_daemon(tmp_path: Path) -> None:
+    paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
+    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths, paths)
+    quoted = ", ".join(f'"{p}"' for p in paths)
+    land = tmp_path / "unix/home/.config/fnox/land"
+    (land / "guest-linux.toml").write_text(
+        f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+        encoding="utf-8",
+    )
+    (land / "guest-vm.toml").write_text(
+        "[daemon]\nenabled = true\n"
+        f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+        encoding="utf-8",
+    )
+    errors = _doctor_checks()._check_guest_land_paths(tmp_path)
+    assert len(errors) == 2
+    assert "guest-linux.toml must set [daemon] enabled = false" in errors[0]
+    assert "guest-vm.toml must set [daemon] enabled = false" in errors[1]
 
 
 def test_inspect_guest_reports_expired_deadline_without_running() -> None:
