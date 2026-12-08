@@ -116,6 +116,42 @@ def test_is_matching_savant_argv_requires_mini_model_and_plan_agent() -> None:
             "build",
         ]
     )
+    assert launch.is_matching_savant_argv(
+        [
+            "opencode",
+            "mini",
+            "--model",
+            "opencode/subq-savant-1.4-free#max",
+            "--agent",
+            "build",
+            "--agent",
+            "plan",
+        ]
+    )
+    assert not launch.is_matching_savant_argv(
+        [
+            "opencode",
+            "mini",
+            "--model",
+            "opencode/subq-savant-1.4-free#max",
+            "--agent",
+            "plan",
+            "--agent",
+            "build",
+        ]
+    )
+    assert not launch.is_matching_savant_argv(
+        [
+            "opencode",
+            "run",
+            "--prompt",
+            "mini",
+            "--model",
+            "opencode/subq-savant-1.4-free#max",
+            "--agent",
+            "plan",
+        ]
+    )
 
 
 def test_ensure_reuses_matching_readonly_tab_without_spawning(tmp_path: Path) -> None:
@@ -138,8 +174,13 @@ def test_ensure_reuses_matching_readonly_tab_without_spawning(tmp_path: Path) ->
                                 "state": "live",
                                 "agent": "zsh",
                                 "where": "dotfiles-v2 / review-savant",
-                                "labels": {"herdr.tab": "tb44"},
-                            }
+                            },
+                            {
+                                "address": "pc/t4g7",
+                                "state": "live",
+                                "agent": "zsh",
+                                "where": "dotfiles-v2 / review-savant",
+                            },
                         ]
                     }
                 ),
@@ -151,6 +192,7 @@ def test_ensure_reuses_matching_readonly_tab_without_spawning(tmp_path: Path) ->
                 json.dumps(
                     {
                         "address": "t4g7",
+                        "labels": {"herdr.tab": "tb44"},
                         "foreground": {
                             "cwd": str(tmp_path),
                             "argv": launch.build_launch_argv(),
@@ -281,7 +323,7 @@ def test_ensure_launches_via_herdr_app_and_falls_back_to_hc_bg(
         if argv == ["hc", "ls", "--json"]:
             return 0, json.dumps({"terminals": []}), ""
         if argv[:3] == ["hc", "run", "--bg"]:
-            return 0, "[hc] started t12\n", ""
+            return 0, json.dumps({"address": "t12", "state": "live"}), ""
         raise AssertionError(f"unexpected command: {argv}")
 
     rc_hc, info_hc = launch.ensure_tab(
@@ -291,10 +333,13 @@ def test_ensure_launches_via_herdr_app_and_falls_back_to_hc_bg(
     assert info_hc["status"] == "launched"
     assert info_hc["transport"] == "hc"
     assert info_hc["terminal"] == "t12"
-    assert hc_seen[-1][:6] == [
+    assert hc_seen[-1][:9] == [
         "hc",
         "run",
         "--bg",
+        "--no-parent",
+        "--outlive-parent",
+        "--json",
         "--name",
         "review-savant",
         "--cwd",
@@ -323,3 +368,183 @@ def test_ensure_fails_open_when_retired_and_checks_missing_egm(tmp_path: Path) -
     assert rc_err == 1
     assert info_err["status"] == "error"
     assert "egm-adversarial-review" in info_err["error"]
+
+
+def test_ensure_fails_closed_on_degraded_hc_get_and_tab_new(tmp_path: Path) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+
+    def runner_get_fail(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t4g7",
+                                "state": "live",
+                                "where": "dotfiles-v2 / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t4g7", "--json"]:
+            return 1, "", "daemon timeout"
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(
+        folder=tmp_path, runner=runner_get_fail, home=home, env={}
+    )
+    assert rc == 1
+    assert info["status"] == "error"
+    assert "hc get t4g7 --json failed" in info["error"]
+    assert "not running read-only" not in info["error"]
+
+    def runner_bad_tab(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return 0, json.dumps({"terminals": []}), ""
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc_remote",
+                                "machine": "pc",
+                                "folder": str(tmp_path),
+                                "tabs": [],
+                            },
+                            {
+                                "id": "spc_local",
+                                "machine": None,
+                                "folder": str(tmp_path),
+                                "tabs": [],
+                            },
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            assert "spc_local" in argv
+            return 0, json.dumps({"terminal": "", "error": "spawn failed"}), ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc2, info2 = launch.ensure_tab(
+        folder=tmp_path, runner=runner_bad_tab, home=home, env={}
+    )
+    assert rc2 == 1
+    assert info2["status"] == "error"
+    assert "spawn failed" in info2["error"]
+
+
+def test_ensure_scopes_tab_by_space_and_cwd_and_supports_folder_lookup(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+
+    def runner_cross_space(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t4g7",
+                                "state": "live",
+                                "where": "repo-a / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t4g7", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "address": "t4g7",
+                        "labels": {"herdr.space": "spc_a", "herdr.tab": "tb_a"},
+                        "foreground": {
+                            "cwd": str(repo_a),
+                            "argv": launch.build_launch_argv(),
+                        },
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {"id": "spc_a", "machine": None, "folder": str(repo_a)},
+                            {"id": "spc_b", "machine": None, "folder": str(repo_b)},
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            assert "spc_b" in argv
+            return (
+                0,
+                json.dumps({"space": "spc_b", "tab": "tb_b", "terminal": "t99"}),
+                "",
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(
+        folder=repo_b, runner=runner_cross_space, home=home, env={}
+    )
+    assert rc == 0
+    assert info["status"] == "launched"
+    assert info["space"] == "spc_b"
+    assert info["terminal"] == "t99"
+
+
+def test_main_cli_probe_and_ensure_allow_missing_egm(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=False)
+    monkeypatch.setattr(launch.Path, "home", lambda: home)
+    monkeypatch.setattr(
+        launch,
+        "_default_runner",
+        lambda argv, **kw: (
+            (0, "opencode/subq-savant-1.4-free\n", "")
+            if argv == ["opencode", "models"]
+            else (0, json.dumps({"terminals": []}), "")
+            if argv == ["hc", "ls", "--json"]
+            else (1, "", "no gui")
+            if argv == ["herdr-app", "ls"]
+            else (0, json.dumps({"address": "t77"}), "")
+        ),
+    )
+    assert launch.main(["probe"]) == 0
+    probe_out = json.loads(capsys.readouterr().out)
+    assert probe_out["available"] is True
+    assert (
+        launch.main(["ensure", "--folder", str(tmp_path), "--allow-missing-egm"]) == 0
+    )
+    ens_out = json.loads(capsys.readouterr().out)
+    assert ens_out["terminal"] == "t77"

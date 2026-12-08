@@ -66,11 +66,12 @@ def parse_models_output(stdout: str) -> list[str]:
 
 
 def probe_model(
-    *, runner: Runner = _default_runner, home: Path | None = None
+    *, runner: Runner | None = None, home: Path | None = None
 ) -> tuple[int, dict[str, Any]]:
     """Probe `opencode models` for MODEL_ID; exit 0 if listed, 2 for fail-open skip."""
+    run = runner if runner is not None else _default_runner
     egm_present = has_egm_skill(home)
-    rc, stdout, stderr = runner(["opencode", "models"], timeout=PROBE_TIMEOUT_SECONDS)
+    rc, stdout, stderr = run(["opencode", "models"], timeout=PROBE_TIMEOUT_SECONDS)
     base: dict[str, Any] = {
         "model_id": MODEL_ID,
         "model": MODEL_VARIANT,
@@ -104,25 +105,45 @@ def tab_name_from_where(where: object) -> str:
 
 
 def _flag_value(items: Sequence[str], *names: str) -> str | None:
-    for idx, item in enumerate(items):
+    """Return the last flag value matching any name in `names` (CLI last-wins semantics)."""
+    found: str | None = None
+    idx = 0
+    while idx < len(items):
+        item = items[idx]
+        matched = False
         for name in names:
             if item == name and idx + 1 < len(items):
-                return items[idx + 1]
+                found = items[idx + 1]
+                idx += 2
+                matched = True
+                break
             if name.startswith("--") and item.startswith(name + "="):
-                return item.split("=", 1)[1]
-    return None
+                found = item.split("=", 1)[1]
+                idx += 1
+                matched = True
+                break
+        if not matched:
+            idx += 1
+    return found
 
 
 def is_matching_savant_argv(argv: Sequence[object]) -> bool:
     """Return True iff argv launches read-only `opencode mini` on SubQ Savant 1.4 Free [max]."""
     items = [str(a) for a in argv]
-    if not items or Path(items[0]).name != "opencode":
-        return False
-    if "mini" not in items[1:]:
+    if len(items) < 2 or Path(items[0]).name != "opencode" or items[1] != "mini":
         return False
     model = _flag_value(items, "--model", "-m")
     agent = _flag_value(items, "--agent")
     return model == MODEL_VARIANT and agent == AGENT
+
+
+def _norm_path(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return str(Path(raw).expanduser().resolve())
+    except OSError:
+        return str(Path(raw).expanduser())
 
 
 def _local_live_terminals(hc_ls: object) -> list[dict[str, Any]]:
@@ -142,19 +163,34 @@ def find_existing_savant(
     terminals: Sequence[dict[str, Any]],
     *,
     name: str,
-    detail_fn: Callable[[str], dict[str, Any]],
+    detail_fn: Callable[[str], tuple[dict[str, Any] | None, str | None]],
+    folder: str | None = None,
+    space_id: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Find an existing live local tab named `name` and verify read-only plan argv."""
+    """Find an existing live local tab named `name`, failing closed on unreadable metadata or wrong mode/cwd."""
+    want_cwd = _norm_path(folder)
     for term in terminals:
         addr = str(term.get("address") or "")
         if not addr:
             continue
-        raw_labels = term.get("labels")
-        labels: dict[str, Any] = raw_labels if isinstance(raw_labels, dict) else {}
         tname = tab_name_from_where(term.get("where"))
         if tname != name and term.get("name") != name:
             continue
-        info = detail_fn(addr)
+        info, detail_err = detail_fn(addr)
+        if detail_err or info is None:
+            return None, detail_err or f"hc get {addr} --json failed"
+        raw_labels = info.get("labels")
+        if not isinstance(raw_labels, dict):
+            raw_labels = term.get("labels")
+        labels: dict[str, Any] = raw_labels if isinstance(raw_labels, dict) else {}
+        tab_space = labels.get("herdr.space")
+        if (
+            space_id
+            and isinstance(tab_space, str)
+            and tab_space != space_id
+            and term.get("name") != name
+        ):
+            continue
         raw_fg = info.get("foreground")
         fg: dict[str, Any] = raw_fg if isinstance(raw_fg, dict) else {}
         argv = fg.get("argv") or info.get("argv") or []
@@ -163,12 +199,19 @@ def find_existing_savant(
                 f"existing live tab {name!r} ({addr}) is not running read-only "
                 f"`opencode mini --model {MODEL_VARIANT} --agent {AGENT}`; close it first"
             )
+        tab_cwd_raw = fg.get("cwd") or info.get("cwd")
+        tab_cwd = _norm_path(tab_cwd_raw)
+        if want_cwd and tab_cwd and tab_cwd != want_cwd:
+            return None, (
+                f"existing live tab {name!r} ({addr}) cwd is {tab_cwd}, "
+                f"expected {want_cwd}; close it first"
+            )
         return {
             "status": "existing",
             "terminal": addr,
             "tab": labels.get("herdr.tab"),
             "name": name,
-            "cwd": fg.get("cwd") or info.get("cwd"),
+            "cwd": tab_cwd_raw,
         }, None
     return None, None
 
@@ -198,12 +241,22 @@ def resolve_current_space(hc_terminal_id: str, spaces_payload: object) -> str | 
     return None
 
 
-def _parse_hc_started_addr(stdout: str) -> str | None:
-    for token in stdout.strip().split():
-        if token.startswith("t") and len(token) >= 2:
-            cleaned = token.rstrip(".,:")
-            if cleaned[1:].isalnum():
-                return cleaned
+def resolve_space_for_folder(
+    resolved_folder: str, spaces_payload: object
+) -> str | None:
+    """Find a local Herdr GUI space ID whose folder matches `resolved_folder`."""
+    want_folder = _norm_path(resolved_folder)
+    if not want_folder or not isinstance(spaces_payload, dict):
+        return None
+    spaces = spaces_payload.get("spaces")
+    if not isinstance(spaces, list):
+        return None
+    for space in spaces:
+        if not isinstance(space, dict) or space.get("machine"):
+            continue
+        if _norm_path(space.get("folder")) == want_folder:
+            sid = space.get("id")
+            return str(sid) if sid else None
     return None
 
 
@@ -213,12 +266,13 @@ def ensure_tab(
     name: str = DEFAULT_TAB_NAME,
     hc_bg: bool = False,
     allow_missing_egm: bool = False,
-    runner: Runner = _default_runner,
+    runner: Runner | None = None,
     home: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Ensure a standing read-only `review-savant` tab is available; exit 2 if retired/429."""
-    probe_rc, probe_info = probe_model(runner=runner, home=home)
+    run = runner if runner is not None else _default_runner
+    probe_rc, probe_info = probe_model(runner=run, home=home)
     if probe_rc != 0:
         return probe_rc, {**probe_info, "status": "skipped"}
 
@@ -231,7 +285,7 @@ def ensure_tab(
             ),
         }
 
-    ls_rc, ls_out, ls_err = runner(["hc", "ls", "--json"], timeout=15.0)
+    ls_rc, ls_out, ls_err = run(["hc", "ls", "--json"], timeout=15.0)
     ls_data = _json_loads(ls_out) if ls_rc == 0 else None
     if not isinstance(ls_data, dict):
         return 1, {
@@ -240,32 +294,74 @@ def ensure_tab(
             "error": ls_err.strip() or "hc ls --json failed",
         }
 
-    def detail(addr: str) -> dict[str, Any]:
-        c, o, _ = runner(["hc", "get", addr, "--json"], timeout=15.0)
-        parsed = _json_loads(o) if c == 0 else None
-        return parsed if isinstance(parsed, dict) else {}
+    resolved_folder = str(folder.expanduser().resolve())
+    env_map = env if env is not None else dict(os.environ)
+    hc_tid = env_map.get("HC_TERMINAL_ID", "")
+    local_terms = _local_live_terminals(ls_data)
+
+    def _lookup_space_id() -> str | None:
+        if hc_bg:
+            return None
+        sp_rc, sp_out, _ = run(["herdr-app", "ls"], timeout=15.0)
+        if sp_rc != 0:
+            return None
+        sp_data = _json_loads(sp_out)
+        sid = resolve_current_space(hc_tid, sp_data) if hc_tid else None
+        if sid:
+            return sid
+        return resolve_space_for_folder(resolved_folder, sp_data)
+
+    space_id: str | None = None
+    space_checked = False
+    if not hc_bg and len(local_terms) > 1:
+        has_named = [
+            t
+            for t in local_terms
+            if tab_name_from_where(t.get("where")) == name or t.get("name") == name
+        ]
+        if len(has_named) > 1:
+            space_id = _lookup_space_id()
+            space_checked = True
+
+    def detail(addr: str) -> tuple[dict[str, Any] | None, str | None]:
+        c, o, err_text = run(["hc", "get", addr, "--json"], timeout=15.0)
+        if c != 0:
+            msg = err_text.strip() or o.strip() or f"exit {c}"
+            return None, f"hc get {addr} --json failed ({msg})"
+        parsed = _json_loads(o)
+        if not isinstance(parsed, dict):
+            return None, f"hc get {addr} --json returned invalid JSON"
+        return parsed, None
 
     existing, err = find_existing_savant(
-        _local_live_terminals(ls_data), name=name, detail_fn=detail
+        local_terms,
+        name=name,
+        detail_fn=detail,
+        folder=resolved_folder,
+        space_id=space_id,
     )
+    if err and not hc_bg and not space_checked and " cwd is " in err:
+        space_id = _lookup_space_id()
+        space_checked = True
+        if space_id:
+            existing, err = find_existing_savant(
+                local_terms,
+                name=name,
+                detail_fn=detail,
+                folder=resolved_folder,
+                space_id=space_id,
+            )
     if err:
         return 1, {**probe_info, "status": "error", "error": err}
     if existing is not None:
         return 0, {**probe_info, **existing}
 
-    resolved_folder = str(folder.expanduser().resolve())
     argv = build_launch_argv()
-    env_map = env if env is not None else dict(os.environ)
-    hc_tid = env_map.get("HC_TERMINAL_ID", "")
-
-    space_id: str | None = None
-    if not hc_bg and hc_tid:
-        sp_rc, sp_out, _ = runner(["herdr-app", "ls"], timeout=15.0)
-        if sp_rc == 0:
-            space_id = resolve_current_space(hc_tid, _json_loads(sp_out))
+    if not hc_bg and not space_checked:
+        space_id = _lookup_space_id()
 
     if space_id:
-        tab_rc, tab_out, tab_err = runner(
+        tab_rc, tab_out, tab_err = run(
             [
                 "herdr-app",
                 "do",
@@ -284,11 +380,20 @@ def ensure_tab(
             timeout=30.0,
         )
         tab_data = _json_loads(tab_out) if tab_rc == 0 else None
-        if tab_rc != 0 or not isinstance(tab_data, dict) or "terminal" not in tab_data:
+        tab_term = tab_data.get("terminal") if isinstance(tab_data, dict) else None
+        tab_err_msg = tab_data.get("error") if isinstance(tab_data, dict) else None
+        if (
+            tab_rc != 0
+            or not isinstance(tab_data, dict)
+            or bool(tab_err_msg)
+            or not isinstance(tab_term, str)
+            or not tab_term
+        ):
             return 1, {
                 **probe_info,
                 "status": "error",
-                "error": tab_err.strip()
+                "error": str(tab_err_msg or "")
+                or tab_err.strip()
                 or tab_out.strip()
                 or f"herdr-app tab.new exited {tab_rc}",
             }
@@ -298,16 +403,31 @@ def ensure_tab(
             "transport": "herdr-app",
             "space": space_id,
             "tab": tab_data.get("tab"),
-            "terminal": tab_data.get("terminal"),
+            "terminal": tab_term,
             "name": name,
             "cwd": resolved_folder,
         }
 
-    bg_rc, bg_out, bg_err = runner(
-        ["hc", "run", "--bg", "--name", name, "--cwd", resolved_folder, "--", *argv],
+    bg_rc, bg_out, bg_err = run(
+        [
+            "hc",
+            "run",
+            "--bg",
+            "--no-parent",
+            "--outlive-parent",
+            "--json",
+            "--name",
+            name,
+            "--cwd",
+            resolved_folder,
+            "--",
+            *argv,
+        ],
         timeout=30.0,
     )
-    if bg_rc != 0:
+    bg_data = _json_loads(bg_out) if bg_rc == 0 else None
+    bg_addr = bg_data.get("address") if isinstance(bg_data, dict) else None
+    if bg_rc != 0 or not isinstance(bg_addr, str) or not bg_addr:
         return 1, {
             **probe_info,
             "status": "error",
@@ -319,7 +439,7 @@ def ensure_tab(
         "transport": "hc",
         "space": None,
         "tab": None,
-        "terminal": _parse_hc_started_addr(bg_out),
+        "terminal": bg_addr,
         "name": name,
         "cwd": resolved_folder,
     }
