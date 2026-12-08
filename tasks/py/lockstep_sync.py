@@ -1081,12 +1081,14 @@ def acquire_run_lock(lock_fd: int | None, wait: bool) -> tuple[int | None, int]:
                 f"sync:all: waiting for active lock-step sync ({_format_runner_holder()})\n"
             )
             fcntl.flock(fd, fcntl.LOCK_EX)
+        runner_meta_path().unlink(missing_ok=True)
         return fd, 0
     for attempt in range(
         6
     ):  # a short status probe holds the lock for microseconds: retry before refusing
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            runner_meta_path().unlink(missing_ok=True)
             return fd, 0
         except BlockingIOError:
             if attempt < 5:
@@ -1412,8 +1414,9 @@ def gate_note(root: Path) -> tuple[bool, str]:
 
 
 def _spawn_runner_with_fd(root: Path, ref: str, fd: int) -> bool:
-    log = (state_dir() / "runner.log").open("a", encoding="utf-8")
+    log = None
     try:
+        log = (state_dir() / "runner.log").open("a", encoding="utf-8")
         subprocess.Popen(
             [
                 sys.executable,
@@ -1440,7 +1443,8 @@ def _spawn_runner_with_fd(root: Path, ref: str, fd: int) -> bool:
         )
         return False
     finally:
-        log.close()
+        if log is not None:
+            log.close()
     return True
 
 
@@ -1469,6 +1473,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
             "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
         )
         return 0
+    runner_meta_path().unlink(missing_ok=True)
     ok = False
     try:
         ok = _spawn_runner_with_fd(Path(args.root), args.ref, fd)
@@ -1534,12 +1539,23 @@ def run_once(
     ]
     before = (read_json(state_dir() / "last.json") or {}).get("run_id")
     started = time.time_ns()
-    rc = subprocess.run(
+    proc = subprocess.Popen(
         inner,
         stdin=subprocess.DEVNULL,
         pass_fds=(lock_fd,) if lock_fd is not None else (),
-        check=False,
-    ).returncode
+    )
+    try:
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                proc.wait()
     if rc == EX_MOVED:
         return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")
@@ -1592,6 +1608,9 @@ def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
+    signal.signal(
+        signal.SIGTERM, lambda *_: sys.exit(143)
+    )  # run finally to unlink runner.json and terminate child run
     try:
         while True:
             while claim_dirty():
@@ -1650,7 +1669,7 @@ def runner_active() -> bool:
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True

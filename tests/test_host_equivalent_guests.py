@@ -617,6 +617,28 @@ def test_pc_doctor_privileged_still_flags_nonguest_when_sibling_vanishes(
         doctor.privileged()
 
 
+@pytest.mark.parametrize("bad_name", ["", "dotfiles-v2", "/"])
+def test_pc_doctor_privileged_rejects_malformed_container_names(
+    monkeypatch: pytest.MonkeyPatch, bad_name: str
+) -> None:
+    doctor = load_module("pc_stack_doctor")
+    cid = f"{1:064x}"
+
+    def fake_run(
+        *argv: str, accepted: tuple[int, ...] = (0,), **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ("docker", "ps"):
+            return subprocess.CompletedProcess(argv, 0, f"{cid}\n", "")
+        return subprocess.CompletedProcess(argv, 0, f"{cid} {bad_name} false\n", "")
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    with pytest.raises(
+        ValueError,
+        match="could not determine the --privileged flag for every running container",
+    ):
+        doctor.privileged()
+
+
 def _needs_recreate(tmp_path: Path, hostconfig: dict[str, Any], env: list[str]) -> int:
     """Run container:up's needs_recreate against a stub inspect; 1 = reuse, 0 = recreate."""
     up = (REPO_ROOT / "tasks/container/up").read_text()

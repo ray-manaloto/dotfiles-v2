@@ -302,6 +302,10 @@ def test_legacy_secret_cleanup_still_drops_legacy_lines(tmp_path: Path) -> None:
 
 CURL_STUB = r"""
 log="${CURL_LOG:?}"
+if [[ -n ${GRAFANA_API_USER:-} || -n ${GRAFANA_API_PASS:-} ]]; then
+	printf '499'
+	exit 0
+fi
 cfg="" ; out="" ; url=""
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do

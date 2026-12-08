@@ -1868,3 +1868,38 @@ def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
         assert token in live
     (state / "runner.json").unlink()
     assert "RUNNING:" not in lk.run("status").stdout
+
+
+def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:
+    import signal
+
+    (lk.fake / "block").write_text("")
+    try:
+        assert "started in the background" in lk.run("trigger", "--sha", "abc").stdout
+        _wait_for(lk.fake / "started-pc")
+        meta = lk.state / "dotfiles-v2/lockstep/runner.json"
+        _wait_for(meta)
+        child_pid = int(json.loads(meta.read_text(encoding="utf-8"))["pid"])
+        # runner.json holds the child `run` PID while leaves execute; trace its parent `cmd_runner` PID.
+        ppid_out = subprocess.check_output(
+            ["ps", "-o", "ppid=", "-p", str(child_pid)], text=True
+        ).strip()
+        runner_pid = int(ppid_out)
+        os.kill(runner_pid, signal.SIGTERM)
+        lock = lk.state / "dotfiles-v2/lockstep/runner.lock"
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                pass
+            finally:
+                os.close(fd)
+            time.sleep(0.05)
+        else:
+            raise AssertionError("runner.lock stayed held after SIGTERM to cmd_runner")
+        assert not meta.exists()
+    finally:
+        (lk.fake / "block").unlink(missing_ok=True)

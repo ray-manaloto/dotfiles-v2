@@ -10,6 +10,7 @@
 # canaries (a background task once Grafana answers) and supervises the image entrypoint, stopping the container
 # when the viewer cannot be pinned to the Viewer role without server-admin.
 set -euo pipefail
+unset GRAFANA_API_USER GRAFANA_API_PASS
 
 secrets_dir=${PC_HUB_SECRETS_MOUNT:-/run/pc-hub-secrets}
 viewer_login=pc-hub-viewer
@@ -72,6 +73,11 @@ grafana_api() { # method path [json]
 	printf '%s' "${code}"
 }
 
+viewer_auth_status() {
+	local GRAFANA_API_USER="${viewer_login}" GRAFANA_API_PASS="${viewer_password}"
+	grafana_api GET /api/user
+}
+
 provision_viewer() {
 	local code id
 	for _ in $(seq 1 180); do
@@ -92,7 +98,7 @@ provision_viewer() {
 		}
 		# Grafana 13+ rejects setting the viewer password to its existing value with HTTP 500
 		# (`user.password-same-as-old`); probe the current viewer credentials first and only rotate on 401.
-		code=$(GRAFANA_API_USER="${viewer_login}" GRAFANA_API_PASS="${viewer_password}" grafana_api GET /api/user) || code=000
+		code=$(viewer_auth_status) || code=000
 		if [[ ${code} == 401 ]]; then
 			code=$(grafana_api PUT "/api/admin/users/${id}/password" "{\"password\":\"${viewer_password}\"}") || code=000
 			[[ ${code} == 200 ]] || {

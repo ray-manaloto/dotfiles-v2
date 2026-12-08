@@ -316,6 +316,8 @@ def privileged() -> str:
             parts = line.split(" ")
             if (
                 len(parts) != 3
+                or not parts[1].startswith("/")
+                or len(parts[1]) < 2
                 or parts[2] not in {"true", "false"}
                 or parts[0] in seen_ids
                 or parts[0] not in id_set
