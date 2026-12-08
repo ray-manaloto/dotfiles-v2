@@ -56,3 +56,12 @@ exec mise -C "$checkout" run gh:actions-audit --weekly
 '''
 mise = true
 cron = { schedule = "0 11 6 * * MON", retrigger = "finish" }
+
+# Refresh the AI-credits cache every 10 minutes for the harness statuslines
+# (collector -> cache -> renderer; docs/credits-statusline.md). The collector
+# probes only bounded local CLIs and carried-forward balances: no agents, no
+# Chrome, no tokens leave the host.
+[daemons.credits-collect]
+run = "mise -C ~ run credits:collect"
+mise = true
+cron = { schedule = "0 */10 * * * *", retrigger = "finish" }
