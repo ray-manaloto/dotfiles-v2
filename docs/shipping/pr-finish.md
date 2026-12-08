@@ -150,9 +150,12 @@ How it works:
   and the `--slot` payload `<mise> -C <export> run pr:ship`) name the trusted root in their own argv, so they resolve from
   the export by construction; the hk step `sanctioned-pinned-mise` fails on an unpinned one. No shim sits on `PATH`: `git`
   and `mise` inside the task are the real binaries.
-- Shipkit and the tools it resolves keep the caller config hidden. The checks that judge the worktree read its config
-  as a direct run does: the local gates drop `MISE_IGNORED_CONFIG_PATHS` at every entry point (`local_gate_receipt.py`)
-  and the `hk.pkl` pre-push hook sets it empty for its steps.
+- Trusted lookups inside `tasks/pr/ship` (`shipkit`, receipts, and any mise-shim `gh` for draft promotion) run while the
+  caller config is hidden (`MISE_IGNORED_CONFIG_PATHS=<caller>` and `MISE_TRUSTED_CONFIG_PATHS=<export>`). Immediately
+  before `exec "${shipkit_bin}" pr ship`, `tasks/pr/ship` drops both variables so shipkit's local gates (`hk check --all`)
+  can resolve project-pinned shims under `[settings].trusted_config_paths` (including `/workspace` and `/project` in
+  `config.container.toml`); `local_gate_receipt.py` and the `hk.pkl` pre-push hook likewise clear
+  `MISE_IGNORED_CONFIG_PATHS` when judging the worktree.
 - `[task_config] dir` in `mise.toml` makes tasks run in `DOTFILES_CALLER_DIR` while their scripts and assets resolve from the export.
 - Managed Claude settings deny the Edit tool on the trusted directory and the launcher, and the `container-sync-allow` doctor
   check fails if a `mise run <sanctioned task>` allow rule returns or the launcher rule changes.

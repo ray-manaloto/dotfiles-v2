@@ -3697,6 +3697,99 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
     return errors
 
 
+def _leased_github_app_repos(agents: dict[str, Any]) -> tuple[list[str], list[str]]:
+    leases = agents.get("leases")
+    if not isinstance(leases, dict):
+        return (
+            [],
+            [
+                "config-hygiene: unix/home/.config/fnox/agents.toml missing [leases] table"
+            ],
+        )
+    repos: list[str] = []
+    errors: list[str] = []
+    for lease_name, lease in leases.items():
+        if not isinstance(lease, dict) or lease.get("type") != "github-app":
+            continue
+        raw_repos = lease.get("repositories")
+        if not isinstance(raw_repos, list) or not all(
+            isinstance(repo, str) and repo for repo in raw_repos
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/agents.toml "
+                f"[leases.{lease_name}].repositories must be a list of non-empty strings"
+            )
+            continue
+        repos.extend(raw_repos)
+    return repos, errors
+
+
+def _allowed_github_api_paths(
+    cfg: dict[str, Any], name: str
+) -> tuple[set[str], list[str]]:
+    proxy = cfg.get("proxy")
+    rules = proxy.get("rules") if isinstance(proxy, dict) else None
+    if not isinstance(rules, list):
+        return (
+            set(),
+            [
+                f"config-hygiene: unix/home/.config/fnox/land/{name} missing [[proxy.rules]] list"
+            ],
+        )
+    allowed: set[str] = set()
+    errors: list[str] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
+            continue
+        raw_paths = rule.get("paths")
+        if not isinstance(raw_paths, list) or not all(
+            isinstance(path, str) and path for path in raw_paths
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} "
+                f"proxy.rules[{idx}].paths must be a list of non-empty strings"
+            )
+            continue
+        allowed.update(raw_paths)
+    return allowed, errors
+
+
+def _check_guest_land_paths(repo_root: Path) -> list[str]:
+    """Every leased repository in agents.toml must be allowed in guest landing proxy rules."""
+    fnox_dir = repo_root / "unix" / "home" / ".config" / "fnox"
+    agents_path = fnox_dir / "agents.toml"
+    if not agents_path.is_file():
+        return []
+    try:
+        agents = tomllib.loads(agents_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [
+            f"config-hygiene: unix/home/.config/fnox/agents.toml cannot be read ({type(exc).__name__}); "
+            "guest land path checks did not run"
+        ]
+    repos, errors = _leased_github_app_repos(agents)
+    expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
+    for name in ("guest-linux.toml", "guest-vm.toml"):
+        land_path = fnox_dir / "land" / name
+        try:
+            cfg = tomllib.loads(land_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} cannot be read ({type(exc).__name__}); "
+                "guest land path checks did not run"
+            )
+            continue
+        allowed, path_errors = _allowed_github_api_paths(cfg, name)
+        errors.extend(path_errors)
+        missing = sorted(expected - allowed)
+        if missing:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} api.github.com proxy rule "
+                f"is missing paths {', '.join(missing)}"
+            )
+    return errors
+
+
 def _check_bootstrap_file_parents(
     repo_root: Path, config_paths: list[Path]
 ) -> list[str]:
@@ -3885,6 +3978,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
     errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
     errors.extend(_check_guest_lease_wrappers(repo_root, mise_dir))
+    errors.extend(_check_guest_land_paths(repo_root))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (

@@ -735,7 +735,16 @@ disable_tools = [
 ]
 dotfiles.root = "{{ config_source | canonicalize | dirname }}/../.."
 download_cache_max_size = "10GiB"
-enable_backends = ["core", "aqua", "github", "http", "npm", "packslip", "pypi"]
+enable_backends = [
+  "core",
+  "aqua",
+  "github",
+  "http",
+  "npm",
+  "packslip",
+  "pipx",
+  "pypi",
+]
 exec_auto_install = false
 experimental = true
 github.credential_command = "gh auth token"

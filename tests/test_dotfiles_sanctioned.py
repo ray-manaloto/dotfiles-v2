@@ -300,10 +300,15 @@ def test_guest_tool_dir_is_selected_by_layout_never_from_the_caller(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MISE_DATA_DIR", "/evil")
+    monkeypatch.setenv("MISE_ENV", "evil")
+    monkeypatch.setenv("container", "evil")
     monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(tmp_path / "absent"))
+    monkeypatch.setattr(ds, "GUEST_LEASE_MOUNTS", (), raising=False)
     export = tmp_path / "export"
     env = ds.build_env(export, "/usr/local/bin/mise", tmp_path / "wt", tmp_path)
     assert "MISE_DATA_DIR" not in env
+    assert "MISE_ENV" not in env
+    assert "container" not in env
     guest = tmp_path / "opt-mise"
     (guest / "installs").mkdir(parents=True)
     monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(guest))
@@ -312,6 +317,73 @@ def test_guest_tool_dir_is_selected_by_layout_never_from_the_caller(
         str(guest),
         f"{guest}/cache",
     )
+
+
+def test_guest_layout_derives_agent_secrets_llvm_shims_and_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red first: launcher build_env must derive ~/.config/agent-secrets/bin, /usr/lib/llvm-23/bin,
+    guest shims, MISE_ENV and container from the guest layout, never caller PATH/env."""
+    home = tmp_path / "home"
+    (home / ".config/agent-secrets/bin").mkdir(parents=True)
+    guest_mise = tmp_path / "opt-mise"
+    (guest_mise / "installs").mkdir(parents=True)
+    (guest_mise / "shims").mkdir(parents=True)
+    llvm_bin = tmp_path / "llvm-23/bin"
+    llvm_bin.mkdir(parents=True)
+    container_mount = tmp_path / "run-agent-secrets"
+    container_mount.mkdir()
+    vm_mount = tmp_path / "vm-agent-secrets"
+    vm_mount.mkdir()
+    export = tmp_path / "export"
+    wt = tmp_path / "wt"
+
+    monkeypatch.setenv("PATH", "/caller/bin:/usr/bin")
+    monkeypatch.setenv("MISE_ENV", "caller-env")
+    monkeypatch.setenv("container", "caller-ctr")
+    monkeypatch.setattr(ds, "GUEST_SYSTEM_PATH", (str(llvm_bin),), raising=False)
+
+    # Container guest: lease mount + /opt/mise + llvm-23
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(guest_mise))
+    monkeypatch.setattr(
+        ds,
+        "GUEST_LEASE_MOUNTS",
+        ((str(container_mount), "container"), (str(tmp_path / "absent-vm"), "vm")),
+        raising=False,
+    )
+    c_env = ds.build_env(export, "/usr/local/bin/mise", wt, home)
+    c_path = c_env["PATH"].split(":")
+    assert c_path[0] == f"{home}/.config/agent-secrets/bin"
+    assert str(llvm_bin) in c_path
+    assert c_path.index(str(llvm_bin)) < c_path.index("/usr/bin")
+    assert f"{guest_mise}/shims" in c_path
+    assert f"{home}/.local/share/mise/shims" not in c_path
+    assert c_env["MISE_ENV"] == "container"
+    assert c_env["container"] == "docker"
+    assert c_env["MISE_DATA_DIR"] == str(guest_mise)
+
+    # VM guest: VM lease mount, no /opt/mise
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(tmp_path / "absent-mise"))
+    monkeypatch.setattr(
+        ds,
+        "GUEST_LEASE_MOUNTS",
+        ((str(tmp_path / "absent-ctr"), "container"), (str(vm_mount), "vm")),
+        raising=False,
+    )
+    v_env = ds.build_env(export, "/usr/local/bin/mise", wt, home)
+    v_path = v_env["PATH"].split(":")
+    assert v_path[0] == f"{home}/.config/agent-secrets/bin"
+    assert f"{home}/.local/share/mise/shims" in v_path
+    assert v_env["MISE_ENV"] == "vm"
+    assert "container" not in v_env
+    assert "MISE_DATA_DIR" not in v_env
+
+    # Host: no lease mount, no /opt/mise -> no ~/.config/agent-secrets/bin on PATH
+    monkeypatch.setattr(ds, "GUEST_LEASE_MOUNTS", (), raising=False)
+    h_env = ds.build_env(export, "/usr/local/bin/mise", wt, home)
+    assert f"{home}/.config/agent-secrets/bin" not in h_env["PATH"].split(":")
+    assert "MISE_ENV" not in h_env
+    assert "container" not in h_env
 
 
 def test_environment_keeps_the_herdr_terminal_ids_for_the_self_land_handoff(
