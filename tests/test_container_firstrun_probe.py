@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import stat
 import subprocess
+import sys
 import tarfile
 
 from test_container_up_preflight import REPO_ROOT
@@ -195,34 +197,28 @@ rc=$?
 [ "$ret" = 1 ] && exit "$rc"
 exit 0
 """
-# coreutils `timeout N CMD...`: a command still running after 1s (not N: fakes need no wait) is killed with
-# its process group and the fake itself returns 124, as the real one does; otherwise the command's status.
-FAKE_TIMEOUT = """#!/bin/bash
-set -m
-shift
-"$@" &
-pid=$!
-marker="${TMPDIR:-/tmp}/timed-out.$$.$pid"
-rm -f "$marker"
-(
-    /bin/sleep 1 || exit 0
-    if kill -0 -- "-$pid" 2>/dev/null; then
-        : >"$marker"
-        if ! kill -TERM -- "-$pid" 2>/dev/null; then
-            rm -f "$marker"
-        fi
-    fi
-) </dev/null >/dev/null 2>&1 &
-watch=$!
-wait "$pid"
-rc=$?
-kill -TERM -- "-$watch" 2>/dev/null
-wait "$watch" 2>/dev/null
-if [ -e "$marker" ]; then
-    rm -f "$marker"
-    exit 124
-fi
-exit "$rc"
+# coreutils `timeout N CMD...`: cap short capture timeouts (<= 10s) to 1s so fakes need no wait while
+# preserving large setup timeouts (120s/150s) and avoiding bash `set -m` pipeline EPERM/marker races.
+FAKE_TIMEOUT_PY = """\
+import contextlib, os, signal, subprocess, sys
+
+raw = float(sys.argv[1].rstrip("s"))
+limit = min(raw, 1.0) if raw <= 10 else raw
+proc = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    rc = proc.wait(timeout=limit)
+except subprocess.TimeoutExpired:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        pass
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    sys.exit(124)
+sys.exit(128 - rc if rc < 0 else rc)
 """
 FAKE_CLAUDE = (
     "#!/bin/sh\n"
@@ -247,6 +243,15 @@ def _fake_mise(tools, body: str | None) -> str:
     return str(tools / "mise")
 
 
+def _install_fake_timeout(tools) -> None:
+    timeout_py = tools / "timeout.py"
+    timeout_py.write_text(FAKE_TIMEOUT_PY)
+    _tool(
+        tools / "timeout",
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(timeout_py))} "$@"\n',
+    )
+
+
 def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE, mise_body: str | None = None):
     """Run the guest helper with fake script/timeout/claude and a spaced TMPDIR; return (proc, scratch dir)."""
     spaced = tmp_path / "tmp dir; x"
@@ -254,7 +259,7 @@ def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE, mise_body: str | None 
     tools = tmp_path / "bin"
     tools.mkdir()
     _tool(tools / "script", FAKE_SCRIPT)
-    _tool(tools / "timeout", FAKE_TIMEOUT)
+    _install_fake_timeout(tools)
     _tool(
         tools / "sleep", "#!/bin/sh\nexit 0\n"
     )  # the stdin feeder; fakes need no wait
@@ -330,7 +335,7 @@ def test_launcher_crash_after_the_banner_is_red(tmp_path) -> None:
 def test_capture_timeout_is_not_a_crash(tmp_path) -> None:
     # A healthy claude never exits; the capture's timeout ends it (124), which is no crash. This claude
     # hangs and would exit 7 later, so the test fails if the timeout wrapper were removed.
-    hang = '#!/bin/sh\necho "Claude Code"\n/bin/sleep 5\nexit 7\n'
+    hang = '#!/bin/sh\necho "Claude Code"\n/bin/sleep 30\nexit 7\n'
     proc, scratch = _run_launch(tmp_path, hang)
     for n in (1, 2):
         assert (scratch / f"screen{n}.txt.rc").read_text().strip() == "124", proc.stdout
@@ -395,3 +400,41 @@ def test_untrusted_fixture_fails_fast_with_its_cause(tmp_path) -> None:
     proc, _ = _run_launch(tmp_path)
     assert "project fixture not trusted after host:trust" in proc.stdout, proc.stdout
     assert "VERDICT=RED" in proc.stdout
+
+
+def test_fake_timeout_under_pipeline_never_leaks_143_or_orphans(tmp_path) -> None:
+    """Under a pipeline + load, fake timeout must exit 124 on short waits and preserve large setup budgets."""
+    spaced = tmp_path / "tmp dir; x"
+    spaced.mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    _install_fake_timeout(tools)
+    env = {
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "TMPDIR": str(spaced),
+    }
+    timed = subprocess.run(
+        ["bash", "-c", '(sleep 0) | timeout 3 sh -c "sleep 30"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert timed.returncode == 124, timed.stderr
+    fast = subprocess.run(
+        ["bash", "-c", '(sleep 0) | timeout 3 sh -c "exit 3"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert fast.returncode == 3, fast.stderr
+    setup = subprocess.run(
+        ["bash", "-c", '(sleep 0) | timeout 150 sh -c "sleep 1.2; exit 0"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert setup.returncode == 0, setup.stderr
+    assert list(spaced.glob("timed-out.*")) == []
