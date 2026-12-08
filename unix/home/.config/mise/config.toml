@@ -95,7 +95,7 @@ oxfmt = "0.81.0"
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
-"pypi:google-colab-cli" = { version = "0.8.0", python = "3.13" }
+"pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
 "pypi:kaggle" = { version = "2.2.5", python = "3.13", with = ["six==1.17.0"] }
 "pypi:modal" = { version = "1.7.0", python = "3.13" }
 "pypi:oci-cli" = { version = "3.97.1", python = "3.13" }
