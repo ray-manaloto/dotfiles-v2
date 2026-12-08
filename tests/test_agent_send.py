@@ -1204,3 +1204,41 @@ def test_pending_record_is_published_atomically(monkeypatch, tmp_path):
             signal.signal(sig, handler)
     assert rc == 0
     assert len(replaced) == 1
+
+
+def test_sigterm_during_pending_publish_records_cancelled_receipt(tmp_path):
+    """SIGTERM arriving as soon as the pending record is published must cancel cleanly (125), never die unregistered."""
+    msg = tmp_path / "brief.md"
+    msg.write_text("Do the thing.\n")
+    digest = hashlib.sha256(msg.read_bytes()).hexdigest()
+    script = (
+        "import importlib.machinery, os, pathlib, signal, sys, types\n"
+        f"os.environ['AGENT_SEND_STATE_DIR'] = {str(tmp_path)!r}\n"
+        f"loader = importlib.machinery.SourceFileLoader('agent_send_under_test', {str(SCRIPT)!r})\n"
+        "module = types.ModuleType(loader.name)\n"
+        "loader.exec_module(module)\n"
+        "real_write = module.write_atomic\n"
+        "def write_then_sigterm(path, text, *, prefix):\n"
+        "    real_write(path, text, prefix=prefix)\n"
+        "    if path.name.endswith('.json'):\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "module.write_atomic = write_then_sigterm\n"
+        f"msg = pathlib.Path({str(msg)!r})\n"
+        f"send_id = '20261207T000000.000000002-t1'\n"
+        f"base = {{'target': 't1', 'file': str(msg), 'sha256': {digest!r}, 'sender': 'local'}}\n"
+        "rc = module.wait_and_send('t1', 'codex', msg, base['sha256'], send_id, 1_000_000_000, 10, base, "
+        "lambda _limit=0: ('codex', 'working'), lambda _s: None, lambda _s, _c, _u=0.0: 0, "
+        "module.Gap(send_id, base), lambda _a: None, None)\n"
+        "sys.exit(rc)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 125, proc.stderr
+    receipts_path = tmp_path / "agent-send/receipts.jsonl"
+    (row,) = [json.loads(x) for x in receipts_path.read_text().splitlines()]
+    assert row["outcome"] == "cancelled" and row["reason"] == "SIGTERM"
+    assert not list((tmp_path / "agent-send/pending").glob("*"))

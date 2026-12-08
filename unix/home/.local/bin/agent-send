@@ -794,12 +794,6 @@ def wait_and_send(
         ttl_seconds=ttl,
         expires=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time() + ttl)),
     )
-    write_atomic(
-        record_path, json.dumps(record, sort_keys=True) + "\n", prefix=".pending-tmp-"
-    )
-    sys.stderr.write(
-        f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
-    )
 
     armed = [True]  # signals raise only while nothing is being typed or closed
     closed = []
@@ -879,12 +873,22 @@ def wait_and_send(
             raise Terminated(caught[0])
 
     failures = 0
-    # Keep an inherited SIG_IGN (nohup, background jobs): only a signal the
-    # launcher left live cancels the wait. SIGTERM always cancels.
-    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        if signum == signal.SIGTERM or signal.getsignal(signum) != signal.SIG_IGN:
-            signal.signal(signum, terminate)
     try:
+        # Register signal handlers inside try/except Terminated BEFORE publishing record_path so
+        # any signal arriving as soon as the pending file appears cancels cleanly (125).
+        # Keep an inherited SIG_IGN (nohup, background jobs): only a signal the
+        # launcher left live cancels the wait. SIGTERM always cancels.
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            if signum == signal.SIGTERM or signal.getsignal(signum) != signal.SIG_IGN:
+                signal.signal(signum, terminate)
+        write_atomic(
+            record_path,
+            json.dumps(record, sort_keys=True) + "\n",
+            prefix=".pending-tmp-",
+        )
+        sys.stderr.write(
+            f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
+        )
         while True:
             rc = stop()
             if rc is not None:
