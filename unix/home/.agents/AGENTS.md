@@ -36,7 +36,10 @@ hosts, Linux containers, and macOS VMs.
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
   `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
-  GitHub pull requests.
+  GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
+  `opencode models` (temporary `D136`, advisory like free GHA bots per `D3`/`D24`),
+  also load `herdr-opencode-savant` to run `@egm-adversarial-review` on PR plans
+  and `/review` pre-push, auto-skipping on retirement, HTTP 429, or 15m timeout.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
   `git add -A` or `git add .`). Never commit secrets, tokens, private
   hostnames (use `pc` or "remote Linux host"), or local `/Users/...` home

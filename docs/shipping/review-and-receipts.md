@@ -57,7 +57,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       agy: `mise run review:stage1 --head <sha> [--round N]` runs the headless `claude -p` reviewer and fails unless its
       report holds the block below); fix every CRITICAL, HIGH and MEDIUM finding,
       then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final report as
-      `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). Its machine-checked part is exactly one fenced block
+      `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored).
+      *(Temporary `D136`: while `opencode/subq-savant-1.4-free` remains free, also follow `herdr-opencode-savant` to run read-only `@egm-adversarial-review` on the PR plan and `/review` pre-push alongside Stage 1 and local gates; advisory fail-open per `D3`/`D24` with a 1-commit teardown once retired.)* Its machine-checked part is exactly one fenced block
       tagged ` ```json stage1-findings ` (schema: `schemas/stage1_findings.schema.json`); prose around it is for humans
       and is never parsed for findings. Do not hand-write it: `agy-code-review-guard.py --print-template [--head <sha>]
 [--review-report .planning/<PLAN_ID>/reviews/<name>.md]` prints (or, with `--review-report`, writes, never

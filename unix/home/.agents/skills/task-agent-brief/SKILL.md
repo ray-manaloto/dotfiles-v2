@@ -59,6 +59,14 @@ Loop: commit, review that exact sha, fix every critical, high and medium finding
 commit the fixes, review again. For a diff over ~1,000 lines, fan out across read-only reviewers per the
 global "Large reviews fan out" rule. Done when a round reports zero open critical, high or medium.
 
+**Temporary SubQ Savant 1.4 Free (`[max]`) dual-pass (`D136`):** While `opencode/subq-savant-1.4-free`
+appears in `opencode models`, load `herdr-opencode-savant` to run (1) `@egm-adversarial-review` on
+the PR execution plan before coding (skip if already EGM-reviewed), and (2) `/review` on the
+committed diff in parallel with independent Stage 1 and step 4 local gates before
+`~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Fix confirmed critical/high/medium findings and
+file low/nit follow-ups; treat like free GHA bots per `D3`/`D24` (fail-open skip on retirement,
+HTTP 429, or 15m timeout, recorded in `stage1.md` prose).
+
 ## 4. Gates and commits
 
 - For changes touching Python or tasks, run `mise run gate:pc` on the committed HEAD before `pr:ship`.
