@@ -602,11 +602,14 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     paths = [f.get("path", "") for f in view.get("files") or []]
     if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
         return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}
+    # per_page=100 (GitHub's max) bounds the same-head runs considered here;
+    # beyond that window the posted-comment scan in classify_review_run still
+    # refuses on any blocking advisory within whichever run is classified.
     out = gh_json(
         [
             "api",
             f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}/runs"
-            f"?event=pull_request_target&head_sha={args.sha}&per_page=20",
+            f"?event=pull_request_target&head_sha={args.sha}&per_page=100",
         ]
     )
     runs = [
@@ -686,19 +689,42 @@ def review_marks(args, repo, latest):
     return [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
 
 
+def _posted_advisory_refusal(advisories):
+    """A blocking/untriaged verdict from any already-posted advisory for this head, or None.
+
+    Independent of run state: `gh run rerun` keeps one run id, so a rerun in
+    progress (or a failed rerun) must never hide a blocking comment that is
+    already on the PR.
+    """
+    blocking = []
+    untriaged = None
+    for comment in advisories:
+        body = comment.get("body") or ""
+        if "See findings.json for the remaining findings" in body or partial_review(
+            body
+        ):
+            untriaged = {
+                "kind": "untriaged",
+                "detail": "a posted advisory for this head is truncated or partial",
+            }
+            continue
+        found = [
+            f"[{sev}] {rest}"
+            for sev, rest in advisory_findings(body)
+            if sev in BLOCKING_SEVERITIES
+        ]
+        if found:
+            blocking = found
+    if blocking:
+        return {
+            "kind": "blocking",
+            "detail": f"{len(blocking)} open critical/high/medium finding(s)",
+            "findings": blocking,
+        }
+    return untriaged
+
+
 def classify_review_run(args, repo, issue_comments, latest, marks=None):
-    if latest.get("status") != "completed":
-        return {
-            "kind": "running",
-            "detail": f"run {latest.get('id')} is {latest.get('status')}",
-        }
-    if latest.get("conclusion") != "success":
-        return {
-            "kind": "failed",
-            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
-        }
-    if marks is None:
-        marks = review_marks(args, repo, latest)
     advisories = [
         c
         for c in issue_comments
@@ -706,6 +732,24 @@ def classify_review_run(args, repo, issue_comments, latest, marks=None):
         and f"{ADVISORY_HEADING} for #{args.pr}\n" in (c.get("body") or "")
         and f"Head: `{args.sha}`" in (c.get("body") or "")
     ]
+    if latest.get("status") != "completed":
+        posted = _posted_advisory_refusal(advisories)
+        if posted is not None:
+            return posted
+        return {
+            "kind": "running",
+            "detail": f"run {latest.get('id')} is {latest.get('status')}",
+        }
+    if latest.get("conclusion") != "success":
+        posted = _posted_advisory_refusal(advisories)
+        if posted is not None:
+            return posted
+        return {
+            "kind": "failed",
+            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
+        }
+    if marks is None:
+        marks = review_marks(args, repo, latest)
     if "untriaged" in marks:
         return {
             "kind": "untriaged",

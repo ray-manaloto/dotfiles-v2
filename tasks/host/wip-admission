@@ -4,7 +4,7 @@
 #USAGE flag "--json" help="Print the verdict as JSON"
 #
 # Thin facade like gate:slot: all logic is tasks/py/wip_admission.py, which shares gate_slot's
-# pressure signals and thresholds (one source of truth, D136). Read-only research fans out
+# pressure signals and thresholds (one source of truth, D137). Read-only research fans out
 # uncapped; the keep-CI-green lane is exempt by policy.
 set -euo pipefail
 

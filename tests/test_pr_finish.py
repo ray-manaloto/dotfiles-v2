@@ -708,6 +708,38 @@ def test_openai_blocked_then_failed_still_refuses(tmp_path):
     assert "[high] a.py:3" in r.stderr and not merged(f)
 
 
+def test_openai_posted_blocking_refuses_while_rerun_in_progress(tmp_path):
+    """One run id (gh run rerun): in_progress must not hide the posted blocking comment."""
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    runs = json.loads((f.fx / "runs.json").read_text())
+    runs["workflow_runs"][0].update(status="in_progress", conclusion=None)
+    f.put("runs.json", runs)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert "[high] a.py:3" in r.stderr and not merged(f)
+
+
+def test_openai_posted_blocking_refuses_when_run_failed(tmp_path):
+    """One run id concluded failure: the already-posted blocking comment still refuses."""
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    runs = json.loads((f.fx / "runs.json").read_text())
+    runs["workflow_runs"][0]["conclusion"] = "failure"
+    f.put("runs.json", runs)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert "[high] a.py:3" in r.stderr and not merged(f)
+
+
 def test_openai_rerun_of_same_head_newest_posted_verdict_wins(tmp_path):
     f = make_fx(tmp_path)
     f.put(

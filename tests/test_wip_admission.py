@@ -232,6 +232,39 @@ def test_cli_json_verdict() -> None:
     assert "load 500.0 = 50.0/core" in res.stdout
 
 
+def test_canary_seam_fails_closed_on_missing_or_malformed_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under DOTFILES_DOCTOR_CANARY=1 in a fixtures tree, a missing/malformed
+    recorded fixture HOLDs (fail-closed) instead of falling through to live
+    host state or evaluating empty signals as ADMIT."""
+    doctor = load_module("doctor_checks")
+    monkeypatch.setenv("DOTFILES_DOCTOR_CANARY", "1")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    tree = tmp_path / "tests/fixtures/doctor-canaries/wip-admission/tree"
+    tree.mkdir(parents=True)
+
+    warnings, _ = doctor.check_wip_admission(tree)
+    assert warnings and "missing or malformed" in warnings[0]
+
+    fixture_dir = tree / ".wip-admission"
+    fixture_dir.mkdir()
+    (fixture_dir / "signals.json").write_text("{not json")
+    warnings, _ = doctor.check_wip_admission(tree)
+    assert warnings and "missing or malformed" in warnings[0]
+
+    (fixture_dir / "signals.json").write_text('{"cores": 10, "signals": [1, 2]}')
+    warnings, _ = doctor.check_wip_admission(tree)
+    assert warnings and "missing or malformed" in warnings[0]
+
+    (fixture_dir / "signals.json").write_text(
+        '{"cores": 10, "signals": {"load": 5, "psi_mem": 80}}'
+    )
+    warnings, _ = doctor.check_wip_admission(tree)
+    assert warnings and "memory pressure 80.0%" in warnings[0]
+
+
 def test_doctor_check_is_warn_only_admit_and_hold() -> None:
     """doctor_checks wip-admission exits 0 either way; HOLD is a WARN line (like host-load)."""
     calm = subprocess.run(
