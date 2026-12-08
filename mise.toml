@@ -979,6 +979,13 @@ run = "python3 -I -B tasks/py/doctor_checks.py host-load"
 timeout = "60s"
 hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test already does); `mise run gate:slot --status` shows the lanes. Details: `mise run doctor:explain host-load`."
 
+# Warn-only like host-load.
+[doctor.checks.wip-admission]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): resource-based WIP admission (D136, amends D109) — new mutating work admits only while load/core <= 2, Linux PSI cpu <90% / mem <25%, macOS memlevel <4 with >=8% idle+nice CPU, and disk below the fleet fail threshold (gate:slot signals, one source of truth in tasks/py/wip_admission.py); HOLD warns naming every tripped threshold, read-only research is uncapped"
+run = "python3 -I -B tasks/py/doctor_checks.py wip-admission"
+timeout = "60s"
+hint = "Wait for headroom, route heavy runs through `mise run gate:slot -- <cmd>`, or read `mise run host:wip-admission` for the tripped thresholds. Details: `mise run doctor:explain wip-admission`."
+
 [doctor.checks.mcp-policy]
 description = "Enabled MCP servers and plugins match the approved policy; managed Claude permission rules never mix a mid-pattern * with the trailing :* form, deny every anchored direct git push form without blocking a read-only command in the claude-permission-corpus (D93) and never allow a push"
 timeout = "60s"
