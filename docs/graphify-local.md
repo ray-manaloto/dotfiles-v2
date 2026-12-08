@@ -24,12 +24,25 @@ features; this setup uses only the offline AST surface.
   `office`, `google`, `postgres`, `video`, `kimi`, `ollama`, `bedrock`,
   `anthropic`, `gemini`, `openai`, `chinese`, `sql`, `pascal`, `dm`,
   `terraform`, `ocaml`, `commonlisp`, `robot`, `vbnet`, `r`, `erlang`,
-  `solidity` — 30 groups enumerated from metadata, and the `all` extra
-  covers every feature group. There is no `html`/`graphml` extra. Extras
-  relevant here:
+  `solidity` — 30 groups enumerated from metadata. The pin installs 28 of
+  them (every group except `vbnet`; the `all` union group is replaced by
+  the enumeration — see Dropped group below). There is no
+  `html`/`graphml` extra. Extras relevant here:
   `watch` (watch mode), `svg` (SVG export), `neo4j`/`falkordb` (graph-DB
   export), `mcp` (MCP server), `leiden` (clustering).
-- Install pin: `"pypi:graphifyy" = { version = "0.9.128", python = "3.14", extras = "all" }`
+- Dropped group: `vbnet` (sole dep `tree-sitter-vb-dotnet==0.3.0` per wheel
+  `METADATA` `Requires-Dist ... extra == "vbnet"`). Its published wheels
+  cover macos-arm64, manylinux-x86_64, and win_amd64 only (PyPI file list),
+  so locked installs cannot satisfy linux-arm64 — CI Image Build failed
+  verbatim: `Distribution \`tree-sitter-vb-dotnet==0.3.0 @ registry+<https://pypi.org/simple/>\` can't be installed because it is marked as \`--no-build\` but has no binary distribution`.
+  mise locked installs never build source distributions
+  (`docs/dev-tools/backends/pypi.md`: "`mise lock` and locked installs
+  never build source distributions") and no allow-builds tool option
+  exists, so the group is dropped rather than built from sdist in the
+  container. Every other locked dist publishes cp314/abi3 wheels for
+  linux-arm64 and linux-x64 (verified against PyPI file lists; `pywin32`
+  is win32-marker-gated).
+- Install pin: `"pypi:graphifyy" = { version = "0.9.128", python = "3.14", extras = "<28 groups enumerated>" }`
   in `unix/home/.config/mise/config.toml` `[tools]` (dependency graph
   recorded in `mise.lock`). Per mise documentation, `pipx:` is another name
   for the same backend as `pypi:` but a distinct mise tool (separate install

@@ -1387,10 +1387,10 @@ python = "3.13"
 version = "0.9.128"
 backend = "pypi:graphifyy"
 specifiers = ["0.9.128"]
-uv = { path = "locks/pypi-graphifyy/0.9.128~07171d0b", digest = "sha256:16ae4d409cd0d8e802f68243db7d6da3200ef5a87a45f53f57037233f7744099" }
+uv = { path = "locks/pypi-graphifyy/0.9.128~61152646", digest = "sha256:b98e795042a58fdf3bb27efaee91056e88036ee055f1b6cf1951ae00ddc8cba4" }
 
 [tools."pypi:graphifyy".options]
-extras = "all"
+extras = "mcp,neo4j,falkordb,pdf,watch,svg,leiden,office,google,postgres,video,kimi,ollama,bedrock,anthropic,gemini,openai,chinese,sql,pascal,dm,terraform,ocaml,commonlisp,robot,r,erlang,solidity"
 python = "3.14"
 
 [[tools."pypi:kaggle"]]
