@@ -1624,3 +1624,247 @@ def test_ctr_mac_dockerignore_handles_leading_slash_and_ignores_all_wildcards(
     _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
     assert lk.run("run", "--targets", "ctr-mac").returncode == 0
     assert lk.last()["targets"]["ctr-mac"]["up_ran"] is False
+
+
+def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    prior_run_id = lk.last()["run_id"]
+    calls_before = len(lk.calls())
+    state = lk.state / "dotfiles-v2/lockstep"
+    lock = state / "runner.lock"
+    (state / "runner.json").write_text(
+        json.dumps(
+            {
+                "pid": 4242,
+                "sha": "deadbeef1234567890",
+                "started": "20261207T190000.000000000-0600",
+                "trigger": "land",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refused = lk.run("run")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    assert refused.returncode == 75
+    for token in (
+        "4242",
+        "deadbeef1234",
+        "20261207T190000",
+        "land",
+        "--status",
+        "--trigger",
+        "--wait",
+    ):
+        assert token in refused.stderr, refused.stderr
+    assert len(lk.calls()) == calls_before
+    assert lk.last()["run_id"] == prior_run_id
+    assert lk.run("run").returncode == 0
+
+
+def test_forged_lock_fd_refused(lk: Env) -> None:
+    state = lk.state / "dotfiles-v2/lockstep"
+    state.mkdir(parents=True, exist_ok=True)
+    decoy = lk.tmp / "decoy.lock"
+    decoy_fd = os.open(decoy, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(decoy_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wrong_file = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP),
+                "run",
+                "--root",
+                str(lk.root),
+                "--lock-fd",
+                str(decoy_fd),
+            ],
+            env=lk.env,
+            capture_output=True,
+            text=True,
+            pass_fds=(decoy_fd,),
+            check=False,
+        )
+    finally:
+        os.close(decoy_fd)
+    assert wrong_file.returncode == 2
+    assert "invalid --lock-fd" in wrong_file.stderr
+    assert not lk.calls()
+
+    lock = state / "runner.lock"
+    unlocked_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        unlocked = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP),
+                "run",
+                "--root",
+                str(lk.root),
+                "--lock-fd",
+                str(unlocked_fd),
+            ],
+            env=lk.env,
+            capture_output=True,
+            text=True,
+            pass_fds=(unlocked_fd,),
+            check=False,
+        )
+    finally:
+        os.close(unlocked_fd)
+    assert unlocked.returncode == 2
+    assert "invalid --lock-fd" in unlocked.stderr
+    assert not lk.calls()
+
+    holder_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    second_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(holder_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wrong_open_desc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP),
+                "run",
+                "--root",
+                str(lk.root),
+                "--lock-fd",
+                str(second_fd),
+            ],
+            env=lk.env,
+            capture_output=True,
+            text=True,
+            pass_fds=(second_fd,),
+            check=False,
+        )
+    finally:
+        os.close(second_fd)
+        os.close(holder_fd)
+    assert wrong_open_desc.returncode == 75
+    assert not lk.calls()
+
+
+def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
+    (lk.fake / "block").write_text("")
+    try:
+        trig = lk.run("trigger", "--sha", "abc")
+        assert "started in the background" in trig.stdout
+        _wait_for(lk.fake / "started-pc")
+        foreign = subprocess.run(
+            [sys.executable, "-I", "-B", str(LOCKSTEP), "run", "--root", str(lk.root)],
+            env=lk.env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert foreign.returncode == 75, foreign.stderr
+        assert "--status" in foreign.stderr
+    finally:
+        (lk.fake / "block").unlink(missing_ok=True)
+    lk.idle()
+    assert lk.last()["status"] == "ok" and lk.last()["trigger"] == "land"
+
+
+def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
+    (lk.fake / "block").write_text("")
+    fg = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            "--root",
+            str(lk.root),
+        ],
+        env=lk.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for(lk.fake / "started-pc")
+        trig = lk.run("trigger", "--sha", "newland")
+        assert trig.returncode == 0
+        assert "exactly one more will run" in trig.stdout, trig.stdout
+        assert (lk.state / "dotfiles-v2/lockstep/dirty").exists()
+        (lk.fake / "block").unlink()
+        out, err = fg.communicate(timeout=30)
+        assert fg.returncode == 0, out + err
+    finally:
+        if fg.poll() is None:
+            (lk.fake / "block").unlink(missing_ok=True)
+            fg.kill()
+            fg.wait(timeout=10)
+    lk.idle()
+    receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
+    triggers = [json.loads(p.read_text(encoding="utf-8"))["trigger"] for p in receipts]
+    assert triggers == ["manual", "land"], triggers
+
+
+def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
+    state = lk.state / "dotfiles-v2/lockstep"
+    state.mkdir(parents=True, exist_ok=True)
+    lock = state / "runner.lock"
+    ready = lk.tmp / "holder.ready"
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, os, sys, time\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+            "open(sys.argv[2], 'w').close()\n"
+            "time.sleep(0.8)\n",
+            str(lock),
+            str(ready),
+        ]
+    )
+    try:
+        _wait_for(ready)
+        waited = lk.run("run", "--wait")
+        assert waited.returncode == 0, waited.stderr
+        assert "waiting for active lock-step sync" in waited.stderr
+        assert lk.last()["status"] == "ok"
+    finally:
+        holder.wait(timeout=10)
+
+
+def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    assert "RUNNING:" not in lk.run("status").stdout
+    state = lk.state / "dotfiles-v2/lockstep"
+    lock = state / "runner.lock"
+    (state / "runner.json").write_text(
+        json.dumps(
+            {
+                "pid": 99999,
+                "sha": "cafe1234567890",
+                "started": "20261207T191122.000000000-0600",
+                "trigger": "manual",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        live = lk.run("status").stdout
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    assert "RUNNING:" in live
+    for token in ("99999", "cafe12345678", "20261207T191122", "manual"):
+        assert token in live
+    (state / "runner.json").unlink()
+    assert "RUNNING:" not in lk.run("status").stdout

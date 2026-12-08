@@ -312,8 +312,10 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 	esac
 done
 method=GET
+user=""
 if [[ -n ${cfg} ]]; then
 	content="$(cat "${cfg}")"
+	user="$(printf '%s\n' "${content}" | sed -n 's/^user = "\([^:]*\):.*"$/\1/p')"
 	method="$(printf '%s\n' "${content}" | sed -n 's/^request = "\(.*\)"$/\1/p')"
 	url="$(printf '%s\n' "${content}" | sed -n 's/^url = "\(.*\)"$/\1/p')"
 fi
@@ -321,6 +323,10 @@ path="${url#http://127.0.0.1:3000/grafana}"
 printf '%s %s\n' "${method}" "${path}" >>"${log}"
 code=200
 case "${method} ${path}" in
+	"GET /api/user")
+		if [[ ${user} != pc-hub-viewer ]]; then code=400; else code="${VIEWER_AUTH_CODE:-200}"; fi
+		;;
+	"PUT /api/admin/users/7/password") code="${PASS_ROTATE_CODE:-200}" ;;
 	"PATCH /api/org/users/7") code="${PATCH_ROLE_CODE:-200}" ;;
 	"PUT /api/admin/users/7/permissions") code="${PERM_CODE:-200}" ;;
 	"GET /api/health") code="${HEALTH_CODE:-200}" ;;
@@ -374,9 +380,10 @@ def _run_entrypoint(
 
 @needs_docker
 def test_viewer_role_pin_failure_stops_the_container(tmp_path: Path) -> None:
-    rc, elapsed, calls = _run_entrypoint(tmp_path, PATCH_ROLE_CODE="500")
+    # 4xx avoids the 15s 5xx retry backoff outlasting main_body="exec sleep 6", isolating provision_viewer's exit 64.
+    rc, elapsed, calls = _run_entrypoint(tmp_path, PATCH_ROLE_CODE="400")
     assert "PATCH /api/org/users/7" in calls
-    assert rc != 0 and elapsed < 5.5, (
+    assert rc == 64 and elapsed < 5.5, (
         "a failed Viewer role pin left the container running with an unpinned account"
     )
 
@@ -429,6 +436,42 @@ def test_viewer_account_pinned_when_every_call_succeeds(tmp_path: Path) -> None:
     # The stub entrypoint ends cleanly on its own, which the wrapper reports as an unexpected exit; the point
     # here is that a fully pinned account never stops the container early.
     assert rc == 1 and elapsed >= 5.5
+
+
+@needs_docker
+def test_viewer_password_skips_rotation_when_current_password_works(
+    tmp_path: Path,
+) -> None:
+    rc, elapsed, calls = _run_entrypoint(
+        tmp_path, VIEWER_AUTH_CODE="200", PASS_ROTATE_CODE="400"
+    )
+    assert "GET /api/user" in calls
+    assert "PUT /api/admin/users/7/password" not in calls
+    assert "PATCH /api/org/users/7" in calls
+    assert "PUT /api/admin/users/7/permissions" in calls
+    assert rc == 1 and elapsed >= 5.5
+
+
+@needs_docker
+def test_viewer_password_rotates_when_current_password_is_rejected(
+    tmp_path: Path,
+) -> None:
+    rc, elapsed, calls = _run_entrypoint(
+        tmp_path, VIEWER_AUTH_CODE="401", PASS_ROTATE_CODE="200"
+    )
+    assert "GET /api/user" in calls
+    assert "PUT /api/admin/users/7/password" in calls
+    assert "PATCH /api/org/users/7" in calls
+    assert "PUT /api/admin/users/7/permissions" in calls
+    assert rc == 1 and elapsed >= 5.5
+
+
+@needs_docker
+def test_viewer_password_check_failure_stops_the_container(tmp_path: Path) -> None:
+    rc, elapsed, calls = _run_entrypoint(tmp_path, VIEWER_AUTH_CODE="403")
+    assert "GET /api/user" in calls
+    assert "PUT /api/admin/users/7/password" not in calls
+    assert rc == 64 and elapsed < 5.5
 
 
 # --- blocker 5: hub:doctor --expect ----------------------------------------------------------------

@@ -49,9 +49,10 @@ fi
 
 grafana_api_once() { # method path [json]; credentials travel through a curl config on a pipe, never argv
 	local method=$1 path=$2 body=${3:-}
+	local user=${GRAFANA_API_USER:-admin} pass=${GRAFANA_API_PASS:-${admin_password}}
 	curl -sS -m 10 -o /tmp/grafana-api.out -w '%{http_code}' -K <(
-		printf 'user = "admin:%s"\nrequest = "%s"\nurl = "http://127.0.0.1:3000/grafana%s"\n' \
-			"${admin_password}" "${method}" "${path}"
+		printf 'user = "%s:%s"\nrequest = "%s"\nurl = "http://127.0.0.1:3000/grafana%s"\n' \
+			"${user}" "${pass}" "${method}" "${path}"
 		printf 'header = "Content-Type: application/json"\n'
 		[[ -z ${body} ]] || printf 'data = "%s"\n' "${body//\"/\\\"}"
 	)
@@ -85,11 +86,23 @@ provision_viewer() {
 	code=$(grafana_api GET "/api/users/lookup?loginOrEmail=${viewer_login}") || code=000
 	if [[ ${code} == 200 ]]; then
 		id=$(sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' /tmp/grafana-api.out | head -n 1)
-		code=$(grafana_api PUT "/api/admin/users/${id}/password" "{\"password\":\"${viewer_password}\"}") || code=000
-		[[ ${code} == 200 ]] || {
-			echo "lgtm: viewer password rotation failed (${code})" >&2
+		[[ -n ${id} ]] || {
+			echo "lgtm: viewer id missing from lookup response" >&2
 			return 1
 		}
+		# Grafana 13+ rejects setting the viewer password to its existing value with HTTP 500
+		# (`user.password-same-as-old`); probe the current viewer credentials first and only rotate on 401.
+		code=$(GRAFANA_API_USER="${viewer_login}" GRAFANA_API_PASS="${viewer_password}" grafana_api GET /api/user) || code=000
+		if [[ ${code} == 401 ]]; then
+			code=$(grafana_api PUT "/api/admin/users/${id}/password" "{\"password\":\"${viewer_password}\"}") || code=000
+			[[ ${code} == 200 ]] || {
+				echo "lgtm: viewer password rotation failed (${code})" >&2
+				return 1
+			}
+		elif [[ ${code} != 200 ]]; then
+			echo "lgtm: viewer credential check failed (${code})" >&2
+			return 1
+		fi
 	else
 		code=$(grafana_api POST /api/admin/users \
 			"{\"name\":\"PC Hub Viewer\",\"login\":\"${viewer_login}\",\"password\":\"${viewer_password}\"}") || code=000

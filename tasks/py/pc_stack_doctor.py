@@ -293,26 +293,55 @@ DEV_GUEST_NAME = re.compile(
 def privileged() -> str:
     ids = run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
     guests = 0
+    checked = 0
     if ids:
+        id_set = set(ids)
+        # An ephemeral container (e.g. a concurrent project-workspace git helper) can exit between `docker ps`
+        # and `docker inspect`; exit 1 is tolerated ONLY when a fresh `docker ps` confirms missing IDs vanished.
         values = run(
             "docker",
             "inspect",
             "--type",
             "container",
             "--format",
-            "{{.Name}} {{.HostConfig.Privileged}}",
+            "{{.Id}} {{.Name}} {{.HostConfig.Privileged}}",
             *ids,
+            accepted=(0, 1),
         )
-        rows = [line.split(" ") for line in values.stdout.splitlines()]
-        if len(rows) != len(ids) or any(
-            len(row) != 2 or row[1] not in {"true", "false"} for row in rows
-        ):
+        rows: list[tuple[str, str, str]] = []
+        seen_ids: set[str] = set()
+        for line in values.stdout.splitlines():
+            if not line:
+                continue
+            parts = line.split(" ")
+            if (
+                len(parts) != 3
+                or parts[2] not in {"true", "false"}
+                or parts[0] in seen_ids
+                or parts[0] not in id_set
+            ):
+                raise ValueError(
+                    "could not determine the --privileged flag for every running container"
+                )
+            seen_ids.add(parts[0])
+            rows.append((parts[0], parts[1], parts[2]))
+        missing = id_set - seen_ids
+        if missing:
+            still_running = set(
+                run("docker", "ps", "--no-trunc", "--quiet").stdout.split()
+            )
+            if missing & still_running:
+                raise ValueError(
+                    "could not determine the --privileged flag for every running container"
+                )
+        elif values.returncode != 0:
             raise ValueError(
                 "could not determine the --privileged flag for every running container"
             )
+        checked = len(rows)
         others = [
             name.lstrip("/")
-            for name, flag in rows
+            for _, name, flag in rows
             if flag == "true" and not DEV_GUEST_NAME.fullmatch(name)
         ]
         if others:
@@ -322,10 +351,10 @@ def privileged() -> str:
             )
         guests = sum(
             flag == "true" and bool(DEV_GUEST_NAME.fullmatch(name))
-            for name, flag in rows
+            for _, name, flag in rows
         )
     return (
-        f"{len(ids)} running containers checked for --privileged "
+        f"{checked} running containers checked for --privileged "
         f"({guests} D46 development guests allowed)"
     )
 
