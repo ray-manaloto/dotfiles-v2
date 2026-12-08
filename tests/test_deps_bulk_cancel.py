@@ -33,16 +33,13 @@ def test_run_passes_input_through_stdin_pipe() -> None:
 
 
 def test_timeout_keeps_child_output() -> None:
+    # Fast /bin/sh + 0.5s budget ensures stdout is flushed before timeout under CI load.
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         cancellation.run(
-            [
-                sys.executable,
-                "-c",
-                "import sys,time; print('started', flush=True); time.sleep(30)",
-            ],
+            ["/bin/sh", "-c", "printf 'started\\n'; exec sleep 30"],
             capture_output=True,
             text=True,
-            timeout=0.05,
+            timeout=0.5,
         )
 
     assert "started" in str(caught.value.stdout or "")

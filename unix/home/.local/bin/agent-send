@@ -250,17 +250,39 @@ def read_receipts() -> list:
     return rows
 
 
+def write_atomic(path: Path, text: str, *, prefix: str) -> None:
+    """Publish a private file via temp-file + fsync + os.replace so readers never see empty/partial writes."""
+    tmp_name = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, prefix=prefix, delete=False, encoding="utf-8"
+        ) as tmp:
+            tmp_name = tmp.name
+            tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_name, path)
+        tmp_name = ""
+    finally:
+        if tmp_name:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+
+
 def reap_cancel_tmp() -> None:
-    """Drop temp files left by a cancel that died before renaming its marker.
+    """Drop stale temp files left if --cancel or a waiter died before os.replace.
 
     Mutating paths only (--cancel and the waiter): --report must stay read-only.
     """
-    for tmp in PENDING.glob(".cancel-tmp-*") if PENDING.is_dir() else ():
-        try:
-            if time() - tmp.stat().st_mtime > 300:
-                tmp.unlink()
-        except OSError:
-            pass
+    if not PENDING.is_dir():
+        return
+    for pattern in (".cancel-tmp-*", ".pending-tmp-*"):
+        for tmp in PENDING.glob(pattern):
+            try:
+                if time() - tmp.stat().st_mtime > 300:
+                    tmp.unlink()
+            except OSError:
+                pass
 
 
 def report(as_json: bool) -> int:
@@ -348,11 +370,7 @@ def cancel(send_id: str, reason: str) -> int:
     lock = pending.with_suffix(".lock")
     marker = pending.with_suffix(".cancel")
     if pending.exists() and not lock_is_free(lock):
-        with tempfile.NamedTemporaryFile(
-            "w", dir=PENDING, prefix=".cancel-tmp-", delete=False
-        ) as tmp:
-            tmp.write(reason + "\n")
-        os.replace(tmp.name, marker)
+        write_atomic(marker, reason + "\n", prefix=".cancel-tmp-")
         # The waiter sees the marker within one hc wait slice, then releases its lock.
         try:  # cancel never calls hc; a bad setting must not undo the marker write
             slice_cap = hc_timeout()
@@ -776,7 +794,9 @@ def wait_and_send(
         ttl_seconds=ttl,
         expires=strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time() + ttl)),
     )
-    record_path.write_text(json.dumps(record, sort_keys=True) + "\n")
+    write_atomic(
+        record_path, json.dumps(record, sort_keys=True) + "\n", prefix=".pending-tmp-"
+    )
     sys.stderr.write(
         f"pending: {send_id} until {record['expires']} (cancel with --cancel {send_id})\n"
     )

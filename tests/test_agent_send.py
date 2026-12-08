@@ -2,10 +2,12 @@
 
 import contextlib
 import fcntl
+import hashlib
 import importlib.machinery
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -234,7 +236,10 @@ def env(tmp_path):
         while time.monotonic() < deadline:
             found = list(pending.glob("*.json")) if pending.is_dir() else []
             if found:
-                return json.loads(found[0].read_text())["id"]
+                try:
+                    return json.loads(found[0].read_text())["id"]
+                except FileNotFoundError:
+                    pass
             time.sleep(0.05)
         raise AssertionError("waiter never wrote its pending record")
 
@@ -1142,3 +1147,52 @@ def test_claude_tab_returning_after_a_gap_checks_the_queued_file_first(env):
     assert proc.wait(timeout=60) == 65
     assert env.lines("typed.jsonl") == []
     assert env.receipts()[-1]["outcome"] == "changed"
+
+
+def test_pending_record_is_published_atomically(monkeypatch, tmp_path):
+    """Pending JSON files must be written to a temp file and published via os.replace, never truncated in place."""
+    monkeypatch.setenv("AGENT_SEND_STATE_DIR", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("agent_send_under_test", str(SCRIPT))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    monkeypatch.setattr(module, "receipt", lambda *a, **k: None)
+
+    msg = tmp_path / "brief.md"
+    msg.write_text("Do the thing.\n")
+    digest = hashlib.sha256(msg.read_bytes()).hexdigest()
+    send_id = "20261207T000000.000000001-t1"
+    base = {"target": "t1", "file": str(msg), "sha256": digest, "sender": "local"}
+    replaced = []
+    real_replace = os.replace
+
+    def tracking_replace(src, dst):
+        dst_path = Path(dst)
+        if dst_path.parent == module.PENDING and dst_path.name == f"{send_id}.json":
+            src_path = Path(src)
+            assert not dst_path.exists()
+            assert src_path.parent == module.PENDING
+            assert not src_path.name.endswith(".json")
+            assert stat.S_IMODE(src_path.stat().st_mode) == 0o600
+            assert json.loads(src_path.read_text())["id"] == send_id
+            replaced.append((src_path, dst_path))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", tracking_replace)
+    rc = module.wait_and_send(
+        "t1",
+        "codex",
+        msg,
+        digest,
+        send_id,
+        1_000_000_000,
+        10,
+        base,
+        lambda _limit=0: ("codex", "idle"),
+        lambda _s: "idle",
+        lambda _s, _c, _u=0.0: 0,
+        module.Gap(send_id, base),
+        lambda _a: None,
+        None,
+    )
+    assert rc == 0
+    assert len(replaced) == 1

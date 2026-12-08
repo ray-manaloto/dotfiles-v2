@@ -24,6 +24,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from functools import cache
 from pathlib import Path
@@ -36,6 +37,7 @@ START_GIB = 40.0
 ABORT_GIB = 25.0
 INTERVAL_S = 10.0
 GRACE_S = 20.0
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 HERE = Path(__file__).resolve()
 
 
@@ -111,6 +113,7 @@ def run(
     interval: float = INTERVAL_S,
     grace: float = GRACE_S,
     reader: Callable[[], int | None] = free_bytes,
+    restore_signals: bool = True,
 ) -> int:
     free = reader()
     if free is None:
@@ -132,42 +135,48 @@ def run(
     # never outlive its disk guard. `exec` keeps the build in the foreground: a non-interactive shell's
     # async jobs ignore SIGINT, which must still reach buildx so it cancels its solve.
     keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
-    try:
-        proc = subprocess.Popen(
-            ["/bin/sh", "-c", keeper, "mac-build-guard", *argv], start_new_session=True
-        )
-    except OSError as exc:
-        say(f"cannot start the build: {exc}")
-        return 127
 
     class Stop(Exception):
         pass
 
     stopped: list[int] = []
+    defer: list[bool] = [True]
+    old: dict[int, Any] = {}
+    proc: subprocess.Popen | None = None
 
     def forward(signum: int, _frame: object) -> None:
-        # Only the first signal raises out of Popen.wait; later signals cannot raise inside except Stop:.
-        # Never call signal.signal() here (Python 3.15 raises OSError if a pending signal races with SIG_IGN).
+        # Only the first signal raises out of Popen.wait; later signals are ignored cleanly
+        # while keeping `forward` active so Python 3.15 never logs an OSError race.
         if stopped:
             return
         stopped.append(signum)
-        raise Stop(signum)
-
-    old: dict[int, Any] = {}
+        if not defer[0]:
+            raise Stop(signum)
 
     def teardown() -> None:
         if not stopped:
             stopped.append(0)
-        for s in old:
-            with contextlib.suppress(OSError):
-                signal.signal(
-                    s, signal.SIG_IGN
-                )  # a second signal must not interrupt the teardown
-        stop_group(proc, grace)
+        if proc is not None:
+            stop_group(proc, grace)
 
     try:
-        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        # Register signal handlers BEFORE spawning Popen so a signal arriving during or right
+        # after spawn is latched safely instead of killing the guard with an unowned child.
+        for s in _STOP_SIGNALS:
             old[s] = signal.signal(s, forward)
+        if stopped:
+            raise Stop(stopped[0])
+        try:
+            proc = subprocess.Popen(
+                ["/bin/sh", "-c", keeper, "mac-build-guard", *argv],
+                start_new_session=True,
+            )
+        except OSError as exc:
+            say(f"cannot start the build: {exc}")
+            return 127
+        defer[0] = False
+        if stopped:
+            raise Stop(stopped[0])
         while True:
             try:
                 code = proc.wait(timeout=interval)
@@ -194,9 +203,24 @@ def run(
         teardown()
         return 128 + stop.args[0]
     finally:
-        for s, handler in old.items():
-            with contextlib.suppress(OSError):
-                signal.signal(s, handler)
+        if not stopped:
+            stopped.append(0)
+        old_mask = None
+        if hasattr(signal, "pthread_sigmask"):
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _STOP_SIGNALS)
+        # Drain any already-tripped signal through `forward` (now a no-op because `stopped`
+        # is non-empty) before changing handlers so Python 3.15 cannot raise OSError.
+        time.sleep(0)
+        if restore_signals:
+            for s, handler in old.items():
+                with contextlib.suppress(OSError):
+                    signal.signal(s, handler)
+            if old_mask is not None:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        else:
+            for s in old:
+                with contextlib.suppress(OSError):
+                    signal.signal(s, signal.SIG_IGN)
 
 
 class _GuardParser(argparse.ArgumentParser):
@@ -232,7 +256,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EX_USAGE
     return run(
-        cmd, start_gib=args.start_gib, abort_gib=args.abort_gib, interval=args.interval
+        cmd,
+        start_gib=args.start_gib,
+        abort_gib=args.abort_gib,
+        interval=args.interval,
+        restore_signals=False,
     )
 
 
