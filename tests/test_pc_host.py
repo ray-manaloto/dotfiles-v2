@@ -1468,6 +1468,7 @@ def _timer_fixture(
     lease_age_s: int,
     missing: frozenset[str] = frozenset(),
     never_fired: frozenset[str] = frozenset(),
+    running: frozenset[str] = frozenset(),
     next_elapse: dict[str, tuple[str, str]] | None = None,
 ) -> list[tuple[str, ...]]:
     """Real declared units and writer script, a state dir with two guests, and a faked systemctl."""
@@ -1495,15 +1496,22 @@ def _timer_fixture(
             body = "LoadState=not-found\nResult=success\nActiveState=inactive\nLastTriggerUSec=n/a\n"
         elif unit.endswith(".timer"):
             trigger = "n/a" if unit in never_fired else "Sun 2026-12-06 12:14:38 CST"
-            real, mono = (next_elapse or {}).get(unit, ("", "infinity"))
+            sub = "running" if unit in running else "waiting"
+            default_elapse = (
+                ("", "infinity")
+                if unit in never_fired
+                else (f"@{int(time.time()) + 3600}", "0")
+            )
+            real, mono = (next_elapse or {}).get(unit, default_elapse)
             body = (
-                f"LoadState=loaded\nActiveState=active\nLastTriggerUSec={trigger}\n"
+                f"LoadState=loaded\nActiveState=active\nSubState={sub}\nLastTriggerUSec={trigger}\n"
                 f"NextElapseUSecRealtime={real}\nNextElapseUSecMonotonic={mono}\n"
                 "ActiveEnterTimestampMonotonic=1\n"
             )
         else:
             result = "exit-code" if unit in failed else "success"
-            body = f"LoadState=loaded\nResult={result}\n"
+            active = "activating" if unit in running else "inactive"
+            body = f"LoadState=loaded\nActiveState={active}\nResult={result}\n"
         return subprocess.CompletedProcess(args, 0, body, "")
 
     monkeypatch.setattr(pc_stack_doctor, "run", fake_run)
@@ -1729,6 +1737,84 @@ def test_timer_health_flags_unreadable_registration_dirs(
             pc_stack_doctor.timer_health()
     finally:
         target.chmod(0o700)
+
+
+def test_timer_health_checks_next_elapse_after_prior_trigger(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """OpenAI F1 + Stage 1 R4: check next elapse after prior triggers, skip absent/one-shot/running, keep timer problems."""
+    recurring = "dev.mise.drive-offload-timer.timer"
+    service = "dev.mise.drive-offload.service"
+    behind = f"@{int(time.time()) - 3 * 3600}"
+
+    def run_case(
+        *,
+        next_elapse: dict[str, tuple[str, str]] | None = None,
+        running: frozenset[str] = frozenset(),
+        never_fired: frozenset[str] = frozenset(),
+        extra_toml: str = "",
+        drop_writer: bool = False,
+    ) -> str:
+        case_dir = tmp_path / str(len(list(tmp_path.iterdir())))
+        _timer_fixture(
+            pc_stack_doctor,
+            monkeypatch,
+            case_dir,
+            failed=set(),
+            lease_age_s=60,
+            never_fired=never_fired,
+            running=running,
+            next_elapse=next_elapse,
+        )
+        if extra_toml:
+            cfg = pc_stack_doctor.MISE_CONFIG_DIR / "config.pc.toml"
+            cfg.write_text(cfg.read_text() + extra_toml)
+        if drop_writer:
+            (pc_stack_doctor.MISE_CONFIG_DIR / "tasks/agents/secrets-write").unlink()
+        monkeypatch.setattr(pc_stack_doctor.time, "clock_gettime", lambda _: 10_000.0)
+        return pc_stack_doctor.timer_health()
+
+    # 1. Recurring timer with prior successful trigger + overdue next elapse -> red
+    with pytest.raises(ValueError, match="next elapse is overdue"):
+        run_case(next_elapse={recurring: (behind, "0")})
+
+    # 2. Recurring timer with prior successful trigger + no next elapse -> red
+    for unscheduled in (("", "infinity"), ("", "0")):
+        with pytest.raises(ValueError, match="has nothing scheduled"):
+            run_case(next_elapse={recurring: unscheduled})
+
+    # 3. Recurring timer with prior trigger + no next elapse while timer or service is running -> green
+    assert "declared timers ran clean" in run_case(
+        next_elapse={recurring: ("", "infinity")},
+        running=frozenset({recurring}),
+    )
+    assert "declared timers ran clean" in run_case(
+        next_elapse={recurring: ("", "infinity")},
+        running=frozenset({service}),
+    )
+
+    # 4. One-shot timer (on_boot_sec only): passes after firing, fails if never fired past grace
+    oneshot_toml = '\n[bootstrap.linux.systemd.units.boot-once-timer]\nunit = "boot-once"\non_boot_sec = "30s"\n'
+    oneshot = "dev.mise.boot-once-timer.timer"
+    assert "declared timers ran clean" in run_case(
+        extra_toml=oneshot_toml,
+        next_elapse={oneshot: ("", "infinity")},
+    )
+    with pytest.raises(ValueError, match=f"{oneshot} has been active"):
+        run_case(
+            extra_toml=oneshot_toml,
+            never_fired=frozenset({oneshot}),
+            next_elapse={oneshot: ("", "infinity")},
+        )
+
+    # 5. state = "absent" timer skipped, and missing secrets-write still preserves timer problems
+    absent_toml = '\n[bootstrap.linux.systemd.units.retired-timer]\nstate = "absent"\nunit = "retired"\n'
+    assert "6 declared timers ran clean" in run_case(extra_toml=absent_toml)
+    with pytest.raises(ValueError) as error:
+        run_case(next_elapse={recurring: (behind, "0")}, drop_writer=True)
+    message = str(error.value)
+    assert "next elapse is overdue" in message
+    assert "cannot read secrets-write" in message
 
 
 def test_doctor_rejects_cdi_proc_params_hook(

@@ -27,6 +27,7 @@ NEVER_FIRED_GRACE_S = 3600  # a timer active longer than this with no trigger is
 UNIT_PREFIX = (
     "dev.mise."  # mise bootstrap installs every declared user unit under this prefix
 )
+RECURRING_TIMER_KEYS = ("on_calendar", "on_unit_active_sec", "on_unit_inactive_sec")
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
@@ -573,8 +574,8 @@ def pending_updates() -> str:
     return summary
 
 
-def declared_timers() -> dict[str, str]:
-    """Declared systemd user timers as {timer unit: the service it starts}, read from config.pc.toml."""
+def declared_timers() -> dict[str, tuple[str, bool]]:
+    """Declared systemd user timers as {timer unit: (service unit, recurring)}, read from config.pc.toml."""
     try:
         with (MISE_CONFIG_DIR / "config.pc.toml").open("rb") as handle:
             config = tomllib.load(handle)
@@ -587,14 +588,20 @@ def declared_timers() -> dict[str, str]:
         units = units.get(key, {}) if isinstance(units, dict) else None
         if not isinstance(units, dict):
             raise ValueError(f"config.pc.toml: `{key}` is not a table")
-    timers: dict[str, str] = {}
+    timers: dict[str, tuple[str, bool]] = {}
     for name, body in units.items():
         if not name.endswith("-timer"):
+            continue
+        if isinstance(body, dict) and body.get("state") == "absent":
             continue
         unit = body.get("unit") if isinstance(body, dict) else None
         if not (isinstance(unit, str) and unit.strip()):
             raise ValueError(f"declared timer {name} has no `unit` to start")
-        timers[f"{UNIT_PREFIX}{name}.timer"] = f"{UNIT_PREFIX}{unit.strip()}.service"
+        recurring = any(bool(body.get(key)) for key in RECURRING_TIMER_KEYS)
+        timers[f"{UNIT_PREFIX}{name}.timer"] = (
+            f"{UNIT_PREFIX}{unit.strip()}.service",
+            recurring,
+        )
     if not timers:
         raise ValueError("config.pc.toml declares no systemd user timers")
     return timers
@@ -644,7 +651,12 @@ def timer_next_elapse(facts: dict[str, str], now: float, mono: float) -> float |
     """
     candidates: list[float] = []
     real = facts.get("NextElapseUSecRealtime", "")
-    if real.startswith("@") and real[1:].isdigit() and int(real[1:]) > 0:
+    if (
+        real.startswith("@")
+        and real[1:].isascii()
+        and real[1:].isdigit()
+        and int(real[1:]) > 0
+    ):
         candidates.append(int(real[1:]) - now)
     span = facts.get("NextElapseUSecMonotonic", "")
     parts = re.findall(r"(\d+(?:\.\d+)?)(y|month|w|d|h|min|ms|us|s)(?![a-z])", span)
@@ -657,18 +669,19 @@ def timer_health() -> str:
     """Every declared user timer is active with a successful last run, and no guest lease is over 2x its refresh."""
     problems: list[str] = []
     timers = declared_timers()
-    for timer, service in sorted(timers.items()):
+    for timer, (service, recurring) in sorted(timers.items()):
         try:
             timer_facts = unit_facts(
                 timer,
                 "LoadState",
                 "ActiveState",
+                "SubState",
                 "LastTriggerUSec",
                 "NextElapseUSecRealtime",
                 "NextElapseUSecMonotonic",
                 "ActiveEnterTimestampMonotonic",
             )
-            service_facts = unit_facts(service, "LoadState", "Result")
+            service_facts = unit_facts(service, "LoadState", "ActiveState", "Result")
         except ValueError as error:
             problems.append(f"{timer}: {error}")
             continue
@@ -679,23 +692,47 @@ def timer_health() -> str:
                 )
         if timer_facts.get("ActiveState") != "active":
             problems.append(f"{timer} is not active")
-        elif timer_facts.get("LoadState") == "loaded" and timer_facts.get(
-            "LastTriggerUSec"
-        ) in ("", "n/a", "0", "@0"):
-            # Never fired since the manager started: fine while a next elapse is still ahead (a calendar timer
-            # waiting for its window), red only when nothing is scheduled or the elapse is overdue past the grace.
-            mono = time.clock_gettime(time.CLOCK_MONOTONIC)
-            raw_enter = timer_facts.get("ActiveEnterTimestampMonotonic", "")
-            enter_s = int(raw_enter) / 1e6 if raw_enter.isdigit() else 0.0
-            active_s = mono - enter_s
-            ahead = timer_next_elapse(timer_facts, time.time(), mono)
-            if active_s > NEVER_FIRED_GRACE_S and (
-                ahead is None or ahead < -NEVER_FIRED_GRACE_S
-            ):
-                why = "has nothing scheduled" if ahead is None else "is overdue"
-                problems.append(
-                    f"{timer} has been active {int(active_s) // 60} min, never fired and {why}"
+        elif timer_facts.get("LoadState") == "loaded":
+            never_fired = timer_facts.get("LastTriggerUSec", "") in (
+                "",
+                "n/a",
+                "0",
+                "@0",
+            )
+            waiting_for_service = timer_facts.get(
+                "SubState"
+            ) == "running" or service_facts.get("ActiveState") in (
+                "active",
+                "activating",
+                "reloading",
+            )
+            if not waiting_for_service:
+                mono = time.clock_gettime(time.CLOCK_MONOTONIC)
+                raw_enter = timer_facts.get("ActiveEnterTimestampMonotonic", "")
+                enter_s = (
+                    int(raw_enter) / 1e6
+                    if raw_enter.isascii() and raw_enter.isdigit()
+                    else 0.0
                 )
+                active_s = mono - enter_s
+                ahead = timer_next_elapse(timer_facts, time.time(), mono)
+                if never_fired:
+                    # Never fired since the manager started: fine while a next elapse is still ahead (a calendar timer
+                    # waiting for its window), red only when nothing is scheduled or the elapse is overdue past the grace.
+                    if active_s > NEVER_FIRED_GRACE_S and (
+                        ahead is None or ahead < -NEVER_FIRED_GRACE_S
+                    ):
+                        why = "has nothing scheduled" if ahead is None else "is overdue"
+                        problems.append(
+                            f"{timer} has been active {int(active_s) // 60} min, never fired and {why}"
+                        )
+                elif recurring:
+                    if ahead is None:
+                        problems.append(f"{timer} has nothing scheduled")
+                    elif ahead < -NEVER_FIRED_GRACE_S:
+                        problems.append(
+                            f"{timer} next elapse is overdue ({int(-ahead) // 60} min)"
+                        )
         if (
             service_facts.get("LoadState") == "loaded"
             and service_facts.get("Result") != "success"
@@ -703,7 +740,11 @@ def timer_health() -> str:
             problems.append(
                 f"{service} last run failed (Result={service_facts.get('Result')}; journalctl --user -u {service})"
             )
-    limit = 2 * lease_refresh_seconds()
+    limit: int | None = None
+    try:
+        limit = 2 * lease_refresh_seconds()
+    except ValueError as error:
+        problems.append(str(error))
     now = time.time()
     leases = 0
     try:
@@ -740,12 +781,13 @@ def timer_health() -> str:
                 f"{reg.name}: cannot read gh-token lease ({type(error).__name__})"
             )
             continue
-        if age > limit:
+        if limit is not None and age > limit:
             problems.append(
                 f"{reg.name}: lease is {int(age) // 60} min old (limit {limit // 60}, 2x the {limit // 120} min refresh)"
             )
     if problems:
         raise ValueError("; ".join(problems))
+    assert limit is not None
     return f"{len(timers)} declared timers ran clean and {leases} guest leases are within {limit // 60} min"
 
 
