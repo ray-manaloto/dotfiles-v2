@@ -34,6 +34,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Callable
@@ -78,6 +79,7 @@ INPUT_PATHS = (
     "unix/home/.config/mise/config.linux.toml",
     "unix/home/.config/mise/config.macos.toml",
     "unix/home/.config/mise/config.vm.toml",
+    "unix/home/.config/mise/conf.d",
     "unix/home/.config/mise/locks",
     "unix/home/.config/mise/mise.lock",
     "unix/home/.config/mise/mise.container.lock",
@@ -671,26 +673,75 @@ def load_policy(root: Path) -> dict[str, Any]:
 def run(
     argv: list[str], stdin: str | None = None, timeout: int = PROBE_TIMEOUT_S
 ) -> tuple[int, str, str]:
+    is_main = threading.current_thread() is threading.main_thread()
+    prev_sigterm = signal.getsignal(signal.SIGTERM) if is_main else None
+    proc: subprocess.Popen[str] | None = None
+    spawning = False
+    pending_sigterm = False
+    installed = False
+
+    def _kill_group(target: Any) -> None:
+        if hasattr(target, "pid"):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(target.pid, signal.SIGKILL)
+
+    def _finish_sigterm() -> None:
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            if proc is not None:
+                _kill_group(proc)
+                if hasattr(proc, "wait"):
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        proc.wait(timeout=5)
+        finally:
+            if installed:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        if callable(prev_sigterm):
+            prev_sigterm(signal.SIGTERM, None)
+        sys.exit(143)
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        nonlocal pending_sigterm
+        if spawning:
+            pending_sigterm = True
+            return
+        _finish_sigterm()
+
+    if is_main and prev_sigterm != signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        installed = True
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        return 127, "", f"cannot start {argv[0]}: {exc}"
-    try:
-        out, err = proc.communicate(stdin, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.communicate(timeout=5)
-        return 124, "", f"timed out after {timeout}s: {argv[0]}"
-    return proc.returncode, out, err
+        try:
+            spawning = True
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            spawning = False
+            if pending_sigterm:
+                _finish_sigterm()
+            return 127, "", f"cannot start {argv[0]}: {exc}"
+        finally:
+            spawning = False
+        if pending_sigterm:
+            _finish_sigterm()
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=5)
+            return 124, "", f"timed out after {timeout}s: {argv[0]}"
+        return proc.returncode, out, err
+    finally:
+        if installed:
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def transport(name: str, kind: str, root: Path) -> list[str]:
@@ -1145,16 +1196,16 @@ def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
             )
             return 0
         stored = read_json(state_dir() / "receipts" / f"{name}.json")
-        max_age_ns = load_policy(root)["max_receipt_age_hours"] * 3600 * 1_000_000_000
+        max_age_hours = load_policy(root)["max_receipt_age_hours"]
         current = (
-            isinstance(stored, dict)
-            and stored.get("ready")
-            is True  # a failed smoke is retried: the sync may have fixed the target
-            and stored.get("inputs_hash") == target_inputs
-            and stored.get("script_inputs_hash") == target_inputs
-            and stored.get("script_clean") is True
-            and isinstance(stored.get("timestamp_unix_ns"), int)
-            and time.time_ns() - stored["timestamp_unix_ns"] <= max_age_ns
+            cpp_cell(
+                kind_of(name),
+                {"dotfiles_inputs": target_inputs},
+                stored,
+                time.time_ns(),
+                max_age_hours,
+            )["state"]
+            == "ok"
         )
         if current:
             sys.stdout.write(

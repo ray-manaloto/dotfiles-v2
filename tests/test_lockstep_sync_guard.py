@@ -267,3 +267,85 @@ def test_refresh_ready_receipts_defers_sigterm_until_child_is_tracked(
     assert len(masks_in_launch) == 1
     assert signal.SIGTERM not in masks_in_launch[0]
     assert any(fake_proc in batch for batch in stopped)
+
+
+def test_refresh_ready_receipts_keeps_exited_child_rc_past_shared_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+
+    class TimeoutProc:
+        pid = 111111
+        returncode = None
+
+        def poll(self) -> int | None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            if self.returncode is None:
+                self.returncode = -9
+                raise mod.subprocess.TimeoutExpired(["fake"], timeout or 0.0)
+            return "", ""
+
+    class ExitedProc:
+        pid = 222222
+        returncode = 0
+
+        def poll(self) -> int:
+            return 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            if timeout == 0.0:
+                raise mod.subprocess.TimeoutExpired(["fake"], 0.0)
+            return "vm: smoke inputs unchanged; receipt kept\n", ""
+
+    procs = {"mac": TimeoutProc(), "vm": ExitedProc()}
+    clock = iter([100.0, 100.0, 2000.0])
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(clock, 2000.0))
+    monkeypatch.setattr(mod, "_stop_leaf_groups", lambda *_a: None)
+    monkeypatch.setattr(mod, "_pgid_alive", lambda _pid: False)
+
+    out = mod.refresh_ready_receipts(
+        tmp_path,
+        {"mac": {"status": "ok"}, "vm": {"status": "ok"}},
+        launch=lambda argv, **_kw: procs[argv[-1]],
+    )
+    assert out == {"mac": "timed out", "vm": "rc 0"}
+
+
+def test_refresh_ready_receipts_blocks_sigterm_while_cleaning_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+
+    fake_proc = types.SimpleNamespace(
+        pid=424242,
+        returncode=None,
+        poll=lambda: None,
+        communicate=lambda timeout=None: (_ for _ in ()).throw(SystemExit(143)),
+    )
+    cleanup_masks: list[set[int]] = []
+
+    def fake_stop(procs: list[object]) -> None:
+        cleanup_masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        assert fake_proc in procs
+
+    monkeypatch.setattr(mod, "_stop_leaf_groups", fake_stop)
+    prev = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            mod.refresh_ready_receipts(
+                tmp_path, {"mac": {"status": "ok"}}, launch=lambda *_a, **_kw: fake_proc
+            )
+        assert exc.value.code == 143
+        assert signal.getsignal(signal.SIGTERM) == prev
+        assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert len(cleanup_masks) == 1
+    assert signal.SIGTERM in cleanup_masks[0]

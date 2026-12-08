@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import re
@@ -835,6 +836,8 @@ def test_refresh_smoke_refuses_the_held_mac_container(monkeypatch, capsys):
 def _git_repo(tmp_path: Path, **edits: str) -> Path:
     repo = tmp_path / "repo"
     for path in rt.INPUT_PATHS:
+        if path == "unix/home/.config/mise/conf.d":
+            continue  # exercise missing conf.d first; test adds a fragment below
         target = repo / path
         if path == "tasks/cpp":
             target = target / "smoke"
@@ -900,11 +903,43 @@ def test_inputs_hash_python_and_shell_forms_agree_and_ignore_unrelated_commits(
         ],
         check=True,
     )
-    assert rt.caller_inputs_hash(repo) != py
+    after_smoke = rt.caller_inputs_hash(repo)
+    assert after_smoke != py
+    # Adding a mise conf.d fragment also updates both Python and shell hashes.
+    frag = repo / "unix/home/.config/mise/conf.d/cpp/mise.toml"
+    frag.parent.mkdir(parents=True, exist_ok=True)
+    frag.write_text("[tools]\n")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "unix/home/.config/mise/conf.d"], check=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "confd",
+        ],
+        check=True,
+    )
+    after_confd = rt.caller_inputs_hash(repo)
+    sh2 = subprocess.run(
+        ["bash", "-c", f"cd {repo} && {rt.INPUTS_SH}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert after_confd == sh2 and after_confd != after_smoke
 
 
 def _refresh_if_changed(monkeypatch, tmp_path, stored, target_inputs, caller):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.time, "time_ns", lambda: NOW)
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
     monkeypatch.setattr(rt, "caller_scripts", lambda root: (HEAD, True, caller))
     monkeypatch.setattr(rt, "target_head_and_inputs", lambda *a: (HEAD, target_inputs))
@@ -940,8 +975,10 @@ def _refresh_if_changed(monkeypatch, tmp_path, stored, target_inputs, caller):
             True,
         ),
         (receipt(), INP, INP, True),  # a pre-hash receipt
-        # past max_receipt_age_hours the table reads it as stale whatever the hash says
+        # past max_receipt_age_hours or dated in the future or missing steps -> refreshes to match cpp_cell
         (smoke_receipt(timestamp_unix_ns=1), INP, INP, True),
+        (smoke_receipt(timestamp_unix_ns=NOW + 120 * 10**9), INP, INP, True),
+        (smoke_receipt(steps=[]), INP, INP, True),
     ],
 )
 def test_refresh_if_changed_only_runs_when_the_input_hash_changed(
@@ -967,3 +1004,59 @@ def test_refresh_if_changed_leaves_held_and_non_smoke_targets_alone(
     assert "held" in capsys.readouterr().out
     args.refresh_if_changed = "proj-x"
     assert rt.cmd_refresh_if_changed(args) == 64
+
+
+def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path):
+    import os
+    import signal
+    import threading
+    import time
+
+    # Worker threads (used by cmd_table's ThreadPoolExecutor) must not touch signal handlers.
+    thread_rc: list[int] = []
+    t = threading.Thread(target=lambda: thread_rc.append(rt.run(["true"])[0]))
+    t.start()
+    t.join(timeout=5)
+    assert thread_rc == [0]
+
+    # On the main thread, SIGTERM during run() kills the new-session child process group before exiting 143.
+    pid_file = tmp_path / "child.pid"
+    ready = tmp_path / "child.ready"
+    prev = signal.getsignal(signal.SIGTERM)
+    timer: threading.Timer | None = None
+    child_pid: int | None = None
+    try:
+
+        def _send_term() -> None:
+            deadline = time.monotonic() + 5.0
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        timer = threading.Timer(0.05, _send_term)
+        timer.start()
+        with pytest.raises(SystemExit) as exc:
+            rt.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, pathlib, signal, sys, time; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+                    "pathlib.Path(sys.argv[2]).touch(); time.sleep(60)",
+                    str(pid_file),
+                    str(ready),
+                ]
+            )
+        assert exc.value.code == 143
+        assert signal.getsignal(signal.SIGTERM) == prev
+        child_pid = int(pid_file.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.killpg(child_pid, 0)
+    finally:
+        if timer is not None:
+            timer.join(timeout=5)
+        if child_pid is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(child_pid, signal.SIGKILL)
+        signal.signal(signal.SIGTERM, prev)

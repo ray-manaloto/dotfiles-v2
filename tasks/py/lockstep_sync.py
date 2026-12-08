@@ -1351,8 +1351,14 @@ def refresh_ready_receipts(
                 _dispatch_sigterm(sig, frm)
         deadline = time.monotonic() + 1800.0
         for name, proc in started.items():
+            remaining = deadline - time.monotonic()
+            finished_before_wait = (
+                remaining <= 0 and hasattr(proc, "poll") and proc.poll() is not None
+            )
             try:
-                out, _ = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+                out, _ = proc.communicate(
+                    timeout=5.0 if finished_before_wait else max(0.0, remaining)
+                )
             except subprocess.TimeoutExpired:
                 if hasattr(proc, "pid") and hasattr(proc, "poll"):
                     _stop_leaf_groups([proc])
@@ -1382,6 +1388,7 @@ def refresh_ready_receipts(
                 f"ready:table receipt {name}: {outcome[name]}; {' | '.join(shown)}\n"
             )
     finally:
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
         try:
             real_undrained = [
                 p for p in undrained if hasattr(p, "pid") and hasattr(p, "poll")
@@ -1391,6 +1398,7 @@ def refresh_ready_receipts(
         finally:
             if installed_handler:
                 signal.signal(signal.SIGTERM, prev_handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
     return outcome
 
 
