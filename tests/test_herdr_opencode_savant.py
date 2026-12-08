@@ -681,6 +681,72 @@ def test_ensure_does_not_reuse_same_cwd_tab_from_another_space(tmp_path: Path) -
     assert info["terminal"] == "t_new"
 
 
+def test_ensure_does_not_reuse_unlabelled_tab_when_gui_space_resolved(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_headless",
+                                "state": "live",
+                                "where": "repo / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {"spaces": [{"id": "spc_b", "machine": None, "folder": str(repo)}]}
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t_headless", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "address": "t_headless",
+                        "labels": {"herdr.tab": "tb_headless"},
+                        "foreground": {
+                            "cwd": str(repo),
+                            "argv": launch.build_launch_argv(),
+                        },
+                    }
+                ),
+                "",
+            )
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            assert "spc_b" in argv
+            return (
+                0,
+                json.dumps({"space": "spc_b", "tab": "tb_b", "terminal": "t_new"}),
+                "",
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(folder=repo, runner=runner, home=home, env={})
+    assert rc == 0
+    assert info["status"] == "launched"
+    assert info["space"] == "spc_b"
+    assert info["terminal"] == "t_new"
+
+
 def test_ensure_fails_closed_on_missing_terminals_and_missing_cwd(
     tmp_path: Path,
 ) -> None:

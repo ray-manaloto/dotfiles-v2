@@ -192,12 +192,9 @@ def find_existing_savant(
         if headless_only and ("herdr.space" in labels or "herdr.tab" in labels):
             continue
         tab_space = labels.get("herdr.space")
-        if (
-            space_id
-            and isinstance(tab_space, str)
-            and tab_space
-            and tab_space != space_id
-        ):
+        if space_id and tab_space != space_id:
+            # A resolved GUI space requires positive evidence: a missing,
+            # empty, or non-string herdr.space label never matches.
             continue
         raw_fg = info.get("foreground")
         fg: dict[str, Any] = raw_fg if isinstance(raw_fg, dict) else {}
