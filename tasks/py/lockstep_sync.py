@@ -1122,6 +1122,11 @@ def _stop_timeout_s() -> float:
     return STOP_TIMEOUT_S
 
 
+def _child_stop_timeout_s() -> float:
+    """Parent wait budget for child `run` teardown: covers up to two sequential `_stop_leaf_groups` drains (collect + finally) plus SIGKILL drain and exit overhead."""
+    return 2.0 * (_stop_timeout_s() + 1.0) + 5.0
+
+
 def _pgid_alive(pgid: int) -> bool:
     if pgid <= 0:
         return False
@@ -1155,15 +1160,20 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
                     with contextlib.suppress(ProcessLookupError, PermissionError):
                         os.killpg(proc.pid, signal.SIGKILL)
                     proc.wait()
-        for proc in targets:
-            while time.monotonic() < deadline and _pgid_alive(proc.pid):
-                time.sleep(0.05)
-            if _pgid_alive(proc.pid):
+        while time.monotonic() < deadline and any(
+            _pgid_alive(proc.pid) for proc in targets
+        ):
+            time.sleep(0.05)
+        survivors = [proc for proc in targets if _pgid_alive(proc.pid)]
+        if survivors:
+            for proc in survivors:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGKILL)
-                kill_deadline = time.monotonic() + 1.0
-                while time.monotonic() < kill_deadline and _pgid_alive(proc.pid):
-                    time.sleep(0.02)
+            kill_deadline = time.monotonic() + 1.0
+            while time.monotonic() < kill_deadline and any(
+                _pgid_alive(proc.pid) for proc in survivors
+            ):
+                time.sleep(0.02)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
@@ -1622,14 +1632,18 @@ def run_once(
         rc = proc.wait()
     finally:
         if proc.poll() is None:
-            with contextlib.suppress(OSError):
-                proc.terminate()
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
             try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
                 with contextlib.suppress(OSError):
-                    proc.kill()
-                proc.wait()
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=_child_stop_timeout_s())
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    proc.wait()
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
     if rc == EX_MOVED:
         return True
     after = (read_json(state_dir() / "last.json") or {}).get("run_id")

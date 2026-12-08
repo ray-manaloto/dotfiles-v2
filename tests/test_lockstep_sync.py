@@ -2076,3 +2076,47 @@ def test_stop_leaf_groups_defers_rather_than_drops_sigterm(
         if leaf.poll() is None:
             leaf.kill()
             leaf.wait(timeout=5)
+
+
+def test_run_once_shutdown_timeout_tracks_stop_timeout_and_blocks_sigterm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "0")
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "25")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    waits: list[float | None] = []
+    masks: list[set[int]] = []
+    terminated = False
+    killed = False
+
+    class FakeProc:
+        def poll(self) -> int | None:
+            return None if not terminated else 143
+
+        def terminate(self) -> None:
+            nonlocal terminated
+            terminated = True
+
+        def kill(self) -> None:
+            nonlocal killed
+            killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            waits.append(timeout)
+            if timeout is None:
+                raise SystemExit(143)
+            masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+            return 143
+
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    with pytest.raises(SystemExit) as exc:
+        mod.run_once(tmp_path, "main")
+    assert exc.value.code == 143
+    assert terminated and not killed
+    assert waits == [None, mod._child_stop_timeout_s()]
+    assert waits[1] is not None and waits[1] >= 57.0
+    assert signal.SIGTERM in masks[0]
+    assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
