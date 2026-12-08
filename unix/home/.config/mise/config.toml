@@ -307,6 +307,7 @@ exclude = ["*"]
 "~/.config/git/config" = { main_checkout = true }
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
+"~/.config/opencode/agents/pr-shepherd.md" = { source = "assets/opencode/agents/pr-shepherd.md", mode = "copy", permissions = "0600" }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/starship.toml" = { main_checkout = true }
