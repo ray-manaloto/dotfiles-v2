@@ -1178,6 +1178,13 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
+def _require_ci_flag(val: str | None = None) -> str:
+    raw = (
+        val if val is not None else os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
+    )
+    return "0" if raw == "0" else "1"
+
+
 def _dirty_context(
     raw: str | None, fallback_root: Path, fallback_ref: str
 ) -> tuple[Path, str, str | None]:
@@ -1197,7 +1204,9 @@ def _dirty_context(
     )
 
 
-def _dirty_payload(sha: str, root: Path, ref: str, require_ci: str) -> str:
+def _dirty_payload(
+    sha: str, root: Path, ref: str, require_ci: str | None = None
+) -> str:
     return (
         json.dumps(
             {
@@ -1205,7 +1214,7 @@ def _dirty_payload(sha: str, root: Path, ref: str, require_ci: str) -> str:
                 "sha": sha,
                 "root": str(root),
                 "ref": ref,
-                "require_ci": require_ci,
+                "require_ci": _require_ci_flag(require_ci),
             }
         )
         + "\n"
@@ -1451,7 +1460,7 @@ def _cmd_run_locked(
             synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
         if origin_tip and origin_tip != sha:
             tmp = state_dir() / f".dirty.{os.getpid()}"
-            tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
+            tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
     receipt = make_receipt(
         run_id,
@@ -1611,9 +1620,8 @@ def _spawn_runner_with_fd(
 def cmd_trigger(args: argparse.Namespace) -> int:
     state = state_dir()
     tmp = state / f".dirty.{os.getpid()}"
-    req_ci = os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
     tmp.write_text(
-        _dirty_payload(args.sha, Path(args.root), args.ref, req_ci), encoding="utf-8"
+        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
     )
     os.replace(tmp, dirty_path())
     try:
@@ -1821,14 +1829,7 @@ def cmd_runner(args: argparse.Namespace) -> int:
                 if again and not dirty_path().exists():
                     tmp = state_dir() / f".dirty.{os.getpid()}"
                     tmp.write_text(
-                        _dirty_payload(
-                            "regate",
-                            run_root,
-                            run_ref,
-                            run_req_ci
-                            if run_req_ci is not None
-                            else os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI", "1"),
-                        ),
+                        _dirty_payload("regate", run_root, run_ref, run_req_ci),
                         encoding="utf-8",
                     )
                     os.replace(tmp, dirty_path())

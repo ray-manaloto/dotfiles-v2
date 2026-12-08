@@ -1974,23 +1974,25 @@ def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
     monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
     r_fd, w_fd = os.pipe()
     pid_file = tmp_path / "desc.pid"
-    leader = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import os, pathlib, subprocess, sys\n"
-            "c = subprocess.Popen([sys.executable, '-c', 'import os, signal, sys, time; "
-            'signal.signal(signal.SIGTERM, signal.SIG_IGN); os.write(int(sys.argv[1]), b"R"); time.sleep(60)\', '
-            "sys.argv[1]], pass_fds=(int(sys.argv[1]),))\n"
-            "pathlib.Path(sys.argv[2]).write_text(str(c.pid))\n",
-            str(w_fd),
-            str(pid_file),
-        ],
-        pass_fds=(w_fd,),
-        start_new_session=True,
-    )
-    os.close(w_fd)
     try:
+        try:
+            leader = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, pathlib, subprocess, sys\n"
+                    "c = subprocess.Popen([sys.executable, '-c', 'import os, signal, sys, time; "
+                    'signal.signal(signal.SIGTERM, signal.SIG_IGN); os.write(int(sys.argv[1]), b"R"); time.sleep(60)\', '
+                    "sys.argv[1]], pass_fds=(int(sys.argv[1]),))\n"
+                    "pathlib.Path(sys.argv[2]).write_text(str(c.pid))\n",
+                    str(w_fd),
+                    str(pid_file),
+                ],
+                pass_fds=(w_fd,),
+                start_new_session=True,
+            )
+        finally:
+            os.close(w_fd)
         assert leader.wait(timeout=5) == 0 and leader.poll() == 0
         assert select.select([r_fd], [], [], 5.0)[0] and os.read(r_fd, 1) == b"R"
         os.killpg(leader.pid, 0)

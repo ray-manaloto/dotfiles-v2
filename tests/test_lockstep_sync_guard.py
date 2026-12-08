@@ -139,3 +139,55 @@ def test_spawn_defers_sigterm_until_child_is_tracked(
     assert len(masks_in_popen) == 1
     assert signal.SIGTERM not in masks_in_popen[0]
     assert any(fake_proc in batch for batch in stopped)
+
+
+def test_unverified_redirty_and_noncanonical_require_ci_preserve_context(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "true")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+
+    assert mod._dirty_context(
+        mod._dirty_payload("abc", repo, "staging", "true"), other_root, "main"
+    ) == (repo, "staging", "1")
+    assert mod._dirty_context(
+        mod._dirty_payload("abc", repo, "staging", ""), other_root, "main"
+    ) == (repo, "staging", "1")
+    assert mod._dirty_context(
+        mod._dirty_payload("abc", repo, "staging", "0"), other_root, "main"
+    ) == (repo, "staging", "0")
+
+    calls = 0
+
+    def fake_git(*_a: object) -> str:
+        nonlocal calls
+        calls += 1
+        return "aaa111" if calls == 1 else "bbb222"
+
+    monkeypatch.setattr(mod, "git", fake_git)
+    monkeypatch.setattr(mod, "held_targets", lambda: ({"pc": "test"}, "file"))
+    monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
+    monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
+    monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    monkeypatch.setattr(mod, "publish_receipt", lambda *_a: None)
+    monkeypatch.setattr(mod, "print_summary", lambda *_a: None)
+
+    prev = signal.getsignal(signal.SIGTERM)
+    args = argparse.Namespace(
+        sha="aaa111", trigger="land", gate="none", ci_gate="verified"
+    )
+    try:
+        mod._cmd_run_locked(args, repo, "staging", True, ["pc"])
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert mod._dirty_context(mod.read_dirty(), other_root, "main") == (
+        repo,
+        "staging",
+        "1",
+    )
