@@ -27,10 +27,13 @@ ROW = re.compile(r"^\s*\|")
 BULLET = re.compile(r"^\s*[-*]\s+\S")
 ORDERED = re.compile(r"^\s*\d+\.\s+\S")
 SECTION_KINDS = {
-    "pins": ("pin", "version table", "snapshot"),
-    "gaps": ("gap",),
-    "risks": ("risk",),
+    "pins": re.compile(r"\b(?:pins?|version table|snapshot)\b"),
+    "gaps": re.compile(r"\bgaps?\b"),
+    "risks": re.compile(r"\brisks?\b"),
 }
+HARNESS_REV = re.compile(r"^harness_rev:[ \t]*(\S.*?)[ \t]*$", re.M)
+RESEARCH_CHECKED = re.compile(r"^Research checked:[ \t]*(\S.*?)[ \t]*$", re.M)
+STREAM_SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
 class InputError(Exception):
@@ -74,24 +77,26 @@ def split_sections(text: str) -> list:
     return sections
 
 
+def _matches_heading(heading: str, kind: str) -> bool:
+    """True when a heading names the kind as a whole word, not a substring."""
+    normalized = re.sub(r"^\d+\.\s*", "", heading)
+    return SECTION_KINDS[kind].search(normalized) is not None
+
+
 def has_section(text: str, kind: str) -> bool:
-    """True when any heading carries one of the kind's aliases."""
-    aliases = SECTION_KINDS[kind]
-    for heading, _body in split_sections(text):
-        normalized = re.sub(r"^\d+\.\s*", "", heading)
-        if any(alias in normalized for alias in aliases):
-            return True
-    return False
+    """True when any heading names the kind as a whole word."""
+    return any(
+        _matches_heading(heading, kind) for heading, _body in split_sections(text)
+    )
 
 
 def matched(text: str, kind: str) -> str:
-    """Merge every section whose heading carries one of the kind's aliases."""
-    aliases = SECTION_KINDS[kind]
-    bodies = []
-    for heading, body in split_sections(text):
-        normalized = re.sub(r"^\d+\.\s*", "", heading)
-        if any(alias in normalized for alias in aliases):
-            bodies.append(body)
+    """Merge every section whose heading names the kind as a whole word."""
+    bodies = [
+        body
+        for heading, body in split_sections(text)
+        if _matches_heading(heading, kind)
+    ]
     return "\n".join(bodies)
 
 
@@ -185,21 +190,53 @@ def check_report(report_path: Path, decisions: set) -> list:
     return failures
 
 
-def requested_families(option: str | None, reports_dir: Path) -> list | None:
-    """Resolve the requested family list from the flag or requested.txt."""
+def requested_tokens(option: str | None, reports_dir: Path) -> list | None:
+    """Resolve raw requested report tokens from the flag or requested.txt."""
     raw = option
     if raw is None:
         requested = reports_dir / "requested.txt"
         if not requested.is_file():
             return None
         raw = requested.read_text(encoding="utf-8")
-    names: list[str] = []
+    tokens: list[str] = []
     for line in raw.splitlines():
         line = line.split("#", 1)[0]
         for token in re.split(r"[\s,]+", line):
-            if token and token not in names:
-                names.append(token)
-    return names
+            if token and token not in tokens:
+                tokens.append(token)
+    return tokens
+
+
+def resolve_requested(token: str) -> tuple[str, str] | None:
+    """Map a token to (family, report filename), or None when unknown.
+
+    Accepts ``<family>``, ``<family>.md``, ``<family>/<stream>`` and a split
+    ``<family>-<stream>`` filename such as ``python-runtime.md``.
+    """
+    base = token[:-3] if token.endswith(".md") else token
+    if "/" in base:
+        family_name, _, stream = base.partition("/")
+        if family_name in sweep_families.FAMILIES and STREAM_SLUG.fullmatch(stream):
+            return family_name, f"{family_name}-{stream}.md"
+        return None
+    if base in sweep_families.FAMILIES:
+        return base, f"{base}.md"
+    for family_name in sorted(sweep_families.FAMILIES, key=len, reverse=True):
+        prefix = family_name + "-"
+        if base.startswith(prefix) and STREAM_SLUG.fullmatch(base[len(prefix) :]):
+            return family_name, f"{base}.md"
+    return None
+
+
+def _stamped_value(text: str, pattern: re.Pattern) -> bool:
+    """True when a line outside fences carries a real (non-placeholder) value."""
+    match = pattern.search(without_fences(text))
+    if match is None:
+        return False
+    value = match.group(1).strip()
+    if not value or set(value) == {"."}:
+        return False
+    return value.lower() not in {"todo", "tbd", "<...>", "<value>"}
 
 
 def check_reviews(reviews_dir: Path) -> list:
@@ -210,11 +247,16 @@ def check_reviews(reviews_dir: Path) -> list:
     for path in sorted(reviews_dir.glob("reprioritize-*.md")):
         text = path.read_text(encoding="utf-8")
         failures = []
-        if "harness_rev:" not in text:
-            failures.append(failure("reprioritize-stamp", "missing harness_rev:"))
-        if "Research checked:" not in text:
+        if not _stamped_value(text, HARNESS_REV):
             failures.append(
-                failure("reprioritize-research", "missing Research checked: line")
+                failure("reprioritize-stamp", "missing or empty harness_rev:")
+            )
+        if not _stamped_value(text, RESEARCH_CHECKED):
+            failures.append(
+                failure(
+                    "reprioritize-research",
+                    "missing or empty Research checked: line",
+                )
             )
         results.append({"report": str(path), "failures": failures})
     return results
@@ -267,14 +309,34 @@ def main(argv: list[str]) -> int:
         return 2
     plan_dir = repo / ".planning" / args.plan_id
     reports_dir = plan_dir / "reports"
-    families = requested_families(args.families, reports_dir)
-    if families is None:
+    tokens = requested_tokens(args.families, reports_dir)
+    if tokens is None:
         print(
             f"sweep:check: pass --families or write {reports_dir}/requested.txt",
             file=sys.stderr,
         )
         return 2
-    unknown = [name for name in families if name not in sweep_families.FAMILIES]
+    if not tokens:
+        source = (
+            "--families"
+            if args.families is not None
+            else str(reports_dir / "requested.txt")
+        )
+        print(f"sweep:check: {source} names no reports", file=sys.stderr)
+        return 2
+    unknown = []
+    specs = []
+    seen = set()
+    for token in tokens:
+        resolved = resolve_requested(token)
+        if resolved is None:
+            unknown.append(token)
+            continue
+        family_name, filename = resolved
+        if filename in seen:
+            continue
+        seen.add(filename)
+        specs.append((token, family_name, filename))
     if unknown:
         print(
             f"sweep:check: unknown family {', '.join(unknown)}; choose from: "
@@ -289,11 +351,12 @@ def main(argv: list[str]) -> int:
         return 2
 
     results = []
-    for family_name in families:
-        path = reports_dir / f"{family_name}.md"
+    for token, family_name, filename in specs:
+        path = reports_dir / filename
         results.append(
             {
                 "family": family_name,
+                "requested": token,
                 "report": str(path),
                 "failures": check_report(path, decisions),
             }

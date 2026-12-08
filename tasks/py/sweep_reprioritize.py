@@ -32,6 +32,17 @@ HARDWARE_LANES = (
     "vm: arm64 Tart macOS guest; cannot run Docker (kern.hv_support=0).",
     "Shared gates serialize through gate:slot; never start two full suites at once.",
 )
+ISSUE_REPOS = (
+    "ray-manaloto/dotfiles-v2",
+    "ray-manaloto/knowledge-base-v2",
+    "ray-manaloto/shipkit",
+    "ray-manaloto/hk-config",
+    "ray-manaloto/renovate-config",
+    "ray-manaloto/toolchains",
+    "ray-manaloto/skills",
+)
+ISSUE_FETCH_LIMIT = 200
+ISSUE_RENDER_LIMIT = 50
 RATE_LIMIT = re.compile(r"\b429\b|rate.?limit|too many requests", re.I)
 MODEL_MISSING = re.compile(
     r"unknown model|model[^\n]*(not found|missing|unknown)|invalid model", re.I
@@ -39,6 +50,7 @@ MODEL_MISSING = re.compile(
 LAYER_TITLES = (
     ("Mission anchor", "mission_anchor"),
     ("Open PRs", "open_prs"),
+    ("Open issue backlog", "open_issues"),
     ("Worktrees", "worktrees"),
     ("Running pieces (task_plan.md)", "running_pieces"),
     ("Hardware lane constraints", "hardware_lanes"),
@@ -54,6 +66,9 @@ CRITICS = {
             "Name every ordering assumption that could break, and what breaks it.",
             "Flag work that should not be built at all, and hidden coupling "
             "between families.",
+            "Flag open issues now superseded by in-flight or landed work "
+            "(duplicate-work risk) and expected features no stream covers "
+            "(lost-work risk).",
             "Decide keep / reorder / add / drop for each item you rank.",
         ],
     },
@@ -66,6 +81,8 @@ CRITICS = {
             "missing preconditions, credential scope, lane capacity.",
             "Name what must be true before dispatch, and the cheapest check for each.",
             "Flag work with no testable acceptance or no owner decision behind it.",
+            "Disposition every open issue in the backlog: keep / "
+            "close-superseded / needs-work, each with evidence.",
             "Decide keep / reorder / add / drop for each item you rank.",
         ],
     },
@@ -225,6 +242,103 @@ def open_prs(repo: Path) -> list:
     return lines
 
 
+def issue_age(updated_at, now=None) -> str:
+    """Compact age (``<days>d``) of an ISO-8601 updatedAt, or ``?``."""
+    try:
+        parsed = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+    except ValueError:
+        return "?"
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    current = now or datetime.now(UTC)
+    return f"{max(0, (current - parsed).days)}d"
+
+
+def _cell(value) -> str:
+    """One Markdown table cell: pipes escaped, whitespace collapsed."""
+    return " ".join(str(value).replace("|", "/").split())
+
+
+def _label_names(item: dict) -> str:
+    """Join gh issue labels (dicts or strings) into one compact cell."""
+    names = []
+    for label in item.get("labels") or []:
+        if isinstance(label, dict):
+            names.append(_cell(label.get("name") or ""))
+        else:
+            names.append(_cell(label))
+    names = [name for name in names if name]
+    return ", ".join(names) if names else "-"
+
+
+def issue_row(repo_name: str, item: dict, now=None) -> str:
+    """Render one open issue as a compact backlog table row."""
+    return (
+        f"| {repo_name}#{item.get('number')} | {_cell(item.get('title') or '')} "
+        f"| {_label_names(item)} | {issue_age(item.get('updatedAt'), now)} |"
+    )
+
+
+def open_issues(repo: Path, repos=ISSUE_REPOS, now=None) -> list:
+    """Open issue backlog table across the pinned repos, degrading per repo.
+
+    An unreachable repo (gh missing, non-zero exit, non-JSON output) becomes
+    a ``[U]`` row; gathering never raises and never blocks the brief.
+    """
+    executable = which("gh")
+    if not executable:
+        return [
+            "[U] gh is not on PATH: open issue backlog unknown for " + ", ".join(repos)
+        ]
+    lines = ["| Issue | Title | Labels | Age |", "| --- | --- | --- | --- |"]
+    answered = False
+    for repo_name in repos:
+        argv = [
+            executable,
+            "issue",
+            "list",
+            "-R",
+            repo_name,
+            "--state",
+            "open",
+            "--json",
+            "number,title,labels,updatedAt",
+            "--limit",
+            str(ISSUE_FETCH_LIMIT),
+        ]
+        try:
+            proc = run(argv, cwd=repo, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            lines.append(f"[U] {repo_name}: gh issue list failed: {exc}")
+            continue
+        if proc.returncode != 0:
+            lines.append(
+                f"[U] {repo_name}: gh issue list failed: "
+                f"{tail(proc.stderr or proc.stdout)}"
+            )
+            continue
+        try:
+            data = json.loads(proc.stdout or "[]")
+        except json.JSONDecodeError:
+            lines.append(f"[U] {repo_name}: gh issue list returned non-JSON output")
+            continue
+        if not isinstance(data, list):
+            lines.append(f"[U] {repo_name}: gh issue list returned non-list output")
+            continue
+        answered = True
+        for item in data[:ISSUE_RENDER_LIMIT]:
+            if isinstance(item, dict):
+                lines.append(issue_row(repo_name, item, now))
+        if len(data) > ISSUE_RENDER_LIMIT:
+            lines.append(
+                f"[U] {repo_name}: showing first {ISSUE_RENDER_LIMIT} of "
+                f"{len(data)} open issues"
+            )
+    if answered and len(lines) == 2:
+        lines.append("[V] no open issues in the checked repos")
+    return lines
+
+
 def worktrees(repo: Path) -> list:
     """List git worktrees, or a [U] note when git cannot answer."""
     try:
@@ -305,6 +419,7 @@ def gather_state(repo: Path, plan_id: str, anchor_timeout: int, anchor: bool) ->
     return {
         "mission_anchor": mission_anchor(repo, anchor_timeout, anchor),
         "open_prs": open_prs(repo),
+        "open_issues": open_issues(repo),
         "worktrees": worktrees(repo),
         "running_pieces": running_pieces(plan_path)
         if plan_path
@@ -316,6 +431,13 @@ def gather_state(repo: Path, plan_id: str, anchor_timeout: int, anchor: bool) ->
 def bullets(items: list) -> list:
     """Prefix every state line with a bullet."""
     return [f"- {item}" for item in items]
+
+
+def rendered_lines(items: list) -> list:
+    """Render state lines: Markdown tables as-is, everything else bulleted."""
+    if any(line.startswith("|") for line in items):
+        return items
+    return bullets(items)
 
 
 def render_brief(
@@ -333,7 +455,7 @@ def render_brief(
     ]
     for title, key in LAYER_TITLES:
         lines += [f"## {title}" if title == "Mission anchor" else f"### {title}"]
-        lines += bullets(state[key])
+        lines += rendered_lines(state[key])
         lines.append("")
     lines += [
         "## Your role",
@@ -348,6 +470,11 @@ def render_brief(
         "- Ranked reprioritization table: rank | item | why now | evidence tag",
         "- One-line verdict per item: keep / reorder / add / drop, with the "
         "trigger that justifies it",
+        "- Per open issue in the backlog: keep / close-superseded / needs-work, "
+        "with evidence (in-flight PR, landed commit, or stream gap)",
+        "- Flag issues now superseded by in-flight or landed work "
+        "(duplicate-work risk)",
+        "- Flag expected features that no current stream covers (lost-work risk)",
         "- Open questions the lead must settle before dispatch",
         "- Tag every statement [V] (verified in this brief's state), [S] "
         "(single-source claim), or [U] (runtime check still needed).",
@@ -361,7 +488,11 @@ def render_brief(
 def research_line(state: dict) -> str:
     """The report's honest Research checked line for the gathering routes."""
     gh_failed = any(line.startswith("[U] gh") for line in state["open_prs"])
-    github = "failed (gh unavailable)" if gh_failed else "used (gh pr list)"
+    github = (
+        "failed (gh unavailable)"
+        if gh_failed
+        else "used (gh pr list; gh issue list per repo, [U] rows where unreachable)"
+    )
     return (
         "Research checked: local used (git worktree list, task_plan.md, repo "
         f"pins); github {github}; history not-applicable (no session-history "
@@ -455,7 +586,7 @@ def render_report(harness: str, plan_id: str, state: dict, results: list) -> str
         "",
     ]
     for title, key in LAYER_TITLES:
-        lines += [f"### {title}", *bullets(state[key]), ""]
+        lines += [f"### {title}", *rendered_lines(state[key]), ""]
     for result in results:
         lines += [
             f"## Critic: {result['title']} [{result['model']}]",

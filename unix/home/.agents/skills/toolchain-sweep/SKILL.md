@@ -19,7 +19,11 @@ them by hand:
   (routes, report path, schema).
 - `mise run sweep:check` validates the reports under
   `.planning/<PLAN_ID>/reports/`.
-- `mise run sweep:status` prints the family x report x outdated table.
+- `mise run sweep:status` prints the family x report x outdated table. By
+  default it probes `mise outdated --json` (network-capable, up to 120 s);
+  pass `--no-mise` to stay offline and read the reports' pin tables. A tool
+  listed in two families counts only in the first (`FAMILY_ORDER` precedence),
+  and the status output names such shared tools.
 - `mise run sweep:reprioritize` builds EGM critic briefs from live state (and
   with `--run` executes them headless).
 
@@ -48,8 +52,10 @@ stream with one report file.
 
 - Split a family only when one report would be unreadable. Give each piece its
   own report file (`python-runtime.md`, `python-packages.md`) and list every
-  requested file in `.planning/<PLAN_ID>/reports/requested.txt` (one per line,
-  `#` comments allowed). `sweep:check` validates exactly that list.
+  requested report in `.planning/<PLAN_ID>/reports/requested.txt` (one per
+  line, `#` comments allowed) as `python`, `python.md`, `python-runtime.md`
+  or `python/runtime`; `sweep:check` maps each token to its family and
+  validates exactly that list. An empty `requested.txt` is an error (exit 2).
 - **Anti-compaction rule:** every finding goes into the report file as it is
   made. Never keep sweep state only in session memory; a stream that cannot
   write its report has not made a finding. Checkpoint long streams by
@@ -213,7 +219,10 @@ gates already cover.
 ### How to run it
 
 - Default (`mise run sweep:reprioritize`) prints two critic briefs built from
-  live state: open PRs (`gh pr list`), worktrees, running phases from
+  live state: open PRs (`gh pr list`), the open issue backlog (`gh issue list`
+  across dotfiles-v2 and the pinned sibling repos — knowledge-base-v2, shipkit,
+  hk-config, renovate-config, toolchains, skills — with each unreachable repo
+  a `[U]` row, never a crash), worktrees, running phases from
   `.planning/<PLAN_ID>/task_plan.md`, the hardware lane constraints, and the
   `ready:table --deep` mission anchor. The lead dispatches the critics
   supervised; that is the default path.
@@ -228,8 +237,12 @@ gates already cover.
 - **Cost guard:** headless runs respect the free-tier daily limits. A 429 or
   a missing model is a recorded skip in the report, never a crash; fall back
   to supervised dispatch.
+- **Issue disposition:** critics propose keep / close-superseded / needs-work
+  per open issue with evidence (in-flight PR, landed commit, or stream gap),
+  flag issues superseded by in-flight or landed work (duplicate-work risk),
+  and flag expected features no current stream covers (lost-work risk).
 
-Every brief and report carries `harness_rev` (short sha over
+Every reprioritization brief and report carries `harness_rev` (short sha over
 `unix/home/{.agents,.claude,.codex,.gemini,.config/mise/assets}` plus
 `opencode --version` and `egm_rev`), requires a `Research checked:` line, and
 instructs `[V]`/`[S]`/`[U]` tagging. `sweep:check` fails a
@@ -247,7 +260,7 @@ loop instead of thanking the bot.
   this skill, then to a deterministic gate on the 5-tier ladder
   (`hk.pkl` -> `mise doctor project` -> hook -> skill -> rule), and the
   catch rate is reviewed at each sweep retro.
-- **Adversarial checklist classes** (from this session's real misses):
+- **Adversarial checklist classes** (each backed by a calibration row):
   - **Absence is not evidence:** a missing label, field or key must not pass a
     filter. Require a positive match on the expected value, and fail closed on
     unknown.
@@ -277,9 +290,10 @@ After the PRs land:
    calibration rows).
 2. Record the review:
    `mise run learn:record-review --plan-key <plan_path> --plan-sha256 <sha256> --outcome <outcome> --survivor-count <n>`.
-3. File surviving proposals with `mise run learn:propose --tier <tier>
-   --retention-class <class> --provenance ...`; a repeat issue escalates the
-   5-tier ladder.
+3. File surviving proposals with
+   `mise run learn:propose --dedup-key <key> --title <title> --summary <summary> --target-path <path> --tier <tier> --retention-class <class> --transcript-step <step>`
+   (provenance via `--transcript-step` or `--plan-error-ref`); a repeat issue
+   escalates the 5-tier ladder.
 4. `mise run learn:heal --check` must be clean before the plan closes.
 5. Skills and rules are updated **only** through proposals plus owner
    approval. A sweep never edits a skill or rule silently.
@@ -293,13 +307,12 @@ landing these needs owner approval. They reference the calibration rows in
 ### Absence is not evidence
 
 A filter that accepts a missing label, field or key is a bug: require a
-positive match on the expected value and fail closed on unknown. (#680
-launch.py space-filter, cross-space match.)
+positive match on the expected value and fail closed on unknown.
 
 ### Symbolic references are pinned and consumed once
 
 Pin full SHAs and let the reviewer consume the saved scanned artifact; never
-re-resolve a moving reference between scan and use. (#680 OpenAI F1 TOCTOU.)
+re-resolve a moving reference between scan and use.
 
 ### Gates declare their ambient environment
 
@@ -310,7 +323,7 @@ result. (proposal `gate-env-scrub-ambient-proxy`.)
 ### Identities match whole, across spaces and directories
 
 Match a label with its space and directory, never as a substring that another
-identity can satisfy. (#680 Graphify cross-space finding.)
+identity can satisfy.
 
 ### The reviewer executes the probe
 

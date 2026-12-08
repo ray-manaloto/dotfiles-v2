@@ -332,7 +332,12 @@ def normalize_tool(tool: str) -> str:
 
 
 def family_for_tool(tool: str) -> str | None:
-    """Map a mise tool name to a sweep family by exact or hyphen-prefixed match."""
+    """Map a mise tool name to a sweep family by exact or hyphen-prefixed match.
+
+    When a tool is listed in two families, the first family in
+    ``FAMILY_ORDER`` wins; see ``shared_tools`` (surfaced by ``sweep:status``)
+    so the precedence is never silent.
+    """
     normalized = normalize_tool(tool)
     if normalized.startswith("apt:"):
         return "apt"
@@ -342,3 +347,12 @@ def family_for_tool(tool: str) -> str | None:
             if normalized == marker or normalized.startswith(marker + "-"):
                 return family_name
     return None
+
+
+def shared_tools() -> dict:
+    """Tools claimed by more than one family, mapped to their families in order."""
+    owners: dict[str, list[str]] = {}
+    for family_name in FAMILY_ORDER:
+        for marker in FAMILIES[family_name]["tools"]:
+            owners.setdefault(marker.lower(), []).append(family_name)
+    return {tool: names for tool, names in sorted(owners.items()) if len(names) > 1}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -270,3 +271,80 @@ def test_mission_anchor_reports_green(monkeypatch):
     assert reprioritize.mission_anchor(Path("/tmp"), 10, True) == [
         "[V] mission anchor green: ready:table --deep exited 0"
     ]
+
+
+def _issue_handler(repo_name, payload):
+    def matches(argv):
+        return (
+            argv[:3] == ["/fake/gh", "issue", "list"]
+            and argv[argv.index("-R") + 1] == repo_name
+        )
+
+    return (matches, completed(stdout=json.dumps(payload)))
+
+
+def test_issue_backlog_table_and_disposition_prompts(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            _issue_handler(
+                "ray-manaloto/dotfiles-v2",
+                [
+                    {
+                        "number": 123,
+                        "title": "stale | pipe title",
+                        "labels": [{"name": "bug"}, {"name": "sweep"}],
+                        "updatedAt": "2026-11-01T00:00:00Z",
+                    }
+                ],
+            ),
+            _issue_handler(
+                "ray-manaloto/shipkit",
+                [
+                    {
+                        "number": 23,
+                        "title": "land the protocol change",
+                        "labels": ["enhancement"],
+                        "updatedAt": "2026-12-01T00:00:00Z",
+                    }
+                ],
+            ),
+            (
+                lambda argv: argv[:3] == ["/fake/gh", "issue", "list"],
+                completed(1, stderr="HTTP 404: Not Found"),
+            ),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"gh"}))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x")) == 0
+    out = capsys.readouterr().out
+    assert "### Open issue backlog" in out
+    assert "| Issue | Title | Labels | Age |" in out
+    assert "ray-manaloto/dotfiles-v2#123" in out
+    assert "stale / pipe title" in out
+    assert "bug, sweep" in out
+    assert re.search(r"\|\s*\d+d\s*\|", out)
+    assert "ray-manaloto/shipkit#23" in out
+    assert "enhancement" in out
+    assert "[U] ray-manaloto/hk-config: gh issue list failed:" in out
+    assert "superseded by in-flight or landed work (duplicate-work risk)" in out
+    assert "no current stream covers (lost-work risk)" in out
+    assert "keep / close-superseded / needs-work, with evidence" in out
+    issue_calls = [
+        call for call in fake.calls if call[:3] == ["/fake/gh", "issue", "list"]
+    ]
+    assert issue_calls
+    assert all("200" in call for call in issue_calls)
+    assert {call[call.index("-R") + 1] for call in issue_calls} == set(
+        reprioritize.ISSUE_REPOS
+    )
+
+
+def test_issue_backlog_without_gh_degrades(repo, monkeypatch):
+    monkeypatch.setattr(reprioritize, "which", fake_which(set()))
+    lines = reprioritize.open_issues(repo)
+    assert len(lines) == 1
+    assert lines[0].startswith("[U] gh is not on PATH: open issue backlog unknown")
+    assert "ray-manaloto/dotfiles-v2" in lines[0]

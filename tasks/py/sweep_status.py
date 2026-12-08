@@ -152,6 +152,7 @@ def build_rows(repo: Path, plan_id: str, families: list, use_mise: bool) -> dict
         "source": source,
         "families": rows,
         "unmapped": unmapped,
+        "shared_tools": sweep_families.shared_tools(),
     }
 
 
@@ -166,6 +167,11 @@ def render_table(payload: dict) -> str:
         lines.append(f"{row['family']:<12} {present:<7} {outdated:<9} {row['source']}")
     if payload["unmapped"]:
         lines.append("unmapped tools: " + ", ".join(sorted(payload["unmapped"])))
+    for tool, owners in payload.get("shared_tools", {}).items():
+        lines.append(
+            f"shared tool {tool}: counted in {owners[0]} only "
+            f"(also in {', '.join(owners[1:])})"
+        )
     lines.append("")
     lines.append(f"data source: {payload['source']}")
     if payload["source"] == "mise outdated --json":

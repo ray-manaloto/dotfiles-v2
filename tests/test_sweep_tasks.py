@@ -82,6 +82,7 @@ def test_status_maps_mise_outdated_tools(tmp_path, capsys, monkeypatch):
     assert rows["jsts"]["outdated"] == 1
     assert rows["devops"]["outdated"] == 1
     assert rows["renovate"]["outdated"] == 0
+    assert payload["shared_tools"]["swig"] == ["python", "cpp"]
 
 
 def test_status_falls_back_to_report_pins(tmp_path, capsys, monkeypatch):
@@ -128,6 +129,7 @@ def test_status_text_names_the_data_source(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "data source: mise outdated --json" in out
     assert "covers this checkout's config only" in out
+    assert "shared tool oci-cli: counted in python only" in out
 
 
 def test_status_unknown_family(tmp_path, capsys):
@@ -146,3 +148,21 @@ def test_family_table_covers_every_name():
         == "cpp"
     )
     assert families.family_for_tool("something-unknown") is None
+
+
+def test_brief_template_rows_are_todo_placeholders(capsys):
+    assert brief.main(["python", "--plan-id", "P"]) == 0
+    out = capsys.readouterr().out
+    assert "| TODO | TODO | TODO | TODO |" in out
+    assert "| python | 3.15.2 | 3.15.2 | no |" not in out
+
+
+def test_shared_tools_precedence():
+    assert families.shared_tools() == {
+        "modal": ["python", "devops"],
+        "oci-cli": ["python", "devops"],
+        "swig": ["python", "cpp"],
+    }
+    assert families.family_for_tool("oci-cli") == "python"
+    assert families.family_for_tool("pypi:modal") == "python"
+    assert families.family_for_tool("swig") == "python"

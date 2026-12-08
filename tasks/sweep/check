@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Validate sweep reports: required sections, D-ids, placeholders and reprioritize stamps"
 #USAGE flag "--plan-id <id>" help="Plan id (default: PLAN_ID)"
-#USAGE flag "--families <list>" help="Comma list of families to validate (default: reports/requested.txt)"
+#USAGE flag "--families <list>" help="Comma list of families or report files to validate (python, python.md, python/runtime); default: reports/requested.txt"
 #USAGE flag "--repo <path>" help="Repository root (default: the caller's directory)"
 #USAGE flag "--json" help="Emit the SweepCheckResponse JSON"
 set -euo pipefail

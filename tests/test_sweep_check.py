@@ -8,6 +8,7 @@ import pytest
 from tasks_py_loader import load_module
 
 sweep_check = load_module("sweep_check")
+sweep_brief = load_module("sweep_brief")
 
 PLAN_ID = "2026-12-08-test"
 DECISIONS = """# Owner decisions log
@@ -265,3 +266,89 @@ def test_reprioritize_review_with_stamp_and_research_passes(tmp_path, capsys):
     )
     code, _ = run_check(repo, capsys, "--families", "python")
     assert code == 0
+
+
+def test_split_family_filename_tokens_pass(tmp_path, capsys):
+    repo = make_repo(tmp_path, report=None)
+    reports = repo / ".planning" / PLAN_ID / "reports"
+    (reports / "python-runtime.md").write_text(GOOD_REPORT)
+    (reports / "python-packages.md").write_text(GOOD_REPORT)
+    (reports / "requested.txt").write_text("python-runtime.md\npython-packages.md\n")
+    code, out = run_check(repo, capsys)
+    assert code == 0
+    assert "OK 2 family(ies)" in out.out
+
+
+@pytest.mark.parametrize(
+    ("token", "name"),
+    [("python.md", "python.md"), ("python/runtime", "python-runtime.md")],
+)
+def test_family_token_forms_pass(tmp_path, capsys, token, name):
+    repo = make_repo(tmp_path, report=GOOD_REPORT, name=name)
+    reports = repo / ".planning" / PLAN_ID / "reports"
+    (reports / "requested.txt").write_text(token + "\n")
+    code, _ = run_check(repo, capsys)
+    assert code == 0
+
+
+def test_empty_requested_file_is_a_usage_error(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    reports = repo / ".planning" / PLAN_ID / "reports"
+    (reports / "requested.txt").write_text("# nothing requested\n\n")
+    code, out = run_check(repo, capsys)
+    assert code == 2
+    assert "requested.txt" in out.err
+    assert "names no reports" in out.err
+
+
+def test_empty_families_flag_is_a_usage_error(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    code, out = run_check(repo, capsys, "--families", "")
+    assert code == 2
+    assert "--families" in out.err
+    assert "names no reports" in out.err
+
+
+@pytest.mark.parametrize(
+    ("heading", "section", "kind"),
+    [("Shipping", "Pins", "pins"), ("Asterisk notes", "Risks", "risks")],
+)
+def test_substring_headings_do_not_count(tmp_path, capsys, heading, section, kind):
+    repo = make_repo(tmp_path, GOOD_REPORT.replace(f"## {section}", f"## {heading}"))
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    assert f"missing-section: {kind}" in out.out
+
+
+def test_empty_harness_rev_fails(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    reviews = repo / ".planning" / PLAN_ID / "reviews"
+    reviews.mkdir()
+    (reviews / "reprioritize-20260101T000000Z.md").write_text(
+        "harness_rev:\n\nResearch checked: local used\n"
+    )
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    assert "reprioritize-stamp" in out.out
+
+
+def test_fenced_research_line_does_not_count(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    reviews = repo / ".planning" / PLAN_ID / "reviews"
+    reviews.mkdir()
+    (reviews / "reprioritize-20260101T000000Z.md").write_text(
+        "harness_rev: abc123\n\n```\nResearch checked: local used\n```\n"
+    )
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    assert "reprioritize-research" in out.out
+
+
+def test_verbatim_brief_schema_fails(tmp_path, capsys):
+    entry = sweep_brief.sweep_families.FAMILIES["python"]
+    rendered = sweep_brief.render_brief("python", entry, PLAN_ID)
+    schema = rendered.split("## Report schema", 1)[1]
+    repo = make_repo(tmp_path, schema)
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    assert "placeholder" in out.out
