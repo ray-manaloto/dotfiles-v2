@@ -26,6 +26,7 @@ SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}")
 ROW = re.compile(r"^\s*\|")
 BULLET = re.compile(r"^\s*[-*]\s+\S")
 ORDERED = re.compile(r"^\s*\d+\.\s+\S")
+RANK_TERM = re.compile(r"\brank\b")
 SECTION_KINDS = {
     "pins": re.compile(r"\b(?:pins?|version table|snapshot)\b"),
     "gaps": re.compile(r"\bgaps?\b"),
@@ -59,11 +60,22 @@ def without_fences(text: str) -> str:
 
 
 def split_sections(text: str) -> list:
-    """Split a report on level-2 headings; level-3 headings stay in the body."""
+    """Split a report on level-2 headings; level-3 headings stay in the body.
+
+    Fenced code blocks are ignored entirely: a heading or table inside a
+    fence is an example, never report content, so it cannot satisfy a
+    required section.
+    """
     sections = []
     current = None
     body: list[str] = []
+    fenced = False
     for line in text.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
         match = SECTION.match(line)
         if match:
             if current is not None:
@@ -130,9 +142,13 @@ def tables(body: str) -> list:
 
 
 def has_ranked_gap(body: str) -> bool:
-    """Ranked gaps are a | Rank | table or an ordered list."""
+    """Ranked gaps are a | Rank | table or an ordered list.
+
+    ``rank`` must be a distinct header term: a cell like ``Unranked
+    feature`` does not count.
+    """
     for header, data in tables(body):
-        if data and any("rank" in cell.lower() for cell in header):
+        if data and any(RANK_TERM.search(cell.lower()) for cell in header):
             return True
     return any(ORDERED.match(line) for line in body.splitlines())
 

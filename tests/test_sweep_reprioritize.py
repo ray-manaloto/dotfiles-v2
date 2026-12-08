@@ -348,3 +348,47 @@ def test_issue_backlog_without_gh_degrades(repo, monkeypatch):
     assert len(lines) == 1
     assert lines[0].startswith("[U] gh is not on PATH: open issue backlog unknown")
     assert "ray-manaloto/dotfiles-v2" in lines[0]
+
+
+def test_unique_report_path_is_deterministic_with_fixed_inputs(tmp_path):
+    moment = reprioritize.datetime(2026, 12, 8, 15, 0, 0, tzinfo=reprioritize.UTC)
+    first = reprioritize.unique_report_path(
+        tmp_path, moment=moment, pid=4242, suffix_ns=111
+    )
+    second = reprioritize.unique_report_path(
+        tmp_path, moment=moment, pid=4242, suffix_ns=112
+    )
+    assert first.name == "reprioritize-20261208T150000Z-4242-111.md"
+    assert second.name == "reprioritize-20261208T150000Z-4242-112.md"
+    assert first != second
+
+
+def test_run_twice_same_second_writes_two_reports(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fixed = reprioritize.datetime(2026, 12, 8, 15, 0, 0, tzinfo=reprioritize.UTC)
+    real_path = reprioritize.unique_report_path
+    ticks = iter(range(111, 200))
+    monkeypatch.setattr(
+        reprioritize,
+        "unique_report_path",
+        lambda reviews: real_path(
+            reviews, moment=fixed, pid=4242, suffix_ns=next(ticks)
+        ),
+    )
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            opencode_handler(completed(stdout="Reorder nothing.\n")),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"opencode"}))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--run")) == 0
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--run")) == 0
+    reports = sorted(
+        (repo / ".planning" / PLAN_ID / "reviews").glob("reprioritize-*.md")
+    )
+    assert [report.name for report in reports] == [
+        "reprioritize-20261208T150000Z-4242-111.md",
+        "reprioritize-20261208T150000Z-4242-112.md",
+    ]

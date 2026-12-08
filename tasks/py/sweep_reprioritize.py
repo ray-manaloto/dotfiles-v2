@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -105,6 +106,20 @@ def run(argv, cwd, timeout, input=None):
         text=True,
         check=False,
     )
+
+
+def now_utc():
+    """Current UTC time (a seam for tests)."""
+    return datetime.now(UTC)
+
+
+def unique_report_path(reviews_dir: Path, moment=None, pid=None, suffix_ns=None):
+    """Per-invocation unique report path: ``reprioritize-<UTCts>-<pid>-<ns>.md``."""
+    moment = moment or now_utc()
+    pid = os.getpid() if pid is None else pid
+    suffix_ns = time.time_ns() if suffix_ns is None else suffix_ns
+    stamp = moment.strftime("%Y%m%dT%H%M%SZ")
+    return reviews_dir / f"reprioritize-{stamp}-{pid}-{suffix_ns}.md"
 
 
 def tail(text: str, limit: int = 1200) -> str:
@@ -250,7 +265,7 @@ def issue_age(updated_at, now=None) -> str:
         return "?"
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
-    current = now or datetime.now(UTC)
+    current = now or now_utc()
     return f"{max(0, (current - parsed).days)}d"
 
 
@@ -578,7 +593,7 @@ def render_report(harness: str, plan_id: str, state: dict, results: list) -> str
         "",
         f"harness_rev: {harness}",
         f"Plan id: {plan_id}",
-        f"Generated: {datetime.now(UTC).isoformat(timespec='seconds')}",
+        f"Generated: {now_utc().isoformat(timespec='seconds')}",
         "",
         research_line(state),
         "",
@@ -673,8 +688,7 @@ def main(argv: list[str]) -> int:
     report = render_report(harness, args.plan_id, state, results)
     reviews = repo / ".planning" / args.plan_id / "reviews"
     reviews.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    path = reviews / f"reprioritize-{stamp}.md"
+    path = unique_report_path(reviews)
     path.write_text(report, encoding="utf-8")
 
     if args.json:

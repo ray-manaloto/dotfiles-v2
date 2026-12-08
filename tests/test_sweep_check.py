@@ -352,3 +352,23 @@ def test_verbatim_brief_schema_fails(tmp_path, capsys):
     code, out = run_check(repo, capsys, "--families", "python")
     assert code == 1
     assert "placeholder" in out.out
+
+
+def test_fenced_only_sections_fail(tmp_path, capsys):
+    report = "# python sweep\n\n```markdown\n" + GOOD_REPORT + "```\n"
+    repo = make_repo(tmp_path, report)
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    for kind in ("pins", "gaps", "risks"):
+        assert f"missing-section: {kind}" in out.out
+
+
+def test_unranked_header_does_not_count(tmp_path, capsys):
+    report = GOOD_REPORT.replace(
+        "| Rank | Feature / gap | Source | Recommendation |",
+        "| Unranked feature | Source | Recommendation |",
+    )
+    repo = make_repo(tmp_path, report)
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    assert "gap-rank-missing" in out.out
