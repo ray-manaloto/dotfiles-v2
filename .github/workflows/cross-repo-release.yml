@@ -1,0 +1,277 @@
+# Cross-repo release notification receiver for the five ray-manaloto source repos
+# (hk-config, shipkit, skills, renovate-config, toolchains). Full design, auth model,
+# sender snippets and rollout order: docs/cross-repo-releases.md.
+#
+# A `repository_dispatch` workflow always loads from the default branch, so the code
+# below is trusted; the dispatch payload is not. The validate step binds each
+# event_type to exactly one source repo and regex-checks version/tag before any
+# other step consumes them (via step outputs, never raw event interpolation in run:).
+#
+# This workflow writes nothing. Renovate (Mend app, overnight) remains the bumper
+# and merger; this receiver only accelerates discovery: it runs the sanctioned
+# `mise run deps:bulk --dry-run` plan, uploads it as an artifact, and writes a job
+# summary naming the current pin and the next action for the released source.
+# Applying a bump stays a reviewed worktree change (deps:bulk --apply or the
+# Renovate PR), never an unattended push. The `skills` source has no pin in this
+# repo (unpinned marketplace ref), so its notification is summary-only.
+#
+# Sending requires a token valid in this repo; no such sender token exists in the
+# source repos today (see the runbook's auth section). Until the owner installs
+# one, this workflow is inert except for manual `workflow_dispatch` smoke tests.
+name: cross-repo-release
+
+on:
+  repository_dispatch:
+    types:
+      - hk-config-released
+      - shipkit-released
+      - skills-released
+      - renovate-config-released
+      - toolchains-released
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Source repo that released (manual smoke test; sender dispatches use repository_dispatch)
+        required: true
+        type: choice
+        options:
+          - ray-manaloto/hk-config
+          - ray-manaloto/shipkit
+          - ray-manaloto/skills
+          - ray-manaloto/renovate-config
+          - ray-manaloto/toolchains
+      version:
+        description: Released version (vX.Y.Z; bare X.Y.Z for toolchains; 40-hex SHA for skills)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: cross-repo-release-${{ github.event.action || inputs.source }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pin-plan:
+    name: Release plan (${{ github.event.action || inputs.source }})
+    # repository_dispatch always runs from the default branch; keep the manual
+    # twin to the default branch too, so no branch edit can reach this job.
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    steps:
+      - name: Validate the dispatch payload
+        id: validate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PAYLOAD_SOURCE: ${{ github.event.client_payload.source }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          PAYLOAD_TAG: ${{ github.event.client_payload.tag }}
+          INPUT_SOURCE: ${{ inputs.source }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          action="${EVENT_ACTION}"
+          source="${PAYLOAD_SOURCE}"
+          version="${PAYLOAD_VERSION}"
+          tag="${PAYLOAD_TAG}"
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            source="${INPUT_SOURCE}"
+            version="${INPUT_VERSION}"
+            tag=""
+            case "${source}" in
+              ray-manaloto/hk-config) action="hk-config-released" ;;
+              ray-manaloto/shipkit) action="shipkit-released" ;;
+              ray-manaloto/skills) action="skills-released" ;;
+              ray-manaloto/renovate-config) action="renovate-config-released" ;;
+              ray-manaloto/toolchains) action="toolchains-released" ;;
+              *) fail "unknown source input: ${source}" ;;
+            esac
+          fi
+          case "${action}" in
+            hk-config-released|shipkit-released|renovate-config-released)
+              expected="${action%-released}"
+              [[ "${source}" == "ray-manaloto/${expected}" ]] \
+                || fail "${action} must carry source ray-manaloto/${expected} (got ${source})"
+              [[ "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+                || fail "bad version for ${action}: ${version}"
+              if [[ -z "${tag}" ]]; then
+                tag="${version}"
+              fi
+              [[ "${tag}" == "${version}" ]] \
+                || fail "tag must equal version for ${action} (got tag ${tag}, version ${version})"
+              kind="semver"
+              ;;
+            toolchains-released)
+              [[ "${source}" == "ray-manaloto/toolchains" ]] \
+                || fail "toolchains-released must carry source ray-manaloto/toolchains (got ${source})"
+              [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+                || fail "bad toolchains version: ${version}"
+              if [[ -n "${tag}" ]]; then
+                [[ "${tag}" =~ ^[a-z0-9][a-z0-9-]*-v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+                  || fail "bad toolchains tag: ${tag}"
+              fi
+              kind="toolchain"
+              ;;
+            skills-released)
+              [[ "${source}" == "ray-manaloto/skills" ]] \
+                || fail "skills-released must carry source ray-manaloto/skills (got ${source})"
+              [[ "${version}" =~ ^[0-9a-f]{40}$ ]] \
+                || fail "skills version must be the 40-hex main SHA (got ${version})"
+              tag=""
+              kind="skills-sha"
+              ;;
+            *) fail "unknown event action: ${action}" ;;
+          esac
+          {
+            echo "action=${action}"
+            echo "source=${source}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "kind=${kind}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Validated ${action}: source=${source} version=${version} tag=${tag}"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        if: ${{ steps.validate.outputs.kind != 'skills-sha' }}
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+        with:
+          version: 2026.12.2
+          cache: false
+          install: false
+
+      - name: Install locked global tools and project Python environment
+        if: ${{ steps.validate.outputs.kind != 'skills-sha' }}
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust --all
+          MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
+          MISE_YES=1 mise deps uv
+
+      # Discovery only (dry run, no worktree, no writes). A registry outage must not
+      # lose the notification, so the plan exit code is recorded, not job-fatal;
+      # the summary step reports it and the artifact carries the full log + plan.
+      - name: Run the deps:bulk dry-run plan
+        id: plan
+        if: ${{ steps.validate.outputs.kind != 'skills-sha' }}
+        continue-on-error: true
+        env:
+          SOURCE: ${{ steps.validate.outputs.source }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/cross-repo"
+          set +e
+          MISE_YES=1 mise run deps:bulk --dry-run 2>&1 | tee "${RUNNER_TEMP}/cross-repo/deps-bulk.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+          echo "deps:bulk dry-run rc=${rc} (full plan in the uploaded artifact)"
+
+      - name: Upload the release plan
+        if: ${{ always() && steps.validate.outputs.source != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cross-repo-release-${{ steps.validate.outputs.action }}
+          path: |
+            ${{ runner.temp }}/cross-repo/
+            .planning/deps-bulk/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Summarize the release and the next action
+        if: ${{ steps.validate.outputs.source != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ steps.validate.outputs.source }}
+          VERSION: ${{ steps.validate.outputs.version }}
+          TAG: ${{ steps.validate.outputs.tag }}
+          KIND: ${{ steps.validate.outputs.kind }}
+          PLAN_RC: ${{ steps.plan.outputs.rc }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Cross-repo release: ${SOURCE}"
+            echo
+            echo "- Released version: \`${VERSION}\`"
+            if [[ -n "${TAG}" ]]; then
+              echo "- Release tag: \`${TAG}\`"
+            fi
+            echo "- Full deps:bulk plan: artifact \`cross-repo-release-${SOURCE##*/}-released\` on this run"
+            echo
+          } >> "${GITHUB_STEP_SUMMARY}"
+          case "${SOURCE}" in
+            ray-manaloto/hk-config)
+              pinned_sha="$(awk 'match($0, /hk-config\/[0-9a-f]{40}/) { print substr($0, RSTART + 10, 40); exit }' hk.pkl)"
+              header="$(sed -n '1p' hk.pkl)"
+              {
+                echo "### hk-config pin"
+                echo
+                echo "- Current: ${header}"
+                echo "- Pinned SHA: \`${pinned_sha}\`"
+              } >> "${GITHUB_STEP_SUMMARY}"
+              if resolved="$(gh api "repos/ray-manaloto/hk-config/commits/${TAG}" --jq '.sha' 2>/dev/null)"; then
+                echo "- ${TAG} commit: \`${resolved}\` (pin this SHA in both hk.pkl imports and bump the header version together)" >> "${GITHUB_STEP_SUMMARY}"
+              else
+                echo "- Could not resolve ${TAG} to a commit via the API; resolve it before pinning." >> "${GITHUB_STEP_SUMMARY}"
+              fi
+              echo "- Next action: Renovate opens the hk-config git-refs PR on its overnight run; the preset gates it (dashboard approval, never automerge). Nothing here merges it." >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            ray-manaloto/renovate-config)
+              current="$(sed -n 's|.*renovate-config#\([^"]*\)".*|\1|p' .github/renovate.json5)"
+              {
+                echo "### renovate-config pin"
+                echo
+                echo "- Current preset tag: \`${current}\`"
+                echo "- Next action: Renovate bumps the preset tag on its overnight run; preset policy requires dashboard approval and never automerges. Tick the dashboard item when ready."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            ray-manaloto/shipkit)
+              current="$(sed -n 's|.*"github:ray-manaloto/shipkit" = { version = "\([^"]*\)".*|\1|p' unix/home/.config/mise/config.toml)"
+              {
+                echo "### shipkit pin"
+                echo
+                echo "- Current: \`github:ray-manaloto/shipkit\` = \`${current}\`"
+                echo "- Next action: apply from the deps:bulk plan artifact (\`mise run deps:bulk --apply --only github:ray-manaloto/shipkit\` in a worktree), or take Renovate's overnight mise PR. Relock is part of the apply path; never hand-edit the version alone."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            ray-manaloto/toolchains)
+              host_pin="$(sed -n 's|.*"packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "\([^"]*\)".*|\1|p' unix/home/.config/mise/config.toml)"
+              container_pin="$(sed -n 's|.*"packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "\([^"]*\)".*|\1|p' unix/home/.config/mise/config.container.toml)"
+              {
+                echo "### toolchains pin"
+                echo
+                echo "- Current clang-p2996: \`${host_pin}\` (config.toml), \`${container_pin}\` (config.container.toml)"
+                echo "- Next action: apply from the deps:bulk plan artifact (\`mise run deps:bulk --apply --only packslip:github.com/ray-manaloto/toolchains/clang-p2996\` in a worktree), or Renovate's PR. Both configs and the lock move together."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            ray-manaloto/skills)
+              {
+                echo "### skills (no pin)"
+                echo
+                echo "- dotfiles-v2 consumes \`ray-manaloto/skills\` as an unpinned marketplace ref; there is no version to bump."
+                echo "- Next action: none in this repo. The host picks up the new main SHA on its next plugin/mise sync."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+            *)
+              echo "- Unknown source (validate step should have rejected this): ${SOURCE}" >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+          esac
+          if [[ "${KIND}" != "skills-sha" ]]; then
+            echo "- deps:bulk dry-run exit code: \`${PLAN_RC:-unknown}\` (non-zero means discovery was incomplete; see the artifact log before applying)" >> "${GITHUB_STEP_SUMMARY}"
+          fi
