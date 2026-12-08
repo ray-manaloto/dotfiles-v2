@@ -3,7 +3,9 @@ run-name: ${{ inputs.expected_head && format('OpenAI review PR {0} head {1}', in
 
 on:
   pull_request_target:  # zizmor: ignore[dangerous-triggers] Loads trusted main; PR patches are data only.
-    types: [opened, ready_for_review]
+    # Event-driven like the advisory bot reviews: every new head is reviewed in
+    # parallel with CI, so pr:finish only reads the posted verdict (advisory).
+    types: [opened, synchronize, ready_for_review, reopened]
     branches: [main]
     # paths-ignore cannot negate; a later positive pattern re-includes agent-instruction markdown.
     # pr:finish mirrors this filter (REVIEWED_MARKDOWN in tasks/py/pr_finish.py): keep them in step.
@@ -26,7 +28,7 @@ on:
         type: boolean
         default: false
       expected_head:
-        description: Review only this PR head when dispatched by pr:finish
+        description: Review only this PR head when manually dispatched (escape hatch; event-driven runs ignore it)
         required: false
         type: string
 

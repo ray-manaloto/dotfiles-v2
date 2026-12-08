@@ -25,7 +25,6 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -592,23 +591,26 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         and r.get("conclusion") != "skipped"
         and run_targets_pr(r, args.pr)
     ]
+    # Advisory, event-driven (like the bot reviews): openai-pr-review.yml runs
+    # on pull_request_target events in parallel with CI, so this gate only
+    # reads the latest posted verdict for the exact sha. It never dispatches
+    # or waits; a pending/absent review proceeds with a note, while a posted
+    # blocking finding still refuses in openai_policy.
+    verdict = {
+        "kind": "missing",
+        "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
+    }
     if runs:
         latest = max(
             runs, key=lambda r: r.get("run_started_at") or r.get("created_at", "")
         )
-        if latest["status"] != "completed" and not args.dry_run:
-            return wait_for_review(args, repo, latest["id"])
         verdict = classify_review_run(args, repo, issue_comments, latest)
         if verdict["kind"] != "missing":
             return verdict
-    else:
-        verdict = {
-            "kind": "missing",
-            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
-        }
 
-    # Dispatches execute trusted main, so GitHub's run head_sha is main's
-    # commit. Identify the request by PR and requested head instead.
+    # Manual dispatches are an escape hatch and execute trusted main, so
+    # GitHub's run head_sha is main's commit. Identify completed ones by
+    # their exact PR/head artifact marks instead; still read-only.
     workflow = f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}"
     title = f"OpenAI review PR {args.pr} head {args.sha}"
     endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
@@ -631,71 +633,11 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
                         args, repo, issue_comments, candidate, marks
                     )
             if name == title:
-                if candidate["status"] == "completed" or args.dry_run:
-                    return classify_review_run(args, repo, issue_comments, candidate)
-                return wait_for_review(args, repo, candidate["id"])
+                return classify_review_run(args, repo, issue_comments, candidate)
         if len(candidates) < 100:
             break
         page += 1
-
-    if args.dry_run or args.skip_openai_review:
-        return verdict
-    # The run list can lag the dispatch response. Concurrent finishers and
-    # retries in this checkout must watch the same run through that window.
-    git_dir = Path(
-        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).strip()
-    )
-    marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
-    with marker.open("a+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.seek(0)
-        saved = handle.read().strip()
-        if saved:
-            if not saved.isdecimal():
-                raise Fail("invalid saved OpenAI review run ID")
-            run_id = int(saved)
-        else:
-            response = gh_json(
-                [
-                    "api",
-                    "-X",
-                    "POST",
-                    "-H",
-                    "X-GitHub-Api-Version: 2026-03-10",
-                    f"{workflow}/dispatches",
-                    "-f",
-                    "ref=main",
-                    "-f",
-                    f"inputs[pr_number]={args.pr}",
-                    "-f",
-                    f"inputs[expected_head]={args.sha}",
-                ]
-            )
-            run_id = response.get("workflow_run_id")
-            if type(run_id) is not int or run_id <= 0:
-                raise Fail("dispatch did not return a review run ID")
-            handle.write(str(run_id))
-            handle.flush()
-    return wait_for_review(args, repo, run_id)
-
-
-def wait_for_review(args, repo, run_id):
-    if type(run_id) is not int or run_id <= 0:
-        raise Fail("GitHub returned no valid review run ID")
-    say(f"waiting for OpenAI review run {run_id} of {args.sha[:12]}")
-    run(
-        [
-            *mise_run("gh:watch-run"),
-            "--repo",
-            repo["name"],
-            "--run-id",
-            str(run_id),
-            "--no-exit-status",
-        ]
-    )
-    latest = gh_json(["api", f"repos/{repo['name']}/actions/runs/{run_id}"])
-    comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
-    return classify_review_run(args, repo, comments, latest)
+    return verdict
 
 
 def review_marks(args, repo, latest):
@@ -791,8 +733,19 @@ def openai_policy(args, verdict: dict) -> str:
         say(f"OpenAI review gate: {kind} ({detail})")
         return f"OpenAI review {kind}: {detail}."
     if kind == "running":
-        raise Fail(
-            f"OpenAI review is not finished ({detail}); wait for it and re-run, no override exists"
+        # Advisory: the event-driven review is still in flight and has posted
+        # nothing yet, so proceed and record the pending review in the note.
+        if args.skip_openai_review:
+            say(
+                f"OpenAI review gate: {kind} ({detail}) SKIPPED by --skip-openai-review"
+            )
+            return f"OpenAI review {kind} ({detail}) skipped by --skip-openai-review: {reason}."
+        say(
+            f"OpenAI review gate: {kind} ({detail}); advisory review not yet posted, proceeding"
+        )
+        return (
+            f"OpenAI review {kind} ({detail}); advisory review not yet posted, "
+            "proceeded without it."
         )
     if kind in ("blocking", "untriaged"):
         if args.allow_openai_findings:
@@ -807,14 +760,18 @@ def openai_policy(args, verdict: dict) -> str:
             f"OpenAI review {kind}: {detail}{suffix}. Fix or reject each with evidence, or pass "
             f'--allow-openai-findings --openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
         )
-    # failed or missing
+    # failed or missing: no review was posted for this head. Advisory
+    # proceeds with a note (the event-driven run may still land; a manual
+    # dispatch remains available via gh:dispatch), never a silent drop.
     if args.skip_openai_review:
         say(f"OpenAI review gate: {kind} ({detail}) SKIPPED by --skip-openai-review")
         return f"OpenAI review {kind} ({detail}) skipped by --skip-openai-review: {reason}."
-    raise Fail(
-        f"OpenAI review {kind}: {detail}. Dispatch it with `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow "
-        f"{OPENAI_WORKFLOW} -f pr_number={args.pr} -f expected_head={args.sha}`, or pass --skip-openai-review "
-        f'--openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
+    say(
+        f"OpenAI review gate: {kind} ({detail}); advisory review not yet posted, proceeding"
+    )
+    return (
+        f"OpenAI review {kind} ({detail}); advisory review not yet posted, "
+        "proceeded without it."
     )
 
 

@@ -32,14 +32,18 @@ def test_hk_runs_the_only_full_suite_in_ci(workflow):
     assert not any("mise run py:test" in line for line in commands)
 
 
-def test_openai_review_runs_on_transition_from_draft():
+def test_openai_review_runs_on_pull_request_events():
+    # Event-driven like the bot reviews: every new head (synchronize included)
+    # reviews in parallel with CI; workflow_dispatch stays the manual hatch.
     config = yaml.safe_load(
         (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
     )
     assert set(config[True]) == {"pull_request_target", "workflow_dispatch"}
     assert set(config[True]["pull_request_target"]["types"]) == {
         "opened",
+        "synchronize",
         "ready_for_review",
+        "reopened",
     }
     assert "!github.event.pull_request.draft" in config["jobs"]["review"]["if"]
 
