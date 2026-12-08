@@ -591,9 +591,10 @@ def declared_timers() -> dict[str, str]:
     for name, body in units.items():
         if not name.endswith("-timer"):
             continue
-        if not (isinstance(body, dict) and isinstance(body.get("unit"), str)):
+        unit = body.get("unit") if isinstance(body, dict) else None
+        if not (isinstance(unit, str) and unit.strip()):
             raise ValueError(f"declared timer {name} has no `unit` to start")
-        timers[f"{UNIT_PREFIX}{name}.timer"] = f"{UNIT_PREFIX}{body['unit']}.service"
+        timers[f"{UNIT_PREFIX}{name}.timer"] = f"{UNIT_PREFIX}{unit.strip()}.service"
     if not timers:
         raise ValueError("config.pc.toml declares no systemd user timers")
     return timers
@@ -622,7 +623,17 @@ def unit_facts(unit: str, *props: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
 
 
-_SPAN_UNITS = {"d": 86400.0, "h": 3600.0, "min": 60.0, "s": 1.0, "ms": 1e-3, "us": 1e-6}
+_SPAN_UNITS = {
+    "y": 31557600.0,
+    "month": 2629800.0,
+    "w": 604800.0,
+    "d": 86400.0,
+    "h": 3600.0,
+    "min": 60.0,
+    "s": 1.0,
+    "ms": 1e-3,
+    "us": 1e-6,
+}
 
 
 def timer_next_elapse(facts: dict[str, str], now: float, mono: float) -> float | None:
@@ -631,14 +642,15 @@ def timer_next_elapse(facts: dict[str, str], now: float, mono: float) -> float |
     NextElapseUSecRealtime is an `@epoch` stamp (calendar timers, `--timestamp=unix`); NextElapseUSecMonotonic is
     a systemd span since boot (`1d 28min 37.08s`, `infinity` or `0` when unset).
     """
+    candidates: list[float] = []
     real = facts.get("NextElapseUSecRealtime", "")
     if real.startswith("@") and real[1:].isdigit() and int(real[1:]) > 0:
-        return int(real[1:]) - now
+        candidates.append(int(real[1:]) - now)
     span = facts.get("NextElapseUSecMonotonic", "")
-    parts = re.findall(r"(\d+(?:\.\d+)?)(d|h|min|ms|us|s)(?![a-z])", span)
+    parts = re.findall(r"(\d+(?:\.\d+)?)(y|month|w|d|h|min|ms|us|s)(?![a-z])", span)
     if parts and "".join(n + u for n, u in parts) == span.replace(" ", ""):
-        return sum(float(n) * _SPAN_UNITS[u] for n, u in parts) - mono
-    return None
+        candidates.append(sum(float(n) * _SPAN_UNITS[u] for n, u in parts) - mono)
+    return min(candidates) if candidates else None
 
 
 def timer_health() -> str:
@@ -673,9 +685,9 @@ def timer_health() -> str:
             # Never fired since the manager started: fine while a next elapse is still ahead (a calendar timer
             # waiting for its window), red only when nothing is scheduled or the elapse is overdue past the grace.
             mono = time.clock_gettime(time.CLOCK_MONOTONIC)
-            active_s = (
-                mono - int(timer_facts.get("ActiveEnterTimestampMonotonic") or 0) / 1e6
-            )
+            raw_enter = timer_facts.get("ActiveEnterTimestampMonotonic", "")
+            enter_s = int(raw_enter) / 1e6 if raw_enter.isdigit() else 0.0
+            active_s = mono - enter_s
             ahead = timer_next_elapse(timer_facts, time.time(), mono)
             if active_s > NEVER_FIRED_GRACE_S and (
                 ahead is None or ahead < -NEVER_FIRED_GRACE_S
@@ -694,17 +706,43 @@ def timer_health() -> str:
     limit = 2 * lease_refresh_seconds()
     now = time.time()
     leases = 0
-    for guest in sorted(AGENT_SECRETS_STATE.glob("*/repo")):
-        token = guest.parent / "gh-token"
+    try:
+        try:
+            AGENT_SECRETS_STATE.stat()
+            entries = sorted(AGENT_SECRETS_STATE.iterdir())
+        except FileNotFoundError:
+            entries = []
+    except OSError as error:
+        problems.append(f"cannot read guest registrations ({type(error).__name__})")
+        entries = []
+    for reg in entries:
+        if reg.name.startswith("."):
+            continue
+        try:
+            if not S_ISDIR(reg.lstat().st_mode):
+                continue
+            (reg / "repo").stat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            problems.append(
+                f"{reg.name}: cannot read guest registration ({type(error).__name__})"
+            )
+            continue
         leases += 1
         try:
-            age = now - token.stat().st_mtime
-        except OSError:
-            problems.append(f"{guest.parent.name}: no gh-token lease")
+            age = now - (reg / "gh-token").stat().st_mtime
+        except FileNotFoundError:
+            problems.append(f"{reg.name}: no gh-token lease")
+            continue
+        except OSError as error:
+            problems.append(
+                f"{reg.name}: cannot read gh-token lease ({type(error).__name__})"
+            )
             continue
         if age > limit:
             problems.append(
-                f"{guest.parent.name}: lease is {int(age) // 60} min old (limit {limit // 60}, 2x the {limit // 120} min refresh)"
+                f"{reg.name}: lease is {int(age) // 60} min old (limit {limit // 60}, 2x the {limit // 120} min refresh)"
             )
     if problems:
         raise ValueError("; ".join(problems))

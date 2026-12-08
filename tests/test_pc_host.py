@@ -1627,8 +1627,25 @@ def test_timer_next_elapse_parses_systemd_values(pc_stack_doctor: ModuleType) ->
     assert f(
         {"NextElapseUSecMonotonic": "1d 28min 37.086995s"}, 0.0, 0.0
     ) == pytest.approx(86400 + 28 * 60 + 37.086995)
+    assert f({"NextElapseUSecMonotonic": "1w 3d"}, 0.0, 0.0) == pytest.approx(
+        10 * 86400.0
+    )
+    assert f({"NextElapseUSecMonotonic": "1month 2w"}, 0.0, 0.0) == pytest.approx(
+        2629800.0 + 2 * 604800.0
+    )
+    assert f({"NextElapseUSecMonotonic": "1y 1month"}, 0.0, 0.0) == pytest.approx(
+        31557600.0 + 2629800.0
+    )
     assert f({"NextElapseUSecMonotonic": "269.106ms"}, 0.0, 0.0) == pytest.approx(
         0.269106
+    )
+    assert (
+        f(
+            {"NextElapseUSecRealtime": "@2000", "NextElapseUSecMonotonic": "50s"},
+            1000.0,
+            0.0,
+        )
+        == 50.0
     )
     for junk in ("", "0", "infinity", "soon", "5 parsecs"):
         assert f({"NextElapseUSecMonotonic": junk}, 0.0, 0.0) is None
@@ -1651,12 +1668,67 @@ def test_timer_health_flags_an_unreadable_manager_and_bad_declarations(
     )
     with pytest.raises(ValueError, match="oops-timer has no `unit`"):
         pc_stack_doctor.timer_health()
+    cfg.write_text(
+        '[bootstrap.linux.systemd.units.oops-timer]\nunit = "   "\non_unit_active_sec = "1h"\n'
+    )
+    with pytest.raises(ValueError, match="oops-timer has no `unit`"):
+        pc_stack_doctor.timer_health()
     cfg.write_text('bootstrap = "oops"\n')
     with pytest.raises(ValueError, match="`bootstrap` is not a table"):
         pc_stack_doctor.timer_health()
     cfg.write_text("")
     with pytest.raises(ValueError, match="declares no systemd user timers"):
         pc_stack_doctor.timer_health()
+
+
+def test_timer_health_ignores_pending_and_symlinks_and_flags_missing_token(
+    pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
+    state = pc_stack_doctor.AGENT_SECRETS_STATE
+    pending = state / ".register.pending"
+    pending.mkdir()
+    (pending / "repo").write_text("ray-manaloto/x\n")
+    (state / "link-guest").symlink_to(state / "proj-a")
+    message = pc_stack_doctor.timer_health()
+    assert "2 guest leases are within 60 min" in message
+
+    (state / "proj-a" / "gh-token").unlink()
+    with pytest.raises(ValueError, match="proj-a: no gh-token lease"):
+        pc_stack_doctor.timer_health()
+
+    monkeypatch.setattr(
+        pc_stack_doctor, "AGENT_SECRETS_STATE", tmp_path / "no-such-state"
+    )
+    assert "0 guest leases are within 60 min" in pc_stack_doctor.timer_health()
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a mode-0 directory, so nothing is unreadable"
+)
+@pytest.mark.parametrize("locked", ["root", "guest"])
+def test_timer_health_flags_unreadable_registration_dirs(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    locked: str,
+) -> None:
+    _timer_fixture(pc_stack_doctor, monkeypatch, tmp_path, failed=set(), lease_age_s=60)
+    state = pc_stack_doctor.AGENT_SECRETS_STATE
+    target = state if locked == "root" else state / "proj-a"
+    target.chmod(0)
+    try:
+        with pytest.raises(
+            ValueError,
+            match=(
+                "cannot read guest registrations"
+                if locked == "root"
+                else "proj-a: cannot read guest registration"
+            ),
+        ):
+            pc_stack_doctor.timer_health()
+    finally:
+        target.chmod(0o700)
 
 
 def test_doctor_rejects_cdi_proc_params_hook(
