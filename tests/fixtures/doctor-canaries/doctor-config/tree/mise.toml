@@ -1,0 +1,5 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.bogus-unledgered]
+description = "Known-bad fixture: declared but absent from the severity ledger"
+run = "true"

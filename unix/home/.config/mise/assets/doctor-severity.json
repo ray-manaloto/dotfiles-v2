@@ -1,0 +1,551 @@
+{
+  "version": 1,
+  "checks": {
+    "actions-audit": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "agent-send": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agent-tab-health": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agents-config-links": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agentsview-pc-only": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-code-review-guard": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-hc-send-guard": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-history-fallback": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-interactive-questions": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-learn-heal": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-pwf-guard": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-rc-health": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "agy-skill-cutoff": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "api-spend": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "apt-mirror-pin": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "apt-snapshot-age": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "board-pc-only": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "ci-image-warnings": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "claude-model-routing": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "claude-permission-drift": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "claude-ship-env": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "claude-where-line": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "codebase-memory-mcp-hook-bin": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "codex-catalog-cache": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "codex-catalog-warmer": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "codex-daemon-guest": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "codex-hook-trust": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "codex-managed-config": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "codex-marketplaces": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "config-hygiene": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "container-apt-pins": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "container-sync-allow": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "cpp-ready-table": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "cpp26-core": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "decisions-log": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "deps-audit-offline": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "disk-host": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "disk-pressure": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "dockerignore-secret-guard": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "doctor-config": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "drive-quota": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "env-policy-language": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "fleet-drift": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "foreign-agent-hooks": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "gh-env-token": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "gh-extensions": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "gh-hosts-file": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "gh-keyring": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "gh-scopes": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "gh-ssh": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "git-index-locks": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "guest-tailscale-ports": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "harness-trust": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "herdr-app-bundle": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "herdr-roll": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "heredoc-script-hint": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "hk-validate": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "host-dns": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "host-gemini-sync": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "host-hygiene": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "host-load": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "host-option-a": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "hub-managed-paths": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "image-build-cache": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "jouet-rules": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "landed-plan-open-phases": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "lockstep-sync": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "main-checkout-on-main": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "main-checkout-plan-pin": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "mcp-policy": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-binary-integrity": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-doctor-clean": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-fallback-dir": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-lock-fresh": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-lock-integrity": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-outdated-coverage": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-task-validate": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "mise-version-parity": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "native-harnesses": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "native-status-coverage": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "no-project-tools": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "no-repo-skills": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "packslip-mise-pin": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "pc-hub-config": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "pc-updates-current": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "pitchfork-config": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "plugin-drift": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "plugin-load-health": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "port-ledger": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "post-task-learn": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "project-harness-overrides": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "pwf-root-mode": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "pwf-worktree-plan": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "py-deps-fresh": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "python-ca-bundle": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "research-workflows": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "reviewer-plugins": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "reviewer-plugins-auth": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "roadmap-drift": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "schema-contract-check": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "schema-first-ast": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "ship-protocol": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "skills-6harness-parity": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "stale-workaround": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "usage-lint": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "uv-env-integrity": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "vercel-board-config": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    },
+    "worktree-stale": {
+      "level": "warn",
+      "expiry": "2027-06-08",
+      "d_id": "D126"
+    },
+    "zcode-config": {
+      "level": "fail",
+      "expiry": "2028-12-31",
+      "d_id": "D126"
+    }
+  },
+  "bypass": {}
+}

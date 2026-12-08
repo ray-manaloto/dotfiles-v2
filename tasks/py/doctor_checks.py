@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import cmp_to_key
 from pathlib import Path, PurePosixPath
 from pprint import pformat
@@ -230,6 +230,127 @@ def _normalize_registry_entries(
                 reg_map.setdefault(backend_norm, (short, backends))
             short_to_backends.setdefault(short.lower(), backends)
     return reg_map, short_to_backends
+
+
+DOCTOR_SEVERITY_REL = Path("unix/home/.config/mise/assets/doctor-severity.json")
+
+
+def doctor_check_sources(repo_root: Path) -> dict[str, list[str]]:
+    """Map every declared `[doctor.checks.<name>]` to the repo files declaring it.
+
+    Scans the root mise.toml, project `mise/conf.d/**` fragments, and the global
+    config files kept in this repo (live `~/.config/mise` is the same tree applied).
+    """
+    candidates: list[Path] = [repo_root / "mise.toml"]
+    candidates += sorted((repo_root / "mise" / "conf.d").rglob("*.toml"))
+    mise_dir = repo_root / "unix/home/.config/mise"
+    if mise_dir.is_dir():
+        candidates += sorted(mise_dir.glob("config*.toml"))
+        candidates += sorted((mise_dir / "conf.d").rglob("*.toml"))
+    found: dict[str, list[str]] = {}
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            continue
+        checks = data.get("doctor", {}).get("checks", {})
+        if not isinstance(checks, dict):
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        for name in checks:
+            found.setdefault(str(name), []).append(rel)
+    return found
+
+
+def _ledger_expiry_errors(
+    owner: str, entry: object, today: date, *, check_level: bool = True
+) -> list[str]:
+    """Validate one ledger entry's level/expiry/d_id; `owner` prefixes messages."""
+    errors: list[str] = []
+    if not isinstance(entry, dict):
+        return [f"doctor-config: {owner}: entry must be an object"]
+    level = entry.get("level")
+    if check_level and level not in ("warn", "fail"):
+        errors.append(f"doctor-config: {owner}: level {level!r} is not warn or fail")
+    expiry = entry.get("expiry")
+    try:
+        expiry_date = datetime.strptime(str(expiry), "%Y-%m-%d").date()
+    except TypeError, ValueError:
+        errors.append(f"doctor-config: {owner}: expiry {expiry!r} is not YYYY-MM-DD")
+    else:
+        if expiry_date < today:
+            errors.append(
+                f"doctor-config: {owner}: expiry {expiry} is past; renew the ledger"
+                " entry (level reconsidered under the warn->fail staging in D126)"
+            )
+    d_id = entry.get("d_id")
+    if not isinstance(d_id, str) or not re.fullmatch(r"D[0-9]+", d_id):
+        errors.append(f"doctor-config: {owner}: d_id {d_id!r} is not a D<id>")
+    return errors
+
+
+def check_doctor_config(repo_root: Path, today: date | None = None) -> list[str]:
+    """Meta-check (D126): every declared doctor check has a severity-ledger entry.
+
+    The ledger (`doctor-severity.json`) maps check name -> {level, expiry, d_id};
+    the PR gate blocks only `status == "fail"` on `level == "fail"` entries, so the
+    ledger is the severity authority (description prose is never parsed for it).
+    Bypass entries are the only sanctioned way to silence a wedged check: they need
+    a reason, a D-id, a future expiry and `approved_by: "owner"`, and the gate
+    prints them loudly. `today` is injectable for tests.
+    """
+    if today is None:
+        today = datetime.now(UTC).date()
+    ledger_path = repo_root / DOCTOR_SEVERITY_REL
+    if not ledger_path.is_file():
+        return [f"doctor-config: missing severity ledger {DOCTOR_SEVERITY_REL}"]
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:  # fmt: skip
+        return [f"doctor-config: cannot parse {DOCTOR_SEVERITY_REL}: {exc}"]
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("checks"), dict):
+        return ["doctor-config: ledger needs a top-level checks object"]
+    entries = ledger["checks"]
+    errors: list[str] = []
+    declared = doctor_check_sources(repo_root)
+    for name in sorted(set(declared) - set(entries)):
+        where = ", ".join(declared[name])
+        errors.append(
+            f"doctor-config: {name!r} declared in {where} has no severity-ledger"
+            " entry; add {level, expiry, d_id} (new checks start warn, D126)"
+        )
+    for name in sorted(set(entries) - set(declared)):
+        errors.append(
+            f"doctor-config: ledger entry {name!r} names no declared"
+            " [doctor.checks.*]; remove it or declare the check"
+        )
+    for name in sorted(entries):
+        errors.extend(_ledger_expiry_errors(name, entries[name], today))
+    bypass = ledger.get("bypass", {})
+    if not isinstance(bypass, dict):
+        errors.append("doctor-config: bypass must be an object")
+    else:
+        for name in sorted(bypass):
+            entry = bypass[name]
+            errors.extend(
+                _ledger_expiry_errors(f"bypass {name}", entry, today, check_level=False)
+            )
+            if name not in declared:
+                errors.append(f"doctor-config: bypass {name!r} names no declared check")
+            if not isinstance(entry, dict):
+                continue
+            if not str(entry.get("reason") or "").strip():
+                errors.append(
+                    f"doctor-config: bypass {name!r} needs a non-empty reason"
+                )
+            if entry.get("approved_by") != "owner":
+                errors.append(
+                    f'doctor-config: bypass {name!r} needs approved_by "owner"'
+                    " (a bypass is an owner decision, never silent)"
+                )
+    return errors
 
 
 def check_mise_lock_integrity(repo_root: Path) -> list[str]:
@@ -10197,6 +10318,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("no-project-tools")
+    sub.add_parser("doctor-config")
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
     sub.add_parser("mise-lock-fresh")
@@ -10285,6 +10407,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if args.cmd == "doctor-config":
+        return _report(
+            "doctor-config",
+            check_doctor_config(repo_root),
+            "every declared doctor check has a current severity-ledger entry",
+        )
     if args.cmd == "no-project-tools":
         return _report(
             "no-project-tools",

@@ -464,6 +464,21 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("docs/decisions/**", "tasks/py/decisions_log_check.py")
     check = "python3 -I -B tasks/py/decisions_log_check.py"
   }
+  // D126 severity ledger: every declared [doctor.checks.*] (root, conf.d, global
+  // configs) needs a current doctor-severity.json entry; the same logic is the
+  // doctor-config doctor check. Whole-tree at push: runs in pre-push.
+  ["doctor-config"] = new Step {
+    glob =
+      List(
+        "mise.toml",
+        "mise/conf.d/**/*.toml",
+        "unix/home/.config/mise/config*.toml",
+        "unix/home/.config/mise/conf.d/**/*.toml",
+        "unix/home/.config/mise/assets/doctor-severity.json",
+        "tasks/py/doctor_checks.py",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py doctor-config"
+  }
   // A failed secret/auth lookup swallowed by `|| true` inside `x="$(...)"` becomes an empty value and a
   // guard lets the write through (#219). shellcheck has no check for it. Covers `$(...)` only (not backticks or
   // `| head` masking) in task scripts, *.sh, bin/skill scripts, docker/ and workflow files. Allow with `lookup-ok: <reason>`.
@@ -921,6 +936,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
   ["sanctioned-pinned-mise"] = fastSteps["sanctioned-pinned-mise"]
   ["decisions-log"] = fastSteps["decisions-log"]
+  ["doctor-config"] = fastSteps["doctor-config"]
   ["isolated-import-lint"] = fastSteps["isolated-import-lint"]
   ["reviewer-plugins-declared"] = fastSteps["reviewer-plugins-declared"]
   ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
