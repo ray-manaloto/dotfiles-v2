@@ -2,6 +2,11 @@
 
 lockfile_version = 5
 
+[[tools."cargo:firecrawl-local"]]
+version = "0.1.1"
+backend = "cargo:firecrawl-local"
+specifiers = ["0.1.1"]
+
 [[tools.ollama]]
 version = "0.40.21"
 backend = "aqua:ollama/ollama"
@@ -24,3 +29,8 @@ checksum = "sha256:f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c01
 checksum_source = "mise-versions"
 url = "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-darwin.tgz"
 url_api = "https://api.github.com/repos/ollama/ollama/releases/assets/830550182"
+
+[[tools.rust]]
+version = "1.100.1"
+backend = "core:rust"
+specifiers = ["1.100.1"]

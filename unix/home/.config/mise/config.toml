@@ -737,6 +737,7 @@ disable_tools = [
 dotfiles.root = "{{ config_source | canonicalize | dirname }}/../.."
 download_cache_max_size = "10GiB"
 enable_backends = [
+  "cargo",
   "core",
   "aqua",
   "github",

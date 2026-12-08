@@ -9,6 +9,12 @@ upgrade.prune_after = "24h"
 [tools]
 ollama = "0.40.21"
 
+# Firecrawl Local (docs/firecrawl-local.md): the Rust binary from crates.io, built with the
+# cargo backend. rust is declared beside it because mise installs it before cargo tools
+# (mise.jdx.dev/dev-tools/backends/cargo.html); the source build needs the cc already on pc.
+"cargo:firecrawl-local" = { version = "0.1.1", minimum_release_age = "0s" }
+rust = { version = "1.100.1", minimum_release_age = "0s" }
+
 [bootstrap.packages]
 "pacman:zsh" = "latest"
 "pacman:lm_sensors" = "latest"
@@ -486,6 +492,36 @@ on_boot_sec = "20min"
 on_unit_active_sec = "1d"
 unit = "harness-upgrade"
 
+# Firecrawl Local (docs/firecrawl-local.md): `firecrawl-local serve` answers the Firecrawl v2 API
+# (scrape/crawl/map + GET /health) on loopback; crawl/batch jobs live in memory. The port appears
+# in the serve exec, the health probe and the OpenCode MCP env; tests/test_firecrawl_local.py
+# keeps the three in step. FIRECRAWL_CLOUD=off keeps every request on this machine (no cloud
+# hand-off for search or blocked pages); cloud search stays on the firecrawl CLI route.
+[bootstrap.directories."~/.local/state/firecrawl-local"]
+os = "linux"
+mode = "0700"
+
+[bootstrap.linux.systemd.units.firecrawl-local]
+description = "Firecrawl Local v2 API on loopback (firecrawl-local serve)"
+type = "simple"
+exec_start = "~/.local/share/mise/shims/firecrawl-local serve --host 127.0.0.1 --port 3002"
+restart = "on-failure"
+restart_sec = "5s"
+working_directory = "~"
+environment = { PATH = "%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin", FIRECRAWL_CLOUD = "off", FIRECRAWL_LOCAL_HOME = "%h/.local/state/firecrawl-local" }
+
+[bootstrap.linux.systemd.units.firecrawl-local-health]
+description = "Check the Firecrawl Local health endpoint (curl /health)"
+type = "oneshot"
+exec_start = "/usr/bin/curl --fail --silent --show-error --max-time 5 http://127.0.0.1:3002/health"
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.firecrawl-local-health-timer]
+description = "Check Firecrawl Local health every 5 minutes"
+on_boot_sec = "2min"
+on_unit_inactive_sec = "5min"
+unit = "firecrawl-local-health"
 
 [dotfiles]
 "~/.bashrc/dotfiles-v2" = { line = '[ -r "${HOME}/.config/dotfiles-v2/pc-env.sh" ] && . "${HOME}/.config/dotfiles-v2/pc-env.sh"', position = "prepend" }
