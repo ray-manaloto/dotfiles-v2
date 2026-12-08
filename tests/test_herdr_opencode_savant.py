@@ -187,6 +187,8 @@ def test_ensure_reuses_matching_readonly_tab_without_spawning(tmp_path: Path) ->
                 ),
                 "",
             )
+        if argv == ["herdr-app", "ls"]:
+            return 0, json.dumps({"spaces": []}), ""
         if argv == ["hc", "get", "t4g7", "--json"]:
             return (
                 0,
@@ -209,7 +211,7 @@ def test_ensure_reuses_matching_readonly_tab_without_spawning(tmp_path: Path) ->
     assert info["status"] == "existing"
     assert info["terminal"] == "t4g7"
     assert info["tab"] == "tb44"
-    assert len(calls) == 3
+    assert len(calls) == 4
 
 
 def test_ensure_rejects_same_name_tab_in_wrong_agent_mode(tmp_path: Path) -> None:
@@ -235,6 +237,8 @@ def test_ensure_rejects_same_name_tab_in_wrong_agent_mode(tmp_path: Path) -> Non
                 ),
                 "",
             )
+        if argv == ["herdr-app", "ls"]:
+            return 0, json.dumps({"spaces": []}), ""
         if argv == ["hc", "get", "t4g6", "--json"]:
             return (
                 0,
@@ -394,6 +398,8 @@ def test_ensure_fails_closed_on_degraded_hc_get_and_tab_new(tmp_path: Path) -> N
                 ),
                 "",
             )
+        if argv == ["herdr-app", "ls"]:
+            return 0, json.dumps({"spaces": []}), ""
         if argv == ["hc", "get", "t4g7", "--json"]:
             return 1, "", "daemon timeout"
         raise AssertionError(f"unexpected command: {argv}")
@@ -606,6 +612,75 @@ def test_ensure_prefers_folder_space_and_skips_other_space_wrong_mode(
     assert info["terminal"] == "t101"
 
 
+def test_ensure_does_not_reuse_same_cwd_tab_from_another_space(tmp_path: Path) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_other",
+                                "state": "live",
+                                "where": "repo / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {"id": "spc_b", "machine": None, "folder": str(repo)},
+                            {"id": "spc_a", "machine": None, "folder": str(repo)},
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t_other", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "address": "t_other",
+                        "labels": {"herdr.space": "spc_a", "herdr.tab": "tb_a"},
+                        "foreground": {
+                            "cwd": str(repo),
+                            "argv": launch.build_launch_argv(),
+                        },
+                    }
+                ),
+                "",
+            )
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            assert "spc_b" in argv
+            return (
+                0,
+                json.dumps({"space": "spc_b", "tab": "tb_b", "terminal": "t_new"}),
+                "",
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(folder=repo, runner=runner, home=home, env={})
+    assert rc == 0
+    assert info["status"] == "launched"
+    assert info["space"] == "spc_b"
+    assert info["terminal"] == "t_new"
+
+
 def test_ensure_fails_closed_on_missing_terminals_and_missing_cwd(
     tmp_path: Path,
 ) -> None:
@@ -646,6 +721,8 @@ def test_ensure_fails_closed_on_missing_terminals_and_missing_cwd(
                 "",
             )
             if argv == ["hc", "ls", "--json"]
+            else (0, json.dumps({"spaces": []}), "")
+            if argv == ["herdr-app", "ls"]
             else (
                 0,
                 json.dumps(
@@ -967,6 +1044,8 @@ def test_ensure_fails_closed_when_foreground_metadata_missing_despite_startup_fi
                     ),
                     "",
                 )
+            if argv == ["herdr-app", "ls"]:
+                return 0, json.dumps({"spaces": []}), ""
             if argv == ["hc", "get", "t_stale", "--json"]:
                 return 0, json.dumps(expected_payload), ""
             raise AssertionError(f"unexpected command: {argv}")

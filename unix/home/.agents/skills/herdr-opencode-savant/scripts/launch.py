@@ -362,13 +362,15 @@ def ensure_tab(
 
         space_id: str | None = None
         space_checked = False
-        if not hc_bg and len(local_terms) > 1:
+        if not hc_bg:
             has_named = [
                 t
                 for t in local_terms
                 if tab_name_from_where(t.get("where")) == name or t.get("name") == name
             ]
-            if len(has_named) > 1:
+            if has_named:
+                # Resolve the requested space before reuse checks so a same-named
+                # tab in another space (even with a matching cwd) is never reused.
                 space_id = _lookup_space_id()
                 space_checked = True
 
