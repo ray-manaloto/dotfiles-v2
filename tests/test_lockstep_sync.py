@@ -2049,19 +2049,26 @@ def test_stop_leaf_groups_defers_rather_than_drops_sigterm(
         ],
         start_new_session=True,
     )
-    received: list[int] = []
+    events: list[tuple[int, int | None]] = []
+    main_tid = threading.get_ident()
     prev = signal.getsignal(signal.SIGTERM)
     timer: threading.Timer | None = None
     try:
         _wait_for(ready)
-        signal.signal(signal.SIGTERM, lambda signum, _frame: received.append(signum))
-        timer = threading.Timer(0.05, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        signal.signal(
+            signal.SIGTERM, lambda signum, _frame: events.append((signum, leaf.poll()))
+        )
+        timer = threading.Timer(
+            0.08, lambda: signal.pthread_kill(main_tid, signal.SIGTERM)
+        )
         timer.start()
         mod._stop_leaf_groups([leaf])
         deadline = time.monotonic() + 1.0
-        while not received and time.monotonic() < deadline:
+        while not events and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert received == [signal.SIGTERM]
+        assert len(events) == 1
+        assert events[0][0] == signal.SIGTERM
+        assert events[0][1] is not None
     finally:
         if timer is not None:
             timer.join(timeout=5)
