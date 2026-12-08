@@ -247,7 +247,9 @@ def test_refuses_when_a_tab_already_sits_in_the_worktree_by_foreground_cwd(
     _refusal(_check(world, space="spc1"), "already sits in")
 
 
-def test_refuses_at_the_agent_tab_cap_and_lists_the_counted_tabs(world: dict) -> None:
+def test_busy_count_at_the_old_cap_warns_but_does_not_refuse(world: dict) -> None:
+    # Resource-bound admission replaced the hard cap: six busy tabs under low pressure admit, with a
+    # soft warning naming the counted tabs (the done tab is not counted).
     for i in range(5):
         world["terminals"].append(
             {
@@ -258,6 +260,7 @@ def test_refuses_at_the_agent_tab_cap_and_lists_the_counted_tabs(world: dict) ->
                 "where": f"sp / c{i}",
             }
         )
+        world["details"][f"c{i}"] = {"foreground": {"cwd": str(world["main"])}}
     world["terminals"].append(
         {
             "address": "d",
@@ -267,13 +270,18 @@ def test_refuses_at_the_agent_tab_cap_and_lists_the_counted_tabs(world: dict) ->
             "where": "sp / d",
         }
     )
+    world["details"]["d"] = {"foreground": {"cwd": str(world["main"])}}
     plan = _check(world, space="spc1")
-    _refusal(plan, "cap 5 reached")
-    counted = next(r for r in plan.reasons if "cap 5" in r)
+    assert plan.reasons == [], plan.reasons
     assert (
-        "c0 (c0, idle)" in counted
-        and "sp / d" not in counted
-        and " d (d," not in counted
+        len(plan.busy_tabs) == 6
+    )  # the shepherd tab plus five codex; the done tab is excluded
+    warning = next(w for w in plan.warnings if "soft-warn" in w)
+    assert "6 busy agent tabs" in warning
+    assert (
+        "c0 (c0, idle)" in warning
+        and "sp / d" not in warning
+        and " d (d," not in warning
     )
 
 
@@ -318,6 +326,146 @@ def test_refuses_when_the_gate_slots_do_not_admit_work(
 
 def test_refuses_under_high_load(world: dict) -> None:
     _refusal(_check(world, space="spc1", load=40.0, cores=8), "exceeds 2x 8 cores")
+
+
+# --- resource-bound admission (resource_admission; fixtures only, never the real host signals) ----------------------
+
+
+def test_resource_admission_admits_under_low_pressure() -> None:
+    refusals, warnings = al.resource_admission(
+        3,
+        load=1.0,
+        cores=8,
+        signals={
+            "psi_cpu": 10.0,
+            "psi_mem": 5.0,
+            "mem_level": 1.0,
+            "cpu_available": 80.0,
+            "disk_percent": 50.0,
+        },
+    )
+    assert refusals == [] and warnings == []
+
+
+@pytest.mark.parametrize(
+    ("signals", "load", "needle"),
+    [
+        ({"psi_mem": 25.0}, 1.0, "mem-psi 25.0%"),
+        ({"mem_level": 4.0}, 1.0, "memory pressure level 4"),
+        ({"psi_cpu": 90.0}, 1.0, "psi-cpu 90.0%"),
+        ({"cpu_available": 7.9}, 1.0, "idle+nice 7.9%"),
+        ({"disk_percent": 95.0}, 1.0, "disk 95% used"),
+        ({}, 17.0, "exceeds 2x 8 cores"),
+        ({}, None, "load average unavailable"),
+    ],
+)
+def test_resource_admission_refuses_naming_the_metric_under_high_pressure(
+    signals: dict, load: float | None, needle: str
+) -> None:
+    refusals, _ = al.resource_admission(1, load=load, cores=8, signals=signals)
+    assert any(needle in r for r in refusals), refusals
+
+
+def test_resource_admission_floor_admits_the_first_tab_under_pressure() -> None:
+    refusals, warnings = al.resource_admission(
+        0,
+        load=40.0,
+        cores=8,
+        signals={"psi_mem": 99.0, "mem_level": 4.0, "cpu_available": 1.0},
+    )
+    assert refusals == []
+    assert any("safety floor admits the first tab" in w for w in warnings)
+    assert any("mem-psi 99.0%" in w for w in warnings)
+
+
+def test_resource_admission_floor_never_admits_onto_a_full_disk() -> None:
+    refusals, _ = al.resource_admission(
+        0, load=1.0, cores=8, signals={"disk_percent": 99.0}
+    )
+    assert any("disk 99% used" in r for r in refusals)
+    refusals, _ = al.resource_admission(
+        0,
+        load=1.0,
+        cores=8,
+        gate_pressure_reason="gate slots do not admit work (admission: DISK FULL)",
+    )
+    assert any("DISK FULL" in r for r in refusals)
+
+
+def test_resource_admission_uses_the_gate_reason_when_no_metric_names_it() -> None:
+    reason = "gate slots do not admit work (admission: cpu pressure)"
+    refusals, _ = al.resource_admission(
+        1, load=1.0, cores=8, gate_pressure_reason=reason
+    )
+    assert refusals == [reason]
+    refusals, warnings = al.resource_admission(
+        0, load=1.0, cores=8, gate_pressure_reason=reason
+    )
+    assert refusals == [] and any("safety floor" in w for w in warnings)
+
+
+def test_resource_admission_soft_warn_count_is_configurable() -> None:
+    _, warnings = al.resource_admission(
+        9, load=1.0, cores=8, busy_tabs=["a"], soft_warn_tabs=0
+    )
+    assert warnings == []
+    _, warnings = al.resource_admission(
+        2, load=1.0, cores=8, busy_tabs=["a", "b"], soft_warn_tabs=2
+    )
+    assert any("soft-warn count 2" in w and "a" in w for w in warnings)
+
+
+def test_parse_gate_signals_reads_the_status_line() -> None:
+    text = (
+        "slots dir: /x (load 3.5 (0.4/core, advisory), cpu idle+nice 12.5%, cpu-psi 80.0%, "
+        "mem-psi 20.0%, mem-pressure-level 2; disk / 50% used (fail at 95%); admission: open; 3 lanes)\n"
+    )
+    assert al.parse_gate_signals(text) == {
+        "load": 3.5,
+        "cpu_available": 12.5,
+        "psi_cpu": 80.0,
+        "psi_mem": 20.0,
+        "mem_level": 2.0,
+        "disk_percent": 50.0,
+    }
+    assert al.parse_gate_signals("unrecognised\n") == {}
+
+
+def test_check_refuses_under_injected_high_signals(world: dict) -> None:
+    plan = _check(world, space="spc1", signals={"psi_mem": 30.0, "mem_level": 4.0})
+    _refusal(plan, "mem-psi 30.0%")
+    _refusal(plan, "memory pressure level 4")
+
+
+def test_check_reads_high_signals_from_the_gate_status_line(world: dict) -> None:
+    world["gate"] = GATE_OPEN.replace("cpu idle+nice 90%", "cpu idle+nice 3%")
+    _refusal(_check(world, space="spc1"), "idle+nice 3.0%")
+
+
+def test_check_floor_admits_the_first_tab_under_pressure(world: dict) -> None:
+    # Only the shell tab remains busy-counted as zero; extreme injected pressure warns, never refuses.
+    world["terminals"] = [t for t in world["terminals"] if t["address"] == "t2"]
+    plan = _check(world, space="spc1", load=40.0, cores=8, signals={"psi_mem": 99.0})
+    assert plan.reasons == [], plan.reasons
+    assert any("safety floor" in w for w in plan.warnings)
+
+
+# altitude-ok: parity pin against gate_slot, the threshold owner; logic drift, not a repo fact copy
+def test_admission_thresholds_match_gate_slot_constants() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gate_slot", REPO / "tasks/py/gate_slot.py"
+    )
+    assert spec is not None and spec.loader is not None
+    gate_slot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate_slot)
+    assert al.PSI_CPU_MAX == gate_slot.PSI_CPU_MAX
+    assert al.PSI_MEM_MAX == gate_slot.PSI_MEM_MAX
+    assert al.MEM_LEVEL_MAX == gate_slot.MEM_LEVEL_MAX
+    assert gate_slot.disk_fail_percent() == al.DISK_FAIL_PERCENT
+    # gate_slot's CPU-available minimum is the blocked_reason default (gate_slot.py:351), not a constant.
+    assert al.CPU_AVAILABLE_MIN == 8.0
 
 
 @pytest.mark.parametrize("mode", ["bypassPermissions", "dontAsk", "", "yolo"])
@@ -392,6 +540,7 @@ def test_launch_verifies_foreground_cwd_and_logs_the_record(
     )
     assert record["verified"] is True and record["settings_unchanged"] is True
     assert len(record["prompt_sha256"]) == 64 and record["session_name"] == "demo"
+    assert record["busy_agent_tabs"] and record["admission_warnings"] == []
 
 
 def test_launch_fails_when_the_tab_is_not_in_the_worktree(
