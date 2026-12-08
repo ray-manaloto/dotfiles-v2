@@ -55,6 +55,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1252,6 +1253,172 @@ def _release_run_lock(owned_fd: int, root: Path, ref: str) -> None:
         os.close(owned_fd)
 
 
+# Targets whose cpp:smoke receipt `ready:table` keeps (the Mac host, the VM, the singleton container).
+SMOKE_RECEIPT_TARGETS = ("mac", "vm", "ctr-pc")
+
+
+def venv_python(root: Path) -> Path | None:
+    """The repo venv's python (it has pydantic, which the ready:table receipt model needs), as tasks/ready/table finds it."""
+    candidates = [root / ".venv/bin/python"]
+    common = git(root, "rev-parse", "--git-common-dir")
+    if common:
+        base = Path(common) if Path(common).is_absolute() else root / common
+        candidates.append(base.resolve().parent / ".venv/bin/python")
+    return next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
+
+
+def refresh_ready_receipts(
+    root: Path, results: dict[str, dict], launch=subprocess.Popen
+) -> dict[str, str]:
+    """After a converge, refresh a synced smoke target's ready:table receipt only when its smoke inputs changed.
+
+    Advisory: a refresh that fails or times out is printed and recorded here, never a sync failure. Targets that
+    were not synced (held, failed, not requested) are skipped, so a held target stays untouched.
+    """
+    targets = [
+        name
+        for name in SMOKE_RECEIPT_TARGETS
+        if results.get(name, {}).get("status") == "ok"
+    ]
+    if not targets:
+        return {}
+    script = root / "tasks/py/ready_table.py"
+    python = venv_python(root)
+    if python is None:
+        sys.stdout.write("ready:table receipts: no .venv python; refresh skipped\n")
+        return {}
+    # target_plan() deploys mac dotfiles from the main checkout even when launched from a linked worktree.
+    top = git(root, "rev-parse", "--show-toplevel")
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    mac_root = root
+    if top and Path(top).resolve() == root.resolve() and common:
+        common_path = Path(common)
+        candidate = common_path.parent
+        if (
+            common_path.name == ".git"
+            and common_path.is_dir()
+            and candidate.resolve() != root.resolve()
+            and git(candidate, "rev-parse", "--is-inside-work-tree") == "true"
+        ):
+            mac_root = candidate
+    started: dict[str, Any] = {}
+    outcome: dict[str, str] = {}
+    undrained: list[Any] = []
+    is_main = threading.current_thread() is threading.main_thread()
+    spawning = False
+    pending_sigterm: tuple[int, Any] | None = None
+    prev_handler = signal.getsignal(signal.SIGTERM) if is_main else None
+    installed_handler = False
+
+    def _dispatch_sigterm(signum: int, frame: Any) -> None:
+        if prev_handler == signal.SIG_IGN:
+            return
+        if callable(prev_handler):
+            prev_handler(signum, frame)
+            return
+        sys.exit(143)
+
+    def _on_sigterm(signum: int, frame: Any) -> None:
+        nonlocal pending_sigterm
+        if spawning:
+            pending_sigterm = (signum, frame)
+            return
+        _dispatch_sigterm(signum, frame)
+
+    if is_main and prev_handler != signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        installed_handler = True
+
+    try:
+        for name in targets:
+            try:
+                target_root = mac_root if name == "mac" else root
+                spawning = True
+                try:
+                    proc = launch(
+                        [
+                            str(python),
+                            "-I",
+                            "-B",
+                            str(script),
+                            "table",
+                            "--root",
+                            str(target_root),
+                            "--refresh-if-changed",
+                            name,
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        start_new_session=True,
+                    )
+                    started[name] = proc
+                    undrained.append(proc)
+                finally:
+                    spawning = False
+            except OSError as error:
+                outcome[name] = f"not started ({type(error).__name__})"
+                sys.stdout.write(f"ready:table receipt {name}: {outcome[name]}\n")
+            if pending_sigterm is not None:
+                sig, frm = pending_sigterm
+                pending_sigterm = None
+                _dispatch_sigterm(sig, frm)
+        deadline = time.monotonic() + 1800.0
+        for name, proc in started.items():
+            remaining = deadline - time.monotonic()
+            already_exited = hasattr(proc, "poll") and proc.poll() is not None
+            try:
+                out, _ = proc.communicate(
+                    timeout=max(5.0, remaining)
+                    if already_exited
+                    else max(0.0, remaining)
+                )
+            except subprocess.TimeoutExpired:
+                if hasattr(proc, "pid") and hasattr(proc, "poll"):
+                    _stop_leaf_groups([proc])
+                elif hasattr(proc, "pid"):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                try:
+                    out, _ = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    out = ""
+                if proc in undrained:
+                    undrained.remove(proc)
+                outcome[name] = "timed out"
+            else:
+                if (
+                    hasattr(proc, "pid")
+                    and hasattr(proc, "poll")
+                    and _pgid_alive(proc.pid)
+                ):
+                    _stop_leaf_groups([proc])
+                if proc in undrained:
+                    undrained.remove(proc)
+                outcome[name] = f"rc {proc.returncode}"
+            lines = (out or "").strip().splitlines()
+            shown = lines if proc.returncode else lines[-1:]
+            sys.stdout.write(
+                f"ready:table receipt {name}: {outcome[name]}; {' | '.join(shown)}\n"
+            )
+    finally:
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            real_undrained = [
+                p for p in undrained if hasattr(p, "pid") and hasattr(p, "poll")
+            ]
+            if real_undrained:
+                _stop_leaf_groups(real_undrained)
+        finally:
+            if installed_handler:
+                signal.signal(signal.SIGTERM, prev_handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+    return outcome
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     root = Path(args.root)
     ref = args.ref
@@ -1476,6 +1643,8 @@ def _cmd_run_locked(
     )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
+    # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
+    refresh_ready_receipts(root, ordered)
     return 1 if receipt["status"] == "failed" else 0
 
 

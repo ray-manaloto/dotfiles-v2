@@ -2135,3 +2135,237 @@ def test_run_once_shutdown_timeout_tracks_stop_timeout_and_blocks_sigterm(
     assert waits[1] is not None and waits[1] >= 57.0
     assert signal.SIGTERM in masks[0]
     assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
+
+
+def test_sync_refreshes_ready_receipts_of_synced_smoke_targets_only(tmp_path):
+    launched: list[list[str]] = []
+
+    class Fake:
+        returncode = 0
+
+        def __init__(self, argv, **_):
+            launched.append(argv)
+
+        def communicate(self, timeout=None):
+            return "vm: smoke inputs unchanged (111111111111); receipt kept\n", ""
+
+    results = {
+        "mac": {"status": "ok"},
+        "vm": {"status": "failed"},
+        "ctr-pc": {"status": "held"},
+        "pc": {"status": "ok"},
+        "proj-x": {"status": "ok"},
+    }
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_refresh", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
+    outcome = ls.refresh_ready_receipts(tmp_path, results, launch=Fake)
+    assert outcome == {"mac": "rc 0"}
+    assert len(launched) == 1
+    assert launched[0][-2:] == ["--refresh-if-changed", "mac"]
+    assert launched[0][3].endswith("tasks/py/ready_table.py")
+
+
+def test_sync_ready_refresh_survives_a_failed_launch_and_needs_the_venv(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_refresh2", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    def boom(*a, **k):
+        raise FileNotFoundError("no python")
+
+    results = {"mac": {"status": "ok"}}
+    # without a repo venv the child would die on the pydantic import after the smoke ran: do not start it
+    assert ls.refresh_ready_receipts(tmp_path, results, launch=boom) == {}
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
+    out = ls.refresh_ready_receipts(tmp_path, results, launch=boom)
+    assert out == {"mac": "not started (FileNotFoundError)"}
+
+
+def test_sync_ready_refresh_skips_early_without_synced_smoke_targets(
+    monkeypatch, tmp_path
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_refresh3", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    monkeypatch.setattr(
+        ls, "venv_python", lambda _root: pytest.fail("must not probe venv")
+    )
+    out = ls.refresh_ready_receipts(
+        tmp_path,
+        {"pc": {"status": "ok"}, "vm": {"status": "held"}, "mac": {"status": "failed"}},
+        launch=lambda *a, **kw: pytest.fail("must not launch"),
+    )
+    assert out == {}
+
+
+def _init_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(main_repo)], check=True)
+    (main_repo / "README").write_text("hi\n")
+    subprocess.run(["git", "-C", str(main_repo), "add", "README"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(main_repo),
+            "commit",
+            "-qm",
+            "init",
+        ],
+        check=True,
+    )
+    worktree = tmp_path / "linked-wt"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(main_repo),
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-branch",
+            str(worktree),
+        ],
+        check=True,
+    )
+    return main_repo, worktree
+
+
+def test_venv_python_skips_non_executable_local_and_uses_shared_worktree_venv(
+    tmp_path: Path,
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_venv", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    main_repo, worktree = _init_repo_with_worktree(tmp_path)
+    local_py = worktree / ".venv/bin/python"
+    local_py.parent.mkdir(parents=True)
+    local_py.write_text("")
+    local_py.chmod(0o644)
+
+    shared_py = main_repo / ".venv/bin/python"
+    shared_py.parent.mkdir(parents=True)
+    shared_py.write_text("")
+    shared_py.chmod(0o755)
+
+    resolved = ls.venv_python(worktree)
+    assert resolved is not None and resolved.resolve() == shared_py.resolve()
+
+    shared_py.chmod(0o644)
+    assert ls.venv_python(worktree) is None
+
+
+def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_worktree(
+    tmp_path: Path,
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_wt_mac", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    main_repo, worktree = _init_repo_with_worktree(tmp_path)
+    shared_py = main_repo / ".venv/bin/python"
+    shared_py.parent.mkdir(parents=True)
+    shared_py.write_text("")
+    shared_py.chmod(0o755)
+
+    launched: list[list[str]] = []
+
+    class Fake:
+        returncode = 0
+
+        def __init__(self, argv, **_):
+            launched.append(argv)
+
+        def communicate(self, timeout=None):
+            return f"{launched[-1][-1]}: ok\n", ""
+
+    out = ls.refresh_ready_receipts(
+        worktree,
+        {"mac": {"status": "ok"}, "vm": {"status": "ok"}},
+        launch=Fake,
+    )
+    assert out == {"mac": "rc 0", "vm": "rc 0"}
+    by_target = {argv[-1]: argv[argv.index("--root") + 1] for argv in launched}
+    assert Path(by_target["mac"]).resolve() == main_repo.resolve()
+    assert Path(by_target["vm"]).resolve() == worktree.resolve()
+
+    launched.clear()
+    assert ls.refresh_ready_receipts(
+        main_repo, {"mac": {"status": "ok"}}, launch=Fake
+    ) == {"mac": "rc 0"}
+    assert (
+        Path(launched[0][launched[0].index("--root") + 1]).resolve()
+        == main_repo.resolve()
+    )
+
+    nested = main_repo / "nested"
+    nested.mkdir()
+    launched.clear()
+    assert ls.refresh_ready_receipts(
+        nested, {"mac": {"status": "ok"}}, launch=Fake
+    ) == {"mac": "rc 0"}
+    assert (
+        Path(launched[0][launched[0].index("--root") + 1]).resolve() == nested.resolve()
+    )
+
+    bare_dotgit = tmp_path / "bare-host/.git"
+    bare_dotgit.parent.mkdir()
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(main_repo), str(bare_dotgit)], check=True
+    )
+    bare_wt = tmp_path / "bare-wt"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(bare_dotgit),
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "bw",
+            str(bare_wt),
+        ],
+        check=True,
+    )
+    bare_py = bare_wt / ".venv/bin/python"
+    bare_py.parent.mkdir(parents=True)
+    bare_py.write_text("")
+    bare_py.chmod(0o755)
+    launched.clear()
+    assert ls.refresh_ready_receipts(
+        bare_wt, {"mac": {"status": "ok"}}, launch=Fake
+    ) == {"mac": "rc 0"}
+    assert (
+        Path(launched[0][launched[0].index("--root") + 1]).resolve()
+        == bare_wt.resolve()
+    )

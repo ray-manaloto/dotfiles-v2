@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import posixpath
@@ -33,6 +34,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Callable
@@ -66,6 +68,31 @@ SMOKE_TARGETS = (
     "ctr-pc",
 )  # the Mac host, the VM and the singleton container: no /project (pc is a runtime host: ready-table-policy.json runtime_hosts)
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+# What decides a cpp:smoke verdict: the smoke scripts, the toolchain pins and their locks, and the receipt schema.
+# A smoke receipt is keyed to a content hash over these (git blob/tree ids at HEAD), never to the whole-repo HEAD.
+INPUT_PATHS = (
+    "tasks/cpp",
+    "docker/ubuntu/Dockerfile",
+    "schemas/ready_table.schema.json",
+    "unix/home/.config/mise/config.toml",
+    "unix/home/.config/mise/config.container.toml",
+    "unix/home/.config/mise/config.container-cpp.toml",
+    "unix/home/.config/mise/config.linux.toml",
+    "unix/home/.config/mise/config.macos.toml",
+    "unix/home/.config/mise/config.vm.toml",
+    "unix/home/.config/mise/conf.d",
+    "unix/home/.config/mise/locks",
+    "unix/home/.config/mise/mise.lock",
+    "unix/home/.config/mise/mise.container.lock",
+)
+INPUT_PATHS_SH = " ".join(INPUT_PATHS)
+# Shell form of `inputs_hash`, run inside a checkout: the same lines, hashed as a git blob.
+INPUTS_SH = (
+    "for p in "
+    + INPUT_PATHS_SH
+    + '; do o="$(git rev-parse "HEAD:$p" </dev/null 2>/dev/null)" || o=missing; '
+    + 'printf \'%s %s\\n\' "$p" "$o"; done | git hash-object --stdin'
+)
 
 # One batched script per target (one connection each). Every command takes `</dev/null` so none can eat the
 # script on stdin, and no value of the environment or of a credential is ever printed.
@@ -144,7 +171,23 @@ elif [ "$PS_MODE" = 1 ]; then
   ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] != "claude") next; o = "claude"; for (i = 2; i <= NF; i++) { t = $i; if (t == "--") break; if (t == "--remote-control" || t == "--rc" || (t == "remote-control" && i == 2)) o = o " " t; else if (t == "--name" && i < NF) { v = $(i + 1); if (v !~ /^[A-Za-z0-9._:-]+$/ || length(v) > 32 || tolower(v) ~ /(gh[pousr]_|github_pat_|sk-|xox|akia|eyj|token|secret|bearer)/) v = "registered"; o = o " --name=" v } else if (t ~ /^--(remote-control|rc|name)=/) { split(t, kv, "="); v = kv[2]; if (v !~ /^[A-Za-z0-9._:-]+$/ || length(v) > 32 || tolower(v) ~ /(gh[pousr]_|github_pat_|sk-|xox|akia|eyj|token|secret|bearer)/) v = "registered"; o = o " " kv[1] "=" v } } print "@@p:ps=" o }'
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
-  p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
+  here="$(pwd -P)"
+  top="$(git rev-parse --show-toplevel </dev/null 2>/dev/null)"
+  if [ -n "$top" ] && [ "$(CDPATH='' cd -- "$top" 2>/dev/null && pwd -P)" = "$here" ]; then
+    p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
+    if git rev-parse --verify HEAD </dev/null >/dev/null 2>&1; then
+      p dotfiles_inputs "$(%INPUTS_SH%)"
+      dirty="$(git status --porcelain --untracked-files=all -- %INPUT_PATHS_SH% </dev/null 2>/dev/null)"
+      status_rc="$?"
+      if [ "$status_rc" != 0 ]; then
+        p dotfiles_inputs_clean error
+      elif [ -n "$dirty" ]; then
+        p dotfiles_inputs_clean no
+      else
+        p dotfiles_inputs_clean yes
+      fi
+    fi
+  fi
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
   p doctor_rc "$?"
 else
@@ -154,7 +197,7 @@ fi
 echo @@DOCTOR@@
 printf '%s\n' "$json"
 echo @@END@@
-"""
+""".replace("%INPUTS_SH%", INPUTS_SH).replace("%INPUT_PATHS_SH%", INPUT_PATHS_SH)
 
 
 # ---------------------------------------------------------------------------------------------------- pure logic
@@ -334,12 +377,19 @@ def cpp_cell(
     else:
         task, head_key, subject = (
             "cpp:smoke",
-            "dotfiles_head",
-            "the dotfiles-v2 checkout",
+            "dotfiles_inputs",
+            "the smoke inputs",
         )
         if not HEX40.match(facts.get(head_key, "")):
             return cell(
-                "error", "could not read the HEAD of the target's dotfiles-v2 checkout"
+                "error",
+                "could not hash the smoke inputs of the target's dotfiles-v2 checkout",
+            )
+        inputs_clean = facts.get("dotfiles_inputs_clean")
+        if inputs_clean not in ("yes", "no"):
+            return cell(
+                "error",
+                "could not check whether the target's smoke inputs are clean",
             )
     if receipt is None:
         return cell(
@@ -367,27 +417,47 @@ def cpp_cell(
     if int(receipt["timestamp_unix_ns"]) > now_ns + 60 * 1_000_000_000:
         return cell("stale", "the stored receipt is dated in the future")
     age = max(0, (now_ns - int(receipt["timestamp_unix_ns"])) // 1_000_000_000)
-    if receipt["head"] != facts.get(head_key):
-        return cell(
-            "stale",
-            f"receipt is for {subject} {receipt['head'][:12]}, the target is at {facts.get(head_key, '?')[:12]}",
-            age,
-        )
-    if kind != "project":
-        # cpp:smoke runs the caller's scripts, so the receipt is only evidence for the target's commit when the
-        # caller's scripts were that commit and unedited.
-        script_head = receipt.get("script_head")
-        if not (isinstance(script_head, str) and HEX40.match(script_head)):
+    if kind == "project":
+        if receipt["head"] != facts.get(head_key):
             return cell(
                 "stale",
-                "receipt does not record which scripts ran; rerun `ready:table --refresh <target>`",
+                f"receipt is for {subject} {receipt['head'][:12]}, the target is at {facts.get(head_key, '?')[:12]}",
                 age,
             )
-        if script_head != receipt["head"] or receipt.get("script_clean") is not True:
+    else:
+        # cpp:smoke is keyed to the inputs that decide it, so a merge that touches none of them keeps the receipt
+        # valid. It runs the caller's scripts, so the receipt is evidence for the target only when the caller's
+        # inputs are the target's and its tasks/cpp is unedited.
+        inputs = receipt.get("inputs_hash")
+        script_inputs = receipt.get("script_inputs_hash")
+        if not (
+            isinstance(inputs, str)
+            and HEX40.match(inputs)
+            and isinstance(script_inputs, str)
+            and HEX40.match(script_inputs)
+        ):
             return cell(
                 "stale",
-                f"smoke ran scripts from {script_head[:12]}"
-                f"{'' if receipt.get('script_clean') is True else ' with local edits'}, not the target's {receipt['head'][:12]}",
+                "receipt does not record the smoke inputs it ran on; rerun `ready:table --refresh <target>`",
+                age,
+            )
+        if inputs != facts.get(head_key):
+            return cell(
+                "stale",
+                f"smoke inputs changed since the receipt ({inputs[:12]} -> {facts.get(head_key, '?')[:12]})",
+                age,
+            )
+        if facts.get("dotfiles_inputs_clean") == "no":
+            return cell(
+                "stale",
+                "target's dotfiles-v2 checkout has uncommitted edits in its smoke inputs; commit or clean them and rerun `ready:table --refresh <target>`",
+                age,
+            )
+        if script_inputs != inputs or receipt.get("script_clean") is not True:
+            return cell(
+                "stale",
+                f"smoke ran scripts from inputs {script_inputs[:12]}"
+                f"{'' if receipt.get('script_clean') is True else ' with local edits'}, not the target's {inputs[:12]}",
                 age,
             )
     if age > max_age_hours * 3600:
@@ -632,26 +702,77 @@ def load_policy(root: Path) -> dict[str, Any]:
 def run(
     argv: list[str], stdin: str | None = None, timeout: int = PROBE_TIMEOUT_S
 ) -> tuple[int, str, str]:
+    is_main = threading.current_thread() is threading.main_thread()
+    prev_sigterm = signal.getsignal(signal.SIGTERM) if is_main else None
+    proc: subprocess.Popen[str] | None = None
+    spawning = False
+    pending_sigterm = False
+    installed = False
+
+    def _kill_group(target: Any) -> None:
+        if hasattr(target, "pid"):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(target.pid, signal.SIGKILL)
+
+    def _finish_sigterm() -> None:
+        old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            if proc is not None:
+                _kill_group(proc)
+                if hasattr(proc, "wait"):
+                    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                        proc.wait(timeout=5)
+        finally:
+            if installed:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        if callable(prev_sigterm):
+            prev_sigterm(signal.SIGTERM, None)
+        sys.exit(143)
+
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        nonlocal pending_sigterm
+        if spawning:
+            pending_sigterm = True
+            return
+        _finish_sigterm()
+
+    if is_main and prev_sigterm != signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        installed = True
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        return 127, "", f"cannot start {argv[0]}: {exc}"
-    try:
-        out, err = proc.communicate(stdin, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.communicate(timeout=5)
-        return 124, "", f"timed out after {timeout}s: {argv[0]}"
-    return proc.returncode, out, err
+        try:
+            spawning = True
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+            )
+        except OSError as exc:
+            spawning = False
+            if pending_sigterm:
+                _finish_sigterm()
+            return 127, "", f"cannot start {argv[0]}: {exc}"
+        finally:
+            spawning = False
+        if pending_sigterm:
+            _finish_sigterm()
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=5)
+            return 124, "", f"timed out after {timeout}s: {argv[0]}"
+        return proc.returncode, out, err
+    finally:
+        if installed:
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def transport(name: str, kind: str, root: Path) -> list[str]:
@@ -1002,25 +1123,65 @@ def smoke_script(root: Path) -> str:
         'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\n'
         + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
         + file_part("smoke", "CPP_SMOKE_TASK_EOF")
-        + 'CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\n'
+        + 'if command -v timeout >/dev/null 2>&1; then CPP_SMOKE_REFLECTION="${d}/reflection" timeout -k 5 840 bash "${d}/smoke" </dev/null; else CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null; fi\n'
         + 'rc=$?\nrm -rf "${d}"\nexit "${rc}"\n'
     )
 
 
-def caller_scripts(root: Path) -> tuple[str, bool]:
-    """HEAD of the checkout the smoke scripts come from, and whether tasks/cpp matches it (no edits or untracked files).
+def inputs_hash(entries: list[tuple[str, str]]) -> str:
+    """Git blob id of the `path id` lines `INPUTS_SH` prints, so Python and the target's shell agree."""
+    body = "".join(f"{path} {oid}\n" for path, oid in entries).encode()
+    return hashlib.sha1(
+        b"blob %d\0" % len(body) + body, usedforsecurity=False
+    ).hexdigest()
 
-    `cpp_cell` reads a smoke receipt as evidence for the target's commit only when these equal the receipt's head.
+
+def caller_inputs_hash(root: Path) -> str:
+    """`inputs_hash` of the smoke inputs of the checkout at `root` (HEAD), the Python twin of INPUTS_SH."""
+    entries = []
+    for path in INPUT_PATHS:
+        out = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", f"HEAD:{path}"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+        )
+        oid = out.stdout.strip()
+        entries.append(
+            (path, oid if out.returncode == 0 and HEX40.match(oid) else "missing")
+        )
+    return inputs_hash(entries)
+
+
+def caller_scripts(root: Path) -> tuple[str, bool, str]:
+    """HEAD of the checkout the smoke scripts come from, whether its smoke inputs match it (no edits or untracked files),
+    and the content hash of its smoke inputs.
+
+    `cpp_cell` reads a smoke receipt as evidence for the target only when the inputs hash equals the target's and
+    tasks/cpp is clean.
     """
     git = ["git", "-C", str(root)]
-    head = subprocess.run(
-        [*git, "rev-parse", "HEAD"],
+    top = subprocess.run(
+        [*git, "rev-parse", "--show-toplevel"],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
-    ).stdout.strip()
+    )
+    if (
+        top.returncode != 0
+        or not top.stdout.strip()
+        or Path(top.stdout.strip()).resolve() != root.resolve()
+    ):
+        return "", False, ""
+    rev = subprocess.run(
+        [*git, "rev-parse", "--verify", "HEAD"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    head = rev.stdout.strip() if rev.returncode == 0 else ""
     dirty = subprocess.run(
-        [*git, "status", "--porcelain", "--", "tasks/cpp"],
+        [*git, "status", "--porcelain", "--untracked-files=all", "--", *INPUT_PATHS],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
@@ -1028,7 +1189,101 @@ def caller_scripts(root: Path) -> tuple[str, bool]:
     clean = (
         dirty.returncode == 0 and not dirty.stdout.strip() and bool(HEX40.match(head))
     )
-    return head, clean
+    return head, clean, caller_inputs_hash(root)
+
+
+def target_head_and_inputs(
+    name: str, root: Path, argv: list[str]
+) -> tuple[str, str, bool]:
+    """The target's dotfiles-v2 HEAD, smoke-inputs hash, and whether its smoke inputs are clean."""
+    script = (
+        f"cd {doctor_dir(name, root)} || exit 2\n"
+        'here="$(pwd -P)" || exit 2\n'
+        'top="$(git rev-parse --show-toplevel </dev/null 2>/dev/null)" || exit 2\n'
+        '[ -n "$top" ] && [ "$(CDPATH=\'\' cd -- "$top" 2>/dev/null && pwd -P)" = "$here" ] || exit 2\n'
+        'h="$(git rev-parse --verify HEAD </dev/null)" || exit 2\n'
+        f'i="$({INPUTS_SH})" || exit 2\n'
+        f'd="$(git status --porcelain --untracked-files=all -- {INPUT_PATHS_SH} </dev/null)" || exit 2\n'
+        'if [ -n "$d" ]; then c=dirty; else c=clean; fi\n'
+        'printf \'%s\\n%s\\n%s\\n\' "$h" "$i" "$c"\n'
+    )
+    rc, out, _ = run(argv, script, timeout=120)
+    lines = out.split() if rc == 0 else []
+    if (
+        len(lines) < 3
+        or lines[-1] not in ("clean", "dirty")
+        or not (HEX40.match(lines[-3]) and HEX40.match(lines[-2]))
+    ):
+        return "", "", False
+    return lines[-3], lines[-2], lines[-1] == "clean"
+
+
+def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
+    """Refresh a smoke target's receipt only when it no longer covers the target's current smoke inputs.
+
+    Run by the lock-step sync after it converges a target, so the table stays current with no human step.
+    """
+    name, root = args.refresh_if_changed, Path(args.root)
+    if name not in SMOKE_TARGETS:
+        sys.stderr.write(
+            f"ready:table: --refresh-if-changed takes {', '.join(SMOKE_TARGETS)}\n"
+        )
+        return 64
+    held, _ = ls.held_targets()
+    reason = effective_hold(name, held)
+    if reason is not None:
+        sys.stdout.write(f"{name}: held ({reason}); receipt left alone\n")
+        return 0
+    with refresh_lock(name) as got:
+        if not got:
+            sys.stdout.write(f"{name}: another refresh is running; left to it\n")
+            return 0
+        _, target_inputs, target_clean = target_head_and_inputs(
+            name, root, transport(name, kind_of(name), root)
+        )
+        if not HEX40.match(target_inputs):
+            sys.stderr.write(f"ready:table: cannot hash the smoke inputs of {name}\n")
+            return 2
+        if not target_clean:
+            sys.stdout.write(
+                f"{name}: target checkout has local edits in its smoke inputs; "
+                "refresh skipped (commit or clean them first)\n"
+            )
+            return 0
+        script_head, script_clean, script_inputs = caller_scripts(root)
+        if not (HEX40.match(script_head) and HEX40.match(script_inputs)):
+            sys.stderr.write(
+                f"ready:table: cannot read the caller HEAD and smoke inputs of {root}\n"
+            )
+            return 2
+        if script_inputs != target_inputs or not script_clean:
+            # A smoke run from this checkout would store a receipt the table reads as stale (the scripts that ran
+            # are not the target's inputs), so rerunning it every sync would cost the smoke and gain nothing.
+            sys.stdout.write(
+                f"{name}: this checkout's smoke inputs are "
+                f"{'edited' if not script_clean else "not the target's"}; "
+                "refresh skipped (sync from the target's commit with a clean tree)\n"
+            )
+            return 0
+        stored = read_json(state_dir() / "receipts" / f"{name}.json")
+        max_age_hours = load_policy(root)["max_receipt_age_hours"]
+        current = (
+            cpp_cell(
+                kind_of(name),
+                {"dotfiles_inputs": target_inputs, "dotfiles_inputs_clean": "yes"},
+                stored,
+                time.time_ns(),
+                max_age_hours,
+            )["state"]
+            == "ok"
+        )
+        if current:
+            sys.stdout.write(
+                f"{name}: smoke inputs unchanged ({target_inputs[:12]}); receipt kept\n"
+            )
+            return 0
+        args.refresh = name
+        return refresh_locked(args)
 
 
 def cmd_refresh_smoke(name: str, root: Path) -> int:
@@ -1041,21 +1296,46 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         )
         return 2
     argv = transport(name, kind_of(name), root)
-    rc, head, _ = run(
-        argv,
-        f"cd {doctor_dir(name, root)} && git rev-parse HEAD </dev/null\n",
-        timeout=120,
-    )
-    head = head.strip().splitlines()[-1] if head.strip() else ""
-    if rc != 0 or not HEX40.match(head):
+    head, target_inputs, target_clean = target_head_and_inputs(name, root, argv)
+    if not (HEX40.match(head) and HEX40.match(target_inputs)):
         sys.stderr.write(
-            f"ready:table: cannot read the HEAD of {name}'s dotfiles-v2 checkout\n"
+            f"ready:table: cannot read the HEAD and smoke inputs of {name}'s dotfiles-v2 checkout\n"
         )
         return 2
-    script_head, script_clean = caller_scripts(root)
+    if not target_clean:
+        sys.stderr.write(
+            f"ready:table: {name}'s dotfiles-v2 checkout has local edits in its smoke inputs; "
+            "commit or clean them before refreshing\n"
+        )
+        return 2
+    script_head, script_clean, script_inputs = caller_scripts(root)
+    if not (HEX40.match(script_head) and HEX40.match(script_inputs)):
+        sys.stderr.write(
+            f"ready:table: cannot read the caller HEAD and smoke inputs of {root}\n"
+        )
+        return 2
+    script_body = smoke_script(root)
+    after_head, after_clean, after_inputs = caller_scripts(root)
+    if (after_head, after_clean, after_inputs) != (
+        script_head,
+        script_clean,
+        script_inputs,
+    ):
+        script_clean = False
     sys.stderr.write(f"ready:table: running cpp:smoke in {name}\n")
-    rc, out, err = run(argv, smoke_script(root), timeout=900)
+    rc, out, err = run(argv, script_body, timeout=900)
     sys.stderr.write(out + err)
+    post_head, post_inputs, post_clean = target_head_and_inputs(name, root, argv)
+    if not (HEX40.match(post_head) and HEX40.match(post_inputs)):
+        sys.stderr.write(
+            f"ready:table: cannot read the post-smoke HEAD and smoke inputs of {name}'s dotfiles-v2 checkout; discarding receipt\n"
+        )
+        return 2
+    if not post_clean or post_inputs != target_inputs or post_head != head:
+        sys.stderr.write(
+            f"ready:table: {name}'s dotfiles-v2 checkout changed or became dirty during smoke; discarding receipt\n"
+        )
+        return 2
     steps, ready = parse_guest_accept(out + err)
     now = time.time_ns()
     receipt = {
@@ -1069,6 +1349,8 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         "rc": rc,
         "script_head": script_head,
         "script_clean": script_clean,
+        "inputs_hash": target_inputs,
+        "script_inputs_hash": script_inputs,
     }
     from dotfiles_py.generated.ready_table_schema import ReadyCppReceipt
 
@@ -1080,17 +1362,27 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
     return 0 if receipt["ready"] else 1
 
 
-def cmd_refresh(args: argparse.Namespace) -> int:
-    """One refresh per target at a time: overlapping runs could stamp a newer HEAD after a partial check."""
+@contextlib.contextmanager
+def refresh_lock(target: str):
+    """Hold the per-target refresh lock; yields False when another refresh of it is running."""
     import fcntl
 
     lock_dir = state_dir() / "locks"
     lock_dir.mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(args.refresh))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", str(target))
     with open(lock_dir / f"{name}.lock", "w") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
+            yield False
+            return
+        yield True
+
+
+def cmd_refresh(args: argparse.Namespace) -> int:
+    """One refresh per target at a time: overlapping runs could stamp a newer HEAD after a partial check."""
+    with refresh_lock(args.refresh) as got:
+        if not got:
             sys.stderr.write(
                 f"ready:table: another --refresh of {args.refresh} is running; not starting a second\n"
             )
@@ -1253,7 +1545,9 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--targets", default="")
     t.add_argument("--deep", action="store_true")
     t.add_argument("--no-save", action="store_true")
-    t.add_argument("--refresh", default="")
+    refresh_group = t.add_mutually_exclusive_group()
+    refresh_group.add_argument("--refresh", default="")
+    refresh_group.add_argument("--refresh-if-changed", default="")
     t.add_argument("--preset", default="")
     t.add_argument("--shipkit", default="")
     t.add_argument("--sync", action="store_true")
@@ -1262,6 +1556,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "doctor":
         return cmd_doctor(args)
+    if args.refresh_if_changed:
+        return cmd_refresh_if_changed(args)
     return cmd_refresh(args) if args.refresh else cmd_table(args)
 
 

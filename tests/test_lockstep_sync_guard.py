@@ -11,6 +11,7 @@ import signal
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -191,3 +192,235 @@ def test_unverified_redirty_and_noncanonical_require_ci_preserve_context(
         "staging",
         "1",
     )
+
+
+def test_cmd_run_locked_calls_refresh_ready_receipts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(mod, "git", lambda *_a: "abc123456789")
+    monkeypatch.setattr(mod, "held_targets", lambda: ({"mac": "test"}, "file"))
+    monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
+    monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
+    monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    events: list[str] = []
+    monkeypatch.setattr(mod, "publish_receipt", lambda *_a: events.append("publish"))
+    monkeypatch.setattr(mod, "print_summary", lambda *_a: events.append("summary"))
+
+    seen: list[tuple[Path, dict[str, dict]]] = []
+    monkeypatch.setattr(
+        mod,
+        "refresh_ready_receipts",
+        lambda root, ordered: (
+            events.append("refresh") or seen.append((root, ordered)) or {}
+        ),
+    )
+
+    prev = signal.getsignal(signal.SIGTERM)
+    args = argparse.Namespace(sha="", trigger="manual", gate="none", ci_gate="")
+    try:
+        rc = mod._cmd_run_locked(args, repo, "main", True, ["mac"])
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert rc == 0
+    assert events == ["publish", "summary", "refresh"]
+    assert len(seen) == 1
+    assert seen[0][0] == repo
+    assert seen[0][1]["mac"]["status"] == "held"
+
+
+def test_cmd_run_locked_publishes_receipt_before_sigterm_aborts_refresh(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(mod, "git", lambda *_a: "abc123456789")
+    monkeypatch.setattr(mod, "held_targets", lambda: ({"mac": "test"}, "file"))
+    monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
+    monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
+    monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    published: list[dict[str, Any]] = []
+    monkeypatch.setattr(mod, "publish_receipt", published.append)
+    monkeypatch.setattr(mod, "print_summary", lambda *_a: None)
+    monkeypatch.setattr(
+        mod,
+        "refresh_ready_receipts",
+        lambda *_a: (_ for _ in ()).throw(SystemExit(143)),
+    )
+
+    prev = signal.getsignal(signal.SIGTERM)
+    args = argparse.Namespace(sha="", trigger="manual", gate="none", ci_gate="")
+    try:
+        with pytest.raises(SystemExit) as exc:
+            mod._cmd_run_locked(args, repo, "main", True, ["mac"])
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert exc.value.code == 143
+    assert len(published) == 1
+    assert published[0]["targets"]["mac"]["status"] == "held"
+
+
+def test_refresh_ready_receipts_defers_sigterm_until_child_is_tracked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
+
+    fake_proc = types.SimpleNamespace(
+        pid=424242,
+        returncode=None,
+        poll=lambda: None,
+        communicate=lambda timeout=None: ("", ""),
+    )
+    masks_in_launch: list[set[int]] = []
+    stopped: list[list[object]] = []
+
+    def fake_launch(*_a: object, **_kw: object) -> object:
+        masks_in_launch.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        signal.raise_signal(signal.SIGTERM)
+        return fake_proc
+
+    monkeypatch.setattr(
+        mod, "_stop_leaf_groups", lambda procs: stopped.append(list(procs))
+    )
+
+    prev = signal.getsignal(signal.SIGTERM)
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        with pytest.raises(SystemExit) as exc:
+            mod.refresh_ready_receipts(
+                tmp_path, {"mac": {"status": "ok"}}, launch=fake_launch
+            )
+        assert exc.value.code == 143
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert len(masks_in_launch) == 1
+    assert signal.SIGTERM not in masks_in_launch[0]
+    assert any(fake_proc in batch for batch in stopped)
+
+
+def test_refresh_ready_receipts_keeps_exited_child_rc_past_shared_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
+
+    class TimeoutProc:
+        pid = 111111
+        returncode = None
+
+        def poll(self) -> int | None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            if self.returncode is None:
+                self.returncode = -9
+                raise mod.subprocess.TimeoutExpired(["fake"], timeout or 0.0)
+            return "", ""
+
+    class ExitedProc:
+        pid = 222222
+        returncode = 0
+
+        def poll(self) -> int:
+            return 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            if timeout is not None and timeout < 0.01:
+                raise mod.subprocess.TimeoutExpired(["fake"], timeout)
+            return "vm: smoke inputs unchanged; receipt kept\n", ""
+
+    procs = {"mac": TimeoutProc(), "vm": ExitedProc(), "ctr-pc": ExitedProc()}
+    # Check both a tiny positive remaining window (1e-5s) and an expired deadline (-100s).
+    clock = iter([100.0, 100.0, 1899.99999, 2000.0])
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(clock, 2000.0))
+    monkeypatch.setattr(mod, "_stop_leaf_groups", lambda *_a: None)
+    monkeypatch.setattr(mod, "_pgid_alive", lambda _pid: False)
+
+    out = mod.refresh_ready_receipts(
+        tmp_path,
+        {
+            "mac": {"status": "ok"},
+            "vm": {"status": "ok"},
+            "ctr-pc": {"status": "ok"},
+        },
+        launch=lambda argv, **_kw: procs[argv[-1]],
+    )
+    assert out == {"mac": "timed out", "vm": "rc 0", "ctr-pc": "rc 0"}
+
+
+def test_refresh_ready_receipts_blocks_sigterm_while_cleaning_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
+
+    fake_proc = types.SimpleNamespace(
+        pid=424242,
+        returncode=None,
+        poll=lambda: None,
+        communicate=lambda timeout=None: (_ for _ in ()).throw(SystemExit(143)),
+    )
+    cleanup_masks: list[set[int]] = []
+
+    def fake_stop(procs: list[object]) -> None:
+        cleanup_masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        assert fake_proc in procs
+
+    monkeypatch.setattr(mod, "_stop_leaf_groups", fake_stop)
+    prev = signal.getsignal(signal.SIGTERM)
+    try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        with pytest.raises(SystemExit) as exc:
+            mod.refresh_ready_receipts(
+                tmp_path, {"mac": {"status": "ok"}}, launch=lambda *_a, **_kw: fake_proc
+            )
+        assert exc.value.code == 143
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+        assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert len(cleanup_masks) == 1
+    assert signal.SIGTERM in cleanup_masks[0]
+
+
+def test_refresh_ready_receipts_survives_non_utf8_child_output(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
+
+    def launch_bytes(_argv: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.buffer.write(b'\\xff\\xfeok\\n')",
+            ],
+            **kwargs,
+        )
+
+    out = mod.refresh_ready_receipts(
+        tmp_path, {"mac": {"status": "ok"}}, launch=launch_bytes
+    )
+    assert out == {"mac": "rc 0"}
