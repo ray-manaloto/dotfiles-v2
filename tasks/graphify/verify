@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+#MISE description="Refresh the local graphify index, map the diff vs a base ref to symbols, and report callers/tests/affected/chain per touched symbol (warn-only unless --strict)"
+#USAGE flag "--base <ref>" default="main" help="Base git ref to diff against (working tree vs base)"
+#USAGE flag "--repo <path>" help="Repository to verify (default: git toplevel of the current directory, else the dotfiles-v2 root)"
+#USAGE flag "--out <dir>" help="Graph parent dir holding graphify-out/ (default: <repo>/graphify-out/; graphify extract --out, verified in --help)"
+#USAGE flag "--strict" help="Exit 1 when a touched symbol is missing from the graph or has callers but no tests"
+set -euo pipefail
+
+task_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+repo="${usage_repo:-}"
+if [[ -z ${repo} ]]; then
+	repo="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${task_root}")"
+fi
+repo="$(cd "${repo}" && pwd -P)"
+base_ref="${usage_base:-main}"
+out="${usage_out:-}"
+if [[ -n ${out} ]]; then
+	graph="${out}/graphify-out/graph.json"
+else
+	graph="${repo}/graphify-out/graph.json"
+fi
+
+run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }
+
+# Refresh: build when missing; in-repo graphs use `graphify update`, --out
+# graphs re-run the incremental extract (manifest + AST cache make it cheap).
+if [[ ! -f ${graph} ]]; then
+	echo "graphify:verify: no index at ${graph}; building it" >&2
+fi
+if [[ -n ${out} ]]; then
+	mkdir -p "${out}"
+	run_graphify extract "${repo}" --code-only --no-cluster --out "${out}" >/dev/null
+elif [[ -f ${graph} ]]; then
+	run_graphify update "${repo}" --no-cluster --force >/dev/null 2>&1 ||
+		run_graphify extract "${repo}" --code-only --no-cluster >/dev/null
+else
+	run_graphify extract "${repo}" --code-only --no-cluster >/dev/null
+fi
+
+if ! git -C "${repo}" rev-parse --verify "${base_ref}" >/dev/null 2>&1; then
+	echo "graphify:verify: base ref '${base_ref}' not found in ${repo}" >&2
+	exit 2
+fi
+changed_files="$(git -C "${repo}" diff --name-only "${base_ref}")"
+
+# qrun <subcommand> <name>: qualified FILE:NAME first, bare NAME on not-found (rc 4).
+qrun() {
+	local sub="$1" name="$2" qout qrc=0
+	qout="$(run_graphify "$sub" "$name" --graph "${graph}" 2>&1)" || qrc=$?
+	if [[ ${qrc} -eq 4 && ${name} == *:* ]]; then
+		local bare="${name#*:}" brc=0
+		qout="$(run_graphify "$sub" "$bare" --graph "${graph}" 2>&1)" || brc=$?
+		qrc=${brc}
+	fi
+	printf '%s\n' "${qout}"
+	return ${qrc}
+}
+
+missing_lines=()
+no_test_lines=()
+ok_lines=()
+skipped=0
+symbol_count=0
+while IFS= read -r file; do
+	[[ -n ${file} ]] || continue
+	[[ -f ${repo}/${file} ]] || {
+		skipped=$((skipped + 1)); continue
+	}
+	orc=0
+	outline_out="$(run_graphify outline "${repo}/${file}" --graph "${graph}" 2>&1)" || orc=$?
+	if [[ ${orc} -ne 0 || -z ${outline_out} ]]; then
+		skipped=$((skipped + 1))
+		continue
+	fi
+	symbols="$(printf '%s\n' "${outline_out}" | awk '{print $NF}' | sed 's/()$//' | sort -u)"
+	while IFS= read -r sym; do
+		[[ -n ${sym} ]] || continue
+		symbol_count=$((symbol_count + 1))
+		qname="${file}:${sym}"
+		drc=0
+		def_out="$(qrun def "${qname}")" || drc=$?
+		if [[ ${drc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
+			missing_lines+=("MISSING-DEF ${sym} (${file})")
+			continue
+		fi
+		callers_out="$(qrun callers "${qname}")" || true
+		caller_count="$(printf '%s\n' "${callers_out}" | grep -cE '^[^ ]+:[0-9]+ ' || true)"
+		first_caller_line="$(printf '%s\n' "${callers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 1 || true)"
+		trc=0
+		tests_out="$(qrun tests "${qname}")" || trc=$?
+		has_tests=1
+		if [[ ${trc} -ne 0 ]] || grep -qE '^(no tests found|not found)' <<<"${tests_out}"; then
+			has_tests=0
+		fi
+		affected_out="$(qrun affected "${qname}")" || true
+		affected_count="$(printf '%s\n' "${affected_out}" | grep -c '^- ' || true)"
+		chain_note="n/a"
+		if [[ -n ${first_caller_line} ]]; then
+			caller_file="${first_caller_line%%:*}"
+			caller_sym="$(printf '%s' "${first_caller_line}" | awk '{print $NF}' | sed 's/()$//')"
+			krc=0
+			chain_out="$(run_graphify chain "${caller_file}:${caller_sym}" "${qname}" --graph "${graph}" 2>&1)" || krc=$?
+			if [[ ${krc} -ne 0 ]]; then
+				chain_out="$(run_graphify chain "${caller_sym}" "${sym}" --graph "${graph}" 2>&1)" || krc=$?
+			fi
+			if [[ ${krc} -eq 0 && -n ${chain_out} ]]; then
+				chain_note="$(printf '%s\n' "${chain_out}" | head -n 1)"
+			fi
+		fi
+		if [[ ${caller_count} -gt 0 && ${has_tests} -eq 0 ]]; then
+			no_test_lines+=("NO-TEST ${sym} (${file}) callers=${caller_count} affected=${affected_count} chain: ${chain_note}")
+		else
+			ok_lines+=("OK ${sym} (${file}) callers=${caller_count} tests=${has_tests} affected=${affected_count} chain: ${chain_note}")
+		fi
+	done <<<"${symbols}"
+done <<<"${changed_files}"
+
+printf 'graphify:verify: repo=%s base=%s graph=%s\n' "${repo}" "${base_ref}" "${graph}"
+printf 'graphify:verify: changed_files=%s skipped_unindexed=%s symbols=%s\n' \
+	"$(printf '%s\n' "${changed_files}" | grep -c . || true)" "${skipped}" "${symbol_count}"
+if ((${#missing_lines[@]} > 0)); then
+	printf '%s\n' "${missing_lines[@]}"
+fi
+if ((${#no_test_lines[@]} > 0)); then
+	printf '%s\n' "${no_test_lines[@]}"
+fi
+if ((${#ok_lines[@]} > 0)); then
+	printf '%s\n' "${ok_lines[@]}"
+fi
+printf 'graphify:verify: missing_def=%s no_test=%s ok=%s\n' \
+	"${#missing_lines[@]}" "${#no_test_lines[@]}" "${#ok_lines[@]}"
+
+if [[ ${usage_strict:-false} == true ]] && { ((${#missing_lines[@]} > 0)) || ((${#no_test_lines[@]} > 0)); }; then
+	echo "graphify:verify: --strict failed" >&2
+	exit 1
+fi
+exit 0
