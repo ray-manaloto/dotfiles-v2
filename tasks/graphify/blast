@@ -1,73 +1,162 @@
 #!/usr/bin/env bash
-#MISE description="Cross-repo blast radius: refresh each local graphify index (dotfiles-v2 in-repo; other repos under ~/.local/state/graphify/<basename>/), then resolve a symbol with def/callers/importers/affected grouped by repo (warn-only)"
+#MISE description="Cross-repo blast radius over the global graphify graph: refresh per-repo indexes, global-add them, then resolve a symbol with def/callers/importers/affected and attribute hits via the nodes' repo attribute (warn-only; sequential per-repo fallback if the global query is rejected)"
 #USAGE arg "<symbol>" help="Symbol name (or FILE:NAME) to resolve across repos"
-#USAGE flag "--repo <path>" help="Limit to one repo (default: dotfiles-v2, knowledge-base-v2, shipkit, hk-config, renovate-config under ~/dev/github/ray-manaloto)"
-#USAGE flag "--no-refresh" help="Skip the index refresh; query the stored graphs as-is"
+#USAGE flag "--repo <path>" help="Limit refresh to one repo (default: dotfiles-v2, knowledge-base-v2, shipkit, hk-config, renovate-config under ~/dev/github/ray-manaloto); attribution is filtered to that repo"
+#USAGE flag "--no-refresh" help="Skip per-repo refresh and global add; query the stored global graph as-is"
 set -euo pipefail
 
 symbol="${usage_symbol:?}"
 root_base="${HOME}/dev/github/ray-manaloto"
 repo_paths=()
+only_tag=""
 if [[ -n ${usage_repo:-} ]]; then
 	repo_paths+=("${usage_repo}")
+	only_tag="$(basename "${usage_repo}")"
+	if [[ ${only_tag} == dotfiles-v2* ]]; then
+		only_tag="dotfiles-v2"
+	fi
 else
 	for repo_name in dotfiles-v2 knowledge-base-v2 shipkit hk-config renovate-config; do
 		repo_paths+=("${root_base}/${repo_name}")
 	done
 fi
+refresh_enabled=1
+if [[ ${usage_no_refresh:-false} == true ]]; then
+	refresh_enabled=0
+fi
 
 run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 
-hit_count=0
-miss_count=0
-skip_count=0
-for repo in "${repo_paths[@]}"; do
-	if [[ ! -d ${repo} ]]; then
-		echo "SKIP ${repo}: repo path not found"
-		skip_count=$((skip_count + 1))
-		continue
-	fi
-	repo="$(cd "${repo}" && pwd -P)"
-	repo_name="$(basename "${repo}")"
-	out_dir=""
-	if [[ ${repo_name} == dotfiles-v2* ]]; then
-		graph="${repo}/graphify-out/graph.json"
+# Resolve storage for one repo path; sets graph_path, out_dir, and repo_tag.
+resolve_repo() {
+	local repo_path="$1"
+	repo_path="$(cd "${repo_path}" && pwd -P)"
+	local base_name
+	base_name="$(basename "${repo_path}")"
+	if [[ ${base_name} == dotfiles-v2* ]]; then
+		repo_tag="dotfiles-v2"
+		out_dir=""
+		graph_path="${repo_path}/graphify-out/graph.json"
 	else
-		out_dir="${HOME}/.local/state/graphify/${repo_name}"
-		graph="${out_dir}/graphify-out/graph.json"
+		repo_tag="${base_name}"
+		out_dir="${HOME}/.local/state/graphify/${base_name}"
+		graph_path="${out_dir}/graphify-out/graph.json"
 	fi
-	if [[ ${usage_no_refresh:-false} != true ]]; then
-		if [[ -n ${out_dir} ]]; then
-			mkdir -p "${out_dir}"
-			run_graphify extract "${repo}" --code-only --no-cluster --out "${out_dir}" >/dev/null
-		elif [[ -f ${graph} ]]; then
-			run_graphify update "${repo}" --no-cluster --force >/dev/null 2>&1 ||
-				run_graphify extract "${repo}" --code-only --no-cluster >/dev/null
-		else
-			run_graphify extract "${repo}" --code-only --no-cluster >/dev/null
+}
+
+# Refresh one repo index (unless disabled) and register it in the global graph.
+refresh_and_register() {
+	local repo_path="$1"
+	resolve_repo "${repo_path}"
+	if [[ ${refresh_enabled} -eq 0 ]]; then
+		return 0
+	fi
+	if [[ -n ${out_dir} ]]; then
+		mkdir -p "${out_dir}"
+		run_graphify extract "${repo_path}" --code-only --no-cluster --out "${out_dir}" >/dev/null
+	elif [[ -f ${graph_path} ]]; then
+		run_graphify update "${repo_path}" --no-cluster --force >/dev/null 2>&1 ||
+			run_graphify extract "${repo_path}" --code-only --no-cluster >/dev/null
+	else
+		run_graphify extract "${repo_path}" --code-only --no-cluster >/dev/null
+	fi
+	if [[ -f ${graph_path} ]]; then
+		run_graphify global add "${graph_path}" --as "${repo_tag}" >/dev/null
+	fi
+}
+
+# Sequential fallback: query each per-repo graph in turn (used only when the
+# global-graph query is unavailable or GRAPHIFY_BLAST_SEQUENTIAL=1).
+blast_sequential() {
+	local hit_count=0 miss_count=0 skip_count=0
+	local repo_path repo_name graph_path def_rc def_out callers_out importers_out affected_out affected_count
+	for repo_path in "${repo_paths[@]}"; do
+		if [[ ! -d ${repo_path} ]]; then
+			echo "SKIP ${repo_path}: repo path not found"
+			skip_count=$((skip_count + 1))
+			continue
 		fi
+		resolve_repo "${repo_path}"
+		repo_name="${repo_tag}"
+		if [[ ! -f ${graph_path} ]]; then
+			echo "SKIP ${repo_name}: no graph at ${graph_path} (run graphify:index --repo ${repo_path})"
+			skip_count=$((skip_count + 1))
+			continue
+		fi
+		def_rc=0
+		def_out="$(run_graphify def "${symbol}" --graph "${graph_path}" 2>&1)" || def_rc=$?
+		if [[ ${def_rc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
+			echo "MISS ${repo_name}: ${symbol}"
+			miss_count=$((miss_count + 1))
+			continue
+		fi
+		echo "HIT ${repo_name}: ${symbol}"
+		printf '%s\n' "${def_out}" | head -n 3 | sed 's/^/  def: /'
+		callers_out="$(run_graphify callers "${symbol}" --graph "${graph_path}" 2>&1)" || true
+		printf '%s\n' "${callers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 12 | sed 's/^/  caller: /' || true
+		importers_out="$(run_graphify importers "${symbol}" --graph "${graph_path}" 2>&1)" || true
+		printf '%s\n' "${importers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 12 | sed 's/^/  importer: /' || true
+		affected_out="$(run_graphify affected "${symbol}" --graph "${graph_path}" 2>&1)" || true
+		affected_count="$(printf '%s\n' "${affected_out}" | grep -c '^- ' || true)"
+		echo "  affected: ${affected_count} node(s)"
+		hit_count=$((hit_count + 1))
+	done
+	printf 'graphify:blast: symbol=%s mode=sequential hits=%s misses=%s skipped=%s\n' "${symbol}" "${hit_count}" "${miss_count}" "${skip_count}"
+}
+
+for repo_path in "${repo_paths[@]}"; do
+	if [[ -d ${repo_path} ]]; then
+		refresh_and_register "${repo_path}"
 	fi
-	if [[ ! -f ${graph} ]]; then
-		echo "SKIP ${repo_name}: no graph at ${graph} (run graphify:index --repo ${repo})"
-		skip_count=$((skip_count + 1))
-		continue
-	fi
+done
+
+global_graph="$(run_graphify global path 2>/dev/null || true)"
+use_global=1
+if [[ ${GRAPHIFY_BLAST_SEQUENTIAL:-0} == 1 || -z ${global_graph} || ! -f ${global_graph} ]]; then
+	use_global=0
+fi
+
+if [[ ${use_global} -eq 1 ]]; then
 	def_rc=0
-	def_out="$(run_graphify def "${symbol}" --graph "${graph}" 2>&1)" || def_rc=$?
-	if [[ ${def_rc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
-		echo "MISS ${repo_name}: ${symbol}"
-		miss_count=$((miss_count + 1))
-		continue
+	def_out="$(run_graphify def "${symbol}" --graph "${global_graph}" 2>&1)" || def_rc=$?
+	if [[ ${def_rc} -eq 2 ]]; then
+		use_global=0
 	fi
-	echo "HIT ${repo_name}: ${symbol}"
+fi
+
+if [[ ${use_global} -eq 0 ]]; then
+	blast_sequential
+	exit 0
+fi
+
+if [[ ${def_rc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
+	echo "MISS (global): ${symbol}"
+else
+	echo "HIT (global): ${symbol}"
 	printf '%s\n' "${def_out}" | head -n 3 | sed 's/^/  def: /'
-	callers_out="$(run_graphify callers "${symbol}" --graph "${graph}" 2>&1)" || true
-	printf '%s\n' "${callers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 12 | sed 's/^/  caller: /' || true
-	importers_out="$(run_graphify importers "${symbol}" --graph "${graph}" 2>&1)" || true
-	printf '%s\n' "${importers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 12 | sed 's/^/  importer: /' || true
-	affected_out="$(run_graphify affected "${symbol}" --graph "${graph}" 2>&1)" || true
+	callers_out="$(run_graphify callers "${symbol}" --graph "${global_graph}" 2>&1)" || true
+	printf '%s\n' "${callers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 20 | sed 's/^/  caller: /' || true
+	importers_out="$(run_graphify importers "${symbol}" --graph "${global_graph}" 2>&1)" || true
+	printf '%s\n' "${importers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 20 | sed 's/^/  importer: /' || true
+	affected_out="$(run_graphify affected "${symbol}" --graph "${global_graph}" 2>&1)" || true
 	affected_count="$(printf '%s\n' "${affected_out}" | grep -c '^- ' || true)"
 	echo "  affected: ${affected_count} node(s)"
-	hit_count=$((hit_count + 1))
-done
-printf 'graphify:blast: symbol=%s hits=%s misses=%s skipped=%s\n' "${symbol}" "${hit_count}" "${miss_count}" "${skip_count}"
+	python3 -c '
+import collections, json, sys
+graph_path, symbol, only_tag = sys.argv[1], sys.argv[2], sys.argv[3]
+label = symbol.split(":")[-1].rstrip("()")
+data = json.load(open(graph_path))
+counts = collections.Counter()
+for node in data.get("nodes", []):
+    if (node.get("label") or "").rstrip("()") == label:
+        repo_value = node.get("repo") or "?"
+        if only_tag and repo_value != only_tag:
+            continue
+        counts[repo_value] += 1
+for repo_value, count in sorted(counts.items()):
+    print(f"  repo: {repo_value} ({count} node(s))")
+if not counts:
+    print("  repo: (no matching nodes)")
+' "${global_graph}" "${symbol}" "${only_tag}"
+fi
+printf 'graphify:blast: symbol=%s mode=global graph=%s\n' "${symbol}" "${global_graph}"

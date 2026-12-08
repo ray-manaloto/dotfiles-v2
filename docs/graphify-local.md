@@ -62,16 +62,22 @@ All flags are verified against `graphify --help` (0.9.128).
   (qualified `FILE:NAME`, bare name as fallback). Warn-only (exit 0) by
   default; `--strict` exits 1 on `MISSING-DEF`/`NO-TEST`. Tracked files are
   never modified.
-- `graphify:blast <symbol>` refreshes each repo index, resolves the symbol
-  with `def`/`callers`/`importers`/`affected`, and groups hits by repo.
-  Warn-only exit 0. `--repo` limits it to one repo; `--no-refresh` queries
-  the stored graphs as-is.
+- `graphify:blast <symbol>` refreshes each repo index and re-registers it in
+  the global graph, resolves the symbol there with
+  `def`/`callers`/`importers`/`affected`, and attributes hits to repos via
+  the nodes' `repo` attribute (sequential per-repo fallback if the global
+  query is rejected). Warn-only exit 0. `--repo` limits refresh to one repo
+  and filters attribution; `--no-refresh` queries the stored global graph
+  as-is.
 - Direct queries: `mise x pypi:graphifyy -- graphify def <symbol> --graph <path/to/graph.json>`.
 
 ## Index storage and per-repo indexing
 
 - dotfiles-v2 checkouts: in-repo `graphify-out/` (git-ignored via the root
-  `.gitignore` entry `graphify-out/`).
+  `.gitignore` entry `graphify-out/`). Keep the output directory named
+  exactly `graphify-out/` (upstream default); other names break tooling
+  that assumes it (`cluster-only --graph` otherwise falls back to the
+  current directory).
 
 - Every other repo: `~/.local/state/graphify/<basename>/graphify-out/` via
   the verified `extract --out <dir>` flag, so foreign checkouts stay clean
@@ -102,10 +108,37 @@ Verified 2026-12-08: all five repos added (`dotfiles-v2` 19812,
 `renovate-config` 776 nodes in the global graph; counts differ slightly
 from per-repo graphs due to global-graph pruning/dedup).
 
-`graphify:blast` currently queries the five per-repo graphs sequentially
-and merges output. TODO: switch blast to global-graph queries once the
-global-graph query flags on 0.9.128 are confirmed from upstream
-documentation/source (official-sources stream pending).
+`graphify:blast` queries the global graph
+(`--graph "$(graphify global path)"`) and attributes hits to repos via the
+nodes' `repo` attribute (CLI text output shows repo-relative paths only, so
+attribution comes from `graph.json`). Each blast run refreshes the relevant
+per-repo indexes and re-registers them with `global add` first. If the
+global query is rejected at runtime, blast falls back to sequential
+per-repo queries (`GRAPHIFY_BLAST_SEQUENTIAL=1` forces the fallback).
+
+Upstream limit #3744: general cross-repo imports are not linked in the
+global graph. Cross-repo coverage is member calls in supported languages,
+shared type declarations, and shared external nodes — a missing cross-repo
+edge does not prove independence; confirm with `rg`.
+
+## Harness skill registration (owner-run, one-time)
+
+`graphify install --platform <p>` writes live harness configuration (for
+`opencode`: an AGENTS.md section plus a `tool.execute.before` plugin; for
+`agents`: the skill under the platform config dir — per `--help` platform
+list). 0.9.128 has no print/dry-run mode (`install --help` verified: only
+`--project`/`--strict`; `--strict` gates Claude Code project hooks and
+needs `--project`). Because harness config here is rendered from managed
+assets, do **not** run the installer from tasks or CI. Owner-run once per
+machine instead:
+
+```sh
+mise x pypi:graphifyy -- graphify install --platform opencode
+mise x pypi:graphifyy -- graphify install --platform agents
+```
+
+Re-running after upgrades is the matching `uninstall` + `install` pair
+(per `--help`).
 
 ## Refresh options
 
@@ -113,9 +146,13 @@ documentation/source (official-sources stream pending).
   AST cache; probed 100% cache hit in ~0.3s on a small repo);
   `verify`/`blast` refresh before querying (`graphify update` for in-repo
   graphs, incremental `extract` for state-dir graphs).
-- `graphify hook install`: installs post-commit/post-checkout/post-merge/
-  post-rewrite git hooks that rebuild the graph (per `--help`). Per-repo
-  choice; **not installed now**.
+- `graphify hook install`: installs post-commit/post-checkout/post-merge
+  git hooks that rebuild the graph after commits, checkouts, and merges.
+  Optional and per-repo; **not installed by these tasks**. Upstream hooks
+  skip linked worktrees, so in a linked worktree the tasks'
+  explicit `update`-before-query is the mechanism of record; when indexing
+  from a linked worktree, set `GRAPHIFY_OUT` per worktree so worktrees do
+  not share one output directory.
 - `graphify watch <path>`: rebuilds on file changes while running
   (per `--help`); not used.
 
