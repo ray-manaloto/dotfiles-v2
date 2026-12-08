@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+#MISE description="Family x report-present x outdated-count table for a toolchain sweep"
+#USAGE flag "--plan-id <id>" help="Plan id used to find reports (default: PLAN_ID)"
+#USAGE flag "--families <list>" help="Comma list of families to show (default: all)"
+#USAGE flag "--repo <path>" help="Repository root (default: the caller's directory)"
+#USAGE flag "--no-mise" help="Do not call mise outdated; read the reports' pin tables only"
+#USAGE flag "--json" help="Emit the SweepStatusResponse JSON"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+venv_py="${root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "sweep:status: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=()
+if (($# > 0)); then
+	args=("$@")
+else
+	[[ -n ${usage_plan_id:-} ]] && args+=(--plan-id "${usage_plan_id}")
+	[[ -n ${usage_families:-} ]] && args+=(--families "${usage_families}")
+	[[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
+	[[ ${usage_no_mise:-false} == true ]] && args+=(--no-mise)
+	[[ ${usage_json:-false} == true ]] && args+=(--json)
+fi
+exec "${venv_py}" -I -B "${root}/tasks/py/sweep_status.py" ${args[@]+"${args[@]}"}

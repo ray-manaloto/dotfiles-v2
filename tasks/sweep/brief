@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#MISE description="Print the canonical toolchain sweep stream brief for one family"
+#USAGE arg "[family]" help="renovate, python, jsts, ai-clis, hk, cpp, mise, github, devops or apt (omit to list)"
+#USAGE flag "--plan-id <id>" help="Plan id used in report paths (default: PLAN_ID)"
+#USAGE flag "--json" help="Emit the brief data as JSON"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+venv_py="${root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "sweep:brief: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=()
+if (($# > 0)); then
+	args=("$@")
+else
+	[[ -n ${usage_family:-} ]] && args+=("${usage_family}")
+	[[ -n ${usage_plan_id:-} ]] && args+=(--plan-id "${usage_plan_id}")
+	[[ ${usage_json:-false} == true ]] && args+=(--json)
+fi
+exec "${venv_py}" -I -B "${root}/tasks/py/sweep_brief.py" ${args[@]+"${args[@]}"}
