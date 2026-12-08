@@ -4,7 +4,10 @@ Ladder, in order: `pc` (owner workstation over SSH, no human gate), GitHub Actio
 dispatch (evaluated only: allowlisted workflows take fixed inputs, never an arbitrary
 payload), Colab (signed-in ADC), Kaggle (logged-in CLI). This module never starts paid
 resources: the GCP burst VM, Modal, Oracle and AMD paths stay behind their existing
-`offload:*` smoke tasks (docs/offload/offload-routing.md).
+`offload:*` smoke tasks (docs/offload/offload-routing.md). The Colab and Kaggle
+lifecycles below are parameterized ports of the shipped smokes in
+`tools/offload/{colab,kaggle}_smoke.py` (same stop-confirmation and
+private-kernel-plus-delete hardening), generalized from probe to arbitrary payload.
 
 Dry-run by default: without `--yes` the ladder is evaluated (cheap, bounded probes)
 and the chosen target and would-be output path are printed, but no job runs.
@@ -15,10 +18,12 @@ names the category only, never the matched text.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,7 +67,24 @@ SECRET_PATTERNS = (
             r"\s*[:=]\s*['\"]?[^\s'\"]{8,}",
         ),
     ),
-    ("private-home-path", re.compile(r"/Users/(?!runner/|Shared/)[A-Za-z0-9._-]+/")),
+    (
+        "env-dump",
+        re.compile(r"(?m)\bprintenv\b|(?:^|[;&|]\s*)env\s*(?:\||;|&&|\|\||$)"),
+    ),
+    (
+        "credential-reference",
+        re.compile(
+            r"(?i)\bbearer\s*\$|\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API[_-]?KEY)[A-Z0-9_]*\}?"
+        ),
+    ),
+    ("base64-decode", re.compile(r"\bbase64\s+-[a-zA-Z]*d\b|\bbase64\s+--decode\b")),
+    (
+        "private-home-path",
+        re.compile(
+            r"/Users/(?!runner/|Shared/)[A-Za-z0-9._-]+/"
+            r"|/home/(?!runner/)[A-Za-z0-9._-]+/"
+        ),
+    ),
 )
 
 Runner = Callable[..., object]
@@ -119,6 +141,7 @@ def _probe_pc(runner, env, which):
                 "ConnectTimeout=5",
                 "-o",
                 "StrictHostKeyChecking=yes",
+                "--",
                 host,
                 "true",
             ],
@@ -208,16 +231,31 @@ def _probe_colab(runner, env, home, which):
             "available": False,
             "reason": f"colab sessions probe failed ({type(exc).__name__}) [U]",
         }
-    if _result(run, "returncode") == 0:
+    if _result(run, "returncode") != 0:
+        detail = (_result(run, "stderr") or _result(run, "stdout")).strip().splitlines()
+        tail = detail[-1][:120] if detail else f"exit {_result(run, 'returncode')}"
         return {
             "target": "colab",
-            "available": True,
-            "reason": "colab CLI present, ADC found, sessions probe ok (2,000 CU/mo under AI Ultra; no balance API [U])",
+            "available": False,
+            "reason": f"colab sessions probe failed (exit {_result(run, 'returncode')}): {tail} [U]",
         }
+    balance_note = "usage unreadable [U]"
+    try:
+        usage = runner(
+            ["colab", "--auth", "adc", "usage"], timeout=PROBE_TIMEOUT_SECONDS
+        )
+        match = re.search(
+            r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units",
+            _result(usage, "stdout"),
+        )
+        if _result(usage, "returncode") == 0 and match:
+            balance_note = f"balance {match.group(1)} CU"
+    except OSError, subprocess.SubprocessError:
+        pass
     return {
         "target": "colab",
-        "available": False,
-        "reason": "colab sessions probe failed (ADC present but not accepted; re-run `mise run offload:gcp:auth`) [U]",
+        "available": True,
+        "reason": f"colab CLI present, ADC found, sessions probe ok; {balance_note}",
     }
 
 
@@ -226,16 +264,22 @@ def _probe_kaggle(env, home, which):
         return {"target": "kaggle", "available": False, "reason": "kaggle CLI absent"}
     has_token = bool(env.get("KAGGLE_API_TOKEN", ""))
     has_file = (home / ".kaggle" / "kaggle.json").is_file()
-    if has_token or has_file:
+    if not (has_token or has_file):
         return {
             "target": "kaggle",
-            "available": True,
-            "reason": "kaggle CLI present and credentials found (fnox offload-kaggle or ~/.kaggle/kaggle.json)",
+            "available": False,
+            "reason": "not logged in locally; use the fnox offload-kaggle profile (kaggle-cli skill); GPU/internet kernels need phone verification (owner step)",
+        }
+    if not env.get("KAGGLE_USERNAME", ""):
+        return {
+            "target": "kaggle",
+            "available": False,
+            "reason": "KAGGLE_USERNAME unset; set it alongside the offload-kaggle token (the fnox profile supplies only the token)",
         }
     return {
         "target": "kaggle",
-        "available": False,
-        "reason": "not logged in locally; use the fnox offload-kaggle profile (kaggle-cli skill); GPU/internet kernels need phone verification (owner step)",
+        "available": True,
+        "reason": "kaggle CLI present, credentials found, KAGGLE_USERNAME set (fnox offload-kaggle or ~/.kaggle/kaggle.json)",
     }
 
 
@@ -310,9 +354,14 @@ def _wrap_payload(text: str, is_python: bool, *, capture_file: bool) -> str:
     )
 
 
-def execute_pc(payload_text: str, runner, timeout: float, env) -> tuple[int, str]:
+def execute_pc(
+    payload_text: str, is_python: bool, runner, timeout: float, env
+) -> tuple[int, str]:
+    """Run the payload on `pc` via stdin: Python payloads with the target's
+    `python3` (on pc, the mise-managed Python), shell payloads with `bash`."""
     host = env.get("COMPUTE_OFFLOAD_PC_HOST", "pc")
     script = payload_text if payload_text.endswith("\n") else payload_text + "\n"
+    command = ["python3", "-"] if is_python else ["bash", "-s"]
     run = runner(
         [
             "ssh",
@@ -322,9 +371,9 @@ def execute_pc(payload_text: str, runner, timeout: float, env) -> tuple[int, str
             "ConnectTimeout=10",
             "-o",
             "StrictHostKeyChecking=yes",
+            "--",
             host,
-            "bash",
-            "-s",
+            *command,
         ],
         input_text=script,
         timeout=timeout,
@@ -333,21 +382,33 @@ def execute_pc(payload_text: str, runner, timeout: float, env) -> tuple[int, str
     return int(_result(run, "returncode") or 0), output
 
 
+def _raise_on_sigterm(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
 def execute_colab(
     payload_text: str, is_python: bool, runner, timeout: float
 ) -> tuple[int, str]:
-    with tempfile.TemporaryDirectory(prefix="compute-colab-") as directory:
-        root = Path(directory)
-        script = root / "payload.py"
-        script.write_text(
-            _wrap_payload(payload_text, is_python, capture_file=False), encoding="utf-8"
-        )
-        session_config = root / "sessions.json"
-        session = "compute-" + uuid.uuid4().hex[:8]
-        base = ["colab", "--auth", "adc", "--config", str(session_config)]
-        output = ""
-        code = 1
-        keep_config = False
+    # Mirror tools/offload/colab_smoke.py: the work directory survives (with the
+    # session config) whenever teardown is unconfirmed, and SIGTERM becomes
+    # SystemExit so the stop attempt in the finally below still runs.
+    root = Path(tempfile.mkdtemp(prefix="compute-colab-"))
+    script = root / "payload.py"
+    script.write_text(
+        _wrap_payload(payload_text, is_python, capture_file=False), encoding="utf-8"
+    )
+    session_config = root / "sessions.json"
+    session = "compute-" + uuid.uuid4().hex[:8]
+    base = ["colab", "--auth", "adc", "--config", str(session_config)]
+    output = ""
+    code = 1
+    keep_root = False
+    previous_handler = None
+    try:
+        previous_handler = signal.signal(signal.SIGTERM, _raise_on_sigterm)
+    except ValueError, OSError:
+        previous_handler = None
+    try:
         try:
             try:
                 run = runner(
@@ -357,7 +418,7 @@ def execute_colab(
                 output = _result(run, "stdout") + _result(run, "stderr")
             finally:
                 if session_config.is_file():
-                    keep_config = True
+                    keep_root = True
                     stop = runner(
                         [*base, "stop", "-s", session],
                         timeout=min(COLAB_STOP_TIMEOUT_SECONDS, timeout),
@@ -369,17 +430,40 @@ def execute_colab(
                             f"colab stop -s {session} did not confirm teardown "
                             f"(exit {_result(stop, 'returncode')}); session config preserved at {session_config}"
                         )
-                    keep_config = False
+                    keep_root = False
         except Refused:
+            _err(f"compute:offload: preserved colab session config at {session_config}")
+            _err(
+                f"compute:offload: inspect with: colab --auth adc --config {session_config} sessions"
+            )
+            _err(
+                f"compute:offload: stop with: colab --auth adc --config {session_config} stop -s {session}"
+            )
             raise
         except BaseException:
-            if keep_config:
-                sys.stderr.write(
-                    f"compute:offload: preserved colab session config at {session_config}\n"
-                    f"compute:offload: inspect with: colab --auth adc --config {session_config} sessions\n"
-                    f"compute:offload: stop with: colab --auth adc --config {session_config} stop -s {session}\n"
+            if keep_root:
+                _err(
+                    f"compute:offload: preserved colab session config at {session_config}"
+                )
+                _err(
+                    f"compute:offload: inspect with: colab --auth adc --config {session_config} sessions"
+                )
+                _err(
+                    f"compute:offload: stop with: colab --auth adc --config {session_config} stop -s {session}"
+                )
+            elif not session_config.is_file():
+                _err(
+                    f"compute:offload: teardown of {session} is unconfirmed "
+                    "(no local session record); check for an orphaned server-side "
+                    "assignment with: colab --auth adc sessions"
                 )
             raise
+    finally:
+        if previous_handler is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGTERM, previous_handler)
+        if not keep_root:
+            shutil.rmtree(root, ignore_errors=True)
     for line in output.splitlines():
         match = re.fullmatch(r"__compute_exit__=(-?\d+)", line.strip())
         if match:
@@ -393,7 +477,8 @@ def execute_kaggle(
     username = env.get("KAGGLE_USERNAME", "")
     if not username:
         raise Refused(
-            "kaggle execution needs KAGGLE_USERNAME (the fnox offload-kaggle profile provides it)"
+            "kaggle execution needs KAGGLE_USERNAME set alongside the offload-kaggle token "
+            "(the fnox profile supplies only KAGGLE_API_TOKEN)"
         )
     slug = "compute-offload-" + uuid.uuid4().hex[:12]
     kernel = f"{username}/{slug}"
@@ -466,9 +551,21 @@ def execute_kaggle(
                 raise Refused(
                     f"kaggle kernels output failed (exit {_result(pull, 'returncode')})"
                 )
-            result = json.loads((root / "result.json").read_text(encoding="utf-8"))
-            output = (root / "output.txt").read_text(encoding="utf-8", errors="replace")
-            code = int(result["exit_code"])
+            try:
+                result = json.loads((root / "result.json").read_text(encoding="utf-8"))
+                code = int(result["exit_code"])
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise Refused(
+                    f"kaggle kernel {kernel} returned an unreadable result.json ({type(exc).__name__})"
+                ) from exc
+            try:
+                output = (root / "output.txt").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError as exc:
+                raise Refused(
+                    f"kaggle kernel {kernel} returned no readable output.txt ({type(exc).__name__})"
+                ) from exc
         finally:
             try:
                 delete = runner(
@@ -487,7 +584,7 @@ def execute_kaggle(
 
 def execute(target: str, payload: dict, runner, timeout: float, env) -> tuple[int, str]:
     if target == "pc":
-        return execute_pc(payload["text"], runner, timeout, env)
+        return execute_pc(payload["text"], payload["is_python"], runner, timeout, env)
     if target == "colab":
         return execute_colab(payload["text"], payload["is_python"], runner, timeout)
     if target == "kaggle":
