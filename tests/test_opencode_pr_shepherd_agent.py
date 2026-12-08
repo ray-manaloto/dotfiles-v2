@@ -1,26 +1,33 @@
 """pr-shepherd OpenCode subagent: effective-permission contract.
 
-OpenCode resolves `permissions` with findLast: the LAST rule whose action
-matches and whose resource glob matches the command/path wins
-(https://opencode.ai/docs/agents: "The last matching rule wins, so put
-broad rules before exceptions"). These tests therefore never assert mere
-presence of allow/deny pairs; they run a tiny last-match-wins resolver
-over the frontmatter rules and assert the EFFECTIVE verdict for
-representative commands, including the quoted-`--dry-run` and
-`--flag=value` spoofs the globs must still refuse.
+OpenCode resolves `permissions` with findLast over `Wildcard.match`
+(packages/core/src/permission/policy.ts `matchLast`/`evaluate`,
+util/wildcard.ts): the LAST rule whose action and resource both match
+wins, and unmatched requests default to `ask`. These tests mirror that
+matcher exactly (backslash normalization, regex escaping, `*`/`?`, the
+trailing ` .*` optionality, darwin case-insensitivity for path actions,
+`ask` fallback) and assert EFFECTIVE verdicts for representative
+commands — including the redirect and quoted-flag attacks: shell
+redirects are denied after the allows, and raw `gh api` is denied
+outright because quoting (`"-""X"`) defeats command-text globs. API
+reads go through the sanctioned `gh:read` helper, whose argv validation
+runs after shell parsing; those cases are asserted here too.
 
-Stdlib only: the hk pytest step has no YAML dependency guarantee.
+Stdlib only (plus importlib for the helper): the hk pytest step has no
+YAML dependency guarantee.
 """
 
 from __future__ import annotations
 
-import fnmatch
+import importlib.util
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET = ROOT / "unix/home/.config/mise/assets/opencode/agents/pr-shepherd.md"
 CONFIG = ROOT / "unix/home/.config/mise/config.toml"
+HELPER = ROOT / "tasks/py/gh_read.py"
 
 # Documented V2 agent fields (docs/agents.md options + name). Anything
 # outside this set is a legacy or invented key and fails closed here.
@@ -37,6 +44,7 @@ V2_KEYS = {
     "request",
 }
 EXPECTED_KEYS = {"description", "mode", "model", "permissions", "steps"}
+PATH_ACTIONS = {"read", "edit", "external_directory"}
 
 _PERM = re.compile(
     r"-\s+action:\s*(\S+)\s+resource:\s*\"([^\"]*)\"\s+effect:\s*(\w+)", re.S
@@ -56,13 +64,40 @@ def _parts():
     return keys, scalars, perms, body
 
 
+def _wildcard_match(value: str, pattern: str, ignore_case: bool = False) -> bool:
+    """Mirror util/wildcard.ts `match` (flag `s`, plus `i` when ignoreCase)."""
+    value = value.replace("\\", "/")
+    esc = pattern.replace("\\", "/")
+    esc = re.sub(r"[.+^${}()|[\]\\]", lambda m: "\\" + m.group(0), esc)
+    esc = esc.replace("*", ".*").replace("?", ".")
+    if esc.endswith(" .*"):
+        esc = esc[:-3] + "( .*)?"
+    flags = re.S | (re.I if ignore_case else 0)
+    return re.match("^" + esc + "$", value, flags) is not None
+
+
 def _effective(perms, action, value):
-    """findLast resolution: last matching rule wins; default deny."""
-    verdict = "deny"
+    """policy.ts `evaluate`: findLast match wins; no match defaults to ask."""
+    verdict = "ask"
+    if action in PATH_ACTIONS:
+        # ignoresCase: darwin/win32 volumes ignore case for path actions.
+        ignore_case = sys.platform in ("darwin", "win32")
+    else:
+        ignore_case = sys.platform == "win32"
     for act, resource, effect in perms:
-        if act == action and fnmatch.fnmatchcase(value, resource):
+        if _wildcard_match(action, act, sys.platform == "win32") and _wildcard_match(
+            value, resource, ignore_case
+        ):
             verdict = effect
     return verdict
+
+
+def _load_helper():
+    spec = importlib.util.spec_from_file_location("gh_read", HELPER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_v2_key_allowlist():
@@ -90,7 +125,7 @@ def test_effective_shell_allows():
         "gh pr view 5 --json state,mergeStateStatus",
         "gh pr checks 5",
         "gh pr diff 5",
-        "gh api repos/ray-manaloto/dotfiles-v2/pulls/5/comments",
+        "dotfiles-sanctioned gh:read repos/ray-manaloto/dotfiles-v2/pulls/5/comments",
         "dotfiles-sanctioned gh:reply --pr 5 --comment-id 9 "
         "--body-file .planning/reply.md",
         "dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc123deadbeef "
@@ -121,12 +156,20 @@ def test_effective_shell_denies():
         # Spoof: --flag=value form smuggling a trailing --dry-run token.
         "dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc123deadbeef "
         "--reason=x --dry-run",
-        # gh api write forms, incl. implicit POST.
+        # Raw gh api is denied outright, including the quoted-flag attack
+        # (`"-""X"` parses to -X after the glob has already matched text).
+        "gh api repos/ray-manaloto/dotfiles-v2/pulls/5/comments",
+        'gh api repos/o/r/pulls/5 "-""X" POST',
         "gh api repos/o/r/pulls/5 -F state=closed",
         "gh api repos/o/r/pulls/5/reviews -X POST",
         "gh api repos/o/r/pulls/5 --method POST",
         "gh api repos/o/r/issues/5/comments -f body=hi",
         "gh api repos/o/r/pulls/5 --input body.json",
+        # Shell redirects write files even when the command itself is allowed.
+        "gh pr view 1 > unix/home/.config/mise/config.toml",
+        "gh pr view 5 >> notes.md",
+        "gh pr checks 5 2>/dev/null",
+        "gh pr diff 5 > /tmp/diff.patch",
     ]
     for command in denied:
         assert _effective(perms, "shell", command) == "deny", command
@@ -139,18 +182,66 @@ def test_effective_edit_and_discovery():
         ("glob", "tasks/**/*.py"),
         ("grep", "pr:finish"),
         ("edit", ".planning/2026-12-08-pr-shepherd-agent/reply.md"),
-        ("edit", "/tmp/reply.md"),
-        ("edit", "/private/tmp/reply.md"),
     ]:
         assert _effective(perms, action, value) == "allow", (action, value)
     for action, value in [
         ("edit", "tasks/py/pr_finish.py"),
         ("edit", "unix/home/.config/mise/config.toml"),
         ("edit", "/Users/someone/notes.md"),
+        # /tmp edit allows are unreachable (edit matches worktree-relative
+        # paths), so they were removed; the catch-all deny governs.
+        ("edit", "/tmp/reply.md"),
+        ("edit", "/private/tmp/reply.md"),
         ("subagent", "general"),
-        ("webfetch", "https://example.com"),
     ]:
         assert _effective(perms, action, value) == "deny", (action, value)
+    # policy.ts evaluate() fallback: no matching rule asks, never allows.
+    assert _effective(perms, "webfetch", "https://example.com") == "ask"
+    assert _effective(perms, "skill", "research-sweep") == "ask"
+    if sys.platform == "darwin":
+        # ignoresCase: darwin path actions match case-insensitively.
+        assert _effective(perms, "edit", ".PLANNING/reply.md") == "allow"
+
+
+def test_gh_read_helper_argv_validation():
+    helper = _load_helper()
+    ep = "repos/ray-manaloto/dotfiles-v2/pulls/5/comments"
+    assert helper.build_argv([ep]) == [ep, "--method", "GET"]
+    assert helper.build_argv([ep, "--jq", ".[].id"]) == [
+        ep,
+        "--method",
+        "GET",
+        "--jq",
+        ".[].id",
+    ]
+    assert helper.build_argv(["/" + ep])[0] == "/" + ep
+
+    def refused(argv):
+        try:
+            helper.build_argv(argv)
+        except helper.Refused:
+            return True
+        return False
+
+    for argv in [
+        [],
+        ["-X", "POST", ep],
+        [ep, "-X", "POST"],  # the "-""X" attack, after shell parsing
+        [ep, "-XPOST"],
+        [ep, "--method", "POST"],
+        [ep, "--method=POST"],
+        [ep, "-f", "state=closed"],
+        [ep, "-F", "state=closed"],
+        [ep, "--field", "a=b"],
+        [ep, "--raw-field", "a=b"],
+        [ep, "--input", "body.json"],
+        [ep, "--hostname", "evil.example"],
+        ["repos/o/r/pulls/5"],
+        ["repos/ray-manaloto/dotfiles-v2/../other"],
+        ["--jq"],
+        [ep, ep],
+    ]:
+        assert refused(argv), argv
 
 
 def test_body_shepherd_loop():
@@ -158,6 +249,7 @@ def test_body_shepherd_loop():
     for needle in (
         "gh pr list",
         "mergeStateStatus",
+        "gh:read",
         "gh:reply",
         "--body-file",
         ".planning/",

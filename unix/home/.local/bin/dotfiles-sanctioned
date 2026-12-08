@@ -2,7 +2,7 @@
 """Run a sanctioned task from a pinned, verified copy of origin/main, never from the caller's worktree.
 
 The managed Claude permissions let agents run `pr:ship`, `pr:finish`, `proof:publish`, `release:tag`,
-`gh:dispatch`, `gh:reply`, `agents:launch` (docs/agent-streams.md) and `pr:reship` (docs/shipping/reship.md) without a prompt. `mise run <task>`
+`gh:dispatch`, `gh:reply`, `gh:read`, `agents:launch` (docs/agent-streams.md) and `pr:reship` (docs/shipping/reship.md) without a prompt. `mise run <task>`
 resolves the task, its Python library and its allowlist assets from the caller's own working copy, so an agent that edits them widens what runs prompt-free. The
 allow rules therefore name THIS file by absolute path (`~/.local/bin/dotfiles-sanctioned`, a managed link to
 the main checkout, never a worktree) and this launcher:
@@ -24,7 +24,7 @@ the main checkout, never a worktree) and this launcher:
 The caller's worktree is passed only as data: the task's working directory (`[task_config] dir` reads
 DOTFILES_CALLER_DIR), where `git`, the receipts and the plan files are read.
 
-Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|agents:launch> [task args...]
+Usage: dotfiles-sanctioned [--slot] <pr:ship|pr:finish|pr:reship|proof:publish|release:tag|gh:dispatch|gh:reply|gh:read|agents:launch> [task args...]
 `--slot` runs pr:ship or pr:finish under the export's `gate:slot`, whose payload is the same pinned
 `<mise> -C <export> run <task>`.
 """
@@ -56,6 +56,7 @@ TASKS = frozenset(
         "release:tag",
         "gh:dispatch",
         "gh:reply",
+        "gh:read",
         "agents:launch",
         "pr:reship",
     }
