@@ -1320,3 +1320,47 @@ def test_smoke_script_wraps_execution_in_timeout_when_available(tmp_path):
     assert done.returncode == 42
     recorded = seen.read_text().strip()
     assert recorded.startswith("-k 5 840 bash ") and recorded.endswith("/smoke")
+
+
+def test_cmd_refresh_smoke_discards_receipt_when_target_changes_or_dirties_during_run(
+    monkeypatch, tmp_path
+):
+    root = tmp_path / "repo"
+    (root / "tasks/cpp").mkdir(parents=True)
+    (root / "tasks/cpp/reflection").write_text("echo refl\n")
+    (root / "tasks/cpp/smoke").write_text("echo smoke\n")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "caller_scripts", lambda _root: (HEAD, True, INP))
+    monkeypatch.setattr(
+        rt,
+        "run",
+        lambda *_a, **_kw: (0, "cpp:smoke: PASS clang\ncpp:smoke: READY\n", ""),
+    )
+
+    probes_hash = iter([(HEAD, INP, True), (HEAD, INP2, True)])
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: next(probes_hash))
+    receipt_path = tmp_path / "state/dotfiles-v2/ready-table/receipts/mac.json"
+    assert rt.cmd_refresh_smoke("mac", root) == 2
+    assert not receipt_path.exists()
+
+    probes_dirty = iter([(HEAD, INP, True), (HEAD, INP, False)])
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: next(probes_dirty))
+    assert rt.cmd_refresh_smoke("mac", root) == 2
+    assert not receipt_path.exists()
+
+
+def test_cmd_refresh_smoke_refuses_unreadable_caller_head_before_running_smoke(
+    monkeypatch, tmp_path, capsys
+):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: (HEAD, INP, True))
+    called: list[object] = []
+    monkeypatch.setattr(
+        rt, "run", lambda *a, **kw: called.append((a, kw)) or (0, "", "")
+    )
+    assert rt.cmd_refresh_smoke("mac", plain) == 2
+    assert called == []
+    assert "cannot read the caller HEAD" in capsys.readouterr().err

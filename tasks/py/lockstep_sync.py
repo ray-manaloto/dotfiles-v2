@@ -1288,11 +1288,18 @@ def refresh_ready_receipts(
         sys.stdout.write("ready:table receipts: no .venv python; refresh skipped\n")
         return {}
     # target_plan() deploys mac dotfiles from the main checkout even when launched from a linked worktree.
+    top = git(root, "rev-parse", "--show-toplevel")
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     mac_root = root
-    if common:
-        candidate = Path(common).parent
-        if Path(common).is_dir() and candidate.resolve() != root.resolve():
+    if top and Path(top).resolve() == root.resolve() and common:
+        common_path = Path(common)
+        candidate = common_path.parent
+        if (
+            common_path.name == ".git"
+            and common_path.is_dir()
+            and candidate.resolve() != root.resolve()
+            and git(candidate, "rev-parse", "--is-inside-work-tree") == "true"
+        ):
             mac_root = candidate
     started: dict[str, Any] = {}
     outcome: dict[str, str] = {}

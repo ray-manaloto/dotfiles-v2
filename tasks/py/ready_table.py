@@ -1161,12 +1161,13 @@ def caller_scripts(root: Path) -> tuple[str, bool, str]:
     tasks/cpp is clean.
     """
     git = ["git", "-C", str(root)]
-    head = subprocess.run(
-        [*git, "rev-parse", "HEAD"],
+    rev = subprocess.run(
+        [*git, "rev-parse", "--verify", "HEAD"],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
-    ).stdout.strip()
+    )
+    head = rev.stdout.strip() if rev.returncode == 0 else ""
     dirty = subprocess.run(
         [*git, "status", "--porcelain", "--untracked-files=all", "--", *INPUT_PATHS],
         capture_output=True,
@@ -1291,6 +1292,11 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         )
         return 2
     script_head, script_clean, script_inputs = caller_scripts(root)
+    if not (HEX40.match(script_head) and HEX40.match(script_inputs)):
+        sys.stderr.write(
+            f"ready:table: cannot read the caller HEAD and smoke inputs of {root}\n"
+        )
+        return 2
     script_body = smoke_script(root)
     after_head, after_clean, after_inputs = caller_scripts(root)
     if (after_head, after_clean, after_inputs) != (
@@ -1302,6 +1308,12 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
     sys.stderr.write(f"ready:table: running cpp:smoke in {name}\n")
     rc, out, err = run(argv, script_body, timeout=900)
     sys.stderr.write(out + err)
+    post_head, post_inputs, post_clean = target_head_and_inputs(name, root, argv)
+    if not post_clean or post_inputs != target_inputs or post_head != head:
+        sys.stderr.write(
+            f"ready:table: {name}'s dotfiles-v2 checkout changed or became dirty during smoke; discarding receipt\n"
+        )
+        return 2
     steps, ready = parse_guest_accept(out + err)
     now = time.time_ns()
     receipt = {
