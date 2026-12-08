@@ -17,7 +17,7 @@ Advisory, fail-open dual-pass review while `opencode/subq-savant-1.4-free` stays
    - `opencode/subq-savant-1.4-free` is absent from `opencode models` (`probe` exits `2`),
    - OpenCode hits `"Free usage limit reached"` or HTTP 429, or
    - a Savant pass exceeds a **15-minute** timeout.
-   Log any skip reason in `.planning/<PLAN_ID>/reviews/stage1.md` prose.
+   Log any skip reason in the separate scratch file `.planning/<PLAN_ID>/reviews/savant-verdicts.md` (never directly in `stage1.md`; see Stage 1 prose bullet below).
 
 2. **Model ID vs `#max` variant:** `opencode models` prints bare `opencode/subq-savant-1.4-free`, whereas `opencode mini` selects `[max]` effort via `--model opencode/subq-savant-1.4-free#max`. Always probe the bare ID and launch with `#max`.
 
@@ -47,7 +47,7 @@ elif ! SAVANT_TAB="$(printf '%s\n' "$ENSURE_OUT" | jq -re '.terminal')"; then
   SAVANT_SKIP_REASON="ensure output missing .terminal"
 fi
 # Dispatch Pass 1 / Pass 2 only when [ -n "$SAVANT_TAB" ]; otherwise fail open
-# and log "$SAVANT_SKIP_REASON" in .planning/<PLAN_ID>/reviews/stage1.md prose.
+# and log "$SAVANT_SKIP_REASON" in .planning/<PLAN_ID>/reviews/savant-verdicts.md.
 ```
 
 - `probe` exits `0` when listed (`available: true`), `2` when retired/unavailable (fail open). Only invoke `ensure` after `probe` succeeds, only parse `.terminal` with `jq -re '.terminal'` after `ensure` exits `0`, and skip Savant cleanly whenever `SAVANT_TAB` is empty.
@@ -82,7 +82,7 @@ Triage findings alongside Stage 1:
 
 - **Confirmed `CRITICAL` / `HIGH` / `MEDIUM`:** Fix before `pr:ship` (within `D110`'s 2-round cap).
 - **`LOW` / `NIT`:** File as a follow-up GitHub issue (never leak secrets, private hostnames, or local home-directory paths).
-- **Stage 1 prose:** Record Pass 1 and Pass 2 Savant verdicts (or fail-open skip reasons) in `.planning/<PLAN_ID>/reviews/stage1.md` prose; `~/.gemini/config/hooks/agy-code-review-guard.py` does not add a hard Savant gate.
+- **Stage 1 prose:** Record Pass 1 and Pass 2 Savant verdicts (or fail-open skip reasons) in the separate scratch file `.planning/<PLAN_ID>/reviews/savant-verdicts.md` while reviews run, and append them to `.planning/<PLAN_ID>/reviews/stage1.md` only after the final Stage 1 report (with its `stage1-findings` block) exists — Pass 1 runs before implementation, so writing that prose into a not-yet-created `stage1.md` would leave a prose-only file Stage 1 `--record` rejects, and writing it while Stage 1 runs risks the report replacing the whole file and losing the prose; `~/.gemini/config/hooks/agy-code-review-guard.py` does not add a hard Savant gate.
 
 ## 1-Commit Sunset Runbook (`#679`)
 

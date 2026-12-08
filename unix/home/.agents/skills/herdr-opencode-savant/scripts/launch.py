@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Callable
@@ -20,7 +21,13 @@ MODEL_VARIANT = "opencode/subq-savant-1.4-free#max"
 AGENT = "plan"
 DEFAULT_TAB_NAME = "review-savant"
 PROBE_TIMEOUT_SECONDS = 10.0
+ENSURE_LOCK_TIMEOUT_SECONDS = 30.0
 EGM_SKILL_REL = Path(".agents/skills/egm-adversarial-review/SKILL.md")
+
+
+class _EnsureLockTimeout(Exception):
+    """Raised when the per-folder ensure lock cannot be acquired within the deadline."""
+
 
 # (argv, timeout) -> (returncode, stdout, stderr)
 Runner = Callable[..., tuple[int, str, str]]
@@ -170,6 +177,7 @@ def find_existing_savant(
     folder: str | None = None,
     space_id: str | None = None,
     headless_only: bool = False,
+    known_terminal_spaces: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Find an existing live local tab named `name`, failing closed on unreadable metadata or wrong mode/cwd."""
     want_cwd = _norm_path(folder)
@@ -182,6 +190,12 @@ def find_existing_savant(
             continue
         if headless_only and " / " in str(term.get("where") or ""):
             continue
+        if space_id and known_terminal_spaces:
+            known_space = known_terminal_spaces.get(addr)
+            if known_space is not None and known_space != space_id:
+                # Snapshot-known out-of-space terminal: exclude before hc get so
+                # a tab that closes meanwhile cannot abort the whole lookup.
+                continue
         info, detail_err = detail_fn(addr)
         if detail_err or info is None:
             return None, detail_err or f"hc get {addr} --json failed"
@@ -287,13 +301,28 @@ def _ensure_lock(
     home: Path | None,
     env_map: Mapping[str, str],
 ) -> Generator[None, None, None]:
-    """Serialize discovery and creation per `(resolved_folder, name)` across callers."""
+    """Serialize discovery and creation per `(resolved_folder, name)` across callers.
+
+    Acquisition is bounded by ENSURE_LOCK_TIMEOUT_SECONDS (nonblocking retries):
+    a suspended holder must not hang later callers indefinitely.
+    """
     lock_dir = _state_dir(home, env_map) / "herdr-opencode-savant"
     lock_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(f"{resolved_folder}\0{name}".encode()).hexdigest()[:16]
     lock_path = lock_dir / f"ensure-{digest}.lock"
     with lock_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        deadline = time.monotonic() + ENSURE_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise _EnsureLockTimeout(
+                        f"ensure lock contention: timed out after "
+                        f"{ENSURE_LOCK_TIMEOUT_SECONDS:g}s waiting for {lock_path}"
+                    ) from None
+                time.sleep(0.05)
         try:
             yield
         finally:
@@ -329,9 +358,22 @@ def ensure_tab(
     env_map = env if env is not None else dict(os.environ)
     hc_tid = env_map.get("HC_TERMINAL_ID", "")
 
-    with _ensure_lock(
-        name=name, resolved_folder=resolved_folder, home=home, env_map=env_map
-    ):
+    lock_stack = contextlib.ExitStack()
+    try:
+        lock_stack.enter_context(
+            _ensure_lock(
+                name=name, resolved_folder=resolved_folder, home=home, env_map=env_map
+            )
+        )
+    except _EnsureLockTimeout as exc:
+        return 2, {**probe_info, "status": "skipped", "reason": str(exc)}
+    except OSError as exc:
+        return 1, {
+            **probe_info,
+            "status": "error",
+            "error": f"ensure lock setup failed: {exc}",
+        }
+    with lock_stack:
         ls_rc, ls_out, ls_err = run(["hc", "ls", "--json"], timeout=15.0)
         ls_data = _json_loads(ls_out) if ls_rc == 0 else None
         if not isinstance(ls_data, dict) or not isinstance(
@@ -345,6 +387,8 @@ def ensure_tab(
 
         local_terms = _local_live_terminals(ls_data)
 
+        terminal_spaces: dict[str, str] = {}
+
         def _lookup_space_id() -> str | None:
             if hc_bg:
                 return None
@@ -352,6 +396,23 @@ def ensure_tab(
             if sp_rc != 0:
                 return None
             sp_data = _json_loads(sp_out)
+            spaces_list = sp_data.get("spaces") if isinstance(sp_data, dict) else None
+            if isinstance(spaces_list, list):
+                terminal_spaces.clear()
+                for space in spaces_list:
+                    if not isinstance(space, dict) or space.get("machine"):
+                        continue
+                    space_val = space.get("id")
+                    if not isinstance(space_val, str) or not space_val:
+                        continue
+                    for tab in space.get("tabs") or []:
+                        if not isinstance(tab, dict):
+                            continue
+                        for pane in tab.get("terminals") or []:
+                            if isinstance(pane, dict) and isinstance(
+                                pane.get("terminal"), str
+                            ):
+                                terminal_spaces[pane["terminal"]] = space_val
             sid = resolve_space_for_folder(resolved_folder, sp_data)
             if sid:
                 return sid
@@ -359,6 +420,7 @@ def ensure_tab(
 
         space_id: str | None = None
         space_checked = False
+        has_named: list[dict[str, Any]] = []
         if not hc_bg:
             has_named = [
                 t
@@ -388,14 +450,21 @@ def ensure_tab(
                     seen_spaces.append(tab_space)
             return parsed, None
 
-        existing, err = find_existing_savant(
-            local_terms,
-            name=name,
-            detail_fn=detail,
-            folder=resolved_folder,
-            space_id=space_id,
-            headless_only=hc_bg,
-        )
+        existing: dict[str, Any] | None = None
+        err: str | None = None
+        if hc_bg or space_id is not None or not has_named:
+            # GUI reuse requires a resolved space ID: an unresolved lookup must
+            # never fall through to an unverified same-named tab. Headless
+            # (hc_bg) reuse is unaffected.
+            existing, err = find_existing_savant(
+                local_terms,
+                name=name,
+                detail_fn=detail,
+                folder=resolved_folder,
+                space_id=space_id,
+                headless_only=hc_bg,
+                known_terminal_spaces=terminal_spaces,
+            )
         if (
             err
             and not hc_bg
@@ -413,6 +482,7 @@ def ensure_tab(
                     folder=resolved_folder,
                     space_id=space_id,
                     headless_only=hc_bg,
+                    known_terminal_spaces=terminal_spaces,
                 )
         if err:
             return 1, {**probe_info, "status": "error", "error": err}

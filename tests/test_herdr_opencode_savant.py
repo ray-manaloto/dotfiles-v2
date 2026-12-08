@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import importlib.util
 import json
 import sys
@@ -188,14 +190,28 @@ def test_ensure_reuses_matching_readonly_tab_without_spawning(tmp_path: Path) ->
                 "",
             )
         if argv == ["herdr-app", "ls"]:
-            return 0, json.dumps({"spaces": []}), ""
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc1",
+                                "machine": None,
+                                "folder": str(tmp_path),
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
         if argv == ["hc", "get", "t4g7", "--json"]:
             return (
                 0,
                 json.dumps(
                     {
                         "address": "t4g7",
-                        "labels": {"herdr.tab": "tb44"},
+                        "labels": {"herdr.tab": "tb44", "herdr.space": "spc1"},
                         "foreground": {
                             "cwd": str(tmp_path),
                             "argv": launch.build_launch_argv(),
@@ -238,12 +254,27 @@ def test_ensure_rejects_same_name_tab_in_wrong_agent_mode(tmp_path: Path) -> Non
                 "",
             )
         if argv == ["herdr-app", "ls"]:
-            return 0, json.dumps({"spaces": []}), ""
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc1",
+                                "machine": None,
+                                "folder": str(tmp_path),
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
         if argv == ["hc", "get", "t4g6", "--json"]:
             return (
                 0,
                 json.dumps(
                     {
+                        "labels": {"herdr.space": "spc1"},
                         "foreground": {
                             "argv": [
                                 "opencode",
@@ -251,7 +282,7 @@ def test_ensure_rejects_same_name_tab_in_wrong_agent_mode(tmp_path: Path) -> Non
                                 "--model",
                                 "opencode/subq-savant-1.4-free#max",
                             ]
-                        }
+                        },
                     }
                 ),
                 "",
@@ -399,7 +430,21 @@ def test_ensure_fails_closed_on_degraded_hc_get_and_tab_new(tmp_path: Path) -> N
                 "",
             )
         if argv == ["herdr-app", "ls"]:
-            return 0, json.dumps({"spaces": []}), ""
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc1",
+                                "machine": None,
+                                "folder": str(tmp_path),
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
         if argv == ["hc", "get", "t4g7", "--json"]:
             return 1, "", "daemon timeout"
         raise AssertionError(f"unexpected command: {argv}")
@@ -787,13 +832,28 @@ def test_ensure_fails_closed_on_missing_terminals_and_missing_cwd(
                 "",
             )
             if argv == ["hc", "ls", "--json"]
-            else (0, json.dumps({"spaces": []}), "")
+            else (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc1",
+                                "machine": None,
+                                "folder": str(tmp_path),
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
             if argv == ["herdr-app", "ls"]
             else (
                 0,
                 json.dumps(
                     {
                         "address": "t4g7",
+                        "labels": {"herdr.space": "spc1"},
                         "foreground": {"argv": launch.build_launch_argv()},
                     }
                 ),
@@ -1034,6 +1094,20 @@ def test_ensure_serializes_concurrent_calls_with_flock(tmp_path: Path) -> None:
     t1 = threading.Thread(target=worker)
     t1.start()
     assert entered_ls.wait(timeout=5.0)
+    # While the first worker is paused inside hc ls it must hold the lock:
+    # an independent nonblocking acquisition has to report contention (this
+    # fails if the exclusive acquisition is removed, unlike join order alone).
+    lock_path = next(
+        (home / ".local/state/herdr-opencode-savant").glob("ensure-*.lock")
+    )
+    with lock_path.open("a+") as probe_fh:
+        try:
+            fcntl.flock(probe_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            fcntl.flock(probe_fh.fileno(), fcntl.LOCK_UN)
+            raise AssertionError("ensure lock not held while first worker is in hc ls")
     t2 = threading.Thread(target=worker)
     t2.start()
     release_first.set()
@@ -1085,11 +1159,13 @@ def test_ensure_fails_closed_when_foreground_metadata_missing_despite_startup_fi
         folder.mkdir()
         payload = json.loads(json.dumps(get_payload))
         payload["cwd"] = str(folder)
+        payload["labels"] = {"herdr.space": "spc1"}
 
         def runner(
             argv: list[str],
             *,
             expected_payload: dict[str, Any] = payload,
+            folder: Path = folder,
             **kw: Any,
         ) -> tuple[int, str, str]:
             if argv == ["opencode", "models"]:
@@ -1111,7 +1187,21 @@ def test_ensure_fails_closed_when_foreground_metadata_missing_despite_startup_fi
                     "",
                 )
             if argv == ["herdr-app", "ls"]:
-                return 0, json.dumps({"spaces": []}), ""
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "spaces": [
+                                {
+                                    "id": "spc1",
+                                    "machine": None,
+                                    "folder": str(folder),
+                                }
+                            ]
+                        }
+                    ),
+                    "",
+                )
             if argv == ["hc", "get", "t_stale", "--json"]:
                 return 0, json.dumps(expected_payload), ""
             raise AssertionError(f"unexpected command: {argv}")
@@ -1119,3 +1209,172 @@ def test_ensure_fails_closed_when_foreground_metadata_missing_despite_startup_fi
         rc, info = launch.ensure_tab(folder=folder, runner=runner, home=home, env={})
         assert rc == 1
         assert expected_err in str(info.get("error") or "")
+
+
+def test_ensure_lock_contention_skips_after_bounded_wait(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(launch, "ENSURE_LOCK_TIMEOUT_SECONDS", 0.25)
+    lock_dir = home / ".local/state/herdr-opencode-savant"
+    lock_dir.mkdir(parents=True)
+    digest = hashlib.sha256(f"{repo.resolve()}\0review-savant".encode()).hexdigest()[
+        :16
+    ]
+    lock_path = lock_dir / f"ensure-{digest}.lock"
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    with lock_path.open("a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        rc, info = launch.ensure_tab(folder=repo, runner=runner, home=home, env={})
+    assert rc == 2
+    assert info["status"] == "skipped"
+    assert "lock contention" in info["reason"]
+
+
+def test_ensure_lock_setup_failure_returns_structured_error(tmp_path: Path) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    (home / ".local").write_text("not a directory", encoding="utf-8")
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(folder=tmp_path, runner=runner, home=home, env={})
+    assert rc == 1
+    assert info["status"] == "error"
+    assert "ensure lock setup failed" in info["error"]
+
+
+def test_ensure_failed_space_lookup_does_not_reuse_other_space_tab(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_other",
+                                "state": "live",
+                                "where": "other / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return 1, "", "herdr-app ls timed out"
+        if argv[:3] == ["hc", "run", "--bg"]:
+            return 0, json.dumps({"address": "t_bg", "state": "live"}), ""
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(folder=repo, runner=runner, home=home, env={})
+    assert rc == 0
+    assert info["status"] == "launched"
+    assert info["terminal"] == "t_bg"
+
+
+def test_ensure_excludes_snapshot_out_of_space_tab_before_hc_get(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t_a",
+                                "state": "live",
+                                "where": "repo-a / review-savant",
+                            },
+                            {
+                                "address": "t_b",
+                                "state": "live",
+                                "where": "repo-b / review-savant",
+                            },
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc_a",
+                                "machine": None,
+                                "folder": str(repo_a),
+                                "tabs": [
+                                    {"id": "tb_a", "terminals": [{"terminal": "t_a"}]}
+                                ],
+                            },
+                            {
+                                "id": "spc_b",
+                                "machine": None,
+                                "folder": str(repo_b),
+                                "tabs": [
+                                    {"id": "tb_b", "terminals": [{"terminal": "t_b"}]}
+                                ],
+                            },
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t_a", "--json"]:
+            return 1, "", "terminal closed"
+        if argv == ["hc", "get", "t_b", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "address": "t_b",
+                        "labels": {"herdr.space": "spc_b", "herdr.tab": "tb_b"},
+                        "foreground": {
+                            "cwd": str(repo_b),
+                            "argv": launch.build_launch_argv(),
+                        },
+                    }
+                ),
+                "",
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(folder=repo_b, runner=runner, home=home, env={})
+    assert rc == 0
+    assert info["status"] == "existing"
+    assert info["terminal"] == "t_b"
