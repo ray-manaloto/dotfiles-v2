@@ -521,6 +521,148 @@ def test_ensure_scopes_tab_by_space_and_cwd_and_supports_folder_lookup(
     assert info["terminal"] == "t99"
 
 
+def test_ensure_prefers_folder_space_and_skips_other_space_wrong_mode(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    repo_a = tmp_path / "repo-a"
+    repo_b = tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+
+    def runner(argv: list[str], **kw: Any) -> tuple[int, str, str]:
+        if argv == ["opencode", "models"]:
+            return 0, "opencode/subq-savant-1.4-free\n", ""
+        if argv == ["hc", "ls", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t4g6",
+                                "state": "live",
+                                "where": "repo-a / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv == ["hc", "get", "t4g6", "--json"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "address": "t4g6",
+                        "labels": {"herdr.space": "spc_a", "herdr.tab": "tb_a"},
+                        "foreground": {"cwd": str(repo_a), "argv": ["zsh"]},
+                    }
+                ),
+                "",
+            )
+        if argv == ["herdr-app", "ls"]:
+            return (
+                0,
+                json.dumps(
+                    {
+                        "spaces": [
+                            {
+                                "id": "spc_a",
+                                "machine": None,
+                                "folder": str(repo_a),
+                                "tabs": [
+                                    {
+                                        "id": "tb_caller",
+                                        "terminals": [{"terminal": "t_caller"}],
+                                    }
+                                ],
+                            },
+                            {"id": "spc_b", "machine": None, "folder": str(repo_b)},
+                        ]
+                    }
+                ),
+                "",
+            )
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            assert "spc_b" in argv
+            return (
+                0,
+                json.dumps({"space": "spc_b", "tab": "tb_b", "terminal": "t101"}),
+                "",
+            )
+        raise AssertionError(f"unexpected command: {argv}")
+
+    rc, info = launch.ensure_tab(
+        folder=repo_b,
+        runner=runner,
+        home=home,
+        env={"HC_TERMINAL_ID": "t_caller"},
+    )
+    assert rc == 0
+    assert info["space"] == "spc_b"
+    assert info["terminal"] == "t101"
+
+
+def test_ensure_fails_closed_on_missing_terminals_and_missing_cwd(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+
+    rc_ls, info_ls = launch.ensure_tab(
+        folder=tmp_path,
+        runner=lambda argv, **kw: (
+            (0, "opencode/subq-savant-1.4-free\n", "")
+            if argv == ["opencode", "models"]
+            else (0, json.dumps({"ok": True}), "")
+        ),
+        home=home,
+        env={},
+    )
+    assert rc_ls == 1
+    assert "missing terminals list" in info_ls["error"]
+
+    rc_cwd, info_cwd = launch.ensure_tab(
+        folder=tmp_path,
+        runner=lambda argv, **kw: (
+            (0, "opencode/subq-savant-1.4-free\n", "")
+            if argv == ["opencode", "models"]
+            else (
+                0,
+                json.dumps(
+                    {
+                        "terminals": [
+                            {
+                                "address": "t4g7",
+                                "state": "live",
+                                "where": "repo / review-savant",
+                            }
+                        ]
+                    }
+                ),
+                "",
+            )
+            if argv == ["hc", "ls", "--json"]
+            else (
+                0,
+                json.dumps(
+                    {
+                        "address": "t4g7",
+                        "foreground": {"argv": launch.build_launch_argv()},
+                    }
+                ),
+                "",
+            )
+        ),
+        home=home,
+        env={},
+    )
+    assert rc_cwd == 1
+    assert "cwd is unknown" in info_cwd["error"]
+
+
 def test_main_cli_probe_and_ensure_allow_missing_egm(
     tmp_path: Path, monkeypatch: Any, capsys: Any
 ) -> None:

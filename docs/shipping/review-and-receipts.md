@@ -97,7 +97,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       - When `origin/main` (or `origin/master`) exists and the head is ahead of it, every cited commit must be on the
         branch (not an ancestor of the merge-base), so a months-old commit that happens to touch the file cannot be cited. The check is skipped when no `origin/main`/`origin/master` ref exists or the head is already on it. Intervening commits
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
-      `points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
+        Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
+        points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
       *(Temporary `D136`: while `opencode/subq-savant-1.4-free` remains free, also follow `herdr-opencode-savant` to run read-only `@egm-adversarial-review` on the PR plan and `/review` pre-push alongside Stage 1 and local gates; advisory fail-open per `D3`/`D24` with a 1-commit teardown once retired.)*
       **Research gate (`research`, required).** The block carries a top-level `research` array, the
       machine-checked form of the `Research checked:` line. Each entry is `{"route", "query", "result", "note"}`:

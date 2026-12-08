@@ -201,9 +201,9 @@ def find_existing_savant(
             )
         tab_cwd_raw = fg.get("cwd") or info.get("cwd")
         tab_cwd = _norm_path(tab_cwd_raw)
-        if want_cwd and tab_cwd and tab_cwd != want_cwd:
+        if want_cwd and tab_cwd != want_cwd:
             return None, (
-                f"existing live tab {name!r} ({addr}) cwd is {tab_cwd}, "
+                f"existing live tab {name!r} ({addr}) cwd is {tab_cwd or 'unknown'}, "
                 f"expected {want_cwd}; close it first"
             )
         return {
@@ -287,11 +287,11 @@ def ensure_tab(
 
     ls_rc, ls_out, ls_err = run(["hc", "ls", "--json"], timeout=15.0)
     ls_data = _json_loads(ls_out) if ls_rc == 0 else None
-    if not isinstance(ls_data, dict):
+    if not isinstance(ls_data, dict) or not isinstance(ls_data.get("terminals"), list):
         return 1, {
             **probe_info,
             "status": "error",
-            "error": ls_err.strip() or "hc ls --json failed",
+            "error": ls_err.strip() or "hc ls --json missing terminals list",
         }
 
     resolved_folder = str(folder.expanduser().resolve())
@@ -306,10 +306,10 @@ def ensure_tab(
         if sp_rc != 0:
             return None
         sp_data = _json_loads(sp_out)
-        sid = resolve_current_space(hc_tid, sp_data) if hc_tid else None
+        sid = resolve_space_for_folder(resolved_folder, sp_data)
         if sid:
             return sid
-        return resolve_space_for_folder(resolved_folder, sp_data)
+        return resolve_current_space(hc_tid, sp_data) if hc_tid else None
 
     space_id: str | None = None
     space_checked = False
@@ -323,6 +323,8 @@ def ensure_tab(
             space_id = _lookup_space_id()
             space_checked = True
 
+    seen_spaces: list[str] = []
+
     def detail(addr: str) -> tuple[dict[str, Any] | None, str | None]:
         c, o, err_text = run(["hc", "get", addr, "--json"], timeout=15.0)
         if c != 0:
@@ -331,6 +333,11 @@ def ensure_tab(
         parsed = _json_loads(o)
         if not isinstance(parsed, dict):
             return None, f"hc get {addr} --json returned invalid JSON"
+        raw_labels = parsed.get("labels")
+        if isinstance(raw_labels, dict):
+            tab_space = raw_labels.get("herdr.space")
+            if isinstance(tab_space, str) and tab_space:
+                seen_spaces.append(tab_space)
         return parsed, None
 
     existing, err = find_existing_savant(
@@ -340,7 +347,13 @@ def ensure_tab(
         folder=resolved_folder,
         space_id=space_id,
     )
-    if err and not hc_bg and not space_checked and " cwd is " in err:
+    if (
+        err
+        and not hc_bg
+        and not space_checked
+        and not err.startswith("hc get ")
+        and seen_spaces
+    ):
         space_id = _lookup_space_id()
         space_checked = True
         if space_id:
