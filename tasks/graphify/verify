@@ -2,7 +2,7 @@
 #MISE description="Refresh the local graphify index, map the diff vs a base ref to symbols, and report callers/tests/affected/chain per touched symbol (warn-only unless --strict)"
 #USAGE flag "--base <ref>" default="main" help="Base git ref to diff against (working tree vs base)"
 #USAGE flag "--repo <path>" help="Repository to verify (default: git toplevel of the current directory, else the dotfiles-v2 root)"
-#USAGE flag "--out <dir>" help="Graph parent dir holding graphify-out/ (default: <repo>/graphify-out/; graphify extract --out, verified in --help)"
+#USAGE flag "--out <dir>" help="Graph parent dir holding graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>/ otherwise)"
 #USAGE flag "--strict" help="Exit 1 when a touched symbol is missing from the graph or has callers but no tests"
 set -euo pipefail
 
@@ -13,11 +13,20 @@ if [[ -z ${repo} ]]; then
 fi
 repo="$(cd "${repo}" && pwd -P)"
 base_ref="${usage_base:-main}"
+repo_name="$(basename "${repo}")"
 out="${usage_out:-}"
-if [[ -n ${out} ]]; then
-	graph="${out}/graphify-out/graph.json"
-else
+in_repo=0
+if [[ -z ${out} ]]; then
+	if [[ ${repo_name} == dotfiles-v2* ]]; then
+		in_repo=1
+	else
+		out="${HOME}/.local/state/graphify/${repo_name}"
+	fi
+fi
+if [[ ${in_repo} -eq 1 ]]; then
 	graph="${repo}/graphify-out/graph.json"
+else
+	graph="${out}/graphify-out/graph.json"
 fi
 
 run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }

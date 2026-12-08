@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Build or refresh the local graphify code graph for a repo (offline AST extract, --code-only --no-cluster)"
 #USAGE flag "--repo <path>" help="Repository to index (default: git toplevel of the current directory, else the dotfiles-v2 root)"
-#USAGE flag "--out <dir>" help="Write the graph to <dir>/graphify-out/ instead of <repo>/graphify-out/ (graphify extract --out, verified in --help)"
+#USAGE flag "--out <dir>" help="Graph parent dir; graphify writes <dir>/graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>/ otherwise so foreign checkouts stay clean)"
 set -euo pipefail
 
 task_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -10,17 +10,26 @@ if [[ -z ${repo} ]]; then
 	repo="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${task_root}")"
 fi
 repo="$(cd "${repo}" && pwd -P)"
+repo_name="$(basename "${repo}")"
 out="${usage_out:-}"
+in_repo=0
+if [[ -z ${out} ]]; then
+	if [[ ${repo_name} == dotfiles-v2* ]]; then
+		in_repo=1
+	else
+		out="${HOME}/.local/state/graphify/${repo_name}"
+	fi
+fi
 
 run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }
 
-if [[ -n ${out} ]]; then
+if [[ ${in_repo} -eq 1 ]]; then
+	run_graphify extract "${repo}" --code-only --no-cluster
+	graph="${repo}/graphify-out/graph.json"
+else
 	mkdir -p "${out}"
 	run_graphify extract "${repo}" --code-only --no-cluster --out "${out}"
 	graph="${out}/graphify-out/graph.json"
-else
-	run_graphify extract "${repo}" --code-only --no-cluster
-	graph="${repo}/graphify-out/graph.json"
 fi
 
 counts="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("nodes", [])), len(d.get("edges", [])))' "${graph}")"

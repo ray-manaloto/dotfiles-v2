@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#MISE description="Cross-repo blast radius: refresh each local graphify index (dotfiles-v2 in-repo; other repos under ~/.local/state/graphify/<basename>/), then resolve a symbol with def/callers/importers/affected grouped by repo (warn-only)"
+#USAGE arg "<symbol>" help="Symbol name (or FILE:NAME) to resolve across repos"
+#USAGE flag "--repo <path>" help="Limit to one repo (default: dotfiles-v2, knowledge-base-v2, shipkit, hk-config, renovate-config under ~/dev/github/ray-manaloto)"
+#USAGE flag "--no-refresh" help="Skip the index refresh; query the stored graphs as-is"
+set -euo pipefail
+
+symbol="${usage_symbol:?}"
+root_base="${HOME}/dev/github/ray-manaloto"
+repo_paths=()
+if [[ -n ${usage_repo:-} ]]; then
+	repo_paths+=("${usage_repo}")
+else
+	for repo_name in dotfiles-v2 knowledge-base-v2 shipkit hk-config renovate-config; do
+		repo_paths+=("${root_base}/${repo_name}")
+	done
+fi
+
+run_graphify() { mise x pipx:graphifyy -- graphify "$@"; }
+
+hit_count=0
+miss_count=0
+skip_count=0
+for repo in "${repo_paths[@]}"; do
+	if [[ ! -d ${repo} ]]; then
+		echo "SKIP ${repo}: repo path not found"
+		skip_count=$((skip_count + 1))
+		continue
+	fi
+	repo="$(cd "${repo}" && pwd -P)"
+	repo_name="$(basename "${repo}")"
+	out_dir=""
+	if [[ ${repo_name} == dotfiles-v2* ]]; then
+		graph="${repo}/graphify-out/graph.json"
+	else
+		out_dir="${HOME}/.local/state/graphify/${repo_name}"
+		graph="${out_dir}/graphify-out/graph.json"
+	fi
+	if [[ ${usage_no_refresh:-false} != true ]]; then
+		if [[ -n ${out_dir} ]]; then
+			mkdir -p "${out_dir}"
+			run_graphify extract "${repo}" --code-only --no-cluster --out "${out_dir}" >/dev/null
+		elif [[ -f ${graph} ]]; then
+			run_graphify update "${repo}" --no-cluster --force >/dev/null 2>&1 ||
+				run_graphify extract "${repo}" --code-only --no-cluster >/dev/null
+		else
+			run_graphify extract "${repo}" --code-only --no-cluster >/dev/null
+		fi
+	fi
+	if [[ ! -f ${graph} ]]; then
+		echo "SKIP ${repo_name}: no graph at ${graph} (run graphify:index --repo ${repo})"
+		skip_count=$((skip_count + 1))
+		continue
+	fi
+	def_rc=0
+	def_out="$(run_graphify def "${symbol}" --graph "${graph}" 2>&1)" || def_rc=$?
+	if [[ ${def_rc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
+		echo "MISS ${repo_name}: ${symbol}"
+		miss_count=$((miss_count + 1))
+		continue
+	fi
+	echo "HIT ${repo_name}: ${symbol}"
+	printf '%s\n' "${def_out}" | head -n 3 | sed 's/^/  def: /'
+	callers_out="$(run_graphify callers "${symbol}" --graph "${graph}" 2>&1)" || true
+	printf '%s\n' "${callers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 12 | sed 's/^/  caller: /' || true
+	importers_out="$(run_graphify importers "${symbol}" --graph "${graph}" 2>&1)" || true
+	printf '%s\n' "${importers_out}" | grep -E '^[^ ]+:[0-9]+ ' | head -n 12 | sed 's/^/  importer: /' || true
+	affected_out="$(run_graphify affected "${symbol}" --graph "${graph}" 2>&1)" || true
+	affected_count="$(printf '%s\n' "${affected_out}" | grep -c '^- ' || true)"
+	echo "  affected: ${affected_count} node(s)"
+	hit_count=$((hit_count + 1))
+done
+printf 'graphify:blast: symbol=%s hits=%s misses=%s skipped=%s\n' "${symbol}" "${hit_count}" "${miss_count}" "${skip_count}"
