@@ -389,12 +389,10 @@ def test_late_second_signal_during_exit_never_kills_guard(tmp_path: Path) -> Non
     pgid_file = tmp_path / "build.pgid"
     body = _heartbeat_body(beat, pgid_file)
     script = (
-        "import atexit, importlib.util, os, signal, sys\n"
-        f"spec = importlib.util.spec_from_file_location('g', {str(GUARD)!r})\n"
-        "mod = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(mod)\n"
+        "import atexit, os, runpy, signal, sys\n"
         "atexit.register(lambda: os.kill(os.getpid(), signal.SIGINT))\n"
-        f"sys.exit(mod.main(['--interval', '0.2', '--', 'sh', '-c', {body!r}]))\n"
+        f"sys.argv = [{str(GUARD)!r}, '--interval', '0.2', '--', 'sh', '-c', {body!r}]\n"
+        f"runpy.run_path({str(GUARD)!r}, run_name='__main__')\n"
     )
     env = {
         **os.environ,
@@ -503,3 +501,75 @@ def test_doctor_check_rejects_narrowed_cpp_cert_condition(tmp_path: Path) -> Non
     )
     errs = dc.check_mac_build_disk_guard(tmp_path)
     assert any("Darwin non-ssh label==local" in err for err in errs), errs
+
+
+def test_imported_main_and_run_restore_mask_and_drop_cleanup_signal(
+    tmp_path: Path,
+) -> None:
+    """Imported main()/run() must restore signal mask & handlers and discard cleanup-window signals."""
+    stub = tmp_path / "free-gib"
+    _write_free_gib(stub, "100")
+    script = (
+        "import importlib.util, os, signal\n"
+        f"spec = importlib.util.spec_from_file_location('g', {str(GUARD)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)\n"
+        "seen = []\n"
+        "sentinels = {s: (lambda signum, _f, _s=s: seen.append((_s, signum))) for s in sigs}\n"
+        "for s, h in sentinels.items():\n"
+        "    signal.signal(s, h)\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)\n"
+        "rc_main = mod.main(['--interval', '0.2', '--', 'true'])\n"
+        "assert rc_main == 0, rc_main\n"
+        "for s, h in sentinels.items():\n"
+        "    assert signal.getsignal(s) is h, (s, signal.getsignal(s))\n"
+        "blocked = signal.pthread_sigmask(signal.SIG_BLOCK, set()) & set(sigs)\n"
+        "assert not blocked, f'leaked blocked signals after main: {blocked}'\n"
+        "calls = [0]\n"
+        "injected = [False]\n"
+        "orig_sleep = mod.time.sleep\n"
+        "def sleep_hook(secs):\n"
+        "    if secs == 0 and calls[0] >= 2 and not injected[0]:\n"
+        "        injected[0] = True\n"
+        "        os.kill(os.getpid(), signal.SIGINT)\n"
+        "    return orig_sleep(secs)\n"
+        "def reader():\n"
+        "    calls[0] += 1\n"
+        "    if calls[0] == 2:\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return 100 * mod.GIB\n"
+        "mod.time.sleep = sleep_hook\n"
+        "try:\n"
+        "    rc_run = mod.run(['sleep', '30'], interval=0.05, grace=0.2, reader=reader, restore_signals=True)\n"
+        "finally:\n"
+        "    mod.time.sleep = orig_sleep\n"
+        "assert rc_run == 128 + signal.SIGTERM, rc_run\n"
+        "assert injected[0] is True, 'finally time.sleep(0) hook did not run'\n"
+        "assert seen == [], f'caller handler fired for discarded cleanup signal: {seen}'\n"
+        "for s, h in sentinels.items():\n"
+        "    assert signal.getsignal(s) is h, (s, signal.getsignal(s))\n"
+        "blocked2 = signal.pthread_sigmask(signal.SIG_BLOCK, set()) & set(sigs)\n"
+        "assert not blocked2, f'leaked blocked signals after run: {blocked2}'\n"
+        "rc_cli = mod.main(['--interval', '0.2', '--', 'true'], restore_signals=False)\n"
+        "assert rc_cli == 0, rc_cli\n"
+        "for s in sigs:\n"
+        "    assert signal.getsignal(s) is signal.SIG_IGN, (s, signal.getsignal(s))\n"
+        "blocked3 = signal.pthread_sigmask(signal.SIG_BLOCK, set()) & set(sigs)\n"
+        "assert not blocked3, f'leaked blocked signals after restore_signals=False: {blocked3}'\n"
+    )
+    env = {
+        **os.environ,
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(stub),
+    }
+    res = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, (
+        f"rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}"
+    )

@@ -212,16 +212,17 @@ def run(
         # Drain any already-tripped signal through `forward` (now a no-op because `stopped`
         # is non-empty) before changing handlers so Python 3.15 cannot raise OSError.
         time.sleep(0)
+        # Install SIG_IGN before unblocking `_STOP_SIGNALS` so any signal queued while
+        # blocked during teardown is discarded rather than firing the caller's handler.
+        for s in old:
+            with contextlib.suppress(OSError):
+                signal.signal(s, signal.SIG_IGN)
+        if old_mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         if restore_signals:
             for s, handler in old.items():
                 with contextlib.suppress(OSError):
                     signal.signal(s, handler)
-            if old_mask is not None:
-                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-        else:
-            for s in old:
-                with contextlib.suppress(OSError):
-                    signal.signal(s, signal.SIG_IGN)
 
 
 class _GuardParser(argparse.ArgumentParser):
@@ -230,7 +231,7 @@ class _GuardParser(argparse.ArgumentParser):
         self.exit(EX_USAGE)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, restore_signals: bool = True) -> int:
     parser = _GuardParser(
         prog="mac_build_guard.py",
         description=__doc__.splitlines()[0],
@@ -261,9 +262,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         start_gib=args.start_gib,
         abort_gib=args.abort_gib,
         interval=args.interval,
-        restore_signals=False,
+        restore_signals=restore_signals,
     )
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(restore_signals=False))
