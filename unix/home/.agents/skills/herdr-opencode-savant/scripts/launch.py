@@ -201,13 +201,18 @@ def find_existing_savant(
             continue
         raw_fg = info.get("foreground")
         fg: dict[str, Any] = raw_fg if isinstance(raw_fg, dict) else {}
-        argv = fg.get("argv") or info.get("argv") or []
-        if not isinstance(argv, list) or not is_matching_savant_argv(argv):
+        argv = fg.get("argv")
+        if not isinstance(argv, list) or not argv:
+            return None, (
+                f"existing live tab {name!r} ({addr}) has no verifiable foreground argv; "
+                "close it first"
+            )
+        if not is_matching_savant_argv(argv):
             return None, (
                 f"existing live tab {name!r} ({addr}) is not running read-only "
                 f"`opencode mini --model {MODEL_VARIANT} --agent {AGENT}`; close it first"
             )
-        tab_cwd_raw = fg.get("cwd") or info.get("cwd")
+        tab_cwd_raw = fg.get("cwd")
         tab_cwd = _norm_path(tab_cwd_raw)
         if want_cwd and tab_cwd != want_cwd:
             return None, (

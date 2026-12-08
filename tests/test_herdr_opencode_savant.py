@@ -903,3 +903,74 @@ def test_ensure_serializes_concurrent_calls_with_flock(tmp_path: Path) -> None:
     assert all(r[0] == 0 and r[1]["terminal"] == "t_first" for r in results)
     locks = list((home / ".local/state/herdr-opencode-savant").glob("ensure-*.lock"))
     assert len(locks) == 1
+
+
+def test_ensure_fails_closed_when_foreground_metadata_missing_despite_startup_fields(
+    tmp_path: Path,
+) -> None:
+    launch = _load_launch()
+    home = _make_home(tmp_path, with_egm=True)
+    cases: list[tuple[dict[str, Any], str]] = [
+        (
+            {
+                "argv": launch.build_launch_argv(),
+                "cwd": str(tmp_path),
+                "foreground": None,
+            },
+            "no verifiable foreground argv",
+        ),
+        (
+            {
+                "argv": launch.build_launch_argv(),
+                "cwd": str(tmp_path),
+                "foreground": {},
+            },
+            "no verifiable foreground argv",
+        ),
+        (
+            {
+                "argv": launch.build_launch_argv(),
+                "cwd": str(tmp_path),
+                "foreground": {"argv": launch.build_launch_argv()},
+            },
+            "cwd is unknown",
+        ),
+    ]
+
+    for idx, (get_payload, expected_err) in enumerate(cases):
+        folder = tmp_path / f"repo-{idx}"
+        folder.mkdir()
+        payload = json.loads(json.dumps(get_payload))
+        payload["cwd"] = str(folder)
+
+        def runner(
+            argv: list[str],
+            *,
+            expected_payload: dict[str, Any] = payload,
+            **kw: Any,
+        ) -> tuple[int, str, str]:
+            if argv == ["opencode", "models"]:
+                return 0, "opencode/subq-savant-1.4-free\n", ""
+            if argv == ["hc", "ls", "--json"]:
+                return (
+                    0,
+                    json.dumps(
+                        {
+                            "terminals": [
+                                {
+                                    "address": "t_stale",
+                                    "state": "live",
+                                    "where": "repo / review-savant",
+                                }
+                            ]
+                        }
+                    ),
+                    "",
+                )
+            if argv == ["hc", "get", "t_stale", "--json"]:
+                return 0, json.dumps(expected_payload), ""
+            raise AssertionError(f"unexpected command: {argv}")
+
+        rc, info = launch.ensure_tab(folder=folder, runner=runner, home=home, env={})
+        assert rc == 1
+        assert expected_err in str(info.get("error") or "")

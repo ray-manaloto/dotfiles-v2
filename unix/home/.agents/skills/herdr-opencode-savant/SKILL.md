@@ -19,7 +19,7 @@ Advisory, fail-open dual-pass review while `opencode/subq-savant-1.4-free` stays
    - a Savant pass exceeds a **15-minute** timeout.
    Log any skip reason in `.planning/<PLAN_ID>/reviews/stage1.md` prose.
 2. **Model ID vs `#max` variant:** `opencode models` prints bare `opencode/subq-savant-1.4-free`, whereas `opencode mini` selects `[max]` effort via `--model opencode/subq-savant-1.4-free#max`. Always probe the bare ID and launch with `#max`.
-3. **Read-only (`--agent plan`) & privacy:** `plan` denies `edit: *` (except OpenCode's internal plan folder), while shell stays active so it can inspect diffs and run checks. Prompts must explicitly forbid editing repository files or mutating git (`checkout`/`switch`/`commit`/`push`), and callers verify `git status --short` afterwards. Never include secrets, tokens, private hostnames, or local home-directory paths (free-tier requests are non-training but retained for misuse review).
+3. **Read-only (`--agent plan`) & privacy:** `plan` denies `edit: *` (except OpenCode's internal plan folder), while shell stays active so it can inspect diffs and run checks. Prompts must explicitly forbid editing repository files, mutating git (`checkout`/`switch`/`commit`/`push`/`reset`/`branch`/`tag`), or writing outside OpenCode's internal plan folder, and callers must verify **both** clean `git status --short` and unchanged `git rev-parse HEAD` / refs (`git show-ref`) in `<repo-root>` and `../<worktree-dir>` afterwards. Free-tier requests are non-training but retained for misuse review, and the hosted model reads the local plan/diff files it is pointed at — not just the initial prompt: before either pass, locally inspect and scan the target plan/diff (`betterleaks` / `mise run privacy:scan` on diffs, manual inspection on git-ignored plans) for secrets, tokens, private hostnames, or local home-directory paths, and redact or skip Savant (fail open) if any unredacted sensitive material remains.
 4. **OpenCode `mini` Herdr semantics:**
    - Launch uses `opencode mini --model opencode/subq-savant-1.4-free#max --agent plan` (in `hc ls --json`, `agent` is `"zsh"` and `status` is `null`), so **never** use `hc send --if idle` or wait on OSC 7501 status with `hc wait <tab>`.
    - Complete turns cleanly per caller harness: on targets that accept `hc send` (`agy`, `codex`), instruct Savant to run `hc send <caller-tab> "savant-done: ..."`. On **Claude Code** callers (`$HC_TERMINAL_ID` running `claude`), **never** inject `hc send` or `agent-send` text into the Claude tab (focused subagent views swallow text per `task-agent-brief`); omit the `hc send` instruction from the prompt and poll `hc read "$SAVANT_TAB"` / `opencode session export <session-id>` instead. Because OpenCode executes `hc send` before printing its final summary, always wait until the `esc interrupt` indicator clears in `hc read "$SAVANT_TAB"` before reading findings.
@@ -30,12 +30,18 @@ Advisory, fail-open dual-pass review while `opencode/subq-savant-1.4-free` stays
 Reuse one standing `review-savant` tab in the repository root and reset context with `/new` before each pass to conserve daily free requests:
 
 ```sh
-python3 ~/.agents/skills/herdr-opencode-savant/scripts/launch.py probe
-ENSURE_OUT="$(python3 ~/.agents/skills/herdr-opencode-savant/scripts/launch.py ensure --folder <repo-root>)"
-SAVANT_TAB="$(printf '%s\n' "$ENSURE_OUT" | jq -re '.terminal')"
+SAVANT_TAB=""
+if ! PROBE_OUT="$(python3 ~/.agents/skills/herdr-opencode-savant/scripts/launch.py probe)"; then
+  : # probe exited non-zero (for example 2 = retired/unavailable): fail open and skip ensure
+elif ! ENSURE_OUT="$(python3 ~/.agents/skills/herdr-opencode-savant/scripts/launch.py ensure --folder <repo-root>)"; then
+  : # ensure failed (for example exit 1 or 2): fail open without parsing .terminal
+elif ! SAVANT_TAB="$(printf '%s\n' "$ENSURE_OUT" | jq -re '.terminal')"; then
+  SAVANT_TAB=""
+fi
+# Dispatch Pass 1 / Pass 2 only when [ -n "$SAVANT_TAB" ].
 ```
 
-- `probe` exits `0` when listed (`available: true`), `2` when retired/unavailable (fail open). Always capture `ensure` output before extracting `.terminal` (`jq -re '.terminal'`) so exit `1`/`2` fails open cleanly instead of assigning `"null"`.
+- `probe` exits `0` when listed (`available: true`), `2` when retired/unavailable (fail open). Only invoke `ensure` after `probe` succeeds, only parse `.terminal` with `jq -re '.terminal'` after `ensure` exits `0`, and skip Savant cleanly whenever `SAVANT_TAB` is empty.
 - `ensure` reuses a live `review-savant` tab in the same `--folder` only after verifying `foreground.argv` runs `opencode mini --model opencode/subq-savant-1.4-free#max --agent plan` (refuses exit `1` if `hc get` fails, cwd mismatches in the same space, or the tab runs another mode such as `Build`), or opens one via `herdr-app do tab.new --focus false` (falling back to detached `hc run --bg --no-parent --outlive-parent --json`).
 - Always address the returned `$SAVANT_TAB` terminal ID (`t...`): `herdr-app tab.new` sets the tab title (`where`), leaving terminal `.name` unset (`null`), so `hc send review-savant` fails.
 
@@ -45,26 +51,22 @@ Reset before every dispatch: send `hc send "$SAVANT_TAB" "/new"` and verify `new
 
 ### Pass 1 — Plan `@egm-adversarial-review` (every PR plan)
 
-Keep paths relative to `<repo-root>` (`../<worktree-dir>`) so local home-directory paths never enter free-tier prompts. For `agy`/`codex` callers, include the `<caller-tab>` callback below; omit the `hc send` sentence for Claude Code callers and poll `hc read "$SAVANT_TAB"` instead:
+Keep paths relative to `<repo-root>` (`../<worktree-dir>`) so local home-directory paths never enter free-tier prompts. Before dispatching, inspect `../<worktree-dir>/.planning/<PLAN_ID>/task_plan.md` locally for secrets, tokens, private hostnames, or local home-directory paths and redact or skip Pass 1 (fail open) if unredacted sensitive material cannot be removed. Record pre-pass `git status --short`, `git rev-parse HEAD`, and `git show-ref` in `<repo-root>` and `../<worktree-dir>`, and skip unless `[ -n "$SAVANT_TAB" ]`. For `agy`/`codex` callers, include the `<caller-tab>` callback below; omit the `hc send` sentence for Claude Code callers and poll `hc read "$SAVANT_TAB"` instead:
 
 ```sh
-hc send "$SAVANT_TAB" "Load ~/.agents/skills/egm-adversarial-review/SKILL.md and run a read-only @egm-adversarial-review on the execution plan at ../<worktree-dir>/.planning/<PLAN_ID>/task_plan.md. Never edit files or mutate git. When done, run: hc send <caller-tab> \"savant-done: plan-egm <slug> <verdict>\""
+hc send "$SAVANT_TAB" "Load ~/.agents/skills/egm-adversarial-review/SKILL.md and run a read-only @egm-adversarial-review on the execution plan at ../<worktree-dir>/.planning/<PLAN_ID>/task_plan.md. Never edit repository files, mutate git (checkout/switch/commit/push/reset/branch/tag), or update refs. When done, run: hc send <caller-tab> \"savant-done: plan-egm <slug> <verdict>\""
 ```
 
-Incorporate confirmed plan improvements before implementing.
+Re-verify `git status --short`, `git rev-parse HEAD`, and `git show-ref` afterwards, and incorporate confirmed plan improvements before implementing.
 
-### Pass 2 — Pre-Push `/review` (before GHA CI/CD)
+### Pass 2 — Pre-Push Code Review (before GHA CI/CD)
 
 Run after committing on `wt/<slug>`, **in parallel** with independent Stage 1 review and local ship gates (`gate:pc`, `pr:ship-gates`) before pushing with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`.
 
-`/review` is provided by OpenCode v2's built-in `opencode.command` plugin (no file is needed under `~/.config/opencode/commands/`). Because OpenCode interpolates everything after `/review` directly into `git show $ARGUMENTS` or `git diff $ARGUMENTS...HEAD`, **never** append prose to a `/review` command. Keep `/review` strictly to one bare commit ref from `<repo-root>`, OR use a plain non-slash prompt naming `git -C ../<worktree-dir> diff <base-ref>...HEAD` (relative sibling path, no home-directory path) for branch diffs and callback instructions. Include the `<caller-tab>` `hc send` callback only for targets that accept it (omit it for Claude Code callers):
+Before dispatching when `[ -n "$SAVANT_TAB" ]`, run a local privacy/secret check (`betterleaks` / `mise run privacy:scan`) and inspect the `git -C ../<worktree-dir> diff <base-ref>...HEAD` patch; if any unredacted secret, private hostname, or local home-directory path would be exposed to the free-tier hosted model, fail open and skip Pass 2. Always use the plain non-slash prompt below for automated Pass 2 workflows so prompt-level edit/git-mutation guardrails remain attached (`opencode.command`'s built-in `/review <full-sha>` interpolates `$ARGUMENTS` directly into `git show`/`git diff` with no trailing guardrail text, so reserve bare `/review <full-sha>` strictly for human-supervised interactive sessions). Record pre-pass `git status --short`, `git rev-parse HEAD`, and `git show-ref` in both `<repo-root>` and `../<worktree-dir>`, include the `<caller-tab>` `hc send` callback only for targets that accept it (omit it for Claude Code callers), and re-verify both working tree and refs afterwards:
 
 ```sh
-# Option A: single committed SHA via built-in /review (no trailing prose)
-hc send "$SAVANT_TAB" "/review <full-sha>"
-
-# Option B: worktree branch diff + review-standards + caller callback (plain prompt)
-hc send "$SAVANT_TAB" "Read-only review of commit <full-sha> in ../<worktree-dir> (inspect git -C ../<worktree-dir> diff <base-ref>...HEAD against ~/.agents/review-standards.md). Never edit files or mutate git. Report findings ranked by severity (critical/high/medium/low/nit) with exact file:line, then run: hc send <caller-tab> \"savant-done: review <slug> <sha8> <verdict>\""
+hc send "$SAVANT_TAB" "Read-only review of commit <full-sha> in ../<worktree-dir> (inspect git -C ../<worktree-dir> diff <base-ref>...HEAD against ~/.agents/review-standards.md). Never edit repository files, mutate git (checkout/switch/commit/push/reset/branch/tag), update refs, or write outside OpenCode's internal plan folder. Report findings ranked by severity (critical/high/medium/low/nit) with exact file:line, then run: hc send <caller-tab> \"savant-done: review <slug> <sha8> <verdict>\""
 ```
 
 Triage findings alongside Stage 1:
