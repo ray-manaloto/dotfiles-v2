@@ -35,14 +35,15 @@ fi
 # relative values join under the storage root, absolute values replace it,
 # unset defaults to <root>/graphify-out.
 graph_path_for() {
-	if [[ -n ${GRAPHIFY_OUT:-} ]]; then
-		case ${GRAPHIFY_OUT} in
-		/*) printf '%s/graph.json\n' "${GRAPHIFY_OUT}" ;;
-		*) printf '%s/%s/graph.json\n' "$1" "${GRAPHIFY_OUT}" ;;
-		esac
-	else
-		printf '%s/graphify-out/graph.json\n' "$1"
-	fi
+	local value="${GRAPHIFY_OUT:-}"
+	value="${value#"${value%%[![:space:]]*}"}"
+	value="${value%"${value##*[![:space:]]}"}"
+	case ${value} in
+	"" | . | ..) printf '%s/graphify-out/graph.json\n' "$1" ;;
+	/*) printf '%s/graph.json\n' "${value}" ;;
+	./*) printf '%s/%s/graph.json\n' "$1" "${value#./}" ;;
+	*) printf '%s/%s/graph.json\n' "$1" "${value}" ;;
+	esac
 }
 
 run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
@@ -103,17 +104,23 @@ while IFS= read -r file; do
 		skipped=$((skipped + 1))
 		continue
 	fi
-	# Outline lines are "<path>:<line>  <label>()"; strip the location token
-	# (delimiter-stable) and keep the whole remaining label.
-	symbols="$(printf '%s\n' "${outline_out}" | grep -E ':[0-9]+[[:space:]]' | sed -E 's/^[^[:space:]]+:[0-9]+[[:space:]]+//' | sed -e 's/()$//' -e 's/[[:space:]]*$//' | sort -u || true)"
+	# Outline lines are "<path>:<line>  <label>()" (located) or
+	# "<path>  <label>()" (no source_location). Strip the location token
+	# (delimiter-stable); keep unlocated labels whole, marked with "?".
+	symbols="$({
+		printf '%s\n' "${outline_out}" | grep -E ':[0-9]+[[:space:]]' | sed -E 's/^[^[:space:]]+:[0-9]+[[:space:]]+//' | sed -e 's/()$//' -e 's/[[:space:]]*$//'
+		printf '%s\n' "${outline_out}" | grep -Ev ':[0-9]+[[:space:]]' | sed -E 's/^[^[:space:]]+[[:space:]]+/?/' | sed -e 's/()$//' -e 's/[[:space:]]*$//'
+	} | sort -u || true)"
 	while IFS= read -r sym; do
 		[[ -n ${sym} ]] || continue
 		symbol_count=$((symbol_count + 1))
+		display_sym="${sym}"
+		sym="${sym#\?}"
 		qname="${file}:${sym}"
 		drc=0
 		def_out="$(qrun def "${qname}")" || drc=$?
 		if [[ ${drc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
-			missing_lines+=("MISSING-DEF ${sym} (${file})")
+			missing_lines+=("MISSING-DEF ${display_sym} (${file})")
 			continue
 		fi
 		callers_out="$(qrun callers "${qname}")" || true
@@ -141,9 +148,9 @@ while IFS= read -r file; do
 			fi
 		fi
 		if [[ ${caller_count} -gt 0 && ${has_tests} -eq 0 ]]; then
-			no_test_lines+=("NO-TEST ${sym} (${file}) callers=${caller_count} affected=${affected_count} chain: ${chain_note}")
+			no_test_lines+=("NO-TEST ${display_sym} (${file}) callers=${caller_count} affected=${affected_count} chain: ${chain_note}")
 		else
-			ok_lines+=("OK ${sym} (${file}) callers=${caller_count} tests=${has_tests} affected=${affected_count} chain: ${chain_note}")
+			ok_lines+=("OK ${display_sym} (${file}) callers=${caller_count} tests=${has_tests} affected=${affected_count} chain: ${chain_note}")
 		fi
 	done <<<"${symbols}"
 done <<<"${changed_files}"

@@ -52,11 +52,11 @@ def clean_name(name):
 
 
 def graph_dir(root):
-    go = os.environ.get("GRAPHIFY_OUT", "")
-    if go:
-        p = Path(go)
-        return p if p.is_absolute() else Path(root) / p
-    return Path(root) / "graphify-out"
+    go = os.environ.get("GRAPHIFY_OUT", "").strip()
+    if go in ("", ".", ".."):
+        return Path(root) / "graphify-out"
+    p = Path(go)
+    return p if p.is_absolute() else Path(root) / p
 
 
 def write_graph(root):
@@ -120,6 +120,10 @@ def main():
             sys.stdout.write("src/ops.cpp:10  operator bool()\n")
             return 0
         if target.endswith("app.py"):
+            if SCENARIO == "unlocated":
+                lines = ["src/app.py:1  helper()", "src/app.py  orphan()"]
+                sys.stdout.write("\n".join(lines) + "\n")
+                return 0
             lines = ["src/app.py:1  helper()", "src/app.py:4  main_entry()", "src/app.py:8  orphan()"]
             if SCENARIO == "ghost":
                 lines.append("src/app.py:12  ghost()")
@@ -336,6 +340,24 @@ def test_index_honors_graphify_out_absolute(tmp_path) -> None:
     assert (abs_out / "graph.json").is_file()
 
 
+def test_index_graphify_out_dot_uses_default(tmp_path) -> None:
+    repo = _git_repo(tmp_path / "dotfiles-v2-wt", {"src/app.py": APP_PY})
+    env = _fake_env(tmp_path, GRAPHIFY_OUT=".")
+    res = _run(INDEX, {**env, "usage_repo": str(repo)})
+    assert res.returncode == 0, res.stderr
+    assert (repo / "graphify-out" / "graph.json").is_file()
+    assert f"artifact={repo}/graphify-out/graph.json" in res.stdout
+
+
+def test_index_graphify_out_whitespace_trimmed(tmp_path) -> None:
+    repo = _git_repo(tmp_path / "dotfiles-v2-wt", {"src/app.py": APP_PY})
+    env = _fake_env(tmp_path, GRAPHIFY_OUT=" custom-out ")
+    res = _run(INDEX, {**env, "usage_repo": str(repo)})
+    assert res.returncode == 0, res.stderr
+    assert (repo / "custom-out" / "graph.json").is_file()
+    assert f"artifact={repo}/custom-out/graph.json" in res.stdout
+
+
 def _verify_repo(tmp_path: Path) -> Path:
     repo = _git_repo(tmp_path / "dotfiles-v2-wt", {"src/app.py": APP_PY})
     (repo / "src" / "app.py").write_text(
@@ -392,6 +414,15 @@ def test_verify_outline_label_with_spaces_preserved(tmp_path) -> None:
     res = _run(VERIFY, {**env, "usage_repo": str(repo), "usage_base": "main"})
     assert res.returncode == 0, res.stderr
     assert "OK operator bool (src/ops.cpp)" in res.stdout
+
+
+def test_verify_unlocated_outline_rows_kept(tmp_path) -> None:
+    repo = _verify_repo(tmp_path)
+    env = _fake_env(tmp_path, FAKE_GRAPHIFY_SCENARIO="unlocated")
+    res = _run(VERIFY, {**env, "usage_repo": str(repo), "usage_base": "main"})
+    assert res.returncode == 0, res.stderr
+    assert "symbols=2" in res.stdout
+    assert "NO-TEST ?orphan" in res.stdout
 
 
 def _blast_home(tmp_path: Path, names: tuple[str, ...]) -> dict[str, str]:

@@ -77,9 +77,11 @@ All flags are verified against `graphify --help` (0.9.128).
 
 - dotfiles-v2 checkouts: in-repo `graphify-out/` (git-ignored via the root
   `.gitignore` entry `graphify-out/`). Keep the output directory named
-  exactly `graphify-out/` (upstream default); other names break tooling
-  that assumes it (`cluster-only --graph` otherwise falls back to the
-  current directory).
+  exactly `graphify-out/` by default — upstream tooling assumes that name
+  (`cluster-only --graph` otherwise falls back to the current directory).
+  `GRAPHIFY_OUT` below is the deliberate per-worktree override; our tasks
+  resolve it consistently, but tooling that assumes the default name may
+  not find a renamed directory.
 
 - Every other repo: `~/.local/state/graphify/<basename>/graphify-out/` via
   the verified `extract --out <dir>` flag, so foreign checkouts stay clean
