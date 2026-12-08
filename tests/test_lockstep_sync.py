@@ -911,7 +911,14 @@ def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) ->
         lk.root, "commit-tree", "HEAD^{tree}", "-p", verified, "-m", "landed-mid-run"
     )
     (lk.fake / "advance").write_text(landed)
-    assert lk.run("run", "--sha", verified).returncode == 0
+    lock = lk.state / "dotfiles-v2/lockstep/runner.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert _run_with_lock_fd(lk, fd, "--sha", verified).returncode == 0
+    finally:
+        os.close(fd)
     receipt = lk.last()
     tip = git(lk.root, "rev-parse", "origin/main")
     assert tip == landed
@@ -1645,7 +1652,9 @@ def _held_lock(lock: Path) -> Generator[None]:
         os.close(fd)
 
 
-def _run_with_lock_fd(lk: Env, lock_fd: int) -> subprocess.CompletedProcess[str]:
+def _run_with_lock_fd(
+    lk: Env, lock_fd: int, *extra: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -1653,6 +1662,7 @@ def _run_with_lock_fd(lk: Env, lock_fd: int) -> subprocess.CompletedProcess[str]
             "-B",
             str(LOCKSTEP),
             "run",
+            *extra,
             "--root",
             str(lk.root),
             "--lock-fd",
