@@ -24,7 +24,7 @@ secrets, private paths or hostnames (the private-paths hooks enforce it).
 |---|---|---|
 | `queue.json` | a PR the lead merges | `{"queued": [{"slug": "<slug>", "handoff": "<repository-relative path of a committed handoff>"}]}` |
 | `prompts/<slug>.md` | the same PR | the stream's prompt; it must name its handoff path. The launcher passes its text to Claude |
-| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged (never trust input) |
+| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged, busy agent tabs, admission warnings (never trust input) |
 
 The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
 The doctor row below fails when a committed entry lacks its prompt or handoff.
@@ -55,10 +55,12 @@ handoff in that worktree before launching. First `git -C <worktree> status --por
   reviewed, so launch a stream before it edits them;
 - `hc ls --json` has a row without address or state, or a tab's `foreground.cwd` cannot be read (fail closed);
 - a live tab is already named `<slug>`, or a live tab's `foreground.cwd` is already inside that worktree;
-- the Mac agent-tab cap (5) is reached. It counts local `claude-code`, `codex`, `antigravity` and `opencode` tabs
-  whose status is not `done`, and the refusal lists them;
-- the gate slots do not admit work or have no free lane (`gate:slot --status`; an unrecognised status fails closed),
-  or the 1-minute load is over 2x the core count;
+- resource-bound admission refuses one more tab (see [Admission](#admission-utilization-bound-with-a-safety-floor)):
+  a `gate:slot` host signal crosses its threshold — memory PSI, macOS memory-pressure level, CPU PSI, macOS CPU
+  idle+nice, disk use at the fleet fail threshold, or 1-minute load over 2x the core count — and the refusal
+  names the metric. Gate admission closed for such pressure refuses the same way, with gate:slot's reason when
+  no parsed metric names it;
+- the gate slots have no free lane (`gate:slot --status`; an unrecognised or failed status fails closed);
 - the managed `permissions.defaultMode` (settings-common.json) is not `auto`, `default`, `acceptEdits` or `plan`
   (`bypassPermissions` and `dontAsk` are always refused), or the live `~/.claude/settings.json` carries another mode;
 - no herdr space: it uses the calling tab's space (`HC_TERMINAL_ID`) unless `--space <id>` is given;
@@ -71,6 +73,37 @@ handoff in that worktree before launching. First `git -C <worktree> status --por
 
 It accepts no pass-through arguments: the mode and the argv are fixed (`--reason` is only recorded). Launches are serialised by an flock on
 `~/.local/state/dotfiles-v2/agent-streams/.launch.lock`, held from the checks through verification; a launcher waits at most 180 s for it.
+
+## Admission: utilization-bound, with a safety floor
+
+There is no fixed tab count. A new tab is admitted while host headroom allows, judged on the same signals
+`gate:slot` publishes in `gate:slot --status` (`tasks/py/gate_slot.py`), and the refusal names the metric that
+crossed its threshold:
+
+| Signal | Refuses at |
+|---|---|
+| memory PSI (`mem-psi`) | 25% |
+| macOS memory-pressure level | 4 (critical) |
+| CPU PSI (`psi-cpu`) | 90% |
+| macOS CPU idle+nice | below 8% |
+| disk used (fleet `disk_fail_percent`, `fleet-registry.json`) | 95% |
+| 1-minute load | over 2x the core count |
+
+A signal a platform does not publish (PSI off Linux, memory level off macOS) never refuses, exactly as in
+gate_slot. The launcher's thresholds mirror gate_slot's defaults, and a test pins them to gate_slot's constants.
+
+Busy tabs are the local `claude-code`, `codex`, `antigravity` and `opencode` tabs whose status is not `done`
+(counted from `hc ls --json`). Two count rules apply, neither of them a cap:
+
+- **Safety floor (1):** with no busy agent tab, resource pressure warns instead of refusing, so one stream can
+  always start. A full disk is the exception: it refuses at any count, because a launch onto a full disk fails
+  every agent (the 2026-12-02 disk-full incident; gate:slot never waives its disk guard either).
+- **Soft warning (5):** at or above five busy agent tabs the launcher prints a warning naming the counted tabs
+  and records the busy tabs and any admission warnings in `launches.jsonl` — but the count alone never refuses.
+  Five is the old hard cap's value, kept only as an operator-visible marker.
+
+The gate lanes are separate: no free lane (or an unrecognised/failed `gate:slot --status`) still refuses,
+whatever the headroom, because the three lanes are the WIP limit for heavy local gates.
 
 ## What a launch does
 
