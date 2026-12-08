@@ -75,6 +75,14 @@ def test_doctor_config_scans_conf_d_fragments(tmp_path) -> None:
     assert any("mise/conf.d/doctor/mise.toml" in e for e in errors)
 
 
+def test_doctor_config_invalid_toml_fails_closed(tmp_path) -> None:
+    mod = load_module("doctor_checks")
+    (tmp_path / "mise.toml").write_text("[doctor.checks.broken\n", encoding="utf-8")
+    _tree(tmp_path, {})
+    errors = mod.check_doctor_config(tmp_path, today=TODAY)
+    assert any("doctor-config: cannot read mise.toml" in e for e in errors)
+
+
 def test_doctor_config_bypass_needs_owner_reason_and_future_expiry(tmp_path) -> None:
     mod = load_module("doctor_checks")
     _declare(tmp_path, "alpha")

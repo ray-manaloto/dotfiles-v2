@@ -43,8 +43,24 @@ from typing import Any
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
-from doctor_families import pin_parity as _pin_parity_family  # noqa: E402
-from doctor_families import run_family  # noqa: E402
+try:
+    from doctor_families import pin_parity as _pin_parity_family
+    from doctor_families import run_family
+except ImportError:  # fmt: skip
+    # Fixture trees copy this file alone (tests/test_pr_land.py,
+    # test_gates cached-gate sandbox): every non-family subcommand must
+    # still import and run; only family checks fail, loudly, when called.
+    _pin_parity_family = None  # type: ignore[assignment]
+    run_family = None  # type: ignore[assignment]
+
+
+def _family_run(name: str, repo_root: Path):
+    if run_family is None:
+        raise ModuleNotFoundError(
+            f"doctor family {name!r} unavailable: doctor_families package is"
+            " missing beside doctor_checks.py (partial fixture copy)"
+        )
+    return run_family(name, repo_root)
 
 
 def _mise_config_files() -> ModuleType:
@@ -263,8 +279,11 @@ def doctor_check_sources(repo_root: Path) -> dict[str, list[str]]:
             continue
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            continue
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:  # fmt: skip
+            # Fail closed: a check declared in an unreadable/invalid config
+            # must not be invisible to the completeness meta-check.
+            rel = path.relative_to(repo_root).as_posix()
+            raise ValueError(f"doctor-config: cannot read {rel}: {exc}") from exc
         checks = data.get("doctor", {}).get("checks", {})
         if not isinstance(checks, dict):
             continue
@@ -324,7 +343,10 @@ def check_doctor_config(repo_root: Path, today: date | None = None) -> list[str]
         return ["doctor-config: ledger needs a top-level checks object"]
     entries = ledger["checks"]
     errors: list[str] = []
-    declared = doctor_check_sources(repo_root)
+    try:
+        declared = doctor_check_sources(repo_root)
+    except ValueError as exc:
+        return [str(exc)]
     for name in sorted(set(declared) - set(entries)):
         where = ", ".join(declared[name])
         errors.append(
@@ -3135,12 +3157,14 @@ def check_roadmap_drift(repo_root: Path) -> tuple[list[str], str]:
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
     """Delegate to the pin-parity doctor family (D138); behavior unchanged."""
-    return run_family("mise-version-parity", repo_root).errors
+    return _family_run("mise-version-parity", repo_root).errors
 
 
 # Re-exported for existing callers/tests that reached the helper through here.
-_indent = _pin_parity_family._indent
-_mise_action_with_version = _pin_parity_family._mise_action_with_version
+_indent = _pin_parity_family._indent if _pin_parity_family else None
+_mise_action_with_version = (
+    _pin_parity_family._mise_action_with_version if _pin_parity_family else None
+)
 
 
 PACKSLIP_NET_TIMEOUT = 20
@@ -10364,7 +10388,7 @@ def main(argv: list[str] | None = None) -> int:
             else "PACKSLIP_MISE_PIN signs the pinned mise release",
         )
     if args.cmd == "mise-version-parity":
-        result = run_family("mise-version-parity", repo_root)
+        result = _family_run("mise-version-parity", repo_root)
         return _report(result.name, result.errors, result.message)
     if args.cmd == "config-hygiene":
         return _report(

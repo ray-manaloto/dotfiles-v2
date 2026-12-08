@@ -1072,7 +1072,10 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         text=True,
     ).strip()
     assert pre_commit_cmd.endswith("hk run pre-commit --from-hook --staged")
-    assert pre_push_cmd.endswith("doctor project'")
+    # gh-doctor feeds `mise doctor project --json` through the D138 severity
+    # gate when the checkout carries it (fallback: raw doctor project).
+    assert "doctor_gate.py --json" in pre_push_cmd
+    assert pre_push_cmd.endswith("doctor project; fi'")
 
 
 # Pure live-host checks implemented as mise tasks: wrapped by tasks/py/host_check.sh.
@@ -1122,7 +1125,8 @@ def test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it() -> None:
         check=True,
     ).stdout
     assert "DOTFILES_DOCTOR_SCOPE=repo sh -c" in pre_push
-    assert pre_push.rstrip().endswith("doctor project'")
+    assert "doctor_gate.py --json" in pre_push
+    assert pre_push.rstrip().endswith("doctor project; fi'")
 
 
 def test_host_check_helper_rejects_missing_command() -> None:

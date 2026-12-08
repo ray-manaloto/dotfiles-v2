@@ -26,6 +26,12 @@ Gate semantics (D138):
 One-line agent contract (no code):  jq '.checks[] | select(.status=="fail")'
 Repo-scope PR runs set DOTFILES_DOCTOR_SCOPE=repo, under which host-wrapped
 checks self-skip via tasks/py/host_check.sh before this gate ever sees them.
+
+Consumers (wired, D138): the CI "Run mise doctor project checks" step and the
+gh-doctor pre-push hook both feed `mise doctor project --json` here, so a
+failing doctor blocks a PR only through this gate. Escape for local runs
+only: DOTFILES_DOCTOR_GATE=advisory prints the verdict but always exits 0
+(contract/ledger parse errors still exit 2).
 """
 
 from __future__ import annotations
@@ -36,10 +42,14 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
+
+try:  # Python 3.11+; macOS system python3 is 3.9 (hook uses `mise x python`)
+    from datetime import UTC
+except ImportError:  # pragma: no cover
+    UTC = timezone.utc  # type: ignore[assignment]  # noqa: UP017
 
 LEDGER_REL = Path("unix/home/.config/mise/assets/doctor-severity.json")
 STATUSES = frozenset({"pass", "fail", "error", "skipped", "blocked"})
@@ -123,19 +133,34 @@ class Ledger:
 
 
 def load_ledger(path: Path) -> Ledger:
+    """Load the severity ledger, failing closed on any malformed entry.
+
+    A corrupted entry must never silently downgrade a fail-level check to
+    advisory: every entry must be an object with level warn|fail, and every
+    bypass entry must be an object. Violations raise ValueError naming the
+    entry (main exits 2).
+    """
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("checks"), dict):
         raise ValueError("severity ledger needs a top-level checks object")
     levels: dict[str, str] = {}
     for name, entry in data["checks"].items():
-        if isinstance(entry, dict) and isinstance(entry.get("level"), str):
-            levels[str(name)] = entry["level"]
+        if not isinstance(entry, dict):
+            raise ValueError(f"severity ledger entry {name!r} must be an object")
+        level = entry.get("level")
+        if level not in ("warn", "fail"):
+            raise ValueError(
+                f"severity ledger entry {name!r}: level {level!r} is not warn or fail"
+            )
+        levels[str(name)] = level
     raw_bypass = data.get("bypass", {})
-    bypass = (
-        {str(k): v for k, v in raw_bypass.items() if isinstance(v, dict)}
-        if isinstance(raw_bypass, dict)
-        else {}
-    )
+    if not isinstance(raw_bypass, dict):
+        raise ValueError("severity ledger bypass must be an object")
+    bypass: dict[str, dict] = {}
+    for name, entry in raw_bypass.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"severity ledger bypass {name!r} must be an object")
+        bypass[str(name)] = entry
     return Ledger(levels=levels, bypass=bypass)
 
 
@@ -224,7 +249,18 @@ def verdict_lines(verdict: GateVerdict) -> list[str]:
 
 
 def find_check_run(repo_root: Path, name: str) -> tuple[str, float] | None:
-    """Return (run command, timeout seconds) for a declared check, or None."""
+    """Return (run command, timeout seconds) for a declared check, or None.
+
+    Fails closed (ValueError naming the file) when a candidate config is
+    unreadable or invalid TOML: silently skipping it could hide the very
+    check being retried and report completeness from partial input.
+    """
+    try:
+        import tomllib
+    except ModuleNotFoundError as exc:  # Python < 3.11
+        raise ValueError(
+            "doctor_gate retry needs Python >= 3.11 (tomllib); run via `mise x python`"
+        ) from exc
     candidates: list[Path] = [repo_root / "mise.toml"]
     candidates += sorted((repo_root / "mise" / "conf.d").rglob("*.toml"))
     mise_dir = repo_root / "unix/home/.config/mise"
@@ -236,8 +272,9 @@ def find_check_run(repo_root: Path, name: str) -> tuple[str, float] | None:
             continue
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
-            continue
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:  # fmt: skip
+            rel = path.relative_to(repo_root).as_posix()
+            raise ValueError(f"doctor_gate: cannot read {rel}: {exc}") from exc
         spec = data.get("doctor", {}).get("checks", {}).get(name)
         if not isinstance(spec, dict) or not isinstance(spec.get("run"), str):
             continue
@@ -261,7 +298,11 @@ def retry_errors(repo_root: Path, verdict: GateVerdict) -> list[str]:
     """Re-run each errored check once; return advisory lines for the retries."""
     lines: list[str] = []
     for name in verdict.retry:
-        found = find_check_run(repo_root, name)
+        try:
+            found = find_check_run(repo_root, name)
+        except ValueError as exc:
+            lines.append(f"ADVISORY {name}: error, cannot retry ({exc})")
+            continue
         if found is None:
             lines.append(f"ADVISORY {name}: error, no run command found to retry")
             continue
@@ -322,6 +363,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"doctor-gate: cannot read contract or ledger: {exc}\n")
         return 2
 
+    if not report.checks:
+        # Fail closed: an untrusted/unparseable project reports errors with
+        # zero checks; passing it would evaluate nothing (round-2 F8).
+        detail = "; ".join(report.errors) or "no checks reported"
+        sys.stderr.write(f"doctor-gate: empty doctor report (fail closed): {detail}\n")
+        return 2
+
     verdict = evaluate(report, ledger)
     if scope == "repo":
         sys.stdout.write(
@@ -338,6 +386,12 @@ def main(argv: list[str] | None = None) -> int:
         ]
     for line in verdict_lines(verdict):
         sys.stdout.write(line + "\n")
+    if os.environ.get("DOTFILES_DOCTOR_GATE") == "advisory":
+        sys.stdout.write(
+            "doctor-gate: ADVISORY-ONLY (DOTFILES_DOCTOR_GATE=advisory);"
+            " exit 0 despite blocking entries\n"
+        )
+        return 0
     return verdict.exit_code
 
 

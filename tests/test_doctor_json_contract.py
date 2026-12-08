@@ -85,6 +85,8 @@ def test_gate_error_blocked_and_skipped_are_not_blocking() -> None:
     blocked_lines = [a for a in verdict.advisory if a.startswith("ADVISORY blocked:")]
     assert len(blocked_lines) == 1
     assert "blocked-one" in blocked_lines[0] and "blocked-two" in blocked_lines[0]
+    # Root cause is reported once, by the failing dependency's own entry.
+    assert "root cause reported once by that dependency's own entry" in blocked_lines[0]
     assert any("SKIP skipped-check" in i for i in verdict.info)
 
 
@@ -113,3 +115,140 @@ def test_gate_bypass_is_loud_and_needs_owner_approval() -> None:
     }
     verdict = mod.evaluate(report, _ledger(mod, unapproved), today=TODAY)
     assert any("bypassed-check" in b for b in verdict.blocking)
+
+
+def test_gate_no_ledger_entry_and_expired_bypass() -> None:
+    mod = _gate()
+    report = mod.parse_doctor_json(
+        {
+            "checks": [
+                {"name": "unledgered", "status": "fail", "message": "boom"},
+                {"name": "stale-bypass", "status": "fail", "message": "boom"},
+            ]
+        }
+    )
+    ledger = mod.Ledger(
+        levels={"stale-bypass": "fail"},
+        bypass={
+            "stale-bypass": {
+                "reason": "wedged",
+                "d_id": "D138",
+                "expiry": "2000-01-01",
+                "approved_by": "owner",
+            }
+        },
+    )
+    verdict = mod.evaluate(report, ledger, today=TODAY)
+    assert any(
+        "ADVISORY unledgered: fail with no ledger entry" in a for a in verdict.advisory
+    )
+    assert any("stale-bypass" in b for b in verdict.blocking)
+    assert verdict.bypassed == []
+
+
+def test_load_ledger_corrupt_entry_fails_closed(tmp_path) -> None:
+    mod = _gate()
+    for payload in (
+        {"checks": {"x": "warn"}, "bypass": {}},
+        {"checks": {"x": {"level": 3}}, "bypass": {}},
+        {"checks": {"x": {"level": "block"}}, "bypass": {}},
+        {"checks": {}, "bypass": {"x": "nope"}},
+        {"checks": {}, "bypass": []},
+    ):
+        path = tmp_path / "ledger.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError, match=r"x|bypass|checks"):
+            mod.load_ledger(path)
+
+
+def _declare(root: Path, name: str, run: str) -> None:
+    path = root / "mise.toml"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    text += f'[doctor.checks.{name}]\nrun = "{run}"\ntimeout = "10s"\n'
+    path.write_text(text, encoding="utf-8")
+
+
+def test_retry_errors_reruns_declared_commands(tmp_path) -> None:
+    mod = _gate()
+    _declare(tmp_path, "retry-pass", "true")
+    _declare(tmp_path, "retry-fail", "false")
+    verdict = mod.GateVerdict(retry=["retry-pass", "retry-fail"])
+    lines = mod.retry_errors(tmp_path, verdict)
+    assert any("retry-pass: error retried once -> pass" in line for line in lines)
+    assert any(
+        "retry-fail: error retried once -> still error" in line for line in lines
+    )
+
+
+def test_gate_cli_exit_codes_retry_and_advisory_escape(tmp_path, monkeypatch) -> None:
+    mod = _gate()
+    _declare(tmp_path, "flaky", "true")
+    ledger_path = tmp_path / "ledger.json"
+    ledger_path.write_text(
+        json.dumps(
+            {
+                "checks": {
+                    "flaky": {"level": "fail", "expiry": "2099-01-01", "d_id": "D138"}
+                },
+                "bypass": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+    argv = [
+        "--json",
+        str(report_path),
+        "--ledger",
+        str(ledger_path),
+        "--repo-root",
+        str(tmp_path),
+        "--retry-errors",
+    ]
+    monkeypatch.delenv("DOTFILES_DOCTOR_GATE", raising=False)
+    report_path.write_text(
+        json.dumps({"errors": [], "checks": [{"name": "flaky", "status": "error"}]}),
+        encoding="utf-8",
+    )
+    assert mod.main(argv) == 0  # error retried once, passes
+    report_path.write_text(
+        json.dumps({"errors": [], "checks": [{"name": "flaky", "status": "fail"}]}),
+        encoding="utf-8",
+    )
+    assert mod.main(argv) == 1  # fail at level fail blocks
+    monkeypatch.setenv("DOTFILES_DOCTOR_GATE", "advisory")
+    assert mod.main(argv) == 0  # documented local escape
+
+
+def test_gate_empty_or_error_only_report_fails_closed(tmp_path) -> None:
+    mod = _gate()
+    ledger_path = tmp_path / "ledger.json"
+    ledger_path.write_text(json.dumps({"checks": {}, "bypass": {}}), encoding="utf-8")
+    report_path = tmp_path / "report.json"
+    argv = ["--json", str(report_path), "--ledger", str(ledger_path)]
+    report_path.write_text(
+        json.dumps({"errors": ["config not trusted"], "checks": []}),
+        encoding="utf-8",
+    )
+    assert mod.main(argv) == 2
+    report_path.write_text(json.dumps({"errors": [], "checks": []}), encoding="utf-8")
+    assert mod.main(argv) == 2
+    report_path.write_text(
+        json.dumps(
+            {"errors": ["one config"], "checks": [{"name": "x", "status": "pass"}]}
+        ),
+        encoding="utf-8",
+    )
+    assert mod.main(argv) == 0
+
+
+# altitude-ok: M1 wiring fact about ci.yml/config.toml, asserted as text like other wiring tests
+def test_ci_and_prepush_wire_the_gate() -> None:
+    repo = Path(__file__).resolve().parent.parent
+    ci = (repo / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "mise doctor project --json" in ci
+    assert "doctor_gate.py --json" in ci
+    assert "--retry-errors" in ci
+    hook_cfg = (repo / "unix/home/.config/mise/config.toml").read_text(encoding="utf-8")
+    assert "doctor_gate.py --json" in hook_cfg
+    assert "DOTFILES_DOCTOR_SCOPE=repo" in hook_cfg

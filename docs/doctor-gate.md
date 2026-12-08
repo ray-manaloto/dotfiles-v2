@@ -58,6 +58,13 @@ ledger. Repo-scope PR runs are the same command after
 `DOTFILES_DOCTOR_SCOPE=repo mise doctor project --json`, where host-wrapped
 checks self-skip through `tasks/py/host_check.sh`.
 
+Wired consumers: the CI "Run mise doctor project checks" step and the
+gh-doctor pre-push hook both feed JSON through this gate with
+`--retry-errors` (the lock diagnostic still prints on a CI block). A
+corrupted ledger entry fails closed (exit 2 naming the entry). Local-only
+escape: `DOTFILES_DOCTOR_GATE=advisory` prints the verdict but exits 0;
+never set it in CI or pre-push.
+
 - blocks (exit 1) ONLY on `status == "fail"` at ledger `level == "fail"`
   (and not bypassed);
 - `status == "error"` (timeout): retried once with `--retry-errors`

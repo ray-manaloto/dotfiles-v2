@@ -36,6 +36,33 @@ def test_pin_parity_family_empty_tree_is_clean(tmp_path) -> None:
     assert result.message == "mise version parity verified"
 
 
+def test_doctor_checks_imports_without_sibling_package(tmp_path) -> None:
+    # Fixture trees copy doctor_checks.py alone; importing it must not crash,
+    # and only the family-backed check may fail (loudly) without the package.
+    import subprocess
+    import sys
+
+    lone = tmp_path / "doctor_checks.py"
+    lone.write_bytes((TASKS_PY / "doctor_checks.py").read_bytes())
+    other = subprocess.run(
+        [sys.executable, "-I", "-B", str(lone), "doctor-config"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "missing severity ledger" in other.stderr + other.stdout
+    family = subprocess.run(
+        [sys.executable, "-I", "-B", str(lone), "mise-version-parity"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert family.returncode != 0
+    assert "doctor_families package is missing" in family.stderr + family.stdout
+
+
 def test_unknown_family_is_an_error_result(tmp_path) -> None:
     result = run_family("no-such-family", tmp_path)
     assert not result.ok
