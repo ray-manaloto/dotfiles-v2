@@ -191,6 +191,40 @@ claim) or `[U]` (runtime check still needed) and end with a
 CRITICAL, HIGH and MEDIUM finding, re-run the gates, and re-review the new
 head; bots do not re-review.
 
+## Review self-improvement loop
+
+Bot and OpenAI reviews caught real issues our local reviews missed. Close the
+loop instead of thanking the bot.
+
+- **Calibration.** Every bot/OpenAI finding dispositioned at merge is
+  classified in `docs/shipping/review-calibration.md` as
+  `real-missed-by-local`, `false-positive`, `already-known` or
+  `local-only-catch`. Recurring missed classes graduate to a checklist item in
+  this skill, then to a deterministic gate on the 5-tier ladder
+  (`hk.pkl` -> `mise doctor project` -> hook -> skill -> rule), and the
+  catch rate is reviewed at each sweep retro.
+- **Adversarial checklist classes** (from this session's real misses):
+  - **Absence is not evidence:** a missing label, field or key must not pass a
+    filter. Require a positive match on the expected value, and fail closed on
+    unknown.
+  - **TOCTOU / symbolic refs:** pin full SHAs, and make the reviewer consume
+    the saved scanned artifact, not a re-read of a moving target.
+  - **Ambient-env dependence:** `NO_PROXY`-class environment leaks into tests
+    and gates; scrub with `env -u NO_PROXY -u no_proxy` and assert the gate's
+    inputs.
+  - **Label/identity matching across spaces and directories:** match whole
+    identities (space, directory, name), never a substring that another space
+    can also satisfy.
+  - **Executed-probe requirement:** the reviewer runs the tests or probes, not
+    only reads them; a claim that a command passes needs its output.
+  - **Caller census:** grep every call site of a changed function before
+    judging the change; one fixed caller does not prove the others.
+- **Context-free final review.** The ship-gate review of the FINAL head is a
+  full-diff review with NO framing such as "previous rounds passed" or
+  "only review the fix". Intermediate fix-scoped rounds are allowed; the
+  final round is never scoped (anti-anchoring).
+- Route order and fallbacks are unchanged by this loop.
+
 ## Retro and learn close-out
 
 After the PRs land:
@@ -205,3 +239,41 @@ After the PRs land:
 4. `mise run learn:heal --check` must be clean before the plan closes.
 5. Skills and rules are updated **only** through proposals plus owner
    approval. A sweep never edits a skill or rule silently.
+
+## Proposed review-standards.md additions (owner approval via PR)
+
+Draft only. `~/.agents/review-standards.md` is not edited by this skill;
+landing these needs owner approval. They reference the calibration rows in
+`docs/shipping/review-calibration.md`.
+
+### Absence is not evidence
+
+A filter that accepts a missing label, field or key is a bug: require a
+positive match on the expected value and fail closed on unknown. (#680
+launch.py space-filter, cross-space match.)
+
+### Symbolic references are pinned and consumed once
+
+Pin full SHAs and let the reviewer consume the saved scanned artifact; never
+re-resolve a moving reference between scan and use. (#680 OpenAI F1 TOCTOU.)
+
+### Gates declare their ambient environment
+
+A gate that depends on `NO_PROXY`, `PATH` or another ambient variable scrubs
+it explicitly (`env -u ...`) or asserts it; otherwise a leak decides the
+result. (proposal `gate-env-scrub-ambient-proxy`.)
+
+### Identities match whole, across spaces and directories
+
+Match a label with its space and directory, never as a substring that another
+identity can satisfy. (#680 Graphify cross-space finding.)
+
+### The reviewer executes the probe
+
+A review claim that a test or command passes includes its executed output;
+reading the code is not running it.
+
+### Census the callers
+
+Before judging a change to a function, grep every call site and say which
+ones the diff fixes and which it leaves.
