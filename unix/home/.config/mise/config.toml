@@ -265,6 +265,7 @@ exclude = ["*"]
 "~/.agents/skills/research-sweep" = { source = "research-sweep", mode = "symlink", main_checkout = true }
 "~/.agents/skills/stacked-prs" = { source = "stacked-prs", mode = "symlink", main_checkout = true }
 "~/.agents/skills/task-agent-brief" = { source = "task-agent-brief", mode = "symlink", main_checkout = true }
+"~/.agents/skills/toolchain-sweep" = { source = "toolchain-sweep", mode = "symlink", main_checkout = true }
 "~/.agents/skills/toolchain-update-review" = { source = "toolchain-update-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/vercel-board" = { source = "vercel-board", mode = "symlink", main_checkout = true }
 "~/.agents/skills/verification-altitude" = { source = "verification-altitude", mode = "symlink", main_checkout = true }

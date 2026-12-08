@@ -1,0 +1,207 @@
+---
+name: toolchain-sweep
+description: >-
+  Use when a toolchain sweep is due (major version drift, new feature majors,
+  quarterly) or when the lead asks for one: decomposes the sweep into bounded
+  per-family streams (renovate, python, jsts, ai-clis, hk, cpp, mise, github,
+  devops, apt), gives each stream its canonical brief and report schema, and
+  sequences synthesis, dual-pass review, reprioritization automation, retro and
+  learn close-out.
+---
+
+# Toolchain sweep
+
+Codified playbook for the recurring cross-OS toolchain sweep. This repository
+is the source of truth; run the deterministic helpers instead of restating
+them by hand:
+
+- `mise run sweep:brief <family>` prints one family's canonical stream brief
+  (routes, report path, schema).
+- `mise run sweep:check` validates the reports under
+  `.planning/<PLAN_ID>/reports/`.
+- `mise run sweep:status` prints the family x report x outdated table.
+
+The family parameters live in `tasks/py/sweep_families.py`; do not copy them
+into prose that can drift.
+
+## When to run
+
+Run a sweep when one of these is true:
+
+- A family carries **major version drift** (a runtime, hk, LLVM, mise, or the
+  GitHub CLI is a major behind).
+- Upstream shipped **new feature majors** we should adopt, not only safe
+  bumps. Pair with `mise run deps:release-delta` and Step 4 of the
+  `toolchain-update-review` skill.
+- The **quarterly cadence** comes due, or the lead asks for one.
+
+Do not run a sweep for routine patch bumps: Renovate and `mise run deps:bulk`
+own those, and the `toolchain-update-review` skill owns the per-bump review.
+
+## Family decomposition
+
+The canonical families are `renovate`, `python`, `jsts`, `ai-clis`, `hk`,
+`cpp`, `mise`, `github`, `devops` and `apt`. Each family is one bounded
+stream with one report file.
+
+- Split a family only when one report would be unreadable. Give each piece its
+  own report file (`python-runtime.md`, `python-packages.md`) and list every
+  requested file in `.planning/<PLAN_ID>/reports/requested.txt` (one per line,
+  `#` comments allowed). `sweep:check` validates exactly that list.
+- **Anti-compaction rule:** every finding goes into the report file as it is
+  made. Never keep sweep state only in session memory; a stream that cannot
+  write its report has not made a finding. Checkpoint long streams by
+  appending to the report, not by summarizing in chat.
+- One writer per worktree. Pin `PLAN_ID` in the worktree's `mise.local.toml`
+  before editing (the main checkout never pins one).
+
+## Per-family stream template
+
+Start every stream with `mise run sweep:brief <family>`. The brief is
+deterministic and carries the family's upstream sources, preset, pin files,
+history terms and focus list. Then work the template in order.
+
+### 1. Upstream releases
+
+Use the route order and record every route, including failures:
+
+1. `gh release list --repo <repo>` then `gh release view <tag> --repo <repo>`.
+2. `webfetch` the project release notes or docs when `gh` is unavailable or
+   thin.
+3. ctx7 (the `find-docs` skill) only when available. A missing ctx7 is a
+   recorded gap, never a blocker.
+
+### 2. Preset gap
+
+Compare our configuration with the family's preset, usually a
+`ray-manaloto/*` mirror of a `risu729/*` reference (see
+`docs/references/dotfiles-catalog.toml`) or the official upstream preset.
+Record every gap as `feature | upstream reference | our state | adopt-now /
+later / skip`.
+
+### 3. Session-history mining
+
+Search prior sessions before re-deciding anything:
+
+```sh
+agentsview session search "<term>" --server <hub-url> --server-token-file <path>
+```
+
+The `agentsview-finding-history` skill documents the exact server flags; use
+the family's `history_terms`. Use `agy-history-fallback` only for an
+identified agy-only miss (for example a `brain/` artifact).
+
+### 4. Current-state audit (pins)
+
+Read the family's pin files (the brief lists them) and run
+`mise run deps:audit --offline --json` first (local parity, digests, locks),
+then the online scan for upstream latest versions. Prefer the repo's own
+audit over hand-grepping versions.
+
+### 5. Decisions log FIRST
+
+Search `docs/decisions/decisions-log.md` for the family's D-ids **before**
+proposing anything. A planned-but-unlogged D-id is a known failure: the work
+was decided in chat but never recorded, so verify the row exists before
+citing it. `sweep:check` fails an unknown D-id, and a real ruling that is
+missing belongs in the log (via the normal decisions process), not in a
+report citation.
+
+### 6. Report schema
+
+Write the report at `.planning/<PLAN_ID>/reports/<family>.md`:
+
+```markdown
+# <family> sweep
+
+## Pins
+
+| Pin | Current | Upstream latest | Outdated |
+| --- | --- | --- | --- |
+
+## Gaps
+
+| Rank | Feature / gap | Source | Recommendation |
+| --- | --- | --- | --- |
+
+## Recommendations
+
+- adopt-now: ...
+- later: ...
+- skip: ...
+
+## Risks
+
+- ...
+```
+
+`Pins`, `Gaps` and `Risks` are required. `sweep:check` accepts heading
+aliases (a pins section such as `Pin table` or `Snapshot`, a gaps section such
+as `Gap list, ranked`, a risks section) and a ranked gap list as either a
+`| Rank |` table or an ordered list. Rank gaps best-first; every
+recommendation is `adopt-now`, `later` or `skip`, and a `skip` says why. Cite
+only D-ids that exist in the decisions log, and leave no `TODO` or `TBD`
+placeholder.
+
+## Prechecks before the first land
+
+- **Shipkit credential scope per target repo.** Before starting, dry-run the
+  land/ship path for the target repository and confirm the credential can
+  push and open a PR there. The knowledge-base-v2 scope gap precedent: a
+  missing scope discovered at land time wastes the whole stream.
+- **Ambient proxy scrub for gate runs.** Run gates as
+  `env -u NO_PROXY -u no_proxy <gate>` (proposal `gate-env-scrub-ambient-proxy`).
+  An ambient `NO_PROXY`/`no_proxy` leaking into tests or gates produces a
+  false green or a mysterious red.
+- **Gitignored checkpointing.** `.planning/` is gitignored: checkpoint plans
+  and reports there, but commit durable rulings to
+  `docs/decisions/decisions-log.md` and durable knowledge to the skill or
+  docs, never only to `.planning/`.
+- Pin `PLAN_ID`, confirm the free-tier headless models are reachable, and
+  confirm the hardware lane the stream needs (containers on pc/mac, no Docker
+  on the VM).
+
+## Synthesis and build sequencing
+
+Synthesize every family report into one ranked list, deduplicated across
+families and split into adopt-now / later / skip. Verify each cited D-id and
+each claimed version against the pin file before it enters the list.
+
+Build in D135-style dependency order: lower-level repositories first
+(`hk-config` -> `renovate-config` -> `skills` -> `shipkit` ->
+`dotfiles-v2`), and inside this repository: deterministic gates first, then
+configuration, then docs and skills. One worktree and one PR per item; never
+batch unrelated families. Every adopt-now item names its verification
+altitude (the `verification-altitude` skill) before it is dispatched.
+
+## SubQ dual-pass review gate
+
+Two independent passes, both read-only, both stamped:
+
+1. **Plan pass (before building):** adversarial review of the plan with the
+   EGM protocol (`egm-adversarial-review` skill), design critic in hostile
+   mode plus an implementation-readiness critic.
+2. **Diff pass (after building):** a fresh-session reviewer on the exact
+   diff. A self-review never counts. Follow Stage 1 of
+   `docs/shipping/review-and-receipts.md`.
+
+Both passes tag claims `[V]` (verified directly), `[S]` (single-reviewer
+claim) or `[U]` (runtime check still needed) and end with a
+`Research checked:` line naming every route and its status. Fix every
+CRITICAL, HIGH and MEDIUM finding, re-run the gates, and re-review the new
+head; bots do not re-review.
+
+## Retro and learn close-out
+
+After the PRs land:
+
+1. Write the retro in `.planning/<PLAN_ID>/` (what changed, what was missed,
+   calibration rows).
+2. Record the review:
+   `mise run learn:record-review --plan-key <plan_path> --plan-sha256 <sha256> --outcome <outcome> --survivor-count <n>`.
+3. File surviving proposals with `mise run learn:propose --tier <tier>
+   --retention-class <class> --provenance ...`; a repeat issue escalates the
+   5-tier ladder.
+4. `mise run learn:heal --check` must be clean before the plan closes.
+5. Skills and rules are updated **only** through proposals plus owner
+   approval. A sweep never edits a skill or rule silently.
