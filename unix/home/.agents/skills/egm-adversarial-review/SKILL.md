@@ -50,7 +50,7 @@ Invoke read-only subagents (`egm-design`, `egm-inventive-catalyst`, `egm-codebas
 
 ### OpenCode (`2.4.5+`, temporary `D136`)
 
-Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Run via the standing read-only `review-savant` session (`opencode mini --model opencode/subq-savant-1.4-free#max --agent plan`) managed by `herdr-opencode-savant`, verifying clean `git status --short` afterwards (`plan` allows shell inspection).
+Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Run via the standing read-only `review-savant` session (`opencode mini --model opencode/subq-savant-1.4-free#max --agent plan`) managed by `herdr-opencode-savant`. Before dispatching, inspect the target plan locally for secrets, private hostnames, or local home-directory paths (fail open if unsafe to redact); afterwards, verify both clean `git status --short` and unchanged `git rev-parse HEAD` / `git show-ref` in `<repo-root>` and `../<worktree-dir>` (`plan` allows shell inspection).
 
 ## 3. Research & Verification Stack
 

@@ -39,7 +39,9 @@ hosts, Linux containers, and macOS VMs.
   GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
   `opencode models` (temporary `D136`, advisory like free GHA bots per `D3`/`D24`),
   also load `herdr-opencode-savant` to run `@egm-adversarial-review` on PR plans
-  and `/review` pre-push, auto-skipping on retirement, HTTP 429, or 15m timeout.
+  and plain-prompt code review pre-push (bare `/review` reserved for
+  human-supervised interactive sessions), auto-skipping on retirement, HTTP
+  429, or 15m timeout.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
   `git add -A` or `git add .`). Never commit secrets, tokens, private
   hostnames (use `pc` or "remote Linux host"), or local `/Users/...` home

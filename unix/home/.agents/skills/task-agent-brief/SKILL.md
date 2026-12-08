@@ -61,7 +61,8 @@ global "Large reviews fan out" rule. Done when a round reports zero open critica
 
 **Temporary SubQ Savant 1.4 Free (`[max]`) dual-pass (`D136`):** While `opencode/subq-savant-1.4-free`
 appears in `opencode models`, load `herdr-opencode-savant` to run (1) `@egm-adversarial-review` on
-the PR execution plan before coding (skip if already EGM-reviewed), and (2) `/review` on the
+the PR execution plan before coding (skip if already EGM-reviewed), and (2) automated plain-prompt
+code review (reserving bare `/review` for human-supervised interactive sessions) on the
 committed diff in parallel with independent Stage 1 and step 4 local gates before
 `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Fix confirmed critical/high/medium findings and
 file low/nit follow-ups; advisory only like free GHA bots (`D3`/`D24`) — never alters Section 3's
