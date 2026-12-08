@@ -13,15 +13,20 @@ features; this setup uses only the offline AST surface.
 - Package: `graphifyy` 0.9.128 on PyPI. Verified resolution:
   `mise x pipx:graphifyy@0.9.128 -- graphify --version` prints
   `graphify 0.9.128` (pipx backend via mise).
-- Package metadata (`Requires-Python: >=3.11.5, <3.15`; verified from the
-  installed dist-info and uv resolver output) means the tool venv must use
-  Python 3.13/3.14, not 3.15.
+- `Requires-Python` comes from package metadata (`>=3.11.5, <3.15` for
+  0.9.128; verified from the installed dist-info and uv resolver output), so
+  the repo-default Python 3.15 is unsupported and the highest allowed is
+  3.14. The staged pin uses `python = "3.14"`; install and imports of the
+  heaviest extras (`matplotlib`/`svg`, `neo4j`, `watchdog`/`watch`, `mcp`)
+  are verified on a 3.14 venv.
 - Extras verified from the installed 0.9.128 `METADATA` (`Provides-Extra`):
   `all`, `mcp`, `neo4j`, `falkordb`, `pdf`, `watch`, `svg`, `leiden`,
   `office`, `google`, `postgres`, `video`, `kimi`, `ollama`, `bedrock`,
   `anthropic`, `gemini`, `openai`, `chinese`, `sql`, `pascal`, `dm`,
   `terraform`, `ocaml`, `commonlisp`, `robot`, `vbnet`, `r`, `erlang`,
-  `solidity`. There is no `html`/`graphml` extra. Extras relevant here:
+  `solidity` — 30 groups enumerated from metadata, and the `all` extra
+  covers every feature group. There is no `html`/`graphml` extra. Extras
+  relevant here:
   `watch` (watch mode), `svg` (SVG export), `neo4j`/`falkordb` (graph-DB
   export), `mcp` (MCP server), `leiden` (clustering).
 - The mise pin for graphifyy is **pending a source-based backend check**
