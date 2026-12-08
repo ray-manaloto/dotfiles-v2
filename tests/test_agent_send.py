@@ -1178,21 +1178,29 @@ def test_pending_record_is_published_atomically(monkeypatch, tmp_path):
         return real_replace(src, dst)
 
     monkeypatch.setattr(module.os, "replace", tracking_replace)
-    rc = module.wait_and_send(
-        "t1",
-        "codex",
-        msg,
-        digest,
-        send_id,
-        1_000_000_000,
-        10,
-        base,
-        lambda _limit=0: ("codex", "idle"),
-        lambda _s: "idle",
-        lambda _s, _c, _u=0.0: 0,
-        module.Gap(send_id, base),
-        lambda _a: None,
-        None,
-    )
+    saved = {
+        sig: signal.getsignal(sig)
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    }
+    try:
+        rc = module.wait_and_send(
+            "t1",
+            "codex",
+            msg,
+            digest,
+            send_id,
+            1_000_000_000,
+            10,
+            base,
+            lambda _limit=0: ("codex", "idle"),
+            lambda _s: "idle",
+            lambda _s, _c, _u=0.0: 0,
+            module.Gap(send_id, base),
+            lambda _a: None,
+            None,
+        )
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
     assert rc == 0
     assert len(replaced) == 1

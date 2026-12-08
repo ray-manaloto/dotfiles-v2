@@ -343,6 +343,7 @@ def test_signal_during_spawn_is_caught_and_reaps_child(tmp_path: Path) -> None:
         "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(stub),
     }
     err_file = tmp_path / "guard.err"
+    proc: subprocess.Popen[bytes] | None = None
     try:
         with err_file.open("w", encoding="utf-8") as err_handle:
             proc = subprocess.Popen(
@@ -365,6 +366,11 @@ def test_signal_during_spawn_is_caught_and_reaps_child(tmp_path: Path) -> None:
                 pgid = int(pgid_file.read_text(encoding="utf-8").strip())
                 if pgid > 0 and pgid != os.getpgrp():
                     os.killpg(pgid, signal.SIGKILL)
+        if proc is not None and proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
 
 
 def test_late_second_signal_during_exit_never_kills_guard(tmp_path: Path) -> None:

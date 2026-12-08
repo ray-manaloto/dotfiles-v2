@@ -203,6 +203,7 @@ def run(
         teardown()
         return 128 + stop.args[0]
     finally:
+        defer[0] = True
         if not stopped:
             stopped.append(0)
         old_mask = None
