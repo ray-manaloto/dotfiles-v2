@@ -215,10 +215,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py no-project-tools"
 hint = "Declare global tools in unix/home/.config/mise/config.toml and keep dev/lint CLI tools out of [project].dependencies. Details: `mise run doctor:explain no-project-tools`."
 
 [doctor.checks.doctor-config]
-description = "Every declared [doctor.checks.*] (root mise.toml, mise/conf.d fragments, global configs) has a current entry in assets/doctor-severity.json (D126 severity authority; bypass entries need an owner reason, a D-id and a future expiry)"
+description = "Every declared [doctor.checks.*] (root mise.toml, mise/conf.d fragments, global configs) has a current entry in assets/doctor-severity.json (D138 severity authority; bypass entries need an owner reason, a D-id and a future expiry)"
 timeout = "30s"
 run = "python3 -I -B tasks/py/doctor_checks.py doctor-config"
-hint = "Add or renew the ledger entry in unix/home/.config/mise/assets/doctor-severity.json; new checks start warn and flip to fail after one release (D126). Details: `mise run doctor:explain doctor-config` and docs/doctor-gate.md."
+hint = "Add or renew the ledger entry in unix/home/.config/mise/assets/doctor-severity.json; new checks start warn and flip to fail after one release (D138). Details: `mise run doctor:explain doctor-config` and docs/doctor-gate.md."
 
 [doctor.checks.py-deps-fresh]
 description = "Root .venv matches pyproject.toml and uv.lock via mise deps uv --explain"

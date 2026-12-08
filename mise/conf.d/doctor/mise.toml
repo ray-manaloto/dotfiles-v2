@@ -1,5 +1,5 @@
 #:schema https://mise.jdx.dev/schema/mise.json
-# Declarative command-only doctor checks (D126 hybrid): fragments under
+# Declarative command-only doctor checks (D138 hybrid): fragments under
 # mise/conf.d/<topic>/mise.toml load as project config, so a check that is a
 # single command lives here instead of in the root mise.toml. Logic-heavy
 # checks stay in tasks/py/ (doctor_checks.py or a doctor_families/ family).

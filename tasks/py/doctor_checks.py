@@ -36,7 +36,7 @@ from pprint import pformat
 from types import ModuleType
 from typing import Any
 
-# Logic-heavy doctor families live in the doctor_families/ registry (D126);
+# Logic-heavy doctor families live in the doctor_families/ registry (D138);
 # this module stays the CLI/dispatch and per-check wrapper home so existing
 # subcommands, hk steps and test imports keep working unchanged. The -I
 # bootstrap below is the isolated-import contract for the sibling package.
@@ -293,7 +293,7 @@ def _ledger_expiry_errors(
         if expiry_date < today:
             errors.append(
                 f"doctor-config: {owner}: expiry {expiry} is past; renew the ledger"
-                " entry (level reconsidered under the warn->fail staging in D126)"
+                " entry (level reconsidered under the warn->fail staging in D138)"
             )
     d_id = entry.get("d_id")
     if not isinstance(d_id, str) or not re.fullmatch(r"D[0-9]+", d_id):
@@ -302,7 +302,7 @@ def _ledger_expiry_errors(
 
 
 def check_doctor_config(repo_root: Path, today: date | None = None) -> list[str]:
-    """Meta-check (D126): every declared doctor check has a severity-ledger entry.
+    """Meta-check (D138): every declared doctor check has a severity-ledger entry.
 
     The ledger (`doctor-severity.json`) maps check name -> {level, expiry, d_id};
     the PR gate blocks only `status == "fail"` on `level == "fail"` entries, so the
@@ -329,7 +329,7 @@ def check_doctor_config(repo_root: Path, today: date | None = None) -> list[str]
         where = ", ".join(declared[name])
         errors.append(
             f"doctor-config: {name!r} declared in {where} has no severity-ledger"
-            " entry; add {level, expiry, d_id} (new checks start warn, D126)"
+            " entry; add {level, expiry, d_id} (new checks start warn, D138)"
         )
     for name in sorted(set(entries) - set(declared)):
         errors.append(
@@ -3134,7 +3134,7 @@ def check_roadmap_drift(repo_root: Path) -> tuple[list[str], str]:
 
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
-    """Delegate to the pin-parity doctor family (D126); behavior unchanged."""
+    """Delegate to the pin-parity doctor family (D138); behavior unchanged."""
     return run_family("mise-version-parity", repo_root).errors
 
 

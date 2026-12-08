@@ -1,4 +1,4 @@
-"""Pin-parity family (D126): moved verbatim from doctor_checks.py.
+"""Pin-parity family (D138): moved verbatim from doctor_checks.py.
 
 Owns the mise-version-parity check: pinned mise versions must match across
 Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md,

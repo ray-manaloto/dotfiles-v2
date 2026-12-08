@@ -1,4 +1,4 @@
-"""Unit tests for the doctor-config meta-check and severity ledger (D126).
+"""Unit tests for the doctor-config meta-check and severity ledger (D138).
 
 Logic in our own code (ledger parsing/validation) gets tmp-tree unit tests; the
 real tree is covered by the doctor-config check itself plus its canary. The
@@ -35,7 +35,7 @@ def _declare(root: Path, name: str, where: str = "mise.toml") -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _entry(level: str = "fail", expiry: str = "2099-01-01", d_id: str = "D126") -> dict:
+def _entry(level: str = "fail", expiry: str = "2099-01-01", d_id: str = "D138") -> dict:
     return {"level": level, "expiry": expiry, "d_id": d_id}
 
 
@@ -81,7 +81,7 @@ def test_doctor_config_bypass_needs_owner_reason_and_future_expiry(tmp_path) -> 
     good = {
         "alpha": {
             "reason": "wedged upstream probe",
-            "d_id": "D126",
+            "d_id": "D138",
             "expiry": "2099-01-01",
             "approved_by": "owner",
         }
@@ -89,7 +89,7 @@ def test_doctor_config_bypass_needs_owner_reason_and_future_expiry(tmp_path) -> 
     _tree(tmp_path, {"alpha": _entry()}, bypass=good)
     assert mod.check_doctor_config(tmp_path, today=TODAY) == []
 
-    bad = {"alpha": {"reason": "", "d_id": "D126", "expiry": "2000-01-01"}}
+    bad = {"alpha": {"reason": "", "d_id": "D138", "expiry": "2000-01-01"}}
     _tree(tmp_path, {"alpha": _entry()}, bypass=bad)
     errors = mod.check_doctor_config(tmp_path, today=TODAY)
     assert any("bypass 'alpha' needs a non-empty reason" in e for e in errors)

@@ -1,4 +1,4 @@
-# Doctor gate and severity ledger (D126)
+# Doctor gate and severity ledger (D138)
 
 `mise doctor` itself only passes or fails a check; severity lives outside it.
 
@@ -9,7 +9,7 @@
 global `config*.toml` files in this repo) to one entry:
 
 ```json
-{"level": "warn|fail", "expiry": "YYYY-MM-DD", "d_id": "D126"}
+{"level": "warn|fail", "expiry": "YYYY-MM-DD", "d_id": "D138"}
 ```
 
 The `doctor-config` meta-check (doctor check + hk step, with a known-bad
@@ -26,7 +26,7 @@ flips with it.
 The ledger `bypass` object is the only sanctioned silence:
 
 ```json
-{"bypass": {"<check>": {"reason": "...", "d_id": "D126", "expiry": "YYYY-MM-DD", "approved_by": "owner"}}}
+{"bypass": {"<check>": {"reason": "...", "d_id": "D138", "expiry": "YYYY-MM-DD", "approved_by": "owner"}}}
 ```
 
 `doctor-config` requires a non-empty reason, a D-id, a future expiry and

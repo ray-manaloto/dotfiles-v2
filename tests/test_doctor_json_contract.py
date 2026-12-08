@@ -1,4 +1,4 @@
-"""Pin the `mise doctor project --json` contract and the D126 gate semantics.
+"""Pin the `mise doctor project --json` contract and the D138 gate semantics.
 
 Logic in our own code (parser + gate classification) gets unit tests; the
 fixture JSON is test input, never the live tree, so no altitude-ok needed.
@@ -94,7 +94,7 @@ def test_gate_bypass_is_loud_and_needs_owner_approval() -> None:
     bypass = {
         "bypassed-check": {
             "reason": "wedged upstream probe",
-            "d_id": "D126",
+            "d_id": "D138",
             "expiry": "2099-01-01",
             "approved_by": "owner",
         }
@@ -107,7 +107,7 @@ def test_gate_bypass_is_loud_and_needs_owner_approval() -> None:
     unapproved = {
         "bypassed-check": {
             "reason": "wedged",
-            "d_id": "D126",
+            "d_id": "D138",
             "expiry": "2099-01-01",
         }
     }

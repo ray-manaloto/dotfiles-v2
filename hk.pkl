@@ -464,7 +464,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("docs/decisions/**", "tasks/py/decisions_log_check.py")
     check = "python3 -I -B tasks/py/decisions_log_check.py"
   }
-  // D126 severity ledger: every declared [doctor.checks.*] (root, conf.d, global
+  // D138 severity ledger: every declared [doctor.checks.*] (root, conf.d, global
   // configs) needs a current doctor-severity.json entry; the same logic is the
   // doctor-config doctor check. Whole-tree at push: runs in pre-push.
   ["doctor-config"] = new Step {

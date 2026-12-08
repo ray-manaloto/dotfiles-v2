@@ -1,4 +1,4 @@
-"""Registry mechanics for doctor_families (D126): logic tests on tmp trees."""
+"""Registry mechanics for doctor_families (D138): logic tests on tmp trees."""
 
 from __future__ import annotations
 

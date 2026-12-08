@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PR gate over `mise doctor project --json` plus the D126 severity ledger.
+"""PR gate over `mise doctor project --json` plus the D138 severity ledger.
 
 Contract (pinned by tests/test_doctor_json_contract.py against
 tests/fixtures/doctor/project.json; verified on mise 2026.12.5):
@@ -13,7 +13,7 @@ Every field except `name` is treated as nullable, unknown statuses degrade to
 descriptions is exactly the trap this gate exists to replace). Severity comes
 only from unix/home/.config/mise/assets/doctor-severity.json.
 
-Gate semantics (D126):
+Gate semantics (D138):
 - blocks ONLY on status "fail" for a check ledgered at level "fail";
 - status "error" is retried once with --retry-errors, then advisory;
 - status "blocked" reports its root cause once (the failing dependency's own
@@ -286,7 +286,7 @@ def retry_errors(repo_root: Path, verdict: GateVerdict) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="D126 doctor severity gate")
+    parser = argparse.ArgumentParser(description="D138 doctor severity gate")
     parser.add_argument("--json", default="-", help="doctor JSON file ('-' = stdin)")
     parser.add_argument(
         "--ledger", default=str(LEDGER_REL), help="severity ledger path"

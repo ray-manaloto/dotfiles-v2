@@ -1,4 +1,4 @@
-"""Family registry for logic-heavy doctor checks (D126 hybrid modularization).
+"""Family registry for logic-heavy doctor checks (D138 hybrid modularization).
 
 Command-only checks stay declarative `[doctor.checks.*]` entries (root
 mise.toml or mise/conf.d fragments). Logic-heavy checks register here as a
