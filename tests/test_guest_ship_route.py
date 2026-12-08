@@ -91,52 +91,12 @@ def test_identity_settings_and_land_failures_are_named() -> None:
     assert "shipkit-land-gh" in problems[2]
 
 
-def test_lease_must_cover_repo_with_write() -> None:
-    assert lease_write("ray-manaloto/core", AGENTS)
-    assert not lease_write("other-org/core", AGENTS)
-    assert not lease_write("ray-manaloto/ro", AGENTS)
-    assert not lease_write("ray-manaloto/other", AGENTS)
-    problems = judge(GREEN.replace("ray-manaloto/core", "ray-manaloto/ro"), AGENTS)
-    assert problems == [
-        "agents.toml grants no contents and pull_requests write lease for ray-manaloto/ro"
-    ]
-    mismatch = judge(GREEN, AGENTS, reg_repo="ray-manaloto/other")
-    assert mismatch == [
-        "checkout origin ray-manaloto/core does not match registered repo ray-manaloto/other",
-        "agents.toml grants no contents and pull_requests write lease for ray-manaloto/other",
-    ]
-    bad_sidecar = judge(
-        GREEN.replace("lease_sidecar=ok", "lease_sidecar=fail:lease-mismatch"),
-        AGENTS,
-        reg_repo="ray-manaloto/core",
-    )
-    assert bad_sidecar == [
-        "mounted lease permissions sidecar invalid (fail:lease-mismatch)"
-    ]
-
-
-def test_lease_repo_and_gh_auth_failures_are_named() -> None:
-    report = GREEN.replace("gh=ok", "gh=fail").replace(
-        "lease_repo=ok", "lease_repo=lookup-failed"
-    )
-    problems = judge(report, AGENTS)
-    assert problems == [
-        "`gh auth status` fails",
-        "the GitHub lease does not cover ray-manaloto/core (lookup-failed)",
-    ]
-
-
-def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
-    tmp_path: Path,
-) -> None:
-    """tasks/pr/ship must accept --author-email, default it from guest git identity under an
-    App lease, resolve mise-shim gh before dropping MISE_IGNORED_CONFIG_PATHS, and unset
-    MISE_IGNORED_CONFIG_PATHS before execing shipkit so project hk shims resolve."""
-    work = tmp_path / "work"
-    work.mkdir()
+def _init_git_repo(
+    work: Path, *, origin_url: str | None = None, email: str | None = None
+) -> tuple[list[str], dict[str, str]]:
+    work.mkdir(parents=True, exist_ok=True)
     git = ["git", "-C", str(work)]
-
-    git_env = {
+    env = {
         "PATH": "/usr/bin:/bin",
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_SYSTEM": "/dev/null",
@@ -146,17 +106,69 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
         "HK": "0",
     }
-    subprocess.run([*git, "init", "-q", "-b", "wt/demo"], env=git_env, check=True)
-    subprocess.run(
-        [*git, "config", "user.name", "Raymond Manaloto"], env=git_env, check=True
+    subprocess.run([*git, "init", "-q", "-b", "wt/demo"], env=env, check=True)
+    if email is not None:
+        subprocess.run(
+            [*git, "config", "user.name", "Raymond Manaloto"], env=env, check=True
+        )
+        subprocess.run([*git, "config", "user.email", email], env=env, check=True)
+        subprocess.run(
+            [*git, "commit", "-q", "--allow-empty", "-m", "init"], env=env, check=True
+        )
+    if origin_url is not None:
+        subprocess.run(
+            [*git, "remote", "add", "origin", origin_url], env=env, check=True
+        )
+    return git, env
+
+
+def test_lease_must_cover_repo_with_write() -> None:
+    assert lease_write("ray-manaloto/core", AGENTS)
+    assert not lease_write("other-org/core", AGENTS)
+    assert not lease_write("ray-manaloto/ro", AGENTS)
+    assert not lease_write("ray-manaloto/other", AGENTS)
+    assert judge(GREEN.replace("ray-manaloto/core", "ray-manaloto/ro"), AGENTS) == [
+        "agents.toml grants no contents and pull_requests write lease for ray-manaloto/ro"
+    ]
+    assert judge(GREEN, AGENTS, reg_repo="ray-manaloto/other") == [
+        "checkout origin ray-manaloto/core does not match registered repo ray-manaloto/other",
+        "agents.toml grants no contents and pull_requests write lease for ray-manaloto/other",
+    ]
+    assert judge(
+        GREEN.replace("lease_sidecar=ok", "lease_sidecar=fail:lease-mismatch"),
+        AGENTS,
+        reg_repo="ray-manaloto/core",
+    ) == ["mounted lease permissions sidecar invalid (fail:lease-mismatch)"]
+    leaked = judge(
+        GREEN.replace(
+            "ray-manaloto/core", "https://" + "tok" + ":sec@evil.example/a/b"
+        ),
+        AGENTS,
+        reg_repo="ray-manaloto/core",
     )
-    subprocess.run(
-        [*git, "config", "user.email", "1428022+sortakool@users.noreply.github.com"],
-        env=git_env,
-        check=True,
+    assert leaked == [
+        "checkout origin invalid-origin does not match registered repo ray-manaloto/core"
+    ]
+    assert not any("evil.example" in line or "sec" in line for line in leaked)
+
+
+def test_lease_repo_and_gh_auth_failures_are_named() -> None:
+    report = GREEN.replace("gh=ok", "gh=fail").replace(
+        "lease_repo=ok", "lease_repo=lookup-failed"
     )
-    subprocess.run(
-        [*git, "commit", "-q", "--allow-empty", "-m", "init"], env=git_env, check=True
+    assert judge(report, AGENTS) == [
+        "`gh auth status` fails",
+        "the GitHub lease does not cover ray-manaloto/core (lookup-failed)",
+    ]
+
+
+def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
+    tmp_path: Path,
+) -> None:
+    """tasks/pr/ship forwards non-bot --author-email, pins shim gh, and drops mise path filters before exec."""
+    work = tmp_path / "work"
+    git, git_env = _init_git_repo(
+        work, email="1428022+sortakool@users.noreply.github.com"
     )
     origin = tmp_path / "origin.git"
     subprocess.run(
@@ -173,23 +185,20 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
-    recorded_argv = tmp_path / "argv.txt"
-    recorded_ignored = tmp_path / "ignored.txt"
-    recorded_trusted = tmp_path / "trusted.txt"
-    recorded_draft_gh = tmp_path / "draft_gh.txt"
+    rec_argv, rec_ign, rec_trust, rec_gh = (
+        tmp_path / f for f in ("argv.txt", "ign.txt", "trust.txt", "gh.txt")
+    )
     shipkit = bindir / "shipkit"
     shipkit.write_text(
         "#!/bin/sh\n"
         'if [ "$1 $2 $3" = "pr ship --help" ]; then echo "--allow-docs-only-skips"; exit 0; fi\n'
-        f'printf "%s\\n" "$@" > "{recorded_argv}"\n'
-        f'printf "%s\\n" "${{MISE_IGNORED_CONFIG_PATHS:-__UNSET__}}" > "{recorded_ignored}"\n'
-        f'printf "%s\\n" "${{MISE_TRUSTED_CONFIG_PATHS:-__UNSET__}}" > "{recorded_trusted}"\n'
-        f'printf "%s\\n" "${{DOTFILES_DRAFT_GH:-__UNSET__}}" > "{recorded_draft_gh}"\n'
-        "exit 0\n",
+        f'printf "%s\\n" "$@" > "{rec_argv}"\n'
+        f'printf "%s\\n" "${{MISE_IGNORED_CONFIG_PATHS:-__UNSET__}}" > "{rec_ign}"\n'
+        f'printf "%s\\n" "${{MISE_TRUSTED_CONFIG_PATHS:-__UNSET__}}" > "{rec_trust}"\n'
+        f'printf "%s\\n" "${{DOTFILES_DRAFT_GH:-__UNSET__}}" > "{rec_gh}"\n',
         encoding="utf-8",
     )
     shipkit.chmod(0o755)
-
     real_gh = tmp_path / "real-gh"
     real_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     real_gh.chmod(0o755)
@@ -220,12 +229,7 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     }
 
     def _run_ship(env: dict[str, str]) -> tuple[list[str], str, str, str]:
-        for path in (
-            recorded_argv,
-            recorded_ignored,
-            recorded_trusted,
-            recorded_draft_gh,
-        ):
+        for path in (rec_argv, rec_ign, rec_trust, rec_gh):
             path.unlink(missing_ok=True)
         proc = subprocess.run(
             ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
@@ -236,91 +240,61 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
             check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
-        for path in (
-            recorded_argv,
-            recorded_ignored,
-            recorded_trusted,
-            recorded_draft_gh,
-        ):
+        for path in (rec_argv, rec_ign, rec_trust, rec_gh):
             assert path.exists(), f"missing fresh capture: {path}"
         return (
-            recorded_argv.read_text(encoding="utf-8").splitlines(),
-            recorded_ignored.read_text(encoding="utf-8").strip(),
-            recorded_trusted.read_text(encoding="utf-8").strip(),
-            recorded_draft_gh.read_text(encoding="utf-8").strip(),
+            rec_argv.read_text(encoding="utf-8").splitlines(),
+            rec_ign.read_text(encoding="utf-8").strip(),
+            rec_trust.read_text(encoding="utf-8").strip(),
+            rec_gh.read_text(encoding="utf-8").strip(),
         )
 
-    # Case 1: under guest lease, defaults --author-email from git config noreply, resolves shim gh, unsets mise path overrides
-    argv, ignored_val, trusted_val, draft_gh_val = _run_ship(base_env)
-    assert "--author-email" in argv
+    argv, ign, trust, draft_gh = _run_ship(base_env)
     assert (
         argv[argv.index("--author-email") + 1]
         == "1428022+sortakool@users.noreply.github.com"
     )
-    assert ignored_val == "__UNSET__"
-    assert trusted_val == "__UNSET__"
-    assert draft_gh_val == str(real_gh)
+    assert (ign, trust, draft_gh) == ("__UNSET__", "__UNSET__", str(real_gh))
 
-    # Case 2: explicit --author-email (usage_author_email) wins over git config
     argv2, _, _, _ = _run_ship(
         {**base_env, "usage_author_email": "custom@users.noreply.github.com"}
     )
     assert argv2[argv2.index("--author-email") + 1] == "custom@users.noreply.github.com"
 
-    # Case 3: non-noreply git config under guest lease leaves --author-email unset (never falls back to [bot] git-identity)
     subprocess.run(
         [*git, "config", "user.email", "dev@example.com"], env=git_env, check=True
     )
-    argv3, _, _, _ = _run_ship(base_env)
-    assert "--author-email" not in argv3
+    assert "--author-email" not in _run_ship(base_env)[0]
 
-    # Case 3b: [bot] noreply in git config is also rejected (GitHub rejects it on merge)
     subprocess.run(
         [*git, "config", "user.email", "999+bot[bot]@users.noreply.github.com"],
         env=git_env,
         check=True,
     )
-    argv3b, _, _, _ = _run_ship(base_env)
-    assert "--author-email" not in argv3b
+    assert "--author-email" not in _run_ship(base_env)[0]
 
-    # Case 4: without any lease mount, --author-email is not auto-added
     no_lease = tmp_path / "no-lease"
     no_lease.mkdir()
-    argv4, _, _, _ = _run_ship({**base_env, "AGENT_SECRETS_DIR": str(no_lease)})
-    assert "--author-email" not in argv4
+    assert (
+        "--author-email"
+        not in _run_ship({**base_env, "AGENT_SECRETS_DIR": str(no_lease)})[0]
+    )
 
-    # Case 5: a non-mise guest gh wrapper is preserved unchanged as DOTFILES_DRAFT_GH
     wrapper_bin = tmp_path / "wrapper-bin"
     wrapper_bin.mkdir()
     guest_gh = wrapper_bin / "gh"
     guest_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     guest_gh.chmod(0o755)
-    _, _, _, draft_gh_val5 = _run_ship(
+    assert _run_ship(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
-    )
-    assert draft_gh_val5 == str(guest_gh)
+    )[3] == str(guest_gh)
 
 
 def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
-    """PROBE requires exact JSON list membership in trusted_config_paths and non-bot git user.email."""
+    """PROBE checks exact trusted_config_paths JSON membership, non-bot identity, and safe origin slugs."""
     work = tmp_path / "project"
-    work.mkdir()
-    git = ["git", "-C", str(work)]
-    git_env = {
-        "PATH": "/usr/bin:/bin",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CONFIG_SYSTEM": "/dev/null",
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@example.invalid",
-        "HK": "0",
-    }
-    subprocess.run([*git, "init", "-q", "-b", "wt/demo"], env=git_env, check=True)
-    subprocess.run(
-        [*git, "remote", "add", "origin", "https://github.com/ray-manaloto/demo.git"],
-        env=git_env,
-        check=True,
+    git, git_env = _init_git_repo(
+        work, origin_url="https://github.com/ray-manaloto/demo.git"
     )
 
     home = tmp_path / "home"
@@ -336,14 +310,12 @@ def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
 
     trusted_json = tmp_path / "trusted.json"
     (bindir / "mise").write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
+        '#!/bin/sh\ncase "$*" in\n'
         '*"settings get enable_backends"*) echo \'["core", "pipx"]\' ;;\n'
         f'*"settings get trusted_config_paths"*) cat "{trusted_json}" ;;\n'
         '*"trust --show"*) echo "trusted" ;;\n'
         f'*"which shipkit"*) echo "{shipkit}" ;;\n'
-        "*) exit 0 ;;\n"
-        "esac\n",
+        "*) exit 0 ;;\nesac\n",
         encoding="utf-8",
     )
     (bindir / "mise").chmod(0o755)
@@ -357,63 +329,74 @@ def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
         "SETTINGS_CHECK": "print('ok')",
         "LEASE_FRESH_CHECK": "raise SystemExit(0)",
         "JSON_LIST_HAS": DOCTOR["JSON_LIST_HAS"],
+        "ORIGIN_REPO_CHECK": DOCTOR["ORIGIN_REPO_CHECK"],
         "LEASE_SIDECAR_CHECK": "print('ok')",
         "LAUNCHER_ENV_CHECK": "print('ok')",
     }
 
-    # Substring trap: "<work>-old" must NOT satisfy "<work>", and [bot]/non-noreply user.email must fail identity
+    def _run_probe() -> dict[str, str]:
+        p = subprocess.run(
+            [
+                "/bin/bash",
+                "-c",
+                script,
+                "guest-ship-route",
+                "proj-demo",
+                "ray-manaloto/demo",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert p.returncode == 0, p.stderr
+        return dict(line.split("=", 1) for line in p.stdout.splitlines() if "=" in line)
+
     trusted_json.write_text(f'["{work}-old"]\n', encoding="utf-8")
     subprocess.run(
         [*git, "config", "user.email", "999+bot[bot]@users.noreply.github.com"],
         env=git_env,
         check=True,
     )
-    p_bad = subprocess.run(
-        [
-            "/bin/bash",
-            "-c",
-            script,
-            "guest-ship-route",
-            "proj-demo",
-            "ray-manaloto/demo",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert p_bad.returncode == 0, p_bad.stderr
-    facts_bad = dict(
-        line.split("=", 1) for line in p_bad.stdout.splitlines() if "=" in line
-    )
+    facts_bad = _run_probe()
+    assert facts_bad["repo"] == "ray-manaloto/demo"
     assert f"trusted_config_paths:{work}" in facts_bad["tools"]
     assert facts_bad["identity"] == "fail"
 
-    # Exact "<work>" membership + owner noreply user.email both pass
+    for secret_origin in (
+        "https://" + "ghp" + "_not_a_real_token@github.com/ray-manaloto/demo.git",
+        "https://" + "user" + ":not-a-real-secret@evil.example/a/b.git",
+    ):
+        subprocess.run(
+            [*git, "remote", "set-url", "origin", secret_origin],
+            env=git_env,
+            check=True,
+        )
+        facts_origin = _run_probe()
+        assert facts_origin["repo"] == "invalid-origin"
+        assert (
+            "not_a_real" not in facts_origin["repo"]
+            and "not-a-real" not in facts_origin["repo"]
+        )
+
+    subprocess.run(
+        [
+            *git,
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/ray-manaloto/demo.git",
+        ],
+        env=git_env,
+        check=True,
+    )
     trusted_json.write_text(f'["{work}"]\n', encoding="utf-8")
     subprocess.run(
         [*git, "config", "user.email", "1428022+sortakool@users.noreply.github.com"],
         env=git_env,
         check=True,
     )
-    p_ok = subprocess.run(
-        [
-            "/bin/bash",
-            "-c",
-            script,
-            "guest-ship-route",
-            "proj-demo",
-            "ray-manaloto/demo",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert p_ok.returncode == 0, p_ok.stderr
-    facts_ok = dict(
-        line.split("=", 1) for line in p_ok.stdout.splitlines() if "=" in line
-    )
+    facts_ok = _run_probe()
     assert f"trusted_config_paths:{work}" not in facts_ok["tools"]
     assert facts_ok["identity"] == "ok"
 
@@ -425,8 +408,7 @@ def test_judge_flags_launcher_env_and_missing_pipx_backend() -> None:
         "tools=ok",
         "tools=missing:enable_backends:pipx,trusted_config_paths:/project,mise-trust:/project",
     )
-    problems = judge(report, AGENTS)
-    assert problems == [
+    assert judge(report, AGENTS) == [
         "launcher prerequisites incomplete (fail:agent-secrets-bin,mise-env)",
         "guest ship tools incomplete (missing:enable_backends:pipx,trusted_config_paths:/project,mise-trust:/project)",
     ]
@@ -456,7 +438,6 @@ def test_main_flags_malformed_guest_name_and_skips_legacy_agents(
         return name, []
 
     monkeypatch.setitem(g, "inspect_guest", _inspect)
-
     rc = main_fn()
     captured = capsys.readouterr().out
     assert rc == 1
@@ -470,8 +451,9 @@ def test_main_flags_malformed_guest_name_and_skips_legacy_agents(
 
 
 def test_judge_flags_land_repo_api_failure() -> None:
-    problems = judge(GREEN.replace("land=ok", "land=fail:repo-api"), AGENTS)
-    assert problems == ["shipkit-land-gh check failed (fail:repo-api)"]
+    assert judge(GREEN.replace("land=ok", "land=fail:repo-api"), AGENTS) == [
+        "shipkit-land-gh check failed (fail:repo-api)"
+    ]
 
 
 def _doctor_checks():
@@ -526,37 +508,36 @@ def test_guest_land_paths_flags_missing_repo_or_graphql(tmp_path: Path) -> None:
     )
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
     assert len(errors) == 2
-    assert "guest-linux.toml" in errors[0]
-    assert "/repos/ray-manaloto/knowledge-base-v2" in errors[0]
-    assert "guest-vm.toml" in errors[1]
-    assert "/graphql" in errors[1]
+    assert (
+        "guest-linux.toml" in errors[0]
+        and "/repos/ray-manaloto/knowledge-base-v2" in errors[0]
+    )
+    assert "guest-vm.toml" in errors[1] and "/graphql" in errors[1]
 
 
 def test_guest_land_paths_fails_closed_on_malformed_toml(tmp_path: Path) -> None:
-    repos = ["dotfiles-v2"]
     paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
-    _write_fnox_land_fixture(tmp_path, repos, paths, paths)
+    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths, paths)
     (tmp_path / "unix/home/.config/fnox/land/guest-linux.toml").write_text(
         "[proxy\nbroken", encoding="utf-8"
     )
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
-    assert len(errors) == 1
-    assert "guest-linux.toml cannot be read (TOMLDecodeError)" in errors[0]
+    assert (
+        len(errors) == 1
+        and "guest-linux.toml cannot be read (TOMLDecodeError)" in errors[0]
+    )
 
 
 def test_guest_land_paths_reports_non_list_repositories_and_paths(
     tmp_path: Path,
 ) -> None:
-    repos = ["dotfiles-v2"]
     paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
-    _write_fnox_land_fixture(tmp_path, repos, paths, paths)
+    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths, paths)
     (tmp_path / "unix/home/.config/fnox/agents.toml").write_text(
-        '[leases.gh-bad]\ntype = "github-app"\nrepositories = 1\n',
-        encoding="utf-8",
+        '[leases.gh-bad]\ntype = "github-app"\nrepositories = 1\n', encoding="utf-8"
     )
     (tmp_path / "unix/home/.config/fnox/land/guest-linux.toml").write_text(
-        '[[proxy.rules]]\ndomain = "api.github.com"\npaths = true\n',
-        encoding="utf-8",
+        '[[proxy.rules]]\ndomain = "api.github.com"\npaths = true\n', encoding="utf-8"
     )
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
     assert any("repositories must be a list" in err for err in errors), errors
@@ -567,8 +548,10 @@ def test_inspect_guest_reports_expired_deadline_without_running() -> None:
     name, problems = DOCTOR["inspect_guest"](
         "proj-shipkit", AGENTS, time.monotonic() - 1.0
     )
-    assert name == "proj-shipkit"
-    assert problems == ["probe skipped: overall check deadline exceeded"]
+    assert (name, problems) == (
+        "proj-shipkit",
+        ["probe skipped: overall check deadline exceeded"],
+    )
 
 
 class _FakeAgents:
