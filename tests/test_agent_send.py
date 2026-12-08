@@ -2,10 +2,12 @@
 
 import contextlib
 import fcntl
+import hashlib
 import importlib.machinery
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -234,7 +236,10 @@ def env(tmp_path):
         while time.monotonic() < deadline:
             found = list(pending.glob("*.json")) if pending.is_dir() else []
             if found:
-                return json.loads(found[0].read_text())["id"]
+                try:
+                    return json.loads(found[0].read_text())["id"]
+                except FileNotFoundError:
+                    pass
             time.sleep(0.05)
         raise AssertionError("waiter never wrote its pending record")
 
@@ -1142,3 +1147,98 @@ def test_claude_tab_returning_after_a_gap_checks_the_queued_file_first(env):
     assert proc.wait(timeout=60) == 65
     assert env.lines("typed.jsonl") == []
     assert env.receipts()[-1]["outcome"] == "changed"
+
+
+def test_pending_record_is_published_atomically(monkeypatch, tmp_path):
+    """Pending JSON files must be written to a temp file and published via os.replace, never truncated in place."""
+    monkeypatch.setenv("AGENT_SEND_STATE_DIR", str(tmp_path))
+    loader = importlib.machinery.SourceFileLoader("agent_send_under_test", str(SCRIPT))
+    module = types.ModuleType(loader.name)
+    loader.exec_module(module)
+    monkeypatch.setattr(module, "receipt", lambda *a, **k: None)
+
+    msg = tmp_path / "brief.md"
+    msg.write_text("Do the thing.\n")
+    digest = hashlib.sha256(msg.read_bytes()).hexdigest()
+    send_id = "20261207T000000.000000001-t1"
+    base = {"target": "t1", "file": str(msg), "sha256": digest, "sender": "local"}
+    replaced = []
+    real_replace = os.replace
+
+    def tracking_replace(src, dst):
+        dst_path = Path(dst)
+        if dst_path.parent == module.PENDING and dst_path.name == f"{send_id}.json":
+            src_path = Path(src)
+            assert not dst_path.exists()
+            assert src_path.parent == module.PENDING
+            assert not src_path.name.endswith(".json")
+            assert stat.S_IMODE(src_path.stat().st_mode) == 0o600
+            assert json.loads(src_path.read_text())["id"] == send_id
+            replaced.append((src_path, dst_path))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", tracking_replace)
+    saved = {
+        sig: signal.getsignal(sig)
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+    }
+    try:
+        rc = module.wait_and_send(
+            "t1",
+            "codex",
+            msg,
+            digest,
+            send_id,
+            1_000_000_000,
+            10,
+            base,
+            lambda _limit=0: ("codex", "idle"),
+            lambda _s: "idle",
+            lambda _s, _c, _u=0.0: 0,
+            module.Gap(send_id, base),
+            lambda _a: None,
+            None,
+        )
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert rc == 0
+    assert len(replaced) == 1
+
+
+def test_sigterm_during_pending_publish_records_cancelled_receipt(tmp_path):
+    """SIGTERM arriving as soon as the pending record is published must cancel cleanly (125), never die unregistered."""
+    msg = tmp_path / "brief.md"
+    msg.write_text("Do the thing.\n")
+    digest = hashlib.sha256(msg.read_bytes()).hexdigest()
+    script = (
+        "import importlib.machinery, os, pathlib, signal, sys, types\n"
+        f"os.environ['AGENT_SEND_STATE_DIR'] = {str(tmp_path)!r}\n"
+        f"loader = importlib.machinery.SourceFileLoader('agent_send_under_test', {str(SCRIPT)!r})\n"
+        "module = types.ModuleType(loader.name)\n"
+        "loader.exec_module(module)\n"
+        "real_write = module.write_atomic\n"
+        "def write_then_sigterm(path, text, *, prefix):\n"
+        "    real_write(path, text, prefix=prefix)\n"
+        "    if path.name.endswith('.json'):\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "module.write_atomic = write_then_sigterm\n"
+        f"msg = pathlib.Path({str(msg)!r})\n"
+        f"send_id = '20261207T000000.000000002-t1'\n"
+        f"base = {{'target': 't1', 'file': str(msg), 'sha256': {digest!r}, 'sender': 'local'}}\n"
+        "rc = module.wait_and_send('t1', 'codex', msg, base['sha256'], send_id, 1_000_000_000, 10, base, "
+        "lambda _limit=0: ('codex', 'working'), lambda _s: None, lambda _s, _c, _u=0.0: 0, "
+        "module.Gap(send_id, base), lambda _a: None, None)\n"
+        "sys.exit(rc)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 125, proc.stderr
+    receipts_path = tmp_path / "agent-send/receipts.jsonl"
+    (row,) = [json.loads(x) for x in receipts_path.read_text().splitlines()]
+    assert row["outcome"] == "cancelled" and row["reason"] == "SIGTERM"
+    assert not list((tmp_path / "agent-send/pending").glob("*"))
