@@ -648,7 +648,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
             return [], []
 
         def discard_then_sigterm(*_args, **_kwargs):
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
         monkeypatch.setattr(sidecars, "publish_sidecars", publish_with_drift)
         monkeypatch.setattr(sidecars, "discard_staged_sidecars", discard_then_sigterm)
@@ -660,7 +660,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
 
         def discard_staged(*_args, **_kwargs):
             if ordering == "publish-error-before-sigterm":
-                os.kill(os.getpid(), signal.SIGTERM)
+                signal.raise_signal(signal.SIGTERM)
 
         monkeypatch.setattr(sidecars, "publish_sidecars", publish_error_after_drift)
         monkeypatch.setattr(sidecars, "discard_staged_sidecars", discard_staged)
@@ -674,7 +674,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
             if not interrupted:
                 interrupted = True
                 (config_dir / "mise.lock").write_bytes(concurrent_edit)
-                os.kill(os.getpid(), signal.SIGTERM)
+                signal.raise_signal(signal.SIGTERM)
 
         monkeypatch.setattr(bulk.mise_tools, "_atomic_write", write_edit_and_sigterm)
 
@@ -1150,7 +1150,7 @@ def test_sigterm_during_mise_sidecar_retirement_restores_only_absent_old_graph(
             (old_graph / "owner.txt").write_text("concurrent replacement\n")
         else:
             original_remove(directory_fd, name, expected_identity)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(sidecars, "_remove_tree_at", remove_then_signal)
     row = {
@@ -1221,7 +1221,7 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
         result = original_replace(source, destination)
         if Path(destination) == raced_path and not signalled:
             signalled = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
         return result
 
     monkeypatch.setattr(bulk.fixups.os, "replace", replace_then_signal)
@@ -2788,7 +2788,7 @@ def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
             (root / "gate-left-unowned.txt").write_text(
                 "preserve me\n", encoding="utf-8"
             )
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(bulk.other_sources, "apply_group", apply_uv)
     monkeypatch.setattr(bulk, "gates", gate)

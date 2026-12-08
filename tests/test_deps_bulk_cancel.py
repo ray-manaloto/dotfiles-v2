@@ -86,7 +86,7 @@ def test_sigterm_during_discovery_is_written_to_summary(tmp_path, monkeypatch) -
     monkeypatch.setattr(bulk, "_artifact_parent", lambda _root: tmp_path)
 
     def discover(_root):
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(bulk.mise_tools, "discover", discover)
     args = SimpleNamespace(
@@ -409,7 +409,7 @@ def test_apply_group_sigterm_rolls_back_candidate_without_bisect(
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
     monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
-        bulk, "gates", lambda _root: os.kill(os.getpid(), signal.SIGTERM)
+        bulk, "gates", lambda _root: signal.raise_signal(signal.SIGTERM)
     )
     row = {
         "name": "demo",
@@ -487,7 +487,7 @@ def test_sigterm_in_post_gate_progress_rolls_back_and_records_restored_tree(
     def progress(**updates: str) -> None:
         recorded_trees.append(updates["index_tree"])
         if len(recorded_trees) == 1:
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
     with pytest.raises(
         cancellation.CancellationRequested, match="cancelled by SIGTERM"

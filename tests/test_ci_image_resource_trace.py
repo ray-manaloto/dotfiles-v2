@@ -670,7 +670,7 @@ def test_sampler_emits_bounded_numeric_frames_and_final_status(
 
     def stop_after_frame(sequence, record):
         original_writer(sequence, record)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(telemetry, "sample", fake_sample)
     monkeypatch.setattr(telemetry, "_write_sample_frame", stop_after_frame)
