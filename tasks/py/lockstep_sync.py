@@ -55,6 +55,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1274,53 +1275,122 @@ def refresh_ready_receipts(
     Advisory: a refresh that fails or times out is printed and recorded here, never a sync failure. Targets that
     were not synced (held, failed, not requested) are skipped, so a held target stays untouched.
     """
+    targets = [
+        name
+        for name in SMOKE_RECEIPT_TARGETS
+        if results.get(name, {}).get("status") == "ok"
+    ]
+    if not targets:
+        return {}
     script = root / "tasks/py/ready_table.py"
     python = venv_python(root)
     if python is None:
         sys.stdout.write("ready:table receipts: no .venv python; refresh skipped\n")
         return {}
-    started = {}
+    started: dict[str, Any] = {}
     outcome: dict[str, str] = {}
-    for name in SMOKE_RECEIPT_TARGETS:
-        if results.get(name, {}).get("status") != "ok":
-            continue
-        try:
-            started[name] = launch(
-                [
-                    str(python),
-                    "-I",
-                    "-B",
-                    str(script),
-                    "table",
-                    "--root",
-                    str(root),
-                    "--refresh-if-changed",
-                    name,
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                start_new_session=True,
+    undrained: list[Any] = []
+    is_main = threading.current_thread() is threading.main_thread()
+    spawning = False
+    pending_sigterm: tuple[int, Any] | None = None
+    prev_handler = signal.getsignal(signal.SIGTERM) if is_main else None
+    installed_handler = False
+
+    def _dispatch_sigterm(signum: int, frame: Any) -> None:
+        if prev_handler == signal.SIG_IGN:
+            return
+        if callable(prev_handler):
+            prev_handler(signum, frame)
+            return
+        sys.exit(143)
+
+    def _on_sigterm(signum: int, frame: Any) -> None:
+        nonlocal pending_sigterm
+        if spawning:
+            pending_sigterm = (signum, frame)
+            return
+        _dispatch_sigterm(signum, frame)
+
+    if is_main and prev_handler != signal.SIG_IGN:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        installed_handler = True
+
+    try:
+        for name in targets:
+            try:
+                spawning = True
+                try:
+                    proc = launch(
+                        [
+                            str(python),
+                            "-I",
+                            "-B",
+                            str(script),
+                            "table",
+                            "--root",
+                            str(root),
+                            "--refresh-if-changed",
+                            name,
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        start_new_session=True,
+                    )
+                    started[name] = proc
+                    undrained.append(proc)
+                finally:
+                    spawning = False
+            except OSError as error:
+                outcome[name] = f"not started ({type(error).__name__})"
+                sys.stdout.write(f"ready:table receipt {name}: {outcome[name]}\n")
+            if pending_sigterm is not None:
+                sig, frm = pending_sigterm
+                pending_sigterm = None
+                _dispatch_sigterm(sig, frm)
+        deadline = time.monotonic() + 1800.0
+        for name, proc in started.items():
+            try:
+                out, _ = proc.communicate(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                if hasattr(proc, "pid") and hasattr(proc, "poll"):
+                    _stop_leaf_groups([proc])
+                elif hasattr(proc, "pid"):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                try:
+                    out, _ = proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    out = ""
+                if proc in undrained:
+                    undrained.remove(proc)
+                outcome[name] = "timed out"
+            else:
+                if (
+                    hasattr(proc, "pid")
+                    and hasattr(proc, "poll")
+                    and _pgid_alive(proc.pid)
+                ):
+                    _stop_leaf_groups([proc])
+                if proc in undrained:
+                    undrained.remove(proc)
+                outcome[name] = f"rc {proc.returncode}"
+            lines = (out or "").strip().splitlines()
+            shown = lines if proc.returncode else lines[-1:]
+            sys.stdout.write(
+                f"ready:table receipt {name}: {outcome[name]}; {' | '.join(shown)}\n"
             )
-        except OSError as error:
-            outcome[name] = f"not started ({type(error).__name__})"
-            sys.stdout.write(f"ready:table receipt {name}: {outcome[name]}\n")
-    for name, proc in started.items():
+    finally:
         try:
-            out, _ = proc.communicate(timeout=1800)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            out, _ = proc.communicate()
-            outcome[name] = "timed out"
-        else:
-            outcome[name] = f"rc {proc.returncode}"
-        lines = (out or "").strip().splitlines()
-        shown = lines if proc.returncode else lines[-1:]
-        sys.stdout.write(
-            f"ready:table receipt {name}: {outcome[name]}; {' | '.join(shown)}\n"
-        )
+            real_undrained = [
+                p for p in undrained if hasattr(p, "pid") and hasattr(p, "poll")
+            ]
+            if real_undrained:
+                _stop_leaf_groups(real_undrained)
+        finally:
+            if installed_handler:
+                signal.signal(signal.SIGTERM, prev_handler)
     return outcome
 
 

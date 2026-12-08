@@ -2189,3 +2189,24 @@ def test_sync_ready_refresh_survives_a_failed_launch_and_needs_the_venv(tmp_path
     (tmp_path / ".venv/bin/python").write_text("")
     out = ls.refresh_ready_receipts(tmp_path, results, launch=boom)
     assert out == {"mac": "not started (FileNotFoundError)"}
+
+
+def test_sync_ready_refresh_skips_early_without_synced_smoke_targets(
+    monkeypatch, tmp_path
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_refresh3", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    monkeypatch.setattr(
+        ls, "venv_python", lambda _root: pytest.fail("must not probe venv")
+    )
+    out = ls.refresh_ready_receipts(
+        tmp_path,
+        {"pc": {"status": "ok"}, "vm": {"status": "held"}, "mac": {"status": "failed"}},
+        launch=lambda *a, **kw: pytest.fail("must not launch"),
+    )
+    assert out == {}
