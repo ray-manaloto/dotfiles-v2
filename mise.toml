@@ -981,7 +981,7 @@ hint = "Run heavy commands through `mise run gate:slot -- <cmd>` (py:test alread
 
 # Warn-only like host-load.
 [doctor.checks.wip-admission]
-description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): resource-based WIP admission (D136, amends D109) — new mutating work admits only while load/core <= 2, Linux PSI cpu <90% / mem <25%, macOS memlevel <4 with >=8% idle+nice CPU, and disk below the fleet fail threshold (gate:slot signals, one source of truth in tasks/py/wip_admission.py); HOLD warns naming every tripped threshold, read-only research is uncapped"
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): resource-based WIP admission (D137, amends D109) — new mutating work admits only while load/core <= 2, Linux PSI cpu <90% / mem <25%, macOS memlevel <4 with >=8% idle+nice CPU, and disk below the fleet fail threshold (gate:slot signals, one source of truth in tasks/py/wip_admission.py); HOLD warns naming every tripped threshold, read-only research is uncapped"
 run = "python3 -I -B tasks/py/doctor_checks.py wip-admission"
 timeout = "60s"
 hint = "Wait for headroom, route heavy runs through `mise run gate:slot -- <cmd>`, or read `mise run host:wip-admission` for the tripped thresholds. Details: `mise run doctor:explain wip-admission`."

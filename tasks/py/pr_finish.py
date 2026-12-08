@@ -560,6 +560,31 @@ def partial_review(body: str) -> bool:
     )
 
 
+def posted_verdict(args, repo, issue_comments, runs):
+    """The newest posted verdict for this head, scanning runs newest-first.
+
+    A run that posted nothing (still running, failed, or succeeded with no
+    advisory comment/artifact for this head) never hides an older posted
+    verdict: a blocking advisory from an earlier same-head run still refuses
+    even when a newer rerun is running or failed. The newest
+    blocking/untriaged/clean verdict is authoritative; otherwise the newest
+    run's own verdict (running/failed/missing) stands as the fallback.
+    """
+    ordered = sorted(
+        runs,
+        key=lambda r: r.get("run_started_at") or r.get("created_at", ""),
+        reverse=True,
+    )
+    fallback = None
+    for run in ordered:
+        verdict = classify_review_run(args, repo, issue_comments, run)
+        if verdict["kind"] in ("blocking", "untriaged", "clean"):
+            return verdict
+        if fallback is None:
+            fallback = verdict
+    return fallback
+
+
 def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     """Classify the OpenAI review of the exact --sha.
 
@@ -601,11 +626,8 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
         "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
     }
     if runs:
-        latest = max(
-            runs, key=lambda r: r.get("run_started_at") or r.get("created_at", "")
-        )
-        verdict = classify_review_run(args, repo, issue_comments, latest)
-        if verdict["kind"] != "missing":
+        verdict = posted_verdict(args, repo, issue_comments, runs)
+        if verdict["kind"] in ("blocking", "untriaged", "clean"):
             return verdict
 
     # Manual dispatches are an escape hatch and execute trusted main, so
@@ -615,6 +637,7 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
     title = f"OpenAI review PR {args.pr} head {args.sha}"
     endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
     page = 1
+    pending = None
     while True:
         candidates = gh_json(["api", f"{endpoint}&page={page}"])["workflow_runs"]
         for candidate in candidates:
@@ -633,11 +656,17 @@ def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
                         args, repo, issue_comments, candidate, marks
                     )
             if name == title:
-                return classify_review_run(args, repo, issue_comments, candidate)
+                # A still-running manual dispatch posts nothing yet; keep
+                # scanning so an older posted verdict wins over it.
+                classified = classify_review_run(args, repo, issue_comments, candidate)
+                if classified["kind"] in ("blocking", "untriaged", "clean"):
+                    return classified
+                if pending is None:
+                    pending = classified
         if len(candidates) < 100:
             break
         page += 1
-    return verdict
+    return pending or verdict
 
 
 def review_marks(args, repo, latest):

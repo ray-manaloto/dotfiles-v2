@@ -1,4 +1,4 @@
-"""Resource-based WIP admission (D136): pure evaluate() over fixture signals + CLI/doctor wiring.
+"""Resource-based WIP admission (D137): pure evaluate() over fixture signals + CLI/doctor wiring.
 
 No test reads real host pressure: evaluate() takes a signals dict in the
 gate_slot.signals() shape, and the subprocess tests stub every gate_slot signal
@@ -114,8 +114,8 @@ def test_readonly_always_admits_with_notes() -> None:
     assert admission.reasons  # tripped thresholds ride along as notes
 
 
-def test_unavailable_signals_do_not_block() -> None:
-    """None means unavailable on this platform; like gate:slot's advisory load, it never blocks alone."""
+def test_unreadable_load_fails_closed_for_mutating() -> None:
+    """Load exists on Linux and macOS: None names a failed read, not a platform gap."""
     admission = evaluate(
         {
             "load": None,
@@ -125,7 +125,33 @@ def test_unavailable_signals_do_not_block() -> None:
             "cpu_available": None,
         }
     )
+    assert not admission.admitted
+    assert any("load average unreadable" in reason for reason in admission.reasons)
+    # Platform-unavailable pressure signals still never block on their own.
+    assert len(admission.reasons) == 1
+
+
+def test_platform_unavailable_pressure_does_not_block_when_load_readable() -> None:
+    admission = evaluate(
+        base_signals(psi_cpu=None, psi_mem=None, mem_level=None, cpu_available=None)
+    )
     assert admission.admitted
+
+
+def test_live_thresholds_honor_gate_slot_env_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One source of truth includes runtime overrides, exactly as blocked_reason reads them."""
+    mod = load_module("wip_admission")
+    monkeypatch.setenv("DOTFILES_GATE_PSI_CPU_MAX", "50")
+    monkeypatch.setenv("DOTFILES_GATE_PSI_MEM_MAX", "10")
+    monkeypatch.setenv("DOTFILES_GATE_MEMLEVEL_MAX", "2")
+    monkeypatch.setenv("DOTFILES_GATE_CPU_AVAILABLE_MIN", "25")
+    limits = mod.live_thresholds()
+    assert limits.psi_cpu_max == 50.0
+    assert limits.psi_mem_max == 10.0
+    assert limits.mem_level_max == 2.0
+    assert limits.cpu_available_min == 25.0
 
 
 def test_unknown_kind_is_rejected() -> None:
@@ -183,6 +209,20 @@ def test_cli_readonly_admits_despite_pressure() -> None:
     res = run_cli("--kind", "readonly", DOTFILES_GATE_PSI_CPU="95")
     assert res.returncode == 0, res.stderr
     assert "ADMIT" in res.stdout and "cpu pressure 95.0%" in res.stdout
+
+
+def test_cli_readonly_admits_despite_unreadable_signals() -> None:
+    """Read-only is uncapped even when gate_slot cannot read its signals (no exit 70)."""
+    res = run_cli("--kind", "readonly", DOTFILES_GATE_PSI_CPU_MAX="garbage")
+    assert res.returncode == 0, res.stderr
+    assert "ADMIT" in res.stdout
+    assert "read-only research is uncapped" in res.stdout
+
+
+def test_cli_mutating_fails_closed_on_unreadable_threshold_env() -> None:
+    res = run_cli(DOTFILES_GATE_PSI_CPU_MAX="garbage")
+    assert res.returncode == 64
+    assert "must be a finite number" in res.stderr
 
 
 def test_cli_json_verdict() -> None:

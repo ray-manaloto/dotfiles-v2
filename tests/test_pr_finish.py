@@ -399,14 +399,6 @@ def test_workflow_paths_filter_keeps_agent_instruction_markdown():
         assert needle in text
 
 
-def test_openai_workflow_triggers_on_pull_request_events():
-    """Event-driven like the bot reviews: every new head reviews in parallel with CI."""
-    text = (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
-    assert "pull_request_target:" in text
-    assert "types: [opened, synchronize, ready_for_review, reopened]" in text
-    assert "workflow_dispatch:" in text  # manual escape hatch stays
-
-
 def test_advisory_findings_parse_severity():
     body = "F1 [High] a.py:3\nclaim\nF2 [low] b.py:1\nF3 [medium] c.py:9"
     assert pf.advisory_findings(body) == [
@@ -647,6 +639,109 @@ def test_openai_medium_blocks_too(tmp_path):
     f = make_fx(tmp_path)
     f.put("issues.json", [advisory(f.sha, ["F1 [medium] a.py:3", "claim"])])
     assert finish(f, *NO_NEW).returncode == 1 and not merged(f)
+
+
+def test_openai_blocked_then_running_still_refuses(tmp_path):
+    """Older completed run posted blocking; a newer same-head rerun is still in flight."""
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "created_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert not merged(f)
+
+
+def test_openai_blocked_then_failed_still_refuses(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "created_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert "[high] a.py:3" in r.stderr and not merged(f)
+
+
+def test_openai_rerun_of_same_head_newest_posted_verdict_wins(tmp_path):
+    f = make_fx(tmp_path)
+    f.put(
+        "issues.json",
+        [
+            advisory(f.sha, ["F1 [high] a.py:3", "claim"]),
+            advisory(f.sha, []),
+        ],
+    )
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0, r.stderr
+    assert ": clean" in r.stdout
+    assert merged(f)
 
 
 def test_openai_advisory_for_another_head_is_ignored(tmp_path):

@@ -8864,33 +8864,58 @@ def check_wip_admission(
     cores: int | None = None,
     disk_reason: str | None = None,
 ) -> tuple[list[str], str]:
-    """Warn-only: resource-based WIP admission for new mutating work (D136, amends D109).
+    """Warn-only: resource-based WIP admission for new mutating work (D137, amends D109).
 
     ADMIT only while load/core, PSI/memory pressure and disk stay within the
     gate:slot limits that tasks/py/wip_admission.py shares from gate_slot;
     HOLD warns with every tripped threshold. Live host state never fails the
     doctor (like host-load); read-only research is uncapped by policy.
     """
-    del repo_root
     mod = _wip_admission_module()
-    if signals is None and os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
+    canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1" and (
+        "/tests/fixtures/doctor-canaries/" in str(repo_root.resolve())
+    )
+    if signals is None and canary:
         # Canary mode only (roster-state-drift precedent): recorded fixture facts
         # from the canary tree instead of the live host, so the known-bad
-        # fixture deterministically HOLDs on any machine.
-        fixture = Path.cwd() / ".wip-admission" / "signals.json"
+        # fixture deterministically HOLDs on any machine. A missing or
+        # malformed fixture fails closed (HOLD) rather than substituting live
+        # host state or evaluating empty signals as ADMIT.
+        fixture = repo_root / ".wip-admission" / "signals.json"
+        data = None
         if fixture.is_file():
             try:
-                data = json.loads(fixture.read_text(encoding="utf-8"))
+                parsed = json.loads(fixture.read_text(encoding="utf-8"))
             except OSError, ValueError:
-                data = {}
-            if isinstance(data, dict):
-                return _wip_admission_result(
-                    mod.evaluate(
-                        data.get("signals") or {},
-                        int(data.get("cores") or 1),
-                        kind="mutating",
+                parsed = None
+            if isinstance(parsed, dict):
+                raw_signals = parsed.get("signals")
+                raw_cores = parsed.get("cores")
+                if (
+                    isinstance(raw_signals, dict)
+                    and all(
+                        value is None
+                        or (
+                            isinstance(value, int | float)
+                            and not isinstance(value, bool)
+                        )
+                        for value in raw_signals.values()
                     )
-                )
+                    and isinstance(raw_cores, int)
+                    and not isinstance(raw_cores, bool)
+                    and raw_cores >= 1
+                ):
+                    data = (raw_signals, raw_cores)
+        if data is None:
+            return [
+                "wip-admission: HOLD (fail-closed): canary fixture "
+                f"{fixture} is missing or malformed; refusing to substitute "
+                "live host state or empty signals"
+            ], ""
+        raw_signals, raw_cores = data
+        return _wip_admission_result(
+            mod.evaluate(raw_signals, raw_cores, kind="mutating")
+        )
     if _live_host_skipped():
         return [], f"wip-admission skipped ({_skip_reason('live host pressure probe')})"
     try:

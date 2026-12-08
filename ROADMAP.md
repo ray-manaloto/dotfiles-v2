@@ -48,7 +48,7 @@
   - **Operating rules:**
     - Freeze, but keep CI green: work that moves no row waits in the backlog;
       anything that turns main's checks red is fixed immediately.
-    - WIP admission is resource-based, not an agent count (D136, amending
+    - WIP admission is resource-based, not an agent count (D137, amending
       D109): a new mutating piece starts only when `mise run host:wip-admission`
       says ADMIT — 1-minute load at most 2x cores, Linux PSI cpu <90% and
       memory <25%, macOS memory-pressure level <4 with at least 8% idle+nice
