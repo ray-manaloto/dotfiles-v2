@@ -9,6 +9,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -1308,7 +1309,7 @@ def test_publish_lock_changes_rolls_back_on_sigterm(
         original_write(path, content)
         if not interrupted:
             interrupted = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(deps_bulk_mise, "_atomic_write", interrupt)
     with pytest.raises(
@@ -1362,7 +1363,7 @@ def test_publish_sigterm_survives_sidecar_discard_identity_error(
         original_write(path, content)
         if not interrupted:
             interrupted = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(deps_bulk_mise, "_atomic_write", write_then_sigterm)
     with pytest.raises(
@@ -1405,14 +1406,18 @@ def test_publish_sigterm_survives_sidecar_discard_identity_error(
         )
 
 
-def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _run_nested_sidecar_sigterm_case(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    verify_sig_block: bool = False,
 ) -> None:
+    """Exercise SIGTERM during nested sidecar install verification and assert rollback notes."""
     deps_bulk_sidecars = load_module("deps_bulk_sidecars")
     monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", deps_bulk_sidecars)
 
-    target = tmp_path / "target"
-    scratch = tmp_path / "scratch"
+    target = root / "target"
+    scratch = root / "scratch"
     target.mkdir()
     scratch.mkdir()
     old_dir = "locks/pypi-ruff/1.0.0"
@@ -1443,16 +1448,21 @@ def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
     (scratch / lock).write_bytes(after[lock])
     original_verify = deps_bulk_sidecars._verify_sidecar
     interrupted = False
+    completed_blocked = False
 
     def corrupt_lock_and_sigterm_after_install(
         config_dir: Path, ref: dict[str, str]
     ) -> None:
-        nonlocal interrupted
+        nonlocal completed_blocked, interrupted
         if config_dir == target and ref["path"] == new_dir and not interrupted:
             interrupted = True
+            if verify_sig_block:
+                assert signal.SIGTERM in signal.pthread_sigmask(signal.SIG_BLOCK, set())
             (target / lock).write_bytes(b"[tools\nmalformed")
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
         original_verify(config_dir, ref)
+        if config_dir == target and ref["path"] == new_dir:
+            completed_blocked = True
 
     monkeypatch.setattr(
         deps_bulk_sidecars,
@@ -1474,6 +1484,8 @@ def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
 
     notes = "\n".join(getattr(captured.value, "__notes__", ()))
     assert interrupted
+    if verify_sig_block:
+        assert completed_blocked
     assert "sidecar staging rollback failed (ValueError)" in notes
     assert "publication rollback was incomplete" in notes
     assert (target / config).read_bytes() == before[config]
@@ -1481,6 +1493,37 @@ def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
     assert (target / old_dir / "uv.lock").is_file()
     assert (target / new_dir / "uv.lock").is_file()
     assert signal.getsignal(signal.SIGTERM) != signal.SIG_IGN
+
+
+def test_nested_sidecar_sigterm_preserves_interruption_when_discard_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_nested_sidecar_sigterm_case(tmp_path, monkeypatch)
+
+
+def test_nested_sidecar_sigterm_is_deterministic_with_background_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = threading.Event()
+
+    def background_io() -> None:
+        while not stop.wait(0.001):
+            pass
+
+    worker = threading.Thread(target=background_io, daemon=True)
+    worker.start()
+    try:
+        for iteration in range(5):
+            case_dir = tmp_path / f"iter-{iteration}"
+            case_dir.mkdir()
+            with monkeypatch.context() as scoped:
+                _run_nested_sidecar_sigterm_case(
+                    case_dir, scoped, verify_sig_block=True
+                )
+    finally:
+        stop.set()
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
 
 
 def test_sidecar_cleanup_sigterm_overrides_candidate_failure(
@@ -1536,7 +1579,7 @@ def test_sidecar_cleanup_sigterm_overrides_candidate_failure(
         nonlocal signalled
         if not signalled:
             signalled = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
         original_discard(config_dir, owned)
 
     monkeypatch.setattr(deps_bulk_sidecars, "_verify_sidecar", fail_after_install)

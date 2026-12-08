@@ -120,7 +120,7 @@ def test_spawn_defers_sigterm_until_child_is_tracked(
 
     def fake_popen(*_a: object, **_kw: object) -> object:
         masks_in_popen.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
         return fake_proc
 
     monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
