@@ -1336,6 +1336,8 @@ def refresh_ready_receipts(
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         start_new_session=True,
                     )
                     started[name] = proc

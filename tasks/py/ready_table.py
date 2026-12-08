@@ -72,6 +72,7 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 # A smoke receipt is keyed to a content hash over these (git blob/tree ids at HEAD), never to the whole-repo HEAD.
 INPUT_PATHS = (
     "tasks/cpp",
+    "docker/ubuntu/Dockerfile",
     "schemas/ready_table.schema.json",
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.container.toml",
@@ -84,10 +85,11 @@ INPUT_PATHS = (
     "unix/home/.config/mise/mise.lock",
     "unix/home/.config/mise/mise.container.lock",
 )
+INPUT_PATHS_SH = " ".join(INPUT_PATHS)
 # Shell form of `inputs_hash`, run inside a checkout: the same lines, hashed as a git blob.
 INPUTS_SH = (
     "for p in "
-    + " ".join(INPUT_PATHS)
+    + INPUT_PATHS_SH
     + '; do o="$(git rev-parse "HEAD:$p" </dev/null 2>/dev/null)" || o=missing; '
     + 'printf \'%s %s\\n\' "$p" "$o"; done | git hash-object --stdin'
 )
@@ -170,7 +172,18 @@ elif [ "$PS_MODE" = 1 ]; then
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
   p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
-  p dotfiles_inputs "$(git rev-parse --verify HEAD </dev/null >/dev/null 2>&1 && %INPUTS_SH%)"
+  if git rev-parse --verify HEAD </dev/null >/dev/null 2>&1; then
+    p dotfiles_inputs "$(%INPUTS_SH%)"
+    dirty="$(git status --porcelain --untracked-files=all -- %INPUT_PATHS_SH% </dev/null 2>/dev/null)"
+    status_rc="$?"
+    if [ "$status_rc" != 0 ]; then
+      p dotfiles_inputs_clean error
+    elif [ -n "$dirty" ]; then
+      p dotfiles_inputs_clean no
+    else
+      p dotfiles_inputs_clean yes
+    fi
+  fi
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
   p doctor_rc "$?"
 else
@@ -180,7 +193,7 @@ fi
 echo @@DOCTOR@@
 printf '%s\n' "$json"
 echo @@END@@
-""".replace("%INPUTS_SH%", INPUTS_SH)
+""".replace("%INPUTS_SH%", INPUTS_SH).replace("%INPUT_PATHS_SH%", INPUT_PATHS_SH)
 
 
 # ---------------------------------------------------------------------------------------------------- pure logic
@@ -368,6 +381,12 @@ def cpp_cell(
                 "error",
                 "could not hash the smoke inputs of the target's dotfiles-v2 checkout",
             )
+        inputs_clean = facts.get("dotfiles_inputs_clean")
+        if inputs_clean not in ("yes", "no"):
+            return cell(
+                "error",
+                "could not check whether the target's smoke inputs are clean",
+            )
     if receipt is None:
         return cell(
             "missing",
@@ -422,6 +441,12 @@ def cpp_cell(
             return cell(
                 "stale",
                 f"smoke inputs changed since the receipt ({inputs[:12]} -> {facts.get(head_key, '?')[:12]})",
+                age,
+            )
+        if facts.get("dotfiles_inputs_clean") == "no":
+            return cell(
+                "stale",
+                "target's dotfiles-v2 checkout has uncommitted edits in its smoke inputs; commit or clean them and rerun `ready:table --refresh <target>`",
                 age,
             )
         if script_inputs != inputs or receipt.get("script_clean") is not True:
@@ -720,6 +745,8 @@ def run(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 start_new_session=True,
             )
         except OSError as exc:
@@ -1137,7 +1164,7 @@ def caller_scripts(root: Path) -> tuple[str, bool, str]:
         stdin=subprocess.DEVNULL,
     ).stdout.strip()
     dirty = subprocess.run(
-        [*git, "status", "--porcelain", "--", *INPUT_PATHS],
+        [*git, "status", "--porcelain", "--untracked-files=all", "--", *INPUT_PATHS],
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,
@@ -1148,15 +1175,27 @@ def caller_scripts(root: Path) -> tuple[str, bool, str]:
     return head, clean, caller_inputs_hash(root)
 
 
-def target_head_and_inputs(name: str, root: Path, argv: list[str]) -> tuple[str, str]:
-    """The target's dotfiles-v2 HEAD and smoke-inputs hash ("" for a part that could not be read)."""
-    rc, out, _ = run(
-        argv,
-        f"cd {doctor_dir(name, root)} && git rev-parse HEAD </dev/null && {INPUTS_SH}\n",
-        timeout=120,
+def target_head_and_inputs(
+    name: str, root: Path, argv: list[str]
+) -> tuple[str, str, bool]:
+    """The target's dotfiles-v2 HEAD, smoke-inputs hash, and whether its smoke inputs are clean."""
+    script = (
+        f"cd {doctor_dir(name, root)} || exit 2\n"
+        'h="$(git rev-parse --verify HEAD </dev/null)" || exit 2\n'
+        f'i="$({INPUTS_SH})" || exit 2\n'
+        f'd="$(git status --porcelain --untracked-files=all -- {INPUT_PATHS_SH} </dev/null)" || exit 2\n'
+        'if [ -n "$d" ]; then c=dirty; else c=clean; fi\n'
+        'printf \'%s\\n%s\\n%s\\n\' "$h" "$i" "$c"\n'
     )
+    rc, out, _ = run(argv, script, timeout=120)
     lines = out.split() if rc == 0 else []
-    return (lines[-2], lines[-1]) if len(lines) >= 2 else ("", "")
+    if (
+        len(lines) < 3
+        or lines[-1] not in ("clean", "dirty")
+        or not (HEX40.match(lines[-3]) and HEX40.match(lines[-2]))
+    ):
+        return "", "", False
+    return lines[-3], lines[-2], lines[-1] == "clean"
 
 
 def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
@@ -1179,12 +1218,18 @@ def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
         if not got:
             sys.stdout.write(f"{name}: another refresh is running; left to it\n")
             return 0
-        _, target_inputs = target_head_and_inputs(
+        _, target_inputs, target_clean = target_head_and_inputs(
             name, root, transport(name, kind_of(name), root)
         )
         if not HEX40.match(target_inputs):
             sys.stderr.write(f"ready:table: cannot hash the smoke inputs of {name}\n")
             return 2
+        if not target_clean:
+            sys.stdout.write(
+                f"{name}: target checkout has local edits in its smoke inputs; "
+                "refresh skipped (commit or clean them first)\n"
+            )
+            return 0
         _, script_clean, script_inputs = caller_scripts(root)
         if script_inputs != target_inputs or not script_clean:
             # A smoke run from this checkout would store a receipt the table reads as stale (the scripts that ran
@@ -1200,7 +1245,7 @@ def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
         current = (
             cpp_cell(
                 kind_of(name),
-                {"dotfiles_inputs": target_inputs},
+                {"dotfiles_inputs": target_inputs, "dotfiles_inputs_clean": "yes"},
                 stored,
                 time.time_ns(),
                 max_age_hours,
@@ -1226,10 +1271,16 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         )
         return 2
     argv = transport(name, kind_of(name), root)
-    head, target_inputs = target_head_and_inputs(name, root, argv)
+    head, target_inputs, target_clean = target_head_and_inputs(name, root, argv)
     if not (HEX40.match(head) and HEX40.match(target_inputs)):
         sys.stderr.write(
             f"ready:table: cannot read the HEAD and smoke inputs of {name}'s dotfiles-v2 checkout\n"
+        )
+        return 2
+    if not target_clean:
+        sys.stderr.write(
+            f"ready:table: {name}'s dotfiles-v2 checkout has local edits in its smoke inputs; "
+            "commit or clean them before refreshing\n"
         )
         return 2
     script_head, script_clean, script_inputs = caller_scripts(root)

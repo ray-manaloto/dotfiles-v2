@@ -11,6 +11,7 @@ import signal
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -356,3 +357,28 @@ def test_refresh_ready_receipts_blocks_sigterm_while_cleaning_up(
 
     assert len(cleanup_masks) == 1
     assert signal.SIGTERM in cleanup_masks[0]
+
+
+def test_refresh_ready_receipts_survives_non_utf8_child_output(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    mod = _load_lockstep()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").write_text("")
+
+    def launch_bytes(_argv: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.buffer.write(b'\\xff\\xfeok\\n')",
+            ],
+            **kwargs,
+        )
+
+    out = mod.refresh_ready_receipts(
+        tmp_path, {"mac": {"status": "ok"}}, launch=launch_bytes
+    )
+    assert out == {"mac": "rc 0"}
