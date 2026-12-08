@@ -32,10 +32,11 @@ INVENTORY = r"""
 set -eu
 cd "$HOME/.local/state/agent-secrets"
 test -r . && test -x . || exit 1
-for dir in */; do
-    test -d "$dir" || continue
-    name="${dir%/}"
-    if test -L "$name"; then printf '%s\tsymlink\t\n' "$name"; continue; fi
+for entry in *; do
+    test -L "$entry" && { printf '%s\tsymlink\t\n' "$entry"; continue; }
+    test -d "$entry" || continue
+    dir="${entry}/"
+    name="$entry"
     test -x "$dir" && test -r "$dir" || exit 1
     if test -f "${dir}repo" && test ! -L "${dir}repo" && test -r "${dir}repo"; then
         repo=$(tr -d '\r\n' <"${dir}repo")

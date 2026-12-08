@@ -554,6 +554,25 @@ def test_inspect_guest_reports_expired_deadline_without_running() -> None:
     )
 
 
+def test_inventory_reports_dangling_symlink(tmp_path: Path) -> None:
+    state = tmp_path / ".local/state/agent-secrets"
+    (state / "dotfiles-v2").mkdir(parents=True)
+    (state / "dotfiles-v2/repo").write_text(
+        "ray-manaloto/dotfiles-v2\n", encoding="utf-8"
+    )
+    (state / "proj-dangling").symlink_to(tmp_path / "missing-target")
+    proc = subprocess.run(
+        ["/bin/sh", "-c", DOCTOR["INVENTORY"]],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    valid, bad = DOCTOR["parse_inventory"](proc.stdout)
+    assert valid == [("dotfiles-v2", "ray-manaloto/dotfiles-v2")]
+    assert bad == [("proj-dangling", "incomplete guest registration (symlink)")]
+
+
 class _FakeAgents:
     def __init__(self, data: dict) -> None:
         self._raw = data
