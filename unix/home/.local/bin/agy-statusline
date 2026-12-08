@@ -77,6 +77,12 @@ esac
 saved_quota_file=/dev/null
 [ -r "${herdr_agy_cache}" ] && saved_quota_file="${herdr_agy_cache}"
 
+# AI-credits cache (docs/credits-statusline.md), folded into the single jq
+# call below so the <25ms budget gains no subprocess. Missing cache -> /dev/null.
+credits_cache_file="${CREDITS_CACHE_FILE:-${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/credits/cache.json}"
+credits_raw_file=/dev/null
+[ -r "${credits_cache_file}" ] && credits_raw_file="${credits_cache_file}"
+
 # shellcheck disable=SC2016
 jq_out=$(
 	"${jq_bin}" -r \
@@ -84,11 +90,25 @@ jq_out=$(
 		--argjson compact_default "${compaction_limit}" \
 		--rawfile swarm_members_raw "${swarm_members_file}" \
 		--rawfile swarm_meta_raw "${swarm_meta_file}" \
+		--rawfile credits_raw "${credits_raw_file}" \
 		--rawfile saved_quota_raw "${saved_quota_file}" '
   def fmt_k($n):
     if $n >= 1000000 then "\((($n / 100000) | floor) / 10)M"
     elif $n >= 1000 then "\((($n / 1000) | round))k"
     else "\($n)" end;
+  def cnum($v): if $v == ($v | floor) then "\($v | floor)" else "\($v)" end;
+  def credits_seg($c):
+    if ($c | type) != "object" or (($c.sources // []) | type) != "array" then ""
+    else
+      ($c.sources[0:4] | map(
+        (if .stale then "~" else "" end) + ((.label // .id // "?") | tostring) + " " +
+        (if .value == null then "!"
+         elif .unit == "USD" then "$\(cnum(.value))" + (if (.cap | type) == "number" and .cap > 0 then "/$\(cnum(.cap))" else "" end)
+         elif .unit == "%" then "\(cnum(.value))%"
+         elif .unit == "CCU" then "\(cnum(.value))CCU"
+         else "\(cnum(.value)) \(.unit)" end)
+      ) | join(" · "))
+    end;
   def reset_str: .reset_time // "";
   def keep_quota($old):
     if ($old | type) != "object" or reset_str > ($old | reset_str) then .
@@ -140,6 +160,7 @@ jq_out=$(
         )
       else null end
     ) as $q5h
+  | ($credits_raw | try fromjson catch null) as $credits
   | ($in.terminal_width // 120 | tonumber? // 120) as $cols
   | (
       [
@@ -154,7 +175,8 @@ jq_out=$(
         ),
         (if $q5h != null then "q:\((($q5h * 100) | round))%" else empty end),
         (if $sw_tot > 0 then "swarm:\($sw_work)w/\($sw_idle)i" else empty end),
-        (if ($plan_id | length) > 0 then "plan:\($plan_id)" else empty end)
+        (if ($plan_id | length) > 0 then "plan:\($plan_id)" else empty end),
+        (try credits_seg($credits) catch "" | select(length > 0))
       ] | join(" | ")
     ) as $line
   | (

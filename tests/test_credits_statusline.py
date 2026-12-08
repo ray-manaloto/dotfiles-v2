@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDER = ROOT / "tasks/py/credits_statusline.py"
@@ -184,6 +187,97 @@ def test_harness_stdin_payload_is_ignored(tmp_path: Path) -> None:
     assert time.monotonic() - started < 10
     assert proc.returncode == 0
     assert proc.stdout.startswith("openai $37/$50")
+
+
+BASH = shutil.which("bash")
+JQ = shutil.which("jq")
+
+
+@pytest.mark.skipif(
+    BASH is None or JQ is None, reason="claude statusline needs bash+jq"
+)
+def test_claude_statusline_appends_credits_line(tmp_path: Path) -> None:
+    assert BASH is not None and JQ is not None  # narrowed for ty; skipif covers runtime
+    home = tmp_path / "home"
+    local_bin = home / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "credits-statusline").symlink_to(
+        ROOT / "unix/home/.local/bin/credits-statusline"
+    )
+    cache_file = _write(tmp_path, _cache())
+    payload = {"model": {"display_name": "Opus"}, "session_id": "s-not-real"}
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "CREDITS_CACHE_FILE": str(cache_file),
+        "CREDITS_NOW_EPOCH": str(NOW),
+    }
+    env.pop("COLUMNS", None)
+    proc = subprocess.run(
+        [BASH, str(ROOT / "unix/home/.claude/statusline.sh")],
+        input=json.dumps(payload),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert "Opus" in lines[0]  # ANSI-wrapped model segment
+    assert lines[1] == (
+        "openai $37/$50 · ~anthropic-bal $122.36 · colab 1,800CCU · modal ! · claude-wk 40%"
+    )
+
+
+@pytest.mark.skipif(BASH is None or JQ is None, reason="agy statusline needs bash+jq")
+def test_agy_statusline_includes_credits_segment(tmp_path: Path) -> None:
+    assert BASH is not None and JQ is not None  # narrowed for ty; skipif covers runtime
+    home = tmp_path / "home"
+    state = tmp_path / "state"
+    credits_dir = state / "dotfiles-v2" / "credits"
+    credits_dir.mkdir(parents=True)
+    (credits_dir / "cache.json").write_text(json.dumps(_cache()), encoding="utf-8")
+    payload = {
+        "conversation_id": "test-conv-1",
+        "model": {"display_name": "Gemini"},
+        "quota": {"gemini-5h": {"remaining_fraction": 0.5}},
+        "context_window": {"context_window_size": 1000000, "used_percentage": 10},
+    }
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(state),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        "PLAN_ID": "",
+    }
+    proc = subprocess.run(
+        ["/bin/sh", str(ROOT / "unix/home/.local/bin/agy-statusline")],
+        input=json.dumps(payload),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    line = proc.stdout.strip()
+    assert "openai $37/$50" in line
+    assert "~anthropic-bal $122.36" in line
+
+    # Without a cache the segment disappears and the line still renders.
+    (credits_dir / "cache.json").unlink()
+    proc = subprocess.run(
+        ["/bin/sh", str(ROOT / "unix/home/.local/bin/agy-statusline")],
+        input=json.dumps(payload),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "anthropic-bal" not in proc.stdout
 
 
 def test_unknown_unit_and_cap_render_generically(tmp_path: Path) -> None:

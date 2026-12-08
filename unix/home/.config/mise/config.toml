@@ -309,6 +309,9 @@ exclude = ["*"]
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
+"~/.config/opencode/plugins/credits-status/format.ts" = { main_checkout = true }
+"~/.config/opencode/plugins/credits-status/package.json" = { main_checkout = true }
+"~/.config/opencode/plugins/credits-status/tui.tsx" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/starship.toml" = { main_checkout = true }
 "~/.config/zsh/.zshenv" = { source = "~/.zshenv", main_checkout = true, depends = [
@@ -413,6 +416,9 @@ exclude = ["*"]
 "~/.local/bin/agentsview" = { source = "assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
 "~/.local/bin/agy-statusline" = { main_checkout = true }
 "~/.local/bin/claude-where" = { main_checkout = true }
+# AI-credits statusline renderer entry point (docs/credits-statusline.md); the
+# OpenCode TUI plugin beside opencode.json reads the same cache directly.
+"~/.local/bin/credits-statusline" = { main_checkout = true }
 "~/.local/bin/dotfiles-sanctioned" = { main_checkout = true }
 "~/.local/bin/shipkit-land-gh" = { main_checkout = true }
 "~/.local/bin/board" = { source = "assets/board/vb-proxy-wrapper.sh", main_checkout = true }

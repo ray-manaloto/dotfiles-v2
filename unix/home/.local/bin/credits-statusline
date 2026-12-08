@@ -1,0 +1,36 @@
+#!/bin/sh
+# Deployed entry point for the credits renderer (docs/credits-statusline.md).
+# Resolves the dotfiles-v2 checkout from this script's real location (it is
+# deployed into ~/.local/bin as a main-checkout symlink) and execs the
+# cache-only renderer. Fallbacks: $DOTFILES_V2_ROOT, then the standard
+# main-checkout path. Renders nothing (exit 0) when no checkout is found, so
+# a statusline can call it unconditionally. Stdin is left untouched: the
+# renderer never reads it.
+set -eu
+
+script=$0
+while [ -L "$script" ]; do
+	link=$(readlink "$script")
+	case "$link" in
+	/*) script=$link ;;
+	*) script="$(dirname "$script")/$link" ;;
+	esac
+done
+script_dir=$(dirname "$script")
+
+root=""
+for candidate in "${DOTFILES_V2_ROOT:-}" "$script_dir/../../../.." "$HOME/dev/github/ray-manaloto/dotfiles-v2"; do
+	[ -n "$candidate" ] || continue
+	if [ -x "$candidate/.venv/bin/python" ] && [ -f "$candidate/tasks/py/credits_statusline.py" ]; then
+		root=$candidate
+		break
+	fi
+done
+[ -n "$root" ] || exit 0
+
+if [ -x "$root/.venv/bin/python" ]; then
+	python=$root/.venv/bin/python
+else
+	python=python3
+fi
+exec "$python" -I -B "$root/tasks/py/credits_statusline.py" "$@"

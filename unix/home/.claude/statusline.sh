@@ -354,6 +354,15 @@ add "$tail_seg"
 
 printf '%s\n' "$out"
 
+# AI-credits segment on a second line (docs/credits-statusline.md): the
+# deployed renderer reads only the 0600 credits cache the 10-minute
+# pitchfork collector writes, so this stays a fast local file read. No
+# cache or helper renders nothing; stdin was already consumed above.
+if [[ -x ${HOME}/.local/bin/credits-statusline ]]; then
+	_credits=$("${HOME}/.local/bin/credits-statusline" --width "${COLUMNS:-120}" </dev/null 2>/dev/null) &&
+		[[ -n $_credits ]] && printf '%s\n' "$_credits"
+fi
+
 # Cache the subscription windows for agent-tab-health. Skip when the payload has
 # none (API-key sessions, or before the first response) so a good file survives.
 # Builtins only, except one mv when the values change or the file is a minute old.
