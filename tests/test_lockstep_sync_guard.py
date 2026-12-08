@@ -1,0 +1,193 @@
+"""Focused regression tests for lockstep runner handoff context and cancellation-safe spawn tracking."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import importlib.util
+import json
+import os
+import signal
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
+
+
+def _load_lockstep() -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location("lockstep_sync_guard", LOCKSTEP)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_dirty_context_handoff_preserves_trigger_context_and_retries_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
+    trig_root = tmp_path / "trig-root"
+    trig_root.mkdir()
+    fg_root = tmp_path / "fg-root"
+    fg_root.mkdir()
+
+    raw_payload = (
+        json.dumps(
+            {
+                "ts": 123,
+                "sha": "deadbeef",
+                "root": str(trig_root),
+                "ref": "main",
+                "require_ci": "1",
+            }
+        )
+        + "\n"
+    )
+    assert mod._dirty_context(raw_payload, fg_root, "staging") == (
+        trig_root,
+        "main",
+        "1",
+    )
+    assert mod._dirty_context("123 deadbeef\n", fg_root, "staging") == (
+        fg_root,
+        "staging",
+        None,
+    )
+
+    monkeypatch.setattr(mod, "warn_last", lambda *a, **kw: None)
+    monkeypatch.setattr(mod, "_try_lock_ex", lambda _fd: False)
+    assert (
+        mod.cmd_trigger(argparse.Namespace(root=str(trig_root), ref="main", sha="abc"))
+        == 0
+    )
+    dirty_raw = mod.read_dirty()
+    assert dirty_raw is not None and json.loads(dirty_raw)["ref"] == "main"
+
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "0")
+    attempts: list[tuple[Path, str, str | None]] = []
+
+    def fake_spawn(
+        root: Path, ref: str, _fd: int, require_ci: str | None = None
+    ) -> bool:
+        attempts.append((root, ref, require_ci))
+        return len(attempts) >= 2
+
+    monkeypatch.setattr(mod, "_spawn_runner_with_fd", fake_spawn)
+    lock = mod.state_dir() / "runner.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    mod._release_run_lock(fd, fg_root, "staging")
+    assert attempts == [(trig_root, "main", "1"), (trig_root, "main", "1")]
+
+    monkeypatch.setattr(mod, "_spawn_runner_with_fd", lambda *a, **kw: False)
+    mod._handoff_runner(dirty_raw, fg_root, "staging", 99)
+    err = capsys.readouterr().err
+    assert "handoff failed" in err and mod.dirty_path().exists()
+
+
+def test_spawn_defers_sigterm_until_child_is_tracked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(mod, "git", lambda *_a: "abc123456789")
+    monkeypatch.setattr(mod, "held_targets", lambda: ({}, "none"))
+    monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
+    monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
+    monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+
+    fake_proc = types.SimpleNamespace(
+        pid=424242,
+        returncode=None,
+        poll=lambda: None,
+        communicate=lambda: ("", ""),
+    )
+    masks_in_popen: list[set[int]] = []
+    stopped: list[list[object]] = []
+
+    def fake_popen(*_a: object, **_kw: object) -> object:
+        masks_in_popen.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        os.kill(os.getpid(), signal.SIGTERM)
+        return fake_proc
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        mod, "_stop_leaf_groups", lambda procs: stopped.append(list(procs))
+    )
+
+    prev = signal.getsignal(signal.SIGTERM)
+    args = argparse.Namespace(sha="", trigger="manual", gate="none", ci_gate="")
+    try:
+        with pytest.raises(SystemExit) as exc:
+            mod._cmd_run_locked(args, repo, "main", True, ["pc"])
+        assert exc.value.code == 143
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert len(masks_in_popen) == 1
+    assert signal.SIGTERM not in masks_in_popen[0]
+    assert any(fake_proc in batch for batch in stopped)
+
+
+def test_unverified_redirty_and_noncanonical_require_ci_preserve_context(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "true")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+
+    assert mod._dirty_context(
+        mod._dirty_payload("abc", repo, "staging", "true"), other_root, "main"
+    ) == (repo, "staging", "1")
+    assert mod._dirty_context(
+        mod._dirty_payload("abc", repo, "staging", ""), other_root, "main"
+    ) == (repo, "staging", "1")
+    assert mod._dirty_context(
+        mod._dirty_payload("abc", repo, "staging", "0"), other_root, "main"
+    ) == (repo, "staging", "0")
+
+    calls = 0
+
+    def fake_git(*_a: object) -> str:
+        nonlocal calls
+        calls += 1
+        return "aaa111" if calls == 1 else "bbb222"
+
+    monkeypatch.setattr(mod, "git", fake_git)
+    monkeypatch.setattr(mod, "held_targets", lambda: ({"pc": "test"}, "file"))
+    monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
+    monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
+    monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    monkeypatch.setattr(mod, "publish_receipt", lambda *_a: None)
+    monkeypatch.setattr(mod, "print_summary", lambda *_a: None)
+
+    prev = signal.getsignal(signal.SIGTERM)
+    args = argparse.Namespace(
+        sha="aaa111", trigger="land", gate="none", ci_gate="verified"
+    )
+    try:
+        mod._cmd_run_locked(args, repo, "staging", True, ["pc"])
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert mod._dirty_context(mod.read_dirty(), other_root, "main") == (
+        repo,
+        "staging",
+        "1",
+    )

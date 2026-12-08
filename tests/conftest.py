@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -108,11 +109,59 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
-@pytest.fixture(autouse=True)
-def _no_inherited_doctor_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+LAUNCHER = REPO_ROOT / "unix/home/.local/bin/dotfiles-sanctioned"
+# Launcher-pinned names a test keeps: the isolation below pins the first five to its own values, and
+# PYTHONDONTWRITEBYTECODE names no path and changes no verdict. Every other launcher-pinned name is removed,
+# so a name added to `build_env` later is scrubbed by default.
+_KEPT_LAUNCHER_ENV = frozenset(
+    {
+        "HOME",
+        "PATH",
+        "MISE_DATA_DIR",
+        "MISE_CACHE_DIR",
+        "MISE_TRUSTED_CONFIG_PATHS",
+        "PYTHONDONTWRITEBYTECODE",
+    }
+)
+
+
+def launcher_pinned_env(launcher: Path = LAUNCHER) -> frozenset[str]:
+    """Every variable dotfiles-sanctioned's `build_env` sets itself, read from the launcher, not copied.
+
+    The launcher's allowlisted caller values (ENV_EXACT, ENV_PREFIX) are excluded: they are the caller's own.
+    The paths passed in are never read beyond `is_dir`/`is_relative_to`, so the call has no side effects.
+    """
+    module = types.ModuleType("dotfiles_sanctioned_env")
+    module.__file__ = str(launcher)
+    exec(
+        compile(launcher.read_text(encoding="utf-8"), str(launcher), "exec"),
+        module.__dict__,
+    )
+    fake = Path("/nonexistent-dotfiles-sanctioned")
+    env = module.build_env(
+        fake / "export", str(fake / "mise"), fake / "caller", fake / "home"
+    )
+    return frozenset(
+        k
+        for k in env
+        if k not in module.ENV_EXACT and not k.startswith(module.ENV_PREFIX)
+    )
+
+
+# Under `dotfiles-sanctioned pr:ship` the whole suite inherits the launcher's pins. DOTFILES_TRUSTED_ROOT then
+# points push_would_pass at the real export's guard instead of a fixture's, which failed 8 receipt tests (#567).
+_SCRUBBED_ENV = (launcher_pinned_env() - _KEPT_LAUNCHER_ENV) | {
     # DOTFILES_DOCTOR_SCOPE=repo belongs on the `mise doctor project` command line only. Inherited from a shell
-    # that exported it, it flips host-scope assertions and failed 14 tests (#332). Tests that need it set it.
-    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    # that exported it, it flips host-scope assertions and failed 14 tests (#332).
+    "DOTFILES_DOCTOR_SCOPE",
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_inherited_launcher_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Tests that need one of these set it with monkeypatch.
+    for name in sorted(_SCRUBBED_ENV):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

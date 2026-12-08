@@ -140,6 +140,12 @@ def test_ship_cell_host_and_guest_branches():
     assert rt.ship_cell("project", GOOD, ("ok", ""))["state"] == "ok"
 
 
+def test_reach_hint_names_the_launcher_for_the_target_kind():
+    assert "vm:rc" in rt.reach_cell("vm", [], None)["detail"]
+    assert "container:rc" in rt.reach_cell("project", [], None)["detail"]
+    assert rt.reach_cell("vm", ["vm-claude"], None)["state"] == "ok"
+
+
 def test_reach_cell():
     assert rt.reach_cell("project", ["a"], None)["state"] == "ok"
     assert rt.reach_cell("project", [], None)["state"] == "not_yet"

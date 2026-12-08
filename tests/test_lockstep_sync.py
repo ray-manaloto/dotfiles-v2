@@ -6,13 +6,18 @@ sync tasks wait for their siblings to start (handshake), so a sequential dispatc
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
+import select
 import subprocess
 import sys
+import threading
 import time
 import types
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -56,13 +61,24 @@ case "$task" in
 esac
 if [ "$task" = container:up ]; then
   [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
+  if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/model-mac-up" ] && [ -n "$DOTFILES_LOCKSTEP_BUILD_METADATA" ]; then
+    # container:up's Mac path: reuse a proven image (retry-image) or build, copy this attempt's metadata, maybe defer.
+    inv="$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json"
+    reuse=$(python3 -I -B "$FAKE_LOCKSTEP" retry-image --root "$FAKE_ROOT" --metadata "$DOTFILES_LOCKSTEP_BUILD_METADATA")
+    if [ -n "$reuse" ]; then echo reuse >> "$FAKE_DIR/mac-builds"; else echo build >> "$FAKE_DIR/mac-builds"; cp "$inv" "$DOTFILES_LOCKSTEP_BUILD_METADATA"; fi
+    if [ -e "$FAKE_DIR/defer-mac" ]; then
+      rm -f "$inv"  # a deferred swap returns before the inventory metadata is written
+      printf '{"key":"mac","since_unix":1,"exec_sessions":1,"ssh_logins":0}' > "$XDG_STATE_HOME/dotfiles-v2/lockstep/pending-recreate-mac.json"
+    fi
+    exit 0
+  fi
   if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/failed-mac-up" ]; then
     cp "$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-mac.metadata.json" "$DOTFILES_LOCKSTEP_BUILD_METADATA"
     exit 17
   fi
 fi
 case "$task" in *:up) exit 0 ;; esac
-: > "$FAKE_DIR/started-$key"
+printf '%s\n' "$$" > "$FAKE_DIR/pid-tmp-$key" && mv -f "$FAKE_DIR/pid-tmp-$key" "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
   for _ in $(seq 1 200); do
     n=$(ls "$FAKE_DIR" | grep -c '^started-')
@@ -124,9 +140,9 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
-            + '}|false" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
+            + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}" ;; *"buildx prune"*) exit "${FAKE_PRUNE_RC:-0}" ;; esac',
             "ssh": 'echo "hostname pc"',
@@ -159,6 +175,7 @@ class Env:
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
             "FAKE_ROOT": str(self.root),
+            "FAKE_LOCKSTEP": str(LOCKSTEP),
             "DOTFILES_GATE_SLOTS_DIR": str(tmp / "no-slots"),
             "DOTFILES_LOCKSTEP_CI_POLL": "0.1",
             "DOTFILES_LOCKSTEP_CI_TIMEOUT": "30",
@@ -894,7 +911,14 @@ def test_main_moving_during_the_run_is_recorded_as_synced_unverified(lk: Env) ->
         lk.root, "commit-tree", "HEAD^{tree}", "-p", verified, "-m", "landed-mid-run"
     )
     (lk.fake / "advance").write_text(landed)
-    assert lk.run("run", "--sha", verified).returncode == 0
+    lock = lk.state / "dotfiles-v2/lockstep/runner.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert _run_with_lock_fd(lk, fd, "--sha", verified).returncode == 0
+    finally:
+        os.close(fd)
     receipt = lk.last()
     tip = git(lk.root, "rev-parse", "origin/main")
     assert tip == landed
@@ -1443,6 +1467,674 @@ def test_a_real_failure_next_to_a_drift_failure_retries_only_the_drift_one(
     assert receipt["targets"]["vm"]["status"] == "failed"
     assert "retried" not in receipt["targets"]["vm"]
     assert sum(" vm:sync" in c for c in lk.calls()) == 1
+
+
+# --- #649: ctr-mac dockerignore exclusion and deferred-swap build recording (no RUNTIME_SYNCED) ---
+
+NARROWED_RECIPE = (
+    "COPY unix/home/.config/mise/config.container.toml /tmp/phase1/\n"
+    "COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/\n"
+)
+NARROWED_DOCKERIGNORE = (
+    "*\n!docker/ubuntu/Dockerfile\n!unix/home/.config/mise/**\n"
+    "**/__pycache__\n**/__pycache__/**\n**/*.pyc\n**/.DS_Store\n"
+)
+
+
+def _seed_narrowed(lk: Env) -> None:
+    mise_dir = lk.root / "unix/home/.config/mise"
+    (mise_dir / "tasks/bootstrap").mkdir(parents=True, exist_ok=True)
+    (mise_dir / "tasks/bootstrap/skills").write_text("#!/bin/sh\n", encoding="utf-8")
+    (mise_dir / "tasks/demo").write_text("#!/bin/sh\n", encoding="utf-8")
+    (mise_dir / "config.container.toml").write_text("[tools]\n", encoding="utf-8")
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text(encoding="utf-8") + NARROWED_RECIPE, encoding="utf-8"
+    )
+    (lk.root / ".dockerignore").write_text(NARROWED_DOCKERIGNORE, encoding="utf-8")
+    (lk.root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    git(lk.root, "add", "-A")
+    git(lk.root, "commit", "-qm", "narrowed inputs")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.record_build()
+
+
+def _commit_file_change(lk: Env, rel: str) -> None:
+    path = lk.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as out:
+        out.write("# change\n")
+    git(lk.root, "add", rel)
+    git(lk.root, "commit", "-qm", f"change {rel}")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("change", "mac_rebuild"),
+    [
+        ("unix/home/.config/mise/tasks/demo", False),
+        ("unix/home/.config/mise/config.container.toml", True),
+        ("unix/home/.config/mise/tasks/bootstrap/skills", True),
+        ("docker/ubuntu/Dockerfile", True),
+        (".dockerignore", True),
+        ("tasks/container/up", True),
+    ],
+)
+def test_ctr_mac_dockerignored_files_do_not_block_skip_and_ctr_pc_is_unchanged(
+    lk: Env, change: str, mac_rebuild: bool
+) -> None:
+    _seed_narrowed(lk)
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    assert all(r["up_ran"] for r in lk.last()["targets"].values())
+    # Dockerignored build junk inside a copied directory must not block the ctr-mac skip,
+    # whereas ctr-pc keeps the unmodified ignored-file check.
+    pyc = (
+        lk.root / "unix/home/.config/mise/tasks/bootstrap/__pycache__/x.cpython-315.pyc"
+    )
+    pyc.parent.mkdir(parents=True)
+    pyc.write_bytes(b"\0")
+    _commit_file_change(lk, change)
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    targets = lk.last()["targets"]
+    mac = targets["ctr-mac"]
+    assert mac["up_ran"] is mac_rebuild, change
+    labels = [s["name"] for s in mac["steps"]]
+    assert "container:sync" in labels
+    assert any("build skipped" in label for label in labels) is (not mac_rebuild)
+    if not mac_rebuild:
+        log = Path(mac["log"]).read_text(encoding="utf-8")
+        assert "build skipped: build inputs unchanged" in log
+    # ctr-pc keeps the un-filtered --ignored check: __pycache__ forces a rebuild regardless of change.
+    assert targets["ctr-pc"]["up_ran"] is True
+
+
+def test_ctr_mac_unlisted_gitignored_file_still_forces_a_build(lk: Env) -> None:
+    _seed_narrowed(lk)
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert not lk.last()["targets"]["ctr-mac"]["up_ran"]
+    # Ignored by git but not dockerignored, inside a build input: it enters the context, so no skip.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").write_text(
+        "x", encoding="utf-8"
+    )
+    (lk.root / ".git/info/exclude").write_text("*.orig\n", encoding="utf-8")
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"]
+
+
+def test_ctr_mac_deferred_swap_records_build_and_reuses_without_rebuilding(
+    lk: Env,
+) -> None:
+    _seed_narrowed(lk)
+    new_image = "sha256:" + "2" * 64
+    meta_path = lk.state / "dotfiles-v2/inventory/buildx-mac.metadata.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["containerimage.digest"] = new_image
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    (lk.fake / "model-mac-up").touch()
+    (lk.fake / "defer-mac").touch()
+    old_guest = {"FAKE_IMAGE": new_image, "FAKE_CONTAINER_IMAGE": "sha256:" + "1" * 64}
+    # Seed build: built, but live sessions defer the swap (#519); the old guest keeps running.
+    assert lk.run("run", "--targets", "ctr-mac", **old_guest).returncode == 0
+    seed = lk.last()["targets"]["ctr-mac"]
+    assert seed["up_ran"]
+    assert "remove superseded image" not in [s["name"] for s in seed["steps"]]
+    record = lk.last("build-ctr-mac")
+    assert record["deferred"] is True and record["image_id"] == new_image
+    assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == ["build"]
+    # Next merge touches only a non-input task: deferred swap retries with recorded image, no build.
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac", **old_guest).returncode == 0
+    assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == [
+        "build",
+        "reuse",
+    ]
+    labels = [s["name"] for s in lk.last()["targets"]["ctr-mac"]["steps"]]
+    assert "container:sync" in labels
+    # Sessions ended and the guest was swapped: the next non-input merge skips the build entirely.
+    (lk.fake / "defer-mac").unlink()
+    (lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json").unlink()
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac", FAKE_IMAGE=new_image).returncode == 0
+    mac = lk.last()["targets"]["ctr-mac"]
+    assert not mac["up_ran"]
+    assert [s["name"] for s in mac["steps"]][1:] == ["container:sync", "env:doctor"]
+    assert (lk.fake / "mac-builds").read_text(encoding="utf-8").split() == [
+        "build",
+        "reuse",
+    ]
+
+
+def test_ctr_mac_dockerignore_handles_leading_slash_and_ignores_all_wildcards(
+    lk: Env,
+) -> None:
+    _seed_narrowed(lk)
+    (lk.root / ".dockerignore").write_text(
+        "*\n!docker/ubuntu/Dockerfile\n!unix/home/.config/mise/**\n"
+        "/unix/home/.config/mise/tasks/bootstrap/*.pyc\n**/__pycache__/**\n**/*\n",
+        encoding="utf-8",
+    )
+    (lk.root / ".gitignore").write_text(
+        "__pycache__/\n*.pyc\n*.orig\n", encoding="utf-8"
+    )
+    git(lk.root, "add", ".dockerignore", ".gitignore")
+    git(lk.root, "commit", "-qm", "leading slash and wildcard dockerignore")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    lk.record_build()
+
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    # Leading `/` must normalize cleanly (no git exit 128), and `**/*` must NOT skip real files.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").write_text(
+        "x", encoding="utf-8"
+    )
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"] is True
+
+    # Removing x.orig and adding the `/unix/.../*.pyc` file allows the skip cleanly.
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.orig").unlink()
+    (lk.root / "unix/home/.config/mise/tasks/bootstrap/x.pyc").write_bytes(b"\0")
+    _commit_file_change(lk, "unix/home/.config/mise/tasks/demo")
+    assert lk.run("run", "--targets", "ctr-mac").returncode == 0
+    assert lk.last()["targets"]["ctr-mac"]["up_ran"] is False
+
+
+@contextmanager
+def _held_lock(lock: Path) -> Generator[None]:
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _run_with_lock_fd(
+    lk: Env, lock_fd: int, *extra: str
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            *extra,
+            "--root",
+            str(lk.root),
+            "--lock-fd",
+            str(lock_fd),
+        ],
+        env=lk.env,
+        capture_output=True,
+        text=True,
+        pass_fds=(lock_fd,),
+        check=False,
+    )
+
+
+def _popen_run(lk: Env, *extra: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            *extra,
+            "--root",
+            str(lk.root),
+        ],
+        env=lk.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    prior_run_id = lk.last()["run_id"]
+    calls_before = len(lk.calls())
+    state = lk.state / "dotfiles-v2/lockstep"
+    (state / "runner.json").write_text(
+        json.dumps(
+            {
+                "pid": 4242,
+                "sha": "deadbeef1234567890",
+                "started": "20261207T190000.000000000-0600",
+                "trigger": "land",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with _held_lock(state / "runner.lock"):
+        refused = lk.run("run")
+    assert refused.returncode == 75
+    for token in (
+        "4242",
+        "deadbeef1234",
+        "20261207T190000",
+        "land",
+        "--status",
+        "--trigger",
+        "--wait",
+    ):
+        assert token in refused.stderr, refused.stderr
+    assert len(lk.calls()) == calls_before
+    assert lk.last()["run_id"] == prior_run_id
+    assert lk.run("run").returncode == 0
+
+
+def test_forged_lock_fd_refused(lk: Env) -> None:
+    state = lk.state / "dotfiles-v2/lockstep"
+    state.mkdir(parents=True, exist_ok=True)
+    decoy_fd = os.open(lk.tmp / "decoy.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(decoy_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wrong_file = _run_with_lock_fd(lk, decoy_fd)
+    finally:
+        os.close(decoy_fd)
+    assert wrong_file.returncode == 2 and "invalid --lock-fd" in wrong_file.stderr
+    lock = state / "runner.lock"
+    unlocked_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        unlocked = _run_with_lock_fd(lk, unlocked_fd)
+    finally:
+        os.close(unlocked_fd)
+    assert unlocked.returncode == 2 and "invalid --lock-fd" in unlocked.stderr
+    holder_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    second_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(holder_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        wrong_desc = _run_with_lock_fd(lk, second_fd)
+    finally:
+        os.close(second_fd)
+        os.close(holder_fd)
+    assert wrong_desc.returncode == 75
+    assert not lk.calls()
+
+
+def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
+    (lk.fake / "block").write_text("")
+    try:
+        assert "started in the background" in lk.run("trigger", "--sha", "abc").stdout
+        _wait_for(lk.fake / "started-pc")
+        foreign = subprocess.run(
+            [sys.executable, "-I", "-B", str(LOCKSTEP), "run", "--root", str(lk.root)],
+            env=lk.env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert foreign.returncode == 75 and "--status" in foreign.stderr
+    finally:
+        (lk.fake / "block").unlink(missing_ok=True)
+    lk.idle()
+    assert lk.last()["status"] == "ok" and lk.last()["trigger"] == "land"
+
+
+def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
+    (lk.fake / "block").write_text("")
+    fg = _popen_run(lk)
+    try:
+        _wait_for(lk.fake / "started-pc")
+        trig = lk.run("trigger", "--sha", "newland")
+        assert trig.returncode == 0 and "exactly one more will run" in trig.stdout
+        assert (lk.state / "dotfiles-v2/lockstep/dirty").exists()
+        (lk.fake / "block").unlink()
+        out, err = fg.communicate(timeout=30)
+        assert fg.returncode == 0, out + err
+    finally:
+        if fg.poll() is None:
+            (lk.fake / "block").unlink(missing_ok=True)
+            fg.kill()
+            fg.wait(timeout=10)
+    lk.idle()
+    receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
+    assert [json.loads(p.read_text(encoding="utf-8"))["trigger"] for p in receipts] == [
+        "manual",
+        "land",
+    ]
+
+
+def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
+    lock = lk.state / "dotfiles-v2/lockstep/runner.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd: int | None = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    waiter: subprocess.Popen[str] | None = None
+    seen_err = ""
+
+    def release_lock() -> None:
+        nonlocal fd
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            fd = None
+
+    try:
+        assert fd is not None
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        waiter = _popen_run(lk, "--wait")
+        assert waiter.stderr is not None
+        deadline = time.monotonic() + 15.0
+        while "waiting for active lock-step sync" not in seen_err:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"timed out waiting for diagnostic; got {seen_err!r}"
+            if select.select([waiter.stderr], [], [], min(0.5, remaining))[0]:
+                line = waiter.stderr.readline()
+                if not line:
+                    break
+                seen_err += line
+        assert "waiting for active lock-step sync" in seen_err and waiter.poll() is None
+        release_lock()
+        out, rest_err = waiter.communicate(timeout=30)
+        assert waiter.returncode == 0, out + seen_err + rest_err
+        assert lk.last()["status"] == "ok"
+    finally:
+        release_lock()
+        if waiter is not None and waiter.poll() is None:
+            waiter.terminate()
+            try:
+                waiter.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                waiter.kill()
+                waiter.communicate(timeout=5)
+
+
+def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    assert "RUNNING:" not in lk.run("status").stdout
+    state = lk.state / "dotfiles-v2/lockstep"
+    (state / "runner.json").write_text(
+        json.dumps(
+            {
+                "pid": 99999,
+                "sha": "cafe1234567890",
+                "started": "20261207T191122.000000000-0600",
+                "trigger": "manual",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with _held_lock(state / "runner.lock"):
+        live = lk.run("status").stdout
+    assert "RUNNING:" in live
+    for token in ("99999", "cafe12345678", "20261207T191122", "manual"):
+        assert token in live
+    (state / "runner.json").unlink()
+    assert "RUNNING:" not in lk.run("status").stdout
+
+
+def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:
+    import signal
+
+    (lk.fake / "block").write_text("")
+    try:
+        assert "started in the background" in lk.run("trigger", "--sha", "abc").stdout
+        _wait_for(lk.fake / "started-pc")
+        meta = lk.state / "dotfiles-v2/lockstep/runner.json"
+        _wait_for(meta)
+        child_pid = int(json.loads(meta.read_text(encoding="utf-8"))["pid"])
+        runner_pid = int(
+            subprocess.check_output(
+                ["ps", "-o", "ppid=", "-p", str(child_pid)], text=True
+            ).strip()
+        )
+        os.kill(runner_pid, signal.SIGTERM)
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            try:
+                with _held_lock(lk.state / "dotfiles-v2/lockstep/runner.lock"):
+                    break
+            except BlockingIOError:
+                time.sleep(0.05)
+        else:
+            raise AssertionError("runner.lock stayed held after SIGTERM to cmd_runner")
+        assert not meta.exists()
+    finally:
+        (lk.fake / "block").unlink(missing_ok=True)
+
+
+def test_stop_leaf_groups_waits_escalates_and_reaps_stubborn_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
+    ready = tmp_path / "leaf.ready"
+    leaf = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
+            str(ready),
+        ],
+        start_new_session=True,
+    )
+    try:
+        _wait_for(ready)
+        mod._stop_leaf_groups([leaf])
+        assert leaf.poll() is not None
+        with pytest.raises(ProcessLookupError):
+            os.killpg(leaf.pid, 0)
+    finally:
+        if leaf.poll() is None:
+            leaf.kill()
+            leaf.wait(timeout=5)
+
+
+def test_release_run_lock_retries_past_transient_shared_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    lock = mod.state_dir() / "runner.lock"
+    owned_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(owned_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    dirty_calls = 0
+    probe_timer: threading.Timer | None = None
+    probe_fd: int | None = None
+
+    def release_probe() -> None:
+        nonlocal probe_fd
+        if probe_fd is not None:
+            fcntl.flock(probe_fd, fcntl.LOCK_UN)
+            os.close(probe_fd)
+            probe_fd = None
+
+    def fake_read_dirty() -> str | None:
+        nonlocal dirty_calls, probe_timer, probe_fd
+        dirty_calls += 1
+        if dirty_calls == 1:
+            return None
+        if dirty_calls == 2:
+            probe_fd = os.open(lock, os.O_RDWR)
+            fcntl.flock(probe_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            probe_timer = threading.Timer(0.08, release_probe)
+            probe_timer.start()
+        return "dirty\n"
+
+    spawned: list[tuple[Path, str]] = []
+    monkeypatch.setattr(mod, "read_dirty", fake_read_dirty)
+    monkeypatch.setattr(
+        mod,
+        "_spawn_runner_with_fd",
+        lambda root, ref, _fd, **_kw: spawned.append((root, ref)) or True,
+    )
+    try:
+        mod._release_run_lock(owned_fd, tmp_path / "root", "main")
+    finally:
+        if probe_timer is not None:
+            probe_timer.join(timeout=5)
+        release_probe()
+    assert spawned == [(tmp_path / "root", "main")] and dirty_calls >= 3
+
+
+def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
+    r_fd, w_fd = os.pipe()
+    pid_file = tmp_path / "desc.pid"
+    try:
+        try:
+            leader = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, pathlib, subprocess, sys\n"
+                    "c = subprocess.Popen([sys.executable, '-c', 'import os, signal, sys, time; "
+                    'signal.signal(signal.SIGTERM, signal.SIG_IGN); os.write(int(sys.argv[1]), b"R"); time.sleep(60)\', '
+                    "sys.argv[1]], pass_fds=(int(sys.argv[1]),))\n"
+                    "pathlib.Path(sys.argv[2]).write_text(str(c.pid))\n",
+                    str(w_fd),
+                    str(pid_file),
+                ],
+                pass_fds=(w_fd,),
+                start_new_session=True,
+            )
+        finally:
+            os.close(w_fd)
+        assert leader.wait(timeout=5) == 0 and leader.poll() == 0
+        assert select.select([r_fd], [], [], 5.0)[0] and os.read(r_fd, 1) == b"R"
+        os.killpg(leader.pid, 0)
+        mod._stop_leaf_groups([leader])
+        assert select.select([r_fd], [], [], 1.0)[0] and os.read(r_fd, 1) == b""
+    finally:
+        os.close(r_fd)
+        if pid_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+
+def test_sigterm_during_collect_stops_active_leaf_before_releasing_lock(
+    lk: Env,
+) -> None:
+    import signal
+
+    (lk.fake / "block").write_text("")
+    fg = _popen_run(lk, "--targets", "pc")
+    leaf_pid: int | None = None
+    try:
+        started = lk.fake / "started-pc"
+        _wait_for(started)
+        leaf_pid = int(started.read_text(encoding="utf-8").strip())
+        time.sleep(0.15)
+        os.kill(leaf_pid, 0)
+        fg.send_signal(signal.SIGTERM)
+        fg.communicate(timeout=15)
+        assert fg.returncode == 143
+        with _held_lock(lk.state / "dotfiles-v2/lockstep/runner.lock"):
+            pass
+        with pytest.raises(ProcessLookupError):
+            os.kill(leaf_pid, 0)
+    finally:
+        (lk.fake / "block").unlink(missing_ok=True)
+        if fg.poll() is None:
+            fg.kill()
+            fg.communicate(timeout=5)
+        if leaf_pid is not None:
+            with contextlib.suppress(OSError):
+                os.kill(leaf_pid, signal.SIGKILL)
+
+
+def test_stop_leaf_groups_defers_rather_than_drops_sigterm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
+    ready = tmp_path / "leaf.ready"
+    leaf = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
+            str(ready),
+        ],
+        start_new_session=True,
+    )
+    events: list[tuple[int, int | None]] = []
+    main_tid = threading.get_ident()
+    prev = signal.getsignal(signal.SIGTERM)
+    timer: threading.Timer | None = None
+    try:
+        _wait_for(ready)
+        signal.signal(
+            signal.SIGTERM, lambda signum, _frame: events.append((signum, leaf.poll()))
+        )
+        timer = threading.Timer(
+            0.08, lambda: signal.pthread_kill(main_tid, signal.SIGTERM)
+        )
+        timer.start()
+        mod._stop_leaf_groups([leaf])
+        deadline = time.monotonic() + 1.0
+        while not events and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(events) == 1
+        assert events[0][0] == signal.SIGTERM
+        assert events[0][1] is not None
+    finally:
+        if timer is not None:
+            timer.join(timeout=5)
+        signal.signal(signal.SIGTERM, prev)
+        if leaf.poll() is None:
+            leaf.kill()
+            leaf.wait(timeout=5)
+
+
+def test_run_once_shutdown_timeout_tracks_stop_timeout_and_blocks_sigterm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "0")
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "25")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    waits: list[float | None] = []
+    masks: list[set[int]] = []
+    terminated = False
+    killed = False
+
+    class FakeProc:
+        def poll(self) -> int | None:
+            return None if not terminated else 143
+
+        def terminate(self) -> None:
+            nonlocal terminated
+            terminated = True
+
+        def kill(self) -> None:
+            nonlocal killed
+            killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            waits.append(timeout)
+            if timeout is None:
+                raise SystemExit(143)
+            masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+            return 143
+
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    with pytest.raises(SystemExit) as exc:
+        mod.run_once(tmp_path, "main")
+    assert exc.value.code == 143
+    assert terminated and not killed
+    assert waits == [None, mod._child_stop_timeout_s()]
+    assert waits[1] is not None and waits[1] >= 57.0
+    assert signal.SIGTERM in masks[0]
+    assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
 
 
 def test_sync_refreshes_ready_receipts_of_synced_smoke_targets_only(tmp_path):

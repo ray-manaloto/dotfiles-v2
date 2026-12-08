@@ -492,7 +492,10 @@ def test_pc_doctor_allows_only_development_guests_to_run_privileged(
         if argv[:2] == ("docker", "ps"):
             out = "\n".join(ids)
         else:
-            out = "\n".join(f"{name} {flag}" for name, flag in rows)
+            out = "\n".join(
+                f"{cid} {name} {flag}"
+                for cid, (name, flag) in zip(ids, rows, strict=True)
+            )
         return subprocess.CompletedProcess(argv, 0, out + "\n", "")
 
     monkeypatch.setattr(doctor, "run", fake_run)
@@ -501,6 +504,139 @@ def test_pc_doctor_allows_only_development_guests_to_run_privileged(
     else:
         with pytest.raises(ValueError, match=fragment.replace("--", r"\-\-")):
             doctor.privileged()
+
+
+def test_pc_doctor_privileged_tolerates_ephemeral_container_exit_between_ps_and_inspect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doctor = load_module("pc_stack_doctor")
+    id_keep, id_gone = f"{1:064x}", f"{2:064x}"
+    ps_calls = 0
+
+    def fake_run(
+        *argv: str, accepted: tuple[int, ...] = (0,), **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal ps_calls
+        if argv[:2] == ("docker", "ps"):
+            ps_calls += 1
+            out = f"{id_keep}\n{id_gone}\n" if ps_calls == 1 else f"{id_keep}\n"
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        if 1 not in accepted:
+            raise ValueError("docker inspect --type exited 1")
+        return subprocess.CompletedProcess(
+            argv, 1, f"{id_keep} /dotfiles-v2 true\n", ""
+        )
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    assert (
+        doctor.privileged()
+        == "1 running containers checked for --privileged (1 D46 development guests allowed)"
+    )
+
+
+def test_pc_doctor_privileged_fails_closed_when_missing_container_is_still_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doctor = load_module("pc_stack_doctor")
+    id_keep, id_missing = f"{1:064x}", f"{2:064x}"
+
+    def fake_run(
+        *argv: str, accepted: tuple[int, ...] = (0,), **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ("docker", "ps"):
+            return subprocess.CompletedProcess(
+                argv, 0, f"{id_keep}\n{id_missing}\n", ""
+            )
+        if 1 not in accepted:
+            raise ValueError("docker inspect --type exited 1")
+        return subprocess.CompletedProcess(
+            argv, 1, f"{id_keep} /dotfiles-v2 true\n", ""
+        )
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    with pytest.raises(
+        ValueError,
+        match="could not determine the --privileged flag for every running container",
+    ):
+        doctor.privileged()
+
+
+def test_pc_doctor_privileged_tolerates_all_containers_vanishing_before_inspect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doctor = load_module("pc_stack_doctor")
+    id_gone = f"{1:064x}"
+    ps_calls = 0
+
+    def fake_run(
+        *argv: str, accepted: tuple[int, ...] = (0,), **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal ps_calls
+        if argv[:2] == ("docker", "ps"):
+            ps_calls += 1
+            return subprocess.CompletedProcess(
+                argv, 0, f"{id_gone}\n" if ps_calls == 1 else "", ""
+            )
+        if 1 not in accepted:
+            raise ValueError("docker inspect --type exited 1")
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    assert (
+        doctor.privileged()
+        == "0 running containers checked for --privileged (0 D46 development guests allowed)"
+    )
+
+
+def test_pc_doctor_privileged_still_flags_nonguest_when_sibling_vanishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doctor = load_module("pc_stack_doctor")
+    id_bad, id_gone = f"{1:064x}", f"{2:064x}"
+    ps_calls = 0
+
+    def fake_run(
+        *argv: str, accepted: tuple[int, ...] = (0,), **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal ps_calls
+        if argv[:2] == ("docker", "ps"):
+            ps_calls += 1
+            out = f"{id_bad}\n{id_gone}\n" if ps_calls == 1 else f"{id_bad}\n"
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        if 1 not in accepted:
+            raise ValueError("docker inspect --type exited 1")
+        return subprocess.CompletedProcess(
+            argv, 1, f"{id_bad} /pc-hub-board true\n", ""
+        )
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    with pytest.raises(
+        ValueError,
+        match=r"non-guest containers use \-\-privileged: pc-hub-board",
+    ):
+        doctor.privileged()
+
+
+@pytest.mark.parametrize("bad_name", ["", "dotfiles-v2", "/"])
+def test_pc_doctor_privileged_rejects_malformed_container_names(
+    monkeypatch: pytest.MonkeyPatch, bad_name: str
+) -> None:
+    doctor = load_module("pc_stack_doctor")
+    cid = f"{1:064x}"
+
+    def fake_run(
+        *argv: str, accepted: tuple[int, ...] = (0,), **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ("docker", "ps"):
+            return subprocess.CompletedProcess(argv, 0, f"{cid}\n", "")
+        return subprocess.CompletedProcess(argv, 0, f"{cid} {bad_name} false\n", "")
+
+    monkeypatch.setattr(doctor, "run", fake_run)
+    with pytest.raises(
+        ValueError,
+        match="could not determine the --privileged flag for every running container",
+    ):
+        doctor.privileged()
 
 
 def _needs_recreate(tmp_path: Path, hostconfig: dict[str, Any], env: list[str]) -> int:

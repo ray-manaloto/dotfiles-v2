@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Fail when a project guest runs a Claude session that other agents and the Claude app cannot reach.
+"""Fail when a guest runs a Claude session that other agents and the Claude app cannot reach.
 
-For every registered `proj-*` guest on pc, lists the live interactive Claude sessions (from
-`~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`) and reports whether each started with
+For every registered `proj-*` guest on pc, and for the Tart VM when it is running, lists the live
+interactive Claude sessions (from `~/.claude/sessions/<pid>.json` plus `/proc/<pid>/cmdline`, or
+`KERN_PROCARGS2` on macOS, which has no /proc) and reports whether each started with
 `--remote-control` and holds a Remote Control bridge. A guest with no live agent is ok: the row only
 fails on a reachable-by-nobody agent (launched by hand without `--remote-control`, or Remote Control
-refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc`.
+refused). Prints names only, never prompts, argv or tokens. Relaunch with `mise run container:rc` (or `vm:rc` for the VM).
 """
 
+import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 PROBE_ERRORS = (OSError, subprocess.SubprocessError)
+VM_NAME = "dotfiles-v2-macos"
 
 INVENTORY = """
 set -eu
@@ -28,17 +32,102 @@ done
 """
 # One line per live interactive session: `<name>|<rc flag yes/no>|<bridge yes/no>`.
 PROBE = r"""
-import json, glob, os
+import ctypes, ctypes.util, errno, glob, json, os, sys
+proc = os.environ.get("PROC_ROOT", "/proc")
+_LIBC = None
+def _libc():
+    global _LIBC
+    if _LIBC is None:
+        lib_path = ctypes.util.find_library("c") or "/usr/lib/libSystem.B.dylib"
+        lib = ctypes.CDLL(lib_path, use_errno=True)
+        lib.sysctl.argtypes = [
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        lib.sysctl.restype = ctypes.c_int
+        _LIBC = lib
+    return _LIBC
+def parse_kern_procargs2(raw):
+    if len(raw) < 4:
+        raise ValueError("truncated KERN_PROCARGS2 header")
+    argc = int.from_bytes(raw[:4], sys.byteorder, signed=True)
+    if argc < 0 or argc > 100000:
+        raise ValueError(f"invalid KERN_PROCARGS2 argc: {argc}")
+    if argc == 0:
+        return []
+    pos = raw.find(b"\0", 4)
+    if pos == -1:
+        raise ValueError("unterminated KERN_PROCARGS2 exec_path")
+    while pos < len(raw) and raw[pos] == 0:
+        pos += 1
+    argv = []
+    for _ in range(argc):
+        if pos >= len(raw):
+            raise ValueError("truncated KERN_PROCARGS2 argv")
+        end = raw.find(b"\0", pos)
+        if end == -1:
+            raise ValueError("unterminated KERN_PROCARGS2 arg")
+        argv.append(raw[pos:end].decode("utf-8", "replace"))
+        pos = end + 1
+    return argv
+def darwin_argv(pid):
+    lib = _libc()
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN=1, KERN_PROCARGS2=49
+    for attempt in range(3):
+        size = ctypes.c_size_t(0)
+        ctypes.set_errno(0)
+        if lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
+            err = ctypes.get_errno()
+            if err in (errno.ESRCH, errno.EINVAL):
+                return []
+            raise OSError(err, os.strerror(err))
+        if size.value <= 0:
+            raise ValueError("empty KERN_PROCARGS2 buffer size")
+        buf = ctypes.create_string_buffer(size.value)
+        ctypes.set_errno(0)
+        if lib.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == 0:
+            return parse_kern_procargs2(buf.raw[: size.value])
+        err = ctypes.get_errno()
+        if err == errno.ENOMEM and attempt < 2:
+            continue
+        if err in (errno.ESRCH, errno.EINVAL):
+            return []
+        raise OSError(err, os.strerror(err))
+    raise OSError(errno.ENOMEM, os.strerror(errno.ENOMEM))
+def argv_of(pid):
+    if os.path.isdir(proc):
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as fh:
+                parts = fh.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            return []
+        if parts and parts[-1] == "":
+            parts.pop()
+        return parts
+    if sys.platform == "darwin":
+        return darwin_argv(pid)
+    raise RuntimeError(f"no /proc at {proc!r} on {sys.platform}")
 for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), key=lambda p: p):
     try:
-        data = json.load(open(path))
-        pid = int(data["pid"])
-        argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-    except (OSError, ValueError, KeyError):
+        with open(path) as fh:
+            data = json.load(fh)
+        raw_pid = data["pid"]
+        if isinstance(raw_pid, bool):
+            continue
+        pid = int(raw_pid)
+    except (OSError, ValueError, KeyError, TypeError):
         continue
-    if data.get("kind") != "interactive" or b"claude" not in argv[0]:
+    if pid <= 0 or data.get("kind") != "interactive":
         continue
-    flag = "yes" if any(a == b"--remote-control" or a.startswith(b"--remote-control=") for a in argv) else "no"
+    argv = argv_of(pid)
+    if not argv or "claude" not in os.path.basename(argv[0]):
+        continue
+    flags = argv[1 : argv.index("--")] if "--" in argv else argv[1:]  # past `--` is the prompt
+    flag = "yes" if any(a == "--remote-control" or a.startswith("--remote-control=") for a in flags) else "no"
     bridge = "yes" if data.get("bridgeSessionId") else "no"
     name = str(data.get("name") or "unnamed").replace("|", "_")
     print(f"agent|{name}|{flag}|{bridge}")
@@ -47,7 +136,12 @@ for path in sorted(glob.glob(os.path.expanduser("~/.claude/sessions/*.json")), k
 
 def output(command: list[str]) -> str:
     return subprocess.run(
-        command, capture_output=True, text=True, timeout=30, check=True
+        command,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+        stdin=subprocess.DEVNULL,
     ).stdout
 
 
@@ -62,7 +156,7 @@ def judge(report: str) -> tuple[str, list[str]]:
     for _, name, flag, bridge in agents:
         if flag != "yes":
             problems.append(
-                f"agent {name!r} runs without --remote-control (unreachable): relaunch with container:rc"
+                f"agent {name!r} runs without --remote-control (unreachable): relaunch with container:rc or vm:rc"
             )
         elif bridge != "yes":
             problems.append(
@@ -73,11 +167,63 @@ def judge(report: str) -> tuple[str, list[str]]:
     return "; ".join(summary) or "no reachable agent", problems
 
 
-def inspect_guest(name: str) -> tuple[str, str, list[str]]:
-    command = [
+def guest_command(name: str) -> list[str]:
+    if name == VM_NAME:
+        script = f'export PATH="$HOME/.local/share/mise/shims:/usr/bin:/bin:$PATH"; python3 -I -c {shlex.quote(PROBE)}'
+        return ["tart", "exec", VM_NAME, "/bin/zsh", "-lc", script]
+    return [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc",
         shlex.join(["docker", "exec", "-u", "dev", name, "python3", "-c", PROBE]),
     ]  # fmt: skip
+
+
+def vm_state() -> tuple[str, str]:
+    """Discover the local Tart VM's power state via `tart list`, independent of `tart exec`.
+
+    Skip only when `tart` is absent or the VM is confirmed absent/stopped/suspended; fail closed on
+    `tart list` failures, invalid JSON, or unexpected/contradictory power states.
+    """
+    if shutil.which("tart") is None:
+        return "absent", ""
+    try:
+        raw = output(["tart", "list", "--source", "local", "--format", "json"])
+    except PROBE_ERRORS as error:
+        return "error", f"tart list failed: {type(error).__name__}"
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return "error", "tart list returned invalid JSON"
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        return "error", "tart list returned invalid JSON"
+    matches = [item for item in items if item.get("Name") == VM_NAME]
+    if not matches:
+        return "absent", ""
+    if len(matches) > 1:
+        return "error", f"duplicate local VM entries for {VM_NAME}"
+    entry = matches[0]
+    running = entry.get("Running")
+    raw_state = entry.get("State")
+    if raw_state is not None and not isinstance(raw_state, str):
+        return "error", (
+            f"unexpected VM power state (Running={running!r}, State={raw_state!r})"
+        )
+    state = raw_state.lower() if isinstance(raw_state, str) else None
+    if (running is True and state in ("running", None)) or (
+        running is None and state == "running"
+    ):
+        return "running", ""
+    if (running is False and state in ("stopped", "suspended", None)) or (
+        running is None and state in ("stopped", "suspended")
+    ):
+        return "stopped", ""
+    return (
+        "error",
+        f"unexpected VM power state (Running={running!r}, State={raw_state!r})",
+    )
+
+
+def inspect_guest(name: str) -> tuple[str, str, list[str]]:
+    command = guest_command(name)
     try:
         summary, problems = judge(output(command))
         return name, summary, problems
@@ -87,20 +233,26 @@ def inspect_guest(name: str) -> tuple[str, str, list[str]]:
 
 def main() -> int:
     ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc"]
+    failed = 0
     try:
         names = output([*ssh, shlex.join(["sh", "-c", INVENTORY])]).split()
     except PROBE_ERRORS:
         sys.stdout.write("pc registration inventory unavailable\n")
-        return 1
+        names, failed = [], 1  # still judge the VM, which does not depend on pc
     guests = sorted(n for n in names if re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", n))
-    failed = 0
+    state, detail = vm_state()
+    if state == "running":
+        guests.append(VM_NAME)
+    elif state == "error":
+        sys.stdout.write(f"{VM_NAME}: probe failed: {detail}\n")
+        failed += 1
     with ThreadPoolExecutor(max_workers=4) as pool:
         for name, summary, problems in pool.map(inspect_guest, guests):
             sys.stdout.write(
                 f"{name}: {'; '.join(problems) if problems else summary}\n"
             )
             failed += bool(problems)
-    sys.stdout.write(f"project guests={len(guests)} failing={failed}\n")
+    sys.stdout.write(f"guests={len(guests)} failing={failed}\n")
     return int(bool(failed))
 
 

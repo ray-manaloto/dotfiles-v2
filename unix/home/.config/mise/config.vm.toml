@@ -8,9 +8,13 @@ HERMES_TUI_DIR = false
 [wrappers.gh]
 command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
 
+# Guest pinact gets the same lease through the gh wrapper.
+[wrappers.pinact]
+command = "{{env.HOME}}/.config/agent-secrets/bin/pinact"
+
 [settings]
 # The guest wrapper owns gh. Array settings replace the base list, so repeat its names.
-shims.exclude = ["agentsview", "board", "gh", "vb"]
+shims.exclude = ["agentsview", "board", "gh", "pinact", "vb"]
 
 [bootstrap]
 # Exclude macos-host group (`programs.json`) inside VM.

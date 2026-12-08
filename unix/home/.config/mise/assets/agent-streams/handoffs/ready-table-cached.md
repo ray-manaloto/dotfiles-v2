@@ -1,0 +1,6 @@
+# Handoff: ready-table-cached (lead 2026-12-06 18:2x, from retro-2026-12-06-blockers-to-checks.md; goal-adjacent tooling)
+
+unblocks: none
+Why: a full `mise run ready:table` probes every guest (mise doctor in each). The lead's 18:1x run was likely part of the Mac load spike (load 60.9, CPU idle 0%). Agents should read stored facts by default and probes should run at quiet times.
+Build: (1) `ready:table --cached` reads stored facts only (no probing, no docker exec, no ssh) and prints the age of each fact; it becomes the agents' default (docs and the shepherd/lead prompts say so). (2) A declared mise timer (mise-managed, never a hand-written unit) runs the full probe at quiet times and after each sync (hook from the lock-step sync, which sync-run-guard keeps serialized). (3) A doctor warning when the cache is older than a stated bound. Red first: a test that --cached performs zero probe calls (stub the probe layer and assert no calls), and a stale-cache warning test.
+Rules: name the file-fact vs logic altitude per the verification-altitude skill; merge main, never rebase; gates via gate:slot / gate:pc; pr:ship to READY; the lead merges. Do not touch lockstep_sync.py while sync-run-guard or receipt-input-hash is running (coordinate through the shepherd).
