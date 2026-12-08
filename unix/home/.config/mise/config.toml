@@ -133,28 +133,9 @@ yt-dlp = "2026.12.06"
 zizmor = "1.33.1"
 zoxide = "0.11.0"
 
-[tools."http:gcloud"]
-version = "594.0.1"
+[tools."vfox:jdx/vfox-gcloud"]
+version = "595.0.0"
 os = ["linux", "macos/arm64"]
-# Google publishes no registry/aqua entry; list versions from the official release metadata so
-# `mise outdated` can resolve a latest (otherwise "no latest version found").
-version_list_url = "https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json"
-version_json_path = ".version"
-
-[tools."http:gcloud".platforms.linux-x64]
-url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-{{ version }}-linux-x86_64.tar.gz"
-format = "tar.gz"
-strip_components = 1
-
-[tools."http:gcloud".platforms.linux-arm64]
-url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-{{ version }}-linux-arm.tar.gz"
-format = "tar.gz"
-strip_components = 1
-
-[tools."http:gcloud".platforms.macos-arm64]
-url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-{{ version }}-darwin-arm.tar.gz"
-format = "tar.gz"
-strip_components = 1
 
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
@@ -744,6 +725,7 @@ enable_backends = [
   "packslip",
   "pipx",
   "pypi",
+  "vfox",
 ]
 exec_auto_install = false
 experimental = true
