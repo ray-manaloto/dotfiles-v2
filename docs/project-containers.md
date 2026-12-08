@@ -386,7 +386,9 @@ The smoke receipt is keyed to a content hash of the inputs that decide it (`INPU
 checkout HEAD, so a merge that touches none of them keeps it valid.
 `sync:all` runs `ready:table --refresh-if-changed <target>` for each synced mac, vm and ctr-pc, which re-runs the smoke
 only when that hash (or the caller's script provenance, or the receipt age) says the receipt no longer covers the
-target; no human refresh step. It skips when either the caller or target checkout has uncommitted edits in its smoke
+target; no human refresh step. Automatic refresh requires an executable `.venv/bin/python` in the checkout or its
+shared main checkout; without one, `sync:all` still succeeds and logs that refresh was skipped (run `mise deps uv` and
+rerun `sync:all`). It skips when either the caller or target checkout has uncommitted edits in its smoke
 inputs or is not at the target's inputs (that smoke could not yield a receipt that counts), retries a receipt that
 recorded a failure, and leaves a held target alone. Environment drift outside the hashed inputs (Homebrew, the SDK) is
 bounded only by `max_receipt_age_hours`. Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to

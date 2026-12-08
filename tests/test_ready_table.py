@@ -1222,3 +1222,101 @@ def test_probe_script_fails_closed_when_doctor_dir_has_no_git_head(tmp_path):
     (repo / "docker/ubuntu/Dockerfile").write_text("docker/ubuntu/Dockerfile\n")
     head2, inp2, clean2 = rt.target_head_and_inputs("mac", repo, ["bash", "-s"])
     assert head2 == head and inp2 == inp and clean2 is True
+
+
+def test_probe_script_and_target_inputs_reject_enclosing_repo_but_accept_worktree(
+    tmp_path,
+):
+    repo = _git_repo(tmp_path / "main-repo")
+    nested = repo / "nested-plain"
+    nested.mkdir()
+    nested_script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={shlex.quote(str(nested))}\n"
+        + rt.PROBE_SCRIPT
+    )
+    res = subprocess.run(
+        ["bash", "-s"], input=nested_script, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0
+    facts, _, _ = rt.parse_probe(res.stdout)
+    assert facts.get("doctor_dir") != "missing"
+    assert facts.get("dotfiles_head", "") == ""
+    assert facts.get("dotfiles_inputs", "") == ""
+    assert rt.cpp_cell("host", facts, None, NOW, 24)["state"] == "error"
+    assert rt.target_head_and_inputs("mac", nested, ["bash", "-s"]) == ("", "", False)
+
+    wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wt-probe", str(wt)],
+        check=True,
+    )
+    wt_script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={shlex.quote(str(wt))}\n"
+        + rt.PROBE_SCRIPT
+    )
+    wt_res = subprocess.run(
+        ["bash", "-s"], input=wt_script, capture_output=True, text=True, check=False
+    )
+    assert wt_res.returncode == 0
+    wt_facts, _, _ = rt.parse_probe(wt_res.stdout)
+    assert rt.HEX40.match(wt_facts.get("dotfiles_inputs", ""))
+    assert wt_facts.get("dotfiles_inputs_clean") == "yes"
+    wt_head, wt_inp, wt_clean = rt.target_head_and_inputs("mac", wt, ["bash", "-s"])
+    assert wt_head and wt_inp == wt_facts["dotfiles_inputs"] and wt_clean is True
+
+
+def test_main_rejects_conflicting_refresh_and_refresh_if_changed():
+    with pytest.raises(SystemExit) as exc:
+        rt.main(["table", "--refresh", "vm", "--refresh-if-changed", "mac"])
+    assert exc.value.code == 2
+
+
+def test_cmd_refresh_smoke_marks_script_dirty_when_caller_changes_during_read(
+    monkeypatch, tmp_path
+):
+    root = tmp_path / "repo"
+    (root / "tasks/cpp").mkdir(parents=True)
+    (root / "tasks/cpp/reflection").write_text("echo refl\n")
+    (root / "tasks/cpp/smoke").write_text("echo smoke\n")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: (HEAD, INP, True))
+    calls = iter([(HEAD, True, INP), (HEAD, False, INP)])
+    monkeypatch.setattr(rt, "caller_scripts", lambda _root: next(calls))
+    monkeypatch.setattr(
+        rt,
+        "run",
+        lambda *_a, **_kw: (0, "cpp:smoke: PASS clang\ncpp:smoke: READY\n", ""),
+    )
+    rc = rt.cmd_refresh_smoke("mac", root)
+    assert rc == 0
+    stored = json.loads(
+        (tmp_path / "state/dotfiles-v2/ready-table/receipts/mac.json").read_text()
+    )
+    assert stored["script_clean"] is False
+
+
+def test_smoke_script_wraps_execution_in_timeout_when_available(tmp_path):
+    import os
+
+    root = tmp_path / "root"
+    (root / "tasks/cpp").mkdir(parents=True)
+    (root / "tasks/cpp/reflection").write_text("echo r\n")
+    (root / "tasks/cpp/smoke").write_text("echo s\n")
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    seen = tmp_path / "timeout-args"
+    timeout_bin = fake / "timeout"
+    timeout_bin.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{seen}"\nexit 42\n')
+    timeout_bin.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["bash", "-c", rt.smoke_script(root)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 42
+    recorded = seen.read_text().strip()
+    assert recorded.startswith("-k 5 840 bash ") and recorded.endswith("/smoke")

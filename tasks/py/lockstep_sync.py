@@ -1264,7 +1264,7 @@ def venv_python(root: Path) -> Path | None:
     if common:
         base = Path(common) if Path(common).is_absolute() else root / common
         candidates.append(base.resolve().parent / ".venv/bin/python")
-    return next((c for c in candidates if c.is_file()), None)
+    return next((c for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
 
 
 def refresh_ready_receipts(
@@ -1287,6 +1287,13 @@ def refresh_ready_receipts(
     if python is None:
         sys.stdout.write("ready:table receipts: no .venv python; refresh skipped\n")
         return {}
+    # target_plan() deploys mac dotfiles from the main checkout even when launched from a linked worktree.
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    mac_root = root
+    if common:
+        candidate = Path(common).parent
+        if Path(common).is_dir() and candidate.resolve() != root.resolve():
+            mac_root = candidate
     started: dict[str, Any] = {}
     outcome: dict[str, str] = {}
     undrained: list[Any] = []
@@ -1318,6 +1325,7 @@ def refresh_ready_receipts(
     try:
         for name in targets:
             try:
+                target_root = mac_root if name == "mac" else root
                 spawning = True
                 try:
                     proc = launch(
@@ -1328,7 +1336,7 @@ def refresh_ready_receipts(
                             str(script),
                             "table",
                             "--root",
-                            str(root),
+                            str(target_root),
                             "--refresh-if-changed",
                             name,
                         ],
@@ -1614,7 +1622,6 @@ def _cmd_run_locked(
             tmp = state_dir() / f".dirty.{os.getpid()}"
             tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
-    refresh_ready_receipts(root, ordered)
     receipt = make_receipt(
         run_id,
         sha,
@@ -1629,6 +1636,8 @@ def _cmd_run_locked(
     )
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
+    # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
+    refresh_ready_receipts(root, ordered)
     return 1 if receipt["status"] == "failed" else 0
 
 

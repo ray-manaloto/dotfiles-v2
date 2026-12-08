@@ -171,17 +171,21 @@ elif [ "$PS_MODE" = 1 ]; then
   ps -axo args= </dev/null 2>/dev/null | awk '{ n = split($1, a, "/"); if (a[n] != "claude") next; o = "claude"; for (i = 2; i <= NF; i++) { t = $i; if (t == "--") break; if (t == "--remote-control" || t == "--rc" || (t == "remote-control" && i == 2)) o = o " " t; else if (t == "--name" && i < NF) { v = $(i + 1); if (v !~ /^[A-Za-z0-9._:-]+$/ || length(v) > 32 || tolower(v) ~ /(gh[pousr]_|github_pat_|sk-|xox|akia|eyj|token|secret|bearer)/) v = "registered"; o = o " --name=" v } else if (t ~ /^--(remote-control|rc|name)=/) { split(t, kv, "="); v = kv[2]; if (v !~ /^[A-Za-z0-9._:-]+$/ || length(v) > 32 || tolower(v) ~ /(gh[pousr]_|github_pat_|sk-|xox|akia|eyj|token|secret|bearer)/) v = "registered"; o = o " " kv[1] "=" v } } print "@@p:ps=" o }'
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
-  p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
-  if git rev-parse --verify HEAD </dev/null >/dev/null 2>&1; then
-    p dotfiles_inputs "$(%INPUTS_SH%)"
-    dirty="$(git status --porcelain --untracked-files=all -- %INPUT_PATHS_SH% </dev/null 2>/dev/null)"
-    status_rc="$?"
-    if [ "$status_rc" != 0 ]; then
-      p dotfiles_inputs_clean error
-    elif [ -n "$dirty" ]; then
-      p dotfiles_inputs_clean no
-    else
-      p dotfiles_inputs_clean yes
+  here="$(pwd -P)"
+  top="$(git rev-parse --show-toplevel </dev/null 2>/dev/null)"
+  if [ -n "$top" ] && [ "$(CDPATH='' cd -- "$top" 2>/dev/null && pwd -P)" = "$here" ]; then
+    p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
+    if git rev-parse --verify HEAD </dev/null >/dev/null 2>&1; then
+      p dotfiles_inputs "$(%INPUTS_SH%)"
+      dirty="$(git status --porcelain --untracked-files=all -- %INPUT_PATHS_SH% </dev/null 2>/dev/null)"
+      status_rc="$?"
+      if [ "$status_rc" != 0 ]; then
+        p dotfiles_inputs_clean error
+      elif [ -n "$dirty" ]; then
+        p dotfiles_inputs_clean no
+      else
+        p dotfiles_inputs_clean yes
+      fi
     fi
   fi
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
@@ -1119,7 +1123,7 @@ def smoke_script(root: Path) -> str:
         'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\n'
         + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
         + file_part("smoke", "CPP_SMOKE_TASK_EOF")
-        + 'CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null\n'
+        + 'if command -v timeout >/dev/null 2>&1; then CPP_SMOKE_REFLECTION="${d}/reflection" timeout -k 5 840 bash "${d}/smoke" </dev/null; else CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null; fi\n'
         + 'rc=$?\nrm -rf "${d}"\nexit "${rc}"\n'
     )
 
@@ -1181,6 +1185,9 @@ def target_head_and_inputs(
     """The target's dotfiles-v2 HEAD, smoke-inputs hash, and whether its smoke inputs are clean."""
     script = (
         f"cd {doctor_dir(name, root)} || exit 2\n"
+        'here="$(pwd -P)" || exit 2\n'
+        'top="$(git rev-parse --show-toplevel </dev/null 2>/dev/null)" || exit 2\n'
+        '[ -n "$top" ] && [ "$(CDPATH=\'\' cd -- "$top" 2>/dev/null && pwd -P)" = "$here" ] || exit 2\n'
         'h="$(git rev-parse --verify HEAD </dev/null)" || exit 2\n'
         f'i="$({INPUTS_SH})" || exit 2\n'
         f'd="$(git status --porcelain --untracked-files=all -- {INPUT_PATHS_SH} </dev/null)" || exit 2\n'
@@ -1284,8 +1291,16 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
         )
         return 2
     script_head, script_clean, script_inputs = caller_scripts(root)
+    script_body = smoke_script(root)
+    after_head, after_clean, after_inputs = caller_scripts(root)
+    if (after_head, after_clean, after_inputs) != (
+        script_head,
+        script_clean,
+        script_inputs,
+    ):
+        script_clean = False
     sys.stderr.write(f"ready:table: running cpp:smoke in {name}\n")
-    rc, out, err = run(argv, smoke_script(root), timeout=900)
+    rc, out, err = run(argv, script_body, timeout=900)
     sys.stderr.write(out + err)
     steps, ready = parse_guest_accept(out + err)
     now = time.time_ns()
@@ -1496,8 +1511,9 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--targets", default="")
     t.add_argument("--deep", action="store_true")
     t.add_argument("--no-save", action="store_true")
-    t.add_argument("--refresh", default="")
-    t.add_argument("--refresh-if-changed", default="")
+    refresh_group = t.add_mutually_exclusive_group()
+    refresh_group.add_argument("--refresh", default="")
+    refresh_group.add_argument("--refresh-if-changed", default="")
     t.add_argument("--preset", default="")
     t.add_argument("--shipkit", default="")
     t.add_argument("--sync", action="store_true")

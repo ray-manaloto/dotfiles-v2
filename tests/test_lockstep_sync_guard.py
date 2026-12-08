@@ -206,14 +206,17 @@ def test_cmd_run_locked_calls_refresh_ready_receipts(
     monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
     monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
     monkeypatch.setattr(mod, "read_json", lambda *_a: {})
-    monkeypatch.setattr(mod, "publish_receipt", lambda *_a: None)
-    monkeypatch.setattr(mod, "print_summary", lambda *_a: None)
+    events: list[str] = []
+    monkeypatch.setattr(mod, "publish_receipt", lambda *_a: events.append("publish"))
+    monkeypatch.setattr(mod, "print_summary", lambda *_a: events.append("summary"))
 
     seen: list[tuple[Path, dict[str, dict]]] = []
     monkeypatch.setattr(
         mod,
         "refresh_ready_receipts",
-        lambda root, ordered: seen.append((root, ordered)) or {},
+        lambda root, ordered: (
+            events.append("refresh") or seen.append((root, ordered)) or {}
+        ),
     )
 
     prev = signal.getsignal(signal.SIGTERM)
@@ -224,9 +227,44 @@ def test_cmd_run_locked_calls_refresh_ready_receipts(
         signal.signal(signal.SIGTERM, prev)
 
     assert rc == 0
+    assert events == ["publish", "summary", "refresh"]
     assert len(seen) == 1
     assert seen[0][0] == repo
     assert seen[0][1]["mac"]["status"] == "held"
+
+
+def test_cmd_run_locked_publishes_receipt_before_sigterm_aborts_refresh(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mod = _load_lockstep()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(mod, "git", lambda *_a: "abc123456789")
+    monkeypatch.setattr(mod, "held_targets", lambda: ({"mac": "test"}, "file"))
+    monkeypatch.setattr(mod, "discover_proj", lambda: ([], ""))
+    monkeypatch.setattr(mod, "pin_fingerprint", lambda *_a: "pin1")
+    monkeypatch.setattr(mod, "read_json", lambda *_a: {})
+    published: list[dict[str, Any]] = []
+    monkeypatch.setattr(mod, "publish_receipt", published.append)
+    monkeypatch.setattr(mod, "print_summary", lambda *_a: None)
+    monkeypatch.setattr(
+        mod,
+        "refresh_ready_receipts",
+        lambda *_a: (_ for _ in ()).throw(SystemExit(143)),
+    )
+
+    prev = signal.getsignal(signal.SIGTERM)
+    args = argparse.Namespace(sha="", trigger="manual", gate="none", ci_gate="")
+    try:
+        with pytest.raises(SystemExit) as exc:
+            mod._cmd_run_locked(args, repo, "main", True, ["mac"])
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert exc.value.code == 143
+    assert len(published) == 1
+    assert published[0]["targets"]["mac"]["status"] == "held"
 
 
 def test_refresh_ready_receipts_defers_sigterm_until_child_is_tracked(
@@ -235,6 +273,7 @@ def test_refresh_ready_receipts_defers_sigterm_until_child_is_tracked(
     mod = _load_lockstep()
     (tmp_path / ".venv/bin").mkdir(parents=True)
     (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
 
     fake_proc = types.SimpleNamespace(
         pid=424242,
@@ -277,6 +316,7 @@ def test_refresh_ready_receipts_keeps_exited_child_rc_past_shared_deadline(
     mod = _load_lockstep()
     (tmp_path / ".venv/bin").mkdir(parents=True)
     (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
 
     class TimeoutProc:
         pid = 111111
@@ -328,6 +368,7 @@ def test_refresh_ready_receipts_blocks_sigterm_while_cleaning_up(
     mod = _load_lockstep()
     (tmp_path / ".venv/bin").mkdir(parents=True)
     (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
 
     fake_proc = types.SimpleNamespace(
         pid=424242,
@@ -367,6 +408,7 @@ def test_refresh_ready_receipts_survives_non_utf8_child_output(
     mod = _load_lockstep()
     (tmp_path / ".venv/bin").mkdir(parents=True)
     (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
 
     def launch_bytes(_argv: list[str], **kwargs: Any) -> subprocess.Popen[Any]:
         return subprocess.Popen(

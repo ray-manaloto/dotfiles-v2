@@ -2164,6 +2164,7 @@ def test_sync_refreshes_ready_receipts_of_synced_smoke_targets_only(tmp_path):
     spec.loader.exec_module(ls)
     (tmp_path / ".venv/bin").mkdir(parents=True)
     (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
     outcome = ls.refresh_ready_receipts(tmp_path, results, launch=Fake)
     assert outcome == {"mac": "rc 0"}
     assert len(launched) == 1
@@ -2187,6 +2188,7 @@ def test_sync_ready_refresh_survives_a_failed_launch_and_needs_the_venv(tmp_path
     assert ls.refresh_ready_receipts(tmp_path, results, launch=boom) == {}
     (tmp_path / ".venv/bin").mkdir(parents=True)
     (tmp_path / ".venv/bin/python").write_text("")
+    (tmp_path / ".venv/bin/python").chmod(0o755)
     out = ls.refresh_ready_receipts(tmp_path, results, launch=boom)
     assert out == {"mac": "not started (FileNotFoundError)"}
 
@@ -2210,3 +2212,108 @@ def test_sync_ready_refresh_skips_early_without_synced_smoke_targets(
         launch=lambda *a, **kw: pytest.fail("must not launch"),
     )
     assert out == {}
+
+
+def _init_repo_with_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(main_repo)], check=True)
+    (main_repo / "README").write_text("hi\n")
+    subprocess.run(["git", "-C", str(main_repo), "add", "README"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(main_repo),
+            "commit",
+            "-qm",
+            "init",
+        ],
+        check=True,
+    )
+    worktree = tmp_path / "linked-wt"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(main_repo),
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-branch",
+            str(worktree),
+        ],
+        check=True,
+    )
+    return main_repo, worktree
+
+
+def test_venv_python_skips_non_executable_local_and_uses_shared_worktree_venv(
+    tmp_path: Path,
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_venv", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    main_repo, worktree = _init_repo_with_worktree(tmp_path)
+    local_py = worktree / ".venv/bin/python"
+    local_py.parent.mkdir(parents=True)
+    local_py.write_text("")
+    local_py.chmod(0o644)
+
+    shared_py = main_repo / ".venv/bin/python"
+    shared_py.parent.mkdir(parents=True)
+    shared_py.write_text("")
+    shared_py.chmod(0o755)
+
+    resolved = ls.venv_python(worktree)
+    assert resolved is not None and resolved.resolve() == shared_py.resolve()
+
+    shared_py.chmod(0o644)
+    assert ls.venv_python(worktree) is None
+
+
+def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_worktree(
+    tmp_path: Path,
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_wt_mac", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+
+    main_repo, worktree = _init_repo_with_worktree(tmp_path)
+    shared_py = main_repo / ".venv/bin/python"
+    shared_py.parent.mkdir(parents=True)
+    shared_py.write_text("")
+    shared_py.chmod(0o755)
+
+    launched: list[list[str]] = []
+
+    class Fake:
+        returncode = 0
+
+        def __init__(self, argv, **_):
+            launched.append(argv)
+
+        def communicate(self, timeout=None):
+            return f"{launched[-1][-1]}: ok\n", ""
+
+    out = ls.refresh_ready_receipts(
+        worktree,
+        {"mac": {"status": "ok"}, "vm": {"status": "ok"}},
+        launch=Fake,
+    )
+    assert out == {"mac": "rc 0", "vm": "rc 0"}
+    by_target = {argv[-1]: argv[argv.index("--root") + 1] for argv in launched}
+    assert Path(by_target["mac"]).resolve() == main_repo.resolve()
+    assert Path(by_target["vm"]).resolve() == worktree.resolve()
