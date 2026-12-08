@@ -1,5 +1,9 @@
 #:schema https://fnox.jdx.dev/schema.json
 
+# Rotating mounted gh-token.env leases must bypass the fnox daemon cache.
+[daemon]
+enabled = false
+
 [providers.mounted_lease]
 type = "plain"
 format = "env"

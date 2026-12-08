@@ -856,8 +856,16 @@ def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env
     fnox_bin.parent.mkdir(parents=True)
     fnox_bin.write_text(
         "#!/bin/sh\n"
+        "seen_no_daemon=0\n"
+        "seen_proxy=0\n"
         'while [ "$#" -gt 0 ]; do\n'
-        '  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n'
+        '  if [ "$1" = "--no-daemon" ] && [ "$seen_proxy" -eq 0 ]; then seen_no_daemon=1; fi\n'
+        '  if [ "$1" = "proxy" ]; then seen_proxy=1; fi\n'
+        '  if [ "$1" = "--" ]; then\n'
+        '    test "$seen_no_daemon" -eq 1 || exit 3\n'
+        "    shift\n"
+        '    exec "$@"\n'
+        "  fi\n"
         "  shift\n"
         "done\n"
         "exit 2\n",
@@ -978,3 +986,53 @@ def test_shipkit_land_gh_resolve_fnox_falls_back_when_mise_missing(
     monkeypatch.setitem(g, "command", _missing_mise)
     monkeypatch.setenv("PATH", str(tmp_path))
     assert resolve_fn() == str(fake_fnox)
+
+
+def test_shipkit_land_gh_passes_no_daemon_to_fnox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rotating mounted gh-token.env leases must pass --no-daemon to fnox proxy run."""
+    ns = runpy.run_path(
+        str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"), run_name="under_test"
+    )
+    g = ns["main"].__globals__
+    home = tmp_path / "home"
+    land_cfg = home / ".config/fnox/land/guest-linux.toml"
+    land_cfg.parent.mkdir(parents=True)
+    land_cfg.write_text("[daemon]\nenabled = false\n", encoding="utf-8")
+
+    captured: list[list[str]] = []
+
+    def _fake_command(*args: str) -> str:
+        return "/opt/mise/gh" if "github-cli" in args else "/opt/mise/fnox"
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> types.SimpleNamespace:
+        captured.append(list(cmd))
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setitem(g, "profile", lambda: "guest-linux")
+    monkeypatch.setitem(g, "command", _fake_command)
+    monkeypatch.setitem(g, "resolve_fnox", lambda: "/opt/mise/fnox")
+    monkeypatch.setattr(g["subprocess"], "run", _fake_run)
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", "repo", "view"])
+
+    assert ns["main"]() == 0
+    assert captured == [
+        [
+            "/opt/mise/fnox",
+            "--non-interactive",
+            "--no-daemon",
+            "-c",
+            str(land_cfg),
+            "-P",
+            "agents",
+            "--no-defaults",
+            "proxy",
+            "run",
+            "--",
+            "/opt/mise/gh",
+            "repo",
+            "view",
+        ]
+    ]

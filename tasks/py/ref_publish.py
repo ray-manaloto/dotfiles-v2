@@ -544,6 +544,7 @@ def mint_token(lease: str, *, run: Runner = _run) -> str:
         [
             fnox,
             "--non-interactive",
+            "--no-daemon",
             "-c",
             str(Path(env["HOME"]) / FNOX_AGENTS_REL),
             "-P",

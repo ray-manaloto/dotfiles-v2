@@ -112,6 +112,7 @@ def main():
             [
                 fnox,
                 "--non-interactive",
+                "--no-daemon",
                 "-c",
                 str(config),
                 "-P",
