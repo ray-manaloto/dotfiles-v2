@@ -247,7 +247,7 @@ def test_refresh_ready_receipts_defers_sigterm_until_child_is_tracked(
 
     def fake_launch(*_a: object, **_kw: object) -> object:
         masks_in_launch.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
         return fake_proc
 
     monkeypatch.setattr(

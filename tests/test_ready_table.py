@@ -1120,6 +1120,7 @@ def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path)
     pid_file = tmp_path / "child.pid"
     ready = tmp_path / "child.ready"
     prev = signal.getsignal(signal.SIGTERM)
+    main_tid = threading.get_ident()
     timer: threading.Timer | None = None
     child_pid: int | None = None
     try:
@@ -1130,7 +1131,7 @@ def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path)
             deadline = time.monotonic() + 5.0
             while not ready.exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.pthread_kill(main_tid, signal.SIGTERM)
 
         timer = threading.Timer(0.05, _send_term)
         timer.start()
