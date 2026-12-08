@@ -2317,3 +2317,55 @@ def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_wor
     by_target = {argv[-1]: argv[argv.index("--root") + 1] for argv in launched}
     assert Path(by_target["mac"]).resolve() == main_repo.resolve()
     assert Path(by_target["vm"]).resolve() == worktree.resolve()
+
+    launched.clear()
+    assert ls.refresh_ready_receipts(
+        main_repo, {"mac": {"status": "ok"}}, launch=Fake
+    ) == {"mac": "rc 0"}
+    assert (
+        Path(launched[0][launched[0].index("--root") + 1]).resolve()
+        == main_repo.resolve()
+    )
+
+    nested = main_repo / "nested"
+    nested.mkdir()
+    launched.clear()
+    assert ls.refresh_ready_receipts(
+        nested, {"mac": {"status": "ok"}}, launch=Fake
+    ) == {"mac": "rc 0"}
+    assert (
+        Path(launched[0][launched[0].index("--root") + 1]).resolve() == nested.resolve()
+    )
+
+    bare_dotgit = tmp_path / "bare-host/.git"
+    bare_dotgit.parent.mkdir()
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(main_repo), str(bare_dotgit)], check=True
+    )
+    bare_wt = tmp_path / "bare-wt"
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(bare_dotgit),
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "bw",
+            str(bare_wt),
+        ],
+        check=True,
+    )
+    bare_py = bare_wt / ".venv/bin/python"
+    bare_py.parent.mkdir(parents=True)
+    bare_py.write_text("")
+    bare_py.chmod(0o755)
+    launched.clear()
+    assert ls.refresh_ready_receipts(
+        bare_wt, {"mac": {"status": "ok"}}, launch=Fake
+    ) == {"mac": "rc 0"}
+    assert (
+        Path(launched[0][launched[0].index("--root") + 1]).resolve()
+        == bare_wt.resolve()
+    )

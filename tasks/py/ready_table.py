@@ -1161,6 +1161,18 @@ def caller_scripts(root: Path) -> tuple[str, bool, str]:
     tasks/cpp is clean.
     """
     git = ["git", "-C", str(root)]
+    top = subprocess.run(
+        [*git, "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    if (
+        top.returncode != 0
+        or not top.stdout.strip()
+        or Path(top.stdout.strip()).resolve() != root.resolve()
+    ):
+        return "", False, ""
     rev = subprocess.run(
         [*git, "rev-parse", "--verify", "HEAD"],
         capture_output=True,
@@ -1238,7 +1250,12 @@ def cmd_refresh_if_changed(args: argparse.Namespace) -> int:
                 "refresh skipped (commit or clean them first)\n"
             )
             return 0
-        _, script_clean, script_inputs = caller_scripts(root)
+        script_head, script_clean, script_inputs = caller_scripts(root)
+        if not (HEX40.match(script_head) and HEX40.match(script_inputs)):
+            sys.stderr.write(
+                f"ready:table: cannot read the caller HEAD and smoke inputs of {root}\n"
+            )
+            return 2
         if script_inputs != target_inputs or not script_clean:
             # A smoke run from this checkout would store a receipt the table reads as stale (the scripts that ran
             # are not the target's inputs), so rerunning it every sync would cost the smoke and gain nothing.
@@ -1309,6 +1326,11 @@ def cmd_refresh_smoke(name: str, root: Path) -> int:
     rc, out, err = run(argv, script_body, timeout=900)
     sys.stderr.write(out + err)
     post_head, post_inputs, post_clean = target_head_and_inputs(name, root, argv)
+    if not (HEX40.match(post_head) and HEX40.match(post_inputs)):
+        sys.stderr.write(
+            f"ready:table: cannot read the post-smoke HEAD and smoke inputs of {name}'s dotfiles-v2 checkout; discarding receipt\n"
+        )
+        return 2
     if not post_clean or post_inputs != target_inputs or post_head != head:
         sys.stderr.write(
             f"ready:table: {name}'s dotfiles-v2 checkout changed or became dirty during smoke; discarding receipt\n"

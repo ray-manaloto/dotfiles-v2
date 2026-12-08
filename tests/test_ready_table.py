@@ -1323,31 +1323,38 @@ def test_smoke_script_wraps_execution_in_timeout_when_available(tmp_path):
 
 
 def test_cmd_refresh_smoke_discards_receipt_when_target_changes_or_dirties_during_run(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ):
-    root = tmp_path / "repo"
-    (root / "tasks/cpp").mkdir(parents=True)
-    (root / "tasks/cpp/reflection").write_text("echo refl\n")
-    (root / "tasks/cpp/smoke").write_text("echo smoke\n")
+    repo = _git_repo(tmp_path / "t", **{"tasks/cpp/reflection": "echo refl\n"})
+    pre_head, pre_clean, pre_inputs = rt.caller_scripts(repo)
+    assert pre_clean and rt.HEX40.match(pre_head) and rt.HEX40.match(pre_inputs)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
-    monkeypatch.setattr(rt, "caller_scripts", lambda _root: (HEAD, True, INP))
-    monkeypatch.setattr(
-        rt,
-        "run",
-        lambda *_a, **_kw: (0, "cpp:smoke: PASS clang\ncpp:smoke: READY\n", ""),
-    )
-
-    probes_hash = iter([(HEAD, INP, True), (HEAD, INP2, True)])
-    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: next(probes_hash))
     receipt_path = tmp_path / "state/dotfiles-v2/ready-table/receipts/mac.json"
-    assert rt.cmd_refresh_smoke("mac", root) == 2
-    assert not receipt_path.exists()
+    sentinel = '{"sentinel": true}\n'
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    receipt_path.write_text(sentinel)
 
-    probes_dirty = iter([(HEAD, INP, True), (HEAD, INP, False)])
-    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: next(probes_dirty))
-    assert rt.cmd_refresh_smoke("mac", root) == 2
-    assert not receipt_path.exists()
+    other_head = "b" * 40 if pre_head != "b" * 40 else "c" * 40
+    other_inputs = INP2 if pre_inputs != INP2 else INP
+    cases = [
+        ((0, f"{pre_head}\n{other_inputs}\nclean\n", ""), "changed or became dirty"),
+        ((0, f"{pre_head}\n{pre_inputs}\ndirty\n", ""), "changed or became dirty"),
+        ((0, f"{other_head}\n{pre_inputs}\nclean\n", ""), "changed or became dirty"),
+        ((1, "", "ssh closed"), "cannot read the post-smoke HEAD"),
+    ]
+    for post_probe, expected_msg in cases:
+        responses = iter(
+            [
+                (0, f"{pre_head}\n{pre_inputs}\nclean\n", ""),
+                (0, "cpp:smoke: PASS clang\ncpp:smoke: READY\n", ""),
+                post_probe,
+            ]
+        )
+        monkeypatch.setattr(rt, "run", lambda *_a, _it=responses, **_kw: next(_it))
+        assert rt.cmd_refresh_smoke("mac", repo) == 2
+        assert expected_msg in capsys.readouterr().err
+        assert receipt_path.read_text() == sentinel
 
 
 def test_cmd_refresh_smoke_refuses_unreadable_caller_head_before_running_smoke(
@@ -1355,6 +1362,7 @@ def test_cmd_refresh_smoke_refuses_unreadable_caller_head_before_running_smoke(
 ):
     plain = tmp_path / "plain"
     plain.mkdir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
     monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: (HEAD, INP, True))
     called: list[object] = []
@@ -1364,3 +1372,20 @@ def test_cmd_refresh_smoke_refuses_unreadable_caller_head_before_running_smoke(
     assert rt.cmd_refresh_smoke("mac", plain) == 2
     assert called == []
     assert "cannot read the caller HEAD" in capsys.readouterr().err
+
+    repo = _git_repo(tmp_path / "enclosing")
+    nested = repo / "nested-subdir"
+    nested.mkdir()
+    assert rt.caller_scripts(nested) == ("", False, "")
+    wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wt-caller", str(wt)],
+        check=True,
+    )
+    wt_head, wt_clean, wt_inputs = rt.caller_scripts(wt)
+    assert wt_clean and rt.HEX40.match(wt_head) and rt.HEX40.match(wt_inputs)
+
+    for bad_root in (plain, nested):
+        args = SimpleNamespace(refresh_if_changed="mac", root=str(bad_root), refresh="")
+        assert rt.cmd_refresh_if_changed(args) == 2
+        assert "cannot read the caller HEAD" in capsys.readouterr().err
