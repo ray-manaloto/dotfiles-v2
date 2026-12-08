@@ -138,6 +138,44 @@ def test_age_suffix_only_when_cache_is_old(tmp_path: Path) -> None:
     assert old.stdout.strip().endswith("(~60m)")
 
 
+def test_width_reserves_room_for_age_suffix(tmp_path: Path) -> None:
+    # Full segments join to 79 chars; the "(~60m)" suffix adds 8. Width 86
+    # fits the segments alone but not the suffixed line, so the trailing
+    # segment must drop instead of overflowing the requested width.
+    proc = _run(_write(tmp_path, _cache()), "--width", "86", now=NOW + 3600)
+    assert proc.returncode == 0, proc.stderr
+    line = proc.stdout.strip()
+    assert line == (
+        "openai $37/$50 · ~anthropic-bal $122.36 · colab 1,800CCU · modal ! (~60m)"
+    )
+    assert len(line) <= 86
+
+
+def test_json_output_matches_schema_and_generated_model(tmp_path: Path) -> None:
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads(
+        (ROOT / "schemas/credits_statusline.schema.json").read_text(encoding="utf-8")
+    )
+    proc = _run(_write(tmp_path, _cache()), "--json", now=NOW + 3600)
+    assert proc.returncode == 0, proc.stderr
+    live = json.loads(proc.stdout)
+    jsonschema.validate(live, schema)
+    # The checked-in fixture is a captured --json snapshot; it must satisfy
+    # both the schema and the datamodel-codegen model.
+    fixture = json.loads(
+        (ROOT / "tests/fixtures/credits_statusline_result.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    jsonschema.validate(fixture, schema)
+    from dotfiles_py.generated.credits_statusline_schema import (
+        CreditsStatuslineResult,
+    )
+
+    CreditsStatuslineResult.model_validate(fixture)
+    assert fixture["segments"] == live["segments"]
+
+
 def test_width_drops_trailing_segments_then_ellipsizes(tmp_path: Path) -> None:
     cache_file = _write(tmp_path, _cache())
     proc = _run(cache_file, "--width", "20")
@@ -204,11 +242,19 @@ def test_claude_statusline_appends_credits_line(tmp_path: Path) -> None:
     (local_bin / "credits-statusline").symlink_to(
         ROOT / "unix/home/.local/bin/credits-statusline"
     )
+    # Fake checkout with its own .venv python: the wrapper refuses checkouts
+    # without one, and this test must not depend on the real checkout's .venv.
+    fake_root = tmp_path / "checkout"
+    (fake_root / ".venv" / "bin").mkdir(parents=True)
+    (fake_root / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    (fake_root / "tasks" / "py").mkdir(parents=True)
+    (fake_root / "tasks" / "py" / "credits_statusline.py").symlink_to(RENDER)
     cache_file = _write(tmp_path, _cache())
     payload = {"model": {"display_name": "Opus"}, "session_id": "s-not-real"}
     env = {
         **os.environ,
         "HOME": str(home),
+        "DOTFILES_V2_ROOT": str(fake_root),
         "CREDITS_CACHE_FILE": str(cache_file),
         "CREDITS_NOW_EPOCH": str(NOW),
     }

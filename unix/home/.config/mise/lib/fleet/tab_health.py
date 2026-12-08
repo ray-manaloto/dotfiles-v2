@@ -252,7 +252,9 @@ def probed_quota(deadline: Deadline) -> tuple[list[str], list[str]]:
 
 
 def claude_usage_path() -> Path:
-    return Path.home() / ".cache" / "claude-usage.json"
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".cache"
+    return base / "claude-usage.json"
 
 
 def claude_quota(now: float | None = None) -> tuple[list[str], list[str]]:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -38,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "credits-cache/v1"
-DEFAULT_TIMEOUT_S = 8.0
+DEFAULT_TIMEOUT_S = 8
 ERROR_MAX_LEN = 200
 
 
@@ -86,6 +87,13 @@ def default_ledger_dir() -> Path:
     return state_dir() / "api-ledger"
 
 
+def _finite(value: float | None) -> float | None:
+    """Drop non-finite numbers so the cache is always standard JSON."""
+    if value is None:
+        return None
+    return float(value) if math.isfinite(float(value)) else None
+
+
 def _row(
     source_id: str,
     kind: str,
@@ -98,6 +106,10 @@ def _row(
     read_at: str | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
+    if value is not None and error is None and not math.isfinite(float(value)):
+        value, error = None, "non-finite value"
+    value = _finite(value)
+    cap = _finite(cap)
     return {
         "id": source_id,
         "kind": kind,
@@ -112,8 +124,21 @@ def _row(
 
 
 def _clean_error(text: str) -> str:
-    """One truncated line of probe output; secrets never enter (we never echo env)."""
+    """One truncated line of probe output, credential-shaped text redacted.
+
+    We never echo the environment, but a CLI's own error output can carry
+    userinfo URLs, bearer tokens or key-shaped strings; none of that is
+    persisted into the cache.
+    """
     text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    text = re.sub(r"(://)[^/@\s]+@", r"\1***@", text)
+    text = re.sub(r"(?i)\b(bearer|basic)\s+\S+", r"\1 ***", text)
+    text = re.sub(r"\bsk-[A-Za-z0-9_\-]{8,}\b", "sk-***", text)
+    text = re.sub(
+        r"(?i)\b(api[_-]?key|access[_-]?token|secret|password)\b\s*[:=]\s*\S+",
+        r"\1=***",
+        text,
+    )
     text = " ".join(text.split())
     return text[:ERROR_MAX_LEN]
 
@@ -171,13 +196,30 @@ def ledger_sources(caps_file: Path, ledger_dir: Path) -> list[dict[str, Any]]:
     try:
         caps_doc = tomllib.loads(caps_file.read_text(encoding="utf-8"))
         caps = caps_doc.get("caps") or {}
-    except OSError, tomllib.TOMLDecodeError:
-        caps = {}
+        if not isinstance(caps, dict):
+            raise ValueError("caps table is not a mapping")
+    except (OSError, tomllib.TOMLDecodeError, ValueError) as exc:
+        # Never silent: an unreadable caps file is one visible error row, so
+        # the missing ledger balances are explained instead of absent.
+        return [
+            _row(
+                "api-ledger",
+                "ledger",
+                "api-ledger",
+                None,
+                "USD",
+                error=_clean_error(str(exc)) or "caps unreadable",
+            )
+        ]
     month = datetime.now(UTC).strftime("%Y-%m")
     rows: list[dict[str, Any]] = []
     for pool in sorted(caps):
         cap_raw = caps[pool]
-        cap = float(cap_raw) if isinstance(cap_raw, (int, float)) else None
+        cap = (
+            float(cap_raw)
+            if isinstance(cap_raw, (int, float)) and not isinstance(cap_raw, bool)
+            else None
+        )
         value = _ledger_committed(ledger_dir / f"{pool}.jsonl", month)
         rows.append(
             _row(
@@ -195,38 +237,77 @@ def ledger_sources(caps_file: Path, ledger_dir: Path) -> list[dict[str, Any]]:
 # -- carried-forward browser-only balance --------------------------------------
 
 
-def anthropic_balance_row(cache_file: Path) -> dict[str, Any] | None:
-    """Carry the Anthropic prepaid balance forward; never fetch it."""
-    carried: tuple[float, str] | None = None
+def _read_json_tolerant(path: Path) -> tuple[Any, bool]:
+    """(parsed, present-but-unreadable). Bad shape is data, never an exception."""
     try:
-        prev = json.loads(cache_file.read_text(encoding="utf-8"))
-        for source in prev.get("sources") or []:
-            if (
-                isinstance(source, dict)
-                and source.get("id") == "anthropic-balance"
-                and isinstance(source.get("value"), (int, float))
-                and isinstance(source.get("read_at"), str)
-                and source.get("read_at")
-            ):
-                carried = (float(source["value"]), source["read_at"])
-                break
-    except OSError, json.JSONDecodeError, AttributeError:
-        carried = None
+        return json.loads(path.read_text(encoding="utf-8")), False
+    except FileNotFoundError:
+        return None, False
+    except OSError, json.JSONDecodeError, UnicodeDecodeError:
+        return None, True
+
+
+def anthropic_balance_row(cache_file: Path) -> dict[str, Any] | None:
+    """Carry the Anthropic prepaid balance forward; never fetch it.
+
+    A previous cache with a corrupt shape (non-object document, non-list
+    `sources`, non-mapping rows) is treated as empty, never a crash; when
+    such a cache existed and no legacy seed rescues the balance, the row
+    says so instead of vanishing silently.
+    """
+    carried: tuple[float, str] | None = None
+    prev, prev_bad = _read_json_tolerant(cache_file)
+    if isinstance(prev, dict):
+        prev_sources = prev.get("sources")
+        if isinstance(prev_sources, list):
+            for source in prev_sources:
+                if (
+                    isinstance(source, dict)
+                    and source.get("id") == "anthropic-balance"
+                    and isinstance(source.get("value"), (int, float))
+                    and not isinstance(source.get("value"), bool)
+                    and math.isfinite(float(source["value"]))
+                    and isinstance(source.get("read_at"), str)
+                    and source.get("read_at")
+                ):
+                    carried = (float(source["value"]), source["read_at"])
+                    break
+        elif "sources" in prev:
+            prev_bad = True
+    elif prev is not None:
+        prev_bad = True
     if carried is None:
         legacy_file = Path(
             os.environ.get("CREDITS_LEGACY_BALANCE_FILE", "").strip()
             or state_dir().parent / "env-board" / "balance-cache.json"
         )
-        try:
-            legacy = json.loads(legacy_file.read_text(encoding="utf-8"))
-            read = legacy.get("read") or {}
-            value = read.get("promo_left_usd", read.get("total_usd"))
-            read_at = read.get("read_at")
-            if isinstance(value, (int, float)) and isinstance(read_at, str) and read_at:
-                carried = (float(value), read_at)
-        except OSError, json.JSONDecodeError, AttributeError:
-            carried = None
+        legacy, _legacy_bad = _read_json_tolerant(legacy_file)
+        if isinstance(legacy, dict):
+            read = legacy.get("read")
+            if isinstance(read, dict):
+                # Total balance, matching docs/credits-statusline.md; promo
+                # leftovers are a subset, not the balance.
+                value = read.get("total_usd", read.get("promo_left_usd"))
+                read_at = read.get("read_at")
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(float(value))
+                    and isinstance(read_at, str)
+                    and read_at
+                ):
+                    carried = (float(value), read_at)
     if carried is None:
+        if prev_bad:
+            return _row(
+                "anthropic-balance",
+                "browser-carried",
+                "anthropic-bal",
+                None,
+                "USD",
+                stale=True,
+                error="previous credits cache unreadable (treated as empty)",
+            )
         return None
     value, read_at = carried
     return _row(
@@ -468,16 +549,32 @@ def write_cache(cache: dict[str, Any], cache_file: Path) -> None:
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(cache, handle, indent=2)
+            json.dump(cache, handle, indent=2, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, cache_file)
+        # Fsync the parent directory so the rename itself is durable.
+        dir_fd = os.open(cache_file.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+def _default_timeout() -> int:
+    """CREDITS_CLI_TIMEOUT as whole seconds; junk falls back to the default."""
+    raw = os.environ.get("CREDITS_CLI_TIMEOUT", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_S
+    return value if value > 0 else DEFAULT_TIMEOUT_S
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -487,8 +584,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ledger-dir", type=Path, default=default_ledger_dir())
     parser.add_argument(
         "--timeout",
-        type=float,
-        default=float(os.environ.get("CREDITS_CLI_TIMEOUT", "") or DEFAULT_TIMEOUT_S),
+        type=int,
+        default=_default_timeout(),
         help="per-probe timeout in seconds (default 8)",
     )
     parser.add_argument("--json", action="store_true", help="print the cache JSON")

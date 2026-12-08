@@ -40,9 +40,14 @@ collector ──► cache (0600 JSON) ──► renderer ──► Claude / agy 
   reads only the cache — no network, no locks, no subprocesses — and prints one
   compact line in ~30 ms. Stale rows get a `~` prefix; a cache older than
   15 minutes gains a `(~Nm)` age suffix; failed probes render `label !`.
-  `--width N` drops trailing segments until the line fits; `--json` emits the
-  segments plus sources for programmatic adapters. Stdin is never read, so a
-  harness payload piped (or left unread) cannot block it.
+  `--width N` drops trailing segments until the final line (age suffix
+  included) fits; `--json` emits the segments plus sources for programmatic
+  adapters, pinned by `schemas/credits_statusline.schema.json`
+  (`CreditsStatuslineResult`, generated model via `mise run py:codegen`).
+  Stdin is never read, so a harness payload piped (or left unread) cannot
+  block it. The deployed wrapper requires the checkout's locked `.venv`
+  python (≥ 3.14) and errors loudly on stderr when none is found; harness
+  callers guard with `&&` and drop stderr, so they still see no segment.
 - **Cron**: pitchfork daemon `credits-collect` in
   `unix/home/.config/pitchfork/config.toml` runs `mise run credits:collect`
   every 10 minutes (see `docs/mise-services.md`).
@@ -62,7 +67,7 @@ owner's signed-in Chrome.
 |---|---|---|
 | Claude Code | `statusline.sh` prints a second line from the deployed `~/.local/bin/credits-statusline` wrapper (`--width $COLUMNS`, default 120); no cache or helper renders nothing | live-ready, tested (`tests/test_credits_statusline.py`) |
 | agy | `agy-statusline` folds the first 4 segments into its single existing jq call (`--rawfile` on the cache) — zero extra subprocesses, preserving its <25 ms budget | live-ready, tested |
-| OpenCode | TUI plugin `unix/home/.config/opencode/plugins/credits-status` registers the `prompt.footer.status` slot and reads the cache JSON directly (the V2 plugin API documents no shell execution for slots); recorded in `assets/mcp-policy.json` | formatter tested; **live slot wiring [U]** — verify in a running TUI (below) |
+| OpenCode | TUI plugin `unix/home/.config/opencode/plugins/credits-status` registers the `prompt.footer.status` slot and reads the cache JSON directly (the V2 plugin API documents no shell execution for slots); as a TUI-only package it is registered in `~/.config/opencode/cli.json`, not `opencode.json`; recorded in `assets/mcp-policy.json` | formatter tested; **live slot wiring [U]** — verify in a running TUI (below) |
 | Codex | none possible: Codex statusline segments are built-in enums only, with no custom command hook | docs only, by design |
 | Herdr | `credits-stats` GPUI mod (`unix/home/.config/herdr-app/mods/credits-stats`, palette `tab.new` "AI Credits") polls the cache every 10 s, following the env-board-controls pattern; deployed by the `herdr-credits-stats` dotfile group in `config.macos.toml` | code-complete; live render is a manual check (below) |
 
@@ -70,7 +75,7 @@ Manual checks for the two `[U]` rows, after `mise dot apply`:
 
 - OpenCode: start `opencode`, confirm the credits text appears in the prompt
   footer and no plugin error shows (`/plugins` or the plugin list). If the
-  `./plugins/credits-status` entry in `~/.config/opencode/opencode.json` is
+  `./plugins/credits-status` entry in `~/.config/opencode/cli.json` is
   rejected, remove that entry and the slot stays empty — everything else is
   unaffected.
 - Herdr: open the `AI Credits` palette entry and confirm one row per cache
@@ -89,6 +94,19 @@ Manual checks for the two `[U]` rows, after `mise dot apply`:
    generic `value unit/cap` form covers the rest). Add a fake-CLI fixture test
    in `tests/test_credits_collect.py` — seeded fake secrets are built from
    concatenated pieces so betterleaks passes without an allowlist entry.
+
+## Deferred
+
+- Generated models type `value`/`cap` as `StrictFloat`, which rejects
+  integer JSON numbers the schemas allow (`number`). Nothing imports the
+  generated cache/statusline models for validation today (the collector
+  validates via `schemas/credits_cache.schema.json` in tests, and the
+  contract test validates `--json` output against
+  `schemas/credits_statusline.schema.json` plus the generated model on a
+  float-valued fixture), so this datamodel-codegen artifact is documented
+  rather than hand-patched in generated files. Revisit if a future
+  validator imports the models: prefer relaxing strictness in the codegen
+  config over editing generated output.
 
 ## Checks
 

@@ -143,19 +143,29 @@ def render(cache: dict[str, Any] | None, *, width: int, now: float) -> dict[str,
             "error": "cache-unavailable",
         }
     sources = [s for s in cache["sources"] if isinstance(s, dict)]
-    generated_at = parse_generated_at(cache.get("generated_at"))
+    raw_generated = cache.get("generated_at")
+    generated_at = parse_generated_at(raw_generated)
     age = int(now - generated_at) if generated_at is not None else None
-    segments = fit_width([segment_for(s) for s in sources], width)
+    # Reserve room for the plain-line age suffix so `--width` bounds the
+    # final line, suffix included (characters, not display cells).
+    budget = width
+    if width > 0 and age is not None and age > STALE_AGE_SUFFIX_S:
+        budget = max(1, width - len(age_suffix(age)))
+    segments = fit_width([segment_for(s) for s in sources], budget)
     stale = any(s.get("stale") for s in sources) or (
         age is not None and age > STALE_AGE_SUFFIX_S
     )
     return {
         "segments": segments,
         "sources": sources,
-        "generated_at": cache.get("generated_at"),
+        "generated_at": raw_generated if isinstance(raw_generated, str) else None,
         "age_seconds": age,
         "stale": stale,
     }
+
+
+def age_suffix(age_seconds: int) -> str:
+    return f" (~{age_seconds // 60}m)"
 
 
 def plain_line(result: dict[str, Any]) -> str:
@@ -165,7 +175,7 @@ def plain_line(result: dict[str, Any]) -> str:
     line = " · ".join(segments)
     age = result.get("age_seconds")
     if isinstance(age, int) and age > STALE_AGE_SUFFIX_S:
-        line = f"{line} (~{age // 60}m)"
+        line = f"{line}{age_suffix(age)}"
     return line
 
 
@@ -176,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         "--width",
         type=int,
         default=0,
-        help="max plain-line width in cells; trailing segments drop (0 = unlimited)",
+        help="max plain-line width in characters (age suffix included); trailing segments drop (0 = unlimited)",
     )
     parser.add_argument(
         "--plain",

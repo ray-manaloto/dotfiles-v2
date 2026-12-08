@@ -308,6 +308,7 @@ exclude = ["*"]
 "~/.config/git/config" = { main_checkout = true }
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
+"~/.config/opencode/cli.json" = { main_checkout = true }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
 "~/.config/opencode/plugins/credits-status/format.ts" = { main_checkout = true }
 "~/.config/opencode/plugins/credits-status/package.json" = { main_checkout = true }

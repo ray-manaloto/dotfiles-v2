@@ -207,9 +207,10 @@ def test_collects_every_source_and_validates(workspace: dict[str, Path]) -> None
     assert rows["api-openai"]["value"] == 2.5
     assert rows["api-openai"]["cap"] == 30.0
     assert rows["api-anthropic"]["value"] == 0.0
-    # Browser-only balance carried forward stale from the legacy read.
+    # Browser-only balance carried forward stale from the legacy read: the
+    # total ($122.36), not the promo subset ($100).
     carried = rows["anthropic-balance"]
-    assert carried["value"] == 100.0
+    assert carried["value"] == 122.36
     assert carried["stale"] is True
     assert carried["read_at"] == "2026-11-27T23:22:41.055Z"
     assert rows["colab"]["value"] == 1800.0
@@ -230,7 +231,7 @@ def test_carry_forward_prefers_previous_cache(workspace: dict[str, Path]) -> Non
     legacy.unlink()
     assert _run(workspace).returncode == 0
     rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
-    assert rows["anthropic-balance"]["value"] == 100.0
+    assert rows["anthropic-balance"]["value"] == 122.36
     assert rows["anthropic-balance"]["read_at"] == "2026-11-27T23:22:41.055Z"
 
 
@@ -258,6 +259,76 @@ def test_slow_probe_times_out_bounded(workspace: dict[str, Path]) -> None:
     rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
     assert rows["modal"]["value"] is None
     assert "timeout" in (rows["modal"]["error"] or "")
+
+
+def test_corrupt_previous_cache_is_empty_not_a_crash(
+    workspace: dict[str, Path],
+) -> None:
+    # Previous cache with a non-list `sources` (the review repro): treated
+    # as empty, legacy seed removed, so the row notes it instead of dying.
+    legacy = workspace["state"] / "env-board" / "balance-cache.json"
+    legacy.unlink()
+    workspace["cache_file"].parent.mkdir(parents=True, exist_ok=True)
+    workspace["cache_file"].write_text(json.dumps({"sources": 5}), encoding="utf-8")
+    proc = _run(workspace)
+    assert proc.returncode == 0, proc.stderr
+    rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
+    assert rows["anthropic-balance"]["value"] is None
+    assert "unreadable" in (rows["anthropic-balance"]["error"] or "")
+    assert rows["api-openai"]["value"] == 2.5  # other sources unaffected
+
+
+def test_unreadable_caps_is_an_error_row_not_silent(
+    workspace: dict[str, Path],
+) -> None:
+    workspace["caps"].write_text("[caps\nbroken = =", encoding="utf-8")
+    proc = _run(workspace)
+    assert proc.returncode == 0, proc.stderr
+    rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
+    assert rows["api-ledger"]["value"] is None
+    assert rows["api-ledger"]["error"]
+    assert "api-openai" not in rows  # explained by the row above, not absent
+
+
+def test_probe_error_redacts_credential_shaped_text(
+    workspace: dict[str, Path],
+) -> None:
+    user = "not" + "-a-real-user"
+    secret = "not" + "-a-real-pass"
+    _fake_cli(
+        workspace["fakebin"],
+        "colab",
+        f"echo 'connect https://{user}:{secret}@example.invalid failed' >&2; exit 1",
+    )
+    proc = _run(workspace)
+    assert proc.returncode == 0, proc.stderr
+    rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
+    assert "***@" in (rows["colab"]["error"] or "")
+    assert secret not in workspace["cache_file"].read_text(encoding="utf-8")
+
+
+def test_junk_timeout_env_falls_back_to_default(workspace: dict[str, Path]) -> None:
+    env = _env(workspace)
+    env["CREDITS_CLI_TIMEOUT"] = "banana"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(COLLECT),
+            "--caps-file",
+            str(workspace["caps"]),
+            "--cache-file",
+            str(workspace["cache_file"]),
+        ],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_missing_clis_are_error_rows(workspace: dict[str, Path]) -> None:

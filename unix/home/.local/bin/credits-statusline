@@ -3,9 +3,11 @@
 # Resolves the dotfiles-v2 checkout from this script's real location (it is
 # deployed into ~/.local/bin as a main-checkout symlink) and execs the
 # cache-only renderer. Fallbacks: $DOTFILES_V2_ROOT, then the standard
-# main-checkout path. Renders nothing (exit 0) when no checkout is found, so
-# a statusline can call it unconditionally. Stdin is left untouched: the
-# renderer never reads it.
+# main-checkout path. A checkout counts only with its locked .venv python
+# (the renderer needs Python >= 3.14); without one this errors loudly on
+# stderr instead of silently rendering nothing. Statusline callers guard
+# with `&&` and drop stderr, so the harness still sees an empty segment.
+# Stdin is left untouched: the renderer never reads it.
 set -eu
 
 script=$0
@@ -26,11 +28,9 @@ for candidate in "${DOTFILES_V2_ROOT:-}" "$script_dir/../../../.." "$HOME/dev/gi
 		break
 	fi
 done
-[ -n "$root" ] || exit 0
-
-if [ -x "$root/.venv/bin/python" ]; then
-	python=$root/.venv/bin/python
-else
-	python=python3
+if [ -z "$root" ]; then
+	printf '%s\n' "credits-statusline: no dotfiles-v2 checkout with .venv/bin/python found (set DOTFILES_V2_ROOT or run mise install in the checkout)" >&2
+	exit 1
 fi
-exec "$python" -I -B "$root/tasks/py/credits_statusline.py" "$@"
+
+exec "$root/.venv/bin/python" -I -B "$root/tasks/py/credits_statusline.py" "$@"

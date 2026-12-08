@@ -37,7 +37,13 @@ def _render(bash: str, home: Path, payload: dict) -> subprocess.CompletedProcess
     return subprocess.run(
         [bash, str(STATUSLINE)],
         input=json.dumps(payload),
-        env={**os.environ, "HOME": str(home)},
+        # Pin XDG_CACHE_HOME to the tmp home: the statusline honours it, and
+        # the ambient env must not leak the real cache dir into the test.
+        env={
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CACHE_HOME": str(home / ".cache"),
+        },
         capture_output=True,
         text=True,
         check=True,
@@ -60,6 +66,7 @@ def test_payload_with_rate_limits_writes_usage_file(bash, tmp_path, monkeypatch)
     assert "not-a-real-id" not in path.read_text(encoding="utf-8")
     assert not list(path.parent.glob("*.tmp.*"))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".cache"))
     rows, warnings = tab_health.claude_quota()
     assert len(rows) == 2
     assert warnings == [
@@ -106,6 +113,7 @@ def test_stale_file_is_refreshed_and_stale_file_warns(bash, tmp_path, monkeypatc
     data["written_at_unix_ns"] -= 20 * 60 * 10**9
     path.write_text(json.dumps(data, separators=(",", ":")) + "\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".cache"))
     _, warnings = tab_health.claude_quota()
     assert any(w.startswith("claude quota stale") for w in warnings), warnings
     _render(bash, tmp_path, _payload())

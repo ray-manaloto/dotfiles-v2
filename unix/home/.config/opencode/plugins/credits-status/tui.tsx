@@ -10,11 +10,14 @@
 //
 // Live slot wiring is [U] until verified in a running OpenCode TUI: the
 // `prompt.footer.status` append slot and the `./plugins/credits-status`
-// entry in opencode.json follow the documented V2 API, but the global
-// config-dir plugin path has no local precedent in this repo. A failure
-// here must never break the TUI: every read/parse error renders nothing.
+// entry in cli.json follow the documented V2 API (a TUI-only package is
+// registered in cli.json, not opencode.json), but the global config-dir
+// plugin path has no local precedent in this repo. A failure here must
+// never break the TUI: every read/parse error renders nothing. The slot
+// registers unconditionally so a cache first written after startup still
+// appears; render re-reads the cache (mtime-memoised) on every frame.
 import { Plugin } from "@opencode/plugin/tui";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { formatCredits, type CreditsCache } from "./format.ts";
 
 function cachePath(): string {
@@ -26,12 +29,20 @@ function cachePath(): string {
   return `${stateHome}/dotfiles-v2/credits/cache.json`;
 }
 
+let memo: { path: string; mtimeMs: number; text: string } | null = null;
+
 function readCreditsText(): string {
+  const path = cachePath();
   try {
-    const raw = readFileSync(cachePath(), "utf8");
+    const { mtimeMs } = statSync(path);
+    if (memo && memo.path === path && memo.mtimeMs === mtimeMs) return memo.text;
+    const raw = readFileSync(path, "utf8");
     const cache = JSON.parse(raw) as CreditsCache;
-    return formatCredits(cache, Date.now() / 1000);
+    const text = formatCredits(cache, Date.now() / 1000);
+    memo = { path, mtimeMs, text };
+    return text;
   } catch {
+    memo = null;
     return "";
   }
 }
@@ -39,7 +50,6 @@ function readCreditsText(): string {
 export default Plugin.define({
   id: "dotfiles.credits-status",
   setup(context) {
-    if (!readCreditsText()) return;
     return context.ui.slot({
       append: "prompt.footer.status",
       render: () => <text>{readCreditsText() || "credits unavailable"}</text>,

@@ -9,21 +9,40 @@ import { checking, exec, home, readTextFile, theme } from "herdr";
 // value, `!` a failed probe whose error text prints under the row.
 const TICK_MS = 10000;
 
-function ago(iso) {
-  const ms = Date.now() - Date.parse(iso);
-  if (!iso || Number.isNaN(ms)) return "?";
-  const m = Math.floor(ms / 60000);
+// Epoch ms for an ISO string or a YYYYmmddTHHMMSS.NNNNNNNNN±HHMM stamp
+// (the cache's `generated_at`); null when neither parses.
+function parseStampMs(value) {
+  if (typeof value !== "string") return null;
+  const direct = Date.parse(value);
+  if (!Number.isNaN(direct)) return direct;
+  const m = value.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})\.\d{9}(Z|[+-]\d{4})$/);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, s, zone] = m;
+  const base = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+  if (zone === "Z") return base;
+  const sign = zone.startsWith("-") ? -1 : 1;
+  const offsetMin = sign * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(3, 5)));
+  return base - offsetMin * 60000;
+}
+
+function ago(value) {
+  const then = parseStampMs(value);
+  if (then === null) return "?";
+  const m = Math.floor((Date.now() - then) / 60000);
   if (m < 1) return "just now";
   if (m < 60) return `${m}m ago`;
   return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m ago`;
 }
 
 function fmtUsd(v) {
-  const text = Number(v)
+  const num = Number(v);
+  if (!Number.isFinite(num)) return `$${v}`;
+  const [intPart, fracPart] = num
     .toFixed(2)
-    .replace(/\.?0+$/, "");
-  const n = Number(text);
-  return `$${Number.isInteger(n) ? n.toLocaleString("en-US") : text}`;
+    .replace(/\.?0+$/, "")
+    .split(".");
+  const grouped = Number(intPart).toLocaleString("en-US");
+  return fracPart === undefined ? `$${grouped}` : `$${grouped}.${fracPart}`;
 }
 
 function fmtValue(s) {

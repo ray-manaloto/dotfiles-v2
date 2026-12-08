@@ -22,26 +22,22 @@ NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node not available")
 
 
-def _run_format(cache: object, now: float) -> str:
+def _run_format(cache: object, now: float, tmp_path: Path) -> str:
     assert NODE is not None  # narrowed for ty; skipif covers runtime
-    driver = Path(__file__).resolve().parent / "fixtures" / "_credits_driver.mts"
-    driver.parent.mkdir(parents=True, exist_ok=True)
+    driver = tmp_path / "_credits_driver.mts"
     driver.write_text(
         f"import {{ formatCredits }} from {json.dumps(str(FORMAT_TS))}\n"
         "const cache = JSON.parse(process.argv[2])\n"
         "process.stdout.write(formatCredits(cache, Number(process.argv[3])))\n",
         encoding="utf-8",
     )
-    try:
-        proc = subprocess.run(
-            [NODE, str(driver), json.dumps(cache), str(now)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    finally:
-        driver.unlink(missing_ok=True)
+    proc = subprocess.run(
+        [NODE, str(driver), json.dumps(cache), str(now)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout
 
@@ -109,24 +105,36 @@ def _cache() -> dict:
     }
 
 
-def test_formatter_matches_python_segment_rules() -> None:
-    assert _run_format(_cache(), NOW) == (
+def test_formatter_matches_python_segment_rules(tmp_path: Path) -> None:
+    assert _run_format(_cache(), NOW, tmp_path) == (
         "openai $37/$50 · ~anthropic-bal $122.36 · colab 1,800CCU · modal !"
     )
 
 
-def test_formatter_age_suffix_and_bad_cache() -> None:
-    assert _run_format(_cache(), NOW + 3600).endswith("(~60m)")
-    assert _run_format(None, NOW) == ""
-    assert _run_format({"schema": "other/v9", "sources": []}, NOW) == ""
-    assert _run_format({"schema": "credits-cache/v1", "sources": []}, NOW) == ""
+def test_formatter_age_suffix_and_bad_cache(tmp_path: Path) -> None:
+    assert _run_format(_cache(), NOW + 3600, tmp_path).endswith("(~60m)")
+    assert _run_format(None, NOW, tmp_path) == ""
+    assert _run_format({"schema": "other/v9", "sources": []}, NOW, tmp_path) == ""
+    assert (
+        _run_format({"schema": "credits-cache/v1", "sources": []}, NOW, tmp_path) == ""
+    )
 
 
 def test_tui_part_registers_prompt_footer_status_slot() -> None:
     tui = (PLUGIN_DIR / "tui.tsx").read_text(encoding="utf-8")
     assert '"prompt.footer.status"' in tui
-    assert "credits-status" in (PLUGIN_DIR / "package.json").read_text(encoding="utf-8")
+    # The slot registers unconditionally so a cache first written after
+    # startup still appears (no setup-time cache gate).
+    assert "if (!readCreditsText()) return" not in tui
+    package = json.loads((PLUGIN_DIR / "package.json").read_text(encoding="utf-8"))
+    assert "credits-status" in package["name"]
+    assert "@opencode/plugin" in package["dependencies"]
+    # TUI-only package: registered in cli.json, not opencode.json.
+    cli = json.loads(
+        (ROOT / "unix/home/.config/opencode/cli.json").read_text(encoding="utf-8")
+    )
+    assert "./plugins/credits-status" in cli["plugins"]
     config = json.loads(
         (ROOT / "unix/home/.config/opencode/opencode.json").read_text(encoding="utf-8")
     )
-    assert "./plugins/credits-status" in config["plugins"]
+    assert "./plugins/credits-status" not in config["plugins"]
