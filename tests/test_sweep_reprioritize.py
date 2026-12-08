@@ -1,0 +1,272 @@
+"""sweep:reprioritize briefs, headless runs and fail-open skips."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from tasks_py_loader import load_module
+
+reprioritize = load_module("sweep_reprioritize")
+
+PLAN_ID = "2026-12-08-test"
+
+
+class FakeRun:
+    """Stand-in for the module's run() seam."""
+
+    def __init__(self, handlers):
+        self.handlers = handlers
+        self.calls = []
+
+    def __call__(self, argv, cwd=None, timeout=None, input=None):
+        self.calls.append(list(argv))
+        for matcher, response in self.handlers:
+            if matcher(argv):
+                if isinstance(response, Exception):
+                    raise response
+                return response
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+def completed(code=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess([], code, stdout, stderr)
+
+
+def fake_which(names):
+    return lambda name: f"/fake/{name}" if name in names else None
+
+
+def stamp(monkeypatch):
+    monkeypatch.setattr(
+        reprioritize, "git_trees", lambda repo: {"unix/home/.agents": "tree"}
+    )
+    monkeypatch.setattr(reprioritize, "opencode_version", lambda: "opencode v9.9.9")
+
+
+def worktree_handler(root):
+    return (
+        lambda argv: argv[:2] == ["git", "worktree"],
+        completed(
+            stdout=(
+                f"worktree {root}\n"
+                "branch refs/heads/wt/toolchain-sweep\n"
+                f"HEAD {'a' * 40}\n"
+            )
+        ),
+    )
+
+
+def opencode_handler(response):
+    return (lambda argv: argv[:2] == ["/fake/opencode", "run"], response)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path / "repo"
+    plan = root / ".planning" / PLAN_ID
+    plan.mkdir(parents=True)
+    (plan / "task_plan.md").write_text(
+        "# Task Plan\n\n"
+        "### Phase 2: Build the tasks\n"
+        "- [ ] write files\n"
+        "- **Status:** in_progress\n\n"
+        "### Phase 3: Gates\n"
+        "- **Status:** pending\n"
+    )
+    return root
+
+
+def brief_argv(repo, *extra):
+    return ["--repo", str(repo), "--plan-id", PLAN_ID, "--no-anchor", *extra]
+
+
+def test_default_prints_both_briefs_and_writes_nothing(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            (
+                lambda argv: argv[:2] == ["/fake/gh", "pr"],
+                completed(
+                    stdout=json.dumps(
+                        [
+                            {
+                                "number": 680,
+                                "title": "fix filters",
+                                "headRefName": "wt/fix",
+                                "isDraft": False,
+                                "updatedAt": "2026-12-08",
+                            }
+                        ]
+                    )
+                ),
+            ),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"gh"}))
+    code = reprioritize.main(brief_argv(repo, "--egm-rev", "egm-test"))
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "harness_rev:" in out
+    assert "EGM reprioritization brief: egm-design (hostile)" in out
+    assert "egm-implementation-readiness" in out
+    assert "[V]" in out
+    assert "[S]" in out
+    assert "[U]" in out
+    assert "Research checked:" in out
+    assert "#680 fix filters" in out
+    assert "Phase 2: Build the tasks" in out
+    assert "[U] mission anchor skipped (--no-anchor)" in out
+    assert not (repo / ".planning" / PLAN_ID / "reviews").exists()
+
+
+def test_no_gh_degrades_to_u_notes(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    monkeypatch.setattr(reprioritize, "run", FakeRun([worktree_handler(repo)]))
+    monkeypatch.setattr(reprioritize, "which", fake_which(set()))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x")) == 0
+    out = capsys.readouterr().out
+    assert "[U] gh is not on PATH: open PRs unknown" in out
+
+
+def test_missing_task_plan_degrades(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    (repo / ".planning" / PLAN_ID / "task_plan.md").unlink()
+    monkeypatch.setattr(reprioritize, "run", FakeRun([worktree_handler(repo)]))
+    monkeypatch.setattr(reprioritize, "which", fake_which(set()))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x")) == 0
+    assert "[U] task_plan.md not found" in capsys.readouterr().out
+
+
+def test_run_writes_stamped_report(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            opencode_handler(completed(stdout="Reorder: python before jsts.\n")),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"opencode"}))
+    code = reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--run"))
+    assert code == 0
+    reports = list((repo / ".planning" / PLAN_ID / "reviews").glob("reprioritize-*.md"))
+    assert len(reports) == 1
+    text = reports[0].read_text()
+    assert "harness_rev:" in text
+    assert "Research checked:" in text
+    assert "Status: completed" in text
+    assert "Reorder: python before jsts." in text
+    assert "report written to" in capsys.readouterr().out
+
+
+def test_rate_limit_is_a_recorded_skip(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            opencode_handler(completed(1, stderr="429 Too Many Requests")),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"opencode"}))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--run")) == 0
+    report = next((repo / ".planning" / PLAN_ID / "reviews").glob("reprioritize-*.md"))
+    text = report.read_text()
+    assert "Status: skipped (rate-limited (429; free-tier daily limit))" in text
+    assert "429 Too Many Requests" in text
+    assert "skipped (rate-limited" in capsys.readouterr().out
+
+
+def test_model_missing_is_a_recorded_skip(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            opencode_handler(completed(1, stderr="unknown model opencode/nope#max")),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"opencode"}))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--run")) == 0
+    report = next((repo / ".planning" / PLAN_ID / "reviews").glob("reprioritize-*.md"))
+    assert "Status: skipped (model missing or unknown)" in report.read_text()
+
+
+def test_timeout_is_a_recorded_skip(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            opencode_handler(subprocess.TimeoutExpired(["opencode"], 900)),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"opencode"}))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--run")) == 0
+    report = next((repo / ".planning" / PLAN_ID / "reviews").glob("reprioritize-*.md"))
+    assert "Status: skipped (timeout after 900s)" in report.read_text()
+
+
+def test_single_readiness_critic(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    monkeypatch.setattr(reprioritize, "run", FakeRun([worktree_handler(repo)]))
+    monkeypatch.setattr(reprioritize, "which", fake_which(set()))
+    assert (
+        reprioritize.main(brief_argv(repo, "--egm-rev", "x", "--critics", "readiness"))
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "egm-implementation-readiness" in out
+    assert "egm-design (hostile)" not in out
+
+
+def test_run_requires_plan_id(repo, capsys, monkeypatch):
+    monkeypatch.delenv("PLAN_ID", raising=False)
+    code = reprioritize.main(["--repo", str(repo), "--run", "--no-anchor"])
+    assert code == 2
+    assert "--run needs --plan-id or PLAN_ID" in capsys.readouterr().err
+
+
+def test_json_brief_payload(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    monkeypatch.setattr(reprioritize, "run", FakeRun([worktree_handler(repo)]))
+    monkeypatch.setattr(reprioritize, "which", fake_which(set()))
+    code = reprioritize.main(brief_argv(repo, "--egm-rev", "egm-x", "--json"))
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema"] == "dotfiles-v2/sweep-reprioritize/1"
+    assert payload["stamp"]["egm_rev"] == "egm-x"
+    assert set(payload["briefs"]) == {"design", "readiness"}
+
+
+def test_harness_rev_changes_with_egm_revision(monkeypatch):
+    monkeypatch.setattr(reprioritize, "git_trees", lambda repo: {"a": "b"})
+    monkeypatch.setattr(reprioritize, "opencode_version", lambda: "v")
+    first, parts = reprioritize.harness_rev(Path("/tmp"), "egm-one")
+    second, _ = reprioritize.harness_rev(Path("/tmp"), "egm-two")
+    assert first != second
+    assert parts["egm_rev"] == "egm-one"
+
+
+def test_mission_anchor_reports_green(monkeypatch):
+    monkeypatch.setattr(reprioritize, "which", fake_which({"mise"}))
+    monkeypatch.setattr(
+        reprioritize,
+        "run",
+        FakeRun(
+            [
+                (
+                    lambda argv: argv[:2] == ["/fake/mise", "run"],
+                    completed(stdout="ready table"),
+                )
+            ]
+        ),
+    )
+    assert reprioritize.mission_anchor(Path("/tmp"), 10, True) == [
+        "[V] mission anchor green: ready:table --deep exited 0"
+    ]

@@ -20,6 +20,8 @@ them by hand:
 - `mise run sweep:check` validates the reports under
   `.planning/<PLAN_ID>/reports/`.
 - `mise run sweep:status` prints the family x report x outdated table.
+- `mise run sweep:reprioritize` builds EGM critic briefs from live state (and
+  with `--run` executes them headless).
 
 The family parameters live in `tasks/py/sweep_families.py`; do not copy them
 into prose that can drift.
@@ -190,6 +192,48 @@ claim) or `[U]` (runtime check still needed) and end with a
 `Research checked:` line naming every route and its status. Fix every
 CRITICAL, HIGH and MEDIUM finding, re-run the gates, and re-review the new
 head; bots do not re-review.
+
+## Reprioritization automation
+
+Reprioritize selectively, per the EGM protocol, never by blanket re-runs.
+
+### Trigger taxonomy
+
+Run `mise run sweep:reprioritize` before dispatching affected work when:
+
+- **(a)** a new owner instruction or requirement changes scope or order;
+- **(b)** a major issue appears: a repeated gate-failure pattern, a guest red
+  cell, or a dependency landing that changes the critical path;
+- **(c)** model/effort routing or a sandbox/isolation boundary changes;
+- **(d)** core `AGENTS.md` or the EGM rubric standard changes materially.
+
+Explicit non-triggers: routine single-PR tweaks, which the deterministic
+gates already cover.
+
+### How to run it
+
+- Default (`mise run sweep:reprioritize`) prints two critic briefs built from
+  live state: open PRs (`gh pr list`), worktrees, running phases from
+  `.planning/<PLAN_ID>/task_plan.md`, the hardware lane constraints, and the
+  `ready:table --deep` mission anchor. The lead dispatches the critics
+  supervised; that is the default path.
+- `--run` executes both critics headless through `opencode run` (pinned
+  `opencode/subq-savant-1.4-free#max` for design and
+  `opencode/muse-ember-1.1-free#max` for readiness), read-only prompts, and
+  writes `.planning/<PLAN_ID>/reviews/reprioritize-<UTCts>.md`.
+- Use `--critics readiness` for a small delta: at most two critics, one
+  readiness critic when the change is small.
+- The lead synthesizes the outputs; the resulting order **replaces** the
+  prior sequencing in `task_plan.md`.
+- **Cost guard:** headless runs respect the free-tier daily limits. A 429 or
+  a missing model is a recorded skip in the report, never a crash; fall back
+  to supervised dispatch.
+
+Every brief and report carries `harness_rev` (short sha over
+`unix/home/{.agents,.claude,.codex,.gemini,.config/mise/assets}` plus
+`opencode --version` and `egm_rev`), requires a `Research checked:` line, and
+instructs `[V]`/`[S]`/`[U]` tagging. `sweep:check` fails a
+`reprioritize-*.md` review missing the stamp or the research line.
 
 ## Review self-improvement loop
 
