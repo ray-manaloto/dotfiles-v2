@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 import types
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -76,7 +78,7 @@ if [ "$task" = container:up ]; then
   fi
 fi
 case "$task" in *:up) exit 0 ;; esac
-: > "$FAKE_DIR/started-$key"
+printf '%s\n' "$$" > "$FAKE_DIR/pid-tmp-$key" && mv -f "$FAKE_DIR/pid-tmp-$key" "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
   for _ in $(seq 1 200); do
     n=$(ls "$FAKE_DIR" | grep -c '^started-')
@@ -1629,12 +1631,65 @@ def test_ctr_mac_dockerignore_handles_leading_slash_and_ignores_all_wildcards(
     assert lk.last()["targets"]["ctr-mac"]["up_ran"] is False
 
 
+@contextmanager
+def _held_lock(lock: Path) -> Generator[None]:
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _run_with_lock_fd(lk: Env, lock_fd: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            "--root",
+            str(lk.root),
+            "--lock-fd",
+            str(lock_fd),
+        ],
+        env=lk.env,
+        capture_output=True,
+        text=True,
+        pass_fds=(lock_fd,),
+        check=False,
+    )
+
+
+def _popen_run(lk: Env, *extra: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(LOCKSTEP),
+            "run",
+            *extra,
+            "--root",
+            str(lk.root),
+        ],
+        env=lk.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
 def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
     assert lk.run("run").returncode == 0
     prior_run_id = lk.last()["run_id"]
     calls_before = len(lk.calls())
     state = lk.state / "dotfiles-v2/lockstep"
-    lock = state / "runner.lock"
     (state / "runner.json").write_text(
         json.dumps(
             {
@@ -1646,13 +1701,8 @@ def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
         ),
         encoding="utf-8",
     )
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with _held_lock(state / "runner.lock"):
         refused = lk.run("run")
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
     assert refused.returncode == 75
     for token in (
         "4242",
@@ -1672,95 +1722,36 @@ def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
 def test_forged_lock_fd_refused(lk: Env) -> None:
     state = lk.state / "dotfiles-v2/lockstep"
     state.mkdir(parents=True, exist_ok=True)
-    decoy = lk.tmp / "decoy.lock"
-    decoy_fd = os.open(decoy, os.O_RDWR | os.O_CREAT, 0o600)
+    decoy_fd = os.open(lk.tmp / "decoy.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(decoy_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        wrong_file = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                str(LOCKSTEP),
-                "run",
-                "--root",
-                str(lk.root),
-                "--lock-fd",
-                str(decoy_fd),
-            ],
-            env=lk.env,
-            capture_output=True,
-            text=True,
-            pass_fds=(decoy_fd,),
-            check=False,
-        )
+        wrong_file = _run_with_lock_fd(lk, decoy_fd)
     finally:
         os.close(decoy_fd)
-    assert wrong_file.returncode == 2
-    assert "invalid --lock-fd" in wrong_file.stderr
-    assert not lk.calls()
-
+    assert wrong_file.returncode == 2 and "invalid --lock-fd" in wrong_file.stderr
     lock = state / "runner.lock"
     unlocked_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        unlocked = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                str(LOCKSTEP),
-                "run",
-                "--root",
-                str(lk.root),
-                "--lock-fd",
-                str(unlocked_fd),
-            ],
-            env=lk.env,
-            capture_output=True,
-            text=True,
-            pass_fds=(unlocked_fd,),
-            check=False,
-        )
+        unlocked = _run_with_lock_fd(lk, unlocked_fd)
     finally:
         os.close(unlocked_fd)
-    assert unlocked.returncode == 2
-    assert "invalid --lock-fd" in unlocked.stderr
-    assert not lk.calls()
-
+    assert unlocked.returncode == 2 and "invalid --lock-fd" in unlocked.stderr
     holder_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     second_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(holder_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        wrong_open_desc = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                str(LOCKSTEP),
-                "run",
-                "--root",
-                str(lk.root),
-                "--lock-fd",
-                str(second_fd),
-            ],
-            env=lk.env,
-            capture_output=True,
-            text=True,
-            pass_fds=(second_fd,),
-            check=False,
-        )
+        wrong_desc = _run_with_lock_fd(lk, second_fd)
     finally:
         os.close(second_fd)
         os.close(holder_fd)
-    assert wrong_open_desc.returncode == 75
+    assert wrong_desc.returncode == 75
     assert not lk.calls()
 
 
 def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
     (lk.fake / "block").write_text("")
     try:
-        trig = lk.run("trigger", "--sha", "abc")
-        assert "started in the background" in trig.stdout
+        assert "started in the background" in lk.run("trigger", "--sha", "abc").stdout
         _wait_for(lk.fake / "started-pc")
         foreign = subprocess.run(
             [sys.executable, "-I", "-B", str(LOCKSTEP), "run", "--root", str(lk.root)],
@@ -1770,8 +1761,7 @@ def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
             check=False,
             timeout=5,
         )
-        assert foreign.returncode == 75, foreign.stderr
-        assert "--status" in foreign.stderr
+        assert foreign.returncode == 75 and "--status" in foreign.stderr
     finally:
         (lk.fake / "block").unlink(missing_ok=True)
     lk.idle()
@@ -1780,26 +1770,11 @@ def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
 
 def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
     (lk.fake / "block").write_text("")
-    fg = subprocess.Popen(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            str(LOCKSTEP),
-            "run",
-            "--root",
-            str(lk.root),
-        ],
-        env=lk.env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    fg = _popen_run(lk)
     try:
         _wait_for(lk.fake / "started-pc")
         trig = lk.run("trigger", "--sha", "newland")
-        assert trig.returncode == 0
-        assert "exactly one more will run" in trig.stdout, trig.stdout
+        assert trig.returncode == 0 and "exactly one more will run" in trig.stdout
         assert (lk.state / "dotfiles-v2/lockstep/dirty").exists()
         (lk.fake / "block").unlink()
         out, err = fg.communicate(timeout=30)
@@ -1811,14 +1786,15 @@ def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
             fg.wait(timeout=10)
     lk.idle()
     receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
-    triggers = [json.loads(p.read_text(encoding="utf-8"))["trigger"] for p in receipts]
-    assert triggers == ["manual", "land"], triggers
+    assert [json.loads(p.read_text(encoding="utf-8"))["trigger"] for p in receipts] == [
+        "manual",
+        "land",
+    ]
 
 
 def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
-    state = lk.state / "dotfiles-v2/lockstep"
-    state.mkdir(parents=True, exist_ok=True)
-    lock = state / "runner.lock"
+    lock = lk.state / "dotfiles-v2/lockstep/runner.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
     fd: int | None = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     waiter: subprocess.Popen[str] | None = None
     seen_err = ""
@@ -1833,39 +1809,18 @@ def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
     try:
         assert fd is not None
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        waiter = subprocess.Popen(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                str(LOCKSTEP),
-                "run",
-                "--wait",
-                "--root",
-                str(lk.root),
-            ],
-            env=lk.env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        waiter = _popen_run(lk, "--wait")
         assert waiter.stderr is not None
         deadline = time.monotonic() + 15.0
         while "waiting for active lock-step sync" not in seen_err:
             remaining = deadline - time.monotonic()
-            assert remaining > 0, (
-                f"timed out waiting for stderr diagnostic; got {seen_err!r}"
-            )
-            ready_fds, _, _ = select.select(
-                [waiter.stderr], [], [], min(0.5, remaining)
-            )
-            if ready_fds:
+            assert remaining > 0, f"timed out waiting for diagnostic; got {seen_err!r}"
+            if select.select([waiter.stderr], [], [], min(0.5, remaining))[0]:
                 line = waiter.stderr.readline()
                 if not line:
                     break
                 seen_err += line
-        assert "waiting for active lock-step sync" in seen_err, seen_err
-        assert waiter.poll() is None
+        assert "waiting for active lock-step sync" in seen_err and waiter.poll() is None
         release_lock()
         out, rest_err = waiter.communicate(timeout=30)
         assert waiter.returncode == 0, out + seen_err + rest_err
@@ -1885,7 +1840,6 @@ def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
     assert lk.run("run").returncode == 0
     assert "RUNNING:" not in lk.run("status").stdout
     state = lk.state / "dotfiles-v2/lockstep"
-    lock = state / "runner.lock"
     (state / "runner.json").write_text(
         json.dumps(
             {
@@ -1897,13 +1851,8 @@ def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
         ),
         encoding="utf-8",
     )
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with _held_lock(state / "runner.lock"):
         live = lk.run("status").stdout
-    finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
     assert "RUNNING:" in live
     for token in ("99999", "cafe12345678", "20261207T191122", "manual"):
         assert token in live
@@ -1921,24 +1870,19 @@ def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:
         meta = lk.state / "dotfiles-v2/lockstep/runner.json"
         _wait_for(meta)
         child_pid = int(json.loads(meta.read_text(encoding="utf-8"))["pid"])
-        # runner.json holds the child `run` PID while leaves execute; trace its parent `cmd_runner` PID.
-        ppid_out = subprocess.check_output(
-            ["ps", "-o", "ppid=", "-p", str(child_pid)], text=True
-        ).strip()
-        runner_pid = int(ppid_out)
+        runner_pid = int(
+            subprocess.check_output(
+                ["ps", "-o", "ppid=", "-p", str(child_pid)], text=True
+            ).strip()
+        )
         os.kill(runner_pid, signal.SIGTERM)
-        lock = lk.state / "dotfiles-v2/lockstep/runner.lock"
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
-            fd = os.open(lock, os.O_RDWR)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
+                with _held_lock(lk.state / "dotfiles-v2/lockstep/runner.lock"):
+                    break
             except BlockingIOError:
-                pass
-            finally:
-                os.close(fd)
-            time.sleep(0.05)
+                time.sleep(0.05)
         else:
             raise AssertionError("runner.lock stayed held after SIGTERM to cmd_runner")
         assert not meta.exists()
@@ -1956,10 +1900,8 @@ def test_stop_leaf_groups_waits_escalates_and_reaps_stubborn_group(
         [
             sys.executable,
             "-c",
-            "import pathlib, signal, sys, time\n"
-            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-            "pathlib.Path(sys.argv[1]).touch()\n"
-            "while True: time.sleep(1)\n",
+            "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
             str(ready),
         ],
         start_new_session=True,
@@ -1981,8 +1923,7 @@ def test_release_run_lock_retries_past_transient_shared_lock(
 ) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     mod = _load_lockstep()
-    state = mod.state_dir()
-    lock = state / "runner.lock"
+    lock = mod.state_dir() / "runner.lock"
     owned_fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(owned_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     dirty_calls = 0
@@ -2021,8 +1962,7 @@ def test_release_run_lock_retries_past_transient_shared_lock(
         if probe_timer is not None:
             probe_timer.join(timeout=5)
         release_probe()
-    assert spawned == [(tmp_path / "root", "main")]
-    assert dirty_calls >= 3
+    assert spawned == [(tmp_path / "root", "main")] and dirty_calls >= 3
 
 
 def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
@@ -2032,20 +1972,15 @@ def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
 
     mod = _load_lockstep()
     monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
-    ready = tmp_path / "descendant.ready"
-    pid_file = tmp_path / "descendant.pid"
+    ready, pid_file = tmp_path / "desc.ready", tmp_path / "desc.pid"
     leader = subprocess.Popen(
         [
             sys.executable,
             "-c",
             "import pathlib, subprocess, sys, time\n"
-            "child = subprocess.Popen([\n"
-            "    sys.executable, '-c',\n"
-            "    'import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '+\n"
-            "    'pathlib.Path(sys.argv[1]).touch(); time.sleep(60)',\n"
-            "    sys.argv[1],\n"
-            "])\n"
-            "pathlib.Path(sys.argv[2]).write_text(str(child.pid))\n"
+            "c = subprocess.Popen([sys.executable, '-c', 'import pathlib, signal, sys, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path(sys.argv[1]).touch(); time.sleep(60)', sys.argv[1]])\n"
+            "pathlib.Path(sys.argv[2]).write_text(str(c.pid))\n"
             "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.02)\n",
             str(ready),
             str(pid_file),
@@ -2053,8 +1988,7 @@ def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
         start_new_session=True,
     )
     try:
-        assert leader.wait(timeout=5) == 0
-        assert leader.poll() == 0
+        assert leader.wait(timeout=5) == 0 and leader.poll() == 0
         _wait_for(ready)
         os.killpg(leader.pid, 0)
         mod._stop_leaf_groups([leader])
@@ -2064,3 +1998,74 @@ def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
         if pid_file.exists():
             with contextlib.suppress(OSError, ValueError):
                 os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
+
+
+def test_sigterm_during_collect_stops_active_leaf_before_releasing_lock(
+    lk: Env,
+) -> None:
+    import signal
+
+    (lk.fake / "block").write_text("")
+    fg = _popen_run(lk, "--targets", "pc")
+    leaf_pid: int | None = None
+    try:
+        started = lk.fake / "started-pc"
+        _wait_for(started)
+        leaf_pid = int(started.read_text(encoding="utf-8").strip())
+        time.sleep(0.15)
+        os.kill(leaf_pid, 0)
+        fg.send_signal(signal.SIGTERM)
+        fg.communicate(timeout=15)
+        assert fg.returncode == 143
+        with _held_lock(lk.state / "dotfiles-v2/lockstep/runner.lock"):
+            pass
+        with pytest.raises(ProcessLookupError):
+            os.kill(leaf_pid, 0)
+    finally:
+        (lk.fake / "block").unlink(missing_ok=True)
+        if fg.poll() is None:
+            fg.kill()
+            fg.communicate(timeout=5)
+        if leaf_pid is not None:
+            with contextlib.suppress(OSError):
+                os.kill(leaf_pid, signal.SIGKILL)
+
+
+def test_stop_leaf_groups_defers_rather_than_drops_sigterm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
+    ready = tmp_path / "leaf.ready"
+    leaf = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "pathlib.Path(sys.argv[1]).touch(); time.sleep(60)",
+            str(ready),
+        ],
+        start_new_session=True,
+    )
+    received: list[int] = []
+    prev = signal.getsignal(signal.SIGTERM)
+    timer: threading.Timer | None = None
+    try:
+        _wait_for(ready)
+        signal.signal(signal.SIGTERM, lambda signum, _frame: received.append(signum))
+        timer = threading.Timer(0.05, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        timer.start()
+        mod._stop_leaf_groups([leaf])
+        deadline = time.monotonic() + 1.0
+        while not received and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert received == [signal.SIGTERM]
+    finally:
+        if timer is not None:
+            timer.join(timeout=5)
+        signal.signal(signal.SIGTERM, prev)
+        if leaf.poll() is None:
+            leaf.kill()
+            leaf.wait(timeout=5)

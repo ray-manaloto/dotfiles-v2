@@ -1141,7 +1141,7 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
     ]
     if not targets:
         return
-    prev = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     try:
         for proc in targets:
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -1165,7 +1165,7 @@ def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
                 while time.monotonic() < kill_deadline and _pgid_alive(proc.pid):
                     time.sleep(0.02)
     finally:
-        signal.signal(signal.SIGTERM, prev)
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
 def _release_run_lock(owned_fd: int, root: Path, ref: str) -> None:
@@ -1203,195 +1203,199 @@ def cmd_run(args: argparse.Namespace) -> int:
     if lock_rc != 0:
         return lock_rc
     try:
-        started = time.time_ns()
-        sha = git(root, "rev-parse", f"origin/{ref}")
-        if args.sha and sha and sha != args.sha:
-            # The sha main CI verified is no longer the tip (a newer land moved it while this run queued): sync
-            # nothing and let the runner gate the new tip.
-            sys.stderr.write(
-                f"sync:all: origin/{ref} moved {args.sha[:12]} -> {sha[:12]} after CI was verified; not syncing\n"
-            )
-            return EX_MOVED
-        _write_runner_meta(sha or "unknown", started, args.trigger)
-        signal.signal(
-            signal.SIGTERM, lambda *_: sys.exit(143)
-        )  # run the finally that stops the leaves
-        run_id = f"{started}-{(sha or 'unknown')[:12]}"
-        if not sha:
-            receipt = make_receipt(
-                run_id,
-                "unknown",
-                ref,
-                args.trigger,
-                started,
-                {},
-                args.gate,
-                error=f"cannot resolve origin/{ref} in {root}",
-                ci_gate=args.ci_gate,
-            )
-            publish_receipt(receipt)
-            die(receipt["error"])
-        held, _ = held_targets()
-        discovery_error = ""
-        if not explicit and "pc" not in held:
-            # Project guests live on pc: a pc hold holds them too, so there is nothing to discover then.
-            found, discovery_error = discover_proj()
-            wanted += found
-        wanted = list(dict.fromkeys(wanted))
-
-        def hold_reason(name: str) -> str | None:
-            return held.get(name) or (held.get("pc") if is_proj(name) else None)
-
-        pin = pin_fingerprint(root, sha)
-        recorded = read_json(state_dir() / "targets.json") or {}
-        run_dir = state_dir() / "runs" / run_id
-        run_dir.mkdir(parents=True)
-
-        results: dict[str, dict] = {}
-        procs: dict[str, subprocess.Popen] = {}
-        undrained: list[subprocess.Popen] = []
-
-        def spawn(name: str, sha_arg: str, retry: bool = False) -> subprocess.Popen:
-            before = (recorded.get(name) or {}).get("pin")
-            needs_up = (
-                bool(before) and before != pin and not retry
-            )  # `up` already ran once
-            proc = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-I",
-                    "-B",
-                    str(HERE),
-                    "target",
-                    "--name",
-                    name,
-                    "--root",
-                    str(root),
-                    "--ref",
-                    ref,
-                    "--run-dir",
-                    str(run_dir),
-                    "--pin",
-                    pin,
-                    "--sha",
-                    (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
-                    *(["--needs-up"] if needs_up else []),
-                    *(
-                        ["--build-slot"]
-                        if name == "ctr-mac" and args.gate == "slot"
-                        else []
-                    ),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            undrained.append(proc)
-            return proc
-
-        def collect(name: str, proc: subprocess.Popen) -> dict:
-            try:
-                _, err = proc.communicate()
-                if _pgid_alive(proc.pid):
-                    _stop_leaf_groups([proc])
-            finally:
-                if proc in undrained:
-                    undrained.remove(proc)
-            res = read_json(run_dir / f"{name}.json")
-            if res is None:  # fail closed: a leaf that left no result failed
-                res = {
-                    "status": "failed",
-                    "rc": proc.returncode or EX_LEAF_LOST,
-                    "pin": pin,
-                    "started": ns_stamp(started),
-                    "finished": ns_stamp(),
-                    "steps": [],
-                    "log": str(run_dir / f"{name}.log"),
-                    "error": (err or "leaf produced no result")[-500:],
-                }
-            return res
-
-        try:
-            for name in wanted:
-                reason = hold_reason(name)
-                if reason is not None:
-                    results[name] = {
-                        "status": "held",
-                        "rc": None,
-                        "reason": reason,
-                        "pin": pin,
-                        "started": ns_stamp(),
-                        "finished": ns_stamp(),
-                    }
-                    continue
-                procs[name] = spawn(name, args.sha)
-            for name, proc in procs.items():
-                results[name] = collect(name, proc)
-            # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
-            # retried once at the re-resolved tip; any other failure is real and is never retried.
-            failed = [
-                n
-                for n, r in results.items()
-                if r["status"] == "failed" and drift_only(r)
-            ]
-            if failed:
-                git(root, "fetch", "origin", ref)
-                tip = git(root, "rev-parse", f"origin/{ref}")
-                # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
-                # re-dirty marker below makes the runner gate and sync it.
-                if (
-                    tip
-                    and tip != sha
-                    and (not args.sha or ci_state(root, tip, ref)[0] == "success")
-                ):
-                    for n in (
-                        failed
-                    ):  # keep the first attempt's output; the leaf rewrites <name>.log
-                        old_log = Path(results[n]["log"])
-                        old_log.replace(old_log.with_suffix(".first.log"))
-                        (run_dir / f"{n}.json").unlink(missing_ok=True)
-                    retry = {n: spawn(n, tip, retry=True) for n in failed}
-                    procs.update(retry)
-                    for name, proc in retry.items():
-                        res = collect(name, proc)
-                        res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
-                        results[name] = res
-        finally:
-            _stop_leaf_groups(undrained)
-        ordered = {name: results[name] for name in wanted if name in results}
-        # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
-        # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
-        # HEADs are not probed. A moved origin tip only re-dirties the marker, so the runner CI-gates and syncs it next.
-        synced_sha = ""
-        if args.sha:
-            origin_tip = git(root, "rev-parse", f"origin/{ref}")
-            head_tip = git(root, "rev-parse", "HEAD")
-            if head_tip and head_tip != sha:
-                synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
-            if origin_tip and origin_tip != sha:
-                tmp = state_dir() / f".dirty.{os.getpid()}"
-                tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
-                os.replace(tmp, dirty_path())
-        receipt = make_receipt(
-            run_id,
-            sha,
-            ref,
-            args.trigger,
-            started,
-            ordered,
-            args.gate,
-            error=discovery_error,
-            ci_gate=args.ci_gate,
-            synced_sha=synced_sha,
-        )
-        publish_receipt(receipt)
-        print_summary(receipt, run_dir)
-        return 1 if receipt["status"] == "failed" else 0
+        return _cmd_run_locked(args, root, ref, explicit, wanted)
     finally:
         if owned_fd is not None:
             _release_run_lock(owned_fd, root, ref)
+
+
+def _cmd_run_locked(
+    args: argparse.Namespace,
+    root: Path,
+    ref: str,
+    explicit: bool,
+    wanted: list[str],
+) -> int:
+    started = time.time_ns()
+    sha = git(root, "rev-parse", f"origin/{ref}")
+    if args.sha and sha and sha != args.sha:
+        # The sha main CI verified is no longer the tip (a newer land moved it while this run queued): sync
+        # nothing and let the runner gate the new tip.
+        sys.stderr.write(
+            f"sync:all: origin/{ref} moved {args.sha[:12]} -> {sha[:12]} after CI was verified; not syncing\n"
+        )
+        return EX_MOVED
+    _write_runner_meta(sha or "unknown", started, args.trigger)
+    signal.signal(
+        signal.SIGTERM, lambda *_: sys.exit(143)
+    )  # run the finally that stops the leaves
+    run_id = f"{started}-{(sha or 'unknown')[:12]}"
+    if not sha:
+        receipt = make_receipt(
+            run_id,
+            "unknown",
+            ref,
+            args.trigger,
+            started,
+            {},
+            args.gate,
+            error=f"cannot resolve origin/{ref} in {root}",
+            ci_gate=args.ci_gate,
+        )
+        publish_receipt(receipt)
+        die(receipt["error"])
+    held, _ = held_targets()
+    discovery_error = ""
+    if not explicit and "pc" not in held:
+        # Project guests live on pc: a pc hold holds them too, so there is nothing to discover then.
+        found, discovery_error = discover_proj()
+        wanted += found
+    wanted = list(dict.fromkeys(wanted))
+
+    def hold_reason(name: str) -> str | None:
+        return held.get(name) or (held.get("pc") if is_proj(name) else None)
+
+    pin = pin_fingerprint(root, sha)
+    recorded = read_json(state_dir() / "targets.json") or {}
+    run_dir = state_dir() / "runs" / run_id
+    run_dir.mkdir(parents=True)
+
+    results: dict[str, dict] = {}
+    procs: dict[str, subprocess.Popen] = {}
+    undrained: list[subprocess.Popen] = []
+
+    def spawn(name: str, sha_arg: str, retry: bool = False) -> subprocess.Popen:
+        before = (recorded.get(name) or {}).get("pin")
+        needs_up = bool(before) and before != pin and not retry  # `up` already ran once
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(HERE),
+                "target",
+                "--name",
+                name,
+                "--root",
+                str(root),
+                "--ref",
+                ref,
+                "--run-dir",
+                str(run_dir),
+                "--pin",
+                pin,
+                "--sha",
+                (sha_arg or sha) if name in {"ctr-mac", "ctr-pc"} else sha_arg,
+                *(["--needs-up"] if needs_up else []),
+                *(
+                    ["--build-slot"]
+                    if name == "ctr-mac" and args.gate == "slot"
+                    else []
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        undrained.append(proc)
+        return proc
+
+    def collect(name: str, proc: subprocess.Popen) -> dict:
+        _, err = proc.communicate()
+        if _pgid_alive(proc.pid):
+            _stop_leaf_groups([proc])
+        if proc in undrained:
+            undrained.remove(proc)
+        res = read_json(run_dir / f"{name}.json")
+        if res is None:  # fail closed: a leaf that left no result failed
+            res = {
+                "status": "failed",
+                "rc": proc.returncode or EX_LEAF_LOST,
+                "pin": pin,
+                "started": ns_stamp(started),
+                "finished": ns_stamp(),
+                "steps": [],
+                "log": str(run_dir / f"{name}.log"),
+                "error": (err or "leaf produced no result")[-500:],
+            }
+        return res
+
+    try:
+        for name in wanted:
+            reason = hold_reason(name)
+            if reason is not None:
+                results[name] = {
+                    "status": "held",
+                    "rc": None,
+                    "reason": reason,
+                    "pin": pin,
+                    "started": ns_stamp(),
+                    "finished": ns_stamp(),
+                }
+                continue
+            procs[name] = spawn(name, args.sha)
+        for name, proc in procs.items():
+            results[name] = collect(name, proc)
+        # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
+        # retried once at the re-resolved tip; any other failure is real and is never retried.
+        failed = [
+            n for n, r in results.items() if r["status"] == "failed" and drift_only(r)
+        ]
+        if failed:
+            git(root, "fetch", "origin", ref)
+            tip = git(root, "rev-parse", f"origin/{ref}")
+            # A sha-pinned (CI-verified) run only follows the new tip once CI verified it; otherwise the
+            # re-dirty marker below makes the runner gate and sync it.
+            if (
+                tip
+                and tip != sha
+                and (not args.sha or ci_state(root, tip, ref)[0] == "success")
+            ):
+                for n in (
+                    failed
+                ):  # keep the first attempt's output; the leaf rewrites <name>.log
+                    old_log = Path(results[n]["log"])
+                    old_log.replace(old_log.with_suffix(".first.log"))
+                    (run_dir / f"{n}.json").unlink(missing_ok=True)
+                retry = {n: spawn(n, tip, retry=True) for n in failed}
+                procs.update(retry)
+                for name, proc in retry.items():
+                    res = collect(name, proc)
+                    res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
+                    results[name] = res
+    finally:
+        _stop_leaf_groups(undrained)
+    ordered = {name: results[name] for name in wanted if name in results}
+    # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
+    # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
+    # HEADs are not probed. A moved origin tip only re-dirties the marker, so the runner CI-gates and syncs it next.
+    synced_sha = ""
+    if args.sha:
+        origin_tip = git(root, "rev-parse", f"origin/{ref}")
+        head_tip = git(root, "rev-parse", "HEAD")
+        if head_tip and head_tip != sha:
+            synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
+        if origin_tip and origin_tip != sha:
+            tmp = state_dir() / f".dirty.{os.getpid()}"
+            tmp.write_text(f"{time.time_ns()} unverified\n", encoding="utf-8")
+            os.replace(tmp, dirty_path())
+    receipt = make_receipt(
+        run_id,
+        sha,
+        ref,
+        args.trigger,
+        started,
+        ordered,
+        args.gate,
+        error=discovery_error,
+        ci_gate=args.ci_gate,
+        synced_sha=synced_sha,
+    )
+    publish_receipt(receipt)
+    print_summary(receipt, run_dir)
+    return 1 if receipt["status"] == "failed" else 0
 
 
 # --- main CI gate ----------------------------------------------------------------------------------------
