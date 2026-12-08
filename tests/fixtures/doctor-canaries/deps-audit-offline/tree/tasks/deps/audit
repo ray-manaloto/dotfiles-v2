@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Known-bad canary task: shadows the real deps:audit in this fixture tree.
+echo "deps-audit-offline canary: forced audit failure" >&2
+exit 1

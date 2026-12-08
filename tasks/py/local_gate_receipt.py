@@ -372,8 +372,37 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
                 sys.exit(
                     "The full pytest run did not qualify this commit. No local gates receipt issued."
                 )
+            # Route through the D138 severity gate (same semantics as CI and
+            # the gh-doctor pre-push hook): only a fail at ledger level fail
+            # blocks local shipping; warn-level fails are advisory summaries.
+            doctor_json = Path(tmp) / "doctor.json"
+            with doctor_json.open("wb") as fh:
+                subprocess.run(
+                    ["mise", "doctor", "project", "--json"],
+                    env={**env, "DOTFILES_DOCTOR_SCOPE": "repo"},
+                    stdout=fh,
+                    close_fds=False,
+                    check=False,
+                    cwd=repo_root,
+                )
+            # Gate + ledger resolve beside this script (the caller checkout is
+            # cwd, but the gate ships with the trusted task copy).
+            script_root = Path(__file__).resolve().parents[2]
             subprocess.run(
-                ["mise", "doctor", "project"],
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(Path(__file__).resolve().parent / "doctor_gate.py"),
+                    "--json",
+                    str(doctor_json),
+                    "--ledger",
+                    str(
+                        script_root
+                        / "unix/home/.config/mise/assets/doctor-severity.json"
+                    ),
+                    "--retry-errors",
+                ],
                 env={**env, "DOTFILES_DOCTOR_SCOPE": "repo"},
                 close_fds=False,
                 check=True,

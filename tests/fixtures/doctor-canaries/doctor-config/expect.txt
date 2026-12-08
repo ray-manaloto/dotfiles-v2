@@ -1,0 +1,1 @@
+doctor-config: 'bogus-unledgered' declared in mise.toml has no severity-ledger entry

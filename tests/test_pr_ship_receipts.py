@@ -440,9 +440,18 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
         "esac\n"
     )
     doctor = tools / "mise"
+    # Fake doctor: honour the scope, and on --json emit a report whose single
+    # check is fail-ledgered in the real severity ledger (decisions-log), so
+    # the D138 gate blocks exactly when DOCTOR_RESULT=fail.
     doctor.write_text(
         '#!/bin/sh\nprintf "%s\\n" "$PWD" >> "$DOCTOR_CWD_LOG"\n'
-        'test "$DOTFILES_DOCTOR_SCOPE" = repo && test "$DOCTOR_RESULT" = pass\n'
+        'test "$DOTFILES_DOCTOR_SCOPE" = repo || exit 1\n'
+        'case " $* " in\n'
+        '  *" --json "*)\n'
+        '    if [ "$DOCTOR_RESULT" = pass ]; then s=pass; else s=fail; fi\n'
+        '    printf \'{"errors":[],"checks":[{"name":"decisions-log","status":"%s"}]}\\n\' "$s"\n'
+        "    ;;\n"
+        "esac\n"
     )
     for tool in (hk, doctor):
         tool.chmod(0o755)

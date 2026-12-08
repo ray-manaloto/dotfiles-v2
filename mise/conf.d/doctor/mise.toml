@@ -1,0 +1,13 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# Declarative command-only doctor checks (D138 hybrid): fragments under
+# mise/conf.d/<topic>/mise.toml load as project config, so a check that is a
+# single command lives here instead of in the root mise.toml. Logic-heavy
+# checks stay in tasks/py/ (doctor_checks.py or a doctor_families/ family).
+# Every check declared here still needs a doctor-severity.json ledger entry;
+# the doctor-config meta-check scans this directory too.
+
+[doctor.checks.deps-audit-offline]
+description = "deps:audit --offline exits 0 on the real repo (offline dependency audit)"
+timeout = "120s"
+run = "mise run deps:audit --offline"
+hint = "Run `mise run deps:audit --offline` and fix the named finding. Details: `mise run doctor:explain deps-audit-offline`."

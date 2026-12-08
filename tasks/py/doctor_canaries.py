@@ -29,7 +29,17 @@ TIMEOUT_SECONDS = 60
 
 
 def registered_checks(repo: Path) -> dict[str, str]:
-    return checks_from(tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8")))
+    """Root mise.toml checks plus declarative mise/conf.d/** fragments (D138).
+
+    A check declared only in a conf.d fragment (e.g. deps-audit-offline) must
+    enter the ratchet exactly like a root check: canary fixture or nothing.
+    """
+    checks = checks_from(
+        tomllib.loads((repo / "mise.toml").read_text(encoding="utf-8"))
+    )
+    for fragment in sorted((repo / "mise" / "conf.d").rglob("*.toml")):
+        checks.update(checks_from(tomllib.loads(fragment.read_text(encoding="utf-8"))))
+    return checks
 
 
 def main_checks(repo: Path) -> set[str] | None:

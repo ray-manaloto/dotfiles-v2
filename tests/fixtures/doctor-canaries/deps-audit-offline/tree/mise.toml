@@ -1,0 +1,9 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# Known-bad fixture: this tree's deps:audit task always fails, so the
+# registered `mise run deps:audit --offline` command must fail here.
+
+[settings]
+experimental = true
+
+[task_config]
+includes = ["tasks"]

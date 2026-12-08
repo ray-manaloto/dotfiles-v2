@@ -29,12 +29,38 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import cmp_to_key
 from pathlib import Path, PurePosixPath
 from pprint import pformat
 from types import ModuleType
 from typing import Any
+
+# Logic-heavy doctor families live in the doctor_families/ registry (D138);
+# this module stays the CLI/dispatch and per-check wrapper home so existing
+# subcommands, hk steps and test imports keep working unchanged. The -I
+# bootstrap below is the isolated-import contract for the sibling package.
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+try:
+    from doctor_families import pin_parity as _pin_parity_family
+    from doctor_families import run_family
+except ImportError:  # fmt: skip
+    # Fixture trees copy this file alone (tests/test_pr_land.py,
+    # test_gates cached-gate sandbox): every non-family subcommand must
+    # still import and run; only family checks fail, loudly, when called.
+    _pin_parity_family = None  # type: ignore[assignment]
+    run_family = None  # type: ignore[assignment]
+
+
+def _family_run(name: str, repo_root: Path):
+    if run_family is None:
+        raise ModuleNotFoundError(
+            f"doctor family {name!r} unavailable: doctor_families package is"
+            " missing beside doctor_checks.py (partial fixture copy)"
+        )
+    return run_family(name, repo_root)
 
 
 def _mise_config_files() -> ModuleType:
@@ -230,6 +256,133 @@ def _normalize_registry_entries(
                 reg_map.setdefault(backend_norm, (short, backends))
             short_to_backends.setdefault(short.lower(), backends)
     return reg_map, short_to_backends
+
+
+DOCTOR_SEVERITY_REL = Path("unix/home/.config/mise/assets/doctor-severity.json")
+
+
+def doctor_check_sources(repo_root: Path) -> dict[str, list[str]]:
+    """Map every declared `[doctor.checks.<name>]` to the repo files declaring it.
+
+    Scans the root mise.toml, project `mise/conf.d/**` fragments, and the global
+    config files kept in this repo (live `~/.config/mise` is the same tree applied).
+    """
+    candidates: list[Path] = [repo_root / "mise.toml"]
+    candidates += sorted((repo_root / "mise" / "conf.d").rglob("*.toml"))
+    mise_dir = repo_root / "unix/home/.config/mise"
+    if mise_dir.is_dir():
+        candidates += sorted(mise_dir.glob("config*.toml"))
+        candidates += sorted((mise_dir / "conf.d").rglob("*.toml"))
+    found: dict[str, list[str]] = {}
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:  # fmt: skip
+            # Fail closed: a check declared in an unreadable/invalid config
+            # must not be invisible to the completeness meta-check.
+            rel = path.relative_to(repo_root).as_posix()
+            raise ValueError(f"doctor-config: cannot read {rel}: {exc}") from exc
+        checks = data.get("doctor", {}).get("checks", {})
+        if not isinstance(checks, dict):
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        for name in checks:
+            found.setdefault(str(name), []).append(rel)
+    return found
+
+
+def _ledger_expiry_errors(
+    owner: str, entry: object, today: date, *, check_level: bool = True
+) -> list[str]:
+    """Validate one ledger entry's level/expiry/d_id; `owner` prefixes messages."""
+    errors: list[str] = []
+    if not isinstance(entry, dict):
+        return [f"doctor-config: {owner}: entry must be an object"]
+    level = entry.get("level")
+    if check_level and level not in ("warn", "fail"):
+        errors.append(f"doctor-config: {owner}: level {level!r} is not warn or fail")
+    expiry = entry.get("expiry")
+    try:
+        expiry_date = datetime.strptime(str(expiry), "%Y-%m-%d").date()
+    except TypeError, ValueError:
+        errors.append(f"doctor-config: {owner}: expiry {expiry!r} is not YYYY-MM-DD")
+    else:
+        if expiry_date < today:
+            errors.append(
+                f"doctor-config: {owner}: expiry {expiry} is past; renew the ledger"
+                " entry (level reconsidered under the warn->fail staging in D138)"
+            )
+    d_id = entry.get("d_id")
+    if not isinstance(d_id, str) or not re.fullmatch(r"D[0-9]+", d_id):
+        errors.append(f"doctor-config: {owner}: d_id {d_id!r} is not a D<id>")
+    return errors
+
+
+def check_doctor_config(repo_root: Path, today: date | None = None) -> list[str]:
+    """Meta-check (D138): every declared doctor check has a severity-ledger entry.
+
+    The ledger (`doctor-severity.json`) maps check name -> {level, expiry, d_id};
+    the PR gate blocks only `status == "fail"` on `level == "fail"` entries, so the
+    ledger is the severity authority (description prose is never parsed for it).
+    Bypass entries are the only sanctioned way to silence a wedged check: they need
+    a reason, a D-id, a future expiry and `approved_by: "owner"`, and the gate
+    prints them loudly. `today` is injectable for tests.
+    """
+    if today is None:
+        today = datetime.now(UTC).date()
+    ledger_path = repo_root / DOCTOR_SEVERITY_REL
+    if not ledger_path.is_file():
+        return [f"doctor-config: missing severity ledger {DOCTOR_SEVERITY_REL}"]
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:  # fmt: skip
+        return [f"doctor-config: cannot parse {DOCTOR_SEVERITY_REL}: {exc}"]
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("checks"), dict):
+        return ["doctor-config: ledger needs a top-level checks object"]
+    entries = ledger["checks"]
+    errors: list[str] = []
+    try:
+        declared = doctor_check_sources(repo_root)
+    except ValueError as exc:
+        return [str(exc)]
+    for name in sorted(set(declared) - set(entries)):
+        where = ", ".join(declared[name])
+        errors.append(
+            f"doctor-config: {name!r} declared in {where} has no severity-ledger"
+            " entry; add {level, expiry, d_id} (new checks start warn, D138)"
+        )
+    for name in sorted(set(entries) - set(declared)):
+        errors.append(
+            f"doctor-config: ledger entry {name!r} names no declared"
+            " [doctor.checks.*]; remove it or declare the check"
+        )
+    for name in sorted(entries):
+        errors.extend(_ledger_expiry_errors(name, entries[name], today))
+    bypass = ledger.get("bypass", {})
+    if not isinstance(bypass, dict):
+        errors.append("doctor-config: bypass must be an object")
+    else:
+        for name in sorted(bypass):
+            entry = bypass[name]
+            errors.extend(
+                _ledger_expiry_errors(f"bypass {name}", entry, today, check_level=False)
+            )
+            if name not in declared:
+                errors.append(f"doctor-config: bypass {name!r} names no declared check")
+            if not isinstance(entry, dict):
+                continue
+            if not str(entry.get("reason") or "").strip():
+                errors.append(
+                    f"doctor-config: bypass {name!r} needs a non-empty reason"
+                )
+            if entry.get("approved_by") != "owner":
+                errors.append(
+                    f'doctor-config: bypass {name!r} needs approved_by "owner"'
+                    " (a bypass is an owner decision, never silent)"
+                )
+    return errors
 
 
 def check_mise_lock_integrity(repo_root: Path) -> list[str]:
@@ -3002,49 +3155,16 @@ def check_roadmap_drift(repo_root: Path) -> tuple[list[str], str]:
     return warnings, f"no ROADMAP.md Remaining: entry names a path on {ref}"
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" "))
+def check_mise_version_parity(repo_root: Path) -> list[str]:
+    """Delegate to the pin-parity doctor family (D138); behavior unchanged."""
+    return _family_run("mise-version-parity", repo_root).errors
 
 
-def _mise_action_with_version(lines: list[str], uses_idx: int) -> str | None:
-    """Return `with.version` of the workflow step whose `uses:` is on `uses_idx`.
-
-    Keys of a step mapping may come in any order, so this reads the whole step
-    block and only accepts `version:` directly under that step's `with:`.
-    """
-    start = uses_idx
-    while start >= 0 and not re.match(r"^\s*-\s", lines[start]):
-        start -= 1
-    if start < 0:
-        return None
-    item = re.match(r"^(\s*)-\s+", lines[start])
-    assert item is not None
-    item_indent, key_indent = len(item.group(1)), item.end()
-    end = start + 1
-    while end < len(lines) and (
-        not lines[end].strip() or _indent(lines[end]) > item_indent
-    ):
-        end += 1
-    block = lines[start:end]
-    for i, row in enumerate(block):
-        row_key = row[key_indent:] if i else row[item.end() :]
-        if (i and _indent(row) != key_indent) or not re.match(
-            r"with:\s*(?:#.*)?$", row_key
-        ):
-            continue
-        child_indent = None
-        for child in block[i + 1 :]:
-            if not child.strip():
-                continue
-            if _indent(child) <= key_indent:
-                break
-            child_indent = child_indent or _indent(child)
-            if _indent(child) != child_indent:
-                continue
-            m = re.match(r"^\s*version:\s*['\"]?([0-9]{4}\.[0-9]+\.[0-9]+)", child)
-            if m:
-                return m.group(1)
-    return None
+# Re-exported for existing callers/tests that reached the helper through here.
+_indent = _pin_parity_family._indent if _pin_parity_family else None
+_mise_action_with_version = (
+    _pin_parity_family._mise_action_with_version if _pin_parity_family else None
+)
 
 
 PACKSLIP_NET_TIMEOUT = 20
@@ -3227,158 +3347,6 @@ def check_packslip_mise_pin(
             f"packslip-mise-pin: bundle does not describe github.com/jdx/mise {mise_ver}: {head}"
         )
     return errors, warnings
-
-
-def check_mise_version_parity(repo_root: Path) -> list[str]:
-    """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
-    errors: list[str] = []
-    observed: dict[str, str] = {}
-
-    dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
-    if dockerfile.is_file():
-        m = re.search(
-            r"FROM\s+(?:ghcr\.io/jdx|jdxcode)/mise:([0-9]+\.[0-9]+\.[0-9]+)@",
-            dockerfile.read_text(encoding="utf-8"),
-        )
-        if m:
-            observed["docker/ubuntu/Dockerfile"] = m.group(1)
-        else:
-            errors.append(
-                "mise-version-parity: missing pinned mise image in docker/ubuntu/Dockerfile"
-            )
-
-    vm_up = repo_root / "tasks" / "vm" / "up"
-    if vm_up.is_file():
-        m = re.search(
-            r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"',
-            vm_up.read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-        if m:
-            observed["tasks/vm/up"] = m.group(1)
-        else:
-            errors.append("mise-version-parity: missing MISE_VER in tasks/vm/up")
-
-    pc_up = repo_root / "tasks" / "pc" / "up"
-    if pc_up.is_file():
-        pc_text = pc_up.read_text(encoding="utf-8")
-        m = re.search(r'^MISE_VER="([0-9]+\.[0-9]+\.[0-9]+)"', pc_text, re.MULTILINE)
-        if m:
-            observed["tasks/pc/up"] = m.group(1)
-        else:
-            errors.append("mise-version-parity: missing MISE_VER in tasks/pc/up")
-        if vm_up.is_file():
-            pin_re = re.compile(r'^PACKSLIP_MISE_PIN="(ps1_[a-z0-9]+)"', re.MULTILINE)
-            vm_pin = pin_re.search(vm_up.read_text(encoding="utf-8"))
-            pc_pin = pin_re.search(pc_text)
-            if not vm_pin or not pc_pin:
-                errors.append(
-                    "mise-version-parity: missing PACKSLIP_MISE_PIN in tasks/vm/up or tasks/pc/up"
-                )
-            elif vm_pin.group(1) != pc_pin.group(1):
-                errors.append(
-                    "mise-version-parity: PACKSLIP_MISE_PIN skew between tasks/vm/up "
-                    f"({vm_pin.group(1)}) and tasks/pc/up ({pc_pin.group(1)})"
-                )
-
-    workflows_dir = repo_root / ".github" / "workflows"
-    if workflows_dir.is_dir():
-        for wf in sorted(workflows_dir.glob("*.y*ml")):
-            lines = wf.read_text(encoding="utf-8").splitlines()
-            for idx, line in enumerate(lines):
-                if "jdx/mise-action@" not in line:
-                    continue
-                found = _mise_action_with_version(lines, idx)
-                rel = f"{wf.relative_to(repo_root)}:{idx + 1}"
-                if found:
-                    observed[rel] = found
-                else:
-                    errors.append(
-                        f"mise-version-parity: {rel} uses jdx/mise-action without a pinned `version:`"
-                    )
-
-    agents_md = repo_root / "AGENTS.md"
-    if agents_md.is_file():
-        for ver in sorted(
-            set(
-                re.findall(
-                    r"mise[ :]([0-9]{4}\.[0-9]+\.[0-9]+)",
-                    agents_md.read_text(encoding="utf-8"),
-                )
-            )
-        ):
-            observed[f"AGENTS.md ({ver})"] = ver
-
-    skill_md = (
-        repo_root
-        / "unix"
-        / "home"
-        / ".agents"
-        / "skills"
-        / "mise-bootstrap-ops"
-        / "SKILL.md"
-    )
-    if skill_md.is_file():
-        for ver in sorted(
-            set(
-                re.findall(
-                    r"mise[ :]([0-9]{4}\.[0-9]+\.[0-9]+)",
-                    skill_md.read_text(encoding="utf-8"),
-                )
-            )
-        ):
-            observed[f"mise-bootstrap-ops/SKILL.md ({ver})"] = ver
-
-    pc_doctor = repo_root / "tasks" / "pc" / "doctor"
-    if pc_doctor.is_file():
-        pc_doctor_text = re.sub(
-            r"(?m)^\s*#.*$", "", pc_doctor.read_text(encoding="utf-8")
-        )
-        if re.search(r"[0-9]{4}\.[0-9]+\.[0-9]+", pc_doctor_text):
-            errors.append(
-                "mise-version-parity: tasks/pc/doctor hardcodes a mise version; derive it from MISE_VER in tasks/pc/up"
-            )
-        elif not (
-            re.search(
-                r"\$\(mise --version\)\s*==[^\n]*EXPECTED_MISE_VER", pc_doctor_text
-            )
-            and re.search(r"EXPECTED_MISE_VER=%q", pc_doctor_text)
-            and re.search(r"(?<![A-Z_])MISE_VER=", pc_doctor_text)
-        ):
-            errors.append(
-                "mise-version-parity: tasks/pc/doctor must compare `mise --version` to EXPECTED_MISE_VER, exported from MISE_VER in tasks/pc/up"
-            )
-
-    env_doctor = repo_root / "tasks" / "env" / "doctor"
-    if env_doctor.is_file():
-        ed_text = env_doctor.read_text(encoding="utf-8")
-        ed_vers = re.findall(r'"([0-9]{4}\.[0-9]+\.[0-9]+)"', ed_text)
-        if not ed_vers:
-            errors.append(
-                "mise-version-parity: missing mise version check in tasks/env/doctor"
-            )
-        elif len(set(ed_vers)) != 1:
-            errors.append(
-                f"mise-version-parity: inconsistent versions in tasks/env/doctor: {sorted(set(ed_vers))}"
-            )
-        else:
-            observed["tasks/env/doctor"] = ed_vers[0]
-
-    for rel_toml in ("mise.toml", "unix/home/.config/mise/config.toml"):
-        p = repo_root / rel_toml
-        if p.is_file():
-            data = tomllib.loads(p.read_text(encoding="utf-8"))
-            mv = data.get("min_version")
-            if isinstance(mv, str) and mv:
-                observed[rel_toml] = mv
-            else:
-                errors.append(f"mise-version-parity: missing min_version in {rel_toml}")
-
-    unique_vers = set(observed.values())
-    if len(unique_vers) > 1:
-        summary = ", ".join(f"{k}={v}" for k, v in sorted(observed.items()))
-        errors.append(f"mise-version-parity: version skew detected: {summary}")
-    return errors
 
 
 def _load_mise_registry_map() -> dict[str, list[tuple[str, list[str]]]]:
@@ -10197,6 +10165,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fast deterministic dotfiles-v2 gates")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("no-project-tools")
+    sub.add_parser("doctor-config")
     sub.add_parser("packslip-mise-pin")
     sub.add_parser("mise-lock-integrity")
     sub.add_parser("mise-lock-fresh")
@@ -10285,6 +10254,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if args.cmd == "doctor-config":
+        return _report(
+            "doctor-config",
+            check_doctor_config(repo_root),
+            "every declared doctor check has a current severity-ledger entry",
+        )
     if args.cmd == "no-project-tools":
         return _report(
             "no-project-tools",
@@ -10413,11 +10388,8 @@ def main(argv: list[str] | None = None) -> int:
             else "PACKSLIP_MISE_PIN signs the pinned mise release",
         )
     if args.cmd == "mise-version-parity":
-        return _report(
-            "mise-version-parity",
-            check_mise_version_parity(repo_root),
-            "mise version parity verified",
-        )
+        result = _family_run("mise-version-parity", repo_root)
+        return _report(result.name, result.errors, result.message)
     if args.cmd == "config-hygiene":
         return _report(
             "config-hygiene",

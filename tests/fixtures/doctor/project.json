@@ -1,0 +1,69 @@
+{
+  "errors": [],
+  "checks": [
+    {
+      "name": "passing-check",
+      "description": "Always fine",
+      "source": "/repo/mise.toml",
+      "status": "pass",
+      "message": null,
+      "hint": null
+    },
+    {
+      "name": "blocking-check",
+      "description": "Warn-only prose trap: this description says warn-only but the ledger says fail",
+      "source": "/repo/mise.toml",
+      "status": "fail",
+      "message": "blocking-check: real failure",
+      "hint": "Fix it"
+    },
+    {
+      "name": "warn-check",
+      "description": "Advisory by ledger",
+      "source": "/repo/mise.toml",
+      "status": "fail",
+      "message": "warn-check: advisory failure",
+      "hint": null
+    },
+    {
+      "name": "bypassed-check",
+      "description": null,
+      "source": "/repo/mise.toml",
+      "status": "fail",
+      "message": null,
+      "hint": null
+    },
+    {
+      "name": "timed-out-check",
+      "description": null,
+      "source": null,
+      "status": "error",
+      "message": "timed out",
+      "hint": null
+    },
+    {
+      "name": "blocked-one",
+      "description": null,
+      "source": "/repo/mise.toml",
+      "status": "blocked",
+      "message": null,
+      "hint": null
+    },
+    {
+      "name": "blocked-two",
+      "description": null,
+      "source": "/repo/mise.toml",
+      "status": "blocked",
+      "message": null,
+      "hint": null
+    },
+    {
+      "name": "skipped-check",
+      "description": null,
+      "source": null,
+      "status": "skipped",
+      "message": null,
+      "hint": null
+    }
+  ]
+}
