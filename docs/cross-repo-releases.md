@@ -41,7 +41,7 @@ Payload contract (`client_payload`, at most 10 top-level keys per the API):
 
 | Repo | Release today | Latest | Hook point |
 |------|---------------|--------|------------|
-| hk-config | `release.yml` on push to `main`: one `semantic-release` step (`.releaserc.json`), `GITHUB_TOKEN` with `contents: write` | v1.3.0 | After the Release step; must detect whether a release happened (see snippet) |
+| hk-config | `release.yml` on push to `main`: one `semantic-release` step (`.releaserc.json`), `GITHUB_TOKEN` with `contents: write` | v2.0.0 | After the Release step; must detect whether a release happened (see snippet) |
 | renovate-config | Identical semantic-release setup | v1.2.1 | Same as hk-config |
 | shipkit | `release.yml` on push of `v*` tags: build matrix, attest, `gh release create` | v0.1.6 | Step after "Publish release" in job `release` |
 | skills | No releases or tags. `sync.yml` (cron + dispatch) mirrors upstream skills and squash-merges md/license changes via its own App | none | None today; needs the small notify workflow below |
@@ -70,13 +70,17 @@ choice + version) for smoke tests before any sender exists.
    `run:` script — and the receiver executes no payload code.
 2. **Plan.** For every source except skills, install the locked tools and run
    `mise run deps:bulk --dry-run`, uploading the log and the
-   `.planning/deps-bulk/` summary as a run artifact. A discovery failure is
-   recorded in the summary, not fatal: the notification itself must not be
+   `.planning/deps-bulk/` summary as a run artifact (the plan step carries a
+   read-only `GH_TOKEN`/`MISE_GITHUB_TOKEN`: `deps:bulk` discovery shells out
+   to `gh api`). A discovery failure is logged as an error with the log tail
+   and recorded in the summary, not fatal: the notification itself must not be
    lost because an unrelated registry is down.
 3. **Summarize.** The job summary names the released version, the currently
    pinned value (hk.pkl SHA/header, preset tag, shipkit/toolchains versions),
    and the next action for that source. For hk-config it also resolves the
-   tag to its commit SHA — the value to pin in `hk.pkl`.
+   tag to its commit SHA via an unauthenticated public API read (the job
+   token is scoped to this repo's installation and cannot read hk-config) —
+   the value to pin in `hk.pkl`.
 
 The receiver has no write permission anywhere (`permissions: {}` at the top,
 `contents: read` on the one job). Applying a bump stays a reviewed worktree
@@ -100,14 +104,21 @@ dotfiles-v2**, presented from the source repo's workflow. What exists today:
 So the receiver is inert until the owner creates the sender credential.
 Two owner options, in preference order:
 
-### Preferred: one narrow GitHub App on all six repos
+### Preferred: one narrow GitHub App installed only on dotfiles-v2
+
+Installation tokens only reach repositories granted to the installation, and
+the mint step requests a token scoped to `dotfiles-v2`
+(`repositories: dotfiles-v2`), so the App needs an installation on
+**dotfiles-v2 only** — the dispatch target. A sender repo needs no
+installation: its workflow authenticates as the App with the private key
+(JWT) and mints the dotfiles-v2-scoped token. Installing the App on the five
+sources too would only widen what a leaked key can mint.
 
 1. Create (or extend) a narrow App, e.g. `ray-manaloto-release`:
    repository permissions `Contents: read and write` (the dispatch endpoint
    requires push-equivalent auth in the target repo; verify with the manual
    test in the rollout below before wiring senders), no other permissions.
-   Install it on `dotfiles-v2`, `hk-config`, `shipkit`, `skills`,
-   `renovate-config` and `toolchains`. These are web steps in the owner's
+   Install it on `dotfiles-v2` only. These are web steps in the owner's
    browser (consent/2FA are handed off, per D94 practice).
 2. In each source repo, set variable `DOTFILES_DISPATCH_APP_CLIENT_ID` (the
    App's client ID) and secret `DOTFILES_DISPATCH_APP_PRIVATE_KEY` (the App's
@@ -212,7 +223,12 @@ for renovate-config change the event type, source, and repo names.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
+          tag="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' || true)"
+          if [[ -z "${tag}" ]]; then
+            echo "No release yet in this repo; nothing to notify."
+            echo "notify=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           head_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq '.sha')"
           if [[ "${head_sha}" == "${GITHUB_SHA}" ]]; then
             echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
@@ -341,11 +357,18 @@ produce a receiver run with no manual step.
 - **Discovery cost.** Each non-skills notification runs a full `deps:bulk`
   dry-run (bounded by the 30-minute job timeout). Releases are infrequent;
   the plan artifact doubles as the apply input.
-- **Standing sender credential.** The App private key (or PAT) sits in five
-  source repos. Scope it to dotfiles-v2 only, keep the master copy in
-  Doppler, and rotate on suspicion. Compromise impact is bounded: the
-  receiver validates payloads and writes nothing, so a forged dispatch can
-  only produce a notification run, never a pin change.
+- **Sender credential is a dotfiles-v2 writer — treat it that way.** The
+  dispatch endpoint needs push-equivalent auth in the target repo and GitHub
+  offers no dispatch-only permission (known grants: `Contents: write` for
+  Apps/fine-grained PATs, `repo` scope for classic PATs), so whoever holds
+  the App key or PAT can write to dotfiles-v2 directly (this repo has no
+  branch protection) — the receiver's read-only permissions do not bound
+  the sender token. Least privilege within that constraint: install the App
+  on dotfiles-v2 only, mint per-run tokens scoped `repositories: dotfiles-v2`
+  (preferred over a standing PAT), keep the master key in Doppler, and
+  rotate on suspicion. At setup, verify whether a narrower fine-grained
+  grant (e.g. metadata read) is accepted by the endpoint; if it is, prefer
+  it over `Contents: write`.
 - **skills noise.** The skills notify workflow fires on every push to
   `main` in that repo, not only sync merges. Acceptable while the receiver
   is summary-only for skills; add a `paths:` filter there if it grows.

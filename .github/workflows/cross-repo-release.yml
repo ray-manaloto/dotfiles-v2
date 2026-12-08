@@ -165,15 +165,18 @@ jobs:
           MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked
           MISE_YES=1 mise deps uv
 
-      # Discovery only (dry run, no worktree, no writes). A registry outage must not
-      # lose the notification, so the plan exit code is recorded, not job-fatal;
-      # the summary step reports it and the artifact carries the full log + plan.
+      # Discovery only (dry run, no worktree, no writes). deps:bulk shells out to
+      # `gh api` and mise reads a GitHub token, so pass the read-only contents token
+      # (same as the install step). A registry outage must not lose the notification,
+      # so the plan exit code is recorded, not job-fatal — but it stays visible: the
+      # step logs an ::error:: with the log tail, and the summary repeats rc + tail.
       - name: Run the deps:bulk dry-run plan
         id: plan
         if: ${{ steps.validate.outputs.kind != 'skills-sha' }}
         continue-on-error: true
         env:
-          SOURCE: ${{ steps.validate.outputs.source }}
+          GH_TOKEN: ${{ github.token }}
+          MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "${RUNNER_TEMP}/cross-repo"
           set +e
@@ -181,10 +184,15 @@ jobs:
           rc=${PIPESTATUS[0]}
           set -e
           echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
-          echo "deps:bulk dry-run rc=${rc} (full plan in the uploaded artifact)"
+          if [[ "${rc}" != "0" ]]; then
+            echo "::error::deps:bulk dry-run failed (rc=${rc}); last log lines:"
+            tail -n 40 "${RUNNER_TEMP}/cross-repo/deps-bulk.log"
+          else
+            echo "deps:bulk dry-run rc=0 (full plan in the uploaded artifact)"
+          fi
 
       - name: Upload the release plan
-        if: ${{ always() && steps.validate.outputs.source != '' }}
+        if: ${{ always() && steps.validate.outputs.kind != 'skills-sha' && steps.validate.outputs.source != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: cross-repo-release-${{ steps.validate.outputs.action }}
@@ -197,7 +205,6 @@ jobs:
       - name: Summarize the release and the next action
         if: ${{ steps.validate.outputs.source != '' }}
         env:
-          GH_TOKEN: ${{ github.token }}
           SOURCE: ${{ steps.validate.outputs.source }}
           VERSION: ${{ steps.validate.outputs.version }}
           TAG: ${{ steps.validate.outputs.tag }}
@@ -212,7 +219,9 @@ jobs:
             if [[ -n "${TAG}" ]]; then
               echo "- Release tag: \`${TAG}\`"
             fi
-            echo "- Full deps:bulk plan: artifact \`cross-repo-release-${SOURCE##*/}-released\` on this run"
+            if [[ "${KIND}" != "skills-sha" ]]; then
+              echo "- Full deps:bulk plan: artifact \`cross-repo-release-${SOURCE##*/}-released\` on this run"
+            fi
             echo
           } >> "${GITHUB_STEP_SUMMARY}"
           case "${SOURCE}" in
@@ -225,10 +234,12 @@ jobs:
                 echo "- Current: ${header}"
                 echo "- Pinned SHA: \`${pinned_sha}\`"
               } >> "${GITHUB_STEP_SUMMARY}"
-              if resolved="$(gh api "repos/ray-manaloto/hk-config/commits/${TAG}" --jq '.sha' 2>/dev/null)"; then
+              # github.token is scoped to this repo's installation and cannot read
+              # hk-config; that repo is public, so use an unauthenticated read.
+              if resolved="$(curl -fsSL "https://api.github.com/repos/ray-manaloto/hk-config/commits/${TAG}" 2>/dev/null | jq -r '.sha // empty')"; then
                 echo "- ${TAG} commit: \`${resolved}\` (pin this SHA in both hk.pkl imports and bump the header version together)" >> "${GITHUB_STEP_SUMMARY}"
               else
-                echo "- Could not resolve ${TAG} to a commit via the API; resolve it before pinning." >> "${GITHUB_STEP_SUMMARY}"
+                echo "- Could not resolve ${TAG} via the public API; see https://github.com/ray-manaloto/hk-config/releases/tag/${TAG} before pinning." >> "${GITHUB_STEP_SUMMARY}"
               fi
               echo "- Next action: Renovate opens the hk-config git-refs PR on its overnight run; the preset gates it (dashboard approval, never automerge). Nothing here merges it." >> "${GITHUB_STEP_SUMMARY}"
               ;;
@@ -274,4 +285,12 @@ jobs:
           esac
           if [[ "${KIND}" != "skills-sha" ]]; then
             echo "- deps:bulk dry-run exit code: \`${PLAN_RC:-unknown}\` (non-zero means discovery was incomplete; see the artifact log before applying)" >> "${GITHUB_STEP_SUMMARY}"
+            if [[ -n "${PLAN_RC}" && "${PLAN_RC}" != "0" && -f "${RUNNER_TEMP}/cross-repo/deps-bulk.log" ]]; then
+              {
+                echo
+                echo '```text'
+                tail -n 30 "${RUNNER_TEMP}/cross-repo/deps-bulk.log"
+                echo '```'
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
           fi
