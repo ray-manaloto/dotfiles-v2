@@ -28,6 +28,7 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 | Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `config.toml`) |
 | agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**`, `unix/home/.gemini/config/` |
 | OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` |
+| OpenCode | `~/.config/opencode/agents/pr-shepherd.md` | `unix/home/.config/mise/assets/opencode/agents/pr-shepherd.md` (copy entry in `config.toml` `[dotfiles]`) |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
