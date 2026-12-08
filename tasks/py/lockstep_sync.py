@@ -1122,34 +1122,48 @@ def _stop_timeout_s() -> float:
     return STOP_TIMEOUT_S
 
 
+def _pgid_alive(pgid: int) -> bool:
+    if pgid <= 0:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError, PermissionError:
+        return False
+    return True
+
+
 def _stop_leaf_groups(procs: list[subprocess.Popen]) -> None:
-    """Terminate and reap all live leaf process groups before releasing runner.lock."""
-    alive = [proc for proc in procs if proc.poll() is None and proc.pid > 0]
-    if not alive:
+    """Terminate and reap all live leaf process groups (including surviving descendants) before releasing runner.lock."""
+    targets = [
+        proc
+        for proc in procs
+        if proc.pid > 0 and (proc.poll() is None or _pgid_alive(proc.pid))
+    ]
+    if not targets:
         return
     prev = signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
-        for proc in alive:
+        for proc in targets:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGTERM)
         deadline = time.monotonic() + _stop_timeout_s()
-        for proc in alive:
-            try:
-                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-        for proc in alive:
-            while time.monotonic() < deadline:
+        for proc in targets:
+            if proc.poll() is None:
                 try:
-                    os.killpg(proc.pid, 0)
-                except ProcessLookupError, PermissionError:
-                    break
+                    proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+        for proc in targets:
+            while time.monotonic() < deadline and _pgid_alive(proc.pid):
                 time.sleep(0.05)
-            else:
+            if _pgid_alive(proc.pid):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGKILL)
+                kill_deadline = time.monotonic() + 1.0
+                while time.monotonic() < kill_deadline and _pgid_alive(proc.pid):
+                    time.sleep(0.02)
     finally:
         signal.signal(signal.SIGTERM, prev)
 
@@ -1235,13 +1249,14 @@ def cmd_run(args: argparse.Namespace) -> int:
 
         results: dict[str, dict] = {}
         procs: dict[str, subprocess.Popen] = {}
+        undrained: list[subprocess.Popen] = []
 
         def spawn(name: str, sha_arg: str, retry: bool = False) -> subprocess.Popen:
             before = (recorded.get(name) or {}).get("pin")
             needs_up = (
                 bool(before) and before != pin and not retry
             )  # `up` already ran once
-            return subprocess.Popen(
+            proc = subprocess.Popen(
                 [
                     sys.executable,
                     "-I",
@@ -1273,9 +1288,17 @@ def cmd_run(args: argparse.Namespace) -> int:
                 text=True,
                 start_new_session=True,
             )
+            undrained.append(proc)
+            return proc
 
         def collect(name: str, proc: subprocess.Popen) -> dict:
-            _, err = proc.communicate()
+            try:
+                _, err = proc.communicate()
+                if _pgid_alive(proc.pid):
+                    _stop_leaf_groups([proc])
+            finally:
+                if proc in undrained:
+                    undrained.remove(proc)
             res = read_json(run_dir / f"{name}.json")
             if res is None:  # fail closed: a leaf that left no result failed
                 res = {
@@ -1336,7 +1359,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         res["retried"] = f"drift: origin/{ref} moved to {tip[:12]}"
                         results[name] = res
         finally:
-            _stop_leaf_groups(list(procs.values()))
+            _stop_leaf_groups(undrained)
         ordered = {name: results[name] for name in wanted if name in results}
         # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
         # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
@@ -1658,6 +1681,7 @@ def cmd_runner(args: argparse.Namespace) -> int:
     signal.signal(
         signal.SIGTERM, lambda *_: sys.exit(143)
     )  # run finally to unlink runner.json and terminate child run
+    locked = True
     try:
         while True:
             while claim_dirty():
@@ -1689,13 +1713,16 @@ def cmd_runner(args: argparse.Namespace) -> int:
                     claimed_path().unlink(missing_ok=True)
             claimed_path().unlink(missing_ok=True)
             runner_meta_path().unlink(missing_ok=True)
+            locked = False
             fcntl.flock(fd, fcntl.LOCK_UN)
             if read_dirty() is None:
                 return 0
-            if not _try_lock_ex(fd):
+            locked = _try_lock_ex(fd)
+            if not locked:
                 return 0  # a newer trigger started its own runner
     finally:
-        runner_meta_path().unlink(missing_ok=True)
+        if locked:
+            runner_meta_path().unlink(missing_ok=True)
 
 
 # --- status and doctor -----------------------------------------------------------------------------------

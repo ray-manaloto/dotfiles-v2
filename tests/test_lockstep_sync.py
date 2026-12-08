@@ -6,6 +6,7 @@ sync tasks wait for their siblings to start (handshake), so a sequential dispatc
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -1818,10 +1819,19 @@ def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
     state = lk.state / "dotfiles-v2/lockstep"
     state.mkdir(parents=True, exist_ok=True)
     lock = state / "runner.lock"
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fd: int | None = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     waiter: subprocess.Popen[str] | None = None
     seen_err = ""
+
+    def release_lock() -> None:
+        nonlocal fd
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            fd = None
+
     try:
+        assert fd is not None
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         waiter = subprocess.Popen(
             [
@@ -1856,13 +1866,19 @@ def test_foreground_run_wait_blocks_until_lock_released(lk: Env) -> None:
                 seen_err += line
         assert "waiting for active lock-step sync" in seen_err, seen_err
         assert waiter.poll() is None
+        release_lock()
+        out, rest_err = waiter.communicate(timeout=30)
+        assert waiter.returncode == 0, out + seen_err + rest_err
+        assert lk.last()["status"] == "ok"
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-    assert waiter is not None
-    out, rest_err = waiter.communicate(timeout=30)
-    assert waiter.returncode == 0, out + seen_err + rest_err
-    assert lk.last()["status"] == "ok"
+        release_lock()
+        if waiter is not None and waiter.poll() is None:
+            waiter.terminate()
+            try:
+                waiter.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                waiter.kill()
+                waiter.communicate(timeout=5)
 
 
 def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
@@ -2007,3 +2023,44 @@ def test_release_run_lock_retries_past_transient_shared_lock(
         release_probe()
     assert spawned == [(tmp_path / "root", "main")]
     assert dirty_calls >= 3
+
+
+def test_stop_leaf_groups_stops_surviving_descendants_after_leader_exits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_STOP_TIMEOUT", "0.3")
+    ready = tmp_path / "descendant.ready"
+    pid_file = tmp_path / "descendant.pid"
+    leader = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import pathlib, subprocess, sys, time\n"
+            "child = subprocess.Popen([\n"
+            "    sys.executable, '-c',\n"
+            "    'import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '+\n"
+            "    'pathlib.Path(sys.argv[1]).touch(); time.sleep(60)',\n"
+            "    sys.argv[1],\n"
+            "])\n"
+            "pathlib.Path(sys.argv[2]).write_text(str(child.pid))\n"
+            "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.02)\n",
+            str(ready),
+            str(pid_file),
+        ],
+        start_new_session=True,
+    )
+    try:
+        assert leader.wait(timeout=5) == 0
+        assert leader.poll() == 0
+        _wait_for(ready)
+        os.killpg(leader.pid, 0)
+        mod._stop_leaf_groups([leader])
+        with pytest.raises(ProcessLookupError):
+            os.killpg(leader.pid, 0)
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGKILL)
