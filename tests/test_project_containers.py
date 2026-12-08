@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -9,6 +10,7 @@ import runpy
 import shutil
 import signal
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -643,6 +645,7 @@ case " $* " in
     printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE"
     exit "$FIXTURE_STATUS" ;;
   *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture; exit "${FIXTURE_CLAUDE_STATUS:-0}" ;;
+  *" get PRIVATE_PATTERNS_TXT "*) echo fixture-pattern; exit 0 ;;
   *) exit 1 ;;
 esac
 """,
@@ -789,6 +792,201 @@ case "$4" in */gh-token.env) kill -KILL "$WRITER_PID" ;; esac
         os.close(descriptor)
 
 
+def test_lease_writer_lock_survives_a_long_lived_fnox_child(tmp_path: Path) -> None:
+    """A daemon fnox starts on demand must not inherit the writer's lock fds 8/9 (pc outages 2026-12-06).
+
+    fnox's on-demand `daemon serve` detaches with setsid and nulls stdio but keeps every other inherited fd.
+    The fake fnox starts that child on every call, whatever its flags, so this proves the fd-closing layer;
+    the argv log proves the writer also asks fnox not to use the daemon at all.
+    """
+    state = tmp_path / "state"
+    guest = state / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (state / ".ray-manaloto-agents-bot-id").write_text("123\n")
+    config = tmp_path / "agents.toml"
+    config.touch()
+    pids = tmp_path / "daemon.pids"
+    argv_log = tmp_path / "fnox.argv"
+    _write_executable(
+        tmp_path / "fnox",
+        """#!/bin/sh
+printf '%s\\n' "$*" >>"$FIXTURE_ARGV"
+sleep 300 </dev/null >/dev/null 2>&1 &
+echo "$!" >>"$FIXTURE_PIDS"
+case " $* " in
+  *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *" get PRIVATE_PATTERNS_TXT "*) echo fixture-pattern ;;
+  *) exit 1 ;;
+esac
+""",
+    )
+    env = {
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "HOME": str(tmp_path),
+        "AGENTS_FNOX_CONFIG": str(config),
+        "usage_state": str(state),
+        "usage_force": "true",
+        "FIXTURE_VALUE": FAKE_TOKEN,
+        "FIXTURE_ARGV": str(argv_log),
+        "FIXTURE_PIDS": str(pids),
+    }
+    writer = REPO_ROOT / "unix/home/.config/mise/tasks/agents/secrets-write"
+    try:
+        subprocess.run([writer], env=env, check=True, timeout=30)
+        assert lease_pids(pids), "the fake fnox started no long-lived child"
+        rotated = FAKE_TOKEN + "-second"
+        second = subprocess.Popen(
+            [writer],
+            env={**env, "FIXTURE_VALUE": rotated},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            _, err = second.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(second.pid, signal.SIGKILL)
+            second.communicate()
+            pytest.fail(
+                "second writer blocked on the registration lock a leaked fnox child holds"
+            )
+        assert second.returncode == 0, err
+        assert (guest / "gh-token").read_text() == rotated
+        calls = argv_log.read_text().splitlines()
+        assert calls and all("--no-daemon" in call.split() for call in calls), calls
+    finally:
+        for pid in lease_pids(pids):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def lease_pids(path: Path) -> list[int]:
+    return [int(p) for p in path.read_text().split()] if path.exists() else []
+
+
+@pytest.mark.parametrize("patterns_status", ["0", "1"])
+def test_lease_writer_delivers_patterns_and_records_requested_permissions(
+    tmp_path: Path, patterns_status: str
+) -> None:
+    """Every guest gets private-patterns (0600); each mint records the permissions it requested."""
+    state = tmp_path / "state"
+    guest = state / "proj-fixture"
+    guest.mkdir(parents=True)
+    (guest / "repo").write_text("ray-manaloto/fixture\n")
+    (state / ".ray-manaloto-agents-bot-id").write_text("123\n")
+    config = tmp_path / "agents.toml"
+    config.write_text(
+        '[leases.gh-fixture]\ntype = "github-app"\n'
+        '[leases.gh-fixture.permissions]\ncontents = "write"\nissues = "read"\n'
+    )
+    _write_executable(
+        tmp_path / "fnox",
+        """#!/bin/sh
+case " $* " in
+  *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
+  *" get CLAUDE_CODE_OAUTH_TOKEN "*) echo fixture ;;
+  *" get PRIVATE_PATTERNS_TXT "*)
+    [ "$FIXTURE_PATTERNS_STATUS" = 0 ] || exit 1
+    printf 'fixture-one\\nfixture-two\\n' ;;
+  *) exit 1 ;;
+esac
+""",
+    )
+    writer = REPO_ROOT / "unix/home/.config/mise/tasks/agents/secrets-write"
+    # The writer runs under `mise run`, whose Python has tomllib; the system one may not.
+    env = {
+        "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.defpath}",
+        "HOME": str(tmp_path),
+        "AGENTS_FNOX_CONFIG": str(config),
+        "usage_state": str(state),
+        "usage_force": "true",
+        "FIXTURE_VALUE": FAKE_TOKEN,
+        "FIXTURE_PATTERNS_STATUS": patterns_status,
+    }
+    result = subprocess.run(
+        [writer], env=env, text=True, capture_output=True, check=False
+    )
+    sidecar = json.loads((guest / "gh-token.permissions.json").read_text())
+    assert sidecar == {
+        "lease": "gh-fixture",
+        "source": "requested",
+        "permissions": {"contents": "write", "issues": "read"},
+    }
+    assert FAKE_TOKEN not in result.stdout + result.stderr
+    patterns = guest / "private-patterns"
+    if patterns_status == "0":
+        assert result.returncode == 0, result.stderr
+        assert patterns.read_text() == "fixture-one\nfixture-two\n"
+        assert patterns.stat().st_mode & 0o777 == 0o600
+        assert "fixture-one" not in result.stdout + result.stderr
+    else:
+        # A missing value fails the guest's run, so the timer reports it.
+        assert result.returncode == 1
+        assert "proj-fixture: PRIVATE_PATTERNS_TXT unavailable" in result.stderr
+        assert not patterns.exists()
+        return
+    # The --github-only rotation records its mint too.
+    (guest / "gh-token.permissions.json").unlink()
+    subprocess.run(
+        [writer],
+        env={**env, "usage_only": guest.name, "usage_github_only": "true"},
+        check=True,
+    )
+    assert json.loads((guest / "gh-token.permissions.json").read_text()) == sidecar
+    # Unregistering removes the new files along with the rest.
+    subprocess.run(
+        [writer],
+        env={
+            **env,
+            "usage_only": guest.name,
+            "usage_unregister": "ray-manaloto/fixture",
+        },
+        check=True,
+    )
+    assert not guest.exists()
+
+
+def test_env_sh_links_the_delivered_patterns_once(tmp_path: Path) -> None:
+    secrets = tmp_path / "secrets"
+    secrets.mkdir()
+    (secrets / "private-patterns").write_text("fixture-one\n")
+    (secrets / "private-patterns").chmod(0o600)
+    env_sh = REPO_ROOT / "unix/home/.config/agent-secrets/env.sh"
+    copy = tmp_path / "env.sh"
+    copy.write_text(
+        env_sh.read_text(encoding="utf-8").replace(
+            "for _as_dir in /run/agent-secrets",
+            f"for _as_dir in {secrets} /run/agent-secrets",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    link = home / ".config/agents/private-patterns.txt"
+
+    def source() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/sh", "-c", f'. "{copy}"; test -z "${{_as_pp:-}}"'],
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    source()
+    assert os.readlink(link) == str(secrets / "private-patterns")
+    assert link.read_text() == "fixture-one\n"
+    # An existing file or link is never replaced (the owner's own file, or one placed on purpose).
+    link.unlink()
+    link.write_text("owner-file\n")
+    source()
+    assert not link.is_symlink() and link.read_text() == "owner-file\n"
+
+
 def test_gh_wrapper_reads_the_token_file_at_each_call(tmp_path: Path) -> None:
     secrets = tmp_path / "agent-secrets"
     secrets.mkdir()
@@ -926,6 +1124,29 @@ def test_vm_missing_mount_requires_explicit_override(
         assert res.returncode == 1
         assert b"missing VM lease mount" in res.stderr
         assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "guest",
+    [
+        {"MISE_ENV": "container"},
+        {"MISE_ENV": "container,linux"},
+        {"MISE_ENV": "linux,vm"},
+        {"DOTFILES_GH_REQUIRE_LEASE": "1"},
+    ],
+)
+def test_configured_guest_without_a_lease_never_uses_a_stored_login(
+    tmp_path: Path, guest: dict[str, str]
+) -> None:
+    """No mount and no container=docker: a configured guest still refuses instead of running gh's own login."""
+    env, out = _wrapper_env(tmp_path, None)
+    env.update(guest)
+    res = subprocess.run(
+        ["gh", "auth", "token"], env=env, capture_output=True, check=False
+    )
+    assert res.returncode == 1
+    assert b"guest GitHub lease unavailable" in res.stderr
+    assert not out.exists(), "the real gh must not run with its stored login"
 
 
 def test_gh_wrapper_fails_cleanly_when_no_real_gh(tmp_path: Path) -> None:

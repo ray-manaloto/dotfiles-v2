@@ -128,6 +128,28 @@ def test_pre_push_hook_level_field_is_rejected(tmp_path: Path, line: str) -> Non
     assert any("pre-push" in e for e in errors), errors
 
 
+PRE_PUSH_ENV = '    env { ["MISE_IGNORED_CONFIG_PATHS"] = "" }\n'
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "",
+        '    env { ["MISE_IGNORED_CONFIG_PATHS"] = ""; ["DOTFILES_OWNER_PUSH"] = "1" }\n',
+        '    env { ["MISE_IGNORED_CONFIG_PATHS"] = "/elsewhere" }\n',
+    ],
+)
+def test_pre_push_hook_env_is_exactly_the_caller_config_reset(
+    tmp_path: Path, replacement: str
+) -> None:
+    """Without the reset a push inside dotfiles-sanctioned pr:ship hides the repo's tasks from its own hooks; with
+    anything more, a hook-level variable could pass review-receipts."""
+    text = (ROOT / "hk.pkl").read_text()
+    assert text.count(PRE_PUSH_ENV) == 1
+    errors = _run(tmp_path, text.replace(PRE_PUSH_ENV, replacement, 1))
+    assert any('hooks["pre-push"]' in e for e in errors), errors
+
+
 @pytest.mark.parametrize("step", GATED_STEPS)
 def test_regenerated_baseline_matches_the_dict(step: str) -> None:
     if shutil.which("pkl") is None:

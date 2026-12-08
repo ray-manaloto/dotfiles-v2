@@ -1,13 +1,60 @@
 #!/usr/bin/python3 -I
 """Run one landing query using the current repository's GitHub App lease."""
 
+from __future__ import annotations
+
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+GUEST_MISE_DATA = Path("/opt/mise")
+CONTAINER_ENV_FILE = Path("/etc/profile.d/dotfiles-v2-env.sh")
+_MISE_DATA_RE = re.compile(r"^\s*(?:export\s+)?MISE_DATA_DIR=([^\s#]+)")
+
+
+def ensure_guest_mise_env() -> None:
+    """Restore MISE_DATA_DIR in container guests when shipkit's allowlisted helper env drops it."""
+    if os.environ.get("MISE_DATA_DIR"):
+        return
+    data_dir: Path | None = None
+    if CONTAINER_ENV_FILE.is_file() and not CONTAINER_ENV_FILE.is_symlink():
+        try:
+            for line in CONTAINER_ENV_FILE.read_text(encoding="utf-8").splitlines():
+                match = _MISE_DATA_RE.match(line)
+                if not match:
+                    continue
+                raw = match.group(1)
+                if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+                    raw = raw[1:-1]
+                candidate = Path(raw)
+                if (candidate / "installs").is_dir():
+                    data_dir = candidate
+                    break
+        except OSError:
+            pass
+    if data_dir is None and (GUEST_MISE_DATA / "installs").is_dir():
+        data_dir = GUEST_MISE_DATA
+    if data_dir is not None:
+        os.environ["MISE_DATA_DIR"] = str(data_dir)
+        os.environ.setdefault("MISE_CACHE_DIR", str(data_dir / "cache"))
+
+
+def resolve_fnox() -> str:
+    try:
+        return command(
+            "mise", "-C", str(Path.home()), "which", "--tool", "fnox", "fnox"
+        )
+    except (subprocess.SubprocessError, OSError):  # fmt: skip
+        found = shutil.which("fnox")
+        if found:
+            return found
+        raise
 
 
 def command(*args):
@@ -46,8 +93,10 @@ def profile():
 
 
 def main():
+    ensure_guest_mise_env()
     config = Path.home() / ".config/fnox/land" / (profile() + ".toml")
     gh = command("mise", "-C", str(Path.home()), "which", "--tool", "github-cli", "gh")
+    fnox = resolve_fnox()
     for key in (
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -61,7 +110,7 @@ def main():
         os.environ["GH_CONFIG_DIR"] = isolated
         return subprocess.run(
             [
-                "fnox",
+                fnox,
                 "--non-interactive",
                 "-c",
                 str(config),

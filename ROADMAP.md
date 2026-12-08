@@ -41,6 +41,10 @@
     (Tailscale RC, D99), G30, G37, G41 test reduction, #464, #466, #572 lows,
     #568, #576, #569 probe, sibling Renovate (except the cpp-core bulk PR), the
     `/learn` backlog, #546, and the #362-#395 tracking set.
+    - **Deferred Track 2/3 research ledger (2026-12-07):** See
+      [docs/research/2026-12-07-platform-acceleration-and-egm-review.md](docs/research/2026-12-07-platform-acceleration-and-egm-review.md)
+      for post-green accelerators (Track 2), EGM-verified deferred backlog
+      prerequisites (Track 3), and native Mac C++26 compiler usage.
   - **Operating rules:**
     - Freeze, but keep CI green: work that moves no row waits in the backlog;
       anything that turns main's checks red is fixed immediately.

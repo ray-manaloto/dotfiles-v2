@@ -38,6 +38,8 @@ def test_list_advisories_matches_the_ordered_registry() -> None:
         "codex-catalog-cache",
         "agent-tab-health",
         "mise-outdated-coverage",
+        "agent-tabs-launched-right",
+        "roster-state-drift",
     ]
 
 

@@ -1525,6 +1525,333 @@ def test_post_task_learn_single_trigger_and_worktree_rm(monkeypatch) -> None:
         )
 
 
+def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    hook_path = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".gemini"
+        / "config"
+        / "hooks"
+        / "post-task-learn.py"
+    )
+    spec = importlib.util.spec_from_file_location("post_task_learn", hook_path)
+    assert spec is not None and spec.loader is not None
+    hook_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook_mod)
+
+    for cmd in (
+        "git merge origin/main",
+        "mise run ci",
+        "mise run check",
+        "mise run pins:apt-bump",
+        "mise run worktree:rm wt-slug",
+        "mise run kb:add topic",
+        "echo ok;ship.py commit",
+        "python3 scripts/ship.py cleanup --pr 1",
+        "python3 -I -B prototype/ship.py merge --pr 1",
+        "git -C /tmp/repo merge origin/main",
+        "git commit -n -m 'wip'",
+        "git merge -n origin/main",
+        'git commit -m "fix --help and --dry-run"',
+        "git commit -m --help",
+        "git worktree remove /tmp/wt",
+        'gh pr create --title "--help"',
+        "gh pr merge 661",
+        "repotools pr-create",
+        "pr-merge 661",
+        "hc send t4fn 'Wake doorbell: check'",
+        "if true; then dotfiles-sanctioned pr:ship; fi",
+        "cat <<$'EOF'\nhello\nEOF\ndotfiles-sanctioned pr:ship",
+        "cat <<$'#EOF'\nhello\n#EOF\ndotfiles-sanctioned pr:ship",
+        "bash -c $'git push'",
+        "printf '%s\\n' \"$(git commit -m wip)\"",
+        'printf "%s\\n" "$(git commit -m "wip")"',
+        'printf "%s\\n" "`git commit -m wip`"',
+        'echo ">"&dotfiles-sanctioned pr:ship',
+        r"echo \>&dotfiles-sanctioned pr:ship",
+        "git commit>/tmp/commit.log -m wip",
+        ">/tmp/log dotfiles-sanctioned pr:ship",
+        "(mise run worktree:new demo)",
+        'commands=("$(git commit -m wip)")',
+        'git commit -m "Document mise run worktree:rm old-wt usage"',
+        "git commit -F - <<'EOF'\nfix: don't break on apostrophe\nEOF",
+        "cat <<'EOF' > /tmp/out && dotfiles-sanctioned pr:ship\nhello\nEOF",
+        "cat <<'EOF'\nhello\nEOF\ndotfiles-sanctioned pr:ship",
+        "echo '<<EOF'\ndotfiles-sanctioned pr:ship",
+        "echo ok # <<EOF\ndotfiles-sanctioned pr:ship",
+        "cat <<<EOF\ndotfiles-sanctioned pr:ship",
+        "echo $((1 << b))\ndotfiles-sanctioned pr:ship",
+        "mise run gate:slot --label '--help' -- mise run " + "pr:ship",
+        "~/.local/bin/dotfiles-sanctioned pr:ship",
+        "~/.local/bin/dotfiles-sanctioned --slot pr:ship",
+        "MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship </dev/null",
+        "dotfiles-sanctioned pr:reship",
+        "dotfiles-sanctioned agents:launch slug",
+        "dotfiles-sanctioned proof:publish --worktree w --branch b-proof",
+        "dotfiles-sanctioned release:tag --repo shipkit --tag v0.1.0",
+        '~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "fix --dry-run and --help"',
+        '~/.local/bin/dotfiles-sanctioned --slot pr:ship --title ";"',
+        "echo ok;dotfiles-sanctioned pr:ship",
+        "bash -c 'dotfiles-sanctioned pr:ship'",
+        "bash -o pipefail -c 'git push'",
+        "bash -euo pipefail -c 'git push'",
+        "bash +o errexit -c 'git push'",
+        "bash -oc pipefail 'git push'",
+        "bash --rcfile /tmp/rc -c 'dotfiles-sanctioned pr:ship'",
+        "bash --norc -c 'git push'",
+        "sh -o errexit -c 'git merge origin/main'",
+        "python3 -Wignore scripts/ship.py cleanup --pr 1",
+        "mise run worktree:new slug",
+        "mise -C /tmp/repo run worktree:new slug",
+        "mise run -j 2 " + "pr:ship",
+        "mise run -C /tmp/repo " + "pr:ship",
+        "mise run lint ::: " + "pr:ship",
+        "mise run lint -- --dry-run ::: " + "pr:ship",
+        "mise run " + "pr:ship",
+        "mise run " + "pr:reship",
+        "mise run gate:slot -- mise run " + "pr:ship",
+        "# comment\ndotfiles-sanctioned pr:ship",
+        'dotfiles-sanctioned --slot pr:ship --reason "#660"',
+        "dotfiles-sanctioned pr:ship # --dry-run",
+    ):
+        assert hook_mod._has_task_cmd(cmd), f"expected _has_task_cmd match: {cmd}"
+
+    for cmd in (
+        "git merge-base origin/main HEAD",
+        "git merge-tree HEAD origin/main",
+        "echo ok # git merge origin/main",
+        "git merge --help",
+        "git --help merge",
+        "git help merge",
+        "git commit --dry-run -m wip",
+        "git add -n .",
+        "git push -n origin main",
+        "git worktree list",
+        "git worktree remove --help",
+        'echo "git commit -m hi"',
+        "gh pr create --help",
+        "gh pr view 661",
+        "repotools pr-create --help",
+        "pr-merge --dry-run",
+        "hc send --help",
+        "hc ls",
+        "python3 scripts/ship.py merge --help",
+        "python3 -c 'print(\"ship.py merge\")'",
+        "command -v dotfiles-sanctioned",
+        "mise run ci --help",
+        "mise run " + "pr:ship -- --help",
+        "mise run gate:slot --help -- mise run " + "pr:ship",
+        "mise run gate:slot --dry-run -- mise run " + "pr:ship",
+        "mise run gate:slot -n -- mise run " + "pr:ship",
+        "mise run gate:slot --status -- mise run " + "pr:ship",
+        "dotfiles-sanctioned pr:ship &>/dev/null --help",
+        "cat <<'EOF'\ndotfiles-sanctioned pr:ship\nEOF",
+        "cat <<-EOF\n\tdotfiles-sanctioned pr:ship\n\tEOF",
+        "cat <<-EOF\n  EOF\ndotfiles-sanctioned pr:ship\nEOF",
+        "cat <<\\EOF\ngit merge origin/main\nEOF",
+        "cat <<'EOF'\nhello\nEOF\r\ndotfiles-sanctioned pr:ship\nEOF\n",
+        "printf '%s\\n' '$(git commit -m wip)'",
+        'printf "%s\\n" "\\$(git commit -m wip)"',
+        "dotfiles-sanctioned pr:ship --title $(echo hi) --dry-run",
+        "dotfiles-sanctioned pr:reship slug --dry-run>/tmp/reship.log",
+        "bash -c 'commands=(mise run worktree:new demo)'",
+        "local -a cmds=(mise run worktree:new demo)",
+        "mise run worktree:rm -f --help",
+        "diff <(cat <<'A') <(cat <<'B')\ndotfiles-sanctioned pr:ship\nA\ngit push origin main\nB",
+        "bash -c \"cat <<'EOF'\ndotfiles-sanctioned pr:ship\nEOF\"",
+        "echo ok # note; dotfiles-sanctioned pr:ship",
+        "# dotfiles-sanctioned pr:ship\n",
+        "~/.local/bin/dotfiles-sanctioned pr:ship --help",
+        "~/.local/bin/dotfiles-sanctioned pr:ship -h",
+        "~/.local/bin/dotfiles-sanctioned pr:reship slug --dry-run",
+        '~/.local/bin/dotfiles-sanctioned pr:reship slug --title "a & b" --dry-run',
+        "dotfiles-sanctioned pr:reship slug --title ';' --dry-run",
+        'dotfiles-sanctioned pr:reship slug --title ";" --dry-run',
+        r"dotfiles-sanctioned pr:reship slug --title \; --dry-run",
+        'dotfiles-sanctioned pr:reship slug --title "" --dry-run',
+        "~/.local/bin/dotfiles-sanctioned agents:launch slug --dry-run",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --dry-run --pr 607",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --pr 607",
+        "mise run pr:land --pr 607",
+        "mise run pr:ship-gates",
+        "MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null",
+        "mise run worktree:new-post",
+        "mise --help run " + "pr:ship",
+        "mise run --dry-run lint ::: " + "pr:ship",
+        "mise run lint -- " + "pr:ship",
+        "mise run lint ::: " + "pr:reship slug --dry-run",
+        "sh -c 'dotfiles-sanctioned pr:ship --help'",
+        "bash --norc 'git push'",
+        "bash -n -c 'git push'",
+        "bash -o noexec -c 'git push'",
+        "bash --help -c 'git push'",
+        "env --help git push",
+        "python3 -c'pass' scripts/ship.py merge",
+        "mise run " + "pr:ship --help",
+        "mise run " + "pr:reship slug --dry-run",
+        "mise run worktree:new slug --help",
+    ):
+        assert not hook_mod._has_task_cmd(cmd), f"unexpected _has_task_cmd match: {cmd}"
+
+    for var in ("AGY_DISABLE_AUTO_LEARN", "PLAN_ID", "PWF_PLAN_ROOT"):
+        monkeypatch.delenv(var, raising=False)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        monkeypatch.setenv("XDG_STATE_HOME", str(root / "xdg-state"))
+        ws = root / "repo"
+        ws.mkdir()
+
+        tr_ship = root / "ship.jsonl"
+        art_ship = root / "art_ship"
+        art_ship.mkdir()
+        tr_ship.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Ship PR</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": "~/.local/bin/dotfiles-sanctioned --slot pr:ship"
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_ship = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_ship),
+                "artifactDirectoryPath": str(art_ship),
+                "cwd": str(ws),
+            }
+        )
+        assert res_ship.get("decision") == "continue", res_ship
+
+        tr_ro = root / "ro.jsonl"
+        art_ro = root / "art_ro"
+        art_ro.mkdir()
+        tr_ro.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Check merge base</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": "git merge-base origin/main HEAD"
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_ro = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_ro),
+                "artifactDirectoryPath": str(art_ro),
+                "cwd": str(ws),
+            }
+        )
+        assert res_ro == {}, res_ro
+
+        reviews_path = Path(root / "xdg-state" / "agy-learn" / "reviews.jsonl")
+        reviews_path.parent.mkdir(parents=True, exist_ok=True)
+        reviews_path.write_text(
+            json.dumps(
+                {
+                    "review_id": "rev-old-wt",
+                    "plan_key": str(
+                        root
+                        / "repo-old-wt"
+                        / ".planning"
+                        / "2026-11-23-old-wt"
+                        / "task_plan.md"
+                    ),
+                    "plan_sha256": "deadbeef",
+                    "outcome": "no_new_proposals",
+                    "worktree_slug": "old-wt",
+                    "timestamp_unix_ns": 1000,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tr_quoted_wt = root / "quoted_wt.jsonl"
+        art_quoted_wt = root / "art_quoted_wt"
+        art_quoted_wt.mkdir()
+        tr_quoted_wt.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Commit doc update</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": 'git commit -m "Document mise run worktree:rm old-wt usage"'
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_quoted_wt = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_quoted_wt),
+                "artifactDirectoryPath": str(art_quoted_wt),
+                "cwd": str(ws),
+            }
+        )
+        assert res_quoted_wt.get("decision") == "continue", res_quoted_wt
+
+
 def _load_doctor_checks():
     import importlib.util
 
@@ -3649,6 +3976,39 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     assert needle in proc.stdout + proc.stderr
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
+
+
+@pytest.mark.parametrize("expect", ["match", "moved"])
+def test_pr_ship_binds_to_the_reship_validated_head(tmp_path, expect) -> None:
+    """pr:reship passes the sha it validated (DOTFILES_RESHIP_HEAD); pr:ship refuses before shipkit when HEAD moved."""
+    cmd, env = _pr_ship_sandbox(
+        tmp_path,
+        "Lint, Gates, and Tests\tcompleted\tsuccess\nBootstrap Convergence\tcompleted\tsuccess\n",
+    )
+    head = subprocess.run(
+        ["git", "-C", env["_WORK"], "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    env["DOTFILES_RESHIP_HEAD"] = head if expect == "match" else "0" * 40
+    proc = subprocess.run(
+        cmd,
+        cwd=env["_WORK"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if expect == "match":
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    else:
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert (
+            f"HEAD is {head[:8]}, not the 00000000 pr:reship validated" in proc.stderr
+        )
+        assert "READY" not in proc.stdout
 
 
 @pytest.mark.parametrize(

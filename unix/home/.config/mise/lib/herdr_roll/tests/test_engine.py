@@ -1158,10 +1158,27 @@ class EngineTests(unittest.TestCase):
             self.assertNotIn('${lib_dir}/../../../.."', text)
             self.assertIn("if [[ ${common_dir} == /* ]]; then", text)
             self.assertIn("refusing to mutate disk in dry-run", text)
+        learn_env = (mise_dir / "lib" / "agy_learn" / "task-env.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            'repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"', learn_env
+        )
+        self.assertIn("if [[ ${common_dir} == /* ]]; then", learn_env)
         learn_dir = mise_dir / "tasks" / "learn"
-        for name in ("heal", "mark", "propose", "record-review", "render-proposal"):
+        for name in (
+            "apply",
+            "heal",
+            "list",
+            "mark",
+            "migrate",
+            "propose",
+            "record-review",
+            "render-proposal",
+        ):
             text = (learn_dir / name).read_text(encoding="utf-8")
-            self.assertIn("if [[ ${common_dir} == /* ]]; then", text)
+            self.assertIn("lib/agy_learn/task-env.sh", text)
+            self.assertIn("agy_learn_init", text)
         pwf_status = (mise_dir / "tasks" / "pwf" / "status").read_text(encoding="utf-8")
         self.assertIn("if [[ ${common_dir} == /* ]]; then", pwf_status)
 

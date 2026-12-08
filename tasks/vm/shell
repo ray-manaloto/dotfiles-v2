@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #MISE description="Open an interactive shell (or run a command) inside dotfiles-v2-macos Tart VM"
 #USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace: dotfiles-v2, kb-v2, or cpp-core"
+#USAGE flag "-t --tty" help="Allocate a pseudo-TTY when running a command (requires stdin and stdout TTYs)"
 #USAGE arg "[cmd]" help="Optional command to execute inside the VM"
 set -euo pipefail
 
 VM_NAME="dotfiles-v2-macos"
 project="${usage_project:-dotfiles-v2}"
+tty_mode="${usage_tty:-false}"
 cmd="${usage_cmd:-}"
 
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v tart >/dev/null 2>&1; then
@@ -36,7 +38,13 @@ cpp-core)
 esac
 
 tty_flags=(-i)
-if [[ -z ${cmd} && -t 0 && -t 1 ]]; then
+if [[ ${tty_mode} == true ]]; then
+	if [[ ! -t 0 || ! -t 1 ]]; then
+		echo "tasks/vm/shell: --tty requires a TTY on stdin and stdout" >&2
+		exit 1
+	fi
+	tty_flags=(-it)
+elif [[ -z ${cmd} && -t 0 && -t 1 ]]; then
 	tty_flags=(-it)
 fi
 
