@@ -1026,6 +1026,8 @@ def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path)
     timer: threading.Timer | None = None
     child_pid: int | None = None
     try:
+        # Isolate from earlier tests in the same xdist worker that mutate process SIGTERM.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
         def _send_term() -> None:
             deadline = time.monotonic() + 5.0
@@ -1049,7 +1051,7 @@ def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path)
                 ]
             )
         assert exc.value.code == 143
-        assert signal.getsignal(signal.SIGTERM) == prev
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
         child_pid = int(pid_file.read_text())
         with pytest.raises(ProcessLookupError):
             os.killpg(child_pid, 0)
@@ -1060,3 +1062,20 @@ def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path)
             with contextlib.suppress(OSError):
                 os.killpg(child_pid, signal.SIGKILL)
         signal.signal(signal.SIGTERM, prev)
+
+
+def test_probe_script_fails_closed_when_doctor_dir_has_no_git_head(tmp_path):
+    not_a_repo = tmp_path / "plain"
+    not_a_repo.mkdir()
+    script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={not_a_repo}\n"
+        + rt.PROBE_SCRIPT
+    )
+    res = subprocess.run(
+        ["bash", "-s"], input=script, capture_output=True, text=True, check=False
+    )
+    facts, _, _ = rt.parse_probe(res.stdout)
+    assert facts.get("dotfiles_head", "") == ""
+    assert facts.get("dotfiles_inputs", "") == ""
+    cell = rt.cpp_cell("host", facts, None, NOW, 24)
+    assert cell["state"] == "error"

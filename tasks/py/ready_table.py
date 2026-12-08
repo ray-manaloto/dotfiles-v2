@@ -170,7 +170,7 @@ elif [ "$PS_MODE" = 1 ]; then
 fi
 if cd "$DOCTOR_DIR" 2>/dev/null; then
   p dotfiles_head "$(git rev-parse HEAD </dev/null 2>/dev/null)"
-  p dotfiles_inputs "$(%INPUTS_SH%)"
+  p dotfiles_inputs "$(git rev-parse --verify HEAD </dev/null >/dev/null 2>&1 && %INPUTS_SH%)"
   json="$(mise doctor project -J </dev/null 2>/dev/null)"
   p doctor_rc "$?"
 else

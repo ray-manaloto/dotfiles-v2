@@ -1352,12 +1352,12 @@ def refresh_ready_receipts(
         deadline = time.monotonic() + 1800.0
         for name, proc in started.items():
             remaining = deadline - time.monotonic()
-            finished_before_wait = (
-                remaining <= 0 and hasattr(proc, "poll") and proc.poll() is not None
-            )
+            already_exited = hasattr(proc, "poll") and proc.poll() is not None
             try:
                 out, _ = proc.communicate(
-                    timeout=5.0 if finished_before_wait else max(0.0, remaining)
+                    timeout=max(5.0, remaining)
+                    if already_exited
+                    else max(0.0, remaining)
                 )
             except subprocess.TimeoutExpired:
                 if hasattr(proc, "pid") and hasattr(proc, "poll"):

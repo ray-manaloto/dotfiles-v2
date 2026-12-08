@@ -255,12 +255,13 @@ def test_refresh_ready_receipts_defers_sigterm_until_child_is_tracked(
 
     prev = signal.getsignal(signal.SIGTERM)
     try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         with pytest.raises(SystemExit) as exc:
             mod.refresh_ready_receipts(
                 tmp_path, {"mac": {"status": "ok"}}, launch=fake_launch
             )
         assert exc.value.code == 143
-        assert signal.getsignal(signal.SIGTERM) == prev
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
     finally:
         signal.signal(signal.SIGTERM, prev)
 
@@ -297,22 +298,27 @@ def test_refresh_ready_receipts_keeps_exited_child_rc_past_shared_deadline(
             return 0
 
         def communicate(self, timeout: float | None = None) -> tuple[str, str]:
-            if timeout == 0.0:
-                raise mod.subprocess.TimeoutExpired(["fake"], 0.0)
+            if timeout is not None and timeout < 0.01:
+                raise mod.subprocess.TimeoutExpired(["fake"], timeout)
             return "vm: smoke inputs unchanged; receipt kept\n", ""
 
-    procs = {"mac": TimeoutProc(), "vm": ExitedProc()}
-    clock = iter([100.0, 100.0, 2000.0])
+    procs = {"mac": TimeoutProc(), "vm": ExitedProc(), "ctr-pc": ExitedProc()}
+    # Check both a tiny positive remaining window (1e-5s) and an expired deadline (-100s).
+    clock = iter([100.0, 100.0, 1899.99999, 2000.0])
     monkeypatch.setattr(mod.time, "monotonic", lambda: next(clock, 2000.0))
     monkeypatch.setattr(mod, "_stop_leaf_groups", lambda *_a: None)
     monkeypatch.setattr(mod, "_pgid_alive", lambda _pid: False)
 
     out = mod.refresh_ready_receipts(
         tmp_path,
-        {"mac": {"status": "ok"}, "vm": {"status": "ok"}},
+        {
+            "mac": {"status": "ok"},
+            "vm": {"status": "ok"},
+            "ctr-pc": {"status": "ok"},
+        },
         launch=lambda argv, **_kw: procs[argv[-1]],
     )
-    assert out == {"mac": "timed out", "vm": "rc 0"}
+    assert out == {"mac": "timed out", "vm": "rc 0", "ctr-pc": "rc 0"}
 
 
 def test_refresh_ready_receipts_blocks_sigterm_while_cleaning_up(
@@ -337,12 +343,13 @@ def test_refresh_ready_receipts_blocks_sigterm_while_cleaning_up(
     monkeypatch.setattr(mod, "_stop_leaf_groups", fake_stop)
     prev = signal.getsignal(signal.SIGTERM)
     try:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         with pytest.raises(SystemExit) as exc:
             mod.refresh_ready_receipts(
                 tmp_path, {"mac": {"status": "ok"}}, launch=lambda *_a, **_kw: fake_proc
             )
         assert exc.value.code == 143
-        assert signal.getsignal(signal.SIGTERM) == prev
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
         assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
     finally:
         signal.signal(signal.SIGTERM, prev)
