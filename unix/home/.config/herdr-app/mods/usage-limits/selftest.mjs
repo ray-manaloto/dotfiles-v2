@@ -2,7 +2,7 @@
 // Pure-function selftest for the usage-limits mod, plus static pins for the
 // render-only surfaces (native motion, tooltips, folder watch, palette,
 // layout options) that a node test cannot execute. Run: node selftest.mjs
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { burnDown, burnDownText } from "./lib/format.js";
@@ -590,6 +590,36 @@ if (existsSync(layoutPath)) {
   console.log("A2 layout option pins: passed (layout present)");
 } else {
   console.log("A2 layout option pins: skipped (no layouts/main-stats.json beside this copy)");
+}
+
+// --- Anti-pattern scan over every JS source (timers, hex colors, unbounded
+// scroll, single-param on_click arrows that lose their cx). ---
+{
+  const files = ["main.js", "actions.js"];
+  for (const sub of ["lib", "ui", "io", "providers"]) {
+    for (const name of readdirSync(join(dir, sub))) {
+      if (name.endsWith(".js")) files.push(`${sub}/${name}`);
+    }
+  }
+  const combined = files.map((f) => `${f}\n${read(join(...f.split("/")))}`).join("\n");
+  ok("anti-pattern: no JS timers", !/\bsetTimeout\s*\(|\bsetInterval\s*\(/.test(combined));
+  ok("anti-pattern: no hard-coded hex colors", !/#[0-9a-fA-F]{6}\b/.test(combined));
+  for (const f of files) {
+    const text = read(join(...f.split("/")));
+    for (const m of text.matchAll(/\.on_click\(\(([^)]*)\)\s*=>/g)) {
+      ok(`anti-pattern: on_click arity (event, cx) in ${f}`, m[1].split(",").length >= 2);
+    }
+    text.split("\n").forEach((line, index) => {
+      if (/overflow_y_scrollbar\(\)/.test(line)) {
+        const nearby = text
+          .split("\n")
+          .slice(Math.max(0, index - 8), index + 1)
+          .join("\n");
+        ok(`anti-pattern: bounded scroll in ${f}:${index + 1}`, nearby.includes(".min_h(0)"));
+      }
+    });
+  }
+  ok("anti-pattern: settings toggling uses own cx", read("ui/settings.js").includes("(_e, cx)"));
 }
 
 if (failed) {

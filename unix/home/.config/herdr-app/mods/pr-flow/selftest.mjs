@@ -365,6 +365,34 @@ Phase 2
   if (!failed) console.log("phase/pr parser tests: passed");
 }
 
+// --- Anti-pattern scan (verified smells that silently break mods): JS
+// timers driving animation, hard-coded hex colors instead of theme tokens,
+// and overflow_y_scrollbar on a child without a definite height. Native
+// motion only (transition/frames/loop); every scroll area is flex_1+min_h(0).
+{
+  const combined = source + "\n" + snapshotSource;
+  if (/\bsetTimeout\s*\(|\bsetInterval\s*\(/.test(combined))
+    fail("anti-pattern: JS timer in pr-flow sources (use cx.timer / native motion)");
+  if (/#[0-9a-fA-F]{6}\b/.test(combined))
+    fail("anti-pattern: hard-coded hex color in pr-flow sources (use theme() tokens)");
+  const lines = source.split("\n");
+  lines.forEach((line, index) => {
+    if (/overflow_y_scrollbar\(\)/.test(line)) {
+      const nearby = lines.slice(Math.max(0, index - 8), index + 1).join("\n");
+      if (!nearby.includes(".min_h(0)") || !nearby.includes(".flex_1()"))
+        fail(
+          `anti-pattern: unbounded scroll at main.js:${index + 1} (needs flex_1 + min_h(0) nearby)`,
+        );
+    }
+  });
+  const openCall = 'run("terminal.open", { folder: ticket.path, place: "right" })';
+  if (source.split(openCall).length - 1 < 2)
+    fail("detail drill-down: terminal.open must appear on both the card and the detail view");
+  if (!source.includes('.id("detail-open")'))
+    fail("detail drill-down: detail open affordance has no stable id");
+  if (!failed) console.log("anti-pattern scan: passed");
+}
+
 // Dynamic run against a fixture repository.
 const fixture = mkdtempSync(join(tmpdir(), "pr-flow-"));
 try {

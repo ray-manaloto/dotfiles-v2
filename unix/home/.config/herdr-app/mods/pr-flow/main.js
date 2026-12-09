@@ -868,7 +868,13 @@ export default class PrFlow extends View {
           .items_center()
           .gap(8)
           .child(label(ticket.title, 16, t.foreground).font_semibold())
-          .child(label(PHASES.find((p) => p.id === ticket.group)?.label ?? ticket.group, 11, tone))
+          .child(
+            label(
+              `${this.groupGlyph(ticket.group)} ${PHASES.find((p) => p.id === ticket.group)?.label ?? ticket.group}`,
+              11,
+              tone,
+            ),
+          )
           .child(label(ticket.repoName, 10, t.dim)),
       )
       .child(mono(ticket.path, 10, t.dim).truncate().tooltip(ticket.path))
@@ -876,6 +882,9 @@ export default class PrFlow extends View {
         h_flex()
           .items_center()
           .gap(8)
+          .when(ticket.planId, (el) =>
+            el.child(mono(ticket.planId, 10, t.dim).tooltip(ticket.planId)),
+          )
           .when(ticket.branch, (el) => el.child(mono(ticket.branch, 10, t.muted)))
           .when(ticket.agent, (el) =>
             el.child(
@@ -885,6 +894,29 @@ export default class PrFlow extends View {
                 t.muted,
               ),
             ),
+          )
+          .when(ticket.pr, (el) => {
+            const [prText, prTone] = this.prLabel(ticket, t);
+            return el.child(label(prText, 10, prTone).tooltip(ticket.pr.title || prText));
+          })
+          .child(
+            div()
+              .id("detail-open")
+              .px(8)
+              .py(3)
+              .rounded(4)
+              .bg(t.border)
+              .text_size(10)
+              .text_color(t.muted)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover ?? t.surface))
+              .tooltip(`Open terminal in ${ticket.path}`)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                if (ticket.path) run("terminal.open", { folder: ticket.path, place: "right" });
+              })
+              .child("open terminal"),
           ),
       )
       .child(this.bar(ticket.total ? ticket.done / ticket.total : 0, tone, t, 6))
@@ -908,7 +940,7 @@ export default class PrFlow extends View {
                 .pt(4)
                 .child(
                   label(
-                    `Phase ${phase.number}: ${phase.name}`,
+                    phase.number != null ? `Phase ${phase.number}: ${phase.name}` : phase.name,
                     11,
                     phase.status === "complete"
                       ? (t.ansi2 ?? t.done)
@@ -1012,11 +1044,13 @@ export default class PrFlow extends View {
   ticker(t) {
     const tickets = this.snap?.tickets ?? [];
     const agents = this.snap?.agents ?? [];
-    const item = (text, color) =>
+    // Glyph + word for every state (never color alone): the glyph carries
+    // the state color, the word stays readable in muted.
+    const item = (glyph, text, color) =>
       h_flex()
         .items_center()
         .gap(5)
-        .child(div().w(6).h(6).rounded(3).bg(color))
+        .child(label(glyph, 10, color))
         .child(label(text, 10, t.muted));
     return h_flex()
       .items_center()
@@ -1027,27 +1061,32 @@ export default class PrFlow extends View {
       .bg(t.surface)
       .border_1()
       .border_color(t.border)
-      .child(item(`${tickets.length} tickets`, t.accent))
+      .child(item("●", `${tickets.length} tickets`, t.accent))
       .child(
         item(
+          "●",
           `${tickets.filter((ticket) => ticket.group === "active").length} active`,
           t.ansi3 ?? t.working,
         ),
       )
       .child(
         item(
+          "✓",
           `${tickets.filter((ticket) => ticket.group === "done").length} done`,
           t.ansi2 ?? t.done,
         ),
       )
       .child(
         item(
+          "◐",
           `${agents.filter((agent) => agent.state === "working").length} agents working`,
           t.muted,
         ),
       )
-      .child(item(`${this.snap?.worktrees.length ?? 0} worktrees`, t.dim))
-      .child(item(this.actionMsg ?? "read-only dashboard", this.actionMsg ? t.foreground : t.dim));
+      .child(item("○", `${this.snap?.worktrees.length ?? 0} worktrees`, t.dim))
+      .child(
+        item("●", this.actionMsg ?? "read-only dashboard", this.actionMsg ? t.foreground : t.dim),
+      );
   }
 
   render(cx) {
