@@ -357,6 +357,27 @@ def pr_view(args, repo: str) -> dict:
     )
 
 
+def check_native_stack(args, repo: str) -> dict:
+    """Refuse a PR that belongs to a native GitHub stack, and return the REST pull object.
+
+    Membership is the REST pulls object's `stack` field (null for a standalone PR; verified
+    live 2026-12-08). `gh pr view --json` in gh 2.106.1 exposes no `stack` field, so this
+    goes through `gh api`. A native stack merges atomically bottom-up and `gh pr merge` does
+    not work on it, so neither a main-targeting nor a wt/*-targeting PR may be finished here.
+    Local wt/* stacks (ordinary parent-targeting PRs) have `stack: null` and are unaffected.
+    """
+    current = gh_json(["api", f"repos/{repo}/pulls/{args.pr}"])
+    if current.get("stack") is not None:
+        raise Fail(
+            f"PR #{args.pr} belongs to a native GitHub stack (REST `stack` is not null): "
+            "a native stack merge is atomic bottom-up and includes linked layers, and "
+            "`gh pr merge` does not work on it. Coordinate `gh stack unstack` with the "
+            "stack owner, confirm the parent and re-ship each standalone PR before "
+            "finishing (docs/shipping/stacked-prs.md)."
+        )
+    return current
+
+
 def check_pr(args, view: dict, repo: str) -> tuple:
     """Verify the PR. Returns (already_merged, view); the view is re-read while mergeable is UNKNOWN."""
     head = view.get("headRefOid", "")
@@ -1034,6 +1055,10 @@ def finish(args) -> int:
         if not args.dry_run:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
+    if view.get("state") == "OPEN":
+        # Early native-stack refusal for every base (the late re-read below still guards the
+        # merge itself). A MERGED PR skips this so a resumed learn/land run can finish.
+        check_native_stack(args, repo["name"])
     merged, view = check_pr(args, view, repo["name"])
     openai_note = ""
     if first_commit_ns(view) is None:
@@ -1092,13 +1117,7 @@ def finish(args) -> int:
     if not merged:
         if args.base != "main":
             # REST exposes native stack membership and the current target in one read.
-            current = gh_json(["api", f"repos/{repo['name']}/pulls/{args.pr}"])
-            if current.get("stack") is not None:
-                raise Fail(
-                    "linked upper PR: a native stack merge includes lower PRs. "
-                    "Coordinate gh stack unstack with the stack owner, confirm the "
-                    "parent and re-ship each standalone PR before finishing."
-                )
+            current = check_native_stack(args, repo["name"])
             if (
                 current.get("state") != "open"
                 or (current.get("base") or {}).get("ref") != args.base

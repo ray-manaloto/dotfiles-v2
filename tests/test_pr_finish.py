@@ -142,6 +142,15 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     f.put("issues.json", [advisory(sha, [])])
     f.put("pulls.json", [])
     f.put(
+        "premerge.json",
+        {
+            "state": "open",
+            "base": {"ref": "main"},
+            "head": {"sha": sha},
+            "stack": None,
+        },
+    )
+    f.put(
         "runs.json",
         {
             "workflow_runs": [
@@ -531,6 +540,24 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
     assert "run pr:land" not in f.log()
     if ok:
         assert "deferred" in result.stdout and "learn:record-review" in f.log()
+
+
+def test_native_stack_member_refuses_before_merge(tmp_path):
+    """A main-targeting PR in a native GitHub stack (REST `stack` non-null) is refused early."""
+    f = make_fx(tmp_path)
+    f.put(
+        "premerge.json",
+        {
+            "state": "open",
+            "base": {"ref": "main"},
+            "head": {"sha": f.sha},
+            "stack": {"number": 9},
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "native GitHub stack" in r.stderr
+    assert "gh stack unstack" in r.stderr
+    assert not merged(f)
 
 
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):
