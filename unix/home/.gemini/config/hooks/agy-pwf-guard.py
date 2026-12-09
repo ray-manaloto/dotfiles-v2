@@ -1252,24 +1252,36 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
     tool_name = payload.get("tool_name")
     if not isinstance(tool_name, str):
         return {}
+    recognized_edit = (harness == "claude" and tool_name in CLAUDE_EDIT_TOOLS) or (
+        harness == "codex" and tool_name == CODEX_EDIT_TOOL
+    )
+    if not recognized_edit:
+        return {}
     tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return {}
     targets: list[str] = []
-    if harness == "claude" and tool_name in CLAUDE_EDIT_TOOLS:
-        for key in ("file_path", "notebook_path"):
-            val = tool_input.get(key)
-            if isinstance(val, str) and val.strip():
-                targets.append(val.strip())
-                break
-    elif harness == "codex" and tool_name == CODEX_EDIT_TOOL:
-        for key in ("command", "patch"):
-            val = tool_input.get(key)
-            if isinstance(val, str) and val:
-                targets.extend(m.group(1) for m in PATCH_FILE_RE.finditer(val))
-                break
-    else:
-        return {}
+    if isinstance(tool_input, dict):
+        if harness == "claude":
+            for key in ("file_path", "notebook_path"):
+                val = tool_input.get(key)
+                if isinstance(val, str) and val.strip():
+                    targets.append(val.strip())
+                    break
+        else:
+            for key in ("command", "patch"):
+                val = tool_input.get(key)
+                if isinstance(val, str) and val:
+                    targets.extend(m.group(1) for m in PATCH_FILE_RE.finditer(val))
+                    break
+    if not targets:
+        # A recognized edit whose payload carries no target path must not slip
+        # through as an allow: the harness schema may have changed, or the
+        # patch parser failed. Fail closed with a diagnostic (#727 F2).
+        return _harness_deny_output(
+            "PWF guard: recognized edit call carries no target path "
+            f"(tool={tool_name}, harness={harness}); the harness payload schema "
+            "may have changed or the patch could not be parsed. Refusing the "
+            "edit instead of skipping plan enforcement."
+        )
     cwd_raw = payload.get("cwd")
     cwd = cwd_raw if isinstance(cwd_raw, str) and cwd_raw.strip() else None
     for target in targets:
@@ -2239,6 +2251,32 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 )
                 == {}
             ), "non-edit claude tools should allow"
+            # Recognized edits with no extractable target fail closed (#727 F2).
+            for harness_name, payload in (
+                (
+                    "claude",
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "Edit",
+                        "tool_input": {},
+                    },
+                ),
+                (
+                    "codex",
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "apply_patch",
+                        "tool_input": {"command": "*** Begin Patch\n*** End Patch\n"},
+                    },
+                ),
+            ):
+                res_notarget = _run_hook_other_harness(payload, harness_name)
+                assert (
+                    res_notarget.get("hookSpecificOutput", {}).get("permissionDecision")
+                    == "deny"
+                ), (
+                    f"{harness_name} recognized edit without target should deny: {res_notarget}"
+                )
             checks.append("claude_codex_harness_modes_enforced")
 
         if hooks_json_path is not None:

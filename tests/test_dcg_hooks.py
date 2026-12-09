@@ -110,6 +110,36 @@ def test_working_dcg_is_delegated(tmp_path: Path, path: Path, event: str) -> Non
     assert proc.stdout.startswith("delegated:--agent")
 
 
+def _pwf_guard_command(path: Path) -> str:
+    data = json.loads(path.read_text())
+    for group in data["hooks"]["PreToolUse"]:
+        for hook in group["hooks"]:
+            if "agy-pwf-guard.py" in hook["command"]:
+                return str(hook["command"])
+    raise AssertionError(f"{path} lacks an agy-pwf-guard.py PreToolUse hook")
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
+def test_pwf_guard_launcher_denies_when_guard_missing(
+    tmp_path: Path, harness: str
+) -> None:
+    """#727 F1: a missing installed guard must deny, not allow edits through."""
+    command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
+    proc = subprocess.run(
+        ["/bin/sh", "-c", command],
+        input="{}",
+        text=True,
+        capture_output=True,
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        timeout=20,
+        check=False,
+    )
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "PWF guard missing" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
 def test_agy_guard_denies_without_dcg(tmp_path: Path) -> None:
     payload = json.dumps(
         {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}}

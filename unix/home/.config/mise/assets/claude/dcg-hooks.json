@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-pwf-guard.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\" --harness claude'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-pwf-guard.py\"; [ -f \"$HOOK\" ] || { printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"PWF guard missing: agy-pwf-guard.py is not installed (~/.gemini/config/hooks/); run mise bootstrap/host sync before editing.\\\"}}\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\" --harness claude'",
             "timeout": 10
           }
         ]

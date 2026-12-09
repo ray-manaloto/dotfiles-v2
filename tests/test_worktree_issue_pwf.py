@@ -198,6 +198,31 @@ class WorktreeIssuePwfTests(unittest.TestCase):
             )
             self.assertEqual(decision(invoke("claude", claude_edit)), "deny")
             self.assertEqual(decision(invoke("codex", codex_patch)), "deny")
+            # Recognized edits with no extractable target fail closed (#727 F2).
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {"cwd": str(wt), "tool_name": "Edit", "tool_input": {}},
+                    )
+                ),
+                "deny",
+            )
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "codex",
+                        {
+                            "cwd": str(wt),
+                            "tool_name": "apply_patch",
+                            "tool_input": {
+                                "command": "*** Begin Patch\n*** End Patch\n"
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
             # Non-edit tools are untouched by the guard.
             self.assertEqual(
                 decision(
