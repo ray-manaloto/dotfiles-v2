@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/model_roster.schema.json",
+  "title": "ModelRadarModels",
+  "$ref": "#/$defs/ModelRoster",
+  "description": "Schema-first models for the dynamic free-model radar: one roster entry per free model known from `opencode models`, the models.dev catalog, or an announcement source, with its limits, #max variant support, retention tier, status and staffing rank.",
+  "$defs": {
+    "ModelRetention": {
+      "type": "string",
+      "description": "Upstream data-retention tier: zero (no retention), improvement (prompts may train or improve the model), misuse (kept for abuse review), or unknown when no source documents it ([U]).",
+      "enum": ["zero", "improvement", "misuse", "unknown"]
+    },
+    "ModelStatus": {
+      "type": "string",
+      "description": "live: `opencode models` lists it now; retired: it was live in an earlier roster and is gone; new: a catalog or announcement source knows it but it is not live yet.",
+      "enum": ["live", "retired", "new"]
+    },
+    "RosterSource": {
+      "type": "string",
+      "description": "Which probes contributed this roster: cli (`opencode models`), models-dev (api.json), or merged (both).",
+      "enum": ["cli", "models-dev", "merged"]
+    },
+    "ModelEntry": {
+      "type": "object",
+      "description": "One free model known to the radar.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "provider",
+        "ctx",
+        "out",
+        "max_variant",
+        "retention",
+        "released_at",
+        "status",
+        "rank",
+        "notes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "pattern": "\\S",
+          "description": "Stable roster id: `<serving-provider>/<model>` (for example opencode/subq-savant-1.4-free)."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Serving provider that exposes the model (opencode, openrouter, ...)."
+        },
+        "ctx": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Context window in tokens when known, else null ([U])."
+        },
+        "out": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Maximum output tokens when known, else null ([U])."
+        },
+        "max_variant": {
+          "type": "boolean",
+          "description": "True only when the checked-in known-models table documents `#max` effort support for the id; unprovable support stays false ([U])."
+        },
+        "retention": {
+          "$ref": "#/$defs/ModelRetention"
+        },
+        "released_at": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Upstream release date (YYYY-MM-DD) when a catalog reports it, else null."
+        },
+        "status": {
+          "$ref": "#/$defs/ModelStatus"
+        },
+        "rank": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1-based staffing rank among live models by the documented score; 0 means unranked (not live)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Semicolon-separated deterministic markers: contributing sources, [U] gaps, cooling skips."
+        }
+      }
+    },
+    "ModelRoster": {
+      "type": "object",
+      "description": "Roster document written by `mise run models:scan` and read by `models:pick`.",
+      "additionalProperties": false,
+      "required": ["schema_version", "generated_at", "source", "models"],
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1,
+          "description": "Roster schema version."
+        },
+        "generated_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+          "description": "UTC scan time (YYYY-MM-DDTHH:MM:SSZ)."
+        },
+        "source": {
+          "$ref": "#/$defs/RosterSource"
+        },
+        "models": {
+          "type": "array",
+          "description": "Every known free model, ranked live models first.",
+          "items": {
+            "$ref": "#/$defs/ModelEntry"
+          }
+        }
+      }
+    }
+  }
+}
