@@ -43,8 +43,10 @@ ISSUE_URL_RE = re.compile(
 NS_TIMESTAMP_RE = re.compile(r"^\d{8}T\d{6}\.\d{9}[+-]\d{4}$")
 CLAUDE_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 CODEX_EDIT_TOOL = "apply_patch"
+# Capture the path verbatim: only a CR line terminator may follow it, never
+# stripped trailing whitespace (a filename may legitimately end in a space).
 PATCH_FILE_RE = re.compile(
-    r"^\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\s*$", re.MULTILINE
+    r"^\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\r?$", re.MULTILINE
 )
 DOCS_BYPASS_FILES = frozenset({"ROADMAP.md", "README.md", "CHANGELOG.md"})
 DOCS_BYPASS_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
@@ -104,7 +106,8 @@ def _resolve_target_path(args: Any, base_dir: Path | None) -> Path | None:
     for key in ("Path", "TargetFile", "path", "target_file"):
         val = args.get(key)
         if isinstance(val, str) and val.strip():
-            candidate = Path(os.path.expanduser(val.strip()))
+            # Verbatim path: stripping is only the blank check above (F4).
+            candidate = Path(os.path.expanduser(val))
             if not candidate.is_absolute() and base_dir is not None:
                 candidate = base_dir / candidate
             try:
@@ -1264,7 +1267,8 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
             for key in ("file_path", "notebook_path"):
                 val = tool_input.get(key)
                 if isinstance(val, str) and val.strip():
-                    targets.append(val.strip())
+                    # Verbatim (F4): strip only proves non-blank.
+                    targets.append(val)
                     break
         else:
             for key in ("command", "patch"):
@@ -2277,6 +2281,34 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 ), (
                     f"{harness_name} recognized edit without target should deny: {res_notarget}"
                 )
+            # Verbatim paths (#727 final F3/F4): a trailing-space docs path is a
+            # different file and must not inherit the main-checkout docs bypass.
+            res_space = _run_hook_other_harness(
+                {
+                    "cwd": str(pwf_repo),
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(pwf_repo / "docs" / "guide.md ")},
+                },
+                "claude",
+            )
+            assert (
+                res_space.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"trailing-space docs path must not inherit bypass: {res_space}"
+            res_space_patch = _run_hook_other_harness(
+                {
+                    "cwd": str(pwf_repo),
+                    "tool_name": "apply_patch",
+                    "tool_input": {
+                        "command": "*** Begin Patch\n*** Update File: docs/guide.md \n@@\n-x\n+y\n*** End Patch\n"
+                    },
+                },
+                "codex",
+            )
+            assert (
+                res_space_patch.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"patch trailing-space path must not inherit bypass: {res_space_patch}"
             checks.append("claude_codex_harness_modes_enforced")
 
         if hooks_json_path is not None:

@@ -248,6 +248,77 @@ class WorktreeIssuePwfTests(unittest.TestCase):
             )
             self.assertEqual(decision(invoke("claude", claude_edit)), "allow")
             self.assertEqual(decision(invoke("codex", codex_patch)), "allow")
+            # Verbatim paths: a trailing space names a different file (#727 final F3/F4).
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(wt),
+                            "tool_name": "Edit",
+                            "tool_input": {"file_path": str(wt / "app.py ")},
+                        },
+                    )
+                ),
+                "allow",
+            )
+            main_plan = repo / ".planning" / "main-plan"
+            main_plan.mkdir(parents=True)
+            (main_plan / "task_plan.md").write_text(
+                "# Task Plan: #6 Main\n\n### Phase 1: Work\n**Status:** in_progress\n",
+                encoding="utf-8",
+            )
+            (repo / "mise.local.toml").write_text(
+                '[env]\nPLAN_ID = "main-plan"\nGITHUB_ISSUE = "6"\n',
+                encoding="utf-8",
+            )
+            # Exact docs path keeps the main-checkout bypass; the trailing-space
+            # variant is a different file and must not inherit it.
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "Edit",
+                            "tool_input": {
+                                "file_path": str(repo / "docs" / "guide.md")
+                            },
+                        },
+                    )
+                ),
+                "allow",
+            )
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "claude",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "Edit",
+                            "tool_input": {
+                                "file_path": str(repo / "docs" / "guide.md ")
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "codex",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "apply_patch",
+                            "tool_input": {
+                                "command": "*** Begin Patch\n*** Update File: docs/guide.md \n@@\n-x\n+y\n*** End Patch\n"
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
             # Main checkout stays refused for code edits even with a plan.
             main_edit = {
                 "cwd": str(repo),

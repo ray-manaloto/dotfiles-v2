@@ -178,6 +178,34 @@ def test_pwf_guard_launcher_denies_when_guard_fails(
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
+@pytest.mark.parametrize(
+    "script",
+    [
+        'print("not json")\n',
+        'print("   ")\n',
+        'print("{")\n',
+        'print(\'{"hookSpecificOutput": {"permissionDecision": "allow"}}\')\n',
+    ],
+    ids=["malformed-json", "whitespace-only", "truncated-json", "wrong-decision"],
+)
+def test_pwf_guard_launcher_denies_on_malformed_output(
+    tmp_path: Path, harness: str, script: str
+) -> None:
+    """#727 final F1/F2: successful exit with invalid stdout must deny."""
+    hook = tmp_path / ".gemini" / "config" / "hooks" / "agy-pwf-guard.py"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\n" + script)
+    command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
+    proc = _run_launcher(command, tmp_path, "{}")
+    out = json.loads(proc.stdout)
+    assert proc.returncode == 0, proc.stderr
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        "unavailable or failed" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    )
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
 def test_pwf_guard_launcher_passthrough_when_guard_healthy(
     tmp_path: Path, harness: str
 ) -> None:
