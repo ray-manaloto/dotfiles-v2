@@ -263,12 +263,13 @@
       groupName: null,
     },
     {
-      description: "Commit-pinned hook-bearing Codex marketplaces: every bump re-prompts Codex hook approval (it hashes the whole plugin), and repowise sees ~30 commits a day, so batch them into one monthly PR that is reviewed, never automerged.",
+      description: "Commit-pinned Codex marketplaces: every hook-bearing bump re-prompts Codex hook approval (it hashes the whole plugin), repowise sees ~30 commits a day and ray-manaloto/skills syncs daily, so batch them into one monthly PR that is reviewed, never automerged.",
       matchDatasources: ["git-refs"],
       matchDepNames: [
         "microsoft/TokenEconomizer",
         "repowise-dev/repowise",
         "OthmanAdi/planning-with-files",
+        "ray-manaloto/skills",
       ],
       groupName: "codex hook-bearing marketplaces",
       schedule: ["* 0-5 1 * *"],
