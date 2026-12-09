@@ -38,7 +38,7 @@ PHASE = re.compile(r"^### Phase (\d+)\b")
 HEADING = re.compile(r"^#{1,2} ")
 STATUS = re.compile(r"\*\*Status:\*\*\s*(\S+)")
 CARRIED = re.compile(r"carried[ -]forward:", re.IGNORECASE)
-OPEN_ITEM = re.compile(r"^\s*- \[ \] ")
+OPEN_ITEM = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])\s+\[ \](?:\s|$)")
 
 
 def find_scripts(home: Path) -> Path:
