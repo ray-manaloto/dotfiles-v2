@@ -10,7 +10,10 @@ Copy the block between the `pr-checklist` markers into `.planning/<PLAN_ID>/task
 - emit the PR-body block with `mise run checklist:pr --plan <path> --write-pr-block`
 
 Seed sources: the OPEN owner requirements mined 2026-12-08/09 (PW/DW/PS/ML/PT/CT ids) plus the
-convention-only protocol steps (PROTO ids). Continuous-phase items apply per trigger, not per PR:
+convention-only protocol steps (PROTO ids). PROTO<n> numbering follows the ordered protocol-step
+list extracted 2026-12-08 (step numbers 3, 4, 7, 9, 14, 17, 22, 25, 26, 35, 39, 40, 41 were the
+convention-only ones); ids are stable and never renumbered — append new PROTO ids at the end with
+a provenance note instead. Continuous-phase items apply per trigger, not per PR:
 mark them `n-a` with the reason (no trigger fired) when they do not apply to this change.
 
 <!-- pr-checklist:start -->

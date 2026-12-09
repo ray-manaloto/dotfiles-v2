@@ -474,7 +474,9 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
     env = os.environ.copy()
     validate_mutable_hk_inputs(env, repo_root)
     validate_hk_plan(env, repo_root)
-    if checklist_gate_error(repo_root):
+    checklist_error = checklist_gate_error(repo_root)
+    if checklist_error:
+        sys.stderr.write(f"pr-checklist: {checklist_error}\n")
         return 1
     if clean_head(repo_root) != head:
         return 1

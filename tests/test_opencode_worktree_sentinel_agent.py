@@ -34,7 +34,7 @@ def _parts():
     assert text.startswith("---\n"), "agent markdown must open with frontmatter"
     front, body = text[4:].split("\n---\n", 1)
     scalars = dict(re.findall(r"^([A-Za-z_]+):\s*(.+)$", front, re.M))
-    perms = [(a, r, e) for a, r, e in _PERM.findall(front)]
+    perms = [(a.strip('"'), r, e) for a, r, e in _PERM.findall(front)]
     assert perms, "frontmatter must carry an ordered permissions list"
     return scalars, perms, body
 
@@ -43,7 +43,7 @@ def _resolve(perms, action: str, resource: str) -> str:
     """findLast semantics: the last matching rule for (action, resource) wins."""
     effect = "deny"
     for act, pattern, eff in perms:
-        if act == action and fnmatch.fnmatchcase(resource, pattern):
+        if fnmatch.fnmatchcase(action, act) and fnmatch.fnmatchcase(resource, pattern):
             effect = eff
     return effect
 
@@ -100,3 +100,11 @@ def test_permission_resolver():
     assert _resolve(perms, "edit", ".planning/x/task_plan.md") == "deny"
     assert _resolve(perms, "subagent", "anything") == "deny"
     assert _resolve(perms, "read", "any/file.md") == "allow"
+    # Catch-all deny is FIRST: unnamed actions stay denied, named allows win.
+    assert perms[0] == ("*", "*", "deny")
+    assert _resolve(perms, "webfetch", "https://example.invalid") == "deny"
+    assert _resolve(perms, "websearch", "query") == "deny"
+    # Compound commands are a documented residual (prefix globs cannot see
+    # past the first command); the asset body forbids them outright.
+    _scalars, _perms, body = _parts()
+    assert "never compound commands" in body

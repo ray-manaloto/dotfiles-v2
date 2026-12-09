@@ -28,6 +28,7 @@ diffs or file contents. Exit 0 when the scan ran, 1 on scan errors.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -37,14 +38,19 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
-from datetime import UTC, datetime
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FAIL_RE = re.compile(r"\bfail\w*\b", re.I)
 EMPTY_CELLS = ("", "-", "TODO")
+ERRORS_HEADING_RE = re.compile(r"^#{2,6}\s+(?:Errors Encountered|Errors)\s*$", re.I)
+ANY_HEADING_RE = re.compile(r"^#{1,6}\s+")
+STATE_TTL = timedelta(hours=24)
+SESSION_LIMIT = 200
 
 NEXT_STEPS = {
     "dirty-no-plan": "pin a PLAN_ID (mise run worktree:new) and write the plan before editing",
@@ -55,14 +61,18 @@ NEXT_STEPS = {
 
 
 def _git(root: Path, *args: str, timeout: float = 30) -> tuple[int, str]:
-    proc = subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=timeout,
-        stdin=subprocess.DEVNULL,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"git {' '.join(args)} timed out in {root}") from exc
     return proc.returncode, proc.stdout
 
 
@@ -109,7 +119,7 @@ def plan_problem(worktree: Path, plan_id: str) -> str:
         return f"plan file missing (.planning/{plan_id}/task_plan.md)"
     try:
         text = plan.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return f"plan file unreadable ({exc.__class__.__name__})"
     if not text.strip():
         return "plan file is empty"
@@ -123,10 +133,17 @@ def plan_problem(worktree: Path, plan_id: str) -> str:
 
 
 def dirty_tracked(worktree: Path) -> list[str]:
-    """Tracked-dirty paths (untracked files never count)."""
+    """Tracked-dirty paths (untracked files never count).
+
+    A failed `git status` raises: unreadable worktree state fails closed
+    (the scan exits 1 naming the worktree) instead of silently passing.
+    """
     code, out = _git(worktree, "status", "--porcelain=v1")
     if code != 0:
-        return []
+        raise RuntimeError(
+            f"git status failed in {worktree} (exit {code}); "
+            "dirty-no-plan cannot be judged, refusing to pass silently"
+        )
     paths = []
     for line in out.splitlines():
         if len(line) > 3 and not line.startswith("??"):
@@ -154,11 +171,23 @@ def open_progress_failures(worktree: Path, plan_id: str) -> list[str]:
     progress = worktree / ".planning" / plan_id / "progress.md"
     if not progress.is_file():
         return []
+    try:
+        text = progress.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            f"progress.md unreadable in {worktree} ({exc.__class__.__name__})"
+        ) from exc
     failures: list[str] = []
     in_errors = False
-    for line in progress.read_text(encoding="utf-8").splitlines():
-        if line.startswith("## "):
-            in_errors = line.strip().lower() == "## errors"
+    for line in text.splitlines():
+        stripped = line.strip()
+        if ERRORS_HEADING_RE.match(stripped):
+            # Real plans use `### Errors` (progress.md) and
+            # `## Errors Encountered` (task_plan.md); accept any level.
+            in_errors = True
+            continue
+        if ANY_HEADING_RE.match(stripped):
+            in_errors = False
             continue
         if not in_errors or not line.lstrip().startswith("|"):
             continue
@@ -192,6 +221,7 @@ def gh_pr_mergeable(branch: str, gh_bin: str | None) -> bool | None:
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=20,
             stdin=subprocess.DEVNULL,
@@ -206,7 +236,12 @@ def gh_pr_mergeable(branch: str, gh_bin: str | None) -> bool | None:
         return None
     if not isinstance(rows, list) or not rows:
         return None
-    return any(isinstance(r, dict) and r.get("mergeable") == "MERGEABLE" for r in rows)
+    values = [r.get("mergeable") for r in rows if isinstance(r, dict)]
+    if any(v == "MERGEABLE" for v in values):
+        return True
+    if values and all(v not in (None, "UNKNOWN") for v in values):
+        return False
+    return None  # UNKNOWN (still computing) is unreadable input, not False
 
 
 def _receipt_sha(worktree: Path) -> str:
@@ -223,44 +258,73 @@ def _receipt_sha(worktree: Path) -> str:
     return text if re.fullmatch(r"[0-9a-f]{40}", text) else ""
 
 
-def stale_receipt(
+def receipt_status(
     worktree: Path, branch: str, gh_lookup: Callable[[str], bool | None]
-) -> str:
-    """Detail string when rule 3 fires, else '' (with [U] handled by the caller)."""
+) -> tuple[str, str]:
+    """(rule-3 detail when it fires, [U]-note reason when input is unreadable).
+
+    Every unreadable input (origin/main, HEAD, ahead count, receipt,
+    merge-base check, gh mergeability incl. UNKNOWN) yields an explicit
+    note; a legitimate pass (not ahead, receipt fresh, PR definitively not
+    mergeable) yields ('', '').
+    """
     code, origin = _git(worktree, "rev-parse", "--verify", "refs/remotes/origin/main")
     origin_sha = origin.strip()
     if code != 0 or not re.fullmatch(r"[0-9a-f]{40}", origin_sha):
-        return ""
+        return "", "origin/main unresolvable; receipts-stale skipped"
     code, _ = _git(worktree, "rev-parse", "--verify", "HEAD")
     if code != 0:
-        return ""
+        return "", "HEAD unresolvable; receipts-stale skipped"
     code, ahead = _git(worktree, "rev-list", "--count", f"{origin_sha}..HEAD")
-    if code != 0 or not ahead.strip().isdigit() or int(ahead.strip()) == 0:
-        return ""
+    if code != 0 or not ahead.strip().isdigit():
+        return "", "ahead count unreadable; receipts-stale skipped"
+    if int(ahead.strip()) == 0:
+        return "", ""
     receipt = _receipt_sha(worktree)
     if not receipt:
-        return ""
+        return "", "local-gates receipt missing or unreadable; receipts-stale skipped"
     code, _ = _git(worktree, "merge-base", "--is-ancestor", origin_sha, receipt)
     if code == 0:
-        return ""
-    mergeable = gh_lookup(branch)
+        return "", ""
+    if code != 1:
+        return "", "merge-base ancestor check failed; receipts-stale skipped"
+    try:
+        mergeable = gh_lookup(branch)
+    except Exception:  # a raising lookup is unreadable input, never a pass
+        mergeable = None
+    if mergeable is None:
+        return "", "gh could not report PR mergeability; receipts-stale skipped"
     if mergeable is not True:
-        return ""
+        return "", ""
     return (
         f"local-gates receipt at {receipt[:8]} predates origin/main {origin_sha[:8]} "
-        f"while the PR for {branch} is MERGEABLE"
+        f"while the PR for {branch} is MERGEABLE",
+        "",
     )
 
 
 def sessions_by_directory(opencode_bin: str | None) -> tuple[dict[str, str], str]:
-    """(resolved worktree dir -> session id, note) from `opencode api get /api/session`."""
+    """(resolved worktree dir -> session id, note) from `opencode api get /api/session`.
+
+    The endpoint defaults to the newest 50 sessions; `limit=200` widens the
+    bound. Worktrees owned by sessions older than the 200 newest still
+    report no-session (documented bound, see docs/worktree-sentinel.md).
+    """
     if not opencode_bin:
         return {}, "[U] opencode binary not found; cannot map worktrees to sessions"
     try:
         proc = subprocess.run(
-            [opencode_bin, "api", "get", "/api/session"],
+            [
+                opencode_bin,
+                "api",
+                "get",
+                "/api/session",
+                "--param",
+                f"limit={SESSION_LIMIT}",
+            ],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=30,
             stdin=subprocess.DEVNULL,
@@ -313,6 +377,7 @@ def notify_session(opencode_bin: str, session_id: str, message: str) -> bool:
             ],
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=30,
             stdin=subprocess.DEVNULL,
@@ -398,24 +463,24 @@ def scan(
                         "checklist-invalid",
                         f"{len(errors)} checklist error(s), first: {errors[0][:120]}",
                     )
-            failures = open_progress_failures(worktree, plan_id)
+            try:
+                failures = open_progress_failures(worktree, plan_id)
+            except RuntimeError as exc:
+                notes.append(f"[U] {worktree.name}: {exc}")
+                failures = []
             if failures:
+                # Count only: the row text is file content and never leaves
+                # the worktree in a violation detail or a session message.
                 add(
                     "progress-failure-open",
-                    f"{len(failures)} unresolved gate failure(s) in progress.md, first: {failures[0]}",
+                    f"{len(failures)} unresolved gate failure(s) in progress.md",
                 )
-        stale_detail = stale_receipt(worktree, branch, gh_lookup) if branch else ""
-        if stale_detail:
-            add("receipts-stale", stale_detail)
-        elif branch:
-            code, _ = _git(
-                worktree, "rev-parse", "--verify", "refs/remotes/origin/main"
-            )
-            if code == 0 and _receipt_sha(worktree) and gh_lookup(branch) is None:
-                notes.append(
-                    f"[U] {worktree.name}: gh could not report PR mergeability; "
-                    "receipts-stale rule skipped"
-                )
+        if branch:
+            stale_detail, stale_note = receipt_status(worktree, branch, gh_lookup)
+            if stale_detail:
+                add("receipts-stale", stale_detail)
+            if stale_note:
+                notes.append(f"[U] {worktree.name}: {stale_note}")
     return violations, notes
 
 
@@ -423,68 +488,97 @@ def default_opencode_bin() -> str | None:
     return os.environ.get("SENTINEL_OPENCODE_BIN") or shutil.which("opencode")
 
 
+def _prune_notified(notified: dict[str, Any]) -> dict[str, Any]:
+    """Drop dedupe entries older than STATE_TTL (24h) or unparsable.
+
+    Without expiry an identical violation that recurs after being fixed
+    would be suppressed forever; with it, overlap protection is bounded.
+    """
+    cutoff = datetime.now(UTC) - STATE_TTL
+    kept: dict[str, Any] = {}
+    for key, value in notified.items():
+        try:
+            stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        if stamp >= cutoff:
+            kept[key] = value
+    return kept
+
+
+@contextmanager
+def state_lock(path: Path) -> Generator[None]:
+    """Exclusive flock on `<state>.lock` for the load-decide-save cycle.
+
+    The 15-minute cron and a manual agent run can overlap; holding the lock
+    across send+save is what prevents both messaging the same session.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.with_name(path.name + ".lock").open("a+")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        handle.close()
+
+
 def load_state(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except OSError, UnicodeDecodeError, json.JSONDecodeError:
         return {"notified": {}}
     if not isinstance(data, dict) or not isinstance(data.get("notified"), dict):
         return {"notified": {}}
-    return data
+    return {"notified": _prune_notified(data["notified"])}
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
+    """Atomic write (temp file + rename) so a crash cannot corrupt state."""
     path.parent.mkdir(parents=True, exist_ok=True)
     state["last_scan"] = datetime.now(UTC).isoformat()
-    path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    state["notified"] = _prune_notified(state.get("notified") or {})
+    pending = path.with_name(path.name + ".tmp")
+    pending.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    pending.replace(path)
+
+
+def _message_detail(detail: str) -> str:
+    """Session-safe detail: no file text, no dirty path names, no abs paths.
+
+    The full violation detail (dirty names, first checklist error) stays in
+    local dry-run output; a session prompt carries only counts and ids.
+    """
+    text = re.sub(r"\s+", " ", detail).strip()
+    if "tracked dirty:" in text:
+        text = (
+            text.split("tracked dirty:")[0].rstrip("; ")
+            + "; tracked dirty files present"
+        )
+    text = re.sub(r"(?:/[\w.@-]+)+", lambda m: Path(m.group(0)).name, text)
+    text = text.replace(str(Path.home()), "~")
+    return text[:160]
 
 
 def message_for(violation: dict[str, str]) -> str:
     name = Path(violation["worktree"]).name
     branch = violation["branch"] or "detached"
-    detail = re.sub(r"\s+", " ", violation["detail"]).strip()[:160]
+    detail = _message_detail(violation["detail"])
     return (
         f"[worktree-sentinel] {name} ({branch}): {violation['rule']} — {detail}. "
         f"Next: {violation['next_step']}."
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--repo", default=".", help="Repository whose worktrees to scan"
-    )
-    parser.add_argument(
-        "--template",
-        default="",
-        help="Checklist template (default: <repo>/templates/pr-checklist.md)",
-    )
-    parser.add_argument(
-        "--state",
-        default="",
-        help="Dedupe state file (default: XDG state, see module docstring)",
-    )
-    parser.add_argument(
-        "--notify", action="store_true", help="Send one native prompt per new violation"
-    )
-    parser.add_argument(
-        "--dry-run", action="store_true", help="Report only (the default)"
-    )
-    parser.add_argument("--json", action="store_true", help="Print violations as JSON")
-    args = parser.parse_args(argv)
-    repo = Path(args.repo).resolve()
-    template = (
-        Path(args.template) if args.template else repo / "templates" / "pr-checklist.md"
-    )
-    state_path = Path(args.state) if args.state else default_state_path()
-    notify = (
-        bool(args.notify and not args.dry_run) if args.dry_run else bool(args.notify)
-    )
-    try:
-        violations, notes = scan(repo, template)
-    except (RuntimeError, OSError) as exc:
-        sys.stderr.write(f"sentinel: {exc}\n")
-        return 1
+def _apply_notify(
+    state_path: Path,
+    violations: list[dict[str, str]],
+    notify: bool,
+    notes: list[str],
+) -> tuple[list[dict[str, Any]], int]:
+    """Load state, notify new violations, save — caller holds state_lock."""
     state = load_state(state_path)
     notified: dict[str, Any] = state["notified"]
     sessions: dict[str, str] = {}
@@ -526,6 +620,64 @@ def main(argv: list[str] | None = None) -> int:
         save_state(state_path, state)
     except OSError as exc:
         notes.append(f"[U] state file not written ({exc.__class__.__name__})")
+    return results, sent
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--repo", default=".", help="Repository whose worktrees to scan"
+    )
+    parser.add_argument(
+        "--template",
+        default="",
+        help="Checklist template (default: <repo>/templates/pr-checklist.md)",
+    )
+    parser.add_argument(
+        "--state",
+        default="",
+        help="Dedupe state file (default: XDG state, see module docstring)",
+    )
+    parser.add_argument(
+        "--notify", action="store_true", help="Send one native prompt per new violation"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Report only (the default)"
+    )
+    parser.add_argument("--json", action="store_true", help="Print violations as JSON")
+    args = parser.parse_args(argv)
+    repo = Path(args.repo).resolve()
+    template = (
+        Path(args.template) if args.template else repo / "templates" / "pr-checklist.md"
+    )
+    state_path = Path(args.state) if args.state else default_state_path()
+    notify = (
+        bool(args.notify and not args.dry_run) if args.dry_run else bool(args.notify)
+    )
+    try:
+        violations, notes = scan(repo, template)
+    except (
+        RuntimeError,
+        OSError,
+        UnicodeDecodeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        sys.stderr.write(f"sentinel: {exc}\n")
+        return 1
+    try:
+        with state_lock(state_path):
+            results, sent = _apply_notify(state_path, violations, notify, notes)
+    except OSError as exc:
+        notes.append(f"[U] state lock/save failed ({exc.__class__.__name__})")
+        results = [
+            {
+                **v,
+                "key": f"{v['worktree']}|{v['rule']}|{v['fingerprint']}",
+                "action": "dry-run",
+            }
+            for v in violations
+        ]
+        sent = 0
     if args.json:
         sys.stdout.write(
             json.dumps({"violations": results, "notes": notes, "sent": sent}, indent=2)

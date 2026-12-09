@@ -270,6 +270,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"pr-checklist: {exc}\n")
         return 1
     if args.write_pr_block:
+        if report["errors"]:
+            for error in report["errors"]:
+                sys.stderr.write(f"pr-checklist: {error}\n")
+            sys.stderr.write(
+                "pr-checklist: refusing to emit a PR block for an incomplete plan\n"
+            )
+            return 2
         sys.stdout.write(render_pr_block(report["items"], template))
         return 0
     if args.json:

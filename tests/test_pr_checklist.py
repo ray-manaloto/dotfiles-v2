@@ -111,6 +111,15 @@ def test_wrong_phase_fails(tmp_path: Path) -> None:
     assert any("PW4: under ### Work" in e for e in errors)
 
 
+def test_write_pr_block_refuses_incomplete_plan(tmp_path: Path, capsys) -> None:
+    lines = [ln for ln in _section().splitlines() if "`PW4`" not in ln]
+    plan = _plan(tmp_path, "\n".join(lines))
+    assert pr_checklist.main(["--plan", str(plan), "--write-pr-block"]) == 2
+    captured = capsys.readouterr()
+    assert "pr-checklist:start" not in captured.out
+    assert "refusing to emit" in captured.err
+
+
 def test_pr_block_round_trip(tmp_path: Path) -> None:
     plan = _plan(tmp_path, _section())
     report = pr_checklist.validate_report(plan, strict=True)

@@ -143,20 +143,50 @@ def test_checklist_invalid_detail_names_first_error(tmp_path: Path) -> None:
     assert len(invalid) == 1 and "PW4" in invalid[0]["detail"]
 
 
-def test_open_progress_failure(tmp_path: Path) -> None:
+def _progress_failure(tmp_path: Path, heading: str) -> list[dict[str, str]]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     main, wt = _repo(tmp_path)
     _pin(wt)
     _plan(wt, _complete_plan_body())
     progress = wt / ".planning" / PLAN_ID / "progress.md"
     progress.write_text(
-        "# Progress\n\n## Errors\n"
+        f"# Progress\n\n{heading}\n"
         "| Error | Resolution |\n|---|---|\n"
-        "| pytest gate failed exit 1 | |\n"
+        "| pytest gate failed exit 1 with secret-token-text | |\n"
         "| typo fixed | corrected spelling |\n",
         encoding="utf-8",
     )
     violations, _notes = sentinel.scan(main, TEMPLATE, gh_lookup=lambda b: None)
-    assert [v["rule"] for v in violations] == ["progress-failure-open"]
+    return violations
+
+
+def test_open_progress_failure_real_heading(tmp_path: Path) -> None:
+    # Real progress.md files use `### Errors`; task plans use
+    # `## Errors Encountered`. Both must fire, and neither the row text
+    # nor the secret-looking cell may leak into the violation detail.
+    for heading in ("### Errors", "## Errors Encountered", "#### Errors"):
+        violations = _progress_failure(
+            tmp_path / heading.replace("#", "h").replace(" ", "_"), heading
+        )
+        assert [v["rule"] for v in violations] == ["progress-failure-open"], heading
+        assert "secret-token-text" not in violations[0]["detail"]
+        assert "first:" not in violations[0]["detail"]
+
+
+def test_dirty_tracked_fails_closed_on_non_repo(tmp_path: Path) -> None:
+    import pytest
+
+    with pytest.raises(RuntimeError, match="git status failed"):
+        sentinel.dirty_tracked(tmp_path)
+
+
+def test_receipt_unreadable_inputs_note_unknown(tmp_path: Path) -> None:
+    main, wt = _repo(tmp_path)
+    _pin(wt)
+    _plan(wt, _complete_plan_body())
+    # No origin/main ref at all: explicit [U], never a silent pass.
+    _violations, notes = sentinel.scan(main, TEMPLATE, gh_lookup=lambda b: None)
+    assert any("[U]" in n and "origin/main" in n for n in notes)
 
 
 def test_receipts_stale_after_main_moves(tmp_path: Path) -> None:
@@ -253,3 +283,42 @@ def test_message_is_short_and_secret_free(tmp_path: Path) -> None:
     assert len(message) < 280
     assert "dirty-no-plan" in message and "wt/a" in message
     assert os.environ.get("HOME", "") not in message
+    # Dirty file names stay in local output, never in a session prompt.
+    assert "README.md" not in message
+    assert "tracked dirty files present" in message
+
+
+def test_state_ttl_and_atomic_save(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    state = tmp_path / "state.json"
+    old = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+    fresh = datetime.now(UTC).isoformat()
+    state.write_text(
+        json.dumps({"notified": {"k-old": old, "k-fresh": fresh, "k-junk": "nope"}}),
+        encoding="utf-8",
+    )
+    loaded = sentinel.load_state(state)
+    assert loaded["notified"] == {"k-fresh": fresh}
+    sentinel.save_state(state, loaded)
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["notified"] == {"k-fresh": fresh}
+    assert not (tmp_path / "state.json.tmp").exists()
+    with sentinel.state_lock(state):
+        assert (tmp_path / "state.json.lock").exists()
+
+
+def test_gh_unknown_is_unreadable_not_false(tmp_path: Path) -> None:
+    assert sentinel.gh_pr_mergeable("wt/a", None) is None
+    fake_gh = tmp_path / "fake-gh"
+    fake_gh.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "v = sys.argv[sys.argv.index('--head') + 1]\n"
+        "state = 'UNKNOWN' if v == 'wt/unknown' else 'MERGEABLE'\n"
+        "print(json.dumps([{'number': 1, 'mergeable': state}]))\n",
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    assert sentinel.gh_pr_mergeable("wt/unknown", str(fake_gh)) is None
+    assert sentinel.gh_pr_mergeable("wt/ok", str(fake_gh)) is True

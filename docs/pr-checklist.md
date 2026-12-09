@@ -87,9 +87,12 @@ A pinned `PLAN_ID` with a missing plan file also refuses. With no pin
 ## PR body block
 
 `--write-pr-block` emits the marked block from the plan with template phase
-order preserved. Paste it into the PR body (or let the ship body file carry
-it); the block round-trips: a plan holding only the emitted block validates
-identically.
+order preserved, but only for a valid plan: an incomplete plan exits 2 and
+emits nothing, so a PR body can never silently carry a partial block.
+Paste it into the PR body (or let the ship body file carry it); the block
+round-trips: a plan holding only the emitted block validates identically.
+`PROTO<n>` ids follow the 2026-12-08 protocol-step numbering and are never
+renumbered; new convention-only steps append new ids with provenance.
 
 ## How to add a checklist item
 
