@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Docker Phase 1b: locked install and bootstrap from the copied mise tree, then link the real config dir and drop the staging tree"
+#MISE hide=true
 #USAGE flag "--dir <path>" help="Staging mise tree to install from (default /tmp/phase1b)"
 #USAGE flag "--link <path>" help="Config-dir symlink to create (default /home/dev/.config/mise)"
 set -euo pipefail

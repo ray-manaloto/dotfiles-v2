@@ -218,13 +218,14 @@ COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/container/phase1b /tmp/phase1b/tasks/container/phase1b
 
 # The lock chmod must precede mise (it reads the locks before any task can run); the rest of
-# Phase 1b is the container:phase1b mise task (#719).
+# Phase 1b is the container:phase1b mise task (#719). MISE_AUTO_INSTALL=0 keeps the outer run
+# from installing unlocked, outside the task's locked retry-wrapped install.
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
     --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
     chmod 0644 /tmp/phase1b/mise*.lock \
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* /tmp/phase1b/tasks/container/phase1b \
-    && MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b mise -E container,linux run container:phase1b
+    && MISE_AUTO_INSTALL=0 MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b mise -E container,linux run container:phase1b
 
 WORKDIR /workspace
 ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055

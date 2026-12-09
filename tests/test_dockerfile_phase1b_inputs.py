@@ -147,7 +147,13 @@ def test_phase1b_run_delegates_to_container_phase1b_task() -> None:
     it exercisable outside Docker. Only the pre-mise lock chmod stays inline,
     because mise reads the locks before any task can run.
     """
-    assert "mise -E container,linux run container:phase1b" in DOCKERFILE
+    # MISE_AUTO_INSTALL=0: the outer run must not install the toolset unlocked
+    # ahead of the task (that would bypass the locked, retry-wrapped install).
+    assert (
+        "MISE_AUTO_INSTALL=0 MISE_CONFIG_DIR=/tmp/phase1b "
+        "MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b "
+        "mise -E container,linux run container:phase1b"
+    ) in DOCKERFILE
     assert "bash /tmp/phase1b/lib/retry-on-download-mismatch.sh" not in DOCKERFILE
     assert (
         'ln -s "${DOTFILES_V2_ROOT}/unix/home/.config/mise" /home/dev/.config/mise'
