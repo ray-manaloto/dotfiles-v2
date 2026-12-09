@@ -154,16 +154,25 @@ def _json(data: str) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def _as_dict(value: object) -> dict:
+    """A nested record field as a dict; malformed shapes degrade to empty, never crash."""
+    return value if isinstance(value, dict) else {}
+
+
 def _tool_parts(con: sqlite3.Connection, cutoff: int) -> dict[str, list[dict]]:
     parts: dict[str, list[dict]] = {}
     rows = con.execute(
-        "select message_id, type, data from session_part where time_created >= ?",
+        "select message_id, type, time_created, data from session_part "
+        "where time_created >= ?",
         (cutoff,),
     )
-    for message_id, ptype, data in rows:
+    for message_id, ptype, row_ms, data in rows:
         payload = _json(data)
         if payload:
-            parts.setdefault(message_id, []).append({"part_type": ptype, **payload})
+            # The row timestamp survives shapes whose JSON carries no time field.
+            parts.setdefault(message_id, []).append(
+                {"part_type": ptype, **payload, "_row_ms": row_ms}
+            )
     return parts
 
 
@@ -178,7 +187,7 @@ def _tool_name(part: dict) -> str:
 
 def _part_output(part: dict) -> str:
     """Result text of a tool part across shapes: ``state.output`` or content blocks."""
-    state = part.get("state") or {}
+    state = _as_dict(part.get("state"))
     output = state.get("output")
     if isinstance(output, str):
         return output
@@ -194,13 +203,14 @@ def _part_output(part: dict) -> str:
 
 def _part_start_ms(part: dict) -> int | None:
     """Earliest recorded start timestamp of a tool part, when it has one."""
-    state = part.get("state") or {}
-    for timing in (state.get("time") or {}, part.get("time") or {}):
+    state = _as_dict(part.get("state"))
+    for timing in (_as_dict(state.get("time")), _as_dict(part.get("time"))):
         for key in ("start", "ran", "created"):
             value = timing.get(key)
             if isinstance(value, int) and value > 0:
                 return value
-    return None
+    row_ms = part.get("_row_ms")
+    return row_ms if isinstance(row_ms, int) and row_ms > 0 else None
 
 
 def _dispatch_evidence(part: dict, now_ms: int) -> bool:
@@ -220,10 +230,10 @@ def _dispatch_evidence(part: dict, now_ms: int) -> bool:
     """
     if part.get("part_type") != "tool" or _tool_name(part) not in DISPATCH_TOOLS:
         return False
-    state = part.get("state") or {}
+    state = _as_dict(part.get("state"))
     if state.get("status") == "error":
         return False
-    metadata = state.get("metadata") or {}
+    metadata = _as_dict(state.get("metadata"))
     if any(metadata.get(key) for key in LAUNCH_ID_KEYS):
         return True
     if state.get("status") in ("running", "pending"):
@@ -273,11 +283,11 @@ def _running_tool_findings(con: sqlite3.Connection, cutoff: int) -> list[str]:
     )
     for message_id, data in rows:
         part = _json(data)
-        state = part.get("state") or {}
+        state = _as_dict(part.get("state"))
         if state.get("status") != "running":
             continue
-        timing = state.get("time") or {}
-        metadata = state.get("metadata") or {}
+        timing = _as_dict(state.get("time"))
+        metadata = _as_dict(state.get("metadata"))
         ended = timing.get("end") is not None or timing.get("completed") is not None
         if ended or metadata.get("exit") is not None:
             findings.append(
@@ -296,7 +306,7 @@ def _running_shell_findings(con: sqlite3.Connection, cutoff: int) -> list[str]:
     )
     for message_id, data in rows:
         record = _json(data)
-        timing = record.get("time") or {}
+        timing = _as_dict(record.get("time"))
         if record.get("status") == "running" and (
             record.get("exit") is not None or timing.get("completed") is not None
         ):

@@ -96,9 +96,15 @@ def add_tool(
     state: dict,
     ordinal: int = 1,
     field: str = "name",
+    ts: int = NOW - 1000,
 ) -> None:
     add_part(
-        con, message_id, ordinal, "tool", {"type": "tool", field: name, "state": state}
+        con,
+        message_id,
+        ordinal,
+        "tool",
+        {"type": "tool", field: name, "state": state},
+        ts=ts,
     )
 
 
@@ -295,6 +301,63 @@ def test_scan_flags_a_dispatch_stuck_running_without_an_id(tmp_path: Path, mod) 
     con.commit()
 
     assert len(scan(db, mod)) == 1
+
+
+def test_scan_accepts_a_pending_dispatch_by_its_row_timestamp(
+    tmp_path: Path, mod
+) -> None:
+    # Pending parts carry no JSON time; the session_part row timestamp bounds them.
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(con, "msg_1", "subagent", {"status": "pending"}, ordinal=1)
+    con.commit()
+
+    assert scan(db, mod) == []
+
+
+def test_scan_flags_a_pending_dispatch_with_an_old_row_timestamp(
+    tmp_path: Path, mod
+) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(
+        con,
+        "msg_1",
+        "subagent",
+        {"status": "pending"},
+        ordinal=1,
+        ts=NOW - 2 * HOUR_MS,
+    )
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
+
+
+def test_scan_tolerates_malformed_nested_records(tmp_path: Path, mod) -> None:
+    # Valid JSON with unexpected nested shapes must degrade, never crash.
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    con.execute(
+        "insert into session_part values ('msg_1', 'ses_parent', 0, 'tool', null, ?, ?, ?)",
+        (
+            NOW - 1000,
+            NOW - 1000,
+            json.dumps({"type": "tool", "name": "shell", "state": "bogus"}),
+        ),
+    )
+    add_message(con, "msg_shell", mtype="shell")
+    con.execute(
+        "update session_message set data = ? where id = 'msg_shell'",
+        (json.dumps({"time": "bogus", "status": "running", "exit": 0}),),
+    )
+    con.commit()
+
+    findings = scan(db, mod)
+
+    assert len(findings) == 1
+    assert findings[0].startswith("running-after-exit: shell record msg_shell")
 
 
 def test_scan_accepts_a_dispatch_still_in_flight(tmp_path: Path, mod) -> None:
