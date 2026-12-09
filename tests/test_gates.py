@@ -3214,6 +3214,62 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
 
 
 @pytest.mark.parametrize(
+    ("rc", "out", "plugins_only", "needle"),
+    [
+        (0, "graphify.opencode  1.1.1  graphify-opencode@1.1.1", False, None),
+        (0, "No plugins found", False, "opencode plugin not loaded"),
+        (1, "boom", False, "DEGRADED: opencode plugin list unavailable"),
+        (0, "No plugins found", True, None),
+    ],
+)
+def test_reviewer_plugins_opencode_live_load_probe(
+    monkeypatch, tmp_path, rc, out, plugins_only, needle
+) -> None:
+    """#718: on the full path the check asks opencode itself, not just the JSON."""
+    doc_mod = _load_task_module("doctor_checks")
+    lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
+    home = tmp_path / "home"
+    oc_dir = home / ".config" / "opencode"
+    oc_dir.mkdir(parents=True)
+    (oc_dir / "opencode.json").write_text(
+        json.dumps(
+            {
+                "plugins": ["graphify-opencode@1.1.1"],
+                "mcp": {"servers": {"repowise": {"type": "local"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(
+        lib, "_bin", lambda name, _h: "opencode" if name == "opencode" else None
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(argv, timeout=180):
+        calls.append(argv)
+        return rc, out
+
+    monkeypatch.setattr(lib, "_run", fake_run)
+    monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
+    manifest = {
+        "opencode": {
+            "plugins": ["graphify-opencode@1.1.1"],
+            "mcp_servers": ["repowise"],
+        }
+    }
+    errs = lib.check(manifest, home, plugins_only=plugins_only)
+    if needle is None:
+        assert errs == [], errs
+    else:
+        assert any(needle in e for e in errs), errs
+    if plugins_only:
+        assert calls == []
+    else:
+        assert calls == [["opencode", "plugin", "list"]]
+
+
+@pytest.mark.parametrize(
     ("machine", "container", "expected"),
     [
         ("x86_64", None, False),

@@ -970,7 +970,8 @@ def check(
         errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
         if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
-    if _bin("opencode", home) and "opencode" in manifest:
+    oc_bin = _bin("opencode", home)
+    if oc_bin and "opencode" in manifest:
         spec = manifest["opencode"]
         config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
         try:
@@ -1000,6 +1001,34 @@ def check(
                 if not isinstance(servers.get(name), dict)
                 or servers[name].get("disabled") is True
             ]
+            if not plugins_only:
+                # Live-load probe (#718): the JSON string above also passes when the
+                # declared npm package never installed or loaded, so the full
+                # (Mac-host) path asks opencode itself. A fresh standalone server
+                # omits npm plugins from its registry, hence plugins_only hosts
+                # and guests keep the declaration check only. A failed probe is
+                # advisory; a successful list missing a plugin is drift.
+                want = [
+                    name
+                    for name in spec.get("plugins", [])
+                    if _applies(spec, name, host)
+                ]
+                if want:
+                    rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
+                    if rc != 0:
+                        errors.append(
+                            f"{DEGRADED}opencode plugin list unavailable (rc={rc}); "
+                            f"not verified: {', '.join(want)}"
+                        )
+                    else:
+                        for name in want:
+                            if name not in out and name.split("@")[0] not in out:
+                                errors.append(
+                                    f"opencode plugin not loaded: {name} (declared in "
+                                    "opencode.json but absent from `opencode plugin list`; "
+                                    "start opencode once so it installs the package, "
+                                    "then re-check)"
+                                )
     if plugins_only:
         return errors
     repowise = _bin("repowise", home)
