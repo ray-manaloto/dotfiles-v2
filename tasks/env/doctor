@@ -356,7 +356,7 @@ check_container() {
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
 	if ! version_ge "${mise_ver}" "2026.12.6"; then
-		fail_row "${label}" "mise=${mise_ver} (< 2026.12.2)"
+		fail_row "${label}" "mise=${mise_ver} (< 2026.12.6)"
 		return
 	fi
 

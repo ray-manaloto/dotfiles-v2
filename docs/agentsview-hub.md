@@ -3,7 +3,7 @@
 What the pc AgentsView hub does that is not obvious from its config. Read this
 before changing `hub:mac-pull-key`, `hub:up --mac-ssh`, `hub:vector` or the
 `agentsview-mac-pull` row of `hub:status`. Facts are for the pinned AgentsView
-v0.49.1; links point at that tag.
+v0.50.0; links point at that tag.
 
 Upstream sources: [configuration.md][cfg], [semantic-search.md][ss],
 [semantic-search-internals.md][ssi].
@@ -28,7 +28,7 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
 
 - **The key runs only AgentsView's sync commands (#218).** The Mac's `authorized_keys`
   line is `command="<~/.config/mise/assets/agentsview/pull-gate.sh>",from="<hub IP>",restrict <key>`.
-  The gate rebuilds, from AgentsView 0.49.1's templates ([`provision.go`][src-provision],
+  The gate rebuilds, from AgentsView 0.50.0's templates ([`provision.go`][src-provision],
   [`source.go`][src-serve]), the only scripts the ssh transport sends as `sh -c '...'`
   and runs them only on exact equality: the probe (up to four binary identities) and
   `serve --op targets|manifest|archive` for the cached or PATH binary. The install
@@ -63,7 +63,7 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
   holding a lone UTF-16 surrogate fails to import, so the delta import logs
   `failed=1` and persists an empty skip cache. Every later pull re-reads
   everything (about 11 minutes for the Mac). Tracked upstream as
-  [kenn-io/agentsview#3437][i3437]; fixed in v0.49.0, so the pinned v0.49.1 hub has the fix for
+  [kenn-io/agentsview#3437][i3437]; fixed in v0.49.0, so the pinned v0.50.0 hub has the fix for
   the next pull.
 - **No log line marks a successful pull.** An attempt that gets past target
   planning logs `remote sync: host=<h> phase=targets`, every import logs
@@ -242,18 +242,18 @@ Upstream fixes this hub waits on, #3437 included, are tracked in
 (`gh api`, no LLM), and the warn-only `stale-workaround` doctor check flags a
 workaround once the pinned release carries the fix.
 
-[cfg]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/configuration.md
-[cfg-remote]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/configuration.md#remote-hosts
-[cfg-disable]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/configuration.md#disabling-session-providers
-[cfg-homes]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/configuration.md#alternate-agent-homes
-[ss]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/semantic-search.md
-[ssi]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/semantic-search-internals.md
-[ssi-storage]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/semantic-search-internals.md#storage-layout
-[ssi-mirror]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/semantic-search-internals.md#mirror-schema-versioning
-[ssi-gen]: https://github.com/kenn-io/agentsview/blob/v0.49.1/docs/semantic-search-internals.md#generations-and-fingerprints
-[src-homes]: https://github.com/kenn-io/agentsview/blob/v0.49.1/internal/config/agent_directories.go#L60
-[src-provision]: https://github.com/kenn-io/agentsview/blob/v0.49.1/internal/sshremote/provision.go
-[src-serve]: https://github.com/kenn-io/agentsview/blob/v0.49.1/internal/sshremote/source.go#L97
-[src-delta]: https://github.com/kenn-io/agentsview/blob/v0.49.1/internal/remotesync/prepare.go#L636
-[src-failed]: https://github.com/kenn-io/agentsview/blob/v0.49.1/cmd/agentsview/sync.go#L591
+[cfg]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/configuration.md
+[cfg-remote]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/configuration.md#remote-hosts
+[cfg-disable]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/configuration.md#disabling-session-providers
+[cfg-homes]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/configuration.md#alternate-agent-homes
+[ss]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/semantic-search.md
+[ssi]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/semantic-search-internals.md
+[ssi-storage]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/semantic-search-internals.md#storage-layout
+[ssi-mirror]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/semantic-search-internals.md#mirror-schema-versioning
+[ssi-gen]: https://github.com/kenn-io/agentsview/blob/v0.50.0/docs/semantic-search-internals.md#generations-and-fingerprints
+[src-homes]: https://github.com/kenn-io/agentsview/blob/v0.50.0/internal/config/agent_directories.go#L60
+[src-provision]: https://github.com/kenn-io/agentsview/blob/v0.50.0/internal/sshremote/provision.go
+[src-serve]: https://github.com/kenn-io/agentsview/blob/v0.50.0/internal/sshremote/source.go#L97
+[src-delta]: https://github.com/kenn-io/agentsview/blob/v0.50.0/internal/remotesync/prepare.go#L636
+[src-failed]: https://github.com/kenn-io/agentsview/blob/v0.50.0/cmd/agentsview/sync.go#L591
 [i3437]: https://github.com/kenn-io/agentsview/issues/3437
