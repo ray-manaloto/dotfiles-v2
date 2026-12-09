@@ -5398,6 +5398,26 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+def check_agents_skills_upstream(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Canonical skills' upstream metadata matches the allowlist asset.
+
+    Mixed severity: missing/invalid metadata, unlisted non-original skills,
+    allowlist drift and marketplace copies are errors; a skill name that
+    collides with a known unrelated third-party skill is INFO only. The
+    audit module loads from this script's own directory, not the (possibly
+    canary-fixture) repo root, so the check runs identically either way.
+    """
+    path = Path(__file__).resolve().parent / "skills_audit.py"
+    spec = importlib.util.spec_from_file_location("skills_audit", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_repo(repo_root)
+
+
 def _load_reviewer_plugins_lib(repo_root: Path):
     import importlib.util
 
@@ -10271,6 +10291,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rc = sub.add_parser("agy-rc-health")
     p_rc.add_argument("--strict-host", action="store_true")
     sub.add_parser("skills-6harness-parity")
+    sub.add_parser("agents-skills-upstream")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
     sub.add_parser("plugin-load-health")
@@ -10621,6 +10642,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "skills-6harness-parity":
         errs, msg = check_skills_6harness_parity(repo_root)
         return _report("skills-6harness-parity", errs, msg)
+    if args.cmd == "agents-skills-upstream":
+        errs, infos, msg = check_agents_skills_upstream(repo_root)
+        for info in infos:
+            sys.stdout.write(f"{info}\n")
+        return _report("agents-skills-upstream", errs, msg)
     if args.cmd == "cpp26-core":
         return _report(
             "cpp26-core",

@@ -4,6 +4,8 @@ description: >-
   Use when a change exceeds about 400 changed lines or splits into independently reviewable layers: split it into a
   stack of PRs with `gh stack` (github/gh-stack) instead of one large PR. Also use when a stacked PR needs a
   rebase, sync or merge.
+metadata:
+  upstream-kind: original
 ---
 
 # Stacked PRs with `gh stack`

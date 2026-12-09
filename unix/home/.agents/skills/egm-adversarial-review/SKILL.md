@@ -1,6 +1,11 @@
 ---
 name: egm-adversarial-review
-description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, and Antigravity with mandatory harness_rev fingerprinting and multi-source research gates.
+description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, Antigravity, and OpenCode (D136) with mandatory harness_rev fingerprinting and multi-source research gates.
+metadata:
+  upstream-kind: wrapper
+  upstream: google/elephant-goldfish-model
+  upstream-justification: Wrapper around the EGM marketplace plugin (egm@egm); the plugin install stays in reviewer-plugins.json.
+  upstream-reviewed: 2026-12-08
 ---
 
 # EGM Adversarial Review (Cross-Harness Tuned Protocol)
@@ -11,7 +16,7 @@ Execute isolated, read-only adversarial reviews based on `google/elephant-goldfi
 
 Prepend this metadata header to every EGM review report so Ring 0–3 re-reviews remain bounded and selective:
 
-- `harness_rev`: short git SHA of `unix/home/{.agents,.claude,.codex,.gemini,.config/mise/assets}` + active CLI version (`claude --version`, `codex --version`, or `agy --version`) + `egm_rev` (the installed EGM plugin version plus its source revision, read at run time: `claude plugin list --json` entry `egm@egm` with its `gitCommitSha` from `installed_plugins.json` in the Claude plugins directory, `codex plugin list --json` entry `egm@egm`, or `agy plugin list --json` entry `egm`; when no source sha is exposed, append a content digest of the installed plugin directory, since reviewer code can change without a version bump; never a hard-coded sha).
+- `harness_rev`: short git SHA of `unix/home/{.agents,.claude,.codex,.gemini,.config/opencode,.config/mise/assets}` + active CLI version (`claude --version`, `codex --version`, `agy --version`, or `opencode --version`) + `egm_rev` (the installed EGM plugin version plus its source revision, read at run time: `claude plugin list --json` entry `egm@egm` with its `gitCommitSha` from `installed_plugins.json` in the Claude plugins directory, `codex plugin list --json` entry `egm@egm`, or `agy plugin list --json` entry `egm`; for OpenCode `2.4.5+` while V2 plugin support `#644` is open, record the content SHA-256 digest of `~/.agents/skills/egm-adversarial-review/SKILL.md`; when no source sha is exposed, append a content digest of the installed plugin directory, since reviewer code can change without a version bump; never a hard-coded sha).
 - **Selective re-review triggers (do NOT blanket re-run):** Re-run an LLM adversarial review only when **(a)** the model family or effort routing changes, **(b)** a sandbox, isolation, or tool-access boundary changes, or **(c)** core `AGENTS.md` / EGM rubric standards change materially. Routine tweaks are verified by deterministic `hk`, `mise doctor project`, and behavioral checks.
 
 ## 2. Tiered Model / Effort Routing (Spare Flagship Quotas)
@@ -47,6 +52,10 @@ After syncing the managed dotfiles, launch `mise run codex:egm-deep` when the ow
 ### Antigravity CLI (`1.5.17+`)
 
 Invoke read-only subagents (`egm-design`, `egm-inventive-catalyst`, `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out`, `egm-comprehension`, `egm-structural`, `egm-style`) with `Model: "pro"` for architecture/TRIZ/readiness, `"flash"` for structural/comprehension, and `"flash_lite"` for style passes. Keep `~/.gemini/config/plugins/egm/skills/egm-review/SKILL.md` under AGY's 24 KB skill cutoff (`agy-skill-cutoff.py`).
+
+### OpenCode (`2.4.5+`, temporary `D136`)
+
+Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Run via the standing read-only `review-savant` session (`opencode mini --model opencode/subq-savant-1.4-free#max --agent plan`) managed by `herdr-opencode-savant`. Before dispatching, inspect the target plan locally for secrets, private hostnames, or local home-directory paths (fail open if unsafe to redact); afterwards, verify both clean `git status --short` and unchanged `git rev-parse HEAD` / `git show-ref` in `<repo-root>` and `../<worktree-dir>` (`plan` allows shell inspection).
 
 ## 3. Research & Verification Stack
 
