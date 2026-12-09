@@ -131,6 +131,7 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "scan-error",
         "no-tabs",
         "no-herdr",
+        "plan-close",
     ],
 )
 def test_pr_land_requires_main_to_match_origin(tmp_path, case):
@@ -174,6 +175,9 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         ).strip()
 
     git("init", "-q", "-b", "main", str(origin))
+    if case == "plan-close":
+        # The landed plan is copied into main, so keep it out of the fixture commit.
+        (origin / ".gitignore").write_text(".planning/\n", encoding="utf-8")
     # The merged main still lists a shipped path as Remaining: pr:land surfaces the drift.
     _copy_shipkit_hooks(origin)
     (origin / "tasks/py").mkdir(parents=True, exist_ok=True)
@@ -206,6 +210,8 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         "- [ ] Work. **Remaining:** `tasks/env/quota`.\n", encoding="utf-8"
     )
     git("-C", str(origin), "add", ".shipkit.toml", "ROADMAP.md", "tasks")
+    if case == "plan-close":
+        git("-C", str(origin), "add", ".gitignore")
     git("-C", str(origin), "commit", "-q", "-m", "Merged PR")
     merged = git("-C", str(origin), "rev-parse", "HEAD")
     git("clone", "-q", str(origin), str(main))
@@ -368,6 +374,41 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
         env["SSH_AUTH_SOCK"] = "http://fixture:fixture-" + "pass@example.invalid"
     if case == "force-live-tabs":
         env["usage_force_live_tabs"] = "true"
+    plan_scripts = home / ".agents/skills/planning-with-files/scripts"
+    if case == "plan-close":
+        # The writer is stubbed (host state is doctor pwf-plan-close's job); this pins the
+        # land-post wiring: shipkit's SHIPKIT_* env reaches plan_close before the plan copy.
+        (main / "tasks/py/plan_close.py").write_bytes(
+            (LAND.parents[1] / "py/plan_close.py").read_bytes()
+        )
+        plan_scripts.mkdir(parents=True)
+        (plan_scripts / "phase-status.sh").write_text(
+            """#!/bin/sh
+dir="$PWF_PLAN_ROOT/.planning/$PLAN_ID"
+awk -v target="$1" -v new="$2" '
+  /^### Phase / { num=$3; sub(/[^0-9].*/, "", num); inb = (num == target) }
+  inb && !done && /\\*\\*Status:\\*\\*/ { sub(/\\*\\*Status:\\*\\*.*/, "**Status:** " new); done = 1 }
+  { print }
+' "$dir/task_plan.md" > "$dir/task_plan.md.tmp" && mv "$dir/task_plan.md.tmp" "$dir/task_plan.md"
+""",
+            encoding="utf-8",
+        )
+        (plan_scripts / "attest-plan.sh").write_text(
+            """#!/bin/sh
+dir="$PWF_PLAN_ROOT/.planning/$PLAN_ID"
+shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
+""",
+            encoding="utf-8",
+        )
+        plan_dir = feature / ".planning" / env["PLAN_ID"]
+        plan_dir.mkdir(parents=True)
+        (plan_dir / "task_plan.md").write_text(
+            "# Task Plan: Fixture\n\n## Phases\n\n### Phase 1: Discovery\n"
+            "- [x] Done\n- **Status:** in_progress\n\n### Phase 2: Delivery\n"
+            "- [x] Deliver\n- **Status:** pending\n"
+        )
+        (plan_dir / "progress.md").write_text("# Progress\n")
+        (plan_dir / ".attestation").write_text("0" * 64 + "\n")
 
     result = subprocess.run(
         ["bash", str(feature / "tasks/pr/land")],
@@ -513,6 +554,17 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case):
             # The land already happened: the doctor failure warns loudly but keeps exit 0.
             assert "WARNING: live 'mise doctor project' on main failed" in result.stderr
             assert "FAIL fake-check: boom" in result.stderr
+        if case == "plan-close":
+            kept = main / ".planning" / env["PLAN_ID"]
+            landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
+            progress = (kept / "progress.md").read_text(encoding="utf-8")
+            assert progress.count(landing) == 1, (
+                progress,
+                result.stdout,
+                result.stderr,
+            )
+            plan_text = (kept / "task_plan.md").read_text(encoding="utf-8")
+            assert plan_text.count("**Status:** complete") == 2, plan_text
 
 
 # The fake mise treats main's .venv as fresh while uv.lock + pyproject.toml match the stamp its last
