@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Antigravity PreToolUse guard requiring an unambiguous active PWF plan in PWF-adopted repos."""
+"""PreToolUse guard requiring an unambiguous active PWF plan in PWF-adopted repos.
+
+Native Antigravity (agy) payloads by default; `--harness claude|codex` accepts
+those harnesses' PreToolUse payloads and emits hookSpecificOutput deny JSON,
+reusing the same enforcement logic (#710).
+"""
 
 from __future__ import annotations
 
@@ -36,6 +41,11 @@ ISSUE_URL_RE = re.compile(
     r"https?://github\.com/[^/\s]+/[^/\s]+/issues/([1-9][0-9]*)\b"
 )
 NS_TIMESTAMP_RE = re.compile(r"^\d{8}T\d{6}\.\d{9}[+-]\d{4}$")
+CLAUDE_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+CODEX_EDIT_TOOL = "apply_patch"
+PATCH_FILE_RE = re.compile(
+    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
+)
 DOCS_BYPASS_FILES = frozenset({"ROADMAP.md", "README.md", "CHANGELOG.md"})
 DOCS_BYPASS_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
 SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh"})
@@ -1222,6 +1232,57 @@ def _run_hook(payload: dict[str, Any]) -> dict[str, Any]:
     return _allow()
 
 
+def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, Any]:
+    """Claude/Codex PreToolUse modes: translate to synthetic agy payloads, reuse _run_hook.
+
+    Claude edit tools carry tool_input.file_path; Codex apply_patch carries a
+    unified patch in tool_input.command. Allow is `{}`; deny is the shared
+    hookSpecificOutput.permissionDecision form both harnesses accept.
+    """
+    tool_name = payload.get("tool_name")
+    if not isinstance(tool_name, str):
+        return {}
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        return {}
+    targets: list[str] = []
+    if harness == "claude" and tool_name in CLAUDE_EDIT_TOOLS:
+        for key in ("file_path", "notebook_path"):
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                targets.append(val.strip())
+                break
+    elif harness == "codex" and tool_name == CODEX_EDIT_TOOL:
+        for key in ("command", "patch"):
+            val = tool_input.get(key)
+            if isinstance(val, str) and val:
+                targets.extend(m.group(1) for m in PATCH_FILE_RE.finditer(val))
+                break
+    else:
+        return {}
+    cwd_raw = payload.get("cwd")
+    cwd = cwd_raw if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+    for target in targets:
+        res = _run_hook(
+            {
+                **({"cwd": cwd} if cwd else {}),
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": target},
+                },
+            }
+        )
+        if res.get("decision") == "deny":
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": str(res.get("reason", DENY_REASON)),
+                }
+            }
+    return {}
+
+
 def _process_stdin_text(raw_stdin: str) -> dict[str, Any]:
     try:
         payload = json.loads(raw_stdin)
@@ -2106,6 +2167,76 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             )
             checks.append("worktree_rm_errors_encountered_cross_check")
 
+            # 19. Claude/Codex harness modes reuse the same PLAN_ID enforcement:
+            # no pin (ambiguous plans) denies, mise.local.toml pin allows.
+            os.environ.pop("PLAN_ID", None)
+            (wt_active / "mise.local.toml").unlink(missing_ok=True)
+            res_claude_deny = _run_hook_other_harness(
+                {
+                    "cwd": str(wt_active),
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(wt_active / "src.py")},
+                },
+                "claude",
+            )
+            assert (
+                res_claude_deny.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"claude edit without PLAN_ID pin should deny: {res_claude_deny}"
+            res_codex_deny = _run_hook_other_harness(
+                {
+                    "cwd": str(wt_active),
+                    "tool_name": "apply_patch",
+                    "tool_input": {
+                        "command": "*** Begin Patch\n*** Update File: src.py\n@@\n-x\n+y\n*** End Patch\n"
+                    },
+                },
+                "codex",
+            )
+            assert (
+                res_codex_deny.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"codex apply_patch without PLAN_ID pin should deny: {res_codex_deny}"
+            (wt_active / "mise.local.toml").write_text(
+                '[env]\nPLAN_ID = "plan-a"\n', encoding="utf-8"
+            )
+            assert (
+                _run_hook_other_harness(
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": str(wt_active / "src.py")},
+                    },
+                    "claude",
+                )
+                == {}
+            ), "claude edit with PLAN_ID pin should allow"
+            assert (
+                _run_hook_other_harness(
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "apply_patch",
+                        "tool_input": {
+                            "command": "*** Begin Patch\n*** Update File: src.py\n@@\n-x\n+y\n*** End Patch\n"
+                        },
+                    },
+                    "codex",
+                )
+                == {}
+            ), "codex apply_patch with PLAN_ID pin should allow"
+            assert (
+                _run_hook_other_harness(
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "Read",
+                        "tool_input": {"file_path": str(wt_active / "src.py")},
+                    },
+                    "claude",
+                )
+                == {}
+            ), "non-edit claude tools should allow"
+            checks.append("claude_codex_harness_modes_enforced")
+
         if hooks_json_path is not None:
             _check_hooks_json(hooks_json_path)
             checks.append("hooks_json_portable")
@@ -2132,7 +2263,26 @@ def main() -> int:
         default=None,
         help="Verify hooks.json registers agy-pwf-guard cleanly.",
     )
+    parser.add_argument(
+        "--harness",
+        choices=("agy", "claude", "codex"),
+        default="agy",
+        help="Payload/output dialect; agy is the native hooks.json format.",
+    )
     args = parser.parse_args()
+
+    if args.harness != "agy" and not args.self_check:
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+            result = (
+                _run_hook_other_harness(payload, args.harness)
+                if isinstance(payload, dict)
+                else {}
+            )
+        except Exception:
+            result = {}
+        sys.stdout.write(json.dumps(result) + "\n")
+        return 0
 
     if args.self_check:
         checks = _run_self_check(args.check_hooks_json)

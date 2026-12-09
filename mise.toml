@@ -494,13 +494,15 @@ python3 -I -B unix/home/.gemini/config/hooks/agy-skill-cutoff.py --check --no-wr
 hint = "Ensure unix/home/.gemini/config/hooks/agy-skill-cutoff.py is executable and skill-cutoff-agy.md replaces last30days-agy.md. Details: `mise run doctor:explain agy-skill-cutoff`."
 
 [doctor.checks.agy-pwf-guard]
-description = "Antigravity PWF PreToolUse guard hook and hooks.json registration are valid"
+description = "PWF PreToolUse guard (agy, Claude, Codex harness modes) passes --self-check and registers in hooks.json and the claude/codex dcg-hooks fragments"
 timeout = "60s"
 run = '''
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
 python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
+grep -q 'agy-pwf-guard.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 '''
-hint = "Ensure unix/home/.gemini/config/hooks/agy-pwf-guard.py is executable, passes --self-check, and registers in hooks.json. Details: `mise run doctor:explain agy-pwf-guard`."
+hint = "Ensure unix/home/.gemini/config/hooks/agy-pwf-guard.py is executable, passes --self-check, registers in hooks.json, and the claude/codex dcg-hooks.json fragments invoke it with --harness. Details: `mise run doctor:explain agy-pwf-guard`."
 
 [doctor.checks.agy-interactive-questions]
 description = "Antigravity interactive-questions PreToolUse/Stop hook, rule, and hooks.json registration are valid"
