@@ -51,7 +51,8 @@ Done when `gh stack view` shows each PR open with its base set to the layer belo
 On dotfiles-v2, do **not** use `gh stack merge` (lead or task agent): upstream it merges all layers up to the chosen PR
 in one all-or-nothing call (a merge queue on the base branch takes over the method), but here it would bypass
 `pr:finish`'s expected-head/base, CI-job, learn-receipt and per-layer receipt checks, so it is not a sanctioned merge
-path. Merge each layer with `pr:finish` instead (see §5); for a native linked stack, coordinate `gh stack unstack` with
+path. The lead merges each layer with `pr:finish` under the owner identity instead (see §5); a task agent ships every
+layer to READY with `pr:ship` and stops there, never running `pr:finish`. For a native linked stack, coordinate `gh stack unstack` with
 the owner, re-ship standalone PRs, then finish per layer. (`gh stack merge` remains the upstream mechanism on other
 repos with no equivalent finish gate.)
 
