@@ -326,6 +326,56 @@ def gate_input_environment(
     return env
 
 
+def pinned_plan_id(repo_root: Path) -> str:
+    """This worktree's PLAN_ID: `[env].PLAN_ID` of its git-ignored mise.local.toml wins."""
+    for name in ("mise.local.toml", ".mise.local.toml"):
+        try:
+            data = tomllib.loads((repo_root / name).read_text(encoding="utf-8"))
+        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+            continue
+        env = data.get("env")
+        pin = env.get("PLAN_ID") if isinstance(env, dict) else None
+        if isinstance(pin, str) and pin.strip():
+            return pin.strip()
+    return os.environ.get("PLAN_ID", "").strip()
+
+
+def checklist_gate_error(repo_root: Path) -> str:
+    """Strict PR-checklist error for a pinned PLAN_ID, else '' (docs/pr-checklist.md).
+
+    Plans are git-ignored, so no hk step can see them; the shipping gate is the
+    one place that runs on the worktree being shipped. With no PLAN_ID pinned
+    (main checkout) there is nothing to enforce.
+    """
+    plan_id = pinned_plan_id(repo_root)
+    if not plan_id:
+        return ""
+    plan = repo_root / ".planning" / plan_id / "task_plan.md"
+    if not plan.is_file():
+        return (
+            f"PLAN_ID {plan_id} is pinned but {plan} is missing; "
+            "create the PWF plan (mise run worktree:new pins it) before shipping gates."
+        )
+    source = Path(__file__).resolve().with_name("pr_checklist.py")
+    try:
+        module = runpy.run_path(str(source))
+        report = module["validate_report"](
+            plan, repo_root / "templates" / "pr-checklist.md", strict=True
+        )
+    except Exception as exc:  # fail closed: an unreadable checklist never passes
+        return f"PR checklist cannot be validated for {plan}: {exc}"
+    errors = report["errors"]
+    if not errors:
+        return ""
+    shown = "; ".join(errors[:5])
+    more = f" (+{len(errors) - 5} more)" if len(errors) > 5 else ""
+    return (
+        f"PR checklist for {plan} is incomplete under --strict: {shown}{more}. "
+        "Fix the plan checklist (mise run checklist:pr --plan "
+        f".planning/{plan_id}/task_plan.md --strict) or mark items n-a with a reason."
+    )
+
+
 def run_gates(receipt: Path, repo_root: Path) -> int:
     with receipt.with_suffix(".lock").open("a") as lock:
         try:
@@ -338,6 +388,9 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
         env = gate_input_environment(repo_root)
+        checklist_error = checklist_gate_error(repo_root)
+        if checklist_error:
+            sys.exit(f"{checklist_error} No local gates receipt issued.")
         if matches(receipt, head):
             if clean_head(repo_root) != head:
                 sys.exit(
@@ -421,6 +474,8 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
     env = os.environ.copy()
     validate_mutable_hk_inputs(env, repo_root)
     validate_hk_plan(env, repo_root)
+    if checklist_gate_error(repo_root):
+        return 1
     if clean_head(repo_root) != head:
         return 1
     sys.stdout.write(f"Using successful local gates for {head}.\n")
