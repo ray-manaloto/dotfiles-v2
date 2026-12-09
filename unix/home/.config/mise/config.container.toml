@@ -59,6 +59,7 @@ enable_backends = [
   "packslip",
   "pipx",
   "pypi",
+  "vfox",
 ]
 shims.exclude = [
   "agentsview",
