@@ -150,12 +150,6 @@ class WorktreeIssuePwfTests(unittest.TestCase):
             repo = _init_temp_git_repo(tmp_path, env)
             wt = tmp_path / "demo-repo-planid"
             _git(repo, "worktree", "add", "-b", "wt/planid", str(wt), "HEAD", env=env)
-            wt_plan = wt / ".planning" / "2026-12-09-planid"
-            wt_plan.mkdir(parents=True)
-            (wt_plan / "task_plan.md").write_text(
-                "# Task Plan: PlanId\n\n## Goal\nDo things\n\n### Phase 1: Work\n**Status:** in_progress\n",
-                encoding="utf-8",
-            )
 
             def invoke(harness: str, payload: dict[str, Any]) -> dict[str, Any]:
                 proc = subprocess.run(
@@ -189,10 +183,19 @@ class WorktreeIssuePwfTests(unittest.TestCase):
                 "cwd": str(wt),
                 "tool_name": "apply_patch",
                 "tool_input": {
-                    "command": "*** Begin Patch\n*** Update File: app.py\n@@\n-x\n+y\n*** End Patch\n"
+                    "command": "*** Begin Patch\n*** Update File: app.py\n*** Move to: moved.py\n@@\n-x\n+y\n*** End Patch\n"
                 },
             }
-            # No PLAN_ID pin anywhere: both harnesses refused (#710 proof, red).
+            # No PLAN_ID pin and no plan at all: both harnesses refused (#710 proof, red).
+            self.assertEqual(decision(invoke("claude", claude_edit)), "deny")
+            self.assertEqual(decision(invoke("codex", codex_patch)), "deny")
+            # Sole plan exists but is not issue-linked and nothing is pinned: still refused.
+            wt_plan = wt / ".planning" / "2026-12-09-planid"
+            wt_plan.mkdir(parents=True)
+            (wt_plan / "task_plan.md").write_text(
+                "# Task Plan: PlanId\n\n## Goal\nDo things\n\n### Phase 1: Work\n**Status:** in_progress\n",
+                encoding="utf-8",
+            )
             self.assertEqual(decision(invoke("claude", claude_edit)), "deny")
             self.assertEqual(decision(invoke("codex", codex_patch)), "deny")
             # Non-edit tools are untouched by the guard.

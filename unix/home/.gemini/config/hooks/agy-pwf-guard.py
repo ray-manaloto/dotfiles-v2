@@ -44,7 +44,7 @@ NS_TIMESTAMP_RE = re.compile(r"^\d{8}T\d{6}\.\d{9}[+-]\d{4}$")
 CLAUDE_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 CODEX_EDIT_TOOL = "apply_patch"
 PATCH_FILE_RE = re.compile(
-    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
+    r"^\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\s*$", re.MULTILINE
 )
 DOCS_BYPASS_FILES = frozenset({"ROADMAP.md", "README.md", "CHANGELOG.md"})
 DOCS_BYPASS_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
@@ -1232,6 +1232,16 @@ def _run_hook(payload: dict[str, Any]) -> dict[str, Any]:
     return _allow()
 
 
+def _harness_deny_output(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
 def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, Any]:
     """Claude/Codex PreToolUse modes: translate to synthetic agy payloads, reuse _run_hook.
 
@@ -1273,13 +1283,7 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
             }
         )
         if res.get("decision") == "deny":
-            return {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": str(res.get("reason", DENY_REASON)),
-                }
-            }
+            return _harness_deny_output(str(res.get("reason", DENY_REASON)))
     return {}
 
 
@@ -2279,8 +2283,13 @@ def main() -> int:
                 if isinstance(payload, dict)
                 else {}
             )
-        except Exception:
-            result = {}
+        except (
+            Exception
+        ) as exc:  # fail closed: a broken guard must not wave edits through
+            result = _harness_deny_output(
+                f"PWF guard error ({type(exc).__name__}): {exc}. "
+                "Fix agy-pwf-guard.py before editing repository files."
+            )
         sys.stdout.write(json.dumps(result) + "\n")
         return 0
 

@@ -69,10 +69,13 @@ enforced by an `hk` step or a `mise` doctor check.
   stores git-ignored plan files under `.planning/<PLAN_ID>/` inheriting root
   `.mode` (`autonomous`). `agy-pwf-guard.py` (`PreToolUse`; agy natively, plus
   Claude and Codex via `--harness` in their `dcg-hooks.json` fragments) enforces
-  an active, issue-linked `PLAN_ID` in a linked worktree before editing repo
-  files in `.mode`-adopted repositories; a session without one is refused
-  (machine proof: the guard `--self-check` `claude_codex_harness_modes_enforced`
-  case and `tests/test_worktree_issue_pwf.py`).
+  an active, issue-linked plan in a linked worktree before editing repo files in
+  `.mode`-adopted repositories: resolution is the pinned `PLAN_ID`
+  (`mise.local.toml` or env), else `.planning/.active_plan`, else the sole plan;
+  with no resolvable active plan the edit is refused (machine proof: the guard
+  `--self-check` `claude_codex_harness_modes_enforced` case and
+  `tests/test_worktree_issue_pwf.py`). The guard sees edit-tool calls only;
+  shell-mediated writes are dcg-gated, not PWF-guarded.
   The main checkout never pins a `PLAN_ID` (warn-only doctor
   `main-checkout-plan-pin` flags it).
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
