@@ -208,6 +208,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/decisions_log_check.py"
 hint = "Fix the rows the check names in docs/decisions/decisions-log.md (see its 'How to add a ruling'). Details: `mise run doctor:explain decisions-log`."
 
+[doctor.checks.dispatch-integrity]
+description = "OpenCode session records show no dispatch-like <subagent> text markup without a successful dispatch and no running record that already recorded an end"
+timeout = "60s"
+run = "python3 -I -B tasks/py/dispatch_integrity.py"
+hint = "A dispatch counts only with a returned sessionID/background shell id: retry once, then use the alternate route (hc run --bg or opencode --standalone run --archived), and never claim a launch without an id. Details: `mise run doctor:explain dispatch-integrity`."
+
 [doctor.checks.no-project-tools]
 description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
 timeout = "60s"
