@@ -267,6 +267,21 @@ _TASK_INSTALL = "bash retry.sh mise -E container,linux install --locked\n"
             "UV_LINK_MODE=copy\n" + _TASK_INSTALL,
             True,
         ),
+        # a RUN prefix on an earlier command is scoped to that command: with a
+        # silent task the install receives no UV_LINK_MODE at all
+        (
+            "FROM a\nRUN --mount=type=cache,id=uv-cache-amd64,target=/home/dev/.cache/uv "
+            "UV_LINK_MODE=copy true && mise -E container,linux run container:phase1b\n",
+            _TASK_INSTALL,
+            False,
+        ),
+        # ...but the task's own export still saves that shape
+        (
+            "FROM a\nRUN --mount=type=cache,id=uv-cache-amd64,target=/home/dev/.cache/uv "
+            "UV_LINK_MODE=copy true && mise -E container,linux run container:phase1b\n",
+            "export UV_LINK_MODE=copy\n" + _TASK_INSTALL,
+            True,
+        ),
         # delegation without the task file cannot be verified clean
         ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), None, False),
     ],
@@ -275,6 +290,22 @@ def test_delegated_phase1b_uv_link_mode(tmp_path, dockerfile, task, clean):
     root = _tree(tmp_path, "", dockerfile, phase1b_task=task)
     errors = doctor.check_ci_image_warnings(root)
     assert (errors == []) is clean, errors
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        # no install at all: an export alone must not pass
+        "export UV_LINK_MODE=copy\nexit 0\n",
+        # an unlocked install is not the locked Phase 1b install
+        "export UV_LINK_MODE=copy\nmise -E container,linux install\n",
+    ],
+)
+def test_delegated_task_requires_locked_install(tmp_path, task):
+    dockerfile = "FROM a\n" + _DELEGATED.replace("@PRE@", "")
+    root = _tree(tmp_path, "", dockerfile, phase1b_task=task)
+    errors = doctor.check_ci_image_warnings(root)
+    assert any("locked" in error for error in errors), errors
 
 
 def test_every_build_push_action_step_needs_its_own_exporter(tmp_path):

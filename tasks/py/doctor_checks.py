@@ -2418,7 +2418,7 @@ def _task_uv_link_mode(task_text: str, inherited: str | None = None):
     inherited export a bare assignment counts only once a later `export` appears. Command prefixes
     (`UV_LINK_MODE=v some-command`) are scoped to their command and never enter persistent state;
     the install line's own prefix overrides. Returns the exported value at the install, None after
-    an `unset`, or _ABSENT when nothing was ever exported (the RUN's value then applies).
+    an `unset`, or _ABSENT when nothing was ever exported (the inherited value then applies).
     """
     lines = [
         line for line in task_text.splitlines() if not line.lstrip().startswith("#")
@@ -2460,6 +2460,57 @@ def _task_uv_link_mode(task_text: str, inherited: str | None = None):
     if is_exported:
         return exported
     return None if unset_seen else _ABSENT
+
+
+def _run_exported_uv_link_mode(
+    head: str, anchor_start: int, env: str | None, env_exported: bool
+) -> str | None:
+    """UV_LINK_MODE value the RUN exports into the delegated mise process, or None.
+
+    Segment-aware (one Bash `-c` shell): assignments persist across `&&`/`;` segments only when
+    exported (ENV/ARG seed, `export`, or a bare assignment overriding an exported variable);
+    a prefix (`UV_LINK_MODE=v some-command`) is scoped to that segment's command. The trailing
+    VAR=value chain of the final segment is the env prefix of the delegating mise command itself.
+    """
+    value = env
+    exported = env_exported
+    # Drop the instruction keyword and --mount flags so the first segment
+    # starts at the first shell command.
+    pre_anchor = re.sub(
+        r"^\s*RUN(?:\s+--mount(?:=\S+|\s+\S+))*\s+", "", head[:anchor_start]
+    )
+    segments = re.split(r"&&|;", pre_anchor)
+    for segment in segments[:-1]:
+        stripped = segment.strip()
+        if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
+            value, exported = None, False
+        elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;&|]+)", stripped):
+            value, exported = assign.group(1).strip("\"'"), True
+        elif exported and (
+            assign := re.match(r"UV_LINK_MODE=([^\s;&|]+)\s*$", stripped)
+        ):
+            value = assign.group(1).strip("\"'")
+    if segments:
+        chain = re.search(
+            r"(?:^|\s)((?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*[A-Za-z_][A-Za-z0-9_]*=\S+)\s*$",
+            segments[-1],
+        )
+        if chain:
+            for token in chain.group(1).split():
+                if token.startswith("UV_LINK_MODE="):
+                    value = token.split("=", 1)[1].strip("\"'")
+                    exported = True
+    return value if exported else None
+
+
+def _task_has_locked_install(task_text: str) -> bool:
+    """True when the delegated task runs a recognizable locked mise install."""
+    for line in task_text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if re.search(r"\bmise\b[^|\n]*\binstall\b[^|\n]*--locked\b", line):
+            return True
+    return False
 
 
 def _uv_link_mode_errors(
@@ -2526,23 +2577,23 @@ def _uv_link_mode_errors(
                         "but unix/home/.config/mise/tasks/container/phase1b is missing"
                     )
                     continue
-                # What the RUN exported into the task process: ENV/ARG, a RUN
-                # `export`, or an env prefix on the mise command. A bare task
-                # assignment overrides an inherited export (Bash semantics).
-                pre_anchor = head[: anchor.start()]
-                run_exported = (
-                    env_exported
-                    or re.search(r"\bexport\s+UV_LINK_MODE=", pre_anchor) is not None
-                    or re.search(
-                        r"\bUV_LINK_MODE=[^\s;&|]+\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*mise\b",
-                        head[: anchor.end()],
+                if not _task_has_locked_install(phase1b_task_text):
+                    errors.append(
+                        "the mise install RUN mounting the uv cache delegates to container:phase1b "
+                        "but the task has no locked mise install (`install --locked`)"
                     )
-                    is not None
+                    continue
+                # The exported value at the delegating invocation seeds the task
+                # scan; a bare task assignment overrides it (Bash semantics). When
+                # the task exports nothing itself, only that exported value counts
+                # -- never a loose RUN assignment scoped to an earlier command.
+                inherited = _run_exported_uv_link_mode(
+                    head, anchor.start(), env, env_exported
                 )
-                inherited = effective if run_exported else None
                 task_effective = _task_uv_link_mode(phase1b_task_text, inherited)
-                if task_effective is not _ABSENT:
-                    effective = task_effective
+                effective = (
+                    task_effective if task_effective is not _ABSENT else inherited
+                )
             if effective != "copy":
                 errors.append(
                     f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}{suffix}"

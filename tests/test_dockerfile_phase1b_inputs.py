@@ -16,6 +16,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 MISE = "unix/home/.config/mise"
 DOCKERFILE = (ROOT / "docker/ubuntu/Dockerfile").read_text(encoding="utf-8")
@@ -216,22 +218,24 @@ def _fake_phase1b(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
 def _run_phase1b_task(
     tmp_path: Path, env: dict[str, str], target_dir: Path
 ) -> subprocess.CompletedProcess[str]:
-    real_mise = shutil.which("mise")
-    assert real_mise, "mise is required to exercise the container:phase1b task"
+    """Run the copied task script directly with Bash (no host mise needed).
+
+    Mise's #USAGE variables are plain environment variables (`usage_dir`,
+    `usage_link`); the fake `mise` on PATH serves the task's inner calls.
+    The mise-mediated path is covered by the skip-guarded integration test.
+    """
+    staging = Path(env["MISE_CONFIG_DIR"])
     link = tmp_path / "home/.config/mise"
     link.parent.mkdir(parents=True, exist_ok=True)
+    direct_env = {
+        **env,
+        "usage_dir": str(target_dir),
+        "usage_link": str(link),
+    }
     return subprocess.run(
-        [
-            real_mise,
-            "run",
-            "container:phase1b",
-            "--dir",
-            str(target_dir),
-            "--link",
-            str(link),
-        ],
+        ["bash", str(staging / "tasks/container/phase1b")],
         cwd=tmp_path,
-        env=env,
+        env=direct_env,
         capture_output=True,
         text=True,
         timeout=120,
@@ -346,6 +350,38 @@ def test_container_phase1b_conflicting_link_path_fails_closed(tmp_path: Path) ->
         else:
             assert link.read_text(encoding="utf-8") == "mine\n"
         assert (target / "keep").read_text(encoding="utf-8") == "keep\n"
+
+
+@pytest.mark.skipif(
+    shutil.which("mise") is None, reason="mise not provisioned in this environment"
+)
+def test_container_phase1b_via_mise(tmp_path: Path) -> None:
+    """Integration: the task is discoverable and runnable through real mise."""
+    staging, _log, env = _fake_phase1b(tmp_path)
+    real_mise = shutil.which("mise")
+    assert real_mise  # guarded by skipif above
+    link = tmp_path / "home/.config/mise"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            real_mise,
+            "run",
+            "container:phase1b",
+            "--dir",
+            str(staging),
+            "--link",
+            str(link),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert os.readlink(link) == str(tmp_path / "root/unix/home/.config/mise")
+    assert not staging.exists()
 
 
 def test_phase1b_reviewer_plugins_assets_are_copied() -> None:
