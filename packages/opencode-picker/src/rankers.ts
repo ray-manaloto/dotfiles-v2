@@ -60,9 +60,9 @@ export function modelComparator(weights: ModelWeights): RowComparator<unknown> {
       const vb = fb ? costPerIntelligence(fb) : Infinity;
       if (va !== vb) return va - vb;
     }
-    const intel = (fb?.intelligenceIndex ?? -Infinity) - (fa?.intelligenceIndex ?? -Infinity);
+    const intel = descCmp(fa?.intelligenceIndex, fb?.intelligenceIndex);
     if (intel !== 0) return intel;
-    const ctx = (fb?.contextWindow ?? -Infinity) - (fa?.contextWindow ?? -Infinity);
+    const ctx = descCmp(fa?.contextWindow, fb?.contextWindow);
     if (ctx !== 0) return ctx;
     return a.title.localeCompare(b.title);
   };
@@ -75,14 +75,25 @@ export type SessionRowData = {
   readonly createdMs?: number;
 };
 
+/**
+ * Descending comparison tolerant of missing values: subtraction of two
+ * -Infinity sentinels is NaN, which silently disables every later
+ * tie-breaker, so compare explicitly instead. Returns 0 when both missing.
+ */
+function descCmp(a: number | undefined, b: number | undefined): number {
+  const x = a ?? -Infinity;
+  const y = b ?? -Infinity;
+  return x === y ? 0 : x > y ? -1 : 1;
+}
+
 /** Session ranker: most recently updated first, then newest created, then title. */
 export function sessionComparator(): RowComparator<unknown> {
   return (a, b) => {
     const da = a.data as SessionRowData | undefined;
     const db = b.data as SessionRowData | undefined;
-    const upd = (db?.updatedMs ?? -Infinity) - (da?.updatedMs ?? -Infinity);
+    const upd = descCmp(da?.updatedMs, db?.updatedMs);
     if (upd !== 0) return upd;
-    const cre = (db?.createdMs ?? -Infinity) - (da?.createdMs ?? -Infinity);
+    const cre = descCmp(da?.createdMs, db?.createdMs);
     if (cre !== 0) return cre;
     return a.title.localeCompare(b.title);
   };
@@ -142,7 +153,7 @@ export function commandComparator(
     const eb = history.get(b.id);
     const count = (eb?.count ?? 0) - (ea?.count ?? 0);
     if (count !== 0) return count;
-    const recent = (eb?.lastUsedMs ?? -Infinity) - (ea?.lastUsedMs ?? -Infinity);
+    const recent = descCmp(ea?.lastUsedMs, eb?.lastUsedMs);
     if (recent !== 0) return recent;
     return a.title.localeCompare(b.title);
   };

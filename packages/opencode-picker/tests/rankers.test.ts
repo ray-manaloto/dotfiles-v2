@@ -71,6 +71,29 @@ describe("modelComparator", () => {
   });
 });
 
+describe("missing-value tie-breakers (graphify P2 regressions)", () => {
+  it("sessions without updatedMs fall back to createdMs, then title (no NaN)", () => {
+    const rows: Row<unknown>[] = [
+      { id: "b", title: "Beta", data: { sessionID: "b", createdMs: 100 } },
+      { id: "a", title: "Alpha", data: { sessionID: "a", createdMs: 100 } },
+      { id: "c", title: "Gamma", data: { sessionID: "c", createdMs: 300 } },
+      { id: "d", title: "Delta", data: { sessionID: "d" } },
+    ];
+    assert.deepEqual(
+      applyRank(rows, sessionComparator()).map((row) => row.id),
+      ["c", "a", "b", "d"],
+    );
+  });
+
+  it("fact-less models fall back to title order (no NaN)", () => {
+    const rows = [modelRow("p/zeta", {}), modelRow("p/alpha", {})];
+    assert.deepEqual(
+      applyRank(rows, modelComparator(weights)).map((row) => row.id),
+      ["model:p/alpha", "model:p/zeta"],
+    );
+  });
+});
+
 describe("sessionComparator", () => {
   it("orders by most recently updated first", () => {
     const rows: Row<unknown>[] = [

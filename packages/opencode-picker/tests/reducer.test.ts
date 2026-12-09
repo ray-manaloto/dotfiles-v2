@@ -148,6 +148,22 @@ describe("transitionPicker", () => {
     );
   });
 
+  it("wraps backward paging past the start to a valid row (graphify P2 regression)", () => {
+    const { state } = loadedState();
+    const atOne = transitionPicker(state, { type: "active.set", index: 1 }, config);
+    const paged = transitionPicker(
+      atOne.state,
+      { type: "active.page", delta: -1 },
+      { ...config, pageSize: 10 },
+    );
+    const row = selectActiveRow(paged.state);
+    assert.ok(row !== undefined, "highlight must stay in range after backward paging");
+    // ((1 - 10) mod 5) normalized into [0, 5) is 1.
+    assert.equal(paged.state.activeIndex, 1);
+    const submitted = transitionPicker(paged.state, { type: "submit" }, config);
+    assert.equal(submitted.effects.length, 1);
+  });
+
   it("emits a select effect on submit", () => {
     const { state } = loadedState();
     const submitted = transitionPicker(state, { type: "submit" }, config);

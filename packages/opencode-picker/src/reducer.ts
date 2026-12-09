@@ -219,7 +219,7 @@ function moveActive<TData>(state: PickerState<TData>, delta: number): PickerStat
       ? delta > 0
         ? 0
         : state.flat.length - 1
-      : (index + delta + state.flat.length) % state.flat.length;
+      : (((index + delta) % state.flat.length) + state.flat.length) % state.flat.length;
   if (nextIndex === state.activeIndex) return state;
   return { ...state, activeIndex: nextIndex };
 }
