@@ -155,6 +155,7 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
         "stack-gql.json",
         {"data": {"repository": {"pullRequest": {"number": 9, "stack": None}}}},
     )
+    f.put("stacks.json", [])
     f.put(
         "runs.json",
         {
@@ -196,6 +197,7 @@ case "$*" in
       echo $((n + 1)) > "$FX/stackreads"
       if [ "$n" -lt 1 ]; then cat "$FX/stack-gql.json"; else cat "$FX/stack-gql-linked.json"; fi
     else cat "$FX/stack-gql.json"; fi ;;
+  "api"*"/stacks") if [ -e "$FX/stacks-fail" ]; then echo "stacks unavailable" >&2; exit 1; else cat "$FX/stacks.json"; fi ;;
   "api"*pulls/9) cat "$FX/premerge.json" ;;
   "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
   "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
@@ -569,23 +571,42 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
 
 
 @pytest.mark.parametrize(
-    ("gql", "ok"),
+    ("gql", "stacks", "ok", "stdout_needle", "stderr_needle"),
     [
-        ("null", True),  # standalone: GraphQL stack null, REST payload has no stack key
-        ("object", False),  # positive membership evidence refuses
-        ("absent", True),  # no stack field in GraphQL answer: proceed with [U] note
-        ("error", True),  # GraphQL query fails: proceed with [U] note, never refuse
+        # Standalone: GraphQL stack null, REST payload has no stack key (live shape).
+        ("null", "empty", True, "", ""),
+        # Positive membership evidence refuses (early guard).
+        ("object", "empty", False, "", "native GitHub stack"),
+        # Unknown GraphQL + empty stacks list = positive absence: proceed, distinct notes.
+        ("absent", "empty", True, "no `stack` field", ""),
+        ("error", "empty", True, "check unavailable", ""),
+        ("errors", "empty", True, "returned errors", ""),
+        # Unknown GraphQL + a repo with stacks: late re-read refuses fail-closed.
+        ("absent", "nonempty", False, "no `stack` field", "cannot be proven"),
+        ("error", "nonempty", False, "check unavailable", "cannot be proven"),
+        ("errors", "nonempty", False, "returned errors", "cannot be proven"),
+        # Both signals unavailable at the late re-read: refuse fail-closed.
+        ("error", "fail", False, "check unavailable", "also failed"),
     ],
 )
-def test_native_stack_field_matrix(tmp_path, gql, ok):
-    """Only positive GraphQL stack evidence refuses; absent/unavailable proceeds with a note.
-
-    Main-targeting PR, so only the early guard (base main) can refuse the object case.
-    The REST pulls fixture carries no `stack` key, matching the live payload shape.
+def test_native_stack_field_matrix(
+    tmp_path, gql, stacks, ok, stdout_needle, stderr_needle
+):
+    """Tri-state guard: member refuses; unknown proceeds early but fails closed late
+    unless the stacks list proves absence (empty). Main-targeting PR throughout, so the
+    early object refusal and the late unknown refusals are the only stack paths exercised.
     """
     f = make_fx(tmp_path)
     if gql == "error":
         (f.fx / "stack-gql-fail").write_text("1")
+    elif gql == "errors":
+        f.put(
+            "stack-gql.json",
+            {
+                "data": {"repository": {"pullRequest": {"number": 9, "stack": None}}},
+                "errors": [{"message": "stack field failed to resolve"}],
+            },
+        )
     elif gql != "null":
         pull_req = {"number": 9}
         if gql == "object":
@@ -594,14 +615,37 @@ def test_native_stack_field_matrix(tmp_path, gql, ok):
             "stack-gql.json",
             {"data": {"repository": {"pullRequest": pull_req}}},
         )
+    if stacks == "fail":
+        (f.fx / "stacks-fail").write_text("1")
+    elif stacks == "nonempty":
+        f.put("stacks.json", [{"id": 1, "pull_requests": [{"number": 42}]}])
     r = finish(f, *NO_NEW)
     assert (r.returncode == 0) == ok, r.stderr
     assert merged(f) == ok
+    if stdout_needle:
+        assert stdout_needle in r.stdout
+    if stderr_needle:
+        assert stderr_needle in r.stderr
     if gql == "object":
-        assert "native GitHub stack" in r.stderr
         assert "gh stack unstack" in r.stderr
-    if gql in ("absent", "error"):
-        assert "[U]" in r.stdout
+
+
+def test_native_stack_rest_positive_evidence_refuses(tmp_path):
+    """Belt-and-braces: a non-null REST `stack` (if GitHub ever exposes one) also refuses,
+    even when GraphQL says standalone."""
+    f = make_fx(tmp_path)
+    f.put(
+        "premerge.json",
+        {
+            "state": "open",
+            "base": {"ref": "main"},
+            "head": {"sha": f.sha},
+            "stack": {"number": 3},
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "native GitHub stack" in r.stderr
+    assert not merged(f)
 
 
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):

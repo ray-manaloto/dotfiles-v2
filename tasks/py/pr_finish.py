@@ -362,16 +362,19 @@ STACK_ABSENT = (
 )  # sentinel: distinguishes a missing GraphQL `stack` field from explicit null
 
 
-def _stack_membership(args, repo: str):
-    """Positive native-stack evidence for this PR, or None (standalone / unavailable).
+def _stack_evidence(args, repo: str, current: dict):
+    """Tri-state native-stack evidence: True member, False standalone, None unknown.
 
-    Verified live on PR #694 (2026-12-09): the REST pulls payload has NO `stack` key at all
-    (its key list contains none), `GET /pulls/{n}/stacks` is 404, and
+    Verified live on PR #694: the REST pulls payload has NO `stack` key at all (its key
+    list contains none), `GET /pulls/{n}/stacks` is 404, and
     `GET /repos/{owner}/{repo}/stacks` lists stacks (`[]` here). Per-PR membership is the
     GraphQL `pullRequest.stack` field: null for a standalone PR, an object for a member.
-    Only positive evidence (non-null `stack`) may refuse; an unavailable/absent answer
-    proceeds with a `[U]` note instead of blocking every PR (see docs/gha-pr-automation.md).
+    A body-level GraphQL `errors` array (HTTP 200, partial data) counts as unknown, never
+    as standalone. Belt-and-braces: a non-null REST `stack` value, if GitHub ever exposes
+    one again, is also positive membership evidence.
     """
+    if current.get("stack") is not None:
+        return True
     owner, _, name = repo.partition("/")
     query = (
         "query($owner:String!,$name:String!,$n:Int!)"
@@ -393,20 +396,24 @@ def _stack_membership(args, repo: str):
             ]
         )
     except Fail as exc:
+        say(f"[U] native-stack check unavailable for PR #{args.pr} ({exc})")
+        return None
+    if data.get("errors"):
         say(
-            f"[U] native-stack check unavailable for PR #{args.pr} ({exc}); proceeding "
-            "without positive stack evidence"
+            f"[U] GraphQL stack query for PR #{args.pr} returned errors; stack is unknown"
         )
         return None
-    pull = ((data.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    pull = ((data.get("data") or {}).get("repository") or {}).get("pullRequest")
+    if not isinstance(pull, dict):
+        say(f"[U] GraphQL pullRequest for PR #{args.pr} is missing; stack is unknown")
+        return None
     stack = pull.get("stack", STACK_ABSENT)
     if stack is STACK_ABSENT:
         say(
-            f"[U] GraphQL pullRequest for PR #{args.pr} has no `stack` field; proceeding "
-            "without positive stack evidence"
+            f"[U] GraphQL pullRequest for PR #{args.pr} has no `stack` field; stack is unknown"
         )
         return None
-    return stack
+    return stack is not None
 
 
 def check_native_stack(args, repo: str, *, late: bool = False) -> dict:
@@ -416,17 +423,41 @@ def check_native_stack(args, repo: str, *, late: bool = False) -> dict:
     neither a main-targeting nor a wt/*-targeting PR may be finished here. Local wt/* stacks
     (ordinary parent-targeting PRs) have no GraphQL stack and are unaffected. `late` is the
     pre-merge re-read, whose message names the linked-upper case so a regression there is
-    visible in tests. Absence of evidence never refuses (see `_stack_membership`).
+    visible in tests. Unknown evidence (`_stack_evidence` None) is lenient at the early
+    check — a `[U]` note and proceed — but fail-closed at the late pre-merge re-read unless
+    the stacks list proves absence (empty), so an unavailable signal can never silently
+    reach the irreversible merge on a repo that has stacks.
     """
     current = gh_json(["api", f"repos/{repo}/pulls/{args.pr}"])
-    if _stack_membership(args, repo) is not None:
+    evidence = _stack_evidence(args, repo, current)
+    if evidence is None and late:
+        try:
+            stacks = gh_json(["api", f"repos/{repo}/stacks"])
+        except Fail as exc:
+            raise Fail(
+                f"[U] PR #{args.pr}: stack membership is unknown (GraphQL unavailable) "
+                f"and the stacks list also failed ({exc}); refusing fail-closed before "
+                "the merge. Retry when GitHub responds."
+            ) from None
+        if stacks:
+            raise Fail(
+                f"[U] PR #{args.pr}: stack membership is unknown (GraphQL unavailable) "
+                "and the repository has native stacks, so this PR cannot be proven "
+                "standalone; refusing fail-closed before the merge. Retry when the "
+                "GraphQL stack query succeeds."
+            )
+        say(
+            f"[U] PR #{args.pr}: GraphQL stack unknown, but GET /repos/{repo}/stacks "
+            "is empty (positive absence); proceeding"
+        )
+    if evidence is True:
         where = (
             "linked upper PR: PR #{} joined a native GitHub stack"
             if late
             else "PR #{} belongs to a native GitHub stack"
         ).format(args.pr)
         raise Fail(
-            f"{where} (GraphQL `pullRequest.stack` is not null): "
+            f"{where} (positive stack evidence): "
             "a native stack merge is atomic bottom-up and includes linked layers, and "
             "`gh pr merge` does not work on it. Coordinate `gh stack unstack` with the "
             "stack owner, confirm the parent and re-ship each standalone PR before "

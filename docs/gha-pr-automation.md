@@ -65,13 +65,15 @@ artifact/attestation, or an App-posted check) — deferred item 6/7 of the brief
 
 `tasks/py/pr_finish.py` refuses an open PR only on positive native-stack evidence, for every
 base, before merging, and re-reads immediately before the merge for every base. Source, verified
-live on PR #694 (2026-12-09): the REST pulls payload has **no** `stack` key at all (an earlier
+live on PR #694: the REST pulls payload has **no** `stack` key at all (an earlier
 `jq`-based probe misread a missing key as null and briefly shipped a fail-closed-on-absent guard —
 the CodeRabbit Major on #694); `GET /pulls/N/stacks` is 404; `GET /repos/…/stacks` lists stacks
 (`[]` here); per-PR membership is GraphQL `pullRequest.stack` (null standalone, object for a
-member). Only a non-null GraphQL `stack` refuses. An unavailable query or a missing field
-proceeds with a `[U]` note — absence of evidence is never treated as membership: the guard exists
-to stop a known-bad merge shape, not to block every PR when the signal is unavailable. A MERGED
+member; a body-level GraphQL `errors` array counts as unknown, never standalone). Evidence is
+tri-state: a non-null GraphQL `stack` (or a non-null REST `stack`, should GitHub expose one)
+refuses; explicit null proceeds; unknown (query failed/absent/errors) proceeds early with a
+`[U]` note but fails closed at the late pre-merge re-read unless the stacks list proves absence
+(empty). A MERGED
 PR skips the guard so a resumed learn/land run can finish. Local `wt/*` stacks are ordinary
 parent-targeting PRs with no GraphQL stack and are unaffected; see
 [stacked PRs](shipping/stacked-prs.md#stacked-pull-requests).
