@@ -162,16 +162,21 @@ def complete_phase(
                 f"(rc {rc}): {detail}"
             )
         line_no = int(reported.group(1))
-        # awk counts records split on "\n" only, so do the same (splitlines()
-        # would also split on \f, \v, U+2028 and lone \r and shift the index).
-        lines = plan_file.read_text(encoding="utf-8").split("\n")
+        # awk counts records split on "\n" only, so read the raw bytes: splitlines()
+        # would also split on \f, \v, U+2028 and lone \r, and read_text() itself
+        # translates a lone \r to \n and would shift the reported index.
+        lines = plan_file.read_bytes().decode("utf-8").split("\n")
         if not 1 <= line_no <= len(lines) or not OPEN_BOX.search(lines[line_no - 1]):
             raise SystemExit(
                 f"plan_close: phase-status.sh reported an open item at line "
                 f"{line_no}, but that line has no '[ ]'"
             )
         lines[line_no - 1] = OPEN_BOX.sub("[x]", lines[line_no - 1], count=1)
-        plan_file.write_text("\n".join(lines), encoding="utf-8")
+        # The plan is git-ignored: a truncated write could not be restored, so
+        # write a sibling temp file and swap it in only when the write succeeds.
+        tmp = plan_file.with_name(plan_file.name + ".tmp")
+        tmp.write_bytes("\n".join(lines).encode("utf-8"))
+        os.replace(tmp, plan_file)
     raise SystemExit(f"plan_close: phase {number} still reports open items")
 
 
