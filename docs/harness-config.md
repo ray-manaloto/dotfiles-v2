@@ -53,8 +53,9 @@ nowhere. Until the keys reach OpenCode (Doppler names plus fnox proxy rules per 
 `random` has little to rotate across. Limits
 (<https://opencode.ai/docs/websearch#limits>): a rate-limited provider waits `Retry-After`
 (60 s default), a used-up quota or provider error waits 15 minutes, and when every provider is
-cooling down the search fails immediately with the last provider's error. An HTTP 402 therefore
-means every available provider is out of quota: add or rotate a key rather than pin a provider.
+cooling down the search fails immediately with the last provider's error. An HTTP 402 is the last
+attempted provider's error, not proof that every provider is out of quota: check the other
+providers' cooldown causes before adding or rotating a key, and do not pin a provider to dodge it.
 The session's remembered provider is not config, and a restart clears it.
 
 ## What the check accepts
