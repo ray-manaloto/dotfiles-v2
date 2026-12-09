@@ -179,14 +179,14 @@
     },
     {
       customType: "regex",
-      description: "Updates commit-pinned hook-bearing Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a bump re-prompts Codex hook approval once, as a reviewed diff",
+      description: "Updates commit-pinned Codex marketplaces (owner/repo@<sha>) in reviewer-plugins.json; a hook-bearing bump re-prompts Codex hook approval once, as a reviewed diff",
       managerFilePatterns: [
         "/^unix\\/home\\/\\.config\\/mise\\/assets\\/reviewer-plugins\\.json$/",
       ],
       datasourceTemplate: "git-refs",
       packageNameTemplate: "https://github.com/{{{depName}}}",
       matchStrings: [
-        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise)@(?<currentDigest>[a-f0-9]{40})"',
+        '"(?<depName>microsoft/TokenEconomizer|repowise-dev/repowise|ray-manaloto/skills)@(?<currentDigest>[a-f0-9]{40})"',
       ],
       currentValueTemplate: "main",
     },
