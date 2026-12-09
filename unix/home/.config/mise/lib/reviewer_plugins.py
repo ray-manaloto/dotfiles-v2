@@ -1023,19 +1023,25 @@ def check(
                             f"not verified: {', '.join(want)}"
                         )
                     else:
-                        tokens = out.split()
+                        rows = [line.split() for line in out.splitlines()]
                         for name in want:
-                            # Whole-entry match: the spec token itself, or an
-                            # adjacent name/version column pair. Substring or
-                            # version-less matching would pass stale pins and,
-                            # for scoped names, everything.
-                            loaded = name in tokens
-                            if not loaded and "@" in name[1:]:
-                                base, _, ver = name.rpartition("@")
-                                loaded = any(
-                                    tokens[i] == base and tokens[i + 1] == ver
-                                    for i in range(len(tokens) - 1)
+                            # Recognized-row match only: a listing row is
+                            # ID VERSION SOURCE, so require >= 3 columns with
+                            # a version-like second column, then the spec as
+                            # the last column or name/version as the first
+                            # two. Whole-output token matching would pass on
+                            # warning text that merely names the package, and
+                            # substring or version-less matching stale pins.
+                            base, _, ver = name.rpartition("@")
+                            loaded = any(
+                                len(toks) >= 3
+                                and (toks[1][0].isdigit() or toks[1] == "local")
+                                and (
+                                    toks[-1] == name
+                                    or (ver and toks[0] == base and toks[1] == ver)
                                 )
+                                for toks in rows
+                            )
                             if not loaded:
                                 errors.append(
                                     f"opencode plugin not loaded: {name} (declared in "
