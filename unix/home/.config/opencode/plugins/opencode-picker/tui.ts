@@ -201,11 +201,12 @@ async function setup(context: PluginContext) {
       kind === "general"
         ? [...(await Promise.all(config.providers.map((k) => recents.list(k))))].flat()
         : await recents.list(kind);
+    const rank = await rankFor(kind);
     const session = createPickerSession(provider, {
       matcher,
       threshold: config.threshold,
       fieldWeights: config.fieldWeights,
-      rank: await rankFor(kind),
+      ...(rank ? { rank } : {}),
       recents: recentIds,
       sectionOrder: [...config.sectionOrder],
     });
@@ -258,9 +259,9 @@ async function setup(context: PluginContext) {
     ).map((command) => ({
       id: command.id,
       title: command.title,
-      description: command.description,
+      ...(command.description ? { description: command.description } : {}),
       group: command.group,
-      bind: command.keys[0],
+      ...(command.keys[0] ? { bind: command.keys[0] } : {}),
       palette: true as const,
       ...(command.suggested ? { suggested: true } : {}),
       run: () =>

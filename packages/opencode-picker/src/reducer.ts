@@ -17,8 +17,9 @@ export type PickerState<TData = unknown> = {
   readonly attempt: number;
   readonly query: string;
   readonly sections: readonly Section<TData>[];
+  /** Display-order rows; Suggested copies duplicate ids, so highlight is by index. */
   readonly flat: readonly Row<TData>[];
-  readonly activeId: string | null;
+  readonly activeIndex: number | null;
 };
 
 export type PickerEvent<TData = unknown> =
@@ -31,7 +32,8 @@ export type PickerEvent<TData = unknown> =
     }
   | { readonly type: "load.failed"; readonly attempt: number }
   | { readonly type: "load.timed-out"; readonly attempt: number }
-  | { readonly type: "active.set"; readonly id: string | null }
+  | { readonly type: "active.set"; readonly index: number | null }
+  | { readonly type: "active.set-id"; readonly id: string | null }
   | { readonly type: "active.move"; readonly delta: number }
   | { readonly type: "active.first" }
   | { readonly type: "active.last" }
@@ -68,7 +70,15 @@ export type PickerConfigFor<TData = unknown> = {
 };
 
 export function createPickerState<TData = unknown>(query = ""): PickerState<TData> {
-  return { status: "ready", epoch: 0, attempt: 0, query, sections: [], flat: [], activeId: null };
+  return {
+    status: "ready",
+    epoch: 0,
+    attempt: 0,
+    query,
+    sections: [],
+    flat: [],
+    activeIndex: null,
+  };
 }
 
 function unchanged<TData>(
@@ -98,7 +108,7 @@ function materialize<TData>(
   items: readonly Row<TData>[],
   state: PickerState<TData>,
   config: PickerConfigFor<TData>,
-): Pick<PickerState<TData>, "sections" | "flat" | "activeId"> {
+): Pick<PickerState<TData>, "sections" | "flat" | "activeIndex"> {
   let rows: readonly Row<TData>[];
   if (state.query.trim()) {
     // While searching, fuzzy score is primary (searchRows already tie-breaks
@@ -122,7 +132,7 @@ function materialize<TData>(
   };
   const sections = buildSections(rows, state.query, sectionOpts);
   const flat = flattenSections(sections);
-  return { sections, flat, activeId: flat[0]?.id ?? null };
+  return { sections, flat, activeIndex: flat.length ? 0 : null };
 }
 
 export function transitionPicker<TData>(
@@ -154,7 +164,7 @@ export function transitionPicker<TData>(
         return unchanged(state);
       if (event.type !== "load.resolved")
         return changed(
-          { ...state, status: "failed", epoch: current, sections: [], flat: [], activeId: null },
+          { ...state, status: "failed", epoch: current, sections: [], flat: [], activeIndex: null },
           late ? [] : [{ type: "cancel.load" }],
         );
       const built = materialize(event.items, state, config);
@@ -164,17 +174,24 @@ export function transitionPicker<TData>(
       );
     }
     case "active.set":
-      return state.activeId === event.id
+      return state.activeIndex === event.index
         ? unchanged(state)
-        : changed({ ...state, activeId: event.id });
-    case "active.first":
-      return state.flat[0]
-        ? changed({ ...state, activeId: state.flat[0].id }, [], true)
-        : changed(state, [], true);
-    case "active.last": {
-      const last = state.flat[state.flat.length - 1];
-      return last ? changed({ ...state, activeId: last.id }, [], true) : changed(state, [], true);
+        : changed({ ...state, activeIndex: event.index });
+    case "active.set-id": {
+      const found = event.id === null ? -1 : state.flat.findIndex((row) => row.id === event.id);
+      const index = found < 0 ? null : found;
+      return state.activeIndex === index
+        ? unchanged(state)
+        : changed({ ...state, activeIndex: index });
     }
+    case "active.first":
+      return changed({ ...state, activeIndex: state.flat.length ? 0 : null }, [], true);
+    case "active.last":
+      return changed(
+        { ...state, activeIndex: state.flat.length ? state.flat.length - 1 : null },
+        [],
+        true,
+      );
     case "active.move": {
       const moved = moveActive(state, event.delta);
       return moved === state ? changed(state, [], true) : changed(moved, [], true);
@@ -193,23 +210,21 @@ export function transitionPicker<TData>(
 
 function moveActive<TData>(state: PickerState<TData>, delta: number): PickerState<TData> {
   if (!state.flat.length) return state;
-  const index =
-    state.activeId === null ? -1 : state.flat.findIndex((row) => row.id === state.activeId);
+  const index = state.activeIndex ?? -1;
   const nextIndex =
     index < 0
       ? delta > 0
         ? 0
         : state.flat.length - 1
       : (index + delta + state.flat.length) % state.flat.length;
-  const next = state.flat[nextIndex];
-  if (!next || next.id === state.activeId) return state;
-  return { ...state, activeId: next.id };
+  if (nextIndex === state.activeIndex) return state;
+  return { ...state, activeIndex: nextIndex };
 }
 
 /** The highlighted row (preview source); undefined when nothing is highlighted. */
 export function selectActiveRow<TData>(state: PickerState<TData>): Row<TData> | undefined {
-  if (state.activeId === null) return undefined;
-  return state.flat.find((row) => row.id === state.activeId);
+  if (state.activeIndex === null) return undefined;
+  return state.flat[state.activeIndex];
 }
 
 /** Preview contract: preview follows the keyboard highlight. */
