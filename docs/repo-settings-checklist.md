@@ -31,7 +31,7 @@ lands with the project-template work, not here.
 | 1.4 | Non-provider patterns = enabled (6 public) | OWNER ACTION [U] | same PATCH shape as 1.3; also a verified no-op live (§9) | audit.md:137; §9 |
 | 1.5 | Dependabot security updates = enabled (6 public) | APPLIED NOW | `gh api -X PUT repos/{o}/{r}/automated-security-fixes` | audit.md:133,220; §9 |
 | 1.6 | Dependabot security updates (knowledge-base-v2, private) | APPLIED NOW | `gh api -X PUT repos/ray-manaloto/knowledge-base-v2/automated-security-fixes` — first attempt HTTP 422 (alerts must be enabled first, §9); after §1.7 enable on K, converge re-apply succeeded and verified live | audit.md:39,132-133; §9 |
-| 1.7 | Dependabot alerts = enabled (all 7) | APPLIED NOW (public already on/in-sync; knowledge-base-v2 enabled via PUT 204 — GET was 404 before, 204 after) | `gh api -X PUT repos/{o}/{r}/vulnerability-alerts` | audit.md:132; §9 |
+| 1.7 | Dependabot alerts = enabled (all 7) | APPLIED NOW (public already on/in-sync; knowledge-base-v2 enabled via manual probe PUT 204 — GET was 404 before, 204 after; in script runs #before/#1 its row was `skipped-visibility`, asset v2 makes it `any`, and converge now reads a 404 as `enabled:false` so a fresh repo enables via PUT while 403 stays an error row) | `gh api -X PUT repos/{o}/{r}/vulnerability-alerts` | audit.md:132; §9 |
 | 1.8 | Private vulnerability reporting = enabled (6 public) | APPLIED NOW | `gh api -X PUT repos/{o}/{r}/private-vulnerability-reporting` | audit.md:138,219; §9 |
 | 1.9 | Delete head branches on merge (shipkit, toolchains were off; verified on elsewhere) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -F delete_branch_on_merge=true` | audit.md:89,223; §9 |
 | 1.10 | Always suggest updating PR branches (all 7) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -F allow_update_branch=true` | audit.md:90; §9 |
@@ -64,7 +64,7 @@ lands with the project-template work, not here.
 
 | # | Setting | Status | Exact command (owner) | Evidence |
 |---|---|---|---|---|
-| 4.1 | Allowed actions = `selected` (GitHub-owned + verified + explicit allowlist) in every repo (all = all except toolchains selected) | OWNER ACTION | `gh api -X PUT repos/{o}/{r}/actions/permissions/selected-actions …` | audit.md:148,225 |
+| 4.1 | Allowed actions = `selected` (GitHub-owned + verified + explicit allowlist) in every repo (all = all except toolchains selected on GitHub-owned + `jdx/packslip`); per-repo explicit lists for the other six are unknown [U], so the desired-state entry stays OWNER and must not move to safe until enumerated | OWNER ACTION | `gh api -X PUT repos/{o}/{r}/actions/permissions/selected-actions …` | audit.md:34,148,225 |
 | 4.2 | Require full-length SHA pinning | OWNER ACTION | `gh api -X PUT repos/{o}/{r}/actions/permissions -F sha_pinning_required=true` | audit.md:149,225 |
 | 4.3 | Org-level Actions default (selected + SHA pinning at org) | OWNER ACTION | `gh api -X PUT orgs/{o}/actions/permissions …` | audit.md:231 |
 | 4.4 | `GITHUB_TOKEN` default `read`, approve-PRs off (already everywhere) | N-A (already desired; no action) | `gh api repos/{o}/{r}/actions/permissions/workflow` (verify) | audit.md:150 |
@@ -139,10 +139,25 @@ Live apply run 2026-12-08 via `mise run repo:converge --apply --json`
 | Run | applied | in-sync | drift | apply-failed/errors | returns |
 |---|---|---|---|---|---|
 | before (dry-run) | 0 | 11 | 52 | 0 | RET_DRY_RUN |
-| apply #1 | 51 | 11 | 0 | 1 (knowledge-base-v2 dependabot_security_updates HTTP 422: "Vulnerability alerts must be enabled to configure automated security fixes") | RET_PARTIAL |
+| apply #1 | 51\* | 11 | 0 | 1 (knowledge-base-v2 dependabot_security_updates HTTP 422: "Vulnerability alerts must be enabled to configure automated security fixes") | RET_PARTIAL |
 | probe + fix | — | — | — | direct `PUT …/knowledge-base-v2/vulnerability-alerts` → HTTP 204; asset reordered alerts before security-updates; validity/non-provider demoted to OWNER after live no-op verification (PATCH 200, status stays `disabled` on all 6 public repos); converge gained verify-after-write | — |
 | apply #2 | 1 (knowledge-base-v2 dependabot_security_updates, verified live) | 51 | 0 | 0 | RET_OK |
 | final dry-run | 0 | 52 | 0 | 0 | RET_DRY_RUN |
+
+\* Reconciliation (SubQ LOW-6): asset v1 had 63 applicable safe rows
+(6 public × 10 safe settings + knowledge-base-v2 × 3; its alerts row was
+`skipped-visibility`, not an error — the 404/204 probe was a manual `gh`
+call outside the script). Before: 52 drift + 11 in-sync = 63. Apply #1:
+51 applied + 1 apply-failed (knowledge-base-v2 above) + 11 in-sync = 63.
+Of the 51 "applied", 12 were secret-scanning validity/non-provider writes
+later verified as no-ops (PATCH 200, status stayed `disabled`), so the
+effective applied count in #1 was 39; with round-2 verify-after-write
+those 12 would report `apply-failed`. Final asset v2: 63 − 12 demoted
+validity/non-provider rows + 1 knowledge-base-v2 alerts row (now `any`)
+= 52 safe rows, all in-sync in the final dry-run. Categories also
+reconcile: skipped-owner 59 + 12 demoted = 71; skipped-visibility
+7 − 1 (knowledge-base-v2 alerts) = 6; 52 + 71 + 29 + 7 + 6 + 4 = 169
+results in every run.
 
 Final live state per repo (safe entries; `—` = skipped-visibility):
 

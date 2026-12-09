@@ -56,11 +56,15 @@ class FakeGh:
         repos: dict[str, dict],
         fail_writes: tuple[str, ...] = (),
         no_effect_writes: tuple[str, ...] = (),
+        fail_reads: tuple[str, ...] = (),
+        empty_reads: tuple[str, ...] = (),
     ) -> None:
         self.repos = repos
         self.calls: list[tuple[list[str], str | None]] = []
         self.fail_writes = fail_writes
         self.no_effect_writes = no_effect_writes
+        self.fail_reads = fail_reads
+        self.empty_reads = empty_reads
 
     def _reply(self, rc_: int, stdout: str = "", stderr: str = "") -> SimpleNamespace:
         return SimpleNamespace(returncode=rc_, stdout=stdout, stderr=stderr)
@@ -110,6 +114,10 @@ class FakeGh:
                 return self._reply(0, "{}")
             return self._reply(1, stderr=f"fixture: unhandled write {joined}")
         # reads
+        if any(mark in joined for mark in self.fail_reads):
+            return self._reply(1, stderr="gh: HTTP 403 Forbidden (fixture read)")
+        if any(mark in joined for mark in self.empty_reads):
+            return self._reply(0, "")
         if state is None:
             return self._reply(404, stderr="not found")
         if target == f"repos/{name}":
@@ -340,6 +348,130 @@ def test_main_json_and_unknown_repo(
     assert payload["mode"] == "dry-run"
     RepoConvergeResponse.model_validate(payload)
     assert rc.main(["--repo", "nope", "--asset", str(asset_path)]) == 2
+
+
+ALERTS_ENTRY = [_entry("dependabot_alerts", {"enabled": True})]
+
+
+def test_alerts_404_is_disabled_and_apply_enables():
+    # SubQ MEDIUM-1: GitHub's documented 404 on this GET means "off", a value —
+    # --apply must reach the enabling PUT instead of erroring out.
+    repo = _repo("ray-manaloto/demo")  # vulnerability_alerts=False -> GET 404
+    fake = FakeGh({repo["name"]: repo})
+    dry = rc.build_payload(
+        _asset([repo], ALERTS_ENTRY),
+        rc.GhClient(fake),
+        apply=False,
+        repo_filter=None,
+        rulesets=False,
+    )
+    assert _statuses(dry, "dependabot_alerts") == ["drift"]
+    assert fake.writes() == []
+    applied = rc.build_payload(
+        _asset([repo], ALERTS_ENTRY),
+        rc.GhClient(fake),
+        apply=True,
+        repo_filter=None,
+        rulesets=False,
+    )
+    assert _statuses(applied, "dependabot_alerts") == ["applied"]
+    assert repo["vulnerability_alerts"] is True
+    assert any("/vulnerability-alerts" in " ".join(a) for a in fake.writes())
+
+
+def test_alerts_enabled_is_noop():
+    repo = _repo("ray-manaloto/demo", synced=True)  # GET 204
+    fake = FakeGh({repo["name"]: repo})
+    payload = rc.build_payload(
+        _asset([repo], ALERTS_ENTRY),
+        rc.GhClient(fake),
+        apply=True,
+        repo_filter=None,
+        rulesets=False,
+    )
+    assert _statuses(payload, "dependabot_alerts") == ["in-sync"]
+    assert fake.writes() == []
+
+
+def test_alerts_403_is_error_row_not_disabled():
+    repo = _repo("ray-manaloto/demo")
+    fake = FakeGh({repo["name"]: repo}, fail_reads=("vulnerability-alerts",))
+    payload = rc.build_payload(
+        _asset([repo], ALERTS_ENTRY),
+        rc.GhClient(fake),
+        apply=True,
+        repo_filter=None,
+        rulesets=False,
+    )
+    assert _statuses(payload, "dependabot_alerts") == ["error"]
+    assert len(payload["errors"]) == 1
+    assert fake.writes() == []
+
+
+def test_empty_200_body_is_could_not_decide_error():
+    # SubQ LOW-4: JSON endpoints returning an empty 200 must fail closed.
+    repo = _repo("ray-manaloto/demo", synced=True)
+    fake = FakeGh({repo["name"]: repo}, empty_reads=("automated-security-fixes",))
+    entries = [_entry("dependabot_security_updates", {"enabled": True})]
+    payload = rc.build_payload(
+        _asset([repo], entries),
+        rc.GhClient(fake),
+        apply=True,
+        repo_filter=None,
+        rulesets=False,
+    )
+    assert _statuses(payload, "dependabot_security_updates") == ["error"]
+    assert "could not decide" in payload["errors"][0]["message"]
+    assert fake.writes() == []
+
+
+def _write_asset(tmp_path: Path, asset: dict) -> Path:
+    path = tmp_path / "repo-settings.json"
+    path.write_text(json.dumps(asset), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "other-org/other-repo",
+        "ray-manaloto/wrong-name",
+        "../escape",
+        "ray-manaloto/../x",
+    ],
+)
+def test_load_asset_refuses_repo_names_outside_owner_key(tmp_path: Path, bad_name: str):
+    # SubQ MEDIUM-2: name must be exactly ray-manaloto/<key> from this list.
+    repo = _repo("ray-manaloto/demo")
+    asset = _asset([repo], SAFE_ENTRIES)
+    asset["repositories"][0]["name"] = bad_name
+    with pytest.raises(rc.Refused, match="repositories\\[0\\]"):
+        rc.load_asset(_write_asset(tmp_path, asset))
+
+
+def test_load_asset_repo_missing_name_is_named_refusal(tmp_path: Path):
+    repo = _repo("ray-manaloto/demo")
+    asset = _asset([repo], SAFE_ENTRIES)
+    del asset["repositories"][0]["name"]
+    with pytest.raises(rc.Refused, match="missing field 'name'"):
+        rc.load_asset(_write_asset(tmp_path, asset))
+
+
+def test_load_asset_unknown_apply_class_fails_closed(tmp_path: Path):
+    # SubQ LOW-3: a typo'd apply_class must never fall through to the write path.
+    repo = _repo("ray-manaloto/demo")
+    asset = _asset([repo], SAFE_ENTRIES)
+    asset["entries"][0]["apply_class"] = "owenr"
+    with pytest.raises(rc.Refused, match="unknown apply_class"):
+        rc.load_asset(_write_asset(tmp_path, asset))
+
+
+def test_load_asset_entry_missing_applies_to_is_named_refusal(tmp_path: Path):
+    repo = _repo("ray-manaloto/demo")
+    asset = _asset([repo], SAFE_ENTRIES)
+    del asset["entries"][0]["applies_to"]
+    with pytest.raises(rc.Refused, match="missing fields"):
+        rc.load_asset(_write_asset(tmp_path, asset))
 
 
 # altitude-ok: the tracked asset itself is the contract fixture under test

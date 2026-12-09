@@ -33,9 +33,9 @@ class RepositoryEntry(BaseModel):
     """
     Short repo key used by --repo filter (e.g. shipkit).
     """
-    name: Annotated[StrictStr, Field(pattern="^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
+    name: Annotated[StrictStr, Field(pattern="^ray-manaloto/[a-z0-9][a-z0-9-]*$")]
     """
-    owner/repo full name.
+    owner/repo full name; must be exactly ray-manaloto/<key> (single segment under the asset owner, consistent with key) — enforced fail-closed in load_asset.
     """
     visibility: Visibility
     profile: Profile

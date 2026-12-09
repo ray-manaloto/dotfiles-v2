@@ -458,9 +458,13 @@
       "api": "GET/PUT /repos/{owner}/{repo}/actions/permissions/selected-actions",
       "value": {
         "github_owned_allowed": true,
-        "verified_allowed": true
+        "verified_allowed": true,
+        "explicit_allowlist_known": {
+          "toolchains": ["jdx/packslip"]
+        },
+        "explicit_allowlist_others": "owner to enumerate per repo [U] \u2014 unknown today, so this entry stays OWNER and must not move to safe until every repo's list is explicit"
       },
-      "scope_note": "Use 'selected' in every repo (currently 'all' except toolchains). DO NOT APPLY via this task (Actions pinning policy is owner-held).",
+      "scope_note": "Use 'selected' in every repo (currently 'all' except toolchains, whose live selected set is GitHub-owned + jdx/packslip \u2014 audit.md:34,148). The audit requires the explicit allowlist, not just the two booleans; per-repo lists for the other six repos are unknown [U], which is why this stays OWNER. DO NOT APPLY via this task (Actions pinning policy is owner-held).",
       "applies_to": {
         "scope": "repo",
         "visibility": "any",

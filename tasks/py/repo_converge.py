@@ -8,8 +8,9 @@ given. Owner / org / ruleset / follow-up entries are reported, never written:
 redesign, strict checks, Actions pinning, CODEOWNERS requirement and merge
 queue are owner-held; see docs/repo-settings-checklist.md).
 
-`python3 -I -B tasks/py/repo_converge.py [--dry-run|--apply] [--repo KEY ...]
-[--rulesets] [--json] [--asset PATH]`. The gh runner is injectable so tests
+Run via the `repo:converge` mise task (`uv run … python -B
+tasks/py/repo_converge.py [--dry-run|--apply] [--repo KEY ...] [--rulesets]
+[--json] [--asset PATH]`). The gh runner is injectable so tests
 drive drift / no-drift / apply / partial-permission fixtures without network.
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +46,13 @@ SAFE_SETTINGS = {
     "allow_update_branch": "repo_field",
     "topics": "topics",
 }
+APPLY_CLASSES = {"safe", "owner", "ruleset", "follow-up"}
+SCOPES = {"repo", "org", "owner"}
+VISIBILITIES = {"any", "public", "private"}
+REPO_VISIBILITIES = {"public", "private"}
+PROFILES = {"A", "B", "C"}
+RISKS = {"low", "medium", "high"}
+REPO_KEY = re.compile(r"[a-z0-9][a-z0-9-]*")
 # Repo-object fields we can report drift for without ever writing (owner class).
 READABLE_REPO_FIELDS = {
     "allow_auto_merge": ["allow_auto_merge"],
@@ -98,6 +107,29 @@ def stamp(ns: int) -> str:
     return f"{moment:%Y%m%dT%H%M%S}.{fraction:09d}{moment:%z}"
 
 
+def _validate_asset_with_generated_model(data: dict[str, Any]) -> None:
+    """Validate against schemas/repo_settings.schema.json's generated model.
+
+    Best-effort import (standalone python3 has no venv deps); the manual
+    closed-enum/name checks in load_asset always run, so a malformed asset
+    is a named Refused either way, never a bare KeyError.
+    """
+    lib = REPO_ROOT / "unix/home/.config/mise/lib"
+    if str(lib) not in sys.path:
+        with contextlib.suppress(ValueError):
+            sys.path.insert(0, str(lib))
+    try:
+        from dotfiles_py.generated.repo_settings_schema import RepoSettingsDocument
+    except Exception:
+        return
+    try:
+        RepoSettingsDocument.model_validate(data)
+    except Exception as exc:  # pydantic ValidationError, named in the message
+        raise Refused(
+            f"repo-settings asset fails repo_settings.schema.json: {exc}"
+        ) from exc
+
+
 def load_asset(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -105,21 +137,60 @@ def load_asset(path: Path) -> dict[str, Any]:
         raise Refused(f"cannot read repo-settings asset {path}: {exc}") from exc
     if not isinstance(data, dict) or data.get("owner") != "ray-manaloto":
         raise Refused("repo-settings asset must be an object owned by ray-manaloto")
+    owner = data["owner"]
     repos = data.get("repositories")
     entries = data.get("entries")
     if not isinstance(repos, list) or not repos or not isinstance(entries, list):
         raise Refused("repo-settings asset needs non-empty repositories and entries")
-    keys = {r.get("key") for r in repos if isinstance(r, dict)}
-    if len(keys) != len(repos):
-        raise Refused("repo-settings asset has duplicate or malformed repo keys")
-    for entry in entries:
+    keys: set[str] = set()
+    for idx, repo in enumerate(repos):
+        where = f"repositories[{idx}]"
+        if not isinstance(repo, dict):
+            raise Refused(f"{where}: not an object")
+        for field in ("key", "name", "visibility", "profile"):
+            if field not in repo:
+                raise Refused(
+                    f"{where} (key={repo.get('key')!r}): missing field {field!r}"
+                )
+        key = repo["key"]
+        if not isinstance(key, str) or not REPO_KEY.fullmatch(key):
+            raise Refused(f"{where}: malformed repo key {key!r}")
+        if key in keys:
+            raise Refused(f"{where}: duplicate repo key {key!r}")
+        keys.add(key)
+        if repo["visibility"] not in REPO_VISIBILITIES:
+            raise Refused(
+                f"{where} ({key}): visibility must be one of "
+                f"{sorted(REPO_VISIBILITIES)}, got {repo['visibility']!r}"
+            )
+        if repo["profile"] not in PROFILES:
+            raise Refused(
+                f"{where} ({key}): profile must be one of {sorted(PROFILES)}, "
+                f"got {repo['profile']!r}"
+            )
+        # Wrong-repo guard (fail closed): name is used verbatim in API paths,
+        # so it must be exactly "<owner>/<key>" — single segment, under the
+        # asset owner, and consistent with the same source list's key. A typo
+        # or a copied other-org entry refuses the batch, naming the entry.
+        name = repo["name"]
+        expected = f"{owner}/{key}"
+        if not isinstance(name, str) or name != expected:
+            raise Refused(
+                f"{where} ({key}): repository name {name!r} must be exactly "
+                f"{expected!r} (owner/key from this asset's source list); "
+                "refusing to read or write outside it"
+            )
+    for idx, entry in enumerate(entries):
+        where = f"entries[{idx}]"
         if not isinstance(entry, dict):
-            raise Refused("repo-settings entry is not an object")
+            raise Refused(f"{where}: not an object")
+        entry_id = entry.get("id", where)
         needed = {
             "id",
             "setting",
             "api",
             "value",
+            "scope_note",
             "applies_to",
             "risk",
             "apply_class",
@@ -127,16 +198,45 @@ def load_asset(path: Path) -> dict[str, Any]:
         }
         if not needed <= set(entry):
             raise Refused(
-                f"entry {entry.get('id')!r} missing fields: {sorted(needed - set(entry))}"
+                f"entry {entry_id!r} missing fields: {sorted(needed - set(entry))}"
             )
+        where = f"entry {entry_id!r}"
+        if entry["apply_class"] not in APPLY_CLASSES:
+            raise Refused(
+                f"{where}: unknown apply_class {entry['apply_class']!r} "
+                f"(allowed: {sorted(APPLY_CLASSES)}); refusing to guess"
+            )
+        if entry["risk"] not in RISKS:
+            raise Refused(
+                f"{where}: unknown risk {entry['risk']!r} (allowed: {sorted(RISKS)})"
+            )
+        applies = entry["applies_to"]
+        if not isinstance(applies, dict) or not {
+            "scope",
+            "visibility",
+            "repo_keys",
+        } <= set(applies):
+            raise Refused(f"{where}: applies_to needs scope, visibility and repo_keys")
+        if applies["scope"] not in SCOPES:
+            raise Refused(
+                f"{where}: unknown scope {applies['scope']!r} (allowed: {sorted(SCOPES)})"
+            )
+        if applies["visibility"] not in VISIBILITIES:
+            raise Refused(
+                f"{where}: unknown visibility {applies['visibility']!r} "
+                f"(allowed: {sorted(VISIBILITIES)})"
+            )
+        if not isinstance(applies["repo_keys"], list):
+            raise Refused(f"{where}: applies_to.repo_keys must be a list")
         if entry["apply_class"] == "safe" and entry["setting"] not in SAFE_SETTINGS:
             raise Refused(
-                f"entry {entry['id']!r}: safe apply_class but setting "
+                f"{where}: safe apply_class but setting "
                 f"{entry['setting']!r} is not in the closed safe set {sorted(SAFE_SETTINGS)}"
             )
-        for key in entry["applies_to"].get("repo_keys") or []:
+        for key in applies["repo_keys"]:
             if key not in keys:
-                raise Refused(f"entry {entry['id']!r} names unknown repo key {key!r}")
+                raise Refused(f"{where} names unknown repo key {key!r}")
+    _validate_asset_with_generated_model(data)
     return data
 
 
@@ -199,11 +299,34 @@ class GhClient:
         if result.returncode != 0:
             raise GhError(f"GET repos/{name}/{suffix} failed: {_err_text(result)}")
         if not (result.stdout or "").strip():
-            return {"enabled": True}
+            # Fail closed: these endpoints always return JSON on success, so an
+            # empty 200 body is "could not decide", never enabled:true. (Only
+            # /vulnerability-alerts has 204-empty semantics — see alerts_state.)
+            raise GhError(
+                f"GET repos/{name}/{suffix} returned an empty body; "
+                "could not decide live state"
+            )
         try:
             return json.loads(result.stdout)
         except ValueError as exc:
             raise GhError(f"GET repos/{name}/{suffix} invalid JSON: {exc}") from exc
+
+    def alerts_state(self, name: str) -> dict[str, bool]:
+        """Dependabot alerts: 204 = enabled, documented 404 = disabled (a value).
+
+        A 404 here means the feature is off (fresh repo / never enabled), so
+        --apply can send the enabling PUT. Any other failure (403, 5xx) stays
+        an error row — it must not be read as permission to write.
+        """
+        result = self._call(["gh", "api", f"repos/{name}/vulnerability-alerts"])
+        if result.returncode == 0:
+            return {"enabled": True}
+        text = f"{result.stderr or ''} {result.stdout or ''}"
+        if "404" in text:
+            return {"enabled": False}
+        raise GhError(
+            f"GET repos/{name}/vulnerability-alerts failed: {_err_text(result)}"
+        )
 
     def write_safe(self, name: str, setting: str, desired: Any) -> None:
         kind = SAFE_SETTINGS[setting]
@@ -276,7 +399,7 @@ def _read_current(client: GhClient, repo: dict[str, Any], entry: dict[str, Any])
             data = client.endpoint_json(name, "automated-security-fixes")
             return {"enabled": bool(data.get("enabled"))}
         if kind == "vulnerability_alerts":
-            return client.endpoint_json(name, "vulnerability-alerts")
+            return client.alerts_state(name)
         if kind == "private_vulnerability_reporting":
             data = client.endpoint_json(name, "private-vulnerability-reporting")
             return {"enabled": bool(data.get("enabled"))}

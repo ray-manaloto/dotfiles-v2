@@ -7,7 +7,10 @@
   "additionalProperties": false,
   "required": ["$schema", "owner", "repositories", "entries"],
   "properties": {
-    "$schema": { "type": "string", "minLength": 1 },
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
     "owner": {
       "type": "string",
       "minLength": 1,
@@ -16,12 +19,16 @@
     "repositories": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/RepositoryEntry" }
+      "items": {
+        "$ref": "#/$defs/RepositoryEntry"
+      }
     },
     "entries": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/SettingEntry" }
+      "items": {
+        "$ref": "#/$defs/SettingEntry"
+      }
     }
   },
   "$defs": {
@@ -37,10 +44,13 @@
         },
         "name": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
-          "description": "owner/repo full name."
+          "pattern": "^ray-manaloto/[a-z0-9][a-z0-9-]*$",
+          "description": "owner/repo full name; must be exactly ray-manaloto/<key> (single segment under the asset owner, consistent with key) \u2014 enforced fail-closed in load_asset."
         },
-        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "private"]
+        },
         "profile": {
           "type": "string",
           "enum": ["A", "B", "C"],
@@ -58,13 +68,18 @@
       "enum": ["safe", "owner", "ruleset", "follow-up"],
       "description": "safe: script may write with --apply. owner: report only (owner action). ruleset: report only; --rulesets prints a plan, never writes. follow-up: needs a file commit PR, not an API write."
     },
-    "Risk": { "type": "string", "enum": ["low", "medium", "high"] },
+    "Risk": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    },
     "AppliesTo": {
       "type": "object",
       "additionalProperties": false,
       "required": ["scope", "visibility", "repo_keys"],
       "properties": {
-        "scope": { "$ref": "#/$defs/SettingScope" },
+        "scope": {
+          "$ref": "#/$defs/SettingScope"
+        },
         "visibility": {
           "type": "string",
           "enum": ["any", "public", "private"],
@@ -72,7 +87,10 @@
         },
         "repo_keys": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
           "description": "Empty = every repository matching visibility (or the org for org scope). Non-empty restricts to these repo keys."
         }
       }
@@ -115,9 +133,15 @@
           "minLength": 1,
           "description": "Human note on scope/exceptions (e.g. allow_auto_merge policy exception)."
         },
-        "applies_to": { "$ref": "#/$defs/AppliesTo" },
-        "risk": { "$ref": "#/$defs/Risk" },
-        "apply_class": { "$ref": "#/$defs/ApplyClass" },
+        "applies_to": {
+          "$ref": "#/$defs/AppliesTo"
+        },
+        "risk": {
+          "$ref": "#/$defs/Risk"
+        },
+        "apply_class": {
+          "$ref": "#/$defs/ApplyClass"
+        },
         "source": {
           "type": "string",
           "minLength": 1,
