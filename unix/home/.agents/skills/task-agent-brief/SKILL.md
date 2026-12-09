@@ -6,6 +6,8 @@ description: >-
   "load task-agent-brief", hands over a worktree slug and PLAN_ID, or when
   starting any non-documentation change that must pass Stage 1 review, Stage 2
   verification, hk and doctor gates, and pr:ship.
+metadata:
+  upstream-kind: original
 ---
 
 # Task agent brief

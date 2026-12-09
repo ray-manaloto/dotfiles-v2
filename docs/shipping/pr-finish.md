@@ -3,7 +3,12 @@
 Start with [review and receipts](review-and-receipts.md#steps). The [lock-step sync](lockstep-sync.md#lock-step-sync), [stacked pull requests](stacked-prs.md#stacked-pull-requests), and [shared gate slots](gate-slots.md#shared-gate-slots) have their own pages.
 
 3. **Ship**: `~/.local/bin/dotfiles-sanctioned --slot pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
-   preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
+   preflight (`wt/*` branch, clean tree, no auto-merge request on the PR yet — repository `allow_auto_merge` stays
+   `false` until the post-merge re-enable step in step 6 below, because shipkit 0.1.6 still pinned on `main`
+   refuses `pr:ship` while it is `true`; the pinned shipkit 0.1.7 (`v0.1.7`) warns on the repo-level setting
+   instead of refusing once it lands and hosts sync, while still refusing a PR that already carries an
+   auto-merge request)
+   → local gates → push →
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
    Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
    exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
@@ -56,6 +61,34 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
+   **Auto-merge (capability after the 0.1.7 pin lands, request lead-only, land still mandatory):** the repository
+   flag stays `false` until this pin bump is on `main` — shipkit 0.1.6, still pinned on `main`, refuses `pr:ship`
+   while it is `true`. After the merge lands and `pr:land` (steps 7-8) has synced hosts to shipkit 0.1.7, the lead
+   re-enables it as a post-merge step: `gh api -X PATCH repos/ray-manaloto/dotfiles-v2 -F allow_auto_merge=true`,
+   then verifies `gh api repos/ray-manaloto/dotfiles-v2 --jq .allow_auto_merge` prints `true` (if an external
+   flip-back is observed, re-apply once and report it). The capability only permits a per-PR request; nothing
+   merges until a request exists and the active ruleset's three required checks pass (`Lint, Gates, and Tests`,
+   `Bootstrap Convergence`, `Image Build`; non-strict, RepositoryRole bypass `always` — see
+   [review and receipts](review-and-receipts.md#decision)).
+   The lead requests it only after READY, the step-6 `hk check --all` re-run on the exact head, receipts, the bot
+   sweep and the OpenAI gate pass:
+   `gh pr merge N --auto --merge --match-head-commit <full sha> --author-email <owner noreply>`; cancel with
+   `gh pr merge N --disable-auto`. Order matters: at READY the required checks are already green, so requesting
+   `--auto` merges immediately — before the re-run or without `--author-email` it would bypass both.
+   That form is lead/owner-terminal only, not a Claude-lead form: managed Claude policy allows a Claude lead only
+   the immediate `--merge` form above (never `--auto`), and `pr:finish` does not yet request auto-merge — it
+   merges immediately with the sanctioned form. Until either changes, a Claude lead uses the immediate form.
+   This is option (b) — request only after receipts — over fire-and-forget (a): `pr:finish` already merges
+   immediately once checks are green, and the `--auto` form exists so a non-Claude lead can record the merge
+   intent on the PR itself; requesting it earlier would let required CI alone bypass the local gates and review
+   receipts. When an auto-merge fires,
+   steps 7-8 (`pr:land`: learn review, plan close, main fast-forward, lock-step sync) are still mandatory —
+   `pr:finish` skips the merge for an already-MERGED PR at the same sha, records the review and runs `pr:land`.
+   Without a land dispatcher an auto-merged PR strands exactly those steps: code on `main` while the main
+   checkout, worktree cleanup, plan close and guest syncs lag until someone runs `pr:finish`/`pr:land`.
+   Merge queue is not enabled (the API accepts a `merge_queue` rule on this plan — probe accepted and rolled back
+   2026-12-08, see the decision note in review-and-receipts); if a queue is later enabled with a timeout above
+   observed CI time, the `--auto` form above is also the enrollment form.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
    `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the

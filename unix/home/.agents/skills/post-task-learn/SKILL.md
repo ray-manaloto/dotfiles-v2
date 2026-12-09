@@ -6,6 +6,8 @@ description: >-
   task. Record validated reviews and proposals in the schema-first agy-learn
   ledger using the 5-tier enforcement ladder, or record a 0-survivor
   no_new_proposals review when nothing reusable emerged.
+metadata:
+  upstream-kind: original
 ---
 
 # Post-Task Learning Pass (`/learn`)
