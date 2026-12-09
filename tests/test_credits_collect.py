@@ -331,6 +331,59 @@ def test_junk_timeout_env_falls_back_to_default(workspace: dict[str, Path]) -> N
     assert proc.returncode == 0, proc.stderr
 
 
+def test_no_unparenthesized_multi_except_clauses() -> None:
+    # F1 (OpenAI advisory): `except A, B:` is Python 3.14-only (PEP 758);
+    # every multi-exception clause must be parenthesized so the scripts
+    # parse on older interpreters too.
+    import re
+
+    pattern = re.compile(r"except\s+(?!\()[\w.]+(?:\s*,\s*[\w.]+)+:")
+    for source in (COLLECT, ROOT / "tasks/py/credits_statusline.py"):
+        text = source.read_text(encoding="utf-8")
+        assert pattern.findall(text) == [], source
+
+
+def test_non_utf8_harness_caches_are_error_rows(workspace: dict[str, Path]) -> None:
+    (workspace["cache_home"] / "claude-usage.json").write_bytes(b"\xff\xfe{bad")
+    agy = workspace["cache_home"] / "herdr-usage-limits" / "antigravity.json"
+    agy.write_bytes(b"\xff\xfe{bad")
+    proc = _run(workspace)
+    assert proc.returncode == 0, proc.stderr
+    rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
+    assert rows["claude-usage"]["value"] is None
+    assert "unreadable" in (rows["claude-usage"]["error"] or "")
+    assert rows["agy-usage"]["value"] is None
+    assert "unreadable" in (rows["agy-usage"]["error"] or "")
+    assert rows["api-openai"]["value"] == 2.5  # other sources unaffected
+
+
+def test_non_utf8_previous_cache_is_error_row_not_crash(
+    workspace: dict[str, Path],
+) -> None:
+    legacy = workspace["state"] / "env-board" / "balance-cache.json"
+    legacy.unlink()
+    workspace["cache_file"].parent.mkdir(parents=True, exist_ok=True)
+    workspace["cache_file"].write_bytes(b"\xff\xfe{bad")
+    proc = _run(workspace)
+    assert proc.returncode == 0, proc.stderr
+    rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
+    assert rows["anthropic-balance"]["value"] is None
+    assert "unreadable" in (rows["anthropic-balance"]["error"] or "")
+
+
+def test_unreadable_ledger_is_error_row_not_zero(workspace: dict[str, Path]) -> None:
+    ledger = workspace["state"] / "dotfiles-v2" / "api-ledger" / "openai.jsonl"
+    ledger.unlink()
+    ledger.mkdir()  # a directory where the ledger file should be: unreadable
+    proc = _run(workspace)
+    assert proc.returncode == 0, proc.stderr
+    rows = _by_id(json.loads(workspace["cache_file"].read_text(encoding="utf-8")))
+    assert rows["api-openai"]["value"] is None
+    assert "unreadable" in (rows["api-openai"]["error"] or "")
+    # A genuinely absent ledger (anthropic pool) is still an honest zero.
+    assert rows["api-anthropic"]["value"] == 0.0
+
+
 def test_missing_clis_are_error_rows(workspace: dict[str, Path]) -> None:
     empty_bin = workspace["state"] / "empty-bin"
     empty_bin.mkdir()

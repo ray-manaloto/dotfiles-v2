@@ -326,6 +326,94 @@ def test_agy_statusline_includes_credits_segment(tmp_path: Path) -> None:
     assert "anthropic-bal" not in proc.stdout
 
 
+def test_non_utf8_cache_renders_degraded_segment(tmp_path: Path) -> None:
+    corrupt = tmp_path / "bad.json"
+    corrupt.write_bytes(b"\xff\xfe{not utf-8")
+    plain = _run(corrupt)
+    assert plain.returncode == 0, plain.stderr
+    assert plain.stdout.strip() == "credits !"
+    as_json = _run(corrupt, "--json")
+    assert as_json.returncode == 0, as_json.stderr
+    data = json.loads(as_json.stdout)
+    assert data["segments"] == ["credits !"]
+    assert data["error"] == "cache-unreadable"
+    jsonschema = pytest.importorskip("jsonschema")
+    schema = json.loads(
+        (ROOT / "schemas/credits_statusline.schema.json").read_text(encoding="utf-8")
+    )
+    jsonschema.validate(data, schema)
+
+
+def test_narrow_width_omits_age_suffix(tmp_path: Path) -> None:
+    # Suffix " (~60m)" is 7 chars: at width 5 (and 7) it cannot fit
+    # alongside any segment character, so it is omitted and the line
+    # ellipsizes instead of overflowing the requested width.
+    cache_file = _write(tmp_path, _cache())
+    narrow = _run(cache_file, "--width", "5", now=NOW + 3600)
+    assert narrow.returncode == 0, narrow.stderr
+    assert narrow.stdout.strip() == "open…"
+    assert len(narrow.stdout.strip()) <= 5
+    just = _run(cache_file, "--width", "7", now=NOW + 3600)
+    line = just.stdout.strip()
+    assert "(~" not in line
+    assert len(line) <= 7
+
+
+@pytest.mark.skipif(BASH is None, reason="launcher test needs bash")
+def test_windows_scripts_layout_launcher_and_wrapper(tmp_path: Path) -> None:
+    # F2: a checkout whose venv uses the Windows layout
+    # (.venv/Scripts/python.exe) must resolve in both the mise task
+    # launcher and the deployed wrapper — no .venv/bin/python exists here.
+    assert BASH is not None  # narrowed for ty; skipif covers runtime
+    fake = tmp_path / "checkout"
+    (fake / "tasks" / "credits").mkdir(parents=True)
+    (fake / "tasks" / "py").mkdir(parents=True)
+    (fake / ".venv" / "Scripts").mkdir(parents=True)
+    (fake / ".venv" / "Scripts" / "python.exe").symlink_to(sys.executable)
+    (fake / "tasks" / "py" / "credits_statusline.py").symlink_to(RENDER)
+    launcher = fake / "tasks" / "credits" / "statusline"
+    launcher.write_text(
+        (ROOT / "tasks/credits/statusline").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+    cache_file = _write(tmp_path, _cache())
+    # Direct bash invocation bypasses mise #USAGE parsing, so pass the
+    # usage_* variables the launcher reads.
+    env = {
+        **os.environ,
+        "CREDITS_NOW_EPOCH": str(NOW),
+        "usage_cache_file": str(cache_file),
+    }
+    proc = subprocess.run(
+        [BASH, str(launcher)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("openai $37/$50")
+
+    wrapper_env = {
+        **env,
+        "DOTFILES_V2_ROOT": str(fake),
+        "CREDITS_CACHE_FILE": str(cache_file),
+    }
+    proc = subprocess.run(
+        [BASH, str(ROOT / "unix/home/.local/bin/credits-statusline")],
+        env=wrapper_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("openai $37/$50"), proc.stdout
+
+
 def test_unknown_unit_and_cap_render_generically(tmp_path: Path) -> None:
     cache = _cache()
     cache["sources"] = [

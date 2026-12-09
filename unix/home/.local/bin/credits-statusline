@@ -4,7 +4,8 @@
 # deployed into ~/.local/bin as a main-checkout symlink) and execs the
 # cache-only renderer. Fallbacks: $DOTFILES_V2_ROOT, then the standard
 # main-checkout path. A checkout counts only with its locked .venv python
-# (the renderer needs Python >= 3.14); without one this errors loudly on
+# (.venv/bin/python, or .venv/Scripts/python.exe on Windows layouts; the
+# renderer needs Python >= 3.14); without one this errors loudly on
 # stderr instead of silently rendering nothing. Statusline callers guard
 # with `&&` and drop stderr, so the harness still sees an empty segment.
 # Stdin is left untouched: the renderer never reads it.
@@ -21,16 +22,22 @@ done
 script_dir=$(dirname "$script")
 
 root=""
+python=""
 for candidate in "${DOTFILES_V2_ROOT:-}" "$script_dir/../../../.." "$HOME/dev/github/ray-manaloto/dotfiles-v2"; do
 	[ -n "$candidate" ] || continue
-	if [ -x "$candidate/.venv/bin/python" ] && [ -f "$candidate/tasks/py/credits_statusline.py" ]; then
-		root=$candidate
-		break
-	fi
+	[ -f "$candidate/tasks/py/credits_statusline.py" ] || continue
+	for venv_py in "$candidate/.venv/bin/python" "$candidate/.venv/Scripts/python.exe"; do
+		if [ -x "$venv_py" ]; then
+			root=$candidate
+			python=$venv_py
+			break
+		fi
+	done
+	[ -n "$root" ] && break
 done
 if [ -z "$root" ]; then
-	printf '%s\n' "credits-statusline: no dotfiles-v2 checkout with .venv/bin/python found (set DOTFILES_V2_ROOT or run mise install in the checkout)" >&2
+	printf '%s\n' "credits-statusline: no dotfiles-v2 checkout with a .venv interpreter (.venv/bin/python or .venv/Scripts/python.exe) found (set DOTFILES_V2_ROOT or run mise install in the checkout)" >&2
 	exit 1
 fi
 
-exec "$root/.venv/bin/python" -I -B "$root/tasks/py/credits_statusline.py" "$@"
+exec "$python" -I -B "$root/tasks/py/credits_statusline.py" "$@"

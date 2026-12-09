@@ -120,20 +120,56 @@ def fit_width(segments: list[str], width: int) -> list[str]:
     return kept
 
 
-def load_cache(cache_file: Path) -> dict[str, Any] | None:
+def _load_cache(cache_file: Path) -> tuple[dict[str, Any] | None, str]:
+    """(cache, status): ok | missing | unreadable | invalid.
+
+    "unreadable" (present but not decodable UTF-8 JSON text — the file
+    exists yet cannot be read as the cache) renders a degraded segment
+    instead of the empty missing-cache result; the renderer must never
+    crash on a statusline render. Parenthesized exception tuples keep
+    this parseable on Python < 3.14 (no PEP 758 dependency).
+    """
     try:
-        data = json.loads(cache_file.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return None
+        text = cache_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, "missing"
+    except UnicodeDecodeError:
+        return None, "unreadable"
+    except OSError:
+        return None, "missing"
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None, "invalid"
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
-        return None
+        return None, "invalid"
     if not isinstance(data.get("sources"), list):
-        return None
+        return None, "invalid"
+    return data, "ok"
+
+
+def load_cache(cache_file: Path) -> dict[str, Any] | None:
+    data, _status = _load_cache(cache_file)
     return data
 
 
-def render(cache: dict[str, Any] | None, *, width: int, now: float) -> dict[str, Any]:
+def render(
+    cache: dict[str, Any] | None,
+    *,
+    width: int,
+    now: float,
+    unreadable: bool = False,
+) -> dict[str, Any]:
     if cache is None:
+        if unreadable:
+            return {
+                "segments": ["credits !"],
+                "sources": [],
+                "generated_at": None,
+                "age_seconds": None,
+                "stale": True,
+                "error": "cache-unreadable",
+            }
         return {
             "segments": [],
             "sources": [],
@@ -147,10 +183,14 @@ def render(cache: dict[str, Any] | None, *, width: int, now: float) -> dict[str,
     generated_at = parse_generated_at(raw_generated)
     age = int(now - generated_at) if generated_at is not None else None
     # Reserve room for the plain-line age suffix so `--width` bounds the
-    # final line, suffix included (characters, not display cells).
+    # final line, suffix included (characters, not display cells). When
+    # the suffix cannot fit alongside at least one segment character it
+    # is omitted entirely rather than overflow (plain_line mirrors this).
     budget = width
     if width > 0 and age is not None and age > STALE_AGE_SUFFIX_S:
-        budget = max(1, width - len(age_suffix(age)))
+        suffix_len = len(age_suffix(age))
+        if suffix_len < width:
+            budget = width - suffix_len
     segments = fit_width([segment_for(s) for s in sources], budget)
     stale = any(s.get("stale") for s in sources) or (
         age is not None and age > STALE_AGE_SUFFIX_S
@@ -168,14 +208,20 @@ def age_suffix(age_seconds: int) -> str:
     return f" (~{age_seconds // 60}m)"
 
 
-def plain_line(result: dict[str, Any]) -> str:
+def plain_line(result: dict[str, Any], width: int = 0) -> str:
     segments = result["segments"]
     if not segments:
         return ""
     line = " · ".join(segments)
     age = result.get("age_seconds")
     if isinstance(age, int) and age > STALE_AGE_SUFFIX_S:
-        line = f"{line}{age_suffix(age)}"
+        suffix = age_suffix(age)
+        # Mirror render()'s budget rule: omit a suffix that cannot fit
+        # alongside at least one segment character within the width.
+        if width <= 0 or len(suffix) < width:
+            line = f"{line}{suffix}"
+    if width > 0 and len(line) > width:
+        line = line[: max(0, width - 1)] + "…" if width > 0 else ""
     return line
 
 
@@ -196,11 +242,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print segments as JSON")
     args = parser.parse_args(argv)
 
-    result = render(load_cache(args.cache_file), width=args.width, now=_now_epoch())
+    cache, status = _load_cache(args.cache_file)
+    result = render(
+        cache,
+        width=args.width,
+        now=_now_epoch(),
+        unreadable=status == "unreadable",
+    )
     if args.json:
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
     else:
-        line = plain_line(result)
+        line = plain_line(result, args.width)
         if line:
             sys.stdout.write(line + "\n")
     return 0

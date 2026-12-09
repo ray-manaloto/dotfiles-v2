@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,38 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "unix/home/.config/opencode/plugins/credits-status"
 FORMAT_TS = PLUGIN_DIR / "format.ts"
 NODE = shutil.which("node")
-pytestmark = pytest.mark.skipif(NODE is None, reason="node not available")
+
+
+def _node_supports_ts() -> bool:
+    # F7: running an .mts driver flag-free needs native TypeScript
+    # stripping (Node >= 22.18 / 23.6); probe once and skip clearly on
+    # older Node instead of failing before the formatter is exercised.
+    if NODE is None:
+        return False
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.mts"
+            probe.write_text(
+                "const x: number = 1\nprocess.stdout.write(String(x))\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [NODE, str(probe)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return proc.returncode == 0 and proc.stdout == "1"
+    except OSError, subprocess.SubprocessError:
+        return False
+
+
+NODE_TS = _node_supports_ts()
+pytestmark = pytest.mark.skipif(
+    NODE is None or not NODE_TS,
+    reason="node without native .mts TypeScript stripping (needs Node >= 22.18)",
+)
 
 
 def _run_format(cache: object, now: float, tmp_path: Path) -> str:

@@ -7,8 +7,17 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo_root="$(cd "${script_dir}/../.." && pwd -P)"
-venv_py="${repo_root}/.venv/bin/python"
-if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+# Locked venv interpreter in either layout: POSIX .venv/bin/python or
+# Windows .venv/Scripts/python.exe (Git Bash on win32). No system-python
+# fallback: the renderer/collector need the checkout's pinned interpreter.
+venv_py=""
+for _candidate in "${repo_root}/.venv/bin/python" "${repo_root}/.venv/Scripts/python.exe"; do
+	if [[ -x ${_candidate} ]]; then
+		venv_py="${_candidate}"
+		break
+	fi
+done
+if [[ -z ${venv_py} ]] && command -v git >/dev/null 2>&1; then
 	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
 	if [[ -n ${common_dir} ]]; then
 		if [[ ${common_dir} == /* ]]; then
@@ -16,14 +25,17 @@ if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
 		else
 			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
 		fi
-		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
-			venv_py="${common_root}/.venv/bin/python"
-		fi
+		for _candidate in "${common_root}/.venv/bin/python" "${common_root}/.venv/Scripts/python.exe"; do
+			if [[ -n ${common_root} && -x ${_candidate} ]]; then
+				venv_py="${_candidate}"
+				break
+			fi
+		done
 	fi
 fi
 
-if [[ ! -x ${venv_py} ]]; then
-	echo "credits:collect: missing .venv/bin/python; run 'mise deps uv'" >&2
+if [[ -z ${venv_py} ]]; then
+	echo "credits:collect: missing .venv interpreter (.venv/bin/python or .venv/Scripts/python.exe); run 'mise deps uv'" >&2
 	exit 1
 fi
 

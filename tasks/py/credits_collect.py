@@ -146,6 +146,10 @@ def _clean_error(text: str) -> str:
 # -- local API ledger ----------------------------------------------------------
 
 
+class LedgerUnreadable(Exception):
+    """An existing ledger file could not be read (never silently zero)."""
+
+
 def _ledger_committed(path: Path, month: str) -> float:
     """Settled spend + open reservations for one pool-month (advisory fold).
 
@@ -157,8 +161,12 @@ def _ledger_committed(path: Path, month: str) -> float:
     spent = 0.0
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return 0.0
+    except FileNotFoundError:
+        return 0.0  # pool simply has no ledger yet: zero is the truth
+    except OSError as exc:
+        # An existing but unreadable ledger must never publish as zero
+        # spend; the caller turns this into a per-pool error row.
+        raise LedgerUnreadable(str(exc)) from exc
     for line in lines:
         line = line.strip()
         if not line:
@@ -220,7 +228,21 @@ def ledger_sources(caps_file: Path, ledger_dir: Path) -> list[dict[str, Any]]:
             if isinstance(cap_raw, (int, float)) and not isinstance(cap_raw, bool)
             else None
         )
-        value = _ledger_committed(ledger_dir / f"{pool}.jsonl", month)
+        try:
+            value = _ledger_committed(ledger_dir / f"{pool}.jsonl", month)
+        except LedgerUnreadable as exc:
+            rows.append(
+                _row(
+                    f"api-{pool}",
+                    "ledger",
+                    pool,
+                    None,
+                    "USD",
+                    cap=cap,
+                    error=_clean_error(str(exc)) or "ledger unreadable",
+                )
+            )
+            continue
         rows.append(
             _row(
                 f"api-{pool}",
@@ -237,13 +259,18 @@ def ledger_sources(caps_file: Path, ledger_dir: Path) -> list[dict[str, Any]]:
 # -- carried-forward browser-only balance --------------------------------------
 
 
+# Tuple alias (not an inline except tuple) so the formatter cannot strip
+# the parentheses back to the Python 3.14-only PEP 758 form.
+_TOLERANT_READ_ERRORS = (OSError, json.JSONDecodeError, UnicodeDecodeError)
+
+
 def _read_json_tolerant(path: Path) -> tuple[Any, bool]:
     """(parsed, present-but-unreadable). Bad shape is data, never an exception."""
     try:
         return json.loads(path.read_text(encoding="utf-8")), False
     except FileNotFoundError:
         return None, False
-    except OSError, json.JSONDecodeError, UnicodeDecodeError:
+    except _TOLERANT_READ_ERRORS:
         return None, True
 
 
@@ -469,10 +496,18 @@ def gh_source(timeout_s: float) -> dict[str, Any]:
 def harness_cache_sources(cache_root: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     claude_file = cache_root / "claude-usage.json"
-    try:
-        claude = json.loads(claude_file.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        claude = {}
+    claude, claude_bad = _read_json_tolerant(claude_file)
+    if claude_bad:
+        rows.append(
+            _row(
+                "claude-usage",
+                "cache",
+                "claude-usage",
+                None,
+                "%",
+                error="claude usage cache unreadable",
+            )
+        )
     if isinstance(claude, dict):
         for key, label in (("five_hour", "claude-5h"), ("seven_day", "claude-wk")):
             window = claude.get(key)
@@ -490,10 +525,18 @@ def harness_cache_sources(cache_root: Path) -> list[dict[str, Any]]:
                     )
                 )
     agy_file = cache_root / "herdr-usage-limits" / "antigravity.json"
-    try:
-        agy = json.loads(agy_file.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        agy = {}
+    agy, agy_bad = _read_json_tolerant(agy_file)
+    if agy_bad:
+        rows.append(
+            _row(
+                "agy-usage",
+                "cache",
+                "agy-usage",
+                None,
+                "%",
+                error="antigravity usage cache unreadable",
+            )
+        )
     quota = agy.get("quota") if isinstance(agy, dict) else None
     if isinstance(quota, dict):
         for key in sorted(quota):
