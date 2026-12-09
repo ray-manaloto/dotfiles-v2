@@ -56,3 +56,10 @@ exec mise -C "$checkout" run gh:actions-audit --weekly
 '''
 mise = true
 cron = { schedule = "0 11 6 * * MON", retrigger = "finish" }
+
+# Free-model radar every 6 hours at :13: refresh the XDG roster that models:pick reads (docs/models-radar.md).
+# Skips silently when the checkout is absent; a failed probe never fails the task.
+[daemons.models-radar]
+run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run models:scan --json"
+mise = true
+cron = { schedule = "0 13 */6 * * *", retrigger = "finish" }
