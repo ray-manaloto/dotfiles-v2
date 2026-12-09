@@ -45,6 +45,12 @@ from dotfiles_py.time_ns import now_ns_pair
 
 # Remote Codex catalogs the unfiltered `codex plugin list` omits (mirrors reviewer_plugins.CODEX_REMOTE_MARKETPLACES).
 CODEX_REMOTE_MARKETPLACES = ("openai-curated-remote",)
+# Bound on one remote Codex catalog read, as reviewer_plugins.remote_list_timeout() gives the sync:
+# a stale-cache refetch took 137-149 s on 2026-12-04, so the default 15 s probe would record an error
+# and fail plugin parity on a read the sync itself waits for. Same env override, default and cap.
+CODEX_REMOTE_LIST_TIMEOUT_ENV = "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S"
+CODEX_REMOTE_LIST_TIMEOUT_S = 180
+CODEX_REMOTE_LIST_TIMEOUT_MAX_S = 86400
 
 type CommandRunner = Callable[
     [list[str], float, dict[str, str] | None], tuple[int, str, str]
@@ -127,6 +133,20 @@ _SKILLS_PROBE_PY = (
 )
 
 _LOG = get_logger("env_inventory.collector")
+
+
+def codex_remote_list_timeout() -> float:
+    """Seconds to wait for one remote Codex catalog read (mirrors reviewer_plugins)."""
+    raw = os.environ.get(CODEX_REMOTE_LIST_TIMEOUT_ENV, "")
+    if not (raw.isascii() and raw.isdigit()):
+        return float(CODEX_REMOTE_LIST_TIMEOUT_S)
+    try:
+        value = int(raw)
+    except ValueError:  # beyond Python's int-from-str digit limit
+        return float(CODEX_REMOTE_LIST_TIMEOUT_S)
+    if 0 < value <= CODEX_REMOTE_LIST_TIMEOUT_MAX_S:
+        return float(value)
+    return float(CODEX_REMOTE_LIST_TIMEOUT_S)
 
 
 def default_run_command(
@@ -1109,7 +1129,8 @@ def _probe_harnesses(
         for mp_args in ([], *(["-m", mp] for mp in CODEX_REMOTE_MARKETPLACES)):
             cx_cmd = ["codex", "plugin", "list", *mp_args, "--json"]
             cx_label = " ".join(cx_cmd)
-            rc_cxp, out_cxp, err_cxp = run_target(cx_cmd, 15.0)
+            cx_timeout = codex_remote_list_timeout() if mp_args else 15.0
+            rc_cxp, out_cxp, err_cxp = run_target(cx_cmd, cx_timeout)
             if rc_cxp != 0:
                 _record_probe_failure(errors, cx_label, rc_cxp, err_cxp or out_cxp)
                 continue

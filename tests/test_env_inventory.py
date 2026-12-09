@@ -1043,3 +1043,59 @@ def test_codex_remote_catalog_plugins_are_inventoried(
     assert "documents@openai-primary-runtime" in ids
     broken = run({"codex plugin list -m openai-curated-remote --json"})
     assert any("openai-curated-remote" in e.message for e in broken.errors)
+
+
+def test_codex_remote_catalog_read_gets_the_sync_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow remote catalog read must not fail parity: inventory waits as long as the sync does."""
+    fake_home = tmp_path / "Users" / "alice"
+    fake_home.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: fake_home))
+    runner, _ = _fake_runner_factory(home_dir=fake_home, alive_targets={"host"})
+    seen: dict[str, float] = {}
+
+    def timed(argv, timeout, *rest):
+        cmd = " ".join(argv)
+        if "codex plugin list" in cmd:
+            seen[cmd[cmd.index("codex plugin list") :]] = timeout
+        return runner(argv, timeout, *rest)
+
+    def collect() -> None:
+        collect_inventory(
+            requested_target="host",
+            write_repo=False,
+            repo_root=tmp_path / "repo",
+            state_dir=tmp_path / "state",
+            runner=timed,
+        )
+
+    collect()
+    assert seen == {
+        "codex plugin list --json": 15.0,
+        "codex plugin list -m openai-curated-remote --json": 180.0,
+    }
+    monkeypatch.setenv(collector_mod.CODEX_REMOTE_LIST_TIMEOUT_ENV, "600")
+    collect()
+    assert seen["codex plugin list -m openai-curated-remote --json"] == 600.0
+
+
+def test_codex_remote_list_timeout_mirrors_the_sync() -> None:
+    import reviewer_plugins
+
+    assert (
+        collector_mod.CODEX_REMOTE_MARKETPLACES
+        == reviewer_plugins.CODEX_REMOTE_MARKETPLACES
+    )
+    assert (
+        collector_mod.CODEX_REMOTE_LIST_TIMEOUT_ENV
+        == reviewer_plugins.REMOTE_LIST_TIMEOUT_ENV
+    )
+    assert (
+        collector_mod.CODEX_REMOTE_LIST_TIMEOUT_S
+        == reviewer_plugins.REMOTE_LIST_TIMEOUT_S
+    )
+    assert (
+        collector_mod.CODEX_REMOTE_LIST_TIMEOUT_MAX_S
+        == reviewer_plugins.REMOTE_LIST_TIMEOUT_MAX_S
+    )
