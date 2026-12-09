@@ -1,0 +1,432 @@
+"""Harness validation parsing: Codex doctor policy, agy findings, Claude validate sections.
+
+Only parsing/verdict logic is tested here. The live commands (codex/claude/agy binaries
+against this host) are covered by the doctor checks, not by pytest (verification-altitude).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _doctor() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "doctor_checks", REPO / "tasks" / "py" / "doctor_checks.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _codex_check(
+    name: str,
+    *,
+    category: str = "config",
+    status: str = "ok",
+    summary: str = "fine",
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "id": name,
+        "category": category,
+        "status": status,
+        "summary": summary,
+        "details": details or {},
+        "remediation": None,
+        "durationMs": 1,
+    }
+
+
+def _codex(*checks: dict[str, Any], overall: str = "ok") -> dict[str, Any]:
+    return {
+        "schemaVersion": 1,
+        "overallStatus": overall,
+        "checks": {check["id"]: check for check in checks},
+    }
+
+
+# --- codex doctor ---
+
+
+def test_codex_doctor_clean_payload_passes() -> None:
+    errors, warnings, message = _doctor().codex_doctor_verdict(
+        _codex(_codex_check("app_server.status"))
+    )
+    assert errors == []
+    assert warnings == []
+    assert "1 checks, no blocking findings" in message
+
+
+def test_codex_doctor_advisory_category_warns() -> None:
+    errors, warnings, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check(
+                "terminal.title", category="title", status="warning", summary="bad"
+            ),
+            overall="warning",
+        )
+    )
+    assert errors == []
+    assert len(warnings) == 1
+    assert "terminal.title" in warnings[0] and "advisory category title" in warnings[0]
+
+
+def test_codex_doctor_blocking_category_fails() -> None:
+    errors, _, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check("auth.status", category="auth", status="warning"),
+            overall="warning",
+        )
+    )
+    assert len(errors) == 1
+    assert "auth.status: warning" in errors[0]
+
+
+def test_codex_doctor_recorded_advisory_warns() -> None:
+    errors, warnings, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check("mcp.config", category="mcp", status="warning"),
+            overall="warning",
+        )
+    )
+    assert errors == []
+    assert len(warnings) == 1 and "node_repl" in warnings[0]
+
+
+def test_codex_doctor_rollout_parity_scan_capped_is_tolerated() -> None:
+    errors, warnings, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check(
+                "state.rollout_db_parity",
+                category="threads",
+                status="warning",
+                details={
+                    "rollout DB scan cap reached": "true",
+                    "rollout DB missing active rows": "0",
+                    "rollout DB duplicate rollout thread ids": "0",
+                    "rollout DB archive mismatches": "skipped (scan cap reached)",
+                },
+            ),
+            overall="warning",
+        )
+    )
+    assert errors == []
+    assert len(warnings) == 1 and "scan capped" in warnings[0]
+
+
+def test_codex_doctor_rollout_parity_mismatch_fails() -> None:
+    errors, _, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check(
+                "state.rollout_db_parity",
+                category="threads",
+                status="warning",
+                details={
+                    "rollout DB scan cap reached": "true",
+                    "rollout DB missing active rows": "3",
+                },
+            ),
+            overall="warning",
+        )
+    )
+    assert len(errors) == 1 and "state.rollout_db_parity" in errors[0]
+
+
+def test_codex_doctor_rollout_parity_needs_scan_cap() -> None:
+    errors, _, _ = _doctor().codex_doctor_verdict(
+        _codex(
+            _codex_check(
+                "state.rollout_db_parity",
+                category="threads",
+                status="warning",
+                details={"rollout DB missing active rows": "0"},
+            ),
+            overall="warning",
+        )
+    )
+    assert len(errors) == 1
+
+
+def test_codex_doctor_rejects_unsupported_schema_and_status() -> None:
+    doctor = _doctor()
+    payload = _codex(_codex_check("x"))
+    payload["schemaVersion"] = 2
+    assert "schemaVersion" in doctor.codex_doctor_verdict(payload)[0][0]
+    payload = _codex(_codex_check("x"))
+    payload["overallStatus"] = "weird"
+    assert "overallStatus" in doctor.codex_doctor_verdict(payload)[0][0]
+
+
+def test_codex_doctor_rejects_malformed_checks() -> None:
+    doctor = _doctor()
+    payload = _codex(_codex_check("x"))
+    payload["checks"] = []
+    assert "non-empty object" in doctor.codex_doctor_verdict(payload)[0][0]
+    bad = _codex_check("x")
+    bad["summary"] = ""
+    assert "missing summary" in doctor.codex_doctor_verdict(_codex(bad))[0][0]
+    mismatched = _codex_check("x")
+    mismatched["id"] = "y"
+    payload = _codex(mismatched)
+    payload["checks"] = {"x": mismatched}
+    assert "does not match its key" in doctor.codex_doctor_verdict(payload)[0][0]
+
+
+# --- agy plugin validate ---
+
+
+def _agy(name: str = "astral", findings: Any = None) -> dict[str, Any]:
+    return {
+        "dir": "/home/u/.gemini/config/plugins/astral",
+        "manifest": "plugin.json",
+        "name": name,
+        "findings": [] if findings is None else findings,
+    }
+
+
+def test_agy_notes_pass() -> None:
+    errors, warnings, message = _doctor().agy_plugin_findings(
+        "astral",
+        _agy(findings=[{"severity": "note", "file": "p.json", "message": "n"}]),
+    )
+    assert errors == []
+    assert warnings == []
+    assert "astral" in message
+
+
+def test_agy_warning_is_one_summary_line() -> None:
+    errors, warnings, _ = _doctor().agy_plugin_findings(
+        "astral",
+        _agy(
+            findings=[
+                {"severity": "warning", "file": "a/SKILL.md", "message": "too big"},
+                {"severity": "warning", "file": "b/SKILL.md", "message": "no name"},
+            ]
+        ),
+    )
+    assert errors == []
+    assert len(warnings) == 1
+    assert "2 warnings" in warnings[0] and "too big" in warnings[0]
+
+
+def test_agy_error_fails() -> None:
+    errors, _, _ = _doctor().agy_plugin_findings(
+        "astral",
+        _agy(findings=[{"severity": "error", "file": "m.json", "message": "broken"}]),
+    )
+    assert len(errors) == 1
+    assert "astral" in errors[0] and "m.json: broken" in errors[0]
+
+
+def test_agy_unknown_severity_fails() -> None:
+    errors, _, _ = _doctor().agy_plugin_findings(
+        "astral", _agy(findings=[{"severity": "fatal", "message": "x"}])
+    )
+    assert len(errors) == 1 and "unrecognised severity" in errors[0]
+
+
+def test_agy_malformed_payloads_fail() -> None:
+    doctor = _doctor()
+    assert "JSON object" in doctor.agy_plugin_findings("p", [])[0][0]
+    assert "no plugin name" in doctor.agy_plugin_findings("p", {"name": ""})[0][0]
+    assert (
+        "findings is not a list"
+        in doctor.agy_plugin_findings("p", {"name": "p", "findings": {}})[0][0]
+    )
+    assert (
+        "has no message"
+        in doctor.agy_plugin_findings(
+            "p", {"name": "p", "findings": [{"severity": "note"}]}
+        )[0][0]
+    )
+
+
+# --- claude plugin validate ---
+
+
+def _claude(
+    *,
+    success: bool = True,
+    manifest: Any = None,
+    advice: Any = None,
+    directory: Any = None,
+) -> dict[str, Any]:
+    return {
+        "success": success,
+        "strict": True,
+        "target": "/x/.claude-plugin/marketplace.json",
+        "manifest": manifest,
+        "advice": [] if advice is None else advice,
+        "directory": directory,
+    }
+
+
+def test_claude_clean_payload_has_no_sections() -> None:
+    errors, warnings, advice, shape = _doctor().claude_validate_sections(_claude())
+    assert (errors, warnings, advice, shape) == ([], [], [], "")
+
+
+def test_claude_manifest_errors_and_warnings_are_split() -> None:
+    payload = _claude(
+        success=False,
+        manifest={
+            "errors": [{"path": "plugins[1].source", "message": "missing"}],
+            "warnings": [{"path": "description", "message": "add one"}],
+        },
+    )
+    errors, warnings, _, shape = _doctor().claude_validate_sections(payload)
+    assert shape == ""
+    assert errors == ["plugins[1].source: missing"]
+    assert warnings == ["description: add one"]
+
+
+def test_claude_advice_and_directory_findings() -> None:
+    payload = _claude(
+        success=False,
+        advice=[{"message": "add an install line"}],
+        directory={
+            "findings": [
+                {"severity": "error", "message": "bad"},
+                {"severity": "warning", "blocking": False, "message": "icon"},
+                {"severity": "warning", "blocking": True, "message": "held"},
+            ]
+        },
+    )
+    errors, warnings, advice, shape = _doctor().claude_validate_sections(payload)
+    assert shape == ""
+    assert advice == ["add an install line"]
+    assert any("bad" in error for error in errors)
+    assert any("held" in error for error in errors)
+    assert len(warnings) == 1 and "icon" in warnings[0]
+
+
+def test_claude_malformed_payloads_fail() -> None:
+    doctor = _doctor()
+    assert "unrecognised" in doctor.claude_validate_sections([])[3]
+    assert "unrecognised" in doctor.claude_validate_sections({"success": "yes"})[3]
+    assert (
+        "manifest is not an object"
+        in doctor.claude_validate_sections(_claude(manifest=[]))[3]
+    )
+    assert (
+        "warnings is not a list"
+        in doctor.claude_validate_sections(_claude(manifest={"warnings": {}}))[3]
+    )
+    assert (
+        "entry has no message"
+        in doctor.claude_validate_sections(
+            _claude(manifest={"errors": [{"path": "x"}]})
+        )[3]
+    )
+    assert (
+        "advice entry has no message"
+        in doctor.claude_validate_sections(_claude(advice=[{}]))[3]
+    )
+    assert (
+        "findings is not a list"
+        in doctor.claude_validate_sections(_claude(directory={"findings": {}}))[3]
+    )
+
+
+# --- marketplace verdict ---
+
+
+def _marketplace_payload(errors: int = 0, warnings: int = 0) -> dict[str, Any]:
+    return _claude(
+        success=not (errors or warnings),
+        manifest={
+            "errors": [
+                {"path": f"plugins[{i}].name", "message": f"error {i}"}
+                for i in range(errors)
+            ],
+            "warnings": [
+                {"path": f"plugins[{i}]", "message": f"warning {i}"}
+                for i in range(warnings)
+            ],
+        },
+    )
+
+
+def test_marketplace_upstream_debt_demotes_errors() -> None:
+    errors, warnings, _ = _doctor()._marketplace_verdict(
+        "known",
+        _marketplace_payload(errors=2),
+        upstream_debt={"known": "upstream catalog reason"},
+    )
+    assert errors == []
+    assert (
+        len(warnings) == 1
+        and "upstream debt" in warnings[0]
+        and "2 errors" in warnings[0]
+    )
+
+
+def test_marketplace_stale_debt_entry_warns() -> None:
+    errors, warnings, _ = _doctor()._marketplace_verdict(
+        "known", _marketplace_payload(), upstream_debt={"known": "upstream reason"}
+    )
+    assert errors == []
+    assert len(warnings) == 1 and "stale upstream-debt entry" in warnings[0]
+
+
+def test_marketplace_errors_fail_and_are_capped() -> None:
+    errors, _, _ = _doctor()._marketplace_verdict(
+        "third-party",
+        _marketplace_payload(errors=5),
+        upstream_debt={"known": "other"},
+    )
+    assert len(errors) == 4  # three named errors plus the remainder line
+    assert "+2 more errors" in errors[-1]
+
+
+def test_marketplace_warnings_are_one_summary_line() -> None:
+    errors, warnings, _ = _doctor()._marketplace_verdict(
+        "third-party", _marketplace_payload(warnings=4), upstream_debt={}
+    )
+    assert errors == []
+    assert len(warnings) == 1 and "4 warnings" in warnings[0]
+
+
+# --- recorded-fact helpers ---
+
+
+def test_harness_rows_join_relative_paths(tmp_path: Path) -> None:
+    doctor = _doctor()
+    paths, shape = doctor._harness_rows(
+        [{"name": "a", "path": "/abs/a"}, {"name": "b", "path": "rel/b"}],
+        "path",
+        tmp_path,
+    )
+    assert shape == ""
+    assert paths == {"a": Path("/abs/a"), "b": tmp_path / "rel/b"}
+
+
+def test_harness_rows_shape_failures() -> None:
+    doctor = _doctor()
+    assert doctor._harness_rows({}, "path", Path("/")) == (
+        {},
+        "unrecognised listing shape",
+    )
+    assert doctor._harness_rows([{}], "path", Path("/")) == (
+        {},
+        "unrecognised listing entry",
+    )
+
+
+def test_canary_facts_only_reads_the_fixture_tree(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    doctor = _doctor()
+    tree = tmp_path / "tests/fixtures/doctor-canaries/demo/tree"
+    tree.mkdir(parents=True)
+    (tree / "facts.json").write_text('{"a": 1}', encoding="utf-8")
+    monkeypatch.setenv("DOTFILES_DOCTOR_CANARY", "1")
+    assert doctor._canary_facts(tree, "facts.json") == (True, {"a": 1})
+    assert doctor._canary_facts(tree, "missing.json") == (True, None)
+    monkeypatch.delenv("DOTFILES_DOCTOR_CANARY")
+    assert doctor._canary_facts(tree, "facts.json") == (False, None)

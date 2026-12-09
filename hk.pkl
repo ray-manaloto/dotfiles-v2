@@ -698,6 +698,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
   }
+  // Repo scope: the canonical skills every harness reads pass Claude's strict loader validator
+  // (a visible SKIP when the claude CLI is absent, e.g. CI).
+  ["skill-validate-claude"] = new Step {
+    glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
+    check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -939,6 +945,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
   ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
+  ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   ["codegen-check"] = fastSteps["codegen-check"]
