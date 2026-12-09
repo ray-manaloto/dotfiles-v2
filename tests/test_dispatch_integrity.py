@@ -173,6 +173,42 @@ def test_scan_accepts_a_dispatch_tool_call_in_the_legacy_tool_field(
     assert scan(db, mod) == []
 
 
+def test_scan_flags_markup_when_the_dispatch_call_failed(tmp_path: Path, mod) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(con, "msg_1", "subagent", {"status": "error"}, ordinal=1)
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
+
+
+def test_scan_flags_markup_when_the_subagent_call_returned_no_id(
+    tmp_path: Path, mod
+) -> None:
+    # The silent-drop signature: a completed subagent call without a sessionID.
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(con, "msg_1", "subagent", {"status": "completed"}, ordinal=1)
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
+
+
+def test_scan_accepts_a_completed_dispatch_with_an_unknown_id_shape(
+    tmp_path: Path, mod
+) -> None:
+    # `task` has no known id field here, so a completed call is its best evidence.
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(con, "msg_1", "task", {"status": "completed"}, ordinal=1)
+    con.commit()
+
+    assert scan(db, mod) == []
+
+
 def test_scan_flags_running_tool_that_recorded_an_end(tmp_path: Path, mod) -> None:
     db, con = make_db(tmp_path)
     add_message(con, "msg_1")
@@ -378,8 +414,8 @@ def run_cli(
     cwd: Path, *args: str, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess:
     merged = dict(os.environ, **(env or {}))
-    merged.pop("DOTFILES_DOCTOR_CANARY", None)
-    merged.pop("DOTFILES_DOCTOR_SCOPE", None)
+    for key in ("DOTFILES_DOCTOR_CANARY", "DOTFILES_DOCTOR_SCOPE", "CI"):
+        merged.pop(key, None)
     merged.update(env or {})
     return subprocess.run(
         [sys.executable, "-I", "-B", str(SCRIPT), *args],
@@ -396,6 +432,13 @@ def test_cli_skips_live_records_in_repo_scope(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert "SKIP" in result.stdout
+
+
+def test_cli_skips_live_records_in_ci(tmp_path: Path) -> None:
+    result = run_cli(tmp_path, env={"CI": "true"})
+
+    assert result.returncode == 0
+    assert "SKIP (CI:" in result.stdout
 
 
 def test_cli_passes_when_no_database_exists(tmp_path: Path) -> None:

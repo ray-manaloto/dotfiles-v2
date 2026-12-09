@@ -98,6 +98,25 @@ def _tool_name(part: dict) -> str:
     return "?"
 
 
+def _dispatch_evidence(part: dict) -> bool:
+    """True when a dispatch tool part evidences a launch, not just a rendered call.
+
+    A failed call never counts. ``subagent`` in this harness always returns a
+    ``sessionID`` on success, so a completed one without an id is the silent-drop
+    signature and does not suppress the text-markup finding either. Other dispatch
+    names may have id-less success shapes, so a completed call is their best evidence.
+    """
+    if part.get("part_type") != "tool" or _tool_name(part) not in DISPATCH_TOOLS:
+        return False
+    state = part.get("state") or {}
+    if state.get("status") == "error":
+        return False
+    metadata = state.get("metadata") or {}
+    if any(metadata.get(key) for key in ("sessionID", "shellID", "task_id")):
+        return True
+    return _tool_name(part) != "subagent" and state.get("status") == "completed"
+
+
 def _text_markup_findings(
     con: sqlite3.Connection, cutoff: int, parts: dict[str, list[dict]]
 ) -> list[str]:
@@ -108,10 +127,7 @@ def _text_markup_findings(
     )
     for message_id, session_id in rows:
         message_parts = parts.get(message_id, [])
-        launched = any(
-            part.get("part_type") == "tool" and _tool_name(part) in DISPATCH_TOOLS
-            for part in message_parts
-        )
+        launched = any(_dispatch_evidence(part) for part in message_parts)
         if launched:
             continue
         for part in message_parts:
@@ -257,9 +273,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1"
-    if not canary and (
-        os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo"
-    ):
+    if not canary and os.environ.get("CI"):
+        sys.stdout.write(
+            "dispatch-integrity: SKIP (CI: live session records not read)\n"
+        )
+        return 0
+    if not canary and os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
         sys.stdout.write(
             "dispatch-integrity: SKIP (repo scope: live session records not read)\n"
         )
