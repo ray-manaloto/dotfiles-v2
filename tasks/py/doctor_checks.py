@@ -2535,7 +2535,7 @@ def _uv_link_mode_errors(
                     or re.search(r"\bexport\s+UV_LINK_MODE=", pre_anchor) is not None
                     or re.search(
                         r"\bUV_LINK_MODE=[^\s;&|]+\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*mise\b",
-                        pre_anchor,
+                        head[: anchor.end()],
                     )
                     is not None
                 )

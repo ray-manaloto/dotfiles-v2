@@ -255,6 +255,18 @@ _TASK_INSTALL = "bash retry.sh mise -E container,linux install --locked\n"
             "UV_LINK_MODE=copy true\nexport UV_LINK_MODE\n" + _TASK_INSTALL,
             False,
         ),
+        # a RUN env prefix exports into the task: a bare task override applies
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", "UV_LINK_MODE=copy "),
+            "UV_LINK_MODE=hardlink\n" + _TASK_INSTALL,
+            False,
+        ),
+        # ...and a bare task assignment can restore copy over a prefixed hardlink
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", "UV_LINK_MODE=hardlink "),
+            "UV_LINK_MODE=copy\n" + _TASK_INSTALL,
+            True,
+        ),
         # delegation without the task file cannot be verified clean
         ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), None, False),
     ],
