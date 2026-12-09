@@ -31,7 +31,7 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
   The gate rebuilds, from AgentsView 0.50.0's templates ([`provision.go`][src-provision],
   [`source.go`][src-serve]), the only scripts the ssh transport sends as `sh -c '...'`
   and runs them only on exact equality: the probe (up to four binary identities) and
-  `serve --op targets|manifest|archive` for the cached or PATH binary. The install
+  `serve --op targets|manifest|archive|origin-metadata` for the cached or PATH binary. The install
   script (which unpacks and runs an uploaded binary) and everything else exit 77 with a
   `refused` line on stderr. The Mac must therefore keep `agentsview` on its <!-- env-policy: ok the hub binary lives on one machine, a mechanism -->
   non-interactive `PATH` with a matching protocol version; the probe prefers it to an
