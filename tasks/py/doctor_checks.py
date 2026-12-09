@@ -8736,6 +8736,19 @@ def _harness_rows(rows: Any, key: str, base: Path) -> tuple[dict[str, Path], str
     return paths, ""
 
 
+def _disabled_names(rows: Any) -> set[str]:
+    """Names a harness listing reports as explicitly disabled."""
+    if not isinstance(rows, list):
+        return set()
+    return {
+        row["name"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("name"), str)
+        and row.get("enabled") is False
+    }
+
+
 def check_agy_plugin_validate(
     repo_root: Path,
     *,
@@ -8784,6 +8797,7 @@ def check_agy_plugin_validate(
         paths, shape = _harness_rows(rows, "path", repo_root)
         if shape:
             return [f"agy-plugin-validate: canary {shape}"], [], ""
+        disabled = _disabled_names(rows)
         binary = ""
     else:
         if _live_host_skipped():
@@ -8801,6 +8815,7 @@ def check_agy_plugin_validate(
         paths, shape = _harness_rows(payload, "path", repo_root)
         if shape:
             return [f"agy-plugin-validate: {shape}"], [], ""
+        disabled = _disabled_names(payload)
     errors: list[str] = []
     warnings: list[str] = []
     validated = 0
@@ -8810,6 +8825,9 @@ def check_agy_plugin_validate(
             errors.append(
                 f"agy-plugin-validate: declared plugin {name} is not installed"
             )
+            continue
+        if name in disabled:
+            errors.append(f"agy-plugin-validate: declared plugin {name} is disabled")
             continue
         if not path.is_dir():
             errors.append(

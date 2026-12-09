@@ -418,6 +418,17 @@ def test_harness_rows_shape_failures() -> None:
     )
 
 
+def test_disabled_names_reads_enabled_false() -> None:
+    doctor = _doctor()
+    rows = [
+        {"name": "a", "enabled": False},
+        {"name": "b", "enabled": True},
+        {"name": "c"},
+    ]
+    assert doctor._disabled_names(rows) == {"a"}
+    assert doctor._disabled_names({}) == set()
+
+
 def test_canary_facts_only_reads_the_fixture_tree(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
