@@ -195,7 +195,7 @@ class WorktreeIssuePwfTests(unittest.TestCase):
                 "cwd": str(wt),
                 "tool_name": "apply_patch",
                 "tool_input": {
-                    "command": "*** Begin Patch\n*** Add File: ~/new.py\n+hi\n*** End Patch\n"
+                    "command": "*** Begin Patch\n*** Add File: ~/new.py\n+hi\n*** Add File: ~root/evil.py\n+hi\n*** End Patch\n"
                 },
             }
             self.assertEqual(decision(invoke("codex", tilde_patch)), "deny")

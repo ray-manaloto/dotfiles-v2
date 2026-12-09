@@ -1286,10 +1286,7 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
                 # home-expanded; qualify against cwd so the shared resolver
                 # cannot expanduser the target outside the adopted repo.
                 base = Path(cwd)
-                targets = [
-                    str(base / t) if t == "~" or t.startswith("~/") else t
-                    for t in targets
-                ]
+                targets = [str(base / t) if t.startswith("~") else t for t in targets]
     if not targets:
         # A recognized edit whose payload carries no target path must not slip
         # through as an allow: the harness schema may have changed, or the
