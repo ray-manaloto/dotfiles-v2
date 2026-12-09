@@ -89,6 +89,15 @@ def test_permission_resolver() -> None:
         "mise run watcher:run --session ses_x --model auto",
         "mise run watcher:run --session ses_x --model opus --once",
         "mise run watcher:run --session ses_x --once --dry-run --json",
+        # Mid-command smuggled flags: trailing denies after the allows
+        # (last-match-wins) plus the ses_* shape must deny these.
+        "mise run watcher:run --session ses_x --state /tmp/victim --model auto --once",
+        "mise run watcher:run --session ses_x --worktree / --model auto --once",
+        "mise run watcher:run --session ses_x --interval 1s --model auto --once",
+        "mise run watcher:run --session ses_x --max-corrections 20 --model auto --once",
+        "mise run watcher:run --session ses_x --model auto --once --state /tmp/victim",
+        "mise run watcher:run --session ses_x --model auto --once --dry-run --worktree /",
+        "mise run watcher:run --session other --model auto --once",
         "opencode api post /api/session/ses_x/prompt --data {}",
         "opencode api get /api/session/ses_x/message",
         "git push origin wt/a",
@@ -102,14 +111,20 @@ def test_permission_resolver() -> None:
     assert _resolve(perms, "edit", ".planning/x/task_plan.md") == "deny"
     assert _resolve(perms, "subagent", "anything") == "deny"
     assert _resolve(perms, "read", "any/file.md") == "allow"
+    # Env/secret files stay ask-gated despite the broad read allow.
+    for resource in (".env", "config/.env", ".env.local", "secrets/.env.local"):
+        assert _resolve(perms, "read", resource) == "deny", resource
+    assert _resolve(perms, "glob", "src/.env") == "deny"
+    assert _resolve(perms, "grep", ".env") == "deny"
     # Catch-all deny is FIRST: unnamed actions stay denied, named allows win.
     assert perms[0] == ("*", "*", "deny")
     assert _resolve(perms, "webfetch", "https://example.invalid") == "deny"
     assert _resolve(perms, "websearch", "query") == "deny"
-    # Glob residual (documented in the asset + docs): flags inserted before
-    # a form's final sequence still match the allow suffix, so the asset
-    # body forbids extra flags outright (e.g. --state/--max-corrections
-    # smuggled mid-command); the task's own hard caps bound the damage.
+    # Trailing denies + task-side path validation close the mid-command
+    # smuggle (attack strings above deny); the body forbids extra flags
+    # outright as belt-and-braces.
     _scalars, _perms, body = _parts()
-    assert "must not try to add flags" in body
+    normalized = " ".join(body.split())
+    assert "must not add flags" in normalized
+    assert "task itself also refuses" in normalized
     assert "never compound commands" in body

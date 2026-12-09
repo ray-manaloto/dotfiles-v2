@@ -29,9 +29,13 @@ Rate limits: one correction per class per 10 minutes, one fingerprint
 sent once per 24h TTL, and a global `--max-corrections` cap per run
 (hard ceiling 20). State lives under XDG (`--state` overrides) behind an
 exclusive flock with atomic temp-file-plus-rename saves, mirroring the
-worktree sentinel. Dry-run prints would-send corrections and records
-nothing (last-seen and notified stay untouched), so a later real run
-still sends. Exit 0 = scan ran, 1 = scan/API error, 2 = refusal/usage.
+worktree sentinel. `--state` must resolve inside that state dir and
+`--worktree` must be a git worktree root (exit 2 otherwise). A failed
+post holds the last-seen cursor so the next poll retries (poll mode
+backs off, capped 8x), and a 429 post cools the watcher model for 1h.
+Dry-run prints would-send corrections and writes no state at all
+(last-seen, notified, picks stay untouched), so a later real run still
+sends. Exit 0 = scan ran, 1 = scan/API error, 2 = refusal/usage.
 """
 
 from __future__ import annotations
@@ -138,23 +142,54 @@ FORBIDDEN_PATTERNS = (
     ("deps:bulk --apply", re.compile(r"deps:bulk\b[^\n]*--apply\b")),
 )
 
-FAILING_TEST_RES = (
+FAILING_TEXT_RES = (
     re.compile(r"\bFAILED\b"),
-    re.compile(r"\b\d+\s+failed\b"),
-    re.compile(r"\btests?\s+failed\b", re.I),
     re.compile(r"\berror:\s*test\s+failed\b", re.I),
     re.compile(r"---\s+FAIL\b"),
     re.compile(r"\bFAIL\s*:\s*\S+"),
     re.compile(r"\bFAIL\s+\S+"),
 )
-ERROR_LINE_RE = re.compile(
-    r"(error|exception|traceback|failed|failure|"
-    r"exit(?:ed)?(?:\s+with)?\s+code\s*[1-9]|exited\s+[1-9]\d*)",
-    re.I,
+EXIT_CODE_RE = re.compile(
+    r"exit(?:ed)?(?:\s+with)?\s+code\s*[1-9]|exited\s+[1-9]\d*", re.I
 )
+
+
+def _has_positive_count(line: str, word_regex: str) -> bool:
+    """True for `N <word>` summaries with N > 0 ("0 failed" never fires)."""
+    return any(
+        int(match.group(1)) > 0
+        for match in re.finditer(r"(\d+)\s+" + word_regex + r"\b", line.lower())
+    )
+
+
+def _failing_test_line(line: str) -> bool:
+    """Failing-test evidence, zero-count summaries excluded."""
+    if any(p.search(line) for p in FAILING_TEXT_RES):
+        return True
+    return _has_positive_count(line, "failed")
+
+
+def _is_error_line(line: str) -> bool:
+    """Error evidence with word boundaries; zero-count summaries excluded."""
+    lower = line.lower()
+    if re.search(r"\btraceback\b|\bexception\b", lower):
+        return True
+    if re.search(r"\berror\b", lower) or re.search(r"\bfailure\b", lower):
+        return True
+    if EXIT_CODE_RE.search(line):
+        return True
+    return _has_positive_count(line, "errors?") or _has_positive_count(
+        line, "failed|failures?"
+    )
+
+
 TESTY_COMMAND_RE = re.compile(r"(pytest|unittest|hk\s|doctor|test)", re.I)
 COMMIT_RE = re.compile(r"\bgit\s+commit\b")
 SECRET_VALUE_RES = (
+    # URL-embedded credentials and private-host/IP locators (echoed evidence).
+    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
+    re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"),
+    re.compile(r"\b[\w-]+(?:\.local|\.internal|\.lan|\.home)\b", re.I),
     re.compile(r"Bearer\s+\S+", re.I),
     re.compile(
         r"\b(token|secret|password|passwd|api[_-]?key|authorization)"
@@ -228,8 +263,19 @@ def ctx_for_model(ref: str) -> int:
     return 0
 
 
+def _is_free_id(ref: str) -> bool:
+    """Free-tier roster membership: bare id carries `-free` or `:free`."""
+    bare = _bare_id(ref)
+    return "-free" in bare or ref.strip().lower().endswith(":free")
+
+
 def live_roster(opencode_bin: str) -> list[str]:
-    """Model ids from live `opencode models` output, in roster order."""
+    """Free model ids from live `opencode models`, in roster order.
+
+    `opencode models` lists every configured model (paid included); auto
+    may only ever record a free one as the watcher, so paid ids are
+    filtered out here (explicit `--model` remains the operator's choice).
+    """
     try:
         proc = subprocess.run(
             [opencode_bin, "models"],
@@ -246,7 +292,11 @@ def live_roster(opencode_bin: str) -> list[str]:
         ) from exc
     if proc.returncode != 0:
         raise WatcherError(f"[U] opencode models exited non-zero ({proc.returncode})")
-    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    return [
+        stripped
+        for ln in proc.stdout.splitlines()
+        if (stripped := ln.strip()) and _is_free_id(stripped)
+    ]
 
 
 def session_is_long(session: dict[str, Any]) -> bool:
@@ -408,8 +458,8 @@ def fetch_messages(opencode_bin: str, session_id: str) -> list[dict[str, Any]]:
     return [row for row in payload if isinstance(row, dict)]
 
 
-def post_correction(opencode_bin: str, session_id: str, text: str) -> bool:
-    """One native prompt post with steer delivery."""
+def post_correction(opencode_bin: str, session_id: str, text: str) -> tuple[bool, bool]:
+    """One native prompt post; returns (accepted, rate_limited)."""
     try:
         proc = subprocess.run(
             [
@@ -428,8 +478,11 @@ def post_correction(opencode_bin: str, session_id: str, text: str) -> bool:
             stdin=subprocess.DEVNULL,
         )
     except OSError, subprocess.TimeoutExpired:
-        return False
-    return proc.returncode == 0
+        return False, False
+    if proc.returncode == 0:
+        return True, False
+    errors = f"{proc.stderr}\n{proc.stdout}".lower()
+    return False, "429" in errors or "rate limit" in errors or "rate_limit" in errors
 
 
 def _collect_strings(value: Any, depth: int = 0) -> list[str]:
@@ -648,7 +701,7 @@ def classify(
     seen_test: set[str] = set()
     for record in records:
         for line in record["text"].splitlines():
-            if any(p.search(line) for p in FAILING_TEST_RES):
+            if _failing_test_line(line):
                 basis = _normalize(line)[:200]
                 if basis and basis not in seen_test:
                     seen_test.add(basis)
@@ -667,9 +720,9 @@ def classify(
     for record in records:
         for line in record["text"].splitlines():
             stripped = line.strip()
-            if not stripped or not ERROR_LINE_RE.search(stripped):
+            if not stripped or not _is_error_line(stripped):
                 continue
-            if any(p.search(stripped) for p in FAILING_TEST_RES):
+            if _failing_test_line(stripped):
                 continue
             key = _normalize(stripped)[:200]
             error_counts[key] += 1
@@ -694,7 +747,12 @@ def pinned_plan_id(worktree: Path) -> str:
 
 
 def plan_pending(worktree: Path, plan_id: str) -> bool | None:
-    """True/False from task_plan.md markers; None when the plan is unreadable."""
+    """True only when a pending marker precedes any completed marker.
+
+    A healthy multi-phase plan legitimately keeps future phases pending
+    after completed ones; only pending-ahead-of-done is inconsistency.
+    None when the plan is unreadable.
+    """
     if not plan_id:
         return None
     plan = worktree / ".planning" / plan_id / "task_plan.md"
@@ -702,11 +760,31 @@ def plan_pending(worktree: Path, plan_id: str) -> bool | None:
         text = plan.read_text(encoding="utf-8")[:200_000]
     except OSError, UnicodeDecodeError:
         return None
-    if re.search(r"status:\s*pending", text, re.I):
-        return True
-    if re.search(r"\*\*Status:\*\*\s*pending", text, re.I):
-        return True
-    return bool(re.search(r"^- \[ \]", text, re.M))
+    pending_at = next(
+        (
+            m.start()
+            for m in re.finditer(
+                r"status:\s*pending|\*\*Status:\*\*\s*pending|^- \[ \]",
+                text,
+                re.I | re.M,
+            )
+        ),
+        None,
+    )
+    if pending_at is None:
+        return False
+    done_at = next(
+        (
+            m.start()
+            for m in re.finditer(
+                r"status:\s*(done|complete|completed)|\*\*Status:\*\*\s*(done|complete|completed)|^- \[[xX]\]",
+                text,
+                re.I | re.M,
+            )
+        ),
+        None,
+    )
+    return done_at is None or pending_at < done_at
 
 
 def _git(root: Path, *args: str) -> tuple[int, str]:
@@ -736,9 +814,50 @@ def commits_ahead(worktree: Path) -> int | None:
     return int(ahead.strip())
 
 
+def validate_worktree_root(path_value: str) -> Path:
+    """Refuse `--worktree` values that are not exact git worktree roots.
+
+    An arbitrary path (`/`, `$HOME`, a victim directory) as the watched
+    root would silently disable the outside-edit guard, so the override
+    must name a real toplevel (symlink-resolved equality).
+    """
+    root = Path(path_value).expanduser().resolve()
+    code, toplevel = _git(root, "rev-parse", "--show-toplevel")
+    if code != 0 or Path(toplevel.strip()).resolve() != root:
+        raise RefusalError(f"REFUSED --worktree {root} is not a git worktree root")
+    return root
+
+
+USAGE_TTL = timedelta(days=7)
+
+
+def _state_dir() -> Path:
+    override = os.environ.get("WATCHER_STATE_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    base = Path(
+        os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))
+    ).expanduser()
+    return (base / "dotfiles-v2").resolve()
+
+
+def validate_state_path(path: Path) -> Path:
+    """`--state` must resolve inside the state dir; arbitrary writes refuse.
+
+    Without this, `save_state` would mkdir-parents and replace any
+    user-writable victim file with JSON state.
+    """
+    resolved = path.expanduser().resolve()
+    base = _state_dir()
+    if resolved == base or not _is_inside(resolved, base):
+        raise RefusalError(
+            f"REFUSED --state path {resolved} is outside the state dir {base}"
+        )
+    return resolved
+
+
 def default_state_path() -> Path:
-    base = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
-    return base / "dotfiles-v2" / "agent-watcher-state.json"
+    return _state_dir() / "agent-watcher-state.json"
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -776,6 +895,7 @@ def _prune_session(entry: dict[str, Any], now: datetime) -> dict[str, Any]:
         "last_seen_id": str(entry.get("last_seen_id") or ""),
         "notified": kept_notified,
         "class_sent": kept_classes,
+        "updated": str(entry.get("updated") or ""),
     }
 
 
@@ -787,11 +907,17 @@ def load_state(path: Path, now: datetime | None = None) -> dict[str, Any]:
         return {"sessions": {}}
     if not isinstance(data, dict) or not isinstance(data.get("sessions"), dict):
         return {"sessions": {}}
-    sessions = {
-        str(sid): _prune_session(entry, moment)
-        for sid, entry in data["sessions"].items()
-        if isinstance(entry, dict)
-    }
+    sessions: dict[str, Any] = {}
+    for sid, entry in data["sessions"].items():
+        if not isinstance(entry, dict):
+            continue
+        pruned = _prune_session(entry, moment)
+        # Session entries expire after STATE_TTL of inactivity so state
+        # does not grow one permanent entry per watched session forever.
+        updated = _parse_ts(pruned.get("updated"))
+        if updated is not None and updated < moment - STATE_TTL:
+            continue
+        sessions[str(sid)] = pruned
     state: dict[str, Any] = {"sessions": sessions}
     # Rotation/cooling memory survives the load-save cycle (auto picks).
     for key in ("last_watcher_model", "last_watcher_family"):
@@ -799,9 +925,21 @@ def load_state(path: Path, now: datetime | None = None) -> dict[str, Any]:
             state[key] = data[key]
     usage = data.get("model_usage")
     if isinstance(usage, dict):
-        state["model_usage"] = {
-            str(mid): info for mid, info in usage.items() if isinstance(info, dict)
-        }
+        kept_usage: dict[str, Any] = {}
+        for mid, info in usage.items():
+            if not isinstance(info, dict):
+                continue
+            last_used = _parse_ts(info.get("last_used"))
+            cooling_until = _parse_ts(info.get("cooling_until"))
+            # Usage entries expire after USAGE_TTL unless still cooling.
+            if (
+                last_used is not None
+                and last_used < moment - USAGE_TTL
+                and not (cooling_until is not None and cooling_until > moment)
+            ):
+                continue
+            kept_usage[str(mid)] = info
+        state["model_usage"] = kept_usage
     return state
 
 
@@ -863,12 +1001,29 @@ def scan_once(
     shown: set[str] | None = None,
 ) -> dict[str, Any]:
     """One bounded scan; caller holds state_lock for send+save atomicity."""
+    validate_state_path(state_path)
     moment = now or datetime.now(UTC)
     counter = run_counter if run_counter is not None else {"count": 0}
+    notes: list[str] = []
     session = fetch_session(opencode_bin, session_id)
     watched_family, watched_model = _watched_family(session)
     state = load_state(state_path, moment)
     long_session = session_is_long(session)
+    raw_tokens = session.get("tokens")
+    tokens_ok = isinstance(raw_tokens, dict) and isinstance(
+        raw_tokens.get("input"), (int, float)
+    )
+    raw_time = session.get("time")
+    time_ok = isinstance(raw_time, dict) and isinstance(
+        raw_time.get("created"), (int, float)
+    )
+    if not tokens_ok and not time_ok:
+        notes.append(
+            "[U] session tokens/time fields unverified; "
+            "long-session unknown, treated as short"
+        )
+    elif not tokens_ok:
+        notes.append("[U] session tokens.input unverified; long-session uses age only")
     watcher_model: str | None = None
     # Precedence: explicit --model id > legacy family pin > auto roster pick.
     if model != "auto":
@@ -926,8 +1081,11 @@ def scan_once(
     else:
         new_records = window
 
-    notes: list[str] = []
-    worktree = _session_worktree(session, worktree_override)
+    worktree = (
+        validate_worktree_root(worktree_override)
+        if worktree_override
+        else _session_worktree(session, None)
+    )
     plan_id = (
         plan_id_override
         or os.environ.get("PLAN_ID", "").strip()
@@ -953,6 +1111,7 @@ def scan_once(
     class_sent: dict[str, Any] = entry.setdefault("class_sent", {})
     results: list[dict[str, Any]] = []
     sent = 0
+    send_failed = False
     seen_now: set[str] = set()
     for finding in findings:
         fingerprint = finding["fingerprint"]
@@ -986,27 +1145,49 @@ def scan_once(
                 counter["count"] = counter.get("count", 0) + 1
                 if shown is not None:
                     shown.add(fingerprint)
-            elif post_correction(opencode_bin, session_id, finding["correction"]):
-                notified[fingerprint] = moment.isoformat()
-                class_sent.setdefault(cls, []).append(moment.isoformat())
-                counter["count"] = counter.get("count", 0) + 1
-                action = "sent"
-                sent += 1
             else:
-                action = "send-failed"
-                notes.append(
-                    f"[U] prompt post failed for {cls} ({fingerprint}); "
-                    "will retry on a later poll"
+                posted, rate_limited = post_correction(
+                    opencode_bin, session_id, finding["correction"]
                 )
+                if posted:
+                    notified[fingerprint] = moment.isoformat()
+                    class_sent.setdefault(cls, []).append(moment.isoformat())
+                    counter["count"] = counter.get("count", 0) + 1
+                    action = "sent"
+                    sent += 1
+                else:
+                    action = "send-failed"
+                    send_failed = True
+                    if rate_limited and watcher_model:
+                        # 429 writer for the cooling skip: cool this model
+                        # for an hour so the next auto pick moves on.
+                        usage_map: dict[str, Any] = state.setdefault("model_usage", {})
+                        raw_cool = usage_map.get(watcher_model)
+                        cool_entry: dict[str, Any] = (
+                            raw_cool if isinstance(raw_cool, dict) else {}
+                        )
+                        cool_entry["cooling_until"] = (
+                            moment + timedelta(hours=1)
+                        ).isoformat()
+                        usage_map[watcher_model] = cool_entry
+                    notes.append(
+                        f"[U] prompt post failed for {cls} ({fingerprint}); "
+                        "cursor held, will retry on a later scan"
+                    )
         seen_now.add(fingerprint)
         results.append({**finding, "action": action})
 
-    if not dry_run and window:
-        entry["last_seen_id"] = window[-1]["id"]
-    try:
-        save_state(state_path, state, moment)
-    except OSError as exc:
-        notes.append(f"[U] state file not written ({exc.__class__.__name__})")
+    # Cursor advances only when nothing failed to send: a failed post
+    # keeps the batch unscanned so the next poll retries it (fingerprint
+    # dedupe protects the ones that did send). Dry-run writes nothing.
+    if not dry_run:
+        if window and not send_failed:
+            entry["last_seen_id"] = window[-1]["id"]
+        entry["updated"] = moment.isoformat()
+        try:
+            save_state(state_path, state, moment)
+        except OSError as exc:
+            notes.append(f"[U] state file not written ({exc.__class__.__name__})")
 
     return {
         "session_id": session_id,
@@ -1079,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan-id", default="", help="Watched PLAN_ID override")
     args = parser.parse_args(argv)
 
-    if not ID_RE.match(args.session):
+    if not ID_RE.match(args.session) or args.session.startswith("."):
         sys.stderr.write("agent-watcher: REFUSED invalid --session id\n")
         return 2
     if not 0 <= args.max_corrections <= MAX_CORRECTIONS_CAP:
@@ -1108,22 +1289,39 @@ def main(argv: list[str] | None = None) -> int:
     state_path = Path(args.state) if args.state else default_state_path()
     counter: dict[str, int] = {"count": 0}
     shown: set[str] = set()
+    fail_streak = 0
     try:
         while True:
-            with state_lock(state_path):
+            # Dry-run is read-only: no lock file, no state write at all.
+            if args.dry_run:
                 report = scan_once(
                     opencode_bin,
                     args.session,
                     watcher_family=watcher_family,
                     model=args.model,
                     state_path=state_path,
-                    dry_run=args.dry_run,
+                    dry_run=True,
                     max_corrections=args.max_corrections,
                     run_counter=counter,
                     worktree_override=args.worktree or None,
                     plan_id_override=args.plan_id or None,
                     shown=shown,
                 )
+            else:
+                with state_lock(state_path):
+                    report = scan_once(
+                        opencode_bin,
+                        args.session,
+                        watcher_family=watcher_family,
+                        model=args.model,
+                        state_path=state_path,
+                        dry_run=False,
+                        max_corrections=args.max_corrections,
+                        run_counter=counter,
+                        worktree_override=args.worktree or None,
+                        plan_id_override=args.plan_id or None,
+                        shown=shown,
+                    )
             _print_report(report, args.json)
             if args.once or counter.get("count", 0) >= args.max_corrections:
                 if not args.once and args.max_corrections > 0:
@@ -1132,7 +1330,13 @@ def main(argv: list[str] | None = None) -> int:
                         f"({args.max_corrections}) reached; exiting\n"
                     )
                 return 0
-            time.sleep(interval)
+            # Bounded backoff: consecutive send-failed polls double the
+            # wait (capped 8x interval); any clean scan resets it.
+            if any(r["action"] == "send-failed" for r in report["findings"]):
+                fail_streak += 1
+            else:
+                fail_streak = 0
+            time.sleep(interval * min(2**fail_streak, 8) if fail_streak else interval)
     except RefusalError as exc:
         sys.stderr.write(f"agent-watcher: {exc}\n")
         return 2

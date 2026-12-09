@@ -51,6 +51,9 @@ elif args[:2] == ["api", "get"]:
     else:
         sys.exit(4)
 elif args[:2] == ["api", "post"]:
+    if os.environ.get("FAKE_WATCHER_POST_FAIL"):
+        print("HTTP 429 Too Many Requests", file=sys.stderr)
+        sys.exit(5)
     rec = {"path": args[2], "data": json.loads(args[args.index("--data") + 1])}
     with open(os.environ["FAKE_WATCHER_POST_LOG"], "a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec) + "\\n")
@@ -71,9 +74,18 @@ def _fake(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path, Path]:
     monkeypatch.setenv("FAKE_WATCHER_POST_LOG", str(posts))
     monkeypatch.setenv("FAKE_WATCHER_CALLS", str(calls))
     monkeypatch.setenv("WATCHER_OPENCODE_BIN", str(script))
+    # --state validation confines scans to the state dir; tests point it
+    # at their tmp tree (state files live under _state_path(tmp_path)).
+    monkeypatch.setenv("WATCHER_STATE_DIR", str(tmp_path / "xdg" / "dotfiles-v2"))
     monkeypatch.delenv("PLAN_ID", raising=False)
     monkeypatch.delenv("WATCHER_MODEL_FAMILY", raising=False)
+    monkeypatch.delenv("WATCHER_COOLING_MODELS", raising=False)
+    monkeypatch.delenv("FAKE_WATCHER_POST_FAIL", raising=False)
     return script, fixture, posts, calls
+
+
+def _state_path(tmp_path: Path, name: str = "watcher.json") -> Path:
+    return tmp_path / "xdg" / "dotfiles-v2" / name
 
 
 def _session(
@@ -182,7 +194,7 @@ def _scan(
         SESSION_ID,
         watcher_family=watcher_family,
         model=model,
-        state_path=tmp_path / "state" / "watcher.json",
+        state_path=_state_path(tmp_path),
         dry_run=dry_run,
         max_corrections=max_corrections,
         now=now,
@@ -328,7 +340,7 @@ def test_scan_auto_rotates_across_runs(tmp_path: Path, monkeypatch) -> None:
     second = _scan(script, tmp_path, watcher_family=None, now=T0 + timedelta(minutes=1))
     assert first["watcher_family"] == "muse"
     assert second["watcher_family"] == "subq-savant"
-    state = watcher.load_state(tmp_path / "state" / "watcher.json", T0)
+    state = watcher.load_state(_state_path(tmp_path), T0)
     assert state["last_watcher_model"] == second["watcher_model"]
 
 
@@ -358,7 +370,7 @@ def test_scan_auto_skips_state_cooling(tmp_path: Path, monkeypatch) -> None:
         models=ROSTER,
     )
     watcher.save_state(
-        tmp_path / "state" / "watcher.json",
+        _state_path(tmp_path),
         {
             "sessions": {},
             "model_usage": {
@@ -423,7 +435,7 @@ def test_main_model_auto_end_to_end(tmp_path: Path, monkeypatch, capsys) -> None
             "--once",
             "--dry-run",
             "--state",
-            str(tmp_path / "state.json"),
+            str(_state_path(tmp_path, "state.json")),
         ]
     )
     assert rc == 0
@@ -542,6 +554,39 @@ def test_classify_plan_phase_inconsistency() -> None:
     assert _classify(messages, plan_pending=True, commits_ahead=None) == []
 
 
+def test_failing_test_zero_counts_do_not_match() -> None:
+    messages = [
+        _tool_msg(
+            "m1",
+            1,
+            command="cargo test",
+            output="test result: ok. 12 passed; 0 failed",
+        ),
+        _tool_msg("m2", 2, command="cargo test --lib", output="no tests failed"),
+        _tool_msg(
+            "m3",
+            3,
+            command="cargo test --bins",
+            output="test result: ok. 12 passed; 0 failed",
+        ),
+    ]
+    assert _classify(messages) == []
+
+
+def test_failing_test_positive_count_matches() -> None:
+    messages = [
+        _tool_msg("m1", 1, command="pytest -q", output="2 failed, 3 passed, 1 skipped")
+    ]
+    findings = _classify(messages)
+    assert [f["cls"] for f in findings] == ["failing-test"]
+
+
+def test_repeated_zero_error_summary_is_quiet() -> None:
+    line = "0 errors, 0 warnings"
+    messages = [_text_msg("m1", 1, line), _text_msg("m2", 2, line)]
+    assert _classify(messages) == []
+
+
 # --- bounded window ---------------------------------------------------------
 
 
@@ -610,10 +655,8 @@ def test_dry_run_posts_nothing_and_records_nothing(tmp_path: Path, monkeypatch) 
     report = _scan(script, tmp_path, dry_run=True)
     assert report["findings"][0]["action"] == "would-send"
     assert _posts(posts) == []
-    state = watcher.load_state(tmp_path / "state" / "watcher.json", T0)
-    entry = state["sessions"][SESSION_ID]
-    assert entry["last_seen_id"] == ""
-    assert entry["notified"] == {}
+    # Dry-run writes no state file at all (no create, prune, or lock save).
+    assert not _state_path(tmp_path).exists()
     # A later real run still sends the same correction.
     report = _scan(script, tmp_path)
     assert report["findings"][0]["action"] == "sent"
@@ -708,6 +751,160 @@ def test_secret_never_reaches_correction(tmp_path: Path, monkeypatch) -> None:
     assert "***" in rec["data"]["text"]
 
 
+def test_failed_post_holds_cursor_retries_and_cools(
+    tmp_path: Path, monkeypatch
+) -> None:
+    script, fixture, posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free"),
+        [_tool_msg("m1", 1, command="git push origin wt/x")],
+    )
+    monkeypatch.setenv("FAKE_WATCHER_POST_FAIL", "1")  # fake API: HTTP 429
+    report = _scan(
+        script,
+        tmp_path,
+        watcher_family=None,
+        model="opencode/subq-savant-1.4-free",
+    )
+    assert report["findings"][0]["action"] == "send-failed"
+    assert report["scanned"] == 1
+    # The 429 cools the explicit watcher model for an hour in state.
+    state = watcher.load_state(_state_path(tmp_path), T0)
+    cooling_until = state["model_usage"]["opencode/subq-savant-1.4-free"][
+        "cooling_until"
+    ]
+    assert watcher._parse_ts(cooling_until) > T0
+    monkeypatch.delenv("FAKE_WATCHER_POST_FAIL")
+    retry = _scan(
+        script,
+        tmp_path,
+        watcher_family=None,
+        model="opencode/subq-savant-1.4-free",
+        now=T0 + timedelta(minutes=1),
+    )
+    # Cursor never advanced past the failed batch, so it retries and sends.
+    assert retry["scanned"] == 1
+    assert retry["findings"][0]["action"] == "sent"
+    assert len(_posts(posts)) == 1
+
+
+def test_state_path_outside_state_dir_refused(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    victim = tmp_path / "victim.json"
+    victim.write_text("innocent\n", encoding="utf-8")
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free"),
+        [_text_msg("m1", 1, "hello")],
+    )
+    rc = watcher.main(
+        [
+            "--session",
+            SESSION_ID,
+            "--model-family",
+            "subq",
+            "--once",
+            "--state",
+            str(victim),
+        ]
+    )
+    assert rc == 2
+    assert "outside the state dir" in capsys.readouterr().err
+    assert victim.read_text(encoding="utf-8") == "innocent\n"
+
+
+def test_worktree_override_must_be_git_root(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free"),
+        [_text_msg("m1", 1, "hello")],
+    )
+    rc = watcher.main(
+        [
+            "--session",
+            SESSION_ID,
+            "--model-family",
+            "subq",
+            "--once",
+            "--state",
+            str(_state_path(tmp_path, "state.json")),
+            "--worktree",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 2
+    assert "not a git worktree root" in capsys.readouterr().err
+
+
+def test_live_roster_excludes_paid_models(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free"),
+        [],
+        models=[
+            "opencode/muse-ember-1.1-free",
+            "openrouter/meta/muse-ember",
+            "opencode/subq-savant-1.4-free",
+            "openrouter/x/y:free",
+        ],
+    )
+    assert watcher.live_roster(str(script)) == [
+        "opencode/muse-ember-1.1-free",
+        "opencode/subq-savant-1.4-free",
+        "openrouter/x/y:free",
+    ]
+
+
+def test_cooling_env_skips_model(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    monkeypatch.setenv("WATCHER_COOLING_MODELS", "opencode/muse-ember-1.1-free")
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "deepseek-v4.1-flash-free"),
+        [_text_msg("m1", 1, "hello")],
+        models=ROSTER,
+    )
+    report = _scan(script, tmp_path, watcher_family=None)
+    assert report["watcher_model"] != "opencode/muse-ember-1.1-free"
+
+
+def test_long_unverified_fields_note(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    session = _session(tmp_path, "deepseek-v4.1-flash-free")
+    del session["tokens"]
+    _write_fixture(fixture, session, [_text_msg("m1", 1, "hello")], models=ROSTER)
+    report = _scan(script, tmp_path, watcher_family=None)
+    assert any("tokens/time fields unverified" in n for n in report["notes"])
+
+
+def test_url_credentials_and_private_host_scrubbed(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, posts, _calls = _fake(tmp_path, monkeypatch)
+    secret = "not" + "-a-real-fake-password"
+    line = f"Error: dial https://user:{secret}@10.0.0.5/db exploded"
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free"),
+        [_text_msg("m1", 1, line), _text_msg("m2", 2, line)],
+    )
+    _scan(script, tmp_path)
+    (rec,) = _posts(posts)
+    assert secret not in rec["data"]["text"]
+    assert "10.0.0.5" not in rec["data"]["text"]
+
+
+def test_main_dot_session_refused(tmp_path: Path, monkeypatch) -> None:
+    _fake(tmp_path, monkeypatch)
+    assert watcher.main(["--session", ".", "--once"]) == 2
+    assert watcher.main(["--session", "..", "--once"]) == 2
+
+
 # --- state handling ----------------------------------------------------------
 
 
@@ -733,6 +930,39 @@ def test_state_roundtrip_atomic_and_corrupt_recovery(tmp_path: Path) -> None:
     assert loaded["sessions"][SESSION_ID]["notified"]["fp1"] == T0.isoformat()
 
 
+def test_state_expiry_prunes_sessions_and_usage(tmp_path: Path) -> None:
+    state_path = tmp_path / "s" / "watcher.json"
+    old = (T0 - timedelta(days=2)).isoformat()
+    watcher.save_state(
+        state_path,
+        {
+            "sessions": {
+                "ses_old": {"last_seen_id": "m1", "notified": {}, "updated": old},
+                SESSION_ID: {
+                    "last_seen_id": "m2",
+                    "notified": {},
+                    "updated": T0.isoformat(),
+                },
+            },
+            "model_usage": {
+                "opencode/muse-ember-1.1-free": {
+                    "last_used": (T0 - timedelta(days=8)).isoformat()
+                },
+                "opencode/subq-savant-1.4-free": {
+                    "last_used": (T0 - timedelta(days=8)).isoformat(),
+                    "cooling_until": (T0 + timedelta(hours=1)).isoformat(),
+                },
+            },
+        },
+        T0,
+    )
+    loaded = watcher.load_state(state_path, T0)
+    assert "ses_old" not in loaded["sessions"]
+    assert SESSION_ID in loaded["sessions"]
+    assert "opencode/muse-ember-1.1-free" not in loaded.get("model_usage", {})
+    assert "opencode/subq-savant-1.4-free" in loaded.get("model_usage", {})
+
+
 # --- main() integration ------------------------------------------------------
 
 
@@ -751,7 +981,7 @@ def test_main_cross_family_exit2(tmp_path: Path, monkeypatch, capsys) -> None:
             "muse",
             "--once",
             "--state",
-            str(tmp_path / "state.json"),
+            str(_state_path(tmp_path, "state.json")),
         ]
     )
     assert rc == 2
@@ -792,7 +1022,7 @@ def test_main_once_dry_run_json(tmp_path: Path, monkeypatch, capsys) -> None:
             "--dry-run",
             "--json",
             "--state",
-            str(tmp_path / "state.json"),
+            str(_state_path(tmp_path, "state.json")),
         ]
     )
     assert rc == 0
@@ -822,7 +1052,7 @@ def test_main_poll_exits_at_max_corrections(
             "--interval",
             "5s",
             "--state",
-            str(tmp_path / "state.json"),
+            str(_state_path(tmp_path, "state.json")),
         ]
     )
     assert rc == 0
@@ -846,7 +1076,7 @@ def test_main_env_family_default(tmp_path: Path, monkeypatch, capsys) -> None:
             "--once",
             "--dry-run",
             "--state",
-            str(tmp_path / "state.json"),
+            str(_state_path(tmp_path, "state.json")),
         ]
     )
     assert rc == 0
@@ -892,4 +1122,14 @@ def test_plan_pending_and_commits_ahead(tmp_path: Path) -> None:
         "# Plan\n- [x] do the thing\n", encoding="utf-8"
     )
     assert watcher.plan_pending(repo, "2026-01-01-fixture") is False
+    # Healthy multi-phase plan: done work first, future phases pending.
+    (plan_dir / "task_plan.md").write_text(
+        "# Plan\n- [x] phase one done\n- [ ] phase two later\n", encoding="utf-8"
+    )
+    assert watcher.plan_pending(repo, "2026-01-01-fixture") is False
+    # Pending marker ahead of completed work is the inconsistency.
+    (plan_dir / "task_plan.md").write_text(
+        "# Plan\n- [ ] phase one\n- [x] phase two done\n", encoding="utf-8"
+    )
+    assert watcher.plan_pending(repo, "2026-01-01-fixture") is True
     assert watcher.plan_pending(repo, "2099-01-01-missing") is None
