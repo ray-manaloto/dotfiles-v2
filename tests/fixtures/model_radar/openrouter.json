@@ -1,0 +1,38 @@
+{
+  "data": [
+    {
+      "id": "meta/muse-ember-1.1:free",
+      "name": "Meta: Muse Ember 1.1 (free)",
+      "created": 1796741635,
+      "context_length": 1048576,
+      "architecture": { "output_modalities": ["text"] },
+      "pricing": { "prompt": "0", "completion": "0" },
+      "top_provider": { "context_length": 1048576, "max_completion_tokens": 524288 }
+    },
+    {
+      "id": "meta/new-thing:free",
+      "name": "Meta: New Thing (free)",
+      "created": 1797000000,
+      "context_length": 524288,
+      "architecture": { "output_modalities": ["text"] },
+      "pricing": { "prompt": "0", "completion": "0" },
+      "top_provider": { "max_completion_tokens": 65536 }
+    },
+    {
+      "id": "google/lyria-audio",
+      "created": 1790000000,
+      "context_length": 65536,
+      "architecture": { "output_modalities": ["audio"] },
+      "pricing": { "prompt": "0", "completion": "0" },
+      "top_provider": { "max_completion_tokens": 4096 }
+    },
+    {
+      "id": "paid/thing",
+      "created": 1790000000,
+      "context_length": 131072,
+      "architecture": { "output_modalities": ["text"] },
+      "pricing": { "prompt": "0.5", "completion": "1" },
+      "top_provider": { "max_completion_tokens": 8192 }
+    }
+  ]
+}
