@@ -8,7 +8,7 @@ description: >-
 
 # Google Cloud, Cloud SQL Proxy & Firebase CLIs
 
-Cross-harness guide for the `mise`-pinned Google infrastructure CLIs (`http:gcloud`, `cloud-sql-proxy`, `firebase`) instead of stdio `gcloud-mcp` or preview `cloudcli`.
+Cross-harness guide for the `mise`-pinned Google infrastructure CLIs (`gcloud` via `vfox:jdx/vfox-gcloud`, `cloud-sql-proxy`, `firebase`) instead of stdio `gcloud-mcp` or preview `cloudcli`.
 
 ## Safety & Flag Discovery Rules
 
