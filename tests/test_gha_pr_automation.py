@@ -64,18 +64,18 @@ def test_mise_locked_action_shape_and_pins():
 
 def test_only_identical_workflows_converted():
     health = (ROOT / ".github/workflows/health.yml").read_text(encoding="utf-8")
-    assert "$/.github/actions/mise-locked" in health
+    assert "./.github/actions/mise-locked" in health
     assert "jdx/mise-action" not in health
     ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     ci = yaml.safe_load(ci_text)
     bootstrap = ci["jobs"]["bootstrap-convergence"]["steps"]
-    assert any(s.get("uses") == "$/.github/actions/mise-locked" for s in bootstrap), (
+    assert any(s.get("uses") == "./.github/actions/mise-locked" for s in bootstrap), (
         "bootstrap-convergence must use the composite action"
     )
     # lint-and-test (extra `mise deps`) and the leak scan (betterleaks only) keep inline setup.
     assert ci_text.count("jdx/mise-action@") == 2
     lint_uses = [s.get("uses", "") for s in ci["jobs"]["lint-and-test"]["steps"]]
-    assert "$/.github/actions/mise-locked" not in lint_uses
+    assert "./.github/actions/mise-locked" not in lint_uses
 
 
 def test_pr_policy_triggers_jobs_and_permissions():

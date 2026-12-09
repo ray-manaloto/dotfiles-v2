@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise and install locked tools
-        uses: $/.github/actions/mise-locked
+        uses: ./.github/actions/mise-locked  # zizmor: ignore[self-repository] $/ staging copies the whole tree and breaks on dangling apple-bin symlinks (PR #694 run 48208032632)
 
       - name: Run online mise audit check
         run: |
