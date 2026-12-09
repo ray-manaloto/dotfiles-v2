@@ -10100,7 +10100,83 @@ def _report(label: str, errors: list[str], ok_msg: str) -> int:
     return 0
 
 
+REQUEST_INTAKE_STALE_AFTER_S = 90 * 60
+
+
+def request_intake_state_path() -> Path:
+    xdg = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(xdg) / "dotfiles-v2" / "request-intake" / "last-run.json"
+
+
+def check_request_intake(
+    repo_root: Path,
+    state_path: Path | None = None,
+    now_ns: int | None = None,
+) -> tuple[list[str], str]:
+    """Warn-only: report the last intake:reconcile run age and unmatched count.
+
+    The pitchfork cron (docs/request-intake.md) writes the snapshot every
+    30 minutes; three missed runs (>90 minutes old), a missing snapshot, or
+    unmatched requests each produce a WARN line and never a failure.
+    """
+    path = state_path or request_intake_state_path()
+    if state_path is None and os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
+        # Deterministic known-bad fixture: never read a real cron snapshot.
+        path = path.with_name("last-run.canary-absent.json")
+    warnings: list[str] = []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        missing = [
+            f"request-intake: no readable last-run snapshot at {path}; "
+            "run `mise run intake:reconcile --json` (pitchfork daemon "
+            "request-intake-reconcile writes it every 30 minutes)"
+        ]
+        if os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
+            # Canary mode only (cf. roster-state-drift recorded facts): a
+            # warn-only check always exits 0 in production, so the canary
+            # runner needs this flag to prove the warning fires.
+            sys.stderr.write(f"{missing[0]}\n")
+            raise SystemExit(1) from None
+        return (missing, "no snapshot")
+    if not isinstance(payload, dict):
+        return (
+            [f"request-intake: snapshot at {path} is not a JSON object"],
+            "bad snapshot",
+        )
+    stamp_ns = payload.get("timestamp_unix_ns")
+    if not isinstance(stamp_ns, int) or isinstance(stamp_ns, bool):
+        warnings.append("request-intake: snapshot has no timestamp_unix_ns")
+        age_s = None
+    else:
+        age_s = ((now_ns or time.time_ns()) - stamp_ns) / 1_000_000_000
+        if age_s > REQUEST_INTAKE_STALE_AFTER_S:
+            warnings.append(
+                f"request-intake: last reconcile run is {age_s / 60:.0f} minutes old "
+                f"(> {REQUEST_INTAKE_STALE_AFTER_S // 60} minutes; cron missed)"
+            )
+    unmatched = payload.get("unmatched_count")
+    if isinstance(unmatched, int) and unmatched > 0:
+        warnings.append(
+            f"request-intake: {unmatched} unmatched owner request(s) in the last "
+            "reconcile run; run `mise run intake:reconcile` and route them to an "
+            "issue or PLAN_ID (docs/request-intake.md)"
+        )
+    age_text = (
+        "unknown age" if age_s is None else f"last run {age_s / 60:.0f} minutes ago"
+    )
+    if warnings and os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
+        for warning in warnings:
+            sys.stderr.write(f"{warning}\n")
+        raise SystemExit(1)
+    return (
+        warnings,
+        f"{age_text}, {unmatched if isinstance(unmatched, int) else 0} unmatched",
+    )
+
+
 ADVISORY_CHECKS = {
+    "request-intake": check_request_intake,
     "reviewer-plugins-auth": check_reviewer_plugins_auth,
     "main-checkout-plan-pin": check_main_checkout_plan_pin,
     "apt-snapshot-age": check_apt_snapshot_age,

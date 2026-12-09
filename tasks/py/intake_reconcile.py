@@ -61,6 +61,13 @@ _SYNTHETIC_PREFIXES = (
     "[tool_result",
     "result of dev.",
     "tool ran without output",
+    # Agent-to-agent reports injected as user-role messages are not owner
+    # requests (live-run noise, 2026-12-08).
+    "you are a subagent spawned by another session",
+    "you are a subagent spawned",
+    "you are the builder",
+    "lander verified",
+    "subq review of your",
 )
 _IMPERATIVE_VERBS = frozenset(
     {

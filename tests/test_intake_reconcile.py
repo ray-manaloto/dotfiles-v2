@@ -145,12 +145,17 @@ def test_heuristics_skip_synthetic_short_and_marked() -> None:
             msg("ok", 3),
             msg(f"Update docs please {ir.marker_for('a' * 12)}", 4),
             msg(REQUEST_TEXT, 5),
+            msg("You are a subagent spawned by another session. BUILDER task here.", 6),
+            msg(
+                "Lander verified real defects on your PR and asks you to fix them now",
+                7,
+            ),
         ],
         datetime(2026, 12, 8, tzinfo=UTC),
     )
     assert [r["content_hash"] for r in rows] == [ir.content_hash(REQUEST_TEXT)]
-    assert scanned == 5
-    assert skipped == 4
+    assert scanned == 7
+    assert skipped == 6
 
 
 def test_matching_against_issue_plan_and_unmatched(
@@ -243,6 +248,48 @@ def test_request_dispatcher_agent_asset() -> None:
     config = (ROOT / "unix/home/.config/mise/config.toml").read_text(encoding="utf-8")
     assert '"~/.config/opencode/agents/request-dispatcher.md"' in config
     assert 'source = "assets/opencode/agents/request-dispatcher.md"' in config
+
+
+def test_request_intake_doctor_check_warn_only(tmp_path: Path) -> None:
+    doctor_checks = load_module("doctor_checks")
+    state = tmp_path / "last-run.json"
+    now_ns = 1_800_000_000_000_000_000
+
+    warnings, _ = doctor_checks.check_request_intake(ROOT, state, now_ns)
+    assert warnings and "no readable" in warnings[0]
+
+    fresh = now_ns - 10 * 60 * 1_000_000_000
+    state.write_text(
+        json.dumps({"timestamp_unix_ns": fresh, "unmatched_count": 0}),
+        encoding="utf-8",
+    )
+    warnings, msg = doctor_checks.check_request_intake(ROOT, state, now_ns)
+    assert warnings == []
+    assert "10 minutes ago" in msg
+
+    state.write_text(
+        json.dumps(
+            {
+                "timestamp_unix_ns": now_ns - 4 * 3600 * 1_000_000_000,
+                "unmatched_count": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    warnings, _ = doctor_checks.check_request_intake(ROOT, state, now_ns)
+    assert len(warnings) == 2
+    assert "240 minutes old" in warnings[0]
+    assert "2 unmatched" in warnings[1]
+
+
+def test_pitchfork_cron_wiring() -> None:
+    pitchfork = (ROOT / "unix/home/.config/pitchfork/config.toml").read_text(
+        encoding="utf-8"
+    )
+    assert "[daemons.request-intake-reconcile]" in pitchfork
+    assert 'schedule = "0 7,37 * * * *"' in pitchfork
+    assert "intake:reconcile --json" in pitchfork
+    assert "request-intake/last-run.json" in pitchfork
 
 
 def test_both_agentsview_paths_down_never_crashes(token_file: Path) -> None:

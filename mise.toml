@@ -380,6 +380,14 @@ description = "Warn-only: no ROADMAP.md \"Remaining:\" entry names a path or fil
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py roadmap-drift"
 
+# Warn-only like roadmap-drift (always exits 0): reports the last intake:reconcile run age and
+# unmatched count from the XDG state snapshot the pitchfork cron writes (docs/request-intake.md).
+[doctor.checks.request-intake]
+description = "Warn-only: the last request-intake reconciliation run is fresh (<90 minutes) and left no unmatched owner requests"
+timeout = "30s"
+run = "python3 -I -B tasks/py/doctor_checks.py request-intake"
+hint = "Run `mise run intake:reconcile` (the pitchfork daemon request-intake-reconcile writes the snapshot every 30 minutes) and route any unmatched requests to an issue or PLAN_ID. Details: `mise run doctor:explain request-intake`."
+
 # Warn-only like roadmap-drift (always exits 0, so mise hides the WARN lines): `pr:land` prints them before it triggers
 # the next sync, and `mise run sync:all --status` or `mise run doctor:explain lockstep-sync` shows them.
 [doctor.checks.lockstep-sync]
