@@ -587,6 +587,8 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
         ("errors", "nonempty", False, "returned errors", "cannot be proven"),
         # Both signals unavailable at the late re-read: refuse fail-closed.
         ("error", "fail", False, "check unavailable", "also failed"),
+        # Malformed stacks body (JSON null) is not positive absence: refuse fail-closed.
+        ("error", "malformed", False, "check unavailable", "does not prove absence"),
     ],
 )
 def test_native_stack_field_matrix(
@@ -617,6 +619,8 @@ def test_native_stack_field_matrix(
         )
     if stacks == "fail":
         (f.fx / "stacks-fail").write_text("1")
+    elif stacks == "malformed":
+        f.put("stacks.json", None)
     elif stacks == "nonempty":
         f.put("stacks.json", [{"id": 1, "pull_requests": [{"number": 42}]}])
     r = finish(f, *NO_NEW)
@@ -624,6 +628,9 @@ def test_native_stack_field_matrix(
     assert merged(f) == ok
     if stdout_needle:
         assert stdout_needle in r.stdout
+    if gql in ("absent", "error", "errors") and stacks == "empty":
+        # The late positive-absence note is part of the contract, not just the early [U].
+        assert "positive absence" in r.stdout
     if stderr_needle:
         assert stderr_needle in r.stderr
     if gql == "object":

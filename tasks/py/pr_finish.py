@@ -373,6 +373,9 @@ def _stack_evidence(args, repo: str, current: dict):
     as standalone. Belt-and-braces: a non-null REST `stack` value, if GitHub ever exposes
     one again, is also positive membership evidence.
     """
+    if not isinstance(current, dict):
+        say("[U] REST pull object is not a JSON object; stack is unknown")
+        return None
     if current.get("stack") is not None:
         return True
     owner, _, name = repo.partition("/")
@@ -397,6 +400,11 @@ def _stack_evidence(args, repo: str, current: dict):
         )
     except Fail as exc:
         say(f"[U] native-stack check unavailable for PR #{args.pr} ({exc})")
+        return None
+    if not isinstance(data, dict):
+        say(
+            f"[U] GraphQL stack response for PR #{args.pr} is not a JSON object; stack is unknown"
+        )
         return None
     if data.get("errors"):
         say(
@@ -439,12 +447,13 @@ def check_native_stack(args, repo: str, *, late: bool = False) -> dict:
                 f"and the stacks list also failed ({exc}); refusing fail-closed before "
                 "the merge. Retry when GitHub responds."
             ) from None
-        if stacks:
+        if not isinstance(stacks, list) or stacks:
             raise Fail(
                 f"[U] PR #{args.pr}: stack membership is unknown (GraphQL unavailable) "
-                "and the repository has native stacks, so this PR cannot be proven "
-                "standalone; refusing fail-closed before the merge. Retry when the "
-                "GraphQL stack query succeeds."
+                "and the stacks list does not prove absence (empty list required; got "
+                f"{type(stacks).__name__} of length {len(stacks) if isinstance(stacks, list) else 'n/a'}), "
+                "so this PR cannot be proven standalone; refusing fail-closed before "
+                "the merge. Retry when the GraphQL stack query succeeds."
             )
         say(
             f"[U] PR #{args.pr}: GraphQL stack unknown, but GET /repos/{repo}/stacks "
