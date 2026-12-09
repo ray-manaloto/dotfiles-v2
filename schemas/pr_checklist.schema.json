@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/pr_checklist.schema.json",
+  "title": "PrChecklistReport",
+  "description": "The parsed PR checklist from a PWF plan file, validated by tasks/py/pr_checklist.py against templates/pr-checklist.md. One item per template id, grouped by phase heading; done needs ref-style evidence, n-a needs a reason.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "plan_path", "strict", "items", "errors"],
+  "properties": {
+    "schema": {
+      "const": "dotfiles-v2/pr-checklist/1",
+      "description": "Report schema identifier."
+    },
+    "plan_path": {
+      "type": "string",
+      "description": "Path of the validated plan file as given on the command line.",
+      "minLength": 1
+    },
+    "strict": {
+      "type": "boolean",
+      "description": "When true, pending items are validation errors."
+    },
+    "items": {
+      "type": "array",
+      "description": "Checklist items parsed from the plan checklist section, in file order.",
+      "items": {
+        "$ref": "#/$defs/PrChecklistItem"
+      }
+    },
+    "errors": {
+      "type": "array",
+      "description": "Validation errors; empty means the checklist is valid. Missing template ids, missing phases, bad statuses, done items without ref-style evidence, n-a items without a reason, duplicates and wrong-phase items all land here.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "$defs": {
+    "PrChecklistStatus": {
+      "type": "string",
+      "description": "Item status: pending (not yet done), done (evidence required), n-a (reason required).",
+      "enum": ["pending", "done", "n-a"]
+    },
+    "PrChecklistItem": {
+      "type": "object",
+      "description": "One checklist line: `- [ ] `ID` description — status: X; evidence: Y; reason: Z` under a phase heading.",
+      "additionalProperties": false,
+      "required": ["id", "phase", "description", "status", "evidence", "reason"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Template item id (for example PW4, DW11, PROTO40).",
+          "pattern": "^[A-Z][A-Z0-9]+$"
+        },
+        "phase": {
+          "type": "string",
+          "description": "Phase heading the item sits under (Pre-work, Work, Pre-ship, Ship, Merge-land, Post, Continuous).",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string",
+          "description": "Item description text from the plan line.",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/PrChecklistStatus"
+        },
+        "evidence": {
+          "type": "string",
+          "description": "Evidence field: command run, artifact path or receipt ref. Required (ref-style) when status is done.",
+          "default": ""
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why-not-applicable reason. Required when status is n-a.",
+          "default": ""
+        }
+      }
+    }
+  }
+}
