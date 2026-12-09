@@ -179,17 +179,22 @@ def main() -> int:
         progress = (plan_dir / "progress.md").read_text(encoding="utf-8")
         if progress.count(MERGE_SHA) != 1:
             return fail("the landing line was not appended exactly once", first)
+        attestation = plan_dir / ".attestation"
+        digest = hashlib.sha256(plan_file.read_bytes()).hexdigest()
+        if attestation.read_text(encoding="utf-8").strip() != digest:
+            return fail("the first run did not re-attest the closed plan", first)
         snapshot = {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
+        mtimes = {
+            p.name: p.stat().st_mtime_ns for p in plan_dir.iterdir() if p.is_file()
+        }
 
         # Stale-only repair: after the close every phase is complete, so this run takes
         # changed=False, stale=True and must repair the attestation without touching the plan.
-        attestation = plan_dir / ".attestation"
         attestation.write_text("0" * 64 + "\n", encoding="utf-8")
         os.utime(attestation, ns=(1, 1))
         stale = run_helper(root, scripts)
         if stale.returncode != 0:
             return fail("plan_close failed repairing a stale attestation", stale)
-        digest = hashlib.sha256(plan_file.read_bytes()).hexdigest()
         if attestation.read_text(encoding="utf-8").strip() != digest:
             return fail("the stale-only attestation was not repaired", stale)
         after_stale = {
@@ -199,6 +204,9 @@ def main() -> int:
             return fail("stale repair rewrote the already-closed plan", stale)
         if snapshot["progress.md"] != after_stale["progress.md"]:
             return fail("stale repair rewrote progress.md", stale)
+        for name in ("task_plan.md", "progress.md"):
+            if (plan_dir / name).stat().st_mtime_ns != mtimes[name]:
+                return fail(f"stale repair rewrote {name} with identical bytes", stale)
 
         third = run_helper(root, scripts)
         if third.returncode != 0:
@@ -207,6 +215,9 @@ def main() -> int:
             p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()
         }:
             return fail("a further run changed the closed plan", third)
+        for name, mtime in mtimes.items():
+            if name != ".attestation" and (plan_dir / name).stat().st_mtime_ns != mtime:
+                return fail(f"a further run rewrote {name} with identical bytes", third)
     say(f"pwf-plan-close: plan_close honors the installed writer at {scripts}")
     return 0
 
