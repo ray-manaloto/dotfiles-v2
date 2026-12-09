@@ -218,6 +218,33 @@ def test_degraded_server_falls_back_to_local_with_named_u_row(
     assert response.unmatched_count == 1
 
 
+def test_request_dispatcher_agent_asset() -> None:
+    import yaml
+
+    asset = ROOT / "unix/home/.config/mise/assets/opencode/agents/request-dispatcher.md"
+    text = asset.read_text(encoding="utf-8")
+    frontmatter, _, body = text.partition("---\n")
+    assert frontmatter == ""
+    head, _, _ = text.split("---", 2)[1].partition("---")
+    meta = yaml.safe_load(head)
+    assert meta["mode"] == "subagent"
+    assert meta["model"] == "opencode/muse-ember-1.1-free#max"
+    assert meta["steps"] == 12
+    permissions = meta["permissions"]
+    assert permissions[0] == {"action": "*", "resource": "*", "effect": "deny"}
+    allowed = {
+        (p["action"], p["resource"]) for p in permissions if p["effect"] == "allow"
+    }
+    assert ("shell", "gh issue list *") in allowed
+    assert ("shell", "gh issue view *") in allowed
+    assert not any(action == "edit" for action, _ in allowed)
+    assert not any(action == "subagent" for action, _ in allowed)
+    assert "REPORT" in body and "never create issues" in body
+    config = (ROOT / "unix/home/.config/mise/config.toml").read_text(encoding="utf-8")
+    assert '"~/.config/opencode/agents/request-dispatcher.md"' in config
+    assert 'source = "assets/opencode/agents/request-dispatcher.md"' in config
+
+
 def test_both_agentsview_paths_down_never_crashes(token_file: Path) -> None:
     runner = FakeRunner(server_ok=False, local_ok=False)
     response = run_reconcile(runner, token_file)
