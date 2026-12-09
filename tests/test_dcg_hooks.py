@@ -159,7 +159,9 @@ def _run_launcher(
 
 @pytest.mark.parametrize("harness", ["claude", "codex"], ids=["claude", "codex"])
 @pytest.mark.parametrize(
-    "script", ["exit 1\n", "exit 0\n"], ids=["guard-crashes", "guard-empty-output"]
+    "script",
+    ["raise SystemExit(1)\n", "pass\n"],
+    ids=["guard-crashes", "guard-empty-output"],
 )
 def test_pwf_guard_launcher_denies_when_guard_fails(
     tmp_path: Path, harness: str, script: str
