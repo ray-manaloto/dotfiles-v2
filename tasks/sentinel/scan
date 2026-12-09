@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Scan every linked dotfiles-v2 worktree for PR-workflow violations (dirty-no-plan, checklist-invalid, receipts-stale, progress-failure-open); dry-run by default, --notify messages the owning OpenCode session once per violation (docs/worktree-sentinel.md)"
+#USAGE flag "--repo <path>" help="Repository whose worktrees to scan (default .)"
+#USAGE flag "--template <path>" help="Checklist template (default <repo>/templates/pr-checklist.md)"
+#USAGE flag "--state <path>" help="Dedupe state file (default XDG state)"
+#USAGE flag "--notify" help="Send one native OpenCode prompt per new violation"
+#USAGE flag "--dry-run" help="Report only (the default; wins over --notify)"
+#USAGE flag "--json" help="Print violations as JSON"
+set -euo pipefail
+
+# Thin facade: all logic is tasks/py/worktree_sentinel.py (docs/worktree-sentinel.md).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+args=(--repo "${usage_repo:-.}")
+if [[ -n ${usage_template:-} ]]; then args+=(--template "${usage_template}"); fi
+if [[ -n ${usage_state:-} ]]; then args+=(--state "${usage_state}"); fi
+[[ ${usage_notify:-false} == "true" ]] && args+=(--notify)
+[[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+exec python3 -I -B "${here}/../py/worktree_sentinel.py" "${args[@]}"
