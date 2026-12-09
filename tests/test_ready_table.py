@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +26,8 @@ spec.loader.exec_module(rt)
 
 NOW = 2_000_000_000 * 1_000_000_000
 HEAD = "a" * 40
+INP = "1" * 40  # a smoke-inputs hash
+INP2 = "2" * 40
 
 
 def doctor(**statuses: str) -> dict:
@@ -50,7 +55,15 @@ def receipt(**kw) -> dict:
 
 
 def smoke_receipt(**kw) -> dict:
-    return receipt(**{"script_head": HEAD, "script_clean": True, **kw})
+    return receipt(
+        **{
+            "script_head": HEAD,
+            "script_clean": True,
+            "inputs_hash": INP,
+            "script_inputs_hash": INP,
+            **kw,
+        }
+    )
 
 
 def test_remote_control_ignores_wrappers_and_other_executables():
@@ -129,6 +142,12 @@ def test_ship_cell_host_and_guest_branches():
     assert rt.ship_cell("project", GOOD, ("ok", ""))["state"] == "ok"
 
 
+def test_reach_hint_names_the_launcher_for_the_target_kind():
+    assert "vm:rc" in rt.reach_cell("vm", [], None)["detail"]
+    assert "container:rc" in rt.reach_cell("project", [], None)["detail"]
+    assert rt.reach_cell("vm", ["vm-claude"], None)["state"] == "ok"
+
+
 def test_reach_cell():
     assert rt.reach_cell("project", ["a"], None)["state"] == "ok"
     assert rt.reach_cell("project", [], None)["state"] == "not_yet"
@@ -141,26 +160,71 @@ def test_reach_cell():
     ("kind", "facts", "rec", "state"),
     [
         ("host", {}, None, "error"),
-        ("host", {"dotfiles_head": HEAD}, None, "missing"),
-        ("vm", {"dotfiles_head": "b" * 40}, receipt(), "stale"),
-        ("container", {"dotfiles_head": HEAD}, smoke_receipt(), "ok"),
-        # The smoke runs the caller's scripts: a receipt is red unless they were the target's commit, unedited.
-        ("container", {"dotfiles_head": HEAD}, receipt(), "stale"),
+        ("host", {"dotfiles_inputs": INP}, None, "error"),
         (
-            "container",
-            {"dotfiles_head": HEAD},
-            smoke_receipt(script_head="c" * 40),
+            "host",
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "error"},
+            smoke_receipt(),
+            "error",
+        ),
+        (
+            "host",
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "yes"},
+            None,
+            "missing",
+        ),
+        (
+            "vm",
+            {"dotfiles_inputs": INP2, "dotfiles_inputs_clean": "yes"},
+            smoke_receipt(),
             "stale",
         ),
         (
             "container",
-            {"dotfiles_head": HEAD},
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "no"},
+            smoke_receipt(),
+            "stale",
+        ),
+        (
+            "container",
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "yes"},
+            smoke_receipt(),
+            "ok",
+        ),
+        # A different whole-repo HEAD no longer matters: only the smoke inputs decide it.
+        (
+            "container",
+            {
+                "dotfiles_inputs": INP,
+                "dotfiles_inputs_clean": "yes",
+                "dotfiles_head": "b" * 40,
+            },
+            smoke_receipt(head="c" * 40, script_head="d" * 40),
+            "ok",
+        ),
+        # A receipt from before input hashing records nothing to compare: rerun.
+        (
+            "container",
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "yes"},
+            receipt(),
+            "stale",
+        ),
+        # The smoke runs the caller's scripts: red unless the caller's inputs were the target's, tasks/cpp unedited.
+        (
+            "container",
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "yes"},
+            smoke_receipt(script_inputs_hash=INP2),
+            "stale",
+        ),
+        (
+            "container",
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "yes"},
             smoke_receipt(script_clean=False),
             "stale",
         ),
         (
             "host",
-            {"dotfiles_head": HEAD},
+            {"dotfiles_inputs": INP, "dotfiles_inputs_clean": "yes"},
             smoke_receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
             "fail",
         ),
@@ -691,8 +755,8 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
 
     def fake_run(argv, stdin=None, timeout=0):
         sent.append(stdin)
-        if stdin and "rev-parse HEAD" in stdin:
-            return 0, HEAD + "\n", ""
+        if stdin and "rev-parse --verify HEAD" in stdin:
+            return 0, f"{HEAD}\n{INP}\nclean\n", ""
         return (
             0,
             "cpp:smoke: PASS reflection\ncpp:smoke: FAIL gcc\ncpp:smoke: NOT READY (failed: gcc)\n",
@@ -711,6 +775,8 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
     assert stored["head"] == HEAD and stored["ready"] is False
     # The caller's scripts are recorded apart from the target's head.
     assert re.fullmatch("[0-9a-f]{40}", stored["script_head"])
+    assert stored["inputs_hash"] == INP
+    assert re.fullmatch("[0-9a-f]{40}", stored["script_inputs_hash"])
     assert isinstance(stored["script_clean"], bool)
     assert stored["steps"] == [
         {"id": "reflection", "passed": True},
@@ -718,6 +784,14 @@ def test_refresh_smoke_stores_a_receipt_for_a_host(monkeypatch, tmp_path):
     ]
     # The task text itself travels to the target, so it needs no checkout that already has it.
     assert any(x and "cpp:smoke" in x and "CPP_SMOKE_REFLECTION" in x for x in sent)
+
+    # A target checkout with uncommitted smoke-input edits refuses to refresh before running smoke.
+    monkeypatch.setattr(
+        rt,
+        "run",
+        lambda *_a, **_kw: (0, f"{HEAD}\n{INP}\ndirty\n", ""),
+    )
+    assert rt.cmd_refresh(args) == 2
 
 
 def test_repo_policy_exempts_the_minimal_pc_host(monkeypatch, capsys):
@@ -803,3 +877,515 @@ def test_refresh_smoke_refuses_the_held_mac_container(monkeypatch, capsys):
 
     assert rt.cmd_refresh(args) == 2
     assert "held" in capsys.readouterr().err
+
+
+def _git_repo(tmp_path: Path, **edits: str) -> Path:
+    repo = tmp_path / "repo"
+    for path in rt.INPUT_PATHS:
+        if path == "unix/home/.config/mise/conf.d":
+            continue  # exercise missing conf.d first; test adds a fragment below
+        target = repo / path
+        if path == "tasks/cpp":
+            target = target / "smoke"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"{path}\n")
+    for path, text in edits.items():
+        (repo / path).write_text(text)
+    for cmd in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.email=a@b", "-c", "user.name=t", "commit", "-qm", "x"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    return repo
+
+
+def test_inputs_hash_python_and_shell_forms_agree_and_ignore_unrelated_commits(
+    tmp_path,
+):
+    repo = _git_repo(tmp_path)
+    py = rt.caller_inputs_hash(repo)
+    sh = subprocess.run(
+        ["bash", "-c", rt.INPUTS_SH],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert py == sh and re.fullmatch("[0-9a-f]{40}", py)
+    # A merge that touches none of the inputs keeps the hash; touching one changes it.
+    (repo / "README.md").write_text("unrelated\n")
+    (repo / "tasks/cpp/smoke").write_text("edited\n")
+    for cmd in (["add", "README.md"],):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "docs",
+        ],
+        check=True,
+    )
+    assert rt.caller_inputs_hash(repo) == py
+    subprocess.run(["git", "-C", str(repo), "add", "tasks/cpp/smoke"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "smoke",
+        ],
+        check=True,
+    )
+    after_smoke = rt.caller_inputs_hash(repo)
+    assert after_smoke != py
+    # Adding a mise conf.d fragment also updates both Python and shell hashes.
+    frag = repo / "unix/home/.config/mise/conf.d/cpp/mise.toml"
+    frag.parent.mkdir(parents=True, exist_ok=True)
+    frag.write_text("[tools]\n")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "unix/home/.config/mise/conf.d"], check=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "confd",
+        ],
+        check=True,
+    )
+    after_confd = rt.caller_inputs_hash(repo)
+    sh2 = subprocess.run(
+        ["bash", "-c", rt.INPUTS_SH],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert after_confd == sh2 and after_confd != after_smoke
+    # Changing docker/ubuntu/Dockerfile also changes the hash so rebuilt ctr-pc images re-smoke.
+    (repo / "docker/ubuntu/Dockerfile").write_text("FROM ubuntu:26.10\n")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "docker/ubuntu/Dockerfile"], check=True
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=a@b",
+            "-c",
+            "user.name=t",
+            "-C",
+            str(repo),
+            "commit",
+            "-qm",
+            "dockerfile",
+        ],
+        check=True,
+    )
+    assert rt.caller_inputs_hash(repo) != after_confd
+
+
+def test_caller_scripts_treats_untracked_inputs_as_dirty_even_with_git_config_no(
+    tmp_path,
+):
+    repo = _git_repo(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "status.showUntrackedFiles", "no"],
+        check=True,
+    )
+    assert rt.caller_scripts(repo)[1] is True
+    (repo / "tasks/cpp/untracked").write_text("local only\n")
+    assert rt.caller_scripts(repo)[1] is False
+
+
+def _refresh_if_changed(
+    monkeypatch, tmp_path, stored, target_inputs, caller, target_clean=True
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.time, "time_ns", lambda: NOW)
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "caller_scripts", lambda root: (HEAD, True, caller))
+    monkeypatch.setattr(
+        rt, "target_head_and_inputs", lambda *a: (HEAD, target_inputs, target_clean)
+    )
+    if stored is not None:
+        rt.write_json(rt.state_dir() / "receipts" / "vm.json", stored)
+    refreshed = []
+    monkeypatch.setattr(
+        rt, "refresh_locked", lambda args: refreshed.append(args.refresh) or 0
+    )
+    args = SimpleNamespace(refresh_if_changed="vm", root=str(ROOT), refresh="")
+    return rt.cmd_refresh_if_changed(args), refreshed
+
+
+@pytest.mark.parametrize(
+    ("stored", "target", "caller", "refreshes"),
+    [
+        (smoke_receipt(), INP, INP, False),  # nothing the smoke depends on changed
+        (None, INP, INP, True),  # never refreshed
+        (
+            smoke_receipt(),
+            INP2,
+            INP2,
+            True,
+        ),  # a pin or smoke script changed on the target
+        (smoke_receipt(inputs_hash=INP2, script_inputs_hash=INP2), INP, INP, True),
+        # A checkout whose inputs are not the target's cannot produce a receipt that counts: skip, never loop.
+        (smoke_receipt(), INP, INP2, False),
+        (smoke_receipt(script_clean=False), INP, INP, True),
+        (
+            smoke_receipt(ready=False, steps=[{"id": "gcc", "passed": False}]),
+            INP,
+            INP,
+            True,
+        ),
+        (receipt(), INP, INP, True),  # a pre-hash receipt
+        # past max_receipt_age_hours or dated in the future or missing steps -> refreshes to match cpp_cell
+        (smoke_receipt(timestamp_unix_ns=1), INP, INP, True),
+        (smoke_receipt(timestamp_unix_ns=NOW + 120 * 10**9), INP, INP, True),
+        (smoke_receipt(steps=[]), INP, INP, True),
+    ],
+)
+def test_refresh_if_changed_only_runs_when_the_input_hash_changed(
+    monkeypatch, tmp_path, stored, target, caller, refreshes
+):
+    rc, refreshed = _refresh_if_changed(monkeypatch, tmp_path, stored, target, caller)
+    assert rc == 0
+    assert refreshed == (["vm"] if refreshes else [])
+
+
+def test_refresh_if_changed_leaves_held_and_non_smoke_targets_alone(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({"vm": "maintenance"}, ""))
+    monkeypatch.setattr(
+        rt,
+        "target_head_and_inputs",
+        lambda *a: pytest.fail("must not touch a held target"),
+    )
+    args = SimpleNamespace(refresh_if_changed="vm", root=str(ROOT), refresh="")
+    assert rt.cmd_refresh_if_changed(args) == 0
+    assert "held" in capsys.readouterr().out
+    args.refresh_if_changed = "proj-x"
+    assert rt.cmd_refresh_if_changed(args) == 64
+
+
+def test_refresh_if_changed_skips_when_target_smoke_inputs_are_dirty(
+    monkeypatch, tmp_path, capsys
+):
+    rc, refreshed = _refresh_if_changed(
+        monkeypatch, tmp_path, smoke_receipt(), INP, INP, target_clean=False
+    )
+    assert rc == 0
+    assert refreshed == []
+    assert "local edits" in capsys.readouterr().out
+
+
+def test_run_kills_child_process_group_on_sigterm_and_works_in_threads(tmp_path):
+    import os
+    import signal
+    import threading
+    import time
+
+    # Worker threads (used by cmd_table's ThreadPoolExecutor) must not touch signal handlers.
+    thread_rc: list[int] = []
+    t = threading.Thread(target=lambda: thread_rc.append(rt.run(["true"])[0]))
+    t.start()
+    t.join(timeout=5)
+    assert thread_rc == [0]
+
+    # On the main thread, SIGTERM during run() kills the new-session child process group before exiting 143.
+    pid_file = tmp_path / "child.pid"
+    ready = tmp_path / "child.ready"
+    prev = signal.getsignal(signal.SIGTERM)
+    main_tid = threading.get_ident()
+    timer: threading.Timer | None = None
+    child_pid: int | None = None
+    try:
+        # Isolate from earlier tests in the same xdist worker that mutate process SIGTERM.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+        def _send_term() -> None:
+            deadline = time.monotonic() + 5.0
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            signal.pthread_kill(main_tid, signal.SIGTERM)
+
+        timer = threading.Timer(0.05, _send_term)
+        timer.start()
+        with pytest.raises(SystemExit) as exc:
+            rt.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, pathlib, signal, sys, time; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+                    "pathlib.Path(sys.argv[2]).touch(); time.sleep(60)",
+                    str(pid_file),
+                    str(ready),
+                ]
+            )
+        assert exc.value.code == 143
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+        child_pid = int(pid_file.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.killpg(child_pid, 0)
+    finally:
+        if timer is not None:
+            timer.join(timeout=5)
+        if child_pid is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(child_pid, signal.SIGKILL)
+        signal.signal(signal.SIGTERM, prev)
+
+
+def test_probe_script_fails_closed_when_doctor_dir_has_no_git_head(tmp_path):
+    not_a_repo = tmp_path / "plain dir"
+    not_a_repo.mkdir()
+    script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={shlex.quote(str(not_a_repo))}\n"
+        + rt.PROBE_SCRIPT
+    )
+    res = subprocess.run(
+        ["bash", "-s"], input=script, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0
+    assert "@@DOCTOR@@" in res.stdout
+    facts, _, _ = rt.parse_probe(res.stdout)
+    assert facts.get("doctor_dir") != "missing"
+    assert facts.get("dotfiles_head", "") == ""
+    assert facts.get("dotfiles_inputs", "") == ""
+    assert facts.get("dotfiles_inputs_clean", "") == ""
+    cell = rt.cpp_cell("host", facts, None, NOW, 24)
+    assert cell["state"] == "error"
+
+    repo = _git_repo(tmp_path / "clean")
+    clean_script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={shlex.quote(str(repo))}\n"
+        + rt.PROBE_SCRIPT
+    )
+    clean_res = subprocess.run(
+        ["bash", "-s"], input=clean_script, capture_output=True, text=True, check=False
+    )
+    assert clean_res.returncode == 0
+    clean_facts, _, _ = rt.parse_probe(clean_res.stdout)
+    assert clean_facts["dotfiles_inputs_clean"] == "yes"
+    (repo / "docker/ubuntu/Dockerfile").write_text("edited locally\n")
+    dirty_res = subprocess.run(
+        ["bash", "-s"], input=clean_script, capture_output=True, text=True, check=False
+    )
+    assert dirty_res.returncode == 0
+    dirty_facts, _, _ = rt.parse_probe(dirty_res.stdout)
+    assert dirty_facts["dotfiles_inputs_clean"] == "no"
+    stale_cell = rt.cpp_cell(
+        "host",
+        dirty_facts,
+        smoke_receipt(
+            inputs_hash=dirty_facts["dotfiles_inputs"],
+            script_inputs_hash=dirty_facts["dotfiles_inputs"],
+        ),
+        NOW,
+        24,
+    )
+    assert stale_cell["state"] == "stale"
+    # target_head_and_inputs also distinguishes non-git, clean, and dirty target checkouts.
+    assert rt.target_head_and_inputs("mac", not_a_repo, ["bash", "-s"]) == (
+        "",
+        "",
+        False,
+    )
+    head, inp, clean = rt.target_head_and_inputs("mac", repo, ["bash", "-s"])
+    assert head and inp == dirty_facts["dotfiles_inputs"] and clean is False
+    (repo / "docker/ubuntu/Dockerfile").write_text("docker/ubuntu/Dockerfile\n")
+    head2, inp2, clean2 = rt.target_head_and_inputs("mac", repo, ["bash", "-s"])
+    assert head2 == head and inp2 == inp and clean2 is True
+
+
+def test_probe_script_and_target_inputs_reject_enclosing_repo_but_accept_worktree(
+    tmp_path,
+):
+    repo = _git_repo(tmp_path / "main-repo")
+    nested = repo / "nested-plain"
+    nested.mkdir()
+    nested_script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={shlex.quote(str(nested))}\n"
+        + rt.PROBE_SCRIPT
+    )
+    res = subprocess.run(
+        ["bash", "-s"], input=nested_script, capture_output=True, text=True, check=False
+    )
+    assert res.returncode == 0
+    facts, _, _ = rt.parse_probe(res.stdout)
+    assert facts.get("doctor_dir") != "missing"
+    assert facts.get("dotfiles_head", "") == ""
+    assert facts.get("dotfiles_inputs", "") == ""
+    assert rt.cpp_cell("host", facts, None, NOW, 24)["state"] == "error"
+    assert rt.target_head_and_inputs("mac", nested, ["bash", "-s"]) == ("", "", False)
+
+    wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wt-probe", str(wt)],
+        check=True,
+    )
+    wt_script = (
+        f"GH_MODE=host\nPS_MODE=0\nARGV_PY=''\nDOCTOR_DIR={shlex.quote(str(wt))}\n"
+        + rt.PROBE_SCRIPT
+    )
+    wt_res = subprocess.run(
+        ["bash", "-s"], input=wt_script, capture_output=True, text=True, check=False
+    )
+    assert wt_res.returncode == 0
+    wt_facts, _, _ = rt.parse_probe(wt_res.stdout)
+    assert rt.HEX40.match(wt_facts.get("dotfiles_inputs", ""))
+    assert wt_facts.get("dotfiles_inputs_clean") == "yes"
+    wt_head, wt_inp, wt_clean = rt.target_head_and_inputs("mac", wt, ["bash", "-s"])
+    assert wt_head and wt_inp == wt_facts["dotfiles_inputs"] and wt_clean is True
+
+
+def test_main_rejects_conflicting_refresh_and_refresh_if_changed():
+    with pytest.raises(SystemExit) as exc:
+        rt.main(["table", "--refresh", "vm", "--refresh-if-changed", "mac"])
+    assert exc.value.code == 2
+
+
+def test_cmd_refresh_smoke_marks_script_dirty_when_caller_changes_during_read(
+    monkeypatch, tmp_path
+):
+    root = tmp_path / "repo"
+    (root / "tasks/cpp").mkdir(parents=True)
+    (root / "tasks/cpp/reflection").write_text("echo refl\n")
+    (root / "tasks/cpp/smoke").write_text("echo smoke\n")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: (HEAD, INP, True))
+    calls = iter([(HEAD, True, INP), (HEAD, False, INP)])
+    monkeypatch.setattr(rt, "caller_scripts", lambda _root: next(calls))
+    monkeypatch.setattr(
+        rt,
+        "run",
+        lambda *_a, **_kw: (0, "cpp:smoke: PASS clang\ncpp:smoke: READY\n", ""),
+    )
+    rc = rt.cmd_refresh_smoke("mac", root)
+    assert rc == 0
+    stored = json.loads(
+        (tmp_path / "state/dotfiles-v2/ready-table/receipts/mac.json").read_text()
+    )
+    assert stored["script_clean"] is False
+
+
+def test_smoke_script_wraps_execution_in_timeout_when_available(tmp_path):
+    import os
+
+    root = tmp_path / "root"
+    (root / "tasks/cpp").mkdir(parents=True)
+    (root / "tasks/cpp/reflection").write_text("echo r\n")
+    (root / "tasks/cpp/smoke").write_text("echo s\n")
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    seen = tmp_path / "timeout-args"
+    timeout_bin = fake / "timeout"
+    timeout_bin.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" > "{seen}"\nexit 42\n')
+    timeout_bin.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["bash", "-c", rt.smoke_script(root)],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 42
+    recorded = seen.read_text().strip()
+    assert recorded.startswith("-k 5 840 bash ") and recorded.endswith("/smoke")
+
+
+def test_cmd_refresh_smoke_discards_receipt_when_target_changes_or_dirties_during_run(
+    monkeypatch, tmp_path, capsys
+):
+    repo = _git_repo(tmp_path / "t", **{"tasks/cpp/reflection": "echo refl\n"})
+    pre_head, pre_clean, pre_inputs = rt.caller_scripts(repo)
+    assert pre_clean and rt.HEX40.match(pre_head) and rt.HEX40.match(pre_inputs)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    receipt_path = tmp_path / "state/dotfiles-v2/ready-table/receipts/mac.json"
+    sentinel = '{"sentinel": true}\n'
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    receipt_path.write_text(sentinel)
+
+    other_head = "b" * 40 if pre_head != "b" * 40 else "c" * 40
+    other_inputs = INP2 if pre_inputs != INP2 else INP
+    cases = [
+        ((0, f"{pre_head}\n{other_inputs}\nclean\n", ""), "changed or became dirty"),
+        ((0, f"{pre_head}\n{pre_inputs}\ndirty\n", ""), "changed or became dirty"),
+        ((0, f"{other_head}\n{pre_inputs}\nclean\n", ""), "changed or became dirty"),
+        ((1, "", "ssh closed"), "cannot read the post-smoke HEAD"),
+    ]
+    for post_probe, expected_msg in cases:
+        responses = iter(
+            [
+                (0, f"{pre_head}\n{pre_inputs}\nclean\n", ""),
+                (0, "cpp:smoke: PASS clang\ncpp:smoke: READY\n", ""),
+                post_probe,
+            ]
+        )
+        monkeypatch.setattr(rt, "run", lambda *_a, _it=responses, **_kw: next(_it))
+        assert rt.cmd_refresh_smoke("mac", repo) == 2
+        assert expected_msg in capsys.readouterr().err
+        assert receipt_path.read_text() == sentinel
+
+
+def test_cmd_refresh_smoke_refuses_unreadable_caller_head_before_running_smoke(
+    monkeypatch, tmp_path, capsys
+):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(rt.ls, "held_targets", lambda: ({}, ""))
+    monkeypatch.setattr(rt, "target_head_and_inputs", lambda *_a: (HEAD, INP, True))
+    called: list[object] = []
+    monkeypatch.setattr(
+        rt, "run", lambda *a, **kw: called.append((a, kw)) or (0, "", "")
+    )
+    assert rt.cmd_refresh_smoke("mac", plain) == 2
+    assert called == []
+    assert "cannot read the caller HEAD" in capsys.readouterr().err
+
+    repo = _git_repo(tmp_path / "enclosing")
+    nested = repo / "nested-subdir"
+    nested.mkdir()
+    assert rt.caller_scripts(nested) == ("", False, "")
+    wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-q", "-b", "wt-caller", str(wt)],
+        check=True,
+    )
+    wt_head, wt_clean, wt_inputs = rt.caller_scripts(wt)
+    assert wt_clean and rt.HEX40.match(wt_head) and rt.HEX40.match(wt_inputs)
+
+    for bad_root in (plain, nested):
+        args = SimpleNamespace(refresh_if_changed="mac", root=str(bad_root), refresh="")
+        assert rt.cmd_refresh_if_changed(args) == 2
+        assert "cannot read the caller HEAD" in capsys.readouterr().err

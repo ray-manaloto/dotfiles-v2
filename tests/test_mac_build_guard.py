@@ -316,6 +316,123 @@ def test_signal_killed_build_child_reports_128_plus_signal(tmp_path: Path) -> No
         assert proc.returncode == 128 + signal.SIGKILL, err
 
 
+def test_signal_during_spawn_is_caught_and_reaps_child(tmp_path: Path) -> None:
+    """A signal arriving during/right around Popen must never leak an unowned child or die with -SIGTERM."""
+    stub = tmp_path / "free-gib"
+    _write_free_gib(stub, "100")
+    pgid_file = tmp_path / "spawned.pgid"
+    script = (
+        "import os, signal, subprocess, sys\n"
+        f"import importlib.util\n"
+        f"spec = importlib.util.spec_from_file_location('g', {str(GUARD)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "real_popen = mod.subprocess.Popen\n"
+        "def spawn_then_signal(*args, **kwargs):\n"
+        "    child = real_popen(*args, **kwargs)\n"
+        f"    open({str(pgid_file)!r}, 'w').write(str(child.pid))\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return child\n"
+        "mod.subprocess.Popen = spawn_then_signal\n"
+        "rc = mod.run(['sh', '-c', 'sleep 30'], interval=0.2, grace=1.0)\n"
+        "sys.exit(rc)\n"
+    )
+    env = {
+        **os.environ,
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(stub),
+    }
+    err_file = tmp_path / "guard.err"
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        with err_file.open("w", encoding="utf-8") as err_handle:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", script],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=err_handle,
+            )
+            rc = proc.wait(timeout=15)
+        err = err_file.read_text(encoding="utf-8")
+        assert rc == 128 + signal.SIGTERM, err
+        assert "Traceback" not in err, err
+        assert pgid_file.exists()
+        pgid = int(pgid_file.read_text(encoding="utf-8").strip())
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                break
+            assert time.monotonic() < deadline, (
+                f"process group {pgid} survived teardown"
+            )
+            time.sleep(0.05)
+    finally:
+        if pgid_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                pgid = int(pgid_file.read_text(encoding="utf-8").strip())
+                if pgid > 0 and pgid != os.getpgrp():
+                    os.killpg(pgid, signal.SIGKILL)
+        if proc is not None and proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+
+
+def test_late_second_signal_during_exit_never_kills_guard(tmp_path: Path) -> None:
+    """A late second signal during interpreter exit must not restore default_int_handler and kill with -SIGINT."""
+    stub = tmp_path / "free-gib"
+    _write_free_gib(stub, "100")
+    beat = tmp_path / "beat"
+    pgid_file = tmp_path / "build.pgid"
+    body = _heartbeat_body(beat, pgid_file)
+    script = (
+        "import atexit, os, runpy, signal, sys\n"
+        "atexit.register(lambda: os.kill(os.getpid(), signal.SIGINT))\n"
+        f"sys.argv = [{str(GUARD)!r}, '--interval', '0.2', '--', 'sh', '-c', {body!r}]\n"
+        f"runpy.run_path({str(GUARD)!r}, run_name='__main__')\n"
+    )
+    env = {
+        **os.environ,
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(stub),
+    }
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", script],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while (
+            not (beat.exists() and pgid_file.exists()) and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        assert beat.exists(), "build never started"
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=60)
+        assert proc.returncode == 128 + signal.SIGTERM, err
+        assert "Traceback" not in err, err
+        size = beat.stat().st_size
+        time.sleep(0.5)
+        assert beat.stat().st_size == size
+    finally:
+        if pgid_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                pgid = int(pgid_file.read_text(encoding="utf-8").strip())
+                if pgid > 0 and pgid != os.getpgrp():
+                    os.killpg(pgid, signal.SIGKILL)
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+
+
 def test_cpp_cert_guard_block_runs_under_bash_32(tmp_path: Path) -> None:
     """Verify the mac_build_guard block in tasks/cpp/cert runs cleanly under bash 3.2 `set -u`."""
     cert = (REPO_ROOT / "tasks/cpp/cert").read_text(encoding="utf-8")
@@ -384,3 +501,75 @@ def test_doctor_check_rejects_narrowed_cpp_cert_condition(tmp_path: Path) -> Non
     )
     errs = dc.check_mac_build_disk_guard(tmp_path)
     assert any("Darwin non-ssh label==local" in err for err in errs), errs
+
+
+def test_imported_main_and_run_restore_mask_and_drop_cleanup_signal(
+    tmp_path: Path,
+) -> None:
+    """Imported main()/run() must restore signal mask & handlers and discard cleanup-window signals."""
+    stub = tmp_path / "free-gib"
+    _write_free_gib(stub, "100")
+    script = (
+        "import importlib.util, os, signal\n"
+        f"spec = importlib.util.spec_from_file_location('g', {str(GUARD)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)\n"
+        "seen = []\n"
+        "sentinels = {s: (lambda signum, _f, _s=s: seen.append((_s, signum))) for s in sigs}\n"
+        "for s, h in sentinels.items():\n"
+        "    signal.signal(s, h)\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)\n"
+        "rc_main = mod.main(['--interval', '0.2', '--', 'true'])\n"
+        "assert rc_main == 0, rc_main\n"
+        "for s, h in sentinels.items():\n"
+        "    assert signal.getsignal(s) is h, (s, signal.getsignal(s))\n"
+        "blocked = signal.pthread_sigmask(signal.SIG_BLOCK, set()) & set(sigs)\n"
+        "assert not blocked, f'leaked blocked signals after main: {blocked}'\n"
+        "calls = [0]\n"
+        "injected = [False]\n"
+        "orig_sleep = mod.time.sleep\n"
+        "def sleep_hook(secs):\n"
+        "    if secs == 0 and calls[0] >= 2 and not injected[0]:\n"
+        "        injected[0] = True\n"
+        "        os.kill(os.getpid(), signal.SIGINT)\n"
+        "    return orig_sleep(secs)\n"
+        "def reader():\n"
+        "    calls[0] += 1\n"
+        "    if calls[0] == 2:\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return 100 * mod.GIB\n"
+        "mod.time.sleep = sleep_hook\n"
+        "try:\n"
+        "    rc_run = mod.run(['sleep', '30'], interval=0.05, grace=0.2, reader=reader, restore_signals=True)\n"
+        "finally:\n"
+        "    mod.time.sleep = orig_sleep\n"
+        "assert rc_run == 128 + signal.SIGTERM, rc_run\n"
+        "assert injected[0] is True, 'finally time.sleep(0) hook did not run'\n"
+        "assert seen == [], f'caller handler fired for discarded cleanup signal: {seen}'\n"
+        "for s, h in sentinels.items():\n"
+        "    assert signal.getsignal(s) is h, (s, signal.getsignal(s))\n"
+        "blocked2 = signal.pthread_sigmask(signal.SIG_BLOCK, set()) & set(sigs)\n"
+        "assert not blocked2, f'leaked blocked signals after run: {blocked2}'\n"
+        "rc_cli = mod.main(['--interval', '0.2', '--', 'true'], restore_signals=False)\n"
+        "assert rc_cli == 0, rc_cli\n"
+        "for s in sigs:\n"
+        "    assert signal.getsignal(s) is signal.SIG_IGN, (s, signal.getsignal(s))\n"
+        "blocked3 = signal.pthread_sigmask(signal.SIG_BLOCK, set()) & set(sigs)\n"
+        "assert not blocked3, f'leaked blocked signals after restore_signals=False: {blocked3}'\n"
+    )
+    env = {
+        **os.environ,
+        "DOTFILES_GATE_TEST_HOOKS": "1",
+        "DOTFILES_MAC_BUILD_FREE_GIB_FILE": str(stub),
+    }
+    res = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, (
+        f"rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}"
+    )

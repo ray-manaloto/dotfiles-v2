@@ -4,6 +4,8 @@ description: >-
   Use when retrieving up-to-date library, framework, SDK, and CLI documentation
   via the pinned `ctx7` CLI and `llms.txt` instead of Context7 MCP servers or
   stale training memory.
+metadata:
+  upstream-kind: original
 ---
 
 # Documentation Lookup (`ctx7` CLI)

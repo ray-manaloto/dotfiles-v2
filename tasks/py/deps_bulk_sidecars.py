@@ -1146,13 +1146,24 @@ def prune_obsolete_sidecars(
 def discard_staged_sidecars(
     target_config: Path,
     owned_directories: list[tuple],
-) -> None:
-    """Remove only caller-owned new graphs after restoring the old lock bytes."""
+    *,
+    keep_referenced: bool = False,
+) -> list[tuple]:
+    """Remove only caller-owned new graphs after restoring the old lock bytes.
+
+    With ``keep_referenced``, a graph that a live lock still names is kept and
+    returned instead of raising: the rollback restored a snapshot that already
+    uses it, or had to preserve the lock that does.
+    """
     referenced = {ref["path"] for ref in _lock_refs(target_config)}
+    kept: list[tuple] = []
     for item in reversed(owned_directories):
         directory, device, inode = item[:3]
         expected_manifest = item[3] if len(item) > 3 else None
         if directory in referenced:
+            if keep_referenced:
+                kept.append(item)
+                continue
             raise ValueError(
                 f"cannot discard sidecar still referenced by a published lock: {directory}"
             )
@@ -1172,3 +1183,5 @@ def discard_staged_sidecars(
                 )
         except FileNotFoundError:
             continue
+    kept.reverse()
+    return kept

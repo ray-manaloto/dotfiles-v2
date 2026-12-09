@@ -787,6 +787,22 @@ check_mac_host() {
 	fi
 }
 
+format_pc_doctor_failure() {
+	local out="$1"
+	[[ -n ${out} ]] || return 0
+	printf '%s\n' "${out}" | awk '
+		{ lines[NR] = $0 }
+		END {
+			start = (NR > 12 ? NR - 11 : 1)
+			for (i = 1; i <= NR; i++) {
+				if (i >= start || lines[i] ~ /^[[:space:]]*(FAIL|ERROR)([[:space:]]|:)/) {
+					printf "        %s\n", lines[i]
+				}
+			}
+		}
+	'
+}
+
 check_pc_host() {
 	local have out ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 	if ! ssh "${ssh_opts[@]}" -- "${host}" true </dev/null >/dev/null 2>&1; then
@@ -799,8 +815,8 @@ check_pc_host() {
 	if out="$(mise run pc:doctor --host "${host}" </dev/null 2>&1)"; then
 		pass_row "pc-host" "pc:doctor passed (bootstrap drift, runtime guards, Option A config)"
 	else
-		fail_row "pc-host" "pc:doctor failed; last lines follow"
-		printf '%s\n' "${out}" | tail -n 12 | sed 's/^/        /'
+		fail_row "pc-host" "pc:doctor failed; failure and trailing lines follow"
+		format_pc_doctor_failure "${out}"
 	fi
 	if out="$(ssh "${ssh_opts[@]}" -- "${host}" /bin/bash -s <"$(dirname "${BASH_SOURCE[0]}")/../pc/host-verify" 2>&1)"; then
 		pass_row "pc-host" "dotfiles and global tools: every declared dotfile is applied, no global tool missing"

@@ -6,6 +6,8 @@ description: >-
   something known to be agy-only, or when you need brain artifacts
   (implementation plans, walkthroughs, learning proposals) or a conversation
   not yet synced: search ~/.gemini/antigravity-cli directly on disk.
+metadata:
+  upstream-kind: original
 ---
 
 # agy history fallback
