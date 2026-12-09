@@ -2,6 +2,6 @@
   "name": "mise-npm-install",
   "private": true,
   "dependencies": {
-    "@vercel/board": "0.60.0"
+    "zcode-app-cli": "4.1.2-52"
   }
 }
