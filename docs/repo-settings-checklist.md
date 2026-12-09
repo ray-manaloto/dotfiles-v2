@@ -27,11 +27,11 @@ lands with the project-template work, not here.
 |---|---|---|---|---|
 | 1.1 | Secret scanning = enabled (6 public) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -f 'security_and_analysis[secret_scanning][status]=enabled'` | audit.md:135,216; §9 before/after |
 | 1.2 | Secret-scanning push protection = enabled (6 public) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'` | audit.md:136,216; §9 |
-| 1.3 | Secret-scanning validity checks = enabled (6 public) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -f 'security_and_analysis[secret_scanning_validity_checks][status]=enabled'` | audit.md:137; §9 |
-| 1.4 | Non-provider patterns = enabled (6 public) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -f 'security_and_analysis[secret_scanning_non_provider_patterns][status]=enabled'` | audit.md:137; §9 |
+| 1.3 | Secret-scanning validity checks = enabled (6 public) | OWNER ACTION [U] | `gh api -X PATCH repos/{o}/{r} -f 'security_and_analysis[secret_scanning_validity_checks][status]=enabled'` returns 200 but status stays `disabled` (live-verified 2026-12-08, §9) — not API-settable as documented; owner/UI check | audit.md:137; §9 |
+| 1.4 | Non-provider patterns = enabled (6 public) | OWNER ACTION [U] | same PATCH shape as 1.3; also a verified no-op live (§9) | audit.md:137; §9 |
 | 1.5 | Dependabot security updates = enabled (6 public) | APPLIED NOW | `gh api -X PUT repos/{o}/{r}/automated-security-fixes` | audit.md:133,220; §9 |
-| 1.6 | Dependabot security updates (knowledge-base-v2, private) | OWNER ACTION | `gh api -X PUT repos/ray-manaloto/knowledge-base-v2/automated-security-fixes` (attempted by converge; private-Free may 403/404 — see §9 error row) | audit.md:39,132-133; §9 |
-| 1.7 | Dependabot alerts = enabled (6 public) | APPLIED NOW (already on; converge-verified in-sync, no write needed) | `gh api -X PUT repos/{o}/{r}/vulnerability-alerts` | audit.md:132; before.json 204/in-sync |
+| 1.6 | Dependabot security updates (knowledge-base-v2, private) | APPLIED NOW | `gh api -X PUT repos/ray-manaloto/knowledge-base-v2/automated-security-fixes` — first attempt HTTP 422 (alerts must be enabled first, §9); after §1.7 enable on K, converge re-apply succeeded and verified live | audit.md:39,132-133; §9 |
+| 1.7 | Dependabot alerts = enabled (all 7) | APPLIED NOW (public already on/in-sync; knowledge-base-v2 enabled via PUT 204 — GET was 404 before, 204 after) | `gh api -X PUT repos/{o}/{r}/vulnerability-alerts` | audit.md:132; §9 |
 | 1.8 | Private vulnerability reporting = enabled (6 public) | APPLIED NOW | `gh api -X PUT repos/{o}/{r}/private-vulnerability-reporting` | audit.md:138,219; §9 |
 | 1.9 | Delete head branches on merge (shipkit, toolchains were off; verified on elsewhere) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -F delete_branch_on_merge=true` | audit.md:89,223; §9 |
 | 1.10 | Always suggest updating PR branches (all 7) | APPLIED NOW | `gh api -X PATCH repos/{o}/{r} -F allow_update_branch=true` | audit.md:90; §9 |
@@ -132,6 +132,32 @@ transcripts (dry-run before SHA recorded in the apply commit message) and the
 per-repo before→after table for §1 items. Owner/ruleset/follow-up items above
 were reported by the same run as `skipped-*` and were not written.
 
-<!-- APPLIED-EVIDENCE:START (replaced/extended by the apply evidence commit) -->
-Pending live apply at checklist-commit time; see evidence commit.
+<!-- APPLIED-EVIDENCE:START -->
+Live apply run 2026-12-08 via `mise run repo:converge --apply --json`
+(owner-authorized safe subset only). Run counts (169 results per run):
+
+| Run | applied | in-sync | drift | apply-failed/errors | returns |
+|---|---|---|---|---|---|
+| before (dry-run) | 0 | 11 | 52 | 0 | RET_DRY_RUN |
+| apply #1 | 51 | 11 | 0 | 1 (knowledge-base-v2 dependabot_security_updates HTTP 422: "Vulnerability alerts must be enabled to configure automated security fixes") | RET_PARTIAL |
+| probe + fix | — | — | — | direct `PUT …/knowledge-base-v2/vulnerability-alerts` → HTTP 204; asset reordered alerts before security-updates; validity/non-provider demoted to OWNER after live no-op verification (PATCH 200, status stays `disabled` on all 6 public repos); converge gained verify-after-write | — |
+| apply #2 | 1 (knowledge-base-v2 dependabot_security_updates, verified live) | 51 | 0 | 0 | RET_OK |
+| final dry-run | 0 | 52 | 0 | 0 | RET_DRY_RUN |
+
+Final live state per repo (safe entries; `—` = skipped-visibility):
+
+| Repo | secret_scanning | push_protection | dep. security updates | dep. alerts | PVR | delete_branch | update_branch | topics |
+|---|---|---|---|---|---|---|---|---|
+| dotfiles-v2 | enabled (was disabled) | enabled (was disabled) | on (was off) | on (was on) | on (was off) | on (was on) | on (was off) | cpp26,dotfiles,mise,ubuntu (was []) |
+| knowledge-base-v2 | — (private) | — | on (was off; 422 then applied) | on (was 404) | — (private) | on (was on) | on (was off) | — (private) |
+| shipkit | enabled (was disabled) | enabled (was disabled) | on (was off) | on (was on) | on (was off) | on (was **off**) | on (was off) | agent-skill,cpp26,pr-workflow (was []) |
+| hk-config | enabled (was disabled) | enabled (was disabled) | on (was off) | on (was on) | on (was off) | on (was on) | on (was off) | git-hooks,hk,pkl (was []) |
+| renovate-config | enabled (was disabled) | enabled (was disabled) | on (was off) | on (was on) | on (was off) | on (was on) | on (was off) | preset,renovate (was []) |
+| toolchains | enabled (was disabled) | enabled (was disabled) | on (was off) | on (was on) | on (was off) | on (was **off**) | on (was off) | clang,cpp26,toolchain (was []) |
+| skills | enabled (was disabled) | enabled (was disabled) | on (was off) | on (was on) | on (was off) | on (was on) | on (was off) | agent-skills,plugin-marketplace (was []) |
+
+Skipped in both apply runs (never written): skipped-owner 59→71 (71 after
+§1.3/§1.4 demotion), skipped-ruleset 4, skipped-follow-up 29, skipped-org 7,
+skipped-visibility 7→6. Rulesets read for knowledge-base-v2 still 403
+(private Free) — §3.3 stays OWNER ACTION.
 <!-- APPLIED-EVIDENCE:END -->
