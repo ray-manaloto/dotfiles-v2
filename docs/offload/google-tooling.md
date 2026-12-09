@@ -6,7 +6,7 @@
 
 | Tool | Source | Scope | Notes |
 |---|---|---|---|
-| `gcloud` (`bq`, `gsutil`, `gcloud-crc32c`, `bundled-python3-unix`) | `http:gcloud` (`unix/home/.config/mise/config.toml`) | macOS arm64, Linux x64/arm64 | Rapid tarball bundles Python 3.14.9 and locks SHA-256 checksums across all 3 platforms |
+| `gcloud` (`bq`, `gsutil`, `gcloud-crc32c`, `bundled-python3-unix`) | `gcloud` via `vfox:jdx/vfox-gcloud` (`unix/home/.config/mise/config.toml`) | macOS arm64, Linux x64/arm64 | vfox plugin installs the Rapid tarball (bundled Python 3.14.10) with SHA-256 checksums locked across all 3 platforms |
 | `firebase` | `firebase` (`[tool_alias]` -> `npm:firebase-tools`) | macOS arm64, Linux x64, Linux arm64 | Runs natively via locked Node; upstream `aqua` binary is x86_64-only on macOS and lacks `linux/arm64` |
 | `cloud-sql-proxy` | `cloud-sql-proxy` (`aqua:GoogleCloudPlatform/cloud-sql-proxy`) | macOS arm64, Linux x64/arm64 | IAM-authenticated Cloud SQL tunnels |
 | `colab` | `pypi:google-colab-cli` (Python 3.13) | macOS arm64, Linux x64/arm64 | Non-interactive `--auth adc` offload and session management |
@@ -30,7 +30,7 @@
 
 | Candidate | Decision | Replacement |
 |---|---|---|
-| `gcloud-mcp`, `cloudcli` | `cli` | `gcloud` CLI (`http:gcloud`) + `gcloud-cli` / `google-cloud-developer` skills |
+| `gcloud-mcp`, `cloudcli` | `cli` | `gcloud` CLI (`vfox:jdx/vfox-gcloud`) + `gcloud-cli` / `google-cloud-developer` skills |
 | `colab-mcp` | `cli` | `colab` CLI (`--auth adc`) + `colab-operator` skill |
 | `kaggle-mcp` | `cli` | `kaggle` CLI (`fnox -P offload-kaggle`) + `kaggle-cli` skill |
 | `google-workspace-mcp` | `cli` | `gwscli` CLI + `gwscli` skill (`agy` Workspace plugins for IDE) |
