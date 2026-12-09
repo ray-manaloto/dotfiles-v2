@@ -140,6 +140,9 @@ const spendDefault = (states, prefs, providers) =>
   limitsSettled(states, prefs, providers) && !hasLimits(states, providers);
 
 export function wanted(prefs, p, states, providers = PROVIDERS) {
+  // showCredits (saved > layout show_credits > props > default true) gates
+  // the whole credits section, including its panel presence.
+  if (p.id === "credits" && prefs?.showCredits === false) return false;
   if (inPanel(prefs, p.id)) return true;
   return isSpend(p)
     ? spendOnBar(prefs, p.id, spendDefault(states, prefs, providers))
@@ -199,6 +202,21 @@ function foldedLabel(name, plan, w) {
 const planOf = (report) =>
   report?.status === "ok" && report.plan ? capitalized(report.plan) : null;
 
+// One-line credits notice (lib/credits.js report.credits): failed probes
+// (`!` hot), uncapped sources with no bar, and a stale cache. Null when the
+// cache was fully readable and fresh, or for non-credits providers.
+function creditsNotice(report, lastGood, now) {
+  const credits = report?.credits ?? lastGood?.credits;
+  if (!credits) return null;
+  const parts = [];
+  if (credits.errors?.length) parts.push(`! credits unreadable: ${credits.errors.join(", ")}`);
+  if (credits.skipped?.length)
+    parts.push(`${credits.skipped.length} uncapped (no bar): ${credits.skipped.join(", ")}`);
+  if (credits.generatedAtS != null && now - credits.generatedAtS > STALE_AFTER_S)
+    parts.push(`cache stale ${ago(credits.generatedAtS, now)}`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
 function limitsGroup(p, st, now, prefs, samplesFor = null, fetching = {}) {
   const { report = null, lastGood = null } = st ?? {};
   const windows = (report?.status === "ok" ? report.windows : lastGood?.windows) ?? [];
@@ -213,6 +231,7 @@ function limitsGroup(p, st, now, prefs, samplesFor = null, fetching = {}) {
     fetching: fetching?.[p.id] === true,
     ...(report ? readingStatus(report, lastGood, now) : LOADING),
     rows: report ? windows.map((w) => cardRow(w, now, samplesOf(w))) : [],
+    notice: creditsNotice(report, lastGood, now),
     kind: "limits",
     folded: isFolded(prefs, p.id),
     summary: report && closest ? cardRow(closest, now, samplesOf(closest)) : null,
@@ -224,6 +243,7 @@ const marked = (p, active) => (p.id === active ? { active: true } : {});
 const tagged = (p) => (p.tag ? { tag: p.tag } : {});
 
 function panelGroup(p, st, now, prefs, samplesFor = null, fetching = {}) {
+  if (p.id === "credits" && prefs?.showCredits === false) return null;
   if (!inPanel(prefs, p.id) || st?.installed === false) return null;
   return isSpend(p) ? spendGroup(p, st, now) : limitsGroup(p, st, now, prefs, samplesFor, fetching);
 }

@@ -147,6 +147,7 @@ export default class UsageLimits extends View {
       // settings panel instead of resetting to limits (see panelOnEnter).
       this.leftAtMs = null;
     } else if (c === "toggle_bars") this.act.toggleBars();
+    else if (c === "credits") this.act.toggleCredits();
   }
 
   startWatch(cx, dir) {
@@ -192,7 +193,12 @@ export default class UsageLimits extends View {
     const prefs = this.prefs();
     for (const p of this.providers) {
       if (!wanted(prefs, p, st, this.providers)) continue;
-      const every = st[p.id]?.installed === false ? NOT_INSTALLED_FETCH_EVERY_S : FETCH_EVERY_S;
+      // Per-provider cadence (credits: 60 s, so burn-down samples stay
+      // inside lib/format.js's freshness ceiling); default 5 min.
+      const every =
+        st[p.id]?.installed === false
+          ? NOT_INSTALLED_FETCH_EVERY_S
+          : (p.fetchEveryS ?? FETCH_EVERY_S);
       if (force || nowS() - (this.lastFetchAtS[p.id] ?? 0) >= every) this.fetch(p, cx);
     }
     this.readSession(cx);

@@ -9,7 +9,7 @@ const PANEL_BOX_W = 40;
 const WINDOW_INDENT = 21;
 const SESSION_NUMBERS = ["Context", "Calls", "Compactions"];
 const DATA_NOTE =
-  "Data: claude, codex, agy, opencode, opencode go and pi, from their local files and OpenCode's usage endpoint.";
+  "Data: claude, codex, agy, opencode, opencode go and pi, from their local files and OpenCode's usage endpoint; AI Credits from the local credits cache (mise run credits:collect).";
 
 function checkBox(on, t) {
   return div()
@@ -87,7 +87,11 @@ function providerChecks(row, act, t) {
   const color = row.dim ? t.dim : t.foreground;
   const panel = { on: row.inPanel, onToggle: () => act.togglePanel(p.id) };
   const onToggle =
-    row.kind === "spend" ? () => act.toggleSpendBar(p.id) : () => act.toggleProvider(p.id);
+    row.kind === "spend"
+      ? () => act.toggleSpendBar(p.id)
+      : p.id === "credits"
+        ? () => act.toggleCredits()
+        : () => act.toggleProvider(p.id);
   const head = check(
     {
       id: `p-${p.id}`,

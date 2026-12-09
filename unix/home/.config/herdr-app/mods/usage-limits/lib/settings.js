@@ -37,7 +37,10 @@ function spendRow(p, s, prefs, states, providers) {
 
 function limitsRow(p, s, prefs) {
   const missing = s.installed === false;
-  const on = isShown(prefs, p.id);
+  // The credits provider's settings switch is the showCredits pref (saved >
+  // layout show_credits > props > default), toggled sparsely in prefs.js;
+  // the generic hidden-provider list does not apply to it.
+  const on = p.id === "credits" ? prefs.showCredits !== false : isShown(prefs, p.id);
   const windows = (shownReading(s)?.windows ?? []).map((w) => {
     const offBarByDefault = w.offBarByDefault === true;
     return {

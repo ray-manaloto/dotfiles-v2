@@ -9,6 +9,7 @@ import {
   togglePanel,
   toggleProvider,
   toggleShowBars,
+  toggleShowCredits,
   toggleShowResetTime,
   toggleSpendOnBar,
   toggleWindow,
@@ -126,6 +127,7 @@ function prefsActions(view) {
       save((p) => toggleSpendOnBar(p, id, spendBarOn(p, states(), id, view.providers))),
     toggleResetTime: () => save(toggleShowResetTime),
     toggleBars: () => save(toggleShowBars),
+    toggleCredits: () => save(toggleShowCredits),
     toggleOnBar: (row) => save((p) => toggleOnBar(p, row)),
   };
 }

@@ -9,6 +9,7 @@ const normalize = (p) => ({
   shownWindows: listOf(p, "shownWindows"),
   showResetTime: p?.showResetTime === true,
   showBars: p?.showBars !== false,
+  showCredits: p?.showCredits !== false,
   compact: p?.compact === true,
   density: densityOf(p?.density),
   sessionOnBar: listOf(p, "sessionOnBar"),
@@ -28,6 +29,7 @@ export function effectivePrefs(saved, layoutPresets, layoutOptions = {}) {
   const merged = {
     ...base,
     ...(typeof o.show_bars === "boolean" ? { showBars: o.show_bars } : {}),
+    ...(typeof o.show_credits === "boolean" ? { showCredits: o.show_credits } : {}),
     ...(typeof o.show_reset_time === "boolean" ? { showResetTime: o.show_reset_time } : {}),
     ...(typeof o.compact === "boolean" ? { compact: o.compact } : {}),
     ...(LAYOUT_DENSITIES.includes(o.density) ? { density: o.density } : {}),
@@ -38,6 +40,7 @@ export function effectivePrefs(saved, layoutPresets, layoutOptions = {}) {
   return {
     ...savedNorm,
     showBars: has("showBars") ? savedNorm.showBars : merged.showBars,
+    showCredits: has("showCredits") ? savedNorm.showCredits : merged.showCredits,
     showResetTime: has("showResetTime") ? savedNorm.showResetTime : merged.showResetTime,
     compact: has("compact") ? savedNorm.compact : merged.compact,
     density: has("density") ? savedNorm.density : merged.density,
@@ -63,8 +66,8 @@ const flip = (list, item) =>
 // saved prefs, so untouched keys stay absent from what is persisted and
 // layout options keep applying to them (see effectivePrefs precedence:
 // explicitly saved > layout options > props > defaults). Returning a fully
-// normalized object here would persist every key and freeze all four layout
-// options after the first in-mod toggle.
+// normalized object here would persist every key and freeze every layout
+// option after the first in-mod toggle.
 export function toggleProvider(prefs, providerId) {
   return { hidden: flip(normalize(prefs).hidden, providerId) };
 }
@@ -83,6 +86,12 @@ export function toggleShowResetTime(prefs) {
 
 export function toggleShowBars(prefs) {
   return { showBars: !normalize(prefs).showBars };
+}
+
+// Sparse patch like the other toggles: only showCredits is persisted, so a
+// layout `show_credits` option keeps applying until the user toggles here.
+export function toggleShowCredits(prefs) {
+  return { showCredits: !normalize(prefs).showCredits };
 }
 
 export const isOnBar = (prefs, row) => prefs.sessionOnBar.includes(row);

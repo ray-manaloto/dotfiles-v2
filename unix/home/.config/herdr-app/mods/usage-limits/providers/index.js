@@ -4,9 +4,10 @@ import agy from "./agy.js";
 import opencode from "./opencode.js";
 import opencodeGo from "./opencode-go.js";
 import pi from "./pi.js";
+import credits from "./credits.js";
 import { accountTag, claudeAccounts } from "../lib/accounts.js";
 
-export const PROVIDERS = [claude, codex, agy, opencode, opencodeGo, pi];
+export const PROVIDERS = [claude, codex, agy, opencode, opencodeGo, pi, credits];
 
 const OTHERS = PROVIDERS.filter((p) => p !== claude);
 const MARKED_FROM_ACCOUNTS = 2;

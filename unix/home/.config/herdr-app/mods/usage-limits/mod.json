@@ -15,6 +15,11 @@
       "title": "Usage Limits: Toggle bars",
       "command": "usage-limits.toggle_bars",
       "words": "usage limits toggle bars show hide quota"
+    },
+    {
+      "title": "Usage Limits: Credits",
+      "command": "usage-limits.credits",
+      "words": "usage limits credits balance api spend cache colab modal toggle"
     }
   ]
 }

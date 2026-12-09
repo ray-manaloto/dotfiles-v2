@@ -55,6 +55,15 @@ function cardRow(r, providerId, t) {
 function groupBody(g, t) {
   const body = [];
   if (g.age != null) body.push(div().text_size(11).text_color(t.dim).child(g.age));
+  if (g.notice)
+    body.push(
+      div()
+        .text_size(11)
+        .text_color(g.notice.startsWith("!") ? levelColor("hot", t) : t.dim)
+        .truncate()
+        .tooltip(g.notice)
+        .child(g.notice),
+    );
   body.push(
     v_flex()
       .gap(6)
