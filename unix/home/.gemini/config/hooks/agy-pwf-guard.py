@@ -1264,6 +1264,8 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
     if not recognized_edit:
         return {}
     tool_input = payload.get("tool_input")
+    cwd_raw = payload.get("cwd")
+    cwd = cwd_raw if isinstance(cwd_raw, str) and cwd_raw.strip() else None
     targets: list[str] = []
     if isinstance(tool_input, dict):
         if harness == "claude":
@@ -1279,6 +1281,15 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
                 if isinstance(val, str) and val:
                     targets.extend(m.group(1) for m in PATCH_FILE_RE.finditer(val))
                     break
+            if cwd:
+                # Codex treats a leading ~/ literally (cwd/~/...), never
+                # home-expanded; qualify against cwd so the shared resolver
+                # cannot expanduser the target outside the adopted repo.
+                base = Path(cwd)
+                targets = [
+                    str(base / t) if t == "~" or t.startswith("~/") else t
+                    for t in targets
+                ]
     if not targets:
         # A recognized edit whose payload carries no target path must not slip
         # through as an allow: the harness schema may have changed, or the
@@ -1289,8 +1300,6 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
             "may have changed or the patch could not be parsed. Refusing the "
             "edit instead of skipping plan enforcement."
         )
-    cwd_raw = payload.get("cwd")
-    cwd = cwd_raw if isinstance(cwd_raw, str) and cwd_raw.strip() else None
     for target in targets:
         res = _run_hook(
             {
@@ -2327,6 +2336,18 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 res_indented.get("hookSpecificOutput", {}).get("permissionDecision")
                 == "deny"
             ), f"indented patch header must be extracted: {res_indented}"
+            # Codex ~/ patch paths are literal cwd-relative (never expanded):
+            # qualified against wt_active they hit the same plan checks.
+            tilde_payload = {
+                "cwd": str(wt_active),
+                "tool_name": "apply_patch",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Add File: ~/new.py\n+hi\n*** End Patch\n"
+                },
+            }
+            assert _run_hook_other_harness(tilde_payload, "codex") == {}, (
+                "codex ~/ patch with PLAN_ID pin should allow"
+            )
             checks.append("claude_codex_harness_modes_enforced")
 
         if hooks_json_path is not None:

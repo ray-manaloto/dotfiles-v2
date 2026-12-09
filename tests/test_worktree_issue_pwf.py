@@ -189,6 +189,16 @@ class WorktreeIssuePwfTests(unittest.TestCase):
             # No PLAN_ID pin and no plan at all: both harnesses refused (#710 proof, red).
             self.assertEqual(decision(invoke("claude", claude_edit)), "deny")
             self.assertEqual(decision(invoke("codex", codex_patch)), "deny")
+            # Codex ~/ patch paths are literal cwd-relative, never home-expanded:
+            # they must be plan-checked inside the worktree, not allowed outside it.
+            tilde_patch = {
+                "cwd": str(wt),
+                "tool_name": "apply_patch",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Add File: ~/new.py\n+hi\n*** End Patch\n"
+                },
+            }
+            self.assertEqual(decision(invoke("codex", tilde_patch)), "deny")
             # Sole plan exists but is not issue-linked and nothing is pinned: still refused.
             wt_plan = wt / ".planning" / "2026-12-09-planid"
             wt_plan.mkdir(parents=True)
@@ -248,6 +258,7 @@ class WorktreeIssuePwfTests(unittest.TestCase):
             )
             self.assertEqual(decision(invoke("claude", claude_edit)), "allow")
             self.assertEqual(decision(invoke("codex", codex_patch)), "allow")
+            self.assertEqual(decision(invoke("codex", tilde_patch)), "allow")
             # Verbatim paths: a trailing space names a different file (#727 final F3/F4).
             self.assertEqual(
                 decision(
