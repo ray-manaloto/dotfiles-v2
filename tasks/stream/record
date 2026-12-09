@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Append one stream-metrics event to the per-day JSONL log (schema-validated, single flock writer)"
+#USAGE flag "--event <event>" required=#true help="Event to record (this increment: land.start or land.end)"
+#USAGE flag "--stage <stage>" help="Stage the event belongs to (this increment: land, the default)"
+#USAGE flag "--pr <number>" help="GitHub pull-request number the event belongs to"
+#USAGE flag "--sha <sha>" help="Full 40-char lowercase head sha the event acted on"
+#USAGE flag "--duration-s <seconds>" help="Observed stage duration in seconds (land.end)"
+#USAGE flag "--source <source>" help="Who observed the event: gh, hook, or task (default task)"
+#USAGE flag "--state-dir <dir>" help="State root override (default: XDG_STATE_HOME or ~/.local/state); tests use a scratch dir"
+#USAGE flag "--json" help="Print the appended event as JSON instead of a human line"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+python_bin="python3"
+if [[ -x ${root}/.venv/bin/python ]]; then
+	python_bin="${root}/.venv/bin/python"
+elif common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null)" && [[ -n ${common_dir} ]]; then
+	if [[ ${common_dir} != /* ]]; then common_dir="${root}/${common_dir}"; fi
+	if [[ -x ${common_dir}/../.venv/bin/python ]]; then
+		python_bin="${common_dir}/../.venv/bin/python"
+	fi
+fi
+args=(--event "${usage_event:?--event is required}")
+if [[ -n ${usage_stage:-} ]]; then args+=(--stage "${usage_stage}"); fi
+if [[ -n ${usage_pr:-} ]]; then args+=(--pr "${usage_pr}"); fi
+if [[ -n ${usage_sha:-} ]]; then args+=(--sha "${usage_sha}"); fi
+if [[ -n ${usage_duration_s:-} ]]; then args+=(--duration-s "${usage_duration_s}"); fi
+if [[ -n ${usage_source:-} ]]; then args+=(--source "${usage_source}"); fi
+if [[ -n ${usage_state_dir:-} ]]; then args+=(--state-dir "${usage_state_dir}"); fi
+if [[ ${usage_json:-false} == "true" ]]; then args+=(--json); fi
+exec "${python_bin}" -I -B "${root}/tasks/py/stream_record.py" "${args[@]}"

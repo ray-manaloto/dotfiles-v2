@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/stream_event.schema.json",
+  "title": "StreamEvent",
+  "description": "One append-only stream-metrics event (tasks/py/stream_record.py): a stage boundary observed by gh, a hook, or a dotfiles task, in a per-day JSONL log under ${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/events/.",
+  "$ref": "#/$defs/StreamEvent",
+  "$defs": {
+    "StreamEventKind": {
+      "type": "string",
+      "description": "Closed event vocabulary for this increment: only the land stage is instrumented (gate/stream/sync stages are roadmap items in docs/stream-metrics.md).",
+      "enum": ["land.start", "land.end"]
+    },
+    "StreamStage": {
+      "type": "string",
+      "description": "Closed stage vocabulary for this increment.",
+      "enum": ["land"]
+    },
+    "StreamEventSource": {
+      "type": "string",
+      "description": "Who observed the event: GitHub (gh-authoritative timestamps), a harness hook, or a dotfiles task.",
+      "enum": ["gh", "hook", "task"]
+    },
+    "StreamEventSubject": {
+      "type": "object",
+      "description": "The item a stage boundary belongs to; land pairs on (pr, sha) when present.",
+      "additionalProperties": false,
+      "properties": {
+        "pr": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "GitHub pull-request number."
+        },
+        "sha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$",
+          "description": "Full 40-character lowercase head sha the land acted on."
+        },
+        "stream": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Named work stream the item belongs to (future stages)."
+        },
+        "lane": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Concurrency lane (for example a gate slot lane)."
+        },
+        "gate": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Named gate the item waited on or held."
+        },
+        "runner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Runner or host identity that executed the stage."
+        }
+      }
+    },
+    "StreamEvent": {
+      "type": "object",
+      "description": "One stream-metrics event line. `seq` is monotonic per log file under a single flock writer; `ts` carries 9-digit nanoseconds because ordering and short durations are the metric.",
+      "additionalProperties": false,
+      "required": ["schema_version", "ts", "seq", "event", "stage", "subject", "source"],
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "description": "Event schema version (distinct from the JSON Schema dialect)."
+        },
+        "ts": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic sequence number within the day file, assigned by the writer under flock."
+        },
+        "event": {
+          "$ref": "#/$defs/StreamEventKind"
+        },
+        "stage": {
+          "$ref": "#/$defs/StreamStage"
+        },
+        "subject": {
+          "$ref": "#/$defs/StreamEventSubject"
+        },
+        "source": {
+          "$ref": "#/$defs/StreamEventSource"
+        },
+        "duration_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Observed stage duration in seconds when the emitter measures it directly (land.end); the report cross-checks it against the ts delta."
+        }
+      }
+    }
+  }
+}
