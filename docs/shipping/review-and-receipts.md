@@ -99,6 +99,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         shift line numbers, which the 20-line slack absorbs; omit `lines` when it would not. A fix made before a later rename can satisfy `lines` only by citing the pre-rename path.
         Reports in the earlier #248 format (a `fixed` finding without `file`) are refused with a migration message that
         points at `--print-template`; so is a fixed critical/high/medium finding with `"file": null`.
+      *(Temporary `D136`: while `opencode/subq-savant-1.4-free` remains free, also follow `herdr-opencode-savant` to run read-only `@egm-adversarial-review` on the PR plan and automated plain-prompt code review pre-push—reserving bare `/review` for human-supervised interactive sessions—alongside Stage 1 and local gates; advisory fail-open per `D3`/`D24` with a 1-commit teardown once retired.)*
       **Research gate (`research`, required).** The block carries a top-level `research` array, the
       machine-checked form of the `Research checked:` line. Each entry is `{"route", "query", "result", "note"}`:
       - `route`: all eight must appear exactly once: `local` (repo files/docs), `history` (session/git history),
