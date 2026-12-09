@@ -30,6 +30,11 @@
       "title": "PR Flow: metrics",
       "command": "pr-flow.metrics",
       "words": "pr flow metrics rate sparkline counts"
+    },
+    {
+      "title": "PR Flow: phase",
+      "command": "pr-flow.phase",
+      "words": "pr flow phase checklist planid progress pr tickets"
     }
   ]
 }

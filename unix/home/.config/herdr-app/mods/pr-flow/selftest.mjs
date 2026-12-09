@@ -14,6 +14,10 @@ import {
   buildSnapshotScript,
   loadViewState,
   normalizeViewState,
+  parsePlanDocument,
+  parsePrs,
+  planSlug,
+  prForTicket,
   saveViewState,
   VIEW_STATE_KEY,
 } from "./snapshot.js";
@@ -52,7 +56,7 @@ source.split("\n").forEach((line, index) => {
 // --- B1: persisted view-state helpers, exercised for real against a fake
 // storage (snapshot.js has no herdr imports, so these run under plain node).
 {
-  const TAB_IDS = ["board", "detail", "metrics", "activity"];
+  const TAB_IDS = ["board", "phase", "detail", "metrics", "activity"];
   const makeStorage = () => {
     const map = new Map();
     return {
@@ -128,6 +132,7 @@ source.split("\n").forEach((line, index) => {
     ["PR Flow: pause", "pr-flow.pause"],
     ["PR Flow: active only", "pr-flow.active_only"],
     ["PR Flow: metrics", "pr-flow.metrics"],
+    ["PR Flow: phase", "pr-flow.phase"],
   ];
   for (const [title, command] of expected) {
     const entry = byTitle.get(title);
@@ -148,7 +153,7 @@ source.split("\n").forEach((line, index) => {
 
 // --- Focusable handshake: mod.json declares "focusable": true, so the mod
 // must create a focus handle in init, focus it on the "focus" command, track
-// it on the root element, and handle keys (j/k, Enter, 1-4, r, p, Esc via
+// it on the root element, and handle keys (j/k, Enter, 1-5, r, p, Esc via
 // pane.go). AGENTS.md:1128-1131; gpui-kit.d.ts:365, 771, 1067, 22898-22901.
 {
   const modJson = JSON.parse(readFileSync(join(dir, "mod.json"), "utf8"));
@@ -174,17 +179,16 @@ source.split("\n").forEach((line, index) => {
   );
   pin('if (key === "enter")', "focusable: handleKey does not handle Enter (open detail)");
   pin(
-    '["1", "2", "3", "4"].includes(key)',
-    "focusable: handleKey does not handle 1-4 tab switching",
+    '["1", "2", "3", "4", "5"].includes(key)',
+    "focusable: handleKey does not handle 1-5 tab switching",
   );
   pin('if (key === "r")', "focusable: handleKey does not handle r (refresh)");
   pin('if (key === "p")', "focusable: handleKey does not handle p (pause)");
   pin('if (key === "escape")', "focusable: handleKey does not handle Esc (leave)");
   pin('run("pane.go", { direction: "left" })', "focusable: Esc does not leave via pane.go");
-  pin(
-    'line.startsWith("| ") ? line.slice(2) : line',
-    'snapshot prefix: parsePlans does not strip the "| " plan-content prefix',
-  );
+  // parsePlans moved to snapshot.js (herdr-free) with the other parsers.
+  if (!snapshotSource.includes('line.startsWith("| ") ? line.slice(2) : line'))
+    fail('snapshot prefix: parsePlans does not strip the "| " plan-content prefix');
   if (!failed) console.log("focusable handshake pins: passed");
 }
 
@@ -220,7 +224,7 @@ source.split("\n").forEach((line, index) => {
   if (count(".tooltip(ticket.currentPhase)") < 2)
     fail("B8: tooltip on current-phase labels missing (with-bar and zero-total branches)");
   if (!source.includes("await nextCommand()")) fail("B10: no nextCommand() listener loop");
-  for (const cmd of ["refresh", "pause", "active_only", "metrics"]) {
+  for (const cmd of ["refresh", "pause", "active_only", "metrics", "phase"]) {
     if (!source.includes(`case "${cmd}":`)) fail(`B10: handleCommand has no case "${cmd}"`);
   }
   if (
@@ -237,6 +241,129 @@ source.split("\n").forEach((line, index) => {
     console.log("B2/B6/B8/B10 static pins: passed (render-only behavior pinned statically)");
 }
 if (!failed) console.log("dead-layout scan: passed (no this.layout remains)");
+
+// --- Phase tab: render-only surfaces pinned statically (virtual list rows
+// cannot carry handlers, so selection is the list's on_item_click; the
+// parser/merge logic is exercised dynamically below). ---
+{
+  const pin = (needle, message) => {
+    if (!source.includes(needle)) fail(message);
+  };
+  pin("v_virtual_list(", "phase: Phase view does not use v_virtual_list");
+  pin(".on_item_click((key, cx) =>", "phase: virtual list has no on_item_click selection");
+  pin('Scrollbar.vertical("pr-flow-phase")', "phase: virtual list scrollbar pairing missing");
+  if (!/Scrollbar[^}]*\} from "gpui-base"/.test(source))
+    fail(
+      "phase: Scrollbar/v_virtual_list must import from gpui-base (herdr-app check rejects gpui-kit)",
+    );
+  pin('{ id: "phase", label: "Phase" }', "phase: Phase tab missing from TABS");
+  pin("prForTicket(", "phase: tickets do not merge PR state via prForTicket");
+  pin('parsePrs(sec["PR_" + repo.id])', "phase: PR sections are not parsed per repo");
+  if (!snapshotSource.includes("gh pr list --state all --limit 50"))
+    fail("phase: snapshot shell has no gh pr list section");
+  if (!snapshotSource.includes("GH_PROMPT_DISABLED=1"))
+    fail("phase: gh call is not prompt-disabled (interactive hang risk in exec)");
+  if (!failed) console.log("phase static pins: passed");
+}
+
+// --- Phase/PR parsers, exercised for real under plain node (snapshot.js is
+// herdr-free, so these run the exact code the mod runs). ---
+{
+  const classic = parsePlanDocument(`# Task Plan: example
+
+## Current Phase
+Phase 2
+
+## Phases
+
+### Phase 1: Setup
+- [x] one
+- **Status:** complete
+
+### Phase 2: Build
+- [x] two
+- [ ] three
+- **Status:** in_progress
+`);
+  if (classic.done !== 2 || classic.total !== 3)
+    fail(`classic plan counts: ${classic.done}/${classic.total}`);
+  if (classic.currentPhase !== "Phase 2") fail(`classic currentPhase: ${classic.currentPhase}`);
+  if (!classic.hasInProgress || classic.complete) fail("classic plan flags wrong");
+
+  const checklist = parsePlanDocument(`# Task Plan: x
+
+## PR checklist
+
+### Pre-work
+
+- [x] \`PW4\` Delegate — status: done; evidence: file:.planning/x/progress.md; reason:
+- [ ] \`PW5\` Main only — status: pending; evidence: ; reason:
+
+### Work
+
+- [ ] \`DW5\` No history — status: n-a; evidence: ; reason: no trigger fired
+- [x] \`DW6\` Ask — status: pending; evidence: ; reason:
+`);
+  // done = PW4(done) + DW5(n-a); DW6's checkbox x loses to inline pending.
+  if (checklist.done !== 2 || checklist.total !== 4 || checklist.na !== 1)
+    fail(`checklist counts: done=${checklist.done} total=${checklist.total} na=${checklist.na}`);
+  if (
+    checklist.phases[0]?.status !== "in_progress" ||
+    checklist.phases[1]?.status !== "in_progress"
+  )
+    fail(`checklist derived statuses: ${JSON.stringify(checklist.phases.map((p) => p.status))}`);
+  if (checklist.currentPhase !== "Pre-work")
+    fail(`checklist currentPhase: ${checklist.currentPhase}`);
+
+  const noPhases = parsePlanDocument("# just prose\n");
+  if (noPhases.total !== 0 || noPhases.currentPhase !== "no phases")
+    fail("empty plan must parse to no phases");
+
+  if (planSlug("2026-12-08-herdr-phase-dashboard") !== "herdr-phase-dashboard")
+    fail("planSlug date strip");
+  if (planSlug("20261208-herdr-phase-dashboard") !== "herdr-phase-dashboard")
+    fail("planSlug compact date strip");
+
+  const prs = parsePrs(
+    JSON.stringify([
+      {
+        number: 42,
+        title: "Add thing",
+        headRefName: "wt/herdr-phase-dashboard",
+        state: "OPEN",
+        isDraft: true,
+      },
+      {
+        number: 7,
+        title: "Other",
+        headRefName: "feat/example-thing",
+        state: "MERGED",
+        isDraft: false,
+      },
+      { number: "x", headRefName: "bad" },
+      null,
+    ]),
+  );
+  if (
+    prs.length !== 2 ||
+    prs[0].number !== 42 ||
+    prs[0].state !== "OPEN" ||
+    prs[0].isDraft !== true
+  )
+    fail(`parsePrs kept wrong rows: ${JSON.stringify(prs)}`);
+  if (parsePrs("not json").length !== 0) fail("parsePrs bad JSON must be []");
+  if (parsePrs("").length !== 0) fail("parsePrs empty must be []");
+
+  if (prForTicket({ branch: "wt/herdr-phase-dashboard" }, prs)?.number !== 42)
+    fail("prForTicket exact branch match");
+  if (prForTicket({ branch: null, slug: "herdr-phase-dashboard" }, prs)?.number !== 42)
+    fail("prForTicket slug-overlap match");
+  if (prForTicket({ branch: "feat/unrelated-stuff" }, prs) !== null)
+    fail("prForTicket must not match unrelated branches");
+  if (prForTicket({ branch: "wt/herdr-phase-dashboard" }, []) !== null)
+    fail("prForTicket with no PRs must be null");
+  if (!failed) console.log("phase/pr parser tests: passed");
+}
 
 // Dynamic run against a fixture repository.
 const fixture = mkdtempSync(join(tmpdir(), "pr-flow-"));
@@ -297,6 +424,11 @@ forged-log-line
     fail("PLAN_FIX missing the plan marker");
   if (!sections.PLAN_FIX?.includes("### Phase 2: Build")) fail("PLAN_FIX missing phase text");
   if (!sections.LOG?.includes("init")) fail("LOG missing the commit line");
+  // The fixture repo has no remote, so gh degrades to an empty PR section;
+  // the section header must still exist and must not swallow LOG/PLAN.
+  if (!("PR_FIX" in sections)) fail("PR_FIX section missing from snapshot output");
+  if (sections.PR_FIX?.trim() && !sections.PR_FIX.trim().startsWith("["))
+    fail("PR_FIX is not gh JSON");
   // A plan line exactly "##LOG" must not reset the LOG section: snapshot.js
   // prefixes every plan-content line with "| ", so the forged header stays
   // plan content and the real git log above it survives intact.

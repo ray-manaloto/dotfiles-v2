@@ -1,7 +1,20 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { Scrollbar, h_flex, v_flex, v_virtual_list } from "gpui-base";
 import { checking, exec, home, nextCommand, run, theme, window } from "herdr";
-import { buildSnapshotScript, loadViewState, saveViewState } from "./snapshot.js";
+import {
+  agentStateWord,
+  buildSnapshotScript,
+  loadViewState,
+  parsePlans,
+  parsePrs,
+  parseSections,
+  parseWorktrees,
+  phaseGroupFor,
+  phaseGroupForWorktree,
+  prForTicket,
+  saveViewState,
+  slugWords,
+} from "./snapshot.js";
 
 // The two checkouts this dashboard watches. Every data source below is a
 // file or command that already exists on disk: no agent is asked anything.
@@ -24,6 +37,7 @@ const PHASES = [
 
 const TABS = [
   { id: "board", label: "Board" },
+  { id: "phase", label: "Phase" },
   { id: "detail", label: "Detail" },
   { id: "metrics", label: "Metrics" },
   { id: "activity", label: "Activity" },
@@ -33,7 +47,19 @@ const VIEW_TAB_IDS = TABS.map((tab) => tab.id);
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-const SECTIONS = ["AGENTS", "WT_OPENCODE", "WT_DOTFILES", "LOG", "PLAN_OPENCODE", "PLAN_DOTFILES"];
+const SECTIONS = [
+  "AGENTS",
+  "WT_OPENCODE",
+  "WT_DOTFILES",
+  "PR_OPENCODE",
+  "PR_DOTFILES",
+  "LOG",
+  "PLAN_OPENCODE",
+  "PLAN_DOTFILES",
+];
+
+// Fixed row height for the Phase virtual list (rows are uniform by design).
+const PHASE_ROW_H = 58;
 
 // localStorage itself can be unavailable; the helpers in snapshot.js treat a
 // missing or throwing store as "no saved view", never as an error.
@@ -81,160 +107,6 @@ function sparkline(values) {
         BLOCKS[Math.min(BLOCKS.length - 1, Math.round(((v - min) / span) * (BLOCKS.length - 1)))],
     )
     .join("");
-}
-
-function parseSections(text, known) {
-  const out = {};
-  let key = null;
-  for (const line of (text ?? "").split("\n")) {
-    const head = line.match(/^##([A-Z_]+)$/);
-    if (head && known.includes(head[1])) {
-      key = head[1];
-      out[key] = [];
-    } else if (key) {
-      out[key].push(line);
-    }
-  }
-  for (const k of Object.keys(out)) out[k] = out[k].join("\n");
-  return out;
-}
-
-function parseWorktrees(text, repo) {
-  const entries = [];
-  let current = null;
-  for (const line of (text ?? "").split("\n")) {
-    if (line.startsWith("worktree ")) {
-      current = {
-        repo: repo.id,
-        repoName: repo.name,
-        path: line.slice(9).trim(),
-        head: "",
-        branch: null,
-        detached: false,
-      };
-      entries.push(current);
-    } else if (current && line.startsWith("HEAD ")) {
-      current.head = line.slice(5).trim();
-    } else if (current && line.startsWith("branch ")) {
-      current.branch = line
-        .slice(7)
-        .trim()
-        .replace(/^refs\/heads\//, "");
-    } else if (current && line === "detached") {
-      current.detached = true;
-    }
-  }
-  return entries.map((entry) => ({
-    ...entry,
-    branch: entry.detached ? "(detached)" : (entry.branch ?? "(bare)"),
-  }));
-}
-
-function parsePlanDocument(text) {
-  const phases = [];
-  let current = null;
-  let currentPhaseLine = null;
-  let awaitingCurrent = false;
-  for (const line of (text ?? "").split("\n")) {
-    if (/^## Current Phase\s*$/.test(line)) {
-      awaitingCurrent = true;
-      continue;
-    }
-    if (awaitingCurrent) {
-      if (line.trim()) {
-        currentPhaseLine = line.trim();
-        awaitingCurrent = false;
-      }
-      continue;
-    }
-    const head = line.match(/^### Phase (\d+): (.+)$/);
-    if (head) {
-      current = { number: Number(head[1]), name: head[2].trim(), status: "pending", items: [] };
-      phases.push(current);
-      continue;
-    }
-    if (!current) continue;
-    const status = line.match(/^\*\*Status:\*\* (\w+)/);
-    if (status) {
-      current.status = status[1];
-      continue;
-    }
-    const item = line.match(/^- \[( |x)\] (.+)$/);
-    if (item) current.items.push({ done: item[1] === "x", text: item[2].trim() });
-  }
-  const done = phases.reduce(
-    (sum, phase) => sum + phase.items.filter((item) => item.done).length,
-    0,
-  );
-  const total = phases.reduce((sum, phase) => sum + phase.items.length, 0);
-  const inProgress = phases.find((phase) => phase.status === "in_progress");
-  const complete = phases.length > 0 && phases.every((phase) => phase.status === "complete");
-  return {
-    phases,
-    done,
-    total,
-    currentPhase:
-      currentPhaseLine ??
-      (inProgress
-        ? `Phase ${inProgress.number}: ${inProgress.name}`
-        : complete
-          ? "complete"
-          : phases.length
-            ? `Phase ${phases[0].number}: ${phases[0].name}`
-            : "no phases"),
-    complete,
-    hasInProgress: !!inProgress,
-  };
-}
-
-function parsePlans(text, repo) {
-  const plans = [];
-  let current = null;
-  for (const line of (text ?? "").split("\n")) {
-    if (line.startsWith("@@ ")) {
-      if (current) plans.push(current);
-      current = { repo: repo.id, repoName: repo.name, dir: line.slice(3).trim(), lines: [] };
-    } else if (current) {
-      // Plan-content lines arrive prefixed "| " (snapshot.js); strip it so
-      // the parsed plan text is the original again. Prefixed lines could
-      // never have matched the "@@ " marker or a "##<SECTION>" header above.
-      current.lines.push(line.startsWith("| ") ? line.slice(2) : line);
-    }
-  }
-  if (current) plans.push(current);
-  return plans
-    .map((plan) => {
-      const parsed = parsePlanDocument(plan.lines.join("\n"));
-      const id = plan.dir.split("/").filter(Boolean).pop() ?? plan.dir;
-      return { ...plan, id, ...parsed };
-    })
-    .filter((plan) => plan.phases.length > 0);
-}
-
-function slugWords(value) {
-  return String(value)
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word.length > 2 && !/^\d+$/.test(word));
-}
-
-function phaseGroupFor(plan) {
-  if (plan.complete) return "done";
-  if (plan.hasInProgress) return "active";
-  return "open";
-}
-
-function phaseGroupForWorktree(worktree, agent) {
-  if (worktree.branch === "main" || worktree.branch === "master")
-    return agent?.state === "working" ? "active" : "idle";
-  if (agent?.state === "working") return "active";
-  if (agent) return "idle";
-  return "open";
-}
-
-function agentStateWord(agent) {
-  if (!agent) return null;
-  return agent.state ?? "live";
 }
 
 export default class PrFlow extends View {
@@ -303,6 +175,9 @@ export default class PrFlow extends View {
         }
         const worktrees = this.repos.flatMap((repo) => parseWorktrees(sec["WT_" + repo.id], repo));
         const plans = this.repos.flatMap((repo) => parsePlans(sec["PLAN_" + repo.id], repo));
+        const prsByRepo = Object.fromEntries(
+          this.repos.map((repo) => [repo.id, parsePrs(sec["PR_" + repo.id])]),
+        );
         const agentFor = (path) =>
           agents.find(
             (agent) => agent.cwd && (agent.cwd === path || agent.cwd.startsWith(path + "/")),
@@ -318,15 +193,22 @@ export default class PrFlow extends View {
             id: "plan:" + plan.dir,
             kind: "plan",
             title: plan.id,
+            planId: plan.id,
+            slug: plan.slug,
             repo: plan.repo,
             repoName: plan.repoName,
             path: match?.path ?? plan.dir.replace(/\/\.planning.*$/, ""),
             branch: match?.branch ?? null,
             agent: match ? agentFor(match.path) : null,
+            pr: prForTicket(
+              { branch: match?.branch ?? null, planId: plan.id, slug: plan.slug },
+              prsByRepo[plan.repo],
+            ),
             group: phaseGroupFor(plan),
             currentPhase: plan.currentPhase,
             done: plan.done,
             total: plan.total,
+            na: plan.na,
             phases: plan.phases,
           });
         }
@@ -338,15 +220,19 @@ export default class PrFlow extends View {
             id: "wt:" + worktree.path,
             kind: "worktree",
             title: worktree.branch,
+            planId: null,
+            slug: String(worktree.branch).replace(/^wt\//, ""),
             repo: worktree.repo,
             repoName: worktree.repoName,
             path: worktree.path,
             branch: worktree.branch,
             agent,
+            pr: prForTicket({ branch: worktree.branch }, prsByRepo[worktree.repo]),
             group: phaseGroupForWorktree(worktree, agent),
             currentPhase: agent ? `agent ${agentStateWord(agent)}` : "no agent attached",
             done: 0,
             total: 0,
+            na: 0,
             phases: [],
           });
         }
@@ -439,6 +325,10 @@ export default class PrFlow extends View {
         this.tab = "metrics";
         this.persistView();
         return;
+      case "phase":
+        this.tab = "phase";
+        this.persistView();
+        return;
       default:
         return;
     }
@@ -450,7 +340,7 @@ export default class PrFlow extends View {
   }
 
   // Keys while this copy holds the keyboard (see handleCommand "focus"):
-  // j/k move the selection, Enter opens the detail tab, 1-4 switch tabs,
+  // j/k move the selection, Enter opens the detail tab, 1-5 switch tabs,
   // r refreshes, p pauses, Esc leaves to the pane on the left via pane.go
   // ("left" verified in `herdr-app commands` for pane.go's direction arg).
   handleKey(event, cx) {
@@ -484,7 +374,7 @@ export default class PrFlow extends View {
       cx.notify();
       return;
     }
-    if (["1", "2", "3", "4"].includes(key)) {
+    if (["1", "2", "3", "4", "5"].includes(key)) {
       this.tab = VIEW_TAB_IDS[Number(key) - 1];
       this.persistView();
       cx.stop_propagation();
@@ -770,6 +660,147 @@ export default class PrFlow extends View {
       .child(label(ticket.path, 9, t.dim).truncate().tooltip(ticket.path));
   }
 
+  // Glyph + word for PR state (never color alone).
+  prLabel(ticket, t) {
+    if (!ticket.pr) return ["no PR", t.dim];
+    const state = ticket.pr.isDraft ? "DRAFT" : ticket.pr.state;
+    const glyph = state === "OPEN" ? "●" : state === "MERGED" ? "◆" : state === "DRAFT" ? "◐" : "○";
+    const tone =
+      state === "OPEN"
+        ? (t.accent ?? t.foreground)
+        : state === "MERGED"
+          ? (t.ansi2 ?? t.done)
+          : state === "DRAFT"
+            ? (t.ansi3 ?? t.working)
+            : t.muted;
+    return [`${glyph} #${ticket.pr.number} ${state}`, tone];
+  }
+
+  groupGlyph(group) {
+    if (group === "active") return "●";
+    if (group === "done") return "✓";
+    if (group === "idle") return "◐";
+    return "○";
+  }
+
+  // One uniform-height Phase row. Rows inside v_virtual_list carry NO event
+  // handlers (the virtual-list renderer forbids them); selection happens via
+  // the list's on_item_click, and the terminal drill-down lives in Detail.
+  phaseRow(ticket, t) {
+    const selected = ticket.id === this.selected;
+    const pct = ticket.total ? ticket.done / ticket.total : 0;
+    const tone = this.groupTone(ticket.group, t);
+    const [prText, prTone] = this.prLabel(ticket, t);
+    const slug = ticket.slug || ticket.title;
+    const planText = ticket.planId ?? ticket.branch ?? "worktree only";
+    const agentText = ticket.agent
+      ? `agent ${agentStateWord(ticket.agent)} · ${ticket.agent.where ?? ticket.agent.address ?? ""}`
+      : "no agent";
+    return v_flex()
+      .h(PHASE_ROW_H)
+      .w_full()
+      .min_w(0)
+      .gap(2)
+      .px(8)
+      .py(5)
+      .rounded(6)
+      .bg(selected ? (t.selected ?? t.surface) : t.surface)
+      .border_1()
+      .border_color(selected ? t.accent : t.border)
+      .child(
+        h_flex()
+          .justify_between()
+          .items_center()
+          .gap(6)
+          .child(label(slug, 11, t.foreground).font_semibold().truncate().tooltip(slug))
+          .child(
+            label(prText, 10, prTone)
+              .flex_shrink_0()
+              .tooltip(ticket.pr?.title ?? "no PR for this ticket"),
+          ),
+      )
+      .child(
+        h_flex()
+          .items_center()
+          .gap(6)
+          .child(
+            mono(planText, 9, t.dim)
+              .truncate()
+              .tooltip(ticket.planId ?? ticket.path),
+          )
+          .child(label(agentText, 9, t.muted).truncate()),
+      )
+      .child(
+        h_flex()
+          .items_center()
+          .gap(6)
+          .child(
+            label(`${this.groupGlyph(ticket.group)} ${ticket.currentPhase}`, 9, t.muted)
+              .truncate()
+              .tooltip(ticket.currentPhase)
+              .flex_1(),
+          )
+          .child(
+            div()
+              .w(90)
+              .flex_none()
+              .child(this.bar(pct, tone, t, 4)),
+          )
+          .child(
+            label(
+              ticket.total ? `${ticket.done}/${ticket.total}` : "–",
+              9,
+              t.muted,
+            ).flex_shrink_0(),
+          ),
+      );
+  }
+
+  phaseView(t) {
+    const tickets = this.visibleTickets();
+    if (!tickets.length) {
+      return this.card("PHASE", t, [
+        label(this.snap ? "no tickets match the current filter" : "no snapshot yet", 11, t.muted),
+      ]);
+    }
+    return v_flex()
+      .flex_1()
+      .min_h(0)
+      .gap(6)
+      .child(
+        h_flex()
+          .items_center()
+          .gap(8)
+          .child(label("PHASE BY TICKET", 10, t.muted).font_semibold())
+          .child(label(String(tickets.length), 10, t.dim))
+          .child(label("click a row for detail", 10, t.dim).truncate()),
+      )
+      .child(
+        div()
+          .flex_1()
+          .min_h(0)
+          .relative()
+          .child(
+            v_virtual_list(
+              "pr-flow-phase",
+              tickets.length,
+              PHASE_ROW_H,
+              (index) => tickets[index].id,
+              (range) =>
+                tickets.slice(range.start, range.end).map((ticket) => this.phaseRow(ticket, t)),
+            )
+              .size_full()
+              .on_item_click((key, cx) => {
+                this.selected = key;
+                this.tab = "detail";
+                this.persistView();
+                cx.notify();
+              }),
+          )
+          .child(Scrollbar.vertical("pr-flow-phase").absolute().inset_0()),
+      );
+  }
+
   boardView(t) {
     const tickets = this.snap?.tickets ?? [];
     if (!tickets.length)
@@ -1025,11 +1056,13 @@ export default class PrFlow extends View {
     const body =
       this.tab === "detail"
         ? this.detailView(t)
-        : this.tab === "metrics"
-          ? this.metricsView(t)
-          : this.tab === "activity"
-            ? this.activityView(t)
-            : this.boardView(t);
+        : this.tab === "phase"
+          ? this.phaseView(t)
+          : this.tab === "metrics"
+            ? this.metricsView(t)
+            : this.tab === "activity"
+              ? this.activityView(t)
+              : this.boardView(t);
     return v_flex()
       .id("pr-flow")
       .track_focus(this.handle)
