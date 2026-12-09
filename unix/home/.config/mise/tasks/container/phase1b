@@ -34,5 +34,16 @@ export UV_LINK_MODE=copy
 
 bash "${phase1b_dir}/lib/retry-on-download-mismatch.sh" mise -E container,linux install --locked
 mise -E container,linux run bootstrap
-ln -s "${DOTFILES_V2_ROOT:-/workspace}/unix/home/.config/mise" "${link_path}"
+
+# Idempotent link: plain `ln -s` into an existing symlink-to-dir would create
+# a nested link inside the real config tree instead of replacing anything.
+link_target="${DOTFILES_V2_ROOT:-/workspace}/unix/home/.config/mise"
+if [[ -L ${link_path} && "$(readlink "${link_path}")" == "${link_target}" ]]; then
+	:
+elif [[ -e ${link_path} || -L ${link_path} ]]; then
+	echo "container:phase1b: ${link_path} already exists and does not point at ${link_target}; refusing to replace it" >&2
+	exit 1
+else
+	ln -s "${link_target}" "${link_path}"
+fi
 rm -rf "${phase1b_dir}"

@@ -303,6 +303,51 @@ def test_container_phase1b_refuses_unmarked_source_tree(tmp_path: Path) -> None:
     assert sentinel.read_text(encoding="utf-8") == "keep\n"
 
 
+def _link_target(tmp_path: Path) -> Path:
+    target = tmp_path / "root/unix/home/.config/mise"
+    target.mkdir(parents=True)
+    (target / "keep").write_text("keep\n", encoding="utf-8")
+    return target
+
+
+def test_container_phase1b_existing_correct_link_is_idempotent(tmp_path: Path) -> None:
+    """A link already pointing at the target succeeds without nesting a link inside it."""
+    staging, _log, env = _fake_phase1b(tmp_path)
+    target = _link_target(tmp_path)
+    link = tmp_path / "home/.config/mise"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(target, link)
+    result = _run_phase1b_task(tmp_path, env, staging)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert os.readlink(link) == str(target)
+    assert (target / "keep").read_text(encoding="utf-8") == "keep\n"
+    assert not (target / "mise").exists()
+    assert not staging.exists()
+
+
+def test_container_phase1b_conflicting_link_path_fails_closed(tmp_path: Path) -> None:
+    """A link to a different target, or a regular file, is refused unmodified."""
+    for kind in ("wrong-symlink", "regular-file"):
+        case = tmp_path / kind
+        case.mkdir()
+        staging, _log, env = _fake_phase1b(case)
+        target = _link_target(case)
+        link = case / "home/.config/mise"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "wrong-symlink":
+            os.symlink(case / "elsewhere", link)
+        else:
+            link.write_text("mine\n", encoding="utf-8")
+        result = _run_phase1b_task(case, env, staging)
+        assert result.returncode != 0, kind
+        assert staging.exists(), kind
+        if kind == "wrong-symlink":
+            assert os.readlink(link) == str(case / "elsewhere")
+        else:
+            assert link.read_text(encoding="utf-8") == "mine\n"
+        assert (target / "keep").read_text(encoding="utf-8") == "keep\n"
+
+
 def test_phase1b_reviewer_plugins_assets_are_copied() -> None:
     copied = _copied_files()
     src = (ROOT / MISE / "lib/reviewer_plugins.py").read_text(encoding="utf-8")

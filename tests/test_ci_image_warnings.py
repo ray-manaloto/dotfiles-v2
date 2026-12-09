@@ -230,6 +230,31 @@ _TASK_INSTALL = "bash retry.sh mise -E container,linux install --locked\n"
             "UV_LINK_MODE=copy bash retry.sh mise -E container,linux install --locked\n",
             True,
         ),
+        # a bare task assignment overrides an ENV-exported inherited value
+        (
+            "FROM a\nENV UV_LINK_MODE=copy\n" + _DELEGATED.replace("@PRE@", ""),
+            "UV_LINK_MODE=hardlink\n" + _TASK_INSTALL,
+            False,
+        ),
+        # ...and a bare override of an inherited hardlink can restore copy
+        (
+            "FROM a\nENV UV_LINK_MODE=hardlink\n" + _DELEGATED.replace("@PRE@", ""),
+            "UV_LINK_MODE=copy\n" + _TASK_INSTALL,
+            True,
+        ),
+        # a bare task assignment overrides a RUN-exported inherited value
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", "export UV_LINK_MODE=copy && "),
+            "UV_LINK_MODE=hardlink\n" + _TASK_INSTALL,
+            False,
+        ),
+        # a prefix on an unrelated command is scoped to that command only:
+        # a later bare export must not resurrect it for the install
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "UV_LINK_MODE=copy true\nexport UV_LINK_MODE\n" + _TASK_INSTALL,
+            False,
+        ),
         # delegation without the task file cannot be verified clean
         ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), None, False),
     ],

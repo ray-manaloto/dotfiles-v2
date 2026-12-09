@@ -2409,13 +2409,16 @@ _PHASE1B_DELEGATION = re.compile(r"\bmise\s[^&;|]*\brun\b[^&;|]*\bcontainer:phas
 _ABSENT = object()
 
 
-def _task_uv_link_mode(task_text: str):
-    """Exported UV_LINK_MODE assignments in the container:phase1b task before its locked install.
+def _task_uv_link_mode(task_text: str, inherited: str | None = None):
+    """Exported UV_LINK_MODE state in the container:phase1b task before its locked install.
 
-    Only exported assignments reach the retry wrapper and mise: `export UV_LINK_MODE=v`, a bare
-    assignment later exported, or an `UV_LINK_MODE=v <command>` prefix. Returns the last exported
-    value, None after an `unset`, or _ABSENT when the task exports nothing (the Dockerfile RUN's
-    own value then applies).
+    Only exported assignments reach the retry wrapper and mise. `inherited` is the value the
+    Dockerfile RUN already exported into the task process (ENV, RUN `export`, or RUN env prefix):
+    a bare task assignment then overrides it (Bash keeps the export attribute), while without an
+    inherited export a bare assignment counts only once a later `export` appears. Command prefixes
+    (`UV_LINK_MODE=v some-command`) are scoped to their command and never enter persistent state;
+    the install line's own prefix overrides. Returns the exported value at the install, None after
+    an `unset`, or _ABSENT when nothing was ever exported (the RUN's value then applies).
     """
     lines = [
         line for line in task_text.splitlines() if not line.lstrip().startswith("#")
@@ -2423,30 +2426,40 @@ def _task_uv_link_mode(task_text: str):
     install_at = next(
         (i for i, line in enumerate(lines) if "install --locked" in line), len(lines)
     )
-    effective = _ABSENT
+    exported: str | None = inherited
+    is_exported = inherited is not None
+    unset_seen = False
     pending: str | None = None
     for line in lines[:install_at]:
         stripped = line.strip()
         if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
-            effective = None
+            exported = None
+            is_exported = False
+            unset_seen = True
             pending = None
         elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;]+)", stripped):
-            effective = assign.group(1).strip("\"'")
-            pending = effective
+            exported = assign.group(1).strip("\"'")
+            is_exported = True
+            pending = exported
         elif re.match(r"export\s+UV_LINK_MODE\s*$", stripped):
             if pending is not None:
-                effective = pending
-        elif assign := re.match(r"UV_LINK_MODE=([^\s;]+)", stripped):
-            # A bare assignment only counts once exported (below or via `export`);
-            # a prefix applies to its own command only, handled at the install line.
+                exported = pending
+                is_exported = True
+        elif assign := re.match(r"UV_LINK_MODE=([^\s;]+)\s*;?\s*$", stripped):
+            # Standalone assignment only: a prefix (`UV_LINK_MODE=v cmd`) is
+            # scoped to its command and must not become persistent state.
             pending = assign.group(1).strip("\"'")
+            if is_exported:
+                exported = pending
     if install_at < len(lines):
         prefix = re.match(
             r"UV_LINK_MODE=([^\s;]+)\s+(?:bash|mise)\b", lines[install_at].strip()
         )
         if prefix:
-            effective = prefix.group(1).strip("\"'")
-    return effective
+            return prefix.group(1).strip("\"'")
+    if is_exported:
+        return exported
+    return None if unset_seen else _ABSENT
 
 
 def _uv_link_mode_errors(
@@ -2465,8 +2478,9 @@ def _uv_link_mode_errors(
         for line in dockerfile_text.splitlines()
         if not line.lstrip().startswith("#")
     ]
-    stage_env: dict[str, str | None] = {}
+    stage_env: dict[str, tuple[str | None, bool]] = {}
     env: str | None = None
+    env_exported = False
     stage: str | None = None
     found = False
     errors: list[str] = []
@@ -2475,13 +2489,16 @@ def _uv_link_mode_errors(
         keyword = head.split(None, 1)[0].upper() if head else ""
         if keyword == "FROM":
             if stage is not None:
-                stage_env[stage] = env
+                stage_env[stage] = (env, env_exported)
             words = head.split()
-            env = stage_env.get(words[1] if len(words) > 1 else "")
+            env, env_exported = stage_env.get(
+                words[1] if len(words) > 1 else "", (None, False)
+            )
             stage = words[3] if len(words) > 3 and words[2].upper() == "AS" else None
         elif keyword in {"ENV", "ARG"}:
             for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]*)", head):
                 env = value.strip("\"'") or None
+                env_exported = env is not None
         elif keyword == "RUN" and "uv-cache" in head:
             match = _MISE_INSTALL.search(head)
             delegated = _PHASE1B_DELEGATION.search(head)
@@ -2509,7 +2526,21 @@ def _uv_link_mode_errors(
                         "but unix/home/.config/mise/tasks/container/phase1b is missing"
                     )
                     continue
-                task_effective = _task_uv_link_mode(phase1b_task_text)
+                # What the RUN exported into the task process: ENV/ARG, a RUN
+                # `export`, or an env prefix on the mise command. A bare task
+                # assignment overrides an inherited export (Bash semantics).
+                pre_anchor = head[: anchor.start()]
+                run_exported = (
+                    env_exported
+                    or re.search(r"\bexport\s+UV_LINK_MODE=", pre_anchor) is not None
+                    or re.search(
+                        r"\bUV_LINK_MODE=[^\s;&|]+\s+(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*mise\b",
+                        pre_anchor,
+                    )
+                    is not None
+                )
+                inherited = effective if run_exported else None
+                task_effective = _task_uv_link_mode(phase1b_task_text, inherited)
                 if task_effective is not _ABSENT:
                     effective = task_effective
             if effective != "copy":
