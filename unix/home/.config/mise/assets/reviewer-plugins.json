@@ -110,8 +110,8 @@
         "sha256": "23ba8906e98801628f86f09c6a8fe01f911b56c27dc90e0623f8353cf4b1b878"
       },
       "gemini-api": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=5c122dd0cb85",
-        "sha256": "5c122dd0cb85af7cca15f1683b031047e648fa77848d23e72318ddf7e2b56af7"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=6527cb2c21d7",
+        "sha256": "6527cb2c21d7f85a26922ef8076cf64470e8bb61f220a5e72a396d2c38c1e1a7"
       },
       "gmail": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=e0777bb3de1a",
