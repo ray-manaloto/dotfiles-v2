@@ -36,6 +36,10 @@ from pathlib import Path
 DISPATCH_TOOLS = frozenset({"subagent", "task", "delegate_task", "call_omo_agent"})
 SUBAGENT_TAG = re.compile(r"(?is)<subagent\b[^>]*>(.*?)</subagent>")
 IDLE_GRACE_MS = 120_000
+INFLIGHT_GRACE_MS = 15 * 60_000
+MAX_WINDOW_HOURS = (2**63 - 1) // 3_600_000
+BACKGROUND_ID_RE = re.compile(r"Task ID:\s*(bg_[A-Za-z0-9]+)")
+LAUNCH_ID_KEYS = ("sessionID", "sessionId", "shellID", "task_id", "taskId")
 DEFAULT_WINDOW_HOURS = 24.0
 
 
@@ -172,30 +176,69 @@ def _tool_name(part: dict) -> str:
     return "?"
 
 
-def _dispatch_evidence(part: dict) -> bool:
+def _part_output(part: dict) -> str:
+    """Result text of a tool part across shapes: ``state.output`` or content blocks."""
+    state = part.get("state") or {}
+    output = state.get("output")
+    if isinstance(output, str):
+        return output
+    content = state.get("content")
+    if isinstance(content, list):
+        return "\n".join(
+            str(item.get("text", ""))
+            for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    return ""
+
+
+def _part_start_ms(part: dict) -> int | None:
+    """Earliest recorded start timestamp of a tool part, when it has one."""
+    state = part.get("state") or {}
+    for timing in (state.get("time") or {}, part.get("time") or {}):
+        for key in ("start", "ran", "created"):
+            value = timing.get(key)
+            if isinstance(value, int) and value > 0:
+                return value
+    return None
+
+
+def _dispatch_evidence(part: dict, now_ms: int) -> bool:
     """True when a dispatch tool part evidences a launch, not just a rendered call.
 
-    A failed call never counts. ``subagent`` in this harness always returns a
-    ``sessionID`` on success, so a completed one without an id is the silent-drop
-    signature and does not suppress the text-markup finding either. Other dispatch
-    names may have id-less success shapes, so a completed call is their best evidence.
+    Shapes observed in live records, per dispatch name:
+
+    * any name: a returned launch id in metadata (``sessionID`` and kin) is proof;
+    * ``subagent``: success always carries ``sessionID`` here, so a completed call
+      without one is the silent-drop signature and never counts;
+    * ``task``/``delegate_task`` background launches: the output names ``Task ID: bg_…``;
+      a launch-shaped output without that id never counts, while a synchronous
+      completion's result output is its own evidence;
+    * ``call_omo_agent``: synchronous, no id field exists - its result output counts;
+    * running/pending: counts only inside a bounded in-flight grace window, so a
+      call stuck without an id cannot hide markup for the whole scan window.
     """
     if part.get("part_type") != "tool" or _tool_name(part) not in DISPATCH_TOOLS:
         return False
     state = part.get("state") or {}
     if state.get("status") == "error":
         return False
-    if state.get("status") in ("running", "pending"):
-        # Still in flight: it may yet return an id, so it is not a silent drop.
-        return True
     metadata = state.get("metadata") or {}
-    if any(metadata.get(key) for key in ("sessionID", "shellID", "task_id")):
+    if any(metadata.get(key) for key in LAUNCH_ID_KEYS):
         return True
-    return _tool_name(part) != "subagent" and state.get("status") == "completed"
+    if state.get("status") in ("running", "pending"):
+        started = _part_start_ms(part)
+        return started is not None and now_ms - started <= INFLIGHT_GRACE_MS
+    if state.get("status") != "completed" or _tool_name(part) == "subagent":
+        return False
+    output = _part_output(part)
+    if "Background task launched" in output or "Task ID:" in output:
+        return BACKGROUND_ID_RE.search(output) is not None
+    return bool(output.strip())
 
 
 def _text_markup_findings(
-    con: sqlite3.Connection, cutoff: int, parts: dict[str, list[dict]]
+    con: sqlite3.Connection, cutoff: int, now_ms: int, parts: dict[str, list[dict]]
 ) -> list[str]:
     findings: list[str] = []
     rows = con.execute(
@@ -204,7 +247,7 @@ def _text_markup_findings(
     )
     for message_id, session_id in rows:
         message_parts = parts.get(message_id, [])
-        launched = any(_dispatch_evidence(part) for part in message_parts)
+        launched = any(_dispatch_evidence(part, now_ms) for part in message_parts)
         if launched:
             continue
         for part in message_parts:
@@ -311,13 +354,13 @@ def scan(db: Path, *, now_ms: int, window_ms: int | None) -> tuple[list[str], in
         required = {"session_message", "session_part", "session_v2", "job"}
         if not required <= tables:
             return [], 0
-        cutoff = 0 if window_ms is None else now_ms - window_ms
+        cutoff = 0 if window_ms is None else max(0, now_ms - window_ms)
         scanned = con.execute(
             "select count(*) from session_message where time_created >= ?", (cutoff,)
         ).fetchone()[0]
         parts = _tool_parts(con, cutoff)
         findings = [
-            *_text_markup_findings(con, cutoff, parts),
+            *_text_markup_findings(con, cutoff, now_ms, parts),
             *_running_tool_findings(con, cutoff),
             *_running_shell_findings(con, cutoff),
             *_running_job_findings(con, now_ms),
@@ -329,9 +372,9 @@ def scan(db: Path, *, now_ms: int, window_ms: int | None) -> tuple[list[str], in
 
 def _window_hours(value: str) -> float:
     hours = float(value)
-    if not math.isfinite(hours) or hours < 0:
+    if not math.isfinite(hours) or hours < 0 or hours > MAX_WINDOW_HOURS:
         raise argparse.ArgumentTypeError(
-            "must be finite and >= 0 (0 inspects every record)"
+            f"must be finite, >= 0, and <= {MAX_WINDOW_HOURS} (0 inspects every record)"
         )
     return hours
 

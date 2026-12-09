@@ -224,14 +224,77 @@ def test_scan_flags_markup_when_the_subagent_call_returned_no_id(
 def test_scan_accepts_a_completed_dispatch_with_an_unknown_id_shape(
     tmp_path: Path, mod
 ) -> None:
-    # `task` has no known id field here, so a completed call is its best evidence.
+    # A synchronous `task` completion evidences itself with its result output;
+    # its shape carries no launch-id field (live-record evidence).
     db, con = make_db(tmp_path)
     add_message(con, "msg_1")
     add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
-    add_tool(con, "msg_1", "task", {"status": "completed"}, ordinal=1)
+    add_tool(
+        con,
+        "msg_1",
+        "task",
+        {"status": "completed", "output": "the synchronous result"},
+        ordinal=1,
+    )
     con.commit()
 
     assert scan(db, mod) == []
+
+
+def test_scan_flags_launch_shaped_output_without_a_background_id(
+    tmp_path: Path, mod
+) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(
+        con,
+        "msg_1",
+        "delegate_task",
+        {"status": "completed", "output": "Background task launched.\nStatus: pending"},
+        ordinal=1,
+    )
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
+
+
+def test_scan_accepts_launch_shaped_output_with_a_background_id(
+    tmp_path: Path, mod
+) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(
+        con,
+        "msg_1",
+        "delegate_task",
+        {
+            "status": "completed",
+            "output": "Background task launched.\n\nTask ID: bg_6725f255\nStatus: pending",
+        },
+        ordinal=1,
+    )
+    con.commit()
+
+    assert scan(db, mod) == []
+
+
+def test_scan_flags_a_dispatch_stuck_running_without_an_id(tmp_path: Path, mod) -> None:
+    # In-flight evidence expires with the grace window (OpenAI review F2 on #725).
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(
+        con,
+        "msg_1",
+        "subagent",
+        {"status": "running", "time": {"start": NOW - 2 * HOUR_MS}},
+        ordinal=1,
+    )
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
 
 
 def test_scan_accepts_a_dispatch_still_in_flight(tmp_path: Path, mod) -> None:
@@ -584,3 +647,22 @@ def test_cli_rejects_a_non_finite_window(tmp_path: Path) -> None:
 
         assert result.returncode == 2, value
         assert "must be finite" in result.stderr
+
+
+def test_cli_rejects_an_out_of_range_window(tmp_path: Path) -> None:
+    # 1e308 is finite, but its millisecond conversion overflows int64.
+    result = run_cli(tmp_path, "--window-hours=1e308")
+
+    assert result.returncode == 2
+    assert "must be finite" in result.stderr
+
+
+def test_scan_tolerates_an_huge_window_without_overflow(tmp_path: Path, mod) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>")
+    con.commit()
+
+    findings, _ = mod.scan(db, now_ms=NOW, window_ms=10**30)
+
+    assert len(findings) == 1
