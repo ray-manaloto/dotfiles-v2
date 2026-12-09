@@ -44,6 +44,9 @@ AIHUBMIX_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "AIHUBM
 CLOUDFLARE_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "CLOUDFLARE_API_KEY", env = false, if_missing = "warn" }
 CF_ACCOUNT_ID = { provider = "doppler_dotfiles_dev_personal", value = "CLOUDFLARE_ACCOUNT_ID", env = "exec", if_missing = "warn" }
 CLOUDFLARE_ACCOUNT_ID = { provider = "doppler_dotfiles_dev_personal", value = "CLOUDFLARE_ACCOUNT_ID", env = "exec", if_missing = "warn" }
+# Meta Model API (OpenAI-compatible, https://api.meta.ai/v1); harness providers reference `{env:MUSE_API_KEY}`,
+# so this one is injected into fnox exec children rather than kept proxy-only.
+MUSE_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "MUSE_API_KEY", env = "exec", if_missing = "warn" }
 
 # Explicit env = "exec" secrets for LaunchAgent / host tasks.
 AGENTSVIEW_RECALL_PROXY_KEY = { provider = "doppler_dotfiles_dev_personal", value = "AGENTSVIEW_RECALL_PROXY_KEY", env = "exec", if_missing = "warn" }
@@ -129,6 +132,7 @@ OPENAI_COMPATIBLE_API_KEY = { provider = "doppler_dotfiles_dev_personal", value 
 GROQ_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "GROQ_API_KEY", env = false, if_missing = "warn" }
 AIHUBMIX_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "AIHUBMIX_API_KEY", env = false, if_missing = "warn" }
 CLOUDFLARE_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "CLOUDFLARE_API_KEY", env = false, if_missing = "warn" }
+MUSE_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "MUSE_API_KEY", env = "exec", if_missing = "warn" }
 
 # Linked Claude Console API-credit runner (issue #3). Use only via
 # `fnox --non-interactive -c ~/.config/fnox/api-credit.toml -P api-credit --no-defaults proxy run -- mise run api:review ...`.
@@ -178,4 +182,5 @@ rules = [
   { secret = "GROQ_API_KEY", domain = "api.groq.com", header = "authorization" },
   { secret = "AIHUBMIX_API_KEY", domain = "aihubmix.com", header = "authorization" },
   { secret = "CLOUDFLARE_API_KEY", domain = "api.cloudflare.com", header = "authorization" },
+  { secret = "MUSE_API_KEY", domain = "api.meta.ai", header = "authorization" },
 ]

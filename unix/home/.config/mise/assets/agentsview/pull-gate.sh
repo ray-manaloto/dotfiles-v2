@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Forced command (`command="..."` in authorized_keys) for the pc hub's AgentsView pull key (#218).
 # sshd runs this for every login of that key and puts the client's command line in
-# SSH_ORIGINAL_COMMAND. Only the fixed scripts AgentsView 0.49.1's ssh transport sends are run:
+# SSH_ORIGINAL_COMMAND. Only the fixed scripts AgentsView 0.50.0's ssh transport sends are run:
 #   probe  sh -c '<probe script for N binary identities>'   (internal/sshremote/provision.go probeScript)
 #   serve  sh -c '<serve script for one op>'                (internal/sshremote/source.go serveScript)
 # Each is rebuilt here from the upstream template and compared for exact equality, so the only
-# free parts are binary identities (^[0-9A-Za-z][0-9A-Za-z._+-]*$) and the op (targets|manifest|archive).
+# free parts are binary identities (^[0-9A-Za-z][0-9A-Za-z._+-]*$) and the op
+# (targets|manifest|archive|origin-metadata).
 # The install script is refused: it unpacks and runs an uploaded binary, so the hub could never be
 # a code-execution path. The Mac already has agentsview on PATH, which probe prefers to an upload.
 # Anything else is refused with exit 77. Reference: docs/agentsview-hub.md. bash 3.2 compatible.
@@ -59,7 +60,7 @@ fi
 
 # serve: exec the cached binary (by identity) or the one on PATH, for one op.
 if [[ ${allowed} -eq 0 ]]; then
-	for op in targets manifest archive; do
+	for op in targets manifest archive origin-metadata; do
 		path_form="if command -v agentsview >/dev/null 2>&1; then exec agentsview remote-sync serve --op ${op}; fi; ${missing}"
 		if [[ ${body} == "${path_form}" ]]; then
 			allowed=1

@@ -59,7 +59,7 @@
       "mattpocock": "mattpocock/skills",
       "planning-with-files": "OthmanAdi/planning-with-files@98892be34823a1c7c83d8cd0e85cea062a6bcbed",
       "ray-manaloto-skills": "ray-manaloto/skills",
-      "repowise": "repowise-dev/repowise@20463a0e1c6f0b5d5915c85706e58d9decea4319",
+      "repowise": "repowise-dev/repowise@fad3c231c2cf5a4cb503bf300b583defd0eccb7e",
       "skillopt": "microsoft/SkillOpt",
       "tokeneconomizer": "microsoft/TokenEconomizer@7993da53b42288263e2837c96707a2fc30f90066"
     },
@@ -84,8 +84,8 @@
     "plugins": {
       "astral": "https://github.com/astral-sh/agent-plugins/tree/main/plugins/astral",
       "chrome-devtools-plugin": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=562716fee105",
-        "sha256": "562716fee105e411533e2ef4134714a2eb30a7f8adf5907a2aca7e1c5b0c5ec9"
+        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=a766c294ded1",
+        "sha256": "a766c294ded123e18d60b8ee8a2bd34848839d5b4f86c036bd310dad3b06769b"
       },
       "code-review": "https://github.com/gemini-cli-extensions/code-review",
       "coderabbit": {
@@ -110,8 +110,8 @@
         "sha256": "23ba8906e98801628f86f09c6a8fe01f911b56c27dc90e0623f8353cf4b1b878"
       },
       "gemini-api": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=5c122dd0cb85",
-        "sha256": "5c122dd0cb85af7cca15f1683b031047e648fa77848d23e72318ddf7e2b56af7"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=6527cb2c21d7",
+        "sha256": "6527cb2c21d7f85a26922ef8076cf64470e8bb61f220a5e72a396d2c38c1e1a7"
       },
       "gmail": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=e0777bb3de1a",

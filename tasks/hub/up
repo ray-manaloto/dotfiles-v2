@@ -266,7 +266,7 @@ if [[ -e ${REMOTE_HOME}/.local/bin/codebase-memory-mcp || -L ${REMOTE_HOME}/.loc
 	mkdir -p "${stale_trash}"
 	mv "${REMOTE_HOME}/.local/bin/codebase-memory-mcp" "${stale_trash}/codebase-memory-mcp.hub-up-$(date +%Y%m%dT%H%M%S)"
 fi
-av_ver="0.49.1"
+av_ver="0.50.0"
 # ~/.local/bin/agentsview is a [dotfiles]-managed wrapper (sole writer: mise dot apply) that resolves the
 # globally pinned mise install. hub:up installs the same pin and verifies it; it never writes that path.
 av_bin="${REMOTE_HOME}/.local/bin/agentsview"
@@ -298,9 +298,9 @@ mkdir -p "${REMOTE_HOME}/.local/share/pc-hub/ollama/models"
 board_prefix="${REMOTE_HOME}/.local/share/pc-hub/board"
 vb_bin="${board_prefix}/node_modules/.bin/vb"
 board_pkg="${board_prefix}/node_modules/@vercel/board/package.json"
-if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.60.0"' "${board_pkg}" 2>/dev/null; then
+if [[ ! -x ${vb_bin} ]] || ! grep -Fq '"version": "0.71.2"' "${board_pkg}" 2>/dev/null; then
 	mkdir -p "${board_prefix}"
-	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.60.0" >/dev/null
+	npm install --no-audit --no-fund --prefix "${board_prefix}" "@vercel/board@0.71.2" >/dev/null
 fi
 # The board unit runs vb from ${board_prefix} (BOARD_VB_BIN); ~/.local/bin/vb is the dotfiles-managed wrapper, not ours to write.
 

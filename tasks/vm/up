@@ -7,7 +7,7 @@ set -euo pipefail
 VM_NAME="dotfiles-v2-macos"
 TS_HOSTNAME="dotfiles-v2-vm"
 BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9"
-MISE_VER="2026.12.2"
+MISE_VER="2026.12.6"
 PACKSLIP_VER="v1.12.0"
 PACKSLIP_SHA256_MACOS_ARM64="d823d17ee66bc327ee59b6ecf61c77c15216219fe75b2c95d1eb78a95a802208"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"

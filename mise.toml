@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.2"
+min_version = "2026.12.6"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
@@ -208,6 +208,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/decisions_log_check.py"
 hint = "Fix the rows the check names in docs/decisions/decisions-log.md (see its 'How to add a ruling'). Details: `mise run doctor:explain decisions-log`."
 
+[doctor.checks.dispatch-integrity]
+description = "OpenCode session records show no dispatch-like <subagent> text markup without a successful dispatch and no running record that already recorded an end"
+timeout = "60s"
+run = "python3 -I -B tasks/py/dispatch_integrity.py"
+hint = "A dispatch counts only with a returned sessionID/background shell id: retry once, then use the alternate route (hc run --bg or opencode --standalone run --archived), and never claim a launch without an id. Details: `mise run doctor:explain dispatch-integrity`."
+
 [doctor.checks.no-project-tools]
 description = "Project mise TOMLs declare zero [tools], no root mise.lock, and slim pyproject.toml"
 timeout = "60s"
@@ -349,10 +355,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
 
 [doctor.checks.ci-image-warnings]
-description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the mise install RUN sets UV_LINK_MODE=copy (live runs: `mise run ci:warnings`)"
+description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the Phase 1b install runs with UV_LINK_MODE=copy (exported by the container:phase1b task) (live runs: `mise run ci:warnings`)"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
-hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy in docker/ubuntu/Dockerfile. Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
+hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
 
 [doctor.checks.apt-mirror-pin]
 description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"
@@ -482,6 +488,12 @@ test -n "$resolved" && test -f "$resolved/task_plan.md"
 '''
 hint = "Run 'mise run worktree:new <slug>' or verify .planning/$PLAN_ID. Details: `mise run doctor:explain pwf-worktree-plan`."
 
+[doctor.checks.pwf-plan-close]
+description = "plan_close honors the installed planning-with-files writer: checked phases close, a carried-forward phase stays open, a rerun is idempotent and a stale attestation is repaired"
+timeout = "60s"
+run = "python3 -I -B tasks/py/pwf_plan_close_check.py"
+hint = "Fix tasks/py/plan_close.py or align the installed planning-with-files scripts (`mise run plugins:update`). Details: `mise run doctor:explain pwf-plan-close`."
+
 [doctor.checks.agy-skill-cutoff]
 description = "Antigravity 24 KB skill cutoff hook and universal rule are valid and replace hardcoded last30days rule"
 timeout = "60s"
@@ -494,13 +506,16 @@ python3 -I -B unix/home/.gemini/config/hooks/agy-skill-cutoff.py --check --no-wr
 hint = "Ensure unix/home/.gemini/config/hooks/agy-skill-cutoff.py is executable and skill-cutoff-agy.md replaces last30days-agy.md. Details: `mise run doctor:explain agy-skill-cutoff`."
 
 [doctor.checks.agy-pwf-guard]
-description = "Antigravity PWF PreToolUse guard hook and hooks.json registration are valid"
+description = "PWF PreToolUse guard (agy, Claude, Codex harness modes) passes --self-check and registers in hooks.json and the claude/codex dcg-hooks fragments"
 timeout = "60s"
 run = '''
+set -eu
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
 python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
+grep -q 'agy-pwf-guard.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 '''
-hint = "Ensure unix/home/.gemini/config/hooks/agy-pwf-guard.py is executable, passes --self-check, and registers in hooks.json. Details: `mise run doctor:explain agy-pwf-guard`."
+hint = "Ensure unix/home/.gemini/config/hooks/agy-pwf-guard.py is executable, passes --self-check, registers in hooks.json, and the claude/codex dcg-hooks.json fragments invoke it with --harness. Details: `mise run doctor:explain agy-pwf-guard`."
 
 [doctor.checks.agy-interactive-questions]
 description = "Antigravity interactive-questions PreToolUse/Stop hook, rule, and hooks.json registration are valid"

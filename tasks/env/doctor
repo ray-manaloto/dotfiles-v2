@@ -355,8 +355,8 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	if ! version_ge "${mise_ver}" "2026.12.2"; then
-		fail_row "${label}" "mise=${mise_ver} (< 2026.12.2)"
+	if ! version_ge "${mise_ver}" "2026.12.6"; then
+		fail_row "${label}" "mise=${mise_ver} (< 2026.12.6)"
 		return
 	fi
 
@@ -578,7 +578,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.2" "${mv}" | sort -V | head -n 1)" = "2026.12.2"
+test "$(printf '%s\n%s\n' "2026.12.6" "${mv}" | sort -V | head -n 1)" = "2026.12.6"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
