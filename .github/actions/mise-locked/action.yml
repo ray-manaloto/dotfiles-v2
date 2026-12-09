@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-action.json
+# Locked mise setup shared by CI jobs: install this repo's pinned mise, then run the locked
+# install through the same retry wrapper every workflow used inline. Behaviour is byte-identical
+# to the inline steps it replaced, including cache: false (enabling the mise-action cache is a
+# separate decision; docs/gha-pr-automation.md). Checkout stays per-job (callers differ in
+# fetch-depth and ref).
+name: Install locked mise tools
+description: Install the repo-pinned mise and run `mise install --locked` for unix/home/.config/mise
+
+inputs:
+  working-directory:
+    description: 'Checkout root holding unix/home/.config/mise (default: the workspace root)'
+    required: false
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Set up mise
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
+      with:
+        version: 2026.12.2
+        cache: false
+        install: false
+        working_directory: ${{ inputs.working-directory }}
+
+    - name: Install locked tools
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        # Token only for the tool downloads; caller steps after this action run without it.
+        MISE_GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        mise trust --all
+        MISE_YES=1 MISE_LOCKED=1 bash unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -C unix/home/.config/mise install --locked

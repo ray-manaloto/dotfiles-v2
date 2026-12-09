@@ -74,7 +74,10 @@
     {
       customType: "regex",
       description: "Updates the mise version pinned in jdx/mise-action steps",
-      managerFilePatterns: ["/^\\.github\\/workflows\\/[^/]+\\.ya?ml$/"],
+      managerFilePatterns: [
+        "/^\\.github\\/workflows\\/[^/]+\\.ya?ml$/",
+        "/^\\.github\\/actions\\/[^/]+\\/action\\.ya?ml$/",
+      ],
       datasourceTemplate: "github-releases",
       depNameTemplate: "mise",
       packageNameTemplate: "jdx/mise",

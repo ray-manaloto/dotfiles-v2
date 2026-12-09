@@ -12,7 +12,11 @@ main-targeting PRs. Finishing into a parent retains the worktree and defers land
 the parent, review and verify its new head, then ship it before finishing into main.
 
 Use ordinary parent-targeting PRs for this sequence. GitHub merges a native linked upper together with all lower
-layers. The upper finish gate checks for native membership immediately before merging. Coordinate unstacking with
-the stack owner, verify each parent and re-ship the standalone PRs if the gate reports native membership.
+layers. The finish gate refuses native stack membership on positive evidence — GraphQL
+`pullRequest.stack` non-null (REST pulls payloads carry no `stack` key at all, verified live on
+PR #694; `GET /repos/…/stacks` lists stacks) — for every base up front, and re-checks immediately
+before merging. Unknown evidence (GraphQL failed/absent/errors) proceeds early with a `[U]` note
+but fails closed at the late re-read unless the stacks list is empty (positive absence).
+Coordinate unstacking with the stack owner, verify each parent and re-ship the standalone PRs if the gate reports native membership.
 Serialize PR retargeting with finish. GitHub's single-PR merge checks the expected head atomically. Finish also
 re-reads the base immediately before the request, but GitHub offers no atomic expected-base condition.
