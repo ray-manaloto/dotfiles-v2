@@ -98,7 +98,7 @@ pinact = "5.0.2"
 "pypi:google-colab-cli" = { version = "0.8.0", python = "3.13" }
 "pypi:kaggle" = { version = "2.2.5", python = "3.13", with = ["six==1.17.0"] }
 "pypi:modal" = { version = "1.7.0", python = "3.13" }
-"pypi:oci-cli" = { version = "3.97.1", python = "3.13" }
+"pypi:oci-cli" = { version = "3.98.0", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
