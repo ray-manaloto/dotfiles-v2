@@ -7,7 +7,11 @@ COPY list complete: a file the phase 1b RUN reads must be in it, or the image si
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import stat
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -65,6 +69,7 @@ def test_phase1b_copies_the_config_layers_and_locks_the_run_reads() -> None:
         "mise.lock",
         "mise.container.lock",
         "lib/retry-on-download-mismatch.sh",
+        "tasks/container/phase1b",
     ):
         assert needed in copied, needed
     assert any(f.startswith("locks/") for f in copied)
@@ -132,6 +137,138 @@ def test_phase1b_copied_tasks_depend_only_on_copied_tasks() -> None:
                 assert "tasks/" + dep.replace(":", "/") in copied, (
                     f"{rel} depends on {dep}, which phase 1b does not copy"
                 )
+
+
+def test_phase1b_run_delegates_to_container_phase1b_task() -> None:
+    """The Phase 1b shell chain lives in the container:phase1b mise task (#719).
+
+    Run 48168660661 failed inside that chain on linux-arm64 (graphifyy's
+    tree-sitter-vb-dotnet has no arm64 wheel); keeping the chain in mise makes
+    it exercisable outside Docker. Only the pre-mise lock chmod stays inline,
+    because mise reads the locks before any task can run.
+    """
+    assert "mise -E container,linux run container:phase1b" in DOCKERFILE
+    assert "bash /tmp/phase1b/lib/retry-on-download-mismatch.sh" not in DOCKERFILE
+    assert (
+        'ln -s "${DOTFILES_V2_ROOT}/unix/home/.config/mise" /home/dev/.config/mise'
+        not in DOCKERFILE
+    )
+    task = (ROOT / MISE / "tasks/container/phase1b").read_text(encoding="utf-8")
+    assert "install --locked" in task
+    assert "run bootstrap" in task
+    assert "tasks/container/phase1b" in _copied_files()
+
+
+def _fake_phase1b(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """A staging tree plus a fake `mise` on PATH; returns (staging, log, env)."""
+    staging = tmp_path / "phase1b"
+    (staging / "lib").mkdir(parents=True)
+    (staging / "tasks/bootstrap").mkdir(parents=True)
+    (staging / "tasks/container").mkdir(parents=True)
+    (staging / "mise.lock").write_text("", encoding="utf-8")
+    (staging / "lib/retry-on-download-mismatch.sh").write_text(
+        '#!/usr/bin/env bash\necho "retry-wrapped:$*" >> "${PHASE1B_LOG}"\nexec "$@"\n',
+        encoding="utf-8",
+    )
+    dummy = staging / "tasks/bootstrap/dummy"
+    dummy.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    dummy.chmod(0o644)
+    task_copy = staging / "tasks/container/phase1b"
+    shutil.copyfile(ROOT / MISE / "tasks/container/phase1b", task_copy)
+    task_copy.chmod(0o755)
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    fake_mise = fakebin / "mise"
+    fake_mise.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "mise:$*" >> "${PHASE1B_LOG}"\n'
+        'case " $* " in *" install "*) exit "${FAKE_MISE_INSTALL_RC:-0}" ;; esac\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+    log = tmp_path / "phase1b.log"
+    env = {
+        **os.environ,
+        "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path / "home"),
+        "MISE_CONFIG_DIR": str(staging),
+        "MISE_TRUSTED_CONFIG_PATHS": str(staging),
+        "MISE_AUTO_INSTALL": "0",
+        "MISE_NOT_FOUND_AUTO_INSTALL": "0",
+        "MISE_YES": "1",
+        "PHASE1B_LOG": str(log),
+        "DOTFILES_V2_ROOT": str(tmp_path / "root"),
+    }
+    return staging, log, env
+
+
+def _run_phase1b_task(
+    tmp_path: Path, env: dict[str, str], target_dir: Path
+) -> subprocess.CompletedProcess[str]:
+    real_mise = shutil.which("mise")
+    assert real_mise, "mise is required to exercise the container:phase1b task"
+    link = tmp_path / "home/.config/mise"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    return subprocess.run(
+        [
+            real_mise,
+            "run",
+            "container:phase1b",
+            "--dir",
+            str(target_dir),
+            "--link",
+            str(link),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_container_phase1b_installs_bootstraps_links_and_cleans_up(
+    tmp_path: Path,
+) -> None:
+    staging, log, env = _fake_phase1b(tmp_path)
+    result = _run_phase1b_task(tmp_path, env, staging)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = log.read_text(encoding="utf-8").splitlines()
+    wrapped = [i for i, line in enumerate(lines) if "install --locked" in line]
+    bootstrapped = [i for i, line in enumerate(lines) if "run bootstrap" in line]
+    assert wrapped and bootstrapped and wrapped[0] < bootstrapped[0], lines
+    assert any(line.startswith("retry-wrapped:") for line in lines), lines
+    link = tmp_path / "home/.config/mise"
+    assert os.readlink(link) == str(tmp_path / "root/unix/home/.config/mise")
+    assert not staging.exists()
+
+
+def test_container_phase1b_failed_install_keeps_staging_and_skips_link(
+    tmp_path: Path,
+) -> None:
+    staging, log, env = _fake_phase1b(tmp_path)
+    env["FAKE_MISE_INSTALL_RC"] = "3"
+    result = _run_phase1b_task(tmp_path, env, staging)
+    assert result.returncode != 0
+    assert not (tmp_path / "home/.config/mise").exists()
+    assert staging.exists()
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert any("install --locked" in line for line in lines)
+    assert not any("run bootstrap" in line for line in lines)
+    dummy = staging / "tasks/bootstrap/dummy"
+    assert dummy.stat().st_mode & stat.S_IXUSR
+
+
+def test_container_phase1b_refuses_non_staging_dir(tmp_path: Path) -> None:
+    _staging, _log, env = _fake_phase1b(tmp_path)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    result = _run_phase1b_task(tmp_path, env, bare)
+    assert result.returncode != 0
+    assert "refusing to run" in result.stdout + result.stderr
+    assert bare.exists()
 
 
 def test_phase1b_reviewer_plugins_assets_are_copied() -> None:
