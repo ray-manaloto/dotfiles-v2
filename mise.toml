@@ -355,10 +355,10 @@ run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
 
 [doctor.checks.ci-image-warnings]
-description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the mise install RUN sets UV_LINK_MODE=copy (live runs: `mise run ci:warnings`)"
+description = "CI Image Build stays warning-clean by construction: the image build step has an exporter, ci.yml has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds, and the Phase 1b install runs with UV_LINK_MODE=copy (exported by the container:phase1b task) (live runs: `mise run ci:warnings`)"
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
-hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy in docker/ubuntu/Dockerfile. Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
+hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
 
 [doctor.checks.apt-mirror-pin]
 description = "Image apt inputs are hermetic (D87): APT_MIRROR_IMAGE is the digest-pinned apt mirror for APT::Snapshot, every apt RUN mounts it through apt-sources.sh, and the publisher checks the package is private before and after the push"

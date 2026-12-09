@@ -84,8 +84,8 @@
     "plugins": {
       "astral": "https://github.com/astral-sh/agent-plugins/tree/main/plugins/astral",
       "chrome-devtools-plugin": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=562716fee105",
-        "sha256": "562716fee105e411533e2ef4134714a2eb30a7f8adf5907a2aca7e1c5b0c5ec9"
+        "archive": "https://www.gstatic.com/antigravity/plugins/chrome-devtools-plugin/chrome-devtools-plugin.zip?v=a766c294ded1",
+        "sha256": "a766c294ded123e18d60b8ee8a2bd34848839d5b4f86c036bd310dad3b06769b"
       },
       "code-review": "https://github.com/gemini-cli-extensions/code-review",
       "coderabbit": {

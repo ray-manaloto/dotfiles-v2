@@ -2405,20 +2405,141 @@ def _workflow_steps(lines: list[str]) -> list[str]:
     return steps
 
 
-def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
+_PHASE1B_DELEGATION = re.compile(r"\bmise\s[^&;|]*\brun\b[^&;|]*\bcontainer:phase1b\b")
+_ABSENT = object()
+
+
+def _task_uv_link_mode(task_text: str, inherited: str | None = None):
+    """Exported UV_LINK_MODE state in the container:phase1b task before its locked install.
+
+    Only exported assignments reach the retry wrapper and mise. `inherited` is the value the
+    Dockerfile RUN already exported into the task process (ENV, RUN `export`, or RUN env prefix):
+    a bare task assignment then overrides it (Bash keeps the export attribute), while without an
+    inherited export a bare assignment counts only once a later `export` appears. Command prefixes
+    (`UV_LINK_MODE=v some-command`) are scoped to their command and never enter persistent state;
+    the install line's own prefix overrides. Returns the exported value at the install, None after
+    an `unset`, or _ABSENT when nothing was ever exported (the inherited value then applies).
+    """
+    lines = [
+        line for line in task_text.splitlines() if not line.lstrip().startswith("#")
+    ]
+    install_at = next(
+        (i for i, line in enumerate(lines) if _LOCKED_INSTALL_RE.search(line)),
+        len(lines),
+    )
+    exported: str | None = inherited
+    is_exported = inherited is not None
+    unset_seen = False
+    pending: str | None = None
+    for line in lines[:install_at]:
+        stripped = line.strip()
+        if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
+            exported = None
+            is_exported = False
+            unset_seen = True
+            pending = None
+        elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;]+)", stripped):
+            exported = assign.group(1).strip("\"'")
+            is_exported = True
+            pending = exported
+        elif re.match(r"export\s+UV_LINK_MODE\s*$", stripped):
+            if pending is not None:
+                exported = pending
+                is_exported = True
+        elif assign := re.match(r"UV_LINK_MODE=([^\s;]+)\s*;?\s*$", stripped):
+            # Standalone assignment only: a prefix (`UV_LINK_MODE=v cmd`) is
+            # scoped to its command and must not become persistent state.
+            pending = assign.group(1).strip("\"'")
+            if is_exported:
+                exported = pending
+    if install_at < len(lines):
+        prefix = re.match(
+            r"UV_LINK_MODE=([^\s;]+)\s+(?:bash|mise)\b", lines[install_at].strip()
+        )
+        if prefix:
+            return prefix.group(1).strip("\"'")
+    if is_exported:
+        return exported
+    return None if unset_seen else _ABSENT
+
+
+def _run_exported_uv_link_mode(
+    head: str, anchor_start: int, env: str | None, env_exported: bool
+) -> str | None:
+    """UV_LINK_MODE value the RUN exports into the delegated mise process, or None.
+
+    Segment-aware (one Bash `-c` shell): assignments persist across `&&`/`;` segments only when
+    exported (ENV/ARG seed, `export`, or a bare assignment overriding an exported variable);
+    a prefix (`UV_LINK_MODE=v some-command`) is scoped to that segment's command. The trailing
+    VAR=value chain of the final segment is the env prefix of the delegating mise command itself.
+    """
+    value = env
+    exported = env_exported
+    # Drop the instruction keyword and --mount flags so the first segment
+    # starts at the first shell command.
+    pre_anchor = re.sub(
+        r"^\s*RUN(?:\s+--mount(?:=\S+|\s+\S+))*\s+", "", head[:anchor_start]
+    )
+    segments = re.split(r"&&|;", pre_anchor)
+    for segment in segments[:-1]:
+        stripped = segment.strip()
+        if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
+            value, exported = None, False
+        elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;&|]+)", stripped):
+            value, exported = assign.group(1).strip("\"'"), True
+        elif exported and (
+            assign := re.match(r"UV_LINK_MODE=([^\s;&|]+)\s*$", stripped)
+        ):
+            value = assign.group(1).strip("\"'")
+    if segments:
+        chain = re.search(
+            r"(?:^|\s)((?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*[A-Za-z_][A-Za-z0-9_]*=\S+)\s*$",
+            segments[-1],
+        )
+        if chain:
+            for token in chain.group(1).split():
+                if token.startswith("UV_LINK_MODE="):
+                    value = token.split("=", 1)[1].strip("\"'")
+                    exported = True
+    return value if exported else None
+
+
+_LOCKED_INSTALL_RE = re.compile(r"\bmise\b[^|\n]*\binstall\b[^|\n]*--locked\b")
+
+
+def _task_has_locked_install(task_text: str) -> bool:
+    """True when the delegated task runs a recognizable locked mise install.
+
+    Uses the same recognizer as `_task_uv_link_mode` so the guard and the
+    environment scan can never disagree about where the install is.
+    """
+    for line in task_text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if _LOCKED_INSTALL_RE.search(line):
+            return True
+    return False
+
+
+def _uv_link_mode_errors(
+    dockerfile_text: str, phase1b_task_text: str | None = None
+) -> list[str]:
     """Problems with the effective UV_LINK_MODE at each mise install RUN that mounts the uv cache.
 
     Tracks the value through `ENV`/`ARG` (both `K=V` and `K V`), inherits it across `FROM <stage>`,
     then applies the RUN's own assignments before the install; the last assignment wins, so a later
-    override (or `unset`) invalidates `copy`.
+    override (or `unset`) invalidates `copy`. A RUN that delegates to the container:phase1b task
+    (#719) is judged on the exported value at its locked install, falling back to the value the
+    RUN exports into the delegating mise process when the task never assigns it.
     """
     lines = [
         line
         for line in dockerfile_text.splitlines()
         if not line.lstrip().startswith("#")
     ]
-    stage_env: dict[str, str | None] = {}
+    stage_env: dict[str, tuple[str | None, bool]] = {}
     env: str | None = None
+    env_exported = False
     stage: str | None = None
     found = False
     errors: list[str] = []
@@ -2427,29 +2548,63 @@ def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
         keyword = head.split(None, 1)[0].upper() if head else ""
         if keyword == "FROM":
             if stage is not None:
-                stage_env[stage] = env
+                stage_env[stage] = (env, env_exported)
             words = head.split()
-            env = stage_env.get(words[1] if len(words) > 1 else "")
+            env, env_exported = stage_env.get(
+                words[1] if len(words) > 1 else "", (None, False)
+            )
             stage = words[3] if len(words) > 3 and words[2].upper() == "AS" else None
         elif keyword in {"ENV", "ARG"}:
             for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]*)", head):
                 env = value.strip("\"'") or None
+                env_exported = env is not None
         elif keyword == "RUN" and "uv-cache" in head:
             match = _MISE_INSTALL.search(head)
-            if not match:
+            delegated = _PHASE1B_DELEGATION.search(head)
+            if not match and not delegated:
                 continue
             found = True
             effective = env
+            anchor = match or delegated
+            if anchor is None:  # pragma: no cover - guarded above
+                continue
             for verb, value in re.findall(
-                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?", head[: match.start()]
+                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?",
+                head[: anchor.start()],
             ):
                 if verb:
                     effective = None
                 elif value:
                     effective = value.strip("\"';")
+            suffix = ""
+            if delegated and not match:
+                suffix = " (via container:phase1b)"
+                if phase1b_task_text is None:
+                    errors.append(
+                        "the mise install RUN mounting the uv cache delegates to container:phase1b "
+                        "but unix/home/.config/mise/tasks/container/phase1b is missing"
+                    )
+                    continue
+                if not _task_has_locked_install(phase1b_task_text):
+                    errors.append(
+                        "the mise install RUN mounting the uv cache delegates to container:phase1b "
+                        "but the task has no locked mise install (`install --locked`)"
+                    )
+                    continue
+                # The exported value at the delegating invocation seeds the task
+                # scan; a bare task assignment overrides it (Bash semantics). When
+                # the task exports nothing itself, only that exported value counts
+                # -- never a loose RUN assignment scoped to an earlier command.
+                inherited = _run_exported_uv_link_mode(
+                    head, anchor.start(), env, env_exported
+                )
+                task_effective = _task_uv_link_mode(phase1b_task_text, inherited)
+                effective = (
+                    task_effective if task_effective is not _ABSENT else inherited
+                )
             if effective != "copy":
                 errors.append(
-                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}"
+                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}{suffix}"
                 )
     if not found:
         errors.append("no mise install RUN mounting the uv cache was found")
@@ -2566,10 +2721,16 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
                     f"{label}: ci.yml runs `{command.strip()}`; every build needs its own explicit "
                     "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
                 )
+    phase1b_task = repo_root / "unix/home/.config/mise/tasks/container/phase1b"
+    task_text = (
+        phase1b_task.read_text(encoding="utf-8") if phase1b_task.is_file() else None
+    )
     errors.extend(
         f"{label}: docker/ubuntu/Dockerfile: {problem} (the uv cache mount and the install target "
         "are different filesystems: `Failed to hardlink files`; it must be `copy`)"
-        for problem in _uv_link_mode_errors(dockerfile.read_text(encoding="utf-8"))
+        for problem in _uv_link_mode_errors(
+            dockerfile.read_text(encoding="utf-8"), task_text
+        )
     )
     return errors
 
