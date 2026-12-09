@@ -319,6 +319,23 @@ class WorktreeIssuePwfTests(unittest.TestCase):
                 ),
                 "deny",
             )
+            # Leading-whitespace patch headers are extracted too (F7): a hidden
+            # app.py header must not ride along behind a docs-bypass header.
+            self.assertEqual(
+                decision(
+                    invoke(
+                        "codex",
+                        {
+                            "cwd": str(repo),
+                            "tool_name": "apply_patch",
+                            "tool_input": {
+                                "command": "*** Begin Patch\n  *** Update File: app.py\n@@\n-x\n+y\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"
+                            },
+                        },
+                    )
+                ),
+                "deny",
+            )
             # Main checkout stays refused for code edits even with a plan.
             main_edit = {
                 "cwd": str(repo),

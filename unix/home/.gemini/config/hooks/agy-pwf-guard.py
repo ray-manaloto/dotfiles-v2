@@ -45,8 +45,11 @@ CLAUDE_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
 CODEX_EDIT_TOOL = "apply_patch"
 # Capture the path verbatim: only a CR line terminator may follow it, never
 # stripped trailing whitespace (a filename may legitimately end in a space).
+# Optional leading whitespace on the header line is matched as a superset:
+# extract-a-superset can only add targets the policy then evaluates (F7).
 PATCH_FILE_RE = re.compile(
-    r"^\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\r?$", re.MULTILINE
+    r"^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\r?$",
+    re.MULTILINE,
 )
 DOCS_BYPASS_FILES = frozenset({"ROADMAP.md", "README.md", "CHANGELOG.md"})
 DOCS_BYPASS_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
@@ -2309,6 +2312,21 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 res_space_patch.get("hookSpecificOutput", {}).get("permissionDecision")
                 == "deny"
             ), f"patch trailing-space path must not inherit bypass: {res_space_patch}"
+            # Leading-whitespace headers are extracted as a superset (F7).
+            res_indented = _run_hook_other_harness(
+                {
+                    "cwd": str(pwf_repo),
+                    "tool_name": "apply_patch",
+                    "tool_input": {
+                        "command": "*** Begin Patch\n  *** Update File: src.py\n@@\n-x\n+y\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"
+                    },
+                },
+                "codex",
+            )
+            assert (
+                res_indented.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"indented patch header must be extracted: {res_indented}"
             checks.append("claude_codex_harness_modes_enforced")
 
         if hooks_json_path is not None:
