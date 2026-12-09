@@ -40,6 +40,18 @@ path the `reviewer-plugins` doctor check also probes `opencode plugin list`, so
 a declared-but-not-loaded plugin fails instead of passing on the JSON string
 alone; guests and CI keep the declaration check.
 
+OpenCode web search is declared in `opencode.json` as `websearch.provider = "random"`, the only
+multi-provider mode (<https://opencode.ai/docs/websearch>): OpenCode keeps a randomly selected
+provider until it fails, then switches to another available provider, while a provider pinned by
+id never fails over. A provider is available when its key is in OpenCode's environment, never in
+this repository: `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `PARALLEL_API_KEY`, `TAVILY_API_KEY`,
+`TINYFISH_API_KEY` (TinyFish's is optional). Limits
+(<https://opencode.ai/docs/websearch#limits>): a rate-limited provider waits `Retry-After`
+(60 s default), a used-up quota or provider error waits 15 minutes, and when every provider is
+cooling down the search fails immediately with the last provider's error. An HTTP 402 therefore
+means every available provider is out of quota: add or rotate a key rather than pin a provider.
+The session's remembered provider is not config, and a restart clears it.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:
