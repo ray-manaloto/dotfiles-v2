@@ -1008,10 +1008,12 @@ def check(
                 # omits npm plugins from its registry, hence plugins_only hosts
                 # and guests keep the declaration check only. A failed probe is
                 # advisory; a successful list missing a plugin is drift.
+                # Only probe plugins the declaration check just passed, so a
+                # missing-from-JSON plugin gets the one correct fix.
                 want = [
                     name
                     for name in spec.get("plugins", [])
-                    if _applies(spec, name, host)
+                    if _applies(spec, name, host) and name in plugins
                 ]
                 if want:
                     rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
@@ -1021,8 +1023,20 @@ def check(
                             f"not verified: {', '.join(want)}"
                         )
                     else:
+                        tokens = out.split()
                         for name in want:
-                            if name not in out and name.split("@")[0] not in out:
+                            # Whole-entry match: the spec token itself, or an
+                            # adjacent name/version column pair. Substring or
+                            # version-less matching would pass stale pins and,
+                            # for scoped names, everything.
+                            loaded = name in tokens
+                            if not loaded and "@" in name[1:]:
+                                base, _, ver = name.rpartition("@")
+                                loaded = any(
+                                    tokens[i] == base and tokens[i + 1] == ver
+                                    for i in range(len(tokens) - 1)
+                                )
+                            if not loaded:
                                 errors.append(
                                     f"opencode plugin not loaded: {name} (declared in "
                                     "opencode.json but absent from `opencode plugin list`; "

@@ -3214,16 +3214,56 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
 
 
 @pytest.mark.parametrize(
-    ("rc", "out", "plugins_only", "needle"),
+    ("spec", "rc", "out", "plugins_only", "needle"),
     [
-        (0, "graphify.opencode  1.1.1  graphify-opencode@1.1.1", False, None),
-        (0, "No plugins found", False, "opencode plugin not loaded"),
-        (1, "boom", False, "DEGRADED: opencode plugin list unavailable"),
-        (0, "No plugins found", True, None),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode@1.1.1",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.0.0  graphify-opencode@1.0.0",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode-extra@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        ("@scope/pkg@1.0.0", 0, "pkg  1.0.0  @scope/pkg@1.0.0", False, None),
+        (
+            "@scope/pkg@1.0.0",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            1,
+            "boom",
+            False,
+            "DEGRADED: opencode plugin list unavailable",
+        ),
+        ("graphify-opencode@1.1.1", 0, "No plugins found", True, None),
     ],
 )
 def test_reviewer_plugins_opencode_live_load_probe(
-    monkeypatch, tmp_path, rc, out, plugins_only, needle
+    monkeypatch, tmp_path, spec, rc, out, plugins_only, needle
 ) -> None:
     """#718: on the full path the check asks opencode itself, not just the JSON."""
     doc_mod = _load_task_module("doctor_checks")
@@ -3234,7 +3274,7 @@ def test_reviewer_plugins_opencode_live_load_probe(
     (oc_dir / "opencode.json").write_text(
         json.dumps(
             {
-                "plugins": ["graphify-opencode@1.1.1"],
+                "plugins": [spec],
                 "mcp": {"servers": {"repowise": {"type": "local"}}},
             }
         ),
@@ -3254,7 +3294,7 @@ def test_reviewer_plugins_opencode_live_load_probe(
     monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
     manifest = {
         "opencode": {
-            "plugins": ["graphify-opencode@1.1.1"],
+            "plugins": [spec],
             "mcp_servers": ["repowise"],
         }
     }
