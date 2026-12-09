@@ -16,7 +16,8 @@ permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  # Only PR runs supersede each other: a push, the weekly schedule and a dispatch keep their analysis.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
