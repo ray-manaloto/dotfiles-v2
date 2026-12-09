@@ -2424,7 +2424,8 @@ def _task_uv_link_mode(task_text: str, inherited: str | None = None):
         line for line in task_text.splitlines() if not line.lstrip().startswith("#")
     ]
     install_at = next(
-        (i for i, line in enumerate(lines) if "install --locked" in line), len(lines)
+        (i for i, line in enumerate(lines) if _LOCKED_INSTALL_RE.search(line)),
+        len(lines),
     )
     exported: str | None = inherited
     is_exported = inherited is not None
@@ -2503,12 +2504,19 @@ def _run_exported_uv_link_mode(
     return value if exported else None
 
 
+_LOCKED_INSTALL_RE = re.compile(r"\bmise\b[^|\n]*\binstall\b[^|\n]*--locked\b")
+
+
 def _task_has_locked_install(task_text: str) -> bool:
-    """True when the delegated task runs a recognizable locked mise install."""
+    """True when the delegated task runs a recognizable locked mise install.
+
+    Uses the same recognizer as `_task_uv_link_mode` so the guard and the
+    environment scan can never disagree about where the install is.
+    """
     for line in task_text.splitlines():
         if line.lstrip().startswith("#"):
             continue
-        if re.search(r"\bmise\b[^|\n]*\binstall\b[^|\n]*--locked\b", line):
+        if _LOCKED_INSTALL_RE.search(line):
             return True
     return False
 
@@ -2521,8 +2529,8 @@ def _uv_link_mode_errors(
     Tracks the value through `ENV`/`ARG` (both `K=V` and `K V`), inherits it across `FROM <stage>`,
     then applies the RUN's own assignments before the install; the last assignment wins, so a later
     override (or `unset`) invalidates `copy`. A RUN that delegates to the container:phase1b task
-    (#719) is judged on the task's own assignment before its locked install, falling back to the
-    RUN's effective value when the task never assigns it.
+    (#719) is judged on the exported value at its locked install, falling back to the value the
+    RUN exports into the delegating mise process when the task never assigns it.
     """
     lines = [
         line

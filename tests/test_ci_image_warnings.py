@@ -282,6 +282,18 @@ _TASK_INSTALL = "bash retry.sh mise -E container,linux install --locked\n"
             "export UV_LINK_MODE=copy\n" + _TASK_INSTALL,
             True,
         ),
+        # one recognizer for the locked install: flags between install and
+        # --locked still locate it, so a later export does not count
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "mise -E container,linux install --jobs 4 --locked\nexport UV_LINK_MODE=copy\n",
+            False,
+        ),
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "export UV_LINK_MODE=copy\nmise -E container,linux install --jobs 4 --locked\n",
+            True,
+        ),
         # delegation without the task file cannot be verified clean
         ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), None, False),
     ],
