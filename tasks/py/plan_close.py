@@ -13,6 +13,8 @@ Rules:
   `phase-status.sh` (the sanctioned writer), then `attest-plan.sh` when the plan was attested.
 - A phase that carries a `Carried forward:` line (for example a live deploy that is not done) is
   left as it is and reported.
+- A phase with unchecked checklist items is left as it is and reported: planning-with-files
+  refuses to mark such a phase complete ("Verify it before marking the phase complete").
 - Idempotent: a closed plan is not rewritten, and the landing line is appended once.
 
 Stdlib only; runs under the mise-managed `python3 -I -B` (repo Python syntax).
@@ -36,6 +38,7 @@ PHASE = re.compile(r"^### Phase (\d+)\b")
 HEADING = re.compile(r"^#{1,2} ")
 STATUS = re.compile(r"\*\*Status:\*\*\s*(\S+)")
 CARRIED = re.compile(r"carried[ -]forward:", re.IGNORECASE)
+OPEN_ITEM = re.compile(r"^\s*- \[ \] ")
 
 
 def find_scripts(home: Path) -> Path:
@@ -89,13 +92,18 @@ def plan_roots(main_root: Path) -> list:
 
 
 def parse_phases(text: str) -> list:
-    """[(number, status, carried_forward)] for every `### Phase N` block."""
+    """[(number, status, carried_forward, has_open_items)] for every `### Phase N` block."""
     phases: list = []
     current: dict = {}
     for line in text.splitlines():
         match = PHASE.match(line)
         if match:
-            current = {"n": int(match.group(1)), "status": None, "carried": False}
+            current = {
+                "n": int(match.group(1)),
+                "status": None,
+                "carried": False,
+                "open": False,
+            }
             phases.append(current)
         elif HEADING.match(line):
             current = {}
@@ -105,7 +113,9 @@ def parse_phases(text: str) -> list:
                 current["status"] = status.group(1)
             if CARRIED.search(line):
                 current["carried"] = True
-    return [(p["n"], p["status"], p["carried"]) for p in phases]
+            if OPEN_ITEM.match(line):
+                current["open"] = True
+    return [(p["n"], p["status"], p["carried"], p["open"]) for p in phases]
 
 
 def run_script(script: Path, root: Path, plan_id: str, *args: str) -> None:
@@ -128,22 +138,26 @@ def run_script(script: Path, root: Path, plan_id: str, *args: str) -> None:
         )
 
 
-def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
+def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> tuple:
     plan_dir = root / ".planning" / plan_id
     plan_file = plan_dir / "task_plan.md"
     phases = parse_phases(plan_file.read_text(encoding="utf-8"))
-    if not phases or any(status is None for _, status, _ in phases):
+    if not phases or any(status is None for _, status, _, _ in phases):
         raise SystemExit(f"plan_close: {plan_file} has no parsable phases")
     progress = plan_dir / "progress.md"
     if progress.is_symlink():
         raise SystemExit(f"plan_close: {progress} is a symlink; not writing through it")
     carried = []
+    unverified = []
     changed = False
-    for number, status, is_carried in phases:
+    for number, status, is_carried, has_open in phases:
         if status == "complete":
             continue
         if is_carried:
             carried.append(number)
+            continue
+        if has_open:
+            unverified.append(number)
             continue
         run_script(scripts / "phase-status.sh", root, plan_id, str(number), "complete")
         changed = True
@@ -159,7 +173,7 @@ def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
     )
     if (changed or stale) and attestation.is_file():
         run_script(scripts / "attest-plan.sh", root, plan_id, "--target", plan_id)
-    return carried
+    return carried, unverified
 
 
 def say(message: str, *, err: bool = False) -> None:
@@ -206,11 +220,15 @@ def main(argv: list) -> int:
     merged = f" merged {args.merge_sha}" if args.merge_sha else ""
     landing = f"- Landed:{pr}{merged} (plan closed by pr:land)"
     for root in roots:
-        carried = close_plan(root, plan_id, scripts, landing)
+        carried, unverified = close_plan(root, plan_id, scripts, landing)
         note = ""
         if carried:
-            note = "; carried forward (left open): phase " + ", ".join(
+            note += "; carried forward (left open): phase " + ", ".join(
                 map(str, carried)
+            )
+        if unverified:
+            note += "; unchecked items (left open): phase " + ", ".join(
+                map(str, unverified)
             )
         say(f"plan_close: {plan_id} closed{note}")
     return 0

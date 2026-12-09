@@ -39,11 +39,11 @@ Phase 2
 - **Status:** complete
 
 ### Phase 2: Implementation
-- [ ] Execute
+- [x] Execute
 - **Status:** in_progress
 
 ### Phase 3: Delivery
-- [ ] Deliver
+- [x] Deliver
 - **Status:** pending
 
 ## Errors Encountered
@@ -52,9 +52,10 @@ Phase 2
 """
 
 CARRIED = PLAN.replace(
-    "- [ ] Deliver\n",
-    "- [ ] Deliver\n- **Carried forward:** live deploy tracked in issue 123\n",
+    "- [x] Deliver\n",
+    "- [x] Deliver\n- **Carried forward:** live deploy tracked in issue 123\n",
 )
+UNCHECKED = PLAN.replace("- [x] Execute\n", "- [ ] Execute\n")
 
 
 def _pwf_scripts() -> Path:
@@ -235,6 +236,21 @@ def test_plan_close_keeps_carried_forward_phase(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert _statuses(plan_dir / "task_plan.md") == ["complete", "complete", "pending"]
     assert "carried forward" in (result.stdout + result.stderr).lower()
+
+
+def test_plan_close_leaves_phase_with_unchecked_items(tmp_path):
+    scripts = _pwf_scripts()
+    plan_dir = _make_plan(tmp_path, PLAN_ID, UNCHECKED)
+    result = _run_helper(tmp_path, PLAN_ID, scripts)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    # planning-with-files refuses to mark a phase complete while an item is unchecked.
+    assert _statuses(plan_dir / "task_plan.md") == [
+        "complete",
+        "in_progress",
+        "complete",
+    ]
+    assert "unchecked items (left open): phase 2" in out
 
 
 @pytest.mark.parametrize(
