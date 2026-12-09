@@ -221,3 +221,78 @@ def test_record_task_wrapper(tmp_path):
     assert proc.returncode == 0, proc.stderr
     row = json.loads(proc.stdout.strip().splitlines()[-1])
     assert row["subject"] == {"pr": 5, "sha": SHA}
+
+
+# --------------------------------------------------------------- land emission
+
+
+def test_pr_finish_emit_stream_event_records_pair(tmp_path, monkeypatch):
+    pf = load_module("pr_finish")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert pf.emit_stream_event("land.start", 42, SHA) is True
+    assert pf.emit_stream_event("land.end", 42, SHA, duration_s=2.5) is True
+    logs = sorted((tmp_path / "state").rglob("stream-*.jsonl"))
+    assert len(logs) == 1
+    rows = lines(logs[0])
+    assert [r["event"] for r in rows] == ["land.start", "land.end"]
+    assert [r["seq"] for r in rows] == [1, 2]
+    assert all(r["subject"] == {"pr": 42, "sha": SHA} for r in rows)
+    assert rows[1]["duration_s"] == 2.5
+    assert all(r["source"] == "task" and r["stage"] == "land" for r in rows)
+    from dotfiles_py.generated.stream_event_schema import StreamEvent
+
+    for row in rows:
+        StreamEvent.model_validate(row)
+
+
+def test_pr_finish_emit_stream_event_dry_run_writes_nothing(tmp_path, monkeypatch):
+    pf = load_module("pr_finish")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    assert pf.emit_stream_event("land.start", 42, SHA, dry_run=True) is True
+    assert (
+        pf.emit_stream_event("land.end", 42, SHA, duration_s=1.0, dry_run=True) is True
+    )
+    assert not list((tmp_path / "state").rglob("stream-*.jsonl"))
+
+
+def test_pr_finish_emit_stream_event_never_fails_the_land(
+    tmp_path, monkeypatch, capsys
+):
+    pf = load_module("pr_finish")
+
+    def boom():
+        raise RuntimeError("recorder exploded")
+
+    monkeypatch.setattr(pf, "_load_stream_record", boom)
+    assert pf.emit_stream_event("land.start", 42, SHA) is False
+    out = capsys.readouterr().out
+    assert "WARNING: stream metrics emission failed" in out
+    assert "recorder exploded" in out
+
+
+def _event_rows(state: Path) -> list[dict]:
+    logs = sorted((state / "dotfiles-v2" / "events").glob("stream-*.jsonl"))
+    return [row for log in logs for row in lines(log)]
+
+
+def test_pr_finish_real_run_emits_land_pair(tmp_path):
+    from test_pr_finish import NO_NEW, finish, make_fx
+
+    f = make_fx(tmp_path)
+    result = finish(f, *NO_NEW)
+    assert result.returncode == 0, result.stderr
+    rows = _event_rows(f.state)
+    assert [r["event"] for r in rows] == ["land.start", "land.end"]
+    assert [r["seq"] for r in rows] == [1, 2]
+    assert all(r["subject"] == {"pr": 9, "sha": f.sha} for r in rows)
+    assert rows[1]["duration_s"] >= 0
+
+
+def test_pr_finish_dry_run_emits_no_events(tmp_path):
+    from test_pr_finish import NO_NEW, finish, make_fx
+
+    f = make_fx(tmp_path)
+    result = finish(f, *NO_NEW, "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "would record stream event land.start" in result.stdout
+    assert _event_rows(f.state) == []
