@@ -1282,6 +1282,20 @@ def _isolated_config(
         yield scratch_config, child_env
 
 
+def _canonical_lock_entries(entries: Any) -> Any:
+    """Order-insensitive view of one tool's lock records.
+
+    mise orders the records of a multi-version tool by its own rules and
+    reorders them between releases (python 3.15/3.14/3.13 became 3.13/3.14/3.15
+    under 2026.12.4). A reorder is not a change to an unselected tool.
+    """
+    if not isinstance(entries, list):
+        return entries
+    return sorted(
+        entries, key=lambda item: json.dumps(item, sort_keys=True, default=str)
+    )
+
+
 def _publish_lock_changes(
     config_dir: Path,
     scratch_config: Path,
@@ -1432,7 +1446,8 @@ def _publish_lock_changes(
             changed_tools = {
                 name
                 for name in old_tools.keys() | new_tools.keys()
-                if old_tools.get(name) != new_tools.get(name)
+                if _canonical_lock_entries(old_tools.get(name))
+                != _canonical_lock_entries(new_tools.get(name))
             }
             unexpected_tools = changed_tools - selected_tools
             if unexpected_tools:
@@ -1490,7 +1505,9 @@ def _publish_lock_changes(
                         for index, item in enumerate(entries)
                         if index not in new_selected_indices
                     ]
-                    if old_unselected != new_unselected:
+                    if _canonical_lock_entries(
+                        old_unselected
+                    ) != _canonical_lock_entries(new_unselected):
                         raise RuntimeError(
                             f"mise lock changed unselected {tool} records in {relative.name}"
                         )

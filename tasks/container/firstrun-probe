@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Prove a ref's managed config gives a project guest a first Claude launch with no interstitial prompt (scratch HOME, env -i, guest home state untouched)"
+#USAGE flag "-p --project <project>" default="ray-manaloto/cpp-core" help="ray-manaloto/<repo> for its project guest proj-<repo> on pc"
+#USAGE flag "--ref <ref>" default="HEAD" help="Commit in HEAD's history whose unix/home is applied in the scratch HOME (origin/main shows the red state)"
+#USAGE flag "--keep" help="Keep the guest's private scratch dir (printed as SCRATCH_LEFT) instead of removing it on exit"
+# The first-run loop behind docs/project-containers.md: it renders the ref's managed Claude config
+# (`mise dot apply`) and trust (`host:trust`) into a scratch HOME inside the guest, launches the guest's
+# native claude the way bootstrap would (env -i, scratch CLAUDE_CONFIG_DIR, SHELL=/bin/sh, so the guest's
+# ~/.zshenv cannot point it back at live state), twice, and fails when either launch stops at the theme
+# picker, the folder-trust prompt or the fullscreen upsell, or when the managed config does not apply. It cannot
+# log in, so it cannot show the MCP sign-in notice or the autocompact offer (the guest-mcp-auth doctor check
+# covers MCP; the autocompact offer needs a logged-in session). The login stays the human step. Exit 0 = both launches reached the REPL.
+# It executes code inside the LIVE guest: the driver script and the --ref config's tasks (mise dot apply,
+# host:trust). A scratch HOME keeps them off the guest's home state, but not off its mounted volumes or other
+# writable guest state, so only this checkout's own history runs (the same trust as running this task): the driver is always this checkout's committed HEAD, and
+# --ref must be a commit already in HEAD's history (origin/main after a merge is).
+set -euo pipefail
+
+project="${usage_project:-ray-manaloto/cpp-core}"
+ref="${usage_ref:-HEAD}"
+keep=0
+[[ ${usage_keep:-false} == true ]] && keep=1
+# The project lands in remote shell lines below: accept only the form tasks/lib/project-workspace.sh accepts.
+if [[ ! ${project} =~ ^ray-manaloto/[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+	echo "container:firstrun-probe: expected ray-manaloto/<repo>, got '${project}'" >&2
+	exit 1
+fi
+repo="$(printf '%s' "${project#*/}" | tr '[:upper:]' '[:lower:]')"
+guest="proj-${repo}"
+root="$(git rev-parse --show-toplevel)"
+cd "${root}"
+# Both revisions are committed and resolved up front, before any ssh: the guest driver is HEAD (read with git
+# show, never the working tree), so a red run and a green run use one driver, and the config under test (--ref)
+# must already be in HEAD's history.
+driver_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+config_sha="$(git rev-parse --verify --quiet "${ref}^{commit}")" || {
+	echo "container:firstrun-probe: --ref '${ref}' is not a commit" >&2
+	exit 1
+}
+git merge-base --is-ancestor "${config_sha}" "${driver_sha}" || {
+	echo "container:firstrun-probe: --ref ${config_sha} is not in the history of HEAD; only this checkout's own history runs in the live guest (fetch it if missing)" >&2
+	exit 1
+}
+driver_path=unix/home/.config/mise/assets/container/firstrun-probe-guest.sh
+echo "container:firstrun-probe: driver=${driver_sha} config=${config_sha}"
+
+# One archive per run (mktemp in the guest), so concurrent probes never share one. The path is allocated and its
+# removal armed before anything streams into it, so a failing git archive or upload never leaves it behind.
+archive="$(ssh -o BatchMode=yes pc "docker exec ${guest} sh -c 'umask 077; mktemp /tmp/zt-probe.XXXXXXXX'" </dev/null)"
+if [[ ! ${archive} =~ ^/tmp/zt-probe\.[A-Za-z0-9]+$ ]]; then
+	echo "container:firstrun-probe: the guest returned no archive path" >&2
+	exit 1
+fi
+cleanup() { ssh -o BatchMode=yes pc "docker exec ${guest} rm -f ${archive}" </dev/null || true; }
+trap cleanup EXIT
+git archive --format=tar --prefix=home/ "${config_sha}:unix/home" |
+	ssh -o BatchMode=yes pc "docker exec -i ${guest} sh -c 'cat >${archive}'"
+git show "${driver_sha}:${driver_path}" |
+	ssh -o BatchMode=yes pc "docker exec -i -e ZT_PROBE_TAR=${archive} -e ZT_PROBE_KEEP=${keep} ${guest} bash -s"

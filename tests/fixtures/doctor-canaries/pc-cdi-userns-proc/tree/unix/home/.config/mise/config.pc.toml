@@ -1,0 +1,6 @@
+# Known-bad fixture: config.pc.toml omits /etc/nvidia-container-toolkit/nvidia-cdi-refresh.env.
+[bootstrap.directories."/etc/cdi"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"

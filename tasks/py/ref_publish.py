@@ -205,9 +205,14 @@ def _resolve_tool(name: str) -> str:
     return real
 
 
-def _tool_env(env: dict[str, str], tool: str) -> dict[str, str]:
-    """The gh/fnox env: PATH is the trusted tool's directory plus system directories only, and no ssh agent."""
-    out = {**env, "PATH": f"{os.path.dirname(tool)}:/usr/bin:/bin"}
+def _tool_env(env: dict[str, str], tool: str, *extra_tools: str) -> dict[str, str]:
+    """The gh/fnox env: PATH is the trusted tools' directories plus system directories only, and no ssh agent.
+
+    `extra_tools` are other `_resolve_tool` answers the tool itself runs from PATH; nothing comes from the
+    inherited PATH.
+    """
+    dirs = list(dict.fromkeys(os.path.dirname(t) for t in (tool, *extra_tools)))
+    out = {**env, "PATH": ":".join([*dirs, "/usr/bin", "/bin"])}
     out.pop(
         "SSH_AUTH_SOCK", None
     )  # only git over ssh needs the agent; gh and fnox talk https
@@ -527,11 +532,19 @@ def load_allowlist(path: Path = ALLOWLIST) -> dict:
 
 def mint_token(lease: str, *, run: Runner = _run) -> str:
     fnox = _resolve_tool("fnox")
-    env = _tool_env(_sanitized_env(), fnox)
+    # The agents config reads the App key through fnox's Doppler provider, which runs the doppler CLI.
+    try:
+        doppler = _resolve_tool("doppler")
+    except Refused as exc:
+        raise Refused(
+            f"fnox needs the doppler CLI to read the lease key: {exc}"
+        ) from exc
+    env = _tool_env(_sanitized_env(), fnox, doppler)
     out = run(
         [
             fnox,
             "--non-interactive",
+            "--no-daemon",
             "-c",
             str(Path(env["HOME"]) / FNOX_AGENTS_REL),
             "-P",

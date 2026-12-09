@@ -4,6 +4,8 @@ description: >-
   Use when authoring or debugging Dockerfiles, Tart macOS VM provisioning, or
   mise bootstrap configurations (accounts, dotfiles, lockfiles, packslip
   verification, and macOS LaunchAgents) in dotfiles-v2.
+metadata:
+  upstream-kind: original
 ---
 
 # `mise` Bootstrap Operations & Verified Checklists

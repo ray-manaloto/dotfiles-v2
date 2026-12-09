@@ -16,7 +16,7 @@
 # to inference only, so this runs the native binary with the token variables removed. The login is
 # never copied into a guest: it is one human step per guest (browser OAuth), stored on the guest's
 # -claude volume, so it survives a recreate. When it is missing this task prints that step and
-# exits 2 instead of working around it.
+# exits 2 instead of working around it. MCP servers that still need their own login are printed the same way.
 set -euo pipefail
 
 target="${usage_target:-pc}"
@@ -35,18 +35,10 @@ dotfiles-v2) repo="dotfiles-v2" ;;
 	;;
 esac
 name="${name:-${repo}-claude}"
-if [[ ! ${name} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
-	echo "container:rc: --name must be letters, digits, '.', '_' or '-', got '${name}'" >&2
-	exit 1
-fi
-
-# shellcheck disable=SC2016 # ${HOME} expands in the guest, not here
-bin='${HOME}/.local/bin/claude'
-unset_env='env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN'
-launch="exec ${unset_env} ${bin} --name ${name} --remote-control ${name}"
-if [[ -n ${prompt} ]]; then
-	launch+=" -- $(printf '%q' "${prompt}")"
-fi
+# shellcheck source=tasks/lib/guest-rc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/guest-rc.sh"
+guest_rc_check_name container:rc "${name}"
+launch="$(guest_rc_launch "${name}" "${prompt}")"
 
 shell_args=(--target "${target}" --host "${host}" -p "${project}")
 
@@ -56,23 +48,24 @@ if [[ ${dry_run} == true ]]; then
 	printf ' <command>\n%s\n' "${launch}"
 	exit 0
 fi
-if [[ ! -t 0 || ! -t 1 ]]; then
-	echo "container:rc: an interactive Claude session needs a TTY; run this from a terminal or a Herdr tab (use --dry-run to print the command)" >&2
-	exit 1
-fi
+guest_rc_need_tty container:rc
 
 # The one human step: a full-scope claude.ai login in the guest. Never automated here.
-# shellcheck disable=SC2016
-login_probe="${unset_env} ${bin} auth status 2>/dev/null | jq -er '.loggedIn == true and .authMethod != \"oauth_token\"' >/dev/null"
 login_args="$(printf '%q ' "${shell_args[@]}")"
-if ! mise run -q container:shell "${shell_args[@]}" "${login_probe}" </dev/null; then
-	cat >&2 <<EOF
-container:rc: ${project} has no full-scope claude.ai login, which Remote Control requires.
-Owner step (human only, once per guest; it lives on the guest's -claude volume):
-  mise run container:shell ${login_args} '${unset_env} ${bin} auth login'
-Then run this task again.
-EOF
-	exit 2
+login_rc=0
+mise run -q container:shell "${shell_args[@]}" "$(guest_rc_login_probe)" </dev/null || login_rc=$?
+guest_rc_handle_login_rc container:rc "${login_rc}" "${project}" "mise run container:shell ${login_args% }" "stored on the guest's -claude volume, so it survives a recreate"
+
+# MCP servers (coderabbit, graphify) log in per guest too: the host's token never reaches a guest. Print each
+# one still needing it as an owner step, loudly, before the session starts; the agent still launches without them.
+if [[ ${target} == pc && ${project} != dotfiles-v2 ]]; then
+	mcp_report="$(mise run -q doctor:guest-mcp-auth --host "${host}" --guest "proj-${repo}" </dev/null 2>&1 || true)"
+	if [[ ${mcp_report} == *" needs login: "* ]]; then
+		printf '%s\n' "${mcp_report}" >&2
+		printf '%s\n' "container:rc: OWNER STEP - run the login line(s) above, once per server (human only; the doctor check guest-mcp-auth fails until done)." >&2
+	elif [[ ${mcp_report} != *"needing mcp login=0"* ]]; then
+		printf '%s\n' "container:rc: WARNING - could not read this guest's MCP login state: $(printf '%s' "${mcp_report}" | head -3)" >&2
+	fi
 fi
 
 exec mise run -q container:shell "${shell_args[@]}" "${launch}"

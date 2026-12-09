@@ -15,6 +15,7 @@ monitoring; do not build a new cron or alerting script.
 | Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` (repo task) |
 | Doctor | `disk-host` in the global `mise -C ~ doctor project` runs `disk:check` (pass or fail only; `mise run disk:check` prints the details) | `config.toml` |
 | Guards | `gate:slot` (exit 73) and `roll:start --apply` refuse to start at the fail threshold | `docs/pr-shipping-protocol.md`, Shared gate slots |
+| Build guard | `mac_build_guard.py` wraps every Mac Docker Desktop image build: 40 GiB free to start, stopped under 25 GiB (exit 73) | `tasks/py/mac_build_guard.py`, `docs/shipping/lockstep-sync.md` |
 
 ## Thresholds
 

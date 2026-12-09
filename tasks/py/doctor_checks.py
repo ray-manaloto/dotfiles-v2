@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import difflib
 import fnmatch
@@ -1768,6 +1769,82 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+def check_mac_build_disk_guard(repo_root: Path) -> list[str]:
+    """Verify every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py."""
+    errors: list[str] = []
+    guard = repo_root / "tasks" / "py" / "mac_build_guard.py"
+    if not guard.is_file():
+        errors.append("mac-build-disk-guard: tasks/py/mac_build_guard.py is missing")
+
+    up_path = repo_root / "tasks" / "container" / "up"
+    if not up_path.is_file():
+        errors.append("mac-build-disk-guard: tasks/container/up is missing")
+    else:
+        desktop_builds = [
+            (lineno, line)
+            for lineno, line in enumerate(
+                up_path.read_text(encoding="utf-8").splitlines(), start=1
+            )
+            if "--builder desktop-linux" in line and not line.lstrip().startswith("#")
+        ]
+        if not desktop_builds:
+            errors.append(
+                "mac-build-disk-guard: no Mac desktop-linux buildx build found in tasks/container/up"
+            )
+        for lineno, line in desktop_builds:
+            if "mac_build_guard.py" not in line:
+                errors.append(
+                    f"mac-build-disk-guard: unguarded Mac build in tasks/container/up:{lineno}"
+                )
+
+    cert_path = repo_root / "tasks" / "cpp" / "cert"
+    if not cert_path.is_file():
+        errors.append("mac-build-disk-guard: tasks/cpp/cert is missing")
+    else:
+        run_line = 'env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"'
+        cond_line = ""
+        guard_cond = ""
+        guard_lineno = -1
+        run_lineno = -1
+        for lineno, line in enumerate(
+            cert_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                continue
+            if stripped.startswith("if "):
+                cond_line = stripped
+            elif stripped == "fi" or stripped.startswith("fi "):
+                cond_line = ""
+            if (
+                guard_lineno < 0
+                and "bcmd=(" in stripped
+                and "mac_build_guard.py" in stripped
+            ):
+                guard_lineno = lineno
+                guard_cond = cond_line
+            if run_lineno < 0 and run_line in stripped:
+                run_lineno = lineno
+        if guard_lineno < 0 or run_lineno < 0:
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert must wrap Mac bcmd with mac_build_guard.py"
+            )
+        elif guard_lineno > run_lineno:
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert wraps bcmd after executing buildx build"
+            )
+        elif not (
+            "== mac" in guard_cond
+            and "== local" in guard_cond
+            and "Darwin" in guard_cond
+            and "DOCKER_HOST" in guard_cond
+        ):
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert guard condition must cover both label==mac and Darwin non-ssh label==local"
+            )
+    return errors
+
+
 _HUB_WRITER_RE = re.compile(
     r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
     r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s(?:-[oO]|--output(?:-document)?)\b|\bof="
@@ -2252,6 +2329,133 @@ def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     return errors
 
 
+_DOCKER_GLOBAL_FLAGS_WITH_VALUE = frozenset(
+    {"-H", "--host", "-c", "--context", "-l", "--log-level", "--config", "--tlscacert"}
+)
+_BUILDX_FLAGS_WITH_VALUE = frozenset({"--builder", "--config"})
+_BUILD_OUTPUT_FLAG = re.compile(
+    r"^(?:--output=\S+|-o\S*|--load(?:=true)?|--push(?:=true)?)$|^--output$"
+)
+_SHELL_SEPARATORS = re.compile(r"&&|\|\||;|\||\$\(|`|\(|\)")
+_SHELL_PREFIXES = frozenset(
+    {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "sudo", "time"}
+    | {"command", "exec", "nohup", "env", "builtin"}
+)
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+_YAML_RUN_PREFIX = re.compile(r"^\s*(?:-\s+)?(?:run:\s*)?(?:[|>][+-]?\s*)?")
+_MISE_INSTALL = re.compile(r"\bmise\s(?![^&;|]*\brun\b)[^&;|]*\binstall\b")
+
+
+def _docker_builds(command: str) -> list[list[str]]:
+    """Argument lists of each `docker [flags] [buildx] build|bake` invocation inside *command*.
+
+    A logical line is split on shell separators so one build never vouches for another; a
+    segment counts only when `docker` is its first word (after env assignments), so an
+    `echo "docker build"` string is not a build. Global docker flags before the subcommand
+    (`docker --debug buildx build`, `docker -H host build`) are skipped.
+    """
+    builds: list[list[str]] = []
+    masked = _QUOTED.sub(
+        lambda m: re.sub(r"[&;|()`$]", "_", m.group(0)),
+        _YAML_RUN_PREFIX.sub("", command, count=1),
+    )
+    for segment in _SHELL_SEPARATORS.split(masked):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            words = segment.split()
+        while words and (
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0])
+            or words[0] in _SHELL_PREFIXES
+        ):
+            words = words[1:]
+        if not words or words[0] != "docker":
+            continue
+        rest = words[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[2:] if rest[0] in _DOCKER_GLOBAL_FLAGS_WITH_VALUE else rest[1:]
+        if rest and rest[0] in {"buildx", "image", "builder"}:
+            rest = rest[1:]
+            while rest and rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] in _BUILDX_FLAGS_WITH_VALUE else rest[1:]
+        if rest and rest[0] in {"build", "bake"}:
+            builds.append(rest[1:])
+    return builds
+
+
+def _workflow_steps(lines: list[str]) -> list[str]:
+    """Each `- ` list item of the workflow as one text block, found by indentation."""
+    steps: list[str] = []
+    current: list[str] = []
+    indent = -1
+    for line in lines:
+        stripped = line.lstrip()
+        width = len(line) - len(stripped)
+        if stripped.startswith("- ") and (indent < 0 or width <= indent):
+            if current:
+                steps.append("\n".join(current))
+            current, indent = [line], width
+        elif current and (not stripped or width > indent):
+            current.append(line)
+        elif current:
+            steps.append("\n".join(current))
+            current, indent = [], -1
+    if current:
+        steps.append("\n".join(current))
+    return steps
+
+
+def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
+    """Problems with the effective UV_LINK_MODE at each mise install RUN that mounts the uv cache.
+
+    Tracks the value through `ENV`/`ARG` (both `K=V` and `K V`), inherits it across `FROM <stage>`,
+    then applies the RUN's own assignments before the install; the last assignment wins, so a later
+    override (or `unset`) invalidates `copy`.
+    """
+    lines = [
+        line
+        for line in dockerfile_text.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    stage_env: dict[str, str | None] = {}
+    env: str | None = None
+    stage: str | None = None
+    found = False
+    errors: list[str] = []
+    for instruction in _joined_commands(lines):
+        head = instruction.strip()
+        keyword = head.split(None, 1)[0].upper() if head else ""
+        if keyword == "FROM":
+            if stage is not None:
+                stage_env[stage] = env
+            words = head.split()
+            env = stage_env.get(words[1] if len(words) > 1 else "")
+            stage = words[3] if len(words) > 3 and words[2].upper() == "AS" else None
+        elif keyword in {"ENV", "ARG"}:
+            for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]*)", head):
+                env = value.strip("\"'") or None
+        elif keyword == "RUN" and "uv-cache" in head:
+            match = _MISE_INSTALL.search(head)
+            if not match:
+                continue
+            found = True
+            effective = env
+            for verb, value in re.findall(
+                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?", head[: match.start()]
+            ):
+                if verb:
+                    effective = None
+                elif value:
+                    effective = value.strip("\"';")
+            if effective != "copy":
+                errors.append(
+                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}"
+                )
+    if not found:
+        errors.append("no mise install RUN mounting the uv cache was found")
+    return errors
+
+
 def check_ci_health_contract(repo_root: Path) -> list[str]:
     """Pin the per-run Image Build health check (D89) to its baseline and workflow job.
 
@@ -2317,11 +2521,11 @@ def check_ci_health_contract(repo_root: Path) -> list[str]:
 def check_ci_image_warnings(repo_root: Path) -> list[str]:
     """Image Build stays warning-clean by construction (the live run is `mise run ci:warnings`).
 
-    Each needle below removed one recurring CI warning: a bare buildx build with no exporter
-    ("No output specified with docker-container driver"), actions/cache or buildkit-cache-dance
-    saving BuildKit mount stores that are empty on this image path ("Path Validation Error: Path(s)
-    specified in the action for caching do(es) not exist"), and uv hardlinking across the cache
-    mount's filesystem ("Failed to hardlink files").
+    Each rule removed one recurring CI warning: a buildx build with no exporter ("No output
+    specified with docker-container driver"), actions/cache or buildkit-cache-dance saving
+    BuildKit mount stores that are empty on this image path ("Path Validation Error"), and uv
+    hardlinking across the cache mount's filesystem ("Failed to hardlink files"). Every
+    build-push-action step and every docker build command is judged on its own.
     """
     label = "ci-image-warnings"
     ci = repo_root / ".github" / "workflows" / "ci.yml"
@@ -2330,59 +2534,43 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
         return [
             f"{label}: .github/workflows/ci.yml or docker/ubuntu/Dockerfile is missing"
         ]
-    text = ci.read_text(encoding="utf-8")
     errors: list[str] = []
-    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    if "outputs: type=image,push=false" not in code:
-        errors.append(
-            f"{label}: the Build docker/ubuntu/Dockerfile step needs `outputs: type=image,push=false` "
-            "(buildx warns `No output specified with docker-container driver` otherwise)"
-        )
+    code_lines = [
+        line.split("#", 1)[0] for line in ci.read_text(encoding="utf-8").splitlines()
+    ]
+    code = "\n".join(code_lines)
+    action_steps = [
+        step
+        for step in _workflow_steps(code_lines)
+        if "uses: docker/build-push-action" in step
+    ]
+    if not action_steps:
+        errors.append(f"{label}: ci.yml has no docker/build-push-action step")
+    for step in action_steps:
+        if "outputs: type=image,push=false" not in step:
+            first = step.strip().splitlines()[0].strip()
+            errors.append(
+                f"{label}: the build-push-action step `{first}` needs `outputs: type=image,push=false` "
+                "(buildx warns `No output specified with docker-container driver` otherwise)"
+            )
     for needle in ("actions/cache", "buildkit-cache-dance"):
         if needle in code:
             errors.append(
                 f"{label}: ci.yml uses {needle}; the mirror-fed image build leaves its BuildKit mount "
                 "stores empty, so every save step warns `Path Validation Error` (the GHCR layer cache is the cache)"
             )
-    for command in _joined_commands(code.splitlines()):
-        if re.search(r"docker (?:buildx )?build\b", command) and not re.search(
-            r"(?:^|\s)(?:--output\b|--load\b|--push\b|-o\b)", command
-        ):
-            errors.append(
-                f"{label}: ci.yml runs `{command.strip()}`; a build needs an explicit "
-                "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
-            )
-    docker_lines = [
-        line
-        for line in dockerfile.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    env_set = False
-    seen_install = False
-    for instruction in _joined_commands(docker_lines):
-        head = instruction.lstrip()
-        if head.upper().startswith("FROM "):
-            env_set = False
-        elif head.upper().startswith("ENV ") and "UV_LINK_MODE=copy" in head:
-            env_set = True
-        elif (
-            head.upper().startswith("RUN ")
-            and "uv-cache" in head
-            and re.search(r"\bmise\b.*\binstall\b", head)
-        ):
-            seen_install = True
-            before_install = re.split(r"\bmise\b[^&]*\binstall\b", head, maxsplit=1)[0]
-            if not env_set and not re.search(r"\bUV_LINK_MODE=copy\b", before_install):
+    for command in _joined_commands(code_lines):
+        for args in _docker_builds(command):
+            if not any(_BUILD_OUTPUT_FLAG.match(arg) for arg in args):
                 errors.append(
-                    f"{label}: docker/ubuntu/Dockerfile's mise install RUN (the one mounting the uv cache) "
-                    "must set UV_LINK_MODE=copy in the same RUN before the install, or in an earlier ENV of "
-                    "its stage (the uv cache mount and the install target are different filesystems: "
-                    "`Failed to hardlink files`)"
+                    f"{label}: ci.yml runs `{command.strip()}`; every build needs its own explicit "
+                    "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
                 )
-    if not seen_install:
-        errors.append(
-            f"{label}: docker/ubuntu/Dockerfile has no mise install RUN mounting the uv cache; update this check"
-        )
+    errors.extend(
+        f"{label}: docker/ubuntu/Dockerfile: {problem} (the uv cache mount and the install target "
+        "are different filesystems: `Failed to hardlink files`; it must be `copy`)"
+        for problem in _uv_link_mode_errors(dockerfile.read_text(encoding="utf-8"))
+    )
     return errors
 
 
@@ -3446,6 +3634,168 @@ def _bootstrap_scope(entry: object) -> tuple[frozenset[str] | None, str]:
     return selector, str(entry.get("phase", ""))
 
 
+_LEASE_WRAPPER_EXEMPT = frozenset({"claude"})
+
+
+def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
+    """Every guest tool that reads the GitHub lease is a wrapper in each guest layer.
+
+    The lease is never exported, so a tool that needs it (gh, pinact) runs through a script in
+    `unix/home/.config/agent-secrets/bin`. That script only wins when `[dotfiles]` links it and both guest
+    layers (container and VM) declare `[wrappers.<name>]` and keep mise from shimming the name; a missing piece
+    leaves the guest tool unauthenticated, which is how pinact hit the 60-call GitHub limit. `claude` is a
+    launcher for another login and is exempt.
+    """
+    bin_dir = repo_root / "unix" / "home" / ".config" / "agent-secrets" / "bin"
+    if not bin_dir.is_dir():
+        return []
+    names = sorted(
+        p.name
+        for p in bin_dir.iterdir()
+        if p.is_file() and p.name not in _LEASE_WRAPPER_EXEMPT
+    )
+    layers: dict[str, dict[str, Any]] = {}
+    for layer in ("config.toml", "config.container.toml", "config.vm.toml"):
+        try:
+            layers[layer] = tomllib.loads(
+                (mise_dir / layer).read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            # A missing layer is not listed by global config discovery, so nothing else would report it.
+            return [
+                f"config-hygiene: {layer} cannot be read ({type(exc).__name__}); the guest lease wrapper "
+                "checks did not run"
+            ]
+    errors: list[str] = []
+    dotfiles = layers["config.toml"].get("dotfiles")
+    for name in names:
+        target = f"~/.config/agent-secrets/bin/{name}"
+        if not isinstance(dotfiles, dict) or target not in dotfiles:
+            errors.append(
+                f"config-hygiene: config.toml [dotfiles] does not link {target}; the guest never gets the wrapper"
+            )
+        for layer in ("config.container.toml", "config.vm.toml"):
+            cfg = layers[layer]
+            wrappers = cfg.get("wrappers")
+            entry = wrappers.get(name) if isinstance(wrappers, dict) else None
+            command = entry.get("command") if isinstance(entry, dict) else None
+            if not isinstance(command, str) or not command.endswith(
+                f"/.config/agent-secrets/bin/{name}"
+            ):
+                errors.append(
+                    f"config-hygiene: {layer} has no [wrappers.{name}] running {target}; mise exec "
+                    f"would reach the unauthenticated {name}"
+                )
+            settings = cfg.get("settings")
+            excluded = settings.get("shims") if isinstance(settings, dict) else None
+            excluded = excluded.get("exclude") if isinstance(excluded, dict) else None
+            if not isinstance(excluded, list) or name not in excluded:
+                errors.append(
+                    f"config-hygiene: {layer} [settings] shims.exclude omits {name!r}; a mise shim "
+                    f"would shadow the lease wrapper (arrays replace across layers, so repeat every name)"
+                )
+    return errors
+
+
+def _leased_github_app_repos(agents: dict[str, Any]) -> tuple[list[str], list[str]]:
+    leases = agents.get("leases")
+    if not isinstance(leases, dict):
+        return (
+            [],
+            [
+                "config-hygiene: unix/home/.config/fnox/agents.toml missing [leases] table"
+            ],
+        )
+    repos: list[str] = []
+    errors: list[str] = []
+    for lease_name, lease in leases.items():
+        if not isinstance(lease, dict) or lease.get("type") != "github-app":
+            continue
+        raw_repos = lease.get("repositories")
+        if not isinstance(raw_repos, list) or not all(
+            isinstance(repo, str) and repo for repo in raw_repos
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/agents.toml "
+                f"[leases.{lease_name}].repositories must be a list of non-empty strings"
+            )
+            continue
+        repos.extend(raw_repos)
+    return repos, errors
+
+
+def _allowed_github_api_paths(
+    cfg: dict[str, Any], name: str
+) -> tuple[set[str], list[str]]:
+    proxy = cfg.get("proxy")
+    rules = proxy.get("rules") if isinstance(proxy, dict) else None
+    if not isinstance(rules, list):
+        return (
+            set(),
+            [
+                f"config-hygiene: unix/home/.config/fnox/land/{name} missing [[proxy.rules]] list"
+            ],
+        )
+    allowed: set[str] = set()
+    errors: list[str] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
+            continue
+        raw_paths = rule.get("paths")
+        if not isinstance(raw_paths, list) or not all(
+            isinstance(path, str) and path for path in raw_paths
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} "
+                f"proxy.rules[{idx}].paths must be a list of non-empty strings"
+            )
+            continue
+        allowed.update(raw_paths)
+    return allowed, errors
+
+
+def _check_guest_land_paths(repo_root: Path) -> list[str]:
+    """Every leased repository in agents.toml must be allowed in guest landing proxy rules."""
+    fnox_dir = repo_root / "unix" / "home" / ".config" / "fnox"
+    agents_path = fnox_dir / "agents.toml"
+    if not agents_path.is_file():
+        return []
+    try:
+        agents = tomllib.loads(agents_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [
+            f"config-hygiene: unix/home/.config/fnox/agents.toml cannot be read ({type(exc).__name__}); "
+            "guest land path checks did not run"
+        ]
+    repos, errors = _leased_github_app_repos(agents)
+    expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
+    for name in ("guest-linux.toml", "guest-vm.toml"):
+        land_path = fnox_dir / "land" / name
+        try:
+            cfg = tomllib.loads(land_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} cannot be read ({type(exc).__name__}); "
+                "guest land path checks did not run"
+            )
+            continue
+        daemon_cfg = cfg.get("daemon")
+        if not isinstance(daemon_cfg, dict) or daemon_cfg.get("enabled") is not False:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} must set [daemon] enabled = false "
+                "(rotating mounted lease must bypass fnox daemon cache)"
+            )
+        allowed, path_errors = _allowed_github_api_paths(cfg, name)
+        errors.extend(path_errors)
+        missing = sorted(expected - allowed)
+        if missing:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} api.github.com proxy rule "
+                f"is missing paths {', '.join(missing)}"
+            )
+    return errors
+
+
 def _check_bootstrap_file_parents(
     repo_root: Path, config_paths: list[Path]
 ) -> list[str]:
@@ -3633,6 +3983,8 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
 
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
     errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
+    errors.extend(_check_guest_lease_wrappers(repo_root, mise_dir))
+    errors.extend(_check_guest_land_paths(repo_root))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
@@ -5046,6 +5398,26 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     )
 
 
+def check_agents_skills_upstream(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Canonical skills' upstream metadata matches the allowlist asset.
+
+    Mixed severity: missing/invalid metadata, unlisted non-original skills,
+    allowlist drift and marketplace copies are errors; a skill name that
+    collides with a known unrelated third-party skill is INFO only. The
+    audit module loads from this script's own directory, not the (possibly
+    canary-fixture) repo root, so the check runs identically either way.
+    """
+    path = Path(__file__).resolve().parent / "skills_audit.py"
+    spec = importlib.util.spec_from_file_location("skills_audit", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_repo(repo_root)
+
+
 def _load_reviewer_plugins_lib(repo_root: Path):
     import importlib.util
 
@@ -5238,6 +5610,11 @@ HK_SHADOW_CONFIGS = (
     "hk.json",
 )
 HK_TOP_LEVEL_ENV = {"GIT_OPTIONAL_LOCKS": "0"}
+# The pre-push hook's env must be exactly this: dotfiles-sanctioned hides the caller worktree's mise config
+# (MISE_IGNORED_CONFIG_PATHS) from the task it runs, and the push hooks judge that worktree, so they read its config as
+# a direct push does (docs/shipping/pr-finish.md). Any other hook-level value could carry an owner-push marker past
+# review-receipts.
+PRE_PUSH_HOOK_ENV = {"MISE_IGNORED_CONFIG_PATHS": ""}
 HK_TOP_LEVEL_KEYS = frozenset(
     {"min_hk_version", "env", "recheck_after_fix", "hooks", "steps"}
 )
@@ -5411,7 +5788,7 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
             for k, v in hook.items()
             if (
                 k not in ("steps", "enabled", "fail_on_fix")
-                and not (k == "env" and v == {})
+                and not (k == "env" and v == PRE_PUSH_HOOK_ENV)
             )
             or (k == "fail_on_fix" and v is not False)
         )
@@ -5419,6 +5796,12 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
             return (
                 None,
                 f'hooks["pre-push"] sets {", ".join(odd)} (it must run the plain check path)',
+            )
+        if hook.get("env") != PRE_PUSH_HOOK_ENV:
+            return (
+                None,
+                f'hooks["pre-push"] env must be exactly {PRE_PUSH_HOOK_ENV} (the hooks read the pushed worktree\'s '
+                "mise config even inside dotfiles-sanctioned pr:ship)",
             )
         steps = hook["steps"]
     except (
@@ -6105,6 +6488,136 @@ def _codex_catalog_backoff_note(warm: ModuleType, home: Path, now: datetime) -> 
             f"(next attempt {next_attempt:%Y-%m-%d %H:%M}Z)"
         )
     return f"codex-catalog-warmer has {failures} consecutive fetch failures (retry due)"
+
+
+def check_agent_tabs_launched_right(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Mixed severity. Fails when the committed agent-streams roster has a broken entry, or when the managed Claude
+    defaultMode (the mode agents:launch launches with) is not an
+    allowed launch mode. Warns for live local tabs: agents outside a wt/ worktree by foreground.cwd, Claude tabs
+    without --name or in a refused mode, non-agent panes inside a wt/ worktree. Logic: lib/agents_launch.py."""
+    lib = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib))
+    try:
+        launch = importlib.import_module("agents_launch")
+    finally:
+        sys.path.pop(0)
+    settings = repo_root / "unix/home/.config/mise/assets/claude/settings-common.json"
+    mode = launch.managed_mode(settings)
+    errors = [
+        f"agent-tabs-launched-right: unix/home/.config/mise/assets/claude/settings-common.json: {reason}"
+        for reason in launch.mode_refusals(mode, mode)
+    ]
+    # The committed roster: every queued stream has its prompt and committed handoff (agents:launch reads them
+    # from the pinned export, so a broken entry would only surface at launch time).
+    errors.extend(
+        f"agent-tabs-launched-right: {reason}"
+        for reason in launch.roster_errors(repo_root)
+    )
+    if _live_host_skipped():
+        return errors, [], f"managed mode {mode}; {_skip_reason('live herdr tabs')}"
+    if shutil.which("hc") is None:
+        return errors, [], f"managed mode {mode}; live tabs skipped (hc not installed)"
+    warnings, msg = launch.audit_live()
+    return errors, warnings, f"managed mode {mode}; {msg}"
+
+
+def check_roster_state_drift(
+    repo_root: Path,
+    roster: Path | None = None,
+    runner: Any = None,
+    tabs: list[tuple[str, str]] | None = None,
+) -> tuple[list[str], list[str], str]:
+    """Mixed severity. Fails when a typed state in the published roster contradicts the state derived from worktree
+    facts (lib/stream_state.py; e.g. "HOLD; needs gates" against a finished head or a gate receipt at HEAD). Warns
+    when no roster is published or a live fact cannot be read."""
+    lib = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
+    sys.path.insert(0, str(lib))
+    try:
+        state = importlib.import_module("stream_state")
+        launch = importlib.import_module("agents_launch")
+    finally:
+        sys.path.pop(0)
+    # Canary seam (tests/fixtures/doctor-canaries/roster-state-drift): recorded facts replace the live reads, the way
+    # ready-table-policy.json's "snapshot" replaces the live ready:table snapshot. The repository never commits it.
+    recorded = repo_root / ".roster-state-drift" / "facts.json"
+    canary = os.environ.get(
+        "DOTFILES_DOCTOR_CANARY"
+    ) == "1" and "/tests/fixtures/doctor-canaries/" in str(repo_root.resolve())
+    if roster is None and canary and recorded.is_file():
+        data = json.loads(recorded.read_text(encoding="utf-8"))
+        text = (recorded.parent / "roster.md").read_text(encoding="utf-8")
+        tabs = [(str(n), str(c)) for n, c in data.get("tabs", [])]
+        drift, rows = state.roster_drift(
+            text, "roster.md", data.get("facts", []), data.get("queued", []), tabs
+        )
+        return (
+            [f"roster-state-drift: {line}" for line in drift],
+            [],
+            f"{rows} recorded rows",
+        )
+    if roster is None and _live_host_skipped():
+        return [], [], _skip_reason("the live roster and worktrees")
+    path = roster or state.roster_path()
+    if not path.is_file():
+        return (
+            [],
+            [
+                f"roster-state-drift: no typed roster at {path}; the shepherd publishes its order there (docs/agent-streams.md)"
+            ],
+            "no roster",
+        )
+    runner = runner or state.run
+    if tabs is None:
+        tabs = launch.live_tabs()
+        if tabs is None:
+            return (
+                [],
+                ["roster-state-drift: skipped (hc unavailable; live sessions unknown)"],
+                "skipped",
+            )
+    facts, error = state.collect(runner, repo_root)
+    if error:
+        return [], [f"roster-state-drift: skipped ({error})"], "skipped"
+    # The committed queue (HEAD), never an uncommitted edit: only a merged PR queues a stream (D129).
+    code, out = runner(
+        ["git", "-C", str(repo_root), "show", f"HEAD:{launch.ROSTER_REL}/queue.json"]
+    )
+    try:
+        queue = json.loads(out) if code == 0 else None
+    except ValueError:
+        queue = None
+    entries = queue.get("queued") if isinstance(queue, dict) else None
+    if not isinstance(entries, list):
+        return (
+            [],
+            ["roster-state-drift: skipped (the committed queue.json cannot be read)"],
+            "skipped",
+        )
+    queued = [str(e.get("slug")) for e in entries if isinstance(e, dict)]
+    try:
+        roster_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return (
+            [],
+            [f"roster-state-drift: skipped ({path} unreadable: {exc})"],
+            "skipped",
+        )
+    drift, rows = state.roster_drift(
+        roster_text,
+        path.name,
+        facts,
+        queued,
+        tabs,
+    )
+    errors = [f"roster-state-drift: {line}" for line in drift]
+    warns = (
+        []
+        if rows
+        else [f"roster-state-drift: {path} has no table with stream and state columns"]
+    )
+    return errors, warns, f"{rows} typed roster rows match their derived state"
 
 
 def check_codex_catalog_cache(
@@ -6959,6 +7472,47 @@ def _claude_push_policy_errors(repo_root: Path, label: str, data: dict) -> list[
     ]
 
 
+def _guest_mcp_expected_errors(
+    script: Path, rules: Mapping[tuple[str, str, str], str], repo_fix: str
+) -> list[str]:
+    """Verify tasks/doctor/guest-mcp-auth EXPECTED servers stay allowed in mcp-policy.json."""
+    try:
+        tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+        expected = next(
+            (
+                ast.literal_eval(node.value)
+                for node in tree.body
+                if isinstance(node, ast.Assign)
+                and any(
+                    isinstance(tgt, ast.Name) and tgt.id == "EXPECTED"
+                    for tgt in node.targets
+                )
+            ),
+            None,
+        )
+    except OSError, SyntaxError, ValueError:
+        return [
+            f"mcp-policy: cannot read EXPECTED from tasks/doctor/guest-mcp-auth; fix with `{repo_fix}`"
+        ]
+    if (
+        not isinstance(expected, (tuple, list))
+        or not expected
+        or not all(isinstance(s, str) and s for s in expected)
+    ):
+        return [
+            f"mcp-policy: tasks/doctor/guest-mcp-auth EXPECTED must list server names; fix with `{repo_fix}`"
+        ]
+    out: list[str] = []
+    for server in expected:
+        decision = rules.get(("claude", "server", server))
+        if decision != "keep":
+            out.append(
+                f"mcp-policy: tasks/doctor/guest-mcp-auth EXPECTED server {server!r} "
+                f"has decision {decision or 'unlisted'} for claude; fix with `{repo_fix}`"
+            )
+    return out
+
+
 def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
@@ -7118,6 +7672,9 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         scan(
             manifest, manifest.relative_to(repo_root).as_posix(), harness, manifest=True
         )
+    guest_mcp_auth = repo_root / "tasks/doctor/guest-mcp-auth"
+    if guest_mcp_auth.is_file():
+        errors.extend(_guest_mcp_expected_errors(guest_mcp_auth, rules, repo_fix))
 
     if _live_host_skipped():
         return errors, _skip_reason("MCP policy checked against managed configurations")
@@ -9215,6 +9772,346 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     ]
 
 
+_UNSHARE_VALUE_LONG_FLAGS = frozenset(
+    {
+        "--map-user",
+        "--map-group",
+        "--map-users",
+        "--map-groups",
+        "--root",
+        "--wd",
+        "--setuid",
+        "--setgid",
+        "--propagation",
+        "--setgroups",
+        "--monotonic",
+        "--boottime",
+        "--load-interp",
+        "--owner",
+        "--whitelist-env",
+    }
+)
+_UNSHARE_VALUE_SHORT_FLAGS = frozenset({"S", "G", "R", "w", "l"})
+_V2_TIMEOUT_STUB = """#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -k|-s|--kill-after|--signal)
+      shift 2 2>/dev/null || exit 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+[ $# -ge 2 ] || exit 2
+shift
+exec "$@"
+"""
+_V2_UNSHARE_STUB = """#!/bin/sh
+printf '%s\\0' "$@" > "${UNSHARE_LOG:?}"
+if [ "${UNSHARE_FAIL:-0}" = "1" ]; then
+  echo "unshare: mount /proc failed: Operation not permitted" >&2
+  exit 1
+fi
+echo 0
+"""
+
+
+def _ast_has_str(root_node: ast.AST, needle: str) -> bool:
+    return any(
+        isinstance(sub, ast.Constant)
+        and isinstance(sub.value, str)
+        and needle in sub.value
+        for sub in ast.walk(root_node)
+    )
+
+
+def _check_pc_cdi_config(mise_dir: Path, label: str) -> list[str]:
+    errors: list[str] = []
+    pc_cfg_path = mise_dir / "config.pc.toml"
+    if not pc_cfg_path.is_file():
+        errors.append(f"{label}: missing unix/home/.config/mise/config.pc.toml")
+    else:
+        try:
+            pc_cfg = tomllib.loads(pc_cfg_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"{label}: invalid TOML in config.pc.toml: {exc}")
+        else:
+            bootstrap = pc_cfg.get("bootstrap") if isinstance(pc_cfg, dict) else None
+            dirs = bootstrap.get("directories") if isinstance(bootstrap, dict) else None
+            files = bootstrap.get("files") if isinstance(bootstrap, dict) else None
+            env_dir = (
+                dirs.get("/etc/nvidia-container-toolkit")
+                if isinstance(dirs, dict)
+                else None
+            )
+            if (
+                not isinstance(env_dir, dict)
+                or env_dir.get("os") != "linux"
+                or env_dir.get("state") == "absent"
+            ):
+                errors.append(
+                    f'{label}: config.pc.toml must declare [bootstrap.directories."/etc/nvidia-container-toolkit"] '
+                    'with os = "linux" and state != "absent"'
+                )
+            env_file = (
+                files.get("/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env")
+                if isinstance(files, dict)
+                else None
+            )
+            if (
+                not isinstance(env_file, dict)
+                or env_file.get("source") != "assets/pc/nvidia-cdi-refresh.env"
+                or env_file.get("os") != "linux"
+                or env_file.get("state") == "absent"
+            ):
+                errors.append(
+                    f'{label}: config.pc.toml must declare [bootstrap.files."/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"] '
+                    'with source = "assets/pc/nvidia-cdi-refresh.env", os = "linux", and state != "absent"'
+                )
+
+    env_asset = mise_dir / "assets/pc/nvidia-cdi-refresh.env"
+    if not env_asset.is_file():
+        errors.append(
+            f"{label}: missing unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env"
+        )
+        return errors
+    try:
+        env_text = env_asset.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(
+            f"{label}: unreadable unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env: {exc}"
+        )
+        return errors
+
+    disabled_hooks: list[str] = []
+    for raw_line in env_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, val = stripped.split("=", 1)
+        if key.strip() == "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS":
+            cleaned = val.strip().strip('"').strip("'")
+            disabled_hooks = [
+                item.strip() for item in cleaned.split(",") if item.strip()
+            ]
+    if "disable-device-node-modification" not in disabled_hooks:
+        errors.append(
+            f"{label}: unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env must set "
+            "NVIDIA_CTK_CDI_GENERATE_DISABLED_HOOKS including disable-device-node-modification"
+        )
+    return errors
+
+
+def _check_pc_stack_doctor_cdi(pc_doctor_path: Path, label: str) -> list[str]:
+    if not pc_doctor_path.is_file():
+        return [f"{label}: missing tasks/py/pc_stack_doctor.py"]
+    try:
+        tree = ast.parse(pc_doctor_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        return [f"{label}: unreadable or invalid tasks/py/pc_stack_doctor.py: {exc}"]
+
+    req_values: set[str] = set()
+    gpu_cdi_checks_hook = False
+    gpu_cdi_registered = False
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(t, ast.Name) and t.id == "PC_BOOTSTRAP_REQUIRED"
+                for t in node.targets
+            )
+            and isinstance(node.value, ast.Set)
+        ):
+            req_values = {
+                elt.value
+                for elt in node.value.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            }
+        elif isinstance(node, ast.FunctionDef) and node.name == "gpu_cdi":
+            gpu_cdi_checks_hook = _ast_has_str(node, "/run/cdi/nvidia.yaml") and any(
+                isinstance(sub, ast.If)
+                and _ast_has_str(sub.test, "disable-device-node-modification")
+                and any(
+                    isinstance(stmt, ast.Raise)
+                    for body_stmt in sub.body
+                    for stmt in ast.walk(body_stmt)
+                )
+                for sub in ast.walk(node)
+            )
+        elif isinstance(node, ast.FunctionDef) and node.name == "main":
+            gpu_cdi_registered = any(
+                isinstance(sub, ast.Tuple)
+                and len(sub.elts) == 2
+                and isinstance(sub.elts[0], ast.Constant)
+                and sub.elts[0].value == "gpu-cdi"
+                and isinstance(sub.elts[1], ast.Name)
+                and sub.elts[1].id == "gpu_cdi"
+                for sub in ast.walk(node)
+            )
+
+    errors: list[str] = []
+    if "/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env" not in {
+        item.removeprefix("file:") for item in req_values if item.startswith("file:")
+    }:
+        errors.append(
+            f"{label}: tasks/py/pc_stack_doctor.py PC_BOOTSTRAP_REQUIRED must require "
+            "file:/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env"
+        )
+    if not gpu_cdi_checks_hook or not gpu_cdi_registered:
+        errors.append(
+            f"{label}: tasks/py/pc_stack_doctor.py must register ('gpu-cdi', gpu_cdi) in main() "
+            "and reject disable-device-node-modification in /run/cdi/nvidia.yaml"
+        )
+    return errors
+
+
+def _unshare_argv_has_mount_proc(argv: list[str]) -> bool:
+    """Return True iff unshare's own option prefix specifies user, pid, fork, and --mount-proc."""
+    has_user = False
+    has_pid = False
+    has_fork = False
+    has_mount_proc = False
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--" or not tok.startswith("-") or tok == "-":
+            break
+        if tok.startswith("--"):
+            if tok == "--mount-proc" or tok.startswith("--mount-proc="):
+                has_mount_proc = True
+            elif tok in {"--user", "--map-root-user"} or tok.startswith("--user="):
+                has_user = True
+            elif tok == "--pid" or tok.startswith("--pid="):
+                has_pid = True
+            elif tok == "--fork":
+                has_fork = True
+            elif tok in _UNSHARE_VALUE_LONG_FLAGS:
+                i += 1
+            i += 1
+            continue
+
+        skip_next = False
+        for k, ch in enumerate(tok[1:]):
+            if ch in _UNSHARE_VALUE_SHORT_FLAGS:
+                if k + 1 == len(tok[1:]):
+                    skip_next = True
+                break
+            if ch in {"U", "r"}:
+                has_user = True
+            elif ch == "p":
+                has_pid = True
+            elif ch == "f":
+                has_fork = True
+        i += 2 if skip_next else 1
+    return has_user and has_pid and has_fork and has_mount_proc
+
+
+def _check_v2_probe_executes_mount_proc(probes_path: Path, label: str) -> list[str]:
+    if not probes_path.is_file():
+        return [f"{label}: missing docker/ubuntu/cpp-cert/ubuntu-probes.sh"]
+    bash_bin = shutil.which("bash")
+    if bash_bin is None:
+        return [f"{label}: missing bash required to verify ubuntu-probes.sh V2"]
+
+    with tempfile.TemporaryDirectory(prefix="pc-cdi-v2-") as td:
+        root = Path(td)
+        bindir = root / "bin"
+        probes_dir = root / "probes"
+        bindir.mkdir()
+        probes_dir.mkdir()
+        (probes_dir / ".keep").write_text("", encoding="utf-8")
+        for name, body in (
+            ("timeout", _V2_TIMEOUT_STUB),
+            ("unshare", _V2_UNSHARE_STUB),
+            ("ldd", "#!/bin/sh\necho 'ldd (stub) 2.40'\n"),
+        ):
+            stub = bindir / name
+            stub.write_text(body, encoding="utf-8")
+            stub.chmod(0o755)
+
+        log_path = root / "unshare.argv"
+        base_path = os.environ.get("PATH") or "/usr/local/bin:/usr/bin:/bin"
+        cmd = [
+            bash_bin,
+            str(probes_path),
+            "--only",
+            "V2",
+            "--probes",
+            str(probes_dir),
+        ]
+        base_env = {
+            **os.environ,
+            "PATH": f"{bindir}{os.pathsep}{base_path}",
+            "UNSHARE_LOG": str(log_path),
+            "CERT_TARGET": "pc",
+        }
+        try:
+            pass_run = subprocess.run(
+                cmd,
+                env={**base_env, "UNSHARE_FAIL": "0"},
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [f"{label}: failed executing ubuntu-probes.sh V2: {exc}"]
+
+        argv = (
+            [arg for arg in log_path.read_bytes().split(b"\0")[:-1]]
+            if log_path.is_file()
+            else []
+        )
+        decoded_argv = [arg.decode("utf-8", errors="replace") for arg in argv]
+        if pass_run.returncode != 0 or not _unshare_argv_has_mount_proc(decoded_argv):
+            return [
+                f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must execute "
+                "unshare --user/--map-root-user --pid --fork --mount-proc"
+            ]
+
+        log_path.unlink(missing_ok=True)
+        try:
+            fail_run = subprocess.run(
+                cmd,
+                env={**base_env, "UNSHARE_FAIL": "1"},
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [f"{label}: failed fail-closed V2 probe check: {exc}"]
+
+        if fail_run.returncode == 0:
+            return [
+                f"{label}: docker/ubuntu/cpp-cert/ubuntu-probes.sh V2 probe must fail "
+                "when unshare --mount-proc returns non-zero"
+            ]
+    return []
+
+
+def check_pc_cdi_userns_proc(repo_root: Path) -> list[str]:
+    """Verify pc CDI config skips disable-device-node-modification so userns mount proc succeeds."""
+    label = "pc-cdi-userns-proc"
+    mise_dir = repo_root / "unix/home/.config/mise"
+    return [
+        *_check_pc_cdi_config(mise_dir, label),
+        *_check_pc_stack_doctor_cdi(repo_root / "tasks/py/pc_stack_doctor.py", label),
+        *_check_v2_probe_executes_mount_proc(
+            repo_root / "docker/ubuntu/cpp-cert/ubuntu-probes.sh", label
+        ),
+    ]
+
+
 def _report(label: str, errors: list[str], ok_msg: str) -> int:
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
@@ -9242,6 +10139,8 @@ ADVISORY_CHECKS = {
 MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "agent-tab-health",
     "mise-outdated-coverage",
+    "agent-tabs-launched-right",
+    "roster-state-drift",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -9340,6 +10239,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
     sub.add_parser("pc-updates-current")
+    sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
         "gate-baseline",
@@ -9359,6 +10259,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("mac-build-disk-guard")
     sub.add_parser("hub-managed-paths")
     sub.add_parser("image-build-cache")
     sub.add_parser("ci-health-contract")
@@ -9379,6 +10280,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("codex-marketplaces")
     sub.add_parser("codex-hook-trust")
     sub.add_parser("agent-tab-health")
+    sub.add_parser("agent-tabs-launched-right")
+    sub.add_parser("roster-state-drift")
     run_advisory = sub.add_parser("run-advisory")
     run_advisory.add_argument("name")
     sub.add_parser("codex-hook-guard")
@@ -9388,6 +10291,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rc = sub.add_parser("agy-rc-health")
     p_rc.add_argument("--strict-host", action="store_true")
     sub.add_parser("skills-6harness-parity")
+    sub.add_parser("agents-skills-upstream")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
     sub.add_parser("plugin-load-health")
@@ -9481,6 +10385,12 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "mac-build-disk-guard":
+        return _report(
+            "mac-build-disk-guard",
+            check_mac_build_disk_guard(repo_root),
+            "every Mac Docker Desktop image build runs through tasks/py/mac_build_guard.py",
         )
     if args.cmd == "apt-mirror-pin":
         return _report(
@@ -9597,6 +10507,16 @@ def main(argv: list[str] | None = None) -> int:
         for warning in warnings:
             sys.stdout.write(f"WARN {args.cmd}: {warning}\n")
         return _report(args.cmd, errors, message)
+    if args.cmd == "agent-tabs-launched-right":
+        errs, warns, msg = check_agent_tabs_launched_right(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report(args.cmd, errs, msg)
+    if args.cmd == "roster-state-drift":
+        errs, warns, msg = check_roster_state_drift(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report(args.cmd, errs, msg)
     if args.cmd == "run-advisory":
         return _run_advisory(repo_root, args.name)
     if args.cmd in {"codex-hook-trust", "codex-hook-guard"}:
@@ -9722,6 +10642,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "skills-6harness-parity":
         errs, msg = check_skills_6harness_parity(repo_root)
         return _report("skills-6harness-parity", errs, msg)
+    if args.cmd == "agents-skills-upstream":
+        errs, infos, msg = check_agents_skills_upstream(repo_root)
+        for info in infos:
+            sys.stdout.write(f"{info}\n")
+        return _report("agents-skills-upstream", errs, msg)
     if args.cmd == "cpp26-core":
         return _report(
             "cpp26-core",
@@ -9733,6 +10658,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "claude-where-line":
         errs, msg = check_claude_where_line(repo_root)
         return _report("claude-where-line", errs, msg)
+    if args.cmd == "pc-cdi-userns-proc":
+        return _report(
+            "pc-cdi-userns-proc",
+            check_pc_cdi_userns_proc(repo_root),
+            "pc CDI refresh env, pc_stack_doctor, and cpp:cert V2 --mount-proc probe aligned",
+        )
 
     return 1
 

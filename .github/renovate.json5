@@ -11,9 +11,9 @@
   // (doctor-canary workflows and Dockerfiles) and edits them: #582 pinned actions/cache in a canary's ci.yml and broke
   // ryl and the canary. Keep Renovate's own defaults (node_modules, bower_components) and add the fixtures.
   ignorePaths: ["**/node_modules/**", "**/bower_components/**", "tests/fixtures/**"],
-  // Daily, zero-touch updates (docs/deps/renovate.md). This repo has allow_auto_merge=false and no branch
-  // protection, so GitHub-native auto-merge never fires: Renovate merges its own PRs once every status check on
-  // the branch is green (`ignoreTests` stays unset).
+  // Daily, zero-touch updates (docs/deps/renovate.md). GitHub-native auto-merge is available
+  // (allow_auto_merge=true since 2026-12-08, gated by the `main: required CI` ruleset) but unused here:
+  // Renovate merges its own PRs once every status check on the branch is green (`ignoreTests` stays unset).
   platformAutomerge: false,
   automerge: true,
   automergeType: "pr",

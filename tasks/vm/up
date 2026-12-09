@@ -8,8 +8,8 @@ VM_NAME="dotfiles-v2-macos"
 TS_HOSTNAME="dotfiles-v2-vm"
 BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9"
 MISE_VER="2026.12.2"
-PACKSLIP_VER="v1.11.6"
-PACKSLIP_SHA256_MACOS_ARM64="180c90d84f03824e6b0d08d043bb61a2caceba9b2194d00f2b4c65749bfa7e2d"
+PACKSLIP_VER="v1.12.0"
+PACKSLIP_SHA256_MACOS_ARM64="d823d17ee66bc327ee59b6ecf61c77c15216219fe75b2c95d1eb78a95a802208"
 PACKSLIP_MISE_PIN="ps1_nlhmwtfeufglxv5myvwvronk7a"
 REPO_URL="https://github.com/ray-manaloto/dotfiles-v2.git"
 SLUG_REPO="ray-manaloto/dotfiles-v2"
@@ -238,6 +238,9 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout once for agy, Codex and Claude Code (vm:sync does the same).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+# Trust managed pinned Codex plugin hooks only (D37, D103); leave other modified/untrusted hooks for explicit review.
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
+	echo "vm:up: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
 /usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST
 

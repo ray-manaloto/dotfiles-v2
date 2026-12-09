@@ -524,8 +524,62 @@ def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
     run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
     assert rp.mint_token("lease-x", run=run) == "tok"
     assert run.calls[0][0] == "/trusted/bin/fnox"
+    assert "--no-daemon" in run.calls[0]
+    assert run.calls[0].index("--no-daemon") < run.calls[0].index("lease")
     env = run.envs[0]
     assert env is not None and env["PATH"] == "/trusted/bin:/usr/bin:/bin"
+
+
+def _split_resolver(monkeypatch, missing: str | None = None) -> None:
+    """Each tool in its own install dir, as in the real mise tree; `missing` fails like an untrusted answer."""
+
+    def resolve(name: str) -> str:
+        if name == missing:
+            raise rp.Refused(
+                f"{name} resolves to '', outside the trusted install roots"
+            )
+        return f"/trusted/{name}/bin/{name}"
+
+    monkeypatch.setattr(rp, "_resolve_tool", resolve)
+
+
+def test_mint_token_puts_only_the_resolved_doppler_dir_beside_fnox(monkeypatch) -> None:
+    # fnox reads the App key through its Doppler provider, which runs the doppler CLI from PATH.
+    _split_resolver(monkeypatch)
+    monkeypatch.setenv("PATH", "/evil/bin:/usr/local/bin")
+    run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
+    assert rp.mint_token("lease-x", run=run) == "tok"
+    assert run.calls[0][0] == "/trusted/fnox/bin/fnox"
+    env = run.envs[0]
+    assert env is not None
+    assert env["PATH"] == "/trusted/fnox/bin:/trusted/doppler/bin:/usr/bin:/bin"
+
+
+def test_mint_token_fails_closed_when_doppler_does_not_resolve(monkeypatch) -> None:
+    _split_resolver(monkeypatch, missing="doppler")
+    run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
+    with pytest.raises(rp.Refused, match="doppler"):
+        rp.mint_token("lease-x", run=run)
+    assert run.calls == []
+
+
+def test_release_tag_gh_env_keeps_only_the_gh_dir(monkeypatch) -> None:
+    _split_resolver(monkeypatch)
+    monkeypatch.setenv("PATH", "/evil/bin")
+    repos = rp.load_allowlist()
+    key = next(iter(repos))
+    run = FakeRun(
+        {
+            "--jq .default_branch": (0, "main\n", ""),
+            "--jq .status": (0, "identical\n", ""),
+            "git/ref/tags": (1, "", "Not Found"),
+            "--jq .sha": (0, "b" * 40 + "\n", ""),
+        }
+    )
+    rp.tag(key, "v1.0.0", SHA, run=run, token="lease-token")
+    assert run.calls
+    for env in run.envs:
+        assert env is not None and env["PATH"] == "/trusted/gh/bin:/usr/bin:/bin"
 
 
 _INJECTION = (

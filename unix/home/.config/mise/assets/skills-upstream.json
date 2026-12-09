@@ -1,0 +1,23 @@
+{
+  "$schema": "../../../../../schemas/skills-upstream.schema.json",
+  "skills": {
+    "egm-adversarial-review": {
+      "kind": "wrapper",
+      "upstream": "google/elephant-goldfish-model",
+      "reason": "Wrapper around the EGM marketplace plugin (egm@egm); the plugin install stays in reviewer-plugins.json.",
+      "reviewed": "2026-12-08"
+    },
+    "last30days-browser-fallback": {
+      "kind": "wrapper",
+      "upstream": "mvanhorn/last30days-skill",
+      "reason": "Browser fallback around the upstream last30days skill; the skill itself installs as a marketplace plugin.",
+      "reviewed": "2026-12-08"
+    },
+    "pwf-status": {
+      "kind": "wrapper",
+      "upstream": "OthmanAdi/planning-with-files",
+      "reason": "Thin status wrapper around the planning-with-files plugin tasks; the plugin install stays in reviewer-plugins.json.",
+      "reviewed": "2026-12-08"
+    }
+  }
+}

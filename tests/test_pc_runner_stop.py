@@ -60,8 +60,9 @@ def test_run_loop_lets_the_round_finish_its_cleanup_after_a_double_sigterm(
     round_stub = tmp_path / "round"
     round_stub.write_text(
         f"""#!{bash}
-echo started >> {log}
+# Write the readiness marker only after the trap, so seeing "started" means the handler is installed.
 trap 'echo term >> {log}; sleep 1; echo cleaned >> {log}; exit 143' TERM
+echo started >> {log}
 while :; do sleep 0.1; done
 """
     )
@@ -90,6 +91,7 @@ def _run_round(
     transient_first: bool = False,
     never_deregisters: bool = False,
     sleep_cost: int = 0,
+    real_delay: str = "0",
     expected_rc: int | None = None,
 ) -> tuple[list[str], str]:
     bash = shutil.which("bash")
@@ -102,6 +104,10 @@ def _run_round(
     deletes = tmp_path / "deletes"
     script = f"""\
 set -euo pipefail
+# Bash's SECONDS follows the real clock; unset, it is a plain variable that only the faked sleep advances,
+# so the budget arithmetic cannot drift by a real second under load.
+unset SECONDS
+SECONDS=0
 EVENTS={json.dumps(str(events))}
 DELETES={json.dumps(str(deletes))}
 MAXTIMES={json.dumps(str(tmp_path / "maxtimes"))}
@@ -137,7 +143,7 @@ stat() {{ printf '0:555'; }}
 flock() {{ :; }}
 timeout() {{ shift 2; "$@"; (( ! DRAIN_EXPIRES )) || return 124; }}
 SLEEP_COST={sleep_cost}
-sleep() {{ SECONDS=$((SECONDS + SLEEP_COST)); }}
+sleep() {{ command sleep {real_delay}; SECONDS=$((SECONDS + SLEEP_COST)); }}
 owner_args() {{ OWNER_ARGS=(--label gha-slot.owner-pid=1); }}
 mapfile() {{ args=(run -d --name runner); }}
 job_args() {{ printf '%s\\n' run -d --name "$1"; }}
@@ -322,6 +328,7 @@ def test_post_drain_delete_attempts_are_capped_to_the_remaining_budget(
         drain_expires=True,
         never_deregisters=True,
         sleep_cost=30,
+        real_delay="0.4",  # real time burnt per sleep must not leak into the budget clock
         expected_rc=1,
     )
 
@@ -351,8 +358,9 @@ def test_run_loop_exit_status_reports_a_failed_cleanup_during_stop(
         round_stub = tmp_path / f"round{term_status}"
         round_stub.write_text(
             f"""#!{bash}
+# Write the readiness marker only after the trap, so seeing "started" means the handler is installed.
+trap 'echo trapped-{term_status} >> {log}; exit {term_status}' TERM
 echo started >> {log}
-trap 'exit {term_status}' TERM
 while :; do sleep 0.1; done
 """
         )
@@ -362,6 +370,10 @@ while :; do sleep 0.1; done
         _wait_for(log, "started")
         proc.terminate()
         assert proc.wait(timeout=20) == expected, term_status
+        assert log.read_text().splitlines() == [
+            "started",
+            f"trapped-{term_status}",
+        ], term_status
 
 
 def test_owner_labels_bind_containers_to_this_process_instance(

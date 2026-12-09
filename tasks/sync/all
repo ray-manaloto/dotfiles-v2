@@ -4,6 +4,7 @@
 #USAGE flag "--targets <list>" help="Comma list of mac,pc,ctr-pc,ctr-mac,vm,proj-<repo> (default: the five plus every running proj-<repo> guest on pc)"
 #USAGE flag "--trigger" help="Background, coalesced run with a gate slot for ctr-mac up (what pr:land calls); returns at once"
 #USAGE flag "--status" help="Print the last receipt and the last fully successful one, then exit"
+#USAGE flag "--wait" help="Wait for an active lock-step runner to finish instead of exiting 75"
 #USAGE flag "--sha <sha>" help="With --trigger: the landed sha, recorded in the dirty marker"
 # Thin shim over tasks/py/lockstep_sync.py (docs/pr-shipping-protocol.md, "Lock-step sync"). Exit 1 when any target failed.
 set -euo pipefail
@@ -18,4 +19,5 @@ if [[ ${usage_trigger:-false} == "true" ]]; then
 fi
 args=(--root "${root}" --ref "${usage_ref:-main}")
 [[ -n ${usage_targets:-} ]] && args+=(--targets "${usage_targets}")
+[[ ${usage_wait:-false} == "true" ]] && args+=(--wait)
 exec python3 -I -B "${py}" run "${args[@]}"

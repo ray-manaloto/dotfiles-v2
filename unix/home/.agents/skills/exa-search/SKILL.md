@@ -4,6 +4,8 @@ description: >-
   Use when querying Exa semantic/deep web search (`POST /search`) or clean page
   extraction (`POST /contents`) directly via `curl` through scoped `fnox`
   research proxy or `pc` gateway without MCP schema overhead (CLI/SDK preferred over the MCP).
+metadata:
+  upstream-kind: original
 ---
 
 # Exa Search & Contents (`api.exa.ai`)

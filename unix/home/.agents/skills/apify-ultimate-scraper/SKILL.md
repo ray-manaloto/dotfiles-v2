@@ -4,6 +4,9 @@ description: >-
   Use when extracting structured web data across social, search, maps,
   e-commerce, and general sites via `apify` (`npm:apify-cli`) through scoped
   `fnox` research proxy or `pc` gateway.
+metadata:
+  upstream-kind: original
+  upstream-note: Name collides with an unrelated third-party skill; this skill is original dotfiles-v2 content.
 ---
 
 # Apify CLI (`apify-cli`) Workflow
