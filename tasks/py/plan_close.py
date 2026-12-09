@@ -36,6 +36,7 @@ PHASE = re.compile(r"^### Phase (\d+)\b")
 HEADING = re.compile(r"^#{1,2} ")
 STATUS = re.compile(r"\*\*Status:\*\*\s*(\S+)")
 CARRIED = re.compile(r"carried[ -]forward:", re.IGNORECASE)
+OPEN_ITEM = re.compile(r"^(\s*)- \[ \]")
 
 
 def find_scripts(home: Path) -> Path:
@@ -128,6 +129,30 @@ def run_script(script: Path, root: Path, plan_id: str, *args: str) -> None:
         )
 
 
+def tick_open_items(plan_file: Path, phase_number: int) -> bool:
+    """Check off one closed phase's unchecked items; True when the plan changed.
+
+    planning-with-files 3.30 refuses `phase-status.sh <n> complete` while the phase
+    still has an unchecked item. pr:land closes the plan after the merge, so the
+    landed phase's items are ticked before the status is set.
+    """
+    lines = plan_file.read_text(encoding="utf-8").splitlines(keepends=True)
+    in_phase = False
+    changed = False
+    for index, line in enumerate(lines):
+        match = PHASE.match(line)
+        if match:
+            in_phase = int(match.group(1)) == phase_number
+        elif in_phase and HEADING.match(line):
+            in_phase = False
+        if in_phase and OPEN_ITEM.match(line):
+            lines[index] = OPEN_ITEM.sub(r"\1- [x]", line, count=1)
+            changed = True
+    if changed:
+        plan_file.write_text("".join(lines), encoding="utf-8")
+    return changed
+
+
 def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
     plan_dir = root / ".planning" / plan_id
     plan_file = plan_dir / "task_plan.md"
@@ -145,6 +170,8 @@ def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
         if is_carried:
             carried.append(number)
             continue
+        if tick_open_items(plan_file, number):
+            changed = True
         run_script(scripts / "phase-status.sh", root, plan_id, str(number), "complete")
         changed = True
     existing = progress.read_text(encoding="utf-8") if progress.is_file() else ""
