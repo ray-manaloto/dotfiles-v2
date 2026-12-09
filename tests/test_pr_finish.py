@@ -141,14 +141,19 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     f.put("checks.json", [{"name": "CI", "bucket": "pass", "state": "SUCCESS"}])
     f.put("issues.json", [advisory(sha, [])])
     f.put("pulls.json", [])
+    # Live REST pulls payloads have NO `stack` key at all (verified on PR #694); stack
+    # membership comes from GraphQL pullRequest.stack, stubbed separately below.
     f.put(
         "premerge.json",
         {
             "state": "open",
             "base": {"ref": "main"},
             "head": {"sha": sha},
-            "stack": None,
         },
+    )
+    f.put(
+        "stack-gql.json",
+        {"data": {"repository": {"pullRequest": {"number": 9, "stack": None}}}},
     )
     f.put(
         "runs.json",
@@ -184,12 +189,14 @@ case "$*" in
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
-  "api"*pulls/9)
+  "api graphql"*)
+    if [ -e "$FX/stack-gql-fail" ]; then echo "graphql unavailable" >&2; exit 1; fi
     if [ -e "$FX/stack-flip" ]; then
       n=0; [ -f "$FX/stackreads" ] && n=$(cat "$FX/stackreads")
       echo $((n + 1)) > "$FX/stackreads"
-      if [ "$n" -lt 1 ]; then cat "$FX/premerge.json"; else cat "$FX/premerge-linked.json"; fi
-    else cat "$FX/premerge.json"; fi ;;
+      if [ "$n" -lt 1 ]; then cat "$FX/stack-gql.json"; else cat "$FX/stack-gql-linked.json"; fi
+    else cat "$FX/stack-gql.json"; fi ;;
+  "api"*pulls/9) cat "$FX/premerge.json" ;;
   "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
   "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
   "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
@@ -532,20 +539,19 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
             "state": "open",
             "base": {"ref": "main" if check == "retarget" else parent},
             "head": {"sha": f.sha},
-            "stack": None,
         },
     )
     if check == "linked":
-        # Early guard reads standalone; the late pre-merge re-read finds the stack. The flip
-        # counter in the fake gh serves premerge.json first, premerge-linked.json after.
+        # Early guard reads standalone (GraphQL stack null); the late pre-merge re-read
+        # finds membership. The flip counter in the fake gh serves stack-gql.json first,
+        # stack-gql-linked.json after.
         (f.fx / "stack-flip").write_text("1")
         f.put(
-            "premerge-linked.json",
+            "stack-gql-linked.json",
             {
-                "state": "open",
-                "base": {"ref": parent},
-                "head": {"sha": f.sha},
-                "stack": {"number": 1},
+                "data": {
+                    "repository": {"pullRequest": {"number": 9, "stack": {"id": "S_1"}}}
+                }
             },
         )
     result = finish(f, *NO_NEW, "--base", "wt/parent")
@@ -563,36 +569,39 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
 
 
 @pytest.mark.parametrize(
-    ("stack", "ok", "needle"),
+    ("gql", "ok"),
     [
-        ("absent", False, "[U]"),
-        ("null", True, ""),
-        ("object", False, "native GitHub stack"),
+        ("null", True),  # standalone: GraphQL stack null, REST payload has no stack key
+        ("object", False),  # positive membership evidence refuses
+        ("absent", True),  # no stack field in GraphQL answer: proceed with [U] note
+        ("error", True),  # GraphQL query fails: proceed with [U] note, never refuse
     ],
 )
-def test_native_stack_field_matrix(tmp_path, stack, ok, needle):
-    """REST `stack`: absent refuses fail-closed ([U]), explicit null proceeds, object refuses.
+def test_native_stack_field_matrix(tmp_path, gql, ok):
+    """Only positive GraphQL stack evidence refuses; absent/unavailable proceeds with a note.
 
-    Main-targeting PR, so only the early guard (base main) can refuse the non-null/absent cases.
+    Main-targeting PR, so only the early guard (base main) can refuse the object case.
+    The REST pulls fixture carries no `stack` key, matching the live payload shape.
     """
     f = make_fx(tmp_path)
-    pull = {
-        "state": "open",
-        "base": {"ref": "main"},
-        "head": {"sha": f.sha},
-    }
-    if stack != "absent":
-        pull["stack"] = None if stack == "null" else {"number": 9}
-    f.put("premerge.json", pull)
+    if gql == "error":
+        (f.fx / "stack-gql-fail").write_text("1")
+    elif gql != "null":
+        pull_req = {"number": 9}
+        if gql == "object":
+            pull_req["stack"] = {"id": "S_1"}
+        f.put(
+            "stack-gql.json",
+            {"data": {"repository": {"pullRequest": pull_req}}},
+        )
     r = finish(f, *NO_NEW)
     assert (r.returncode == 0) == ok, r.stderr
     assert merged(f) == ok
-    if needle:
-        assert needle in r.stderr
-    if stack == "absent":
-        assert "no `stack` field" in r.stderr
-    if stack == "object":
+    if gql == "object":
+        assert "native GitHub stack" in r.stderr
         assert "gh stack unstack" in r.stderr
+    if gql in ("absent", "error"):
+        assert "[U]" in r.stdout
 
 
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):

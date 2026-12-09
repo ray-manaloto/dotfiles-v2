@@ -359,39 +359,74 @@ def pr_view(args, repo: str) -> dict:
 
 STACK_ABSENT = (
     object()
-)  # sentinel: distinguishes a missing `stack` key from explicit null
+)  # sentinel: distinguishes a missing GraphQL `stack` field from explicit null
+
+
+def _stack_membership(args, repo: str):
+    """Positive native-stack evidence for this PR, or None (standalone / unavailable).
+
+    Verified live on PR #694 (2026-12-09): the REST pulls payload has NO `stack` key at all
+    (its key list contains none), `GET /pulls/{n}/stacks` is 404, and
+    `GET /repos/{owner}/{repo}/stacks` lists stacks (`[]` here). Per-PR membership is the
+    GraphQL `pullRequest.stack` field: null for a standalone PR, an object for a member.
+    Only positive evidence (non-null `stack`) may refuse; an unavailable/absent answer
+    proceeds with a `[U]` note instead of blocking every PR (see docs/gha-pr-automation.md).
+    """
+    owner, _, name = repo.partition("/")
+    query = (
+        "query($owner:String!,$name:String!,$n:Int!)"
+        "{repository(owner:$owner,name:$name){pullRequest(number:$n){stack{id}}}}"
+    )
+    try:
+        data = gh_json(
+            [
+                "api",
+                "graphql",
+                "-f",
+                f"query={query}",
+                "-f",
+                f"owner={owner}",
+                "-f",
+                f"name={name}",
+                "-F",
+                f"n={args.pr}",
+            ]
+        )
+    except Fail as exc:
+        say(
+            f"[U] native-stack check unavailable for PR #{args.pr} ({exc}); proceeding "
+            "without positive stack evidence"
+        )
+        return None
+    pull = ((data.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    stack = pull.get("stack", STACK_ABSENT)
+    if stack is STACK_ABSENT:
+        say(
+            f"[U] GraphQL pullRequest for PR #{args.pr} has no `stack` field; proceeding "
+            "without positive stack evidence"
+        )
+        return None
+    return stack
 
 
 def check_native_stack(args, repo: str, *, late: bool = False) -> dict:
-    """Refuse a PR that belongs to a native GitHub stack, and return the REST pull object.
+    """Refuse a PR with positive native-stack membership, and return the REST pull object.
 
-    Membership is the REST pulls object's `stack` field (null for a standalone PR; verified
-    live 2026-12-08). `gh pr view --json` in gh 2.106.1 exposes no `stack` field, so this
-    goes through `gh api`. A native stack merges atomically bottom-up and `gh pr merge` does
-    not work on it, so neither a main-targeting nor a wt/*-targeting PR may be finished here.
-    Local wt/* stacks (ordinary parent-targeting PRs) have `stack: null` and are unaffected.
-    A *missing* `stack` key is not null: the guard cannot read its input, so it refuses
-    fail-closed instead of silently treating the PR as standalone. `late` is the pre-merge
-    re-read, whose message names the linked-upper case so a regression there is visible.
+    A native stack merges atomically bottom-up and `gh pr merge` does not work on it, so
+    neither a main-targeting nor a wt/*-targeting PR may be finished here. Local wt/* stacks
+    (ordinary parent-targeting PRs) have no GraphQL stack and are unaffected. `late` is the
+    pre-merge re-read, whose message names the linked-upper case so a regression there is
+    visible in tests. Absence of evidence never refuses (see `_stack_membership`).
     """
     current = gh_json(["api", f"repos/{repo}/pulls/{args.pr}"])
-    stack = current.get("stack", STACK_ABSENT)
-    if stack is STACK_ABSENT:
-        raise Fail(
-            f"[U] PR #{args.pr}: the REST pull object has no `stack` field, so native-stack "
-            "membership cannot be proven either way; refusing fail-closed rather than "
-            "proceeding as if standalone. The field was present (null for standalone PRs) "
-            "when verified live on 2026-12-08; if GitHub changed the payload, re-verify the "
-            "field name before finishing anything (docs/gha-pr-automation.md)."
-        )
-    if stack is not None:
+    if _stack_membership(args, repo) is not None:
         where = (
             "linked upper PR: PR #{} joined a native GitHub stack"
             if late
             else "PR #{} belongs to a native GitHub stack"
         ).format(args.pr)
         raise Fail(
-            f"{where} (REST `stack` is not null): "
+            f"{where} (GraphQL `pullRequest.stack` is not null): "
             "a native stack merge is atomic bottom-up and includes linked layers, and "
             "`gh pr merge` does not work on it. Coordinate `gh stack unstack` with the "
             "stack owner, confirm the parent and re-ship each standalone PR before "
@@ -1138,7 +1173,7 @@ def finish(args) -> int:
 
     if not merged:
         if args.base != "main":
-            # REST exposes native stack membership and the current target in one read.
+            # REST gives the current target; GraphQL stack membership is checked alongside.
             current = check_native_stack(args, repo["name"], late=True)
             if (
                 current.get("state") != "open"
