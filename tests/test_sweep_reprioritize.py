@@ -392,3 +392,49 @@ def test_run_twice_same_second_writes_two_reports(repo, capsys, monkeypatch):
         "reprioritize-20261208T150000Z-4242-111.md",
         "reprioritize-20261208T150000Z-4242-112.md",
     ]
+
+
+@pytest.mark.parametrize(
+    "status_line",
+    [
+        "**Status:** in_progress",
+        "- **Status:** in_progress",
+        "- [in_progress]",
+        "[in_progress]",
+    ],
+)
+def test_running_pieces_status_forms(tmp_path, status_line):
+    plan = tmp_path / "task_plan.md"
+    plan.write_text(f"### Phase 1: Work\n- [ ] step\n{status_line}\n")
+    assert reprioritize.running_pieces(plan) == ["Phase 1: Work"]
+
+
+def test_empty_gh_stdout_is_a_named_failure(repo, capsys, monkeypatch):
+    stamp(monkeypatch)
+    fake = FakeRun(
+        [
+            worktree_handler(repo),
+            (lambda argv: argv[:2] == ["/fake/gh", "pr"], completed(0, stdout="")),
+            (
+                lambda argv: argv[:3] == ["/fake/gh", "issue", "list"],
+                completed(0, stdout=""),
+            ),
+        ]
+    )
+    monkeypatch.setattr(reprioritize, "run", fake)
+    monkeypatch.setattr(reprioritize, "which", fake_which({"gh"}))
+    assert reprioritize.main(brief_argv(repo, "--egm-rev", "x")) == 0
+    out = capsys.readouterr().out
+    assert "[U] gh pr list returned no output" in out
+    assert "[V] no open PRs" not in out
+    assert "[U] ray-manaloto/dotfiles-v2: gh issue list returned no output" in out
+
+
+def test_plan_id_traversal_is_rejected(repo, capsys, monkeypatch):
+    monkeypatch.delenv("PLAN_ID", raising=False)
+    code = reprioritize.main(
+        ["--repo", str(repo), "--plan-id", "../escape", "--no-anchor"]
+    )
+    assert code == 2
+    assert "invalid plan id" in capsys.readouterr().err
+    assert not (repo.parent / "escape").exists()

@@ -20,40 +20,76 @@ import sweep_families
 
 SCHEMA = "dotfiles-v2/sweep-status/1"
 OUTDATED_VALUES = {"yes", "true", "outdated"}
+UNKNOWN_VALUES = {"", "-", "n/a", "unknown", "todo", "tbd"}
 
 
 def pin_rows(report_path: Path) -> list:
     """Return the data rows of a report's pin table."""
     if not report_path.is_file():
         return []
-    body = sweep_check.matched(report_path.read_text(encoding="utf-8"), "pins")
+    body = sweep_check.matched(sweep_check.read_named(report_path), "pins")
     for _header, data in sweep_check.tables(body):
         if data:
             return data
     return []
 
 
+def _row_outdated(cells: list) -> bool | None:
+    """One pin row's verdict: True outdated, False current, None unresolved.
+
+    An unresolved freshness cell (``unknown``, ``TODO``, ``-`` ...) is never
+    silently counted as current.
+    """
+    if len(cells) >= 4:
+        value = cells[3].lower()
+        if value in OUTDATED_VALUES or value.startswith("\u26a0"):
+            return True
+        if value in {"no", "false", "current", "up to date", "up-to-date"}:
+            return False
+        return None
+    if len(cells) >= 3:
+        current, latest = cells[1].lower(), cells[2].lower()
+        if current in UNKNOWN_VALUES or latest in UNKNOWN_VALUES:
+            return None
+        return current != latest
+    return None
+
+
 def outdated_from_report(report_path: Path) -> int | None:
-    """Count outdated pins in a report, or None when it has no pin table."""
+    """Count outdated pins in a report, or None when coverage is incomplete."""
     rows = pin_rows(report_path)
     if not rows:
         return None
     count = 0
     for cells in rows:
-        if len(cells) >= 4:
-            value = cells[3].lower()
-            if value in OUTDATED_VALUES or value.startswith("\u26a0"):
-                count += 1
-        elif len(cells) >= 3:
-            current, latest = cells[1].lower(), cells[2].lower()
-            if (
-                current
-                and latest
-                and current != latest
-                and latest not in {"-", "n/a", "unknown"}
-            ):
-                count += 1
+        verdict = _row_outdated(cells)
+        if verdict is None:
+            return None
+        count += verdict
     return count
+
+
+def report_files(reports_dir: Path | None, family_name: str) -> list:
+    """Canonical report plus any split ``<family>-*.md`` reports, in order."""
+    if reports_dir is None:
+        return []
+    canonical = reports_dir / f"{family_name}.md"
+    splits = sorted(reports_dir.glob(f"{family_name}-*.md"))
+    return [canonical, *splits]
+
+
+def outdated_from_reports(paths: list) -> int | None:
+    """Sum outdated counts across a family's reports; None if any unresolved."""
+    present = [path for path in paths if path.is_file()]
+    if not present:
+        return None
+    total = 0
+    for path in present:
+        count = outdated_from_report(path)
+        if count is None:
+            return None
+        total += count
+    return total
 
 
 def tool_names(data) -> list | None:
@@ -78,32 +114,54 @@ def tool_names(data) -> list | None:
     return None
 
 
-def mise_outdated(repo: Path) -> tuple:
-    """Return (tool names, source label) from `mise outdated --json`."""
-    executable = shutil.which("mise")
-    if not executable:
-        return None, "mise not on PATH"
+def _outdated_names(executable: str, repo: Path, extra: list) -> tuple:
+    """Run one ``mise outdated`` probe; (names, label), names None on failure."""
+    label = "mise outdated " + (" ".join(extra) if extra else "--json").strip()
+    argv = [executable, "outdated", *extra, "--json"]
     try:
         proc = subprocess.run(
-            [executable, "outdated", "--json"],
+            argv,
             cwd=repo,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=60,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"mise outdated failed: {exc}"
+        return None, f"{label} failed: {exc}"
     if proc.returncode != 0:
-        return None, f"mise outdated exited {proc.returncode}"
+        return None, f"{label} exited {proc.returncode}"
+    if not (proc.stdout or "").strip():
+        return None, f"{label} returned no output"
     try:
-        data = json.loads(proc.stdout or "[]")
+        data = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return None, "mise outdated did not print JSON"
+        return None, f"{label} did not print JSON"
     names = tool_names(data)
     if names is None:
-        return None, "unrecognized mise outdated JSON shape"
-    return names, "mise outdated --json"
+        return None, f"unrecognized {label} JSON shape"
+    return names, label
+
+
+def mise_outdated(repo: Path) -> tuple:
+    """Return (tool names, source label) from `mise outdated --json` probes.
+
+    The in-range probe is unioned with a ``--bump`` probe so exact pins with
+    a newer release outside the configured range are still reported; tools
+    returned by both probes are deduplicated. An empty-stdout probe is a
+    named failure, never a silent zero.
+    """
+    executable = shutil.which("mise")
+    if not executable:
+        return None, "mise not on PATH"
+    names, label = _outdated_names(executable, repo, [])
+    if names is None:
+        return None, label
+    bump_names, _bump_label = _outdated_names(executable, repo, ["--bump"])
+    if bump_names is None:
+        return names, "mise outdated --json"
+    merged = list(dict.fromkeys([*names, *bump_names]))
+    return merged, "mise outdated --json (+ --bump)"
 
 
 def family_counts(tools: list, families: list) -> tuple:
@@ -128,15 +186,13 @@ def build_rows(repo: Path, plan_id: str, families: list, use_mise: bool) -> dict
     counts, unmapped = family_counts(tools, families) if tools is not None else ({}, [])
     rows = []
     for family_name in families:
-        report_path = (
-            reports_dir / f"{family_name}.md" if reports_dir is not None else None
-        )
-        present = bool(report_path and report_path.is_file())
+        paths = report_files(reports_dir, family_name)
+        present = any(path.is_file() for path in paths)
         if tools is not None:
             outdated = counts.get(family_name, 0)
             row_source = "mise"
         else:
-            outdated = outdated_from_report(report_path) if report_path else None
+            outdated = outdated_from_reports(paths)
             row_source = "report" if outdated is not None else "-"
         rows.append(
             {
@@ -174,7 +230,7 @@ def render_table(payload: dict) -> str:
         )
     lines.append("")
     lines.append(f"data source: {payload['source']}")
-    if payload["source"] == "mise outdated --json":
+    if payload["source"].startswith("mise outdated --json"):
         lines.append(
             "note: mise outdated covers this checkout's config only; "
             "OS-specific configs need `mise run deps:audit`"
@@ -209,12 +265,20 @@ def main(argv: list[str]) -> int:
     else:
         families = list(sweep_families.FAMILY_ORDER)
 
-    payload = build_rows(
-        Path(args.repo).resolve(),
-        args.plan_id,
-        families,
-        use_mise=not args.no_mise,
-    )
+    if args.plan_id and not sweep_families.valid_segment(args.plan_id):
+        print(f"sweep:status: invalid plan id {args.plan_id!r}", file=sys.stderr)
+        return 2
+
+    try:
+        payload = build_rows(
+            Path(args.repo).resolve(),
+            args.plan_id,
+            families,
+            use_mise=not args.no_mise,
+        )
+    except sweep_check.InputError as exc:
+        print(f"sweep:status: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

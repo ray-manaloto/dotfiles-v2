@@ -17,7 +17,7 @@ import sweep_families
 
 SCHEMA = "dotfiles-v2/sweep-check/1"
 REQUIRED_SECTIONS = ("pins", "gaps", "risks")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE_OPEN = re.compile(r"^(\s{0,3})(`{3,}|~{3,})(.*)$")
 SECTION = re.compile(r"^##\s+(.+?)\s*$")
 D_ID = re.compile(r"\bD(\d+)\b")
 DECISION_ROW = re.compile(r"^\|\s*(D\d+)\s*\|", re.M)
@@ -46,17 +46,56 @@ def failure(code: str, detail: str) -> dict:
     return {"code": code, "detail": detail}
 
 
+def _fence_transition(line: str, state):
+    """Advance fence state across one line.
+
+    ``state`` is None outside a fence or ``(marker, length)`` inside one.
+    A fence closes only on a line whose marker is the same character, at
+    least as long as the opening marker, and followed by nothing but
+    whitespace -- so a short fence nested inside a longer one is content,
+    never a heading. Returns ``(new_state, is_fence_line)``.
+    """
+    if state is None:
+        match = FENCE_OPEN.match(line)
+        if match is None:
+            return None, False
+        marker, info = match.group(2), match.group(3)
+        if marker[0] == "`" and "`" in info:
+            return None, False
+        return (marker[0], len(marker)), True
+    marker, length = state
+    closer = re.match(rf"^\s{{0,3}}{re.escape(marker)}{{{length},}}[ \t]*$", line)
+    if closer:
+        return None, True
+    return state, False
+
+
+def _visible_lines(text: str) -> list:
+    """Lines outside fenced code blocks (fence delimiters dropped)."""
+    visible = []
+    state = None
+    for line in text.splitlines():
+        was_fenced = state is not None
+        state, is_fence_line = _fence_transition(line, state)
+        if was_fenced or is_fence_line:
+            continue
+        visible.append(line)
+    return visible
+
+
 def without_fences(text: str) -> str:
     """Drop fenced code blocks so quoted upstream markers are not placeholders."""
-    lines = []
-    fenced = False
-    for line in text.splitlines():
-        if FENCE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced:
-            lines.append(line)
-    return "\n".join(lines)
+    return "\n".join(_visible_lines(text))
+
+
+def read_named(path: Path) -> str:
+    """Read a UTF-8 text file, naming the path on any failure."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError(f"{path}: not valid UTF-8 ({exc.reason})") from exc
+    except OSError as exc:
+        raise InputError(f"{path}: unreadable ({exc.strerror or exc})") from exc
 
 
 def split_sections(text: str) -> list:
@@ -69,13 +108,7 @@ def split_sections(text: str) -> list:
     sections = []
     current = None
     body: list[str] = []
-    fenced = False
-    for line in text.splitlines():
-        if FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
+    for line in _visible_lines(text):
         match = SECTION.match(line)
         if match:
             if current is not None:
@@ -113,8 +146,33 @@ def matched(text: str, kind: str) -> str:
 
 
 def cells(line: str) -> list:
-    """Split one Markdown table line into stripped cells."""
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+    """Split one Markdown table line into stripped cells.
+
+    Only unescaped ``|`` delimiters split cells; ``\\|`` and ``\\\\`` inside
+    a cell are preserved as literal characters (valid GFM cell content).
+    """
+    text = line.strip()
+    parts = []
+    buf: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and index + 1 < len(text) and text[index + 1] in ("|", "\\"):
+            buf.append(text[index + 1])
+            index += 2
+            continue
+        if char == "|":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(char)
+        index += 1
+    parts.append("".join(buf))
+    if text.startswith("|") and parts and parts[0] == "":
+        parts.pop(0)
+    if text.endswith("|") and parts and parts[-1] == "":
+        parts.pop()
+    return [part.strip() for part in parts]
 
 
 def tables(body: str) -> list:
@@ -163,14 +221,14 @@ def decision_ids(repo: Path) -> set:
     log = repo / "docs" / "decisions" / "decisions-log.md"
     if not log.is_file():
         raise InputError(f"decisions log not found: {log}")
-    return set(DECISION_ROW.findall(log.read_text(encoding="utf-8")))
+    return set(DECISION_ROW.findall(read_named(log)))
 
 
 def check_report(report_path: Path, decisions: set) -> list:
     """Validate one family report and return its named failures."""
     if not report_path.is_file():
         return [failure("missing-report", report_path.name)]
-    text = report_path.read_text(encoding="utf-8")
+    text = read_named(report_path)
     failures = []
     for kind in REQUIRED_SECTIONS:
         if not has_section(text, kind):
@@ -194,7 +252,7 @@ def check_report(report_path: Path, decisions: set) -> list:
             failures.append(
                 failure("risks-empty", "## Risks needs at least one bullet")
             )
-    cited = sorted({f"D{number}" for number in D_ID.findall(text)})
+    cited = sorted({f"D{number}" for number in D_ID.findall(without_fences(text))})
     for cited_id in cited:
         if cited_id not in decisions:
             failures.append(failure("unknown-d-id", cited_id))
@@ -213,7 +271,7 @@ def requested_tokens(option: str | None, reports_dir: Path) -> list | None:
         requested = reports_dir / "requested.txt"
         if not requested.is_file():
             return None
-        raw = requested.read_text(encoding="utf-8")
+        raw = read_named(requested)
     tokens: list[str] = []
     for line in raw.splitlines():
         line = line.split("#", 1)[0]
@@ -252,7 +310,12 @@ def _stamped_value(text: str, pattern: re.Pattern) -> bool:
     value = match.group(1).strip()
     if not value or set(value) == {"."}:
         return False
-    return value.lower() not in {"todo", "tbd", "<...>", "<value>"}
+    lowered = value.lower()
+    if lowered in {"todo", "tbd", "<...>", "<value>"}:
+        return False
+    if re.match(r"(?:todo|tbd)\b", lowered):
+        return False
+    return not value.startswith("<")
 
 
 def check_reviews(reviews_dir: Path) -> list:
@@ -261,7 +324,7 @@ def check_reviews(reviews_dir: Path) -> list:
     if not reviews_dir.is_dir():
         return results
     for path in sorted(reviews_dir.glob("reprioritize-*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = read_named(path)
         failures = []
         if not _stamped_value(text, HARNESS_REV):
             failures.append(
@@ -323,9 +386,19 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
+    if not sweep_families.valid_segment(args.plan_id):
+        print(
+            f"sweep:check: invalid plan id {args.plan_id!r}",
+            file=sys.stderr,
+        )
+        return 2
     plan_dir = repo / ".planning" / args.plan_id
     reports_dir = plan_dir / "reports"
-    tokens = requested_tokens(args.families, reports_dir)
+    try:
+        tokens = requested_tokens(args.families, reports_dir)
+    except InputError as exc:
+        print(f"sweep:check: {exc}", file=sys.stderr)
+        return 2
     if tokens is None:
         print(
             f"sweep:check: pass --families or write {reports_dir}/requested.txt",
@@ -366,18 +439,22 @@ def main(argv: list[str]) -> int:
         print(f"sweep:check: {exc}", file=sys.stderr)
         return 2
 
-    results = []
-    for token, family_name, filename in specs:
-        path = reports_dir / filename
-        results.append(
-            {
-                "family": family_name,
-                "requested": token,
-                "report": str(path),
-                "failures": check_report(path, decisions),
-            }
-        )
-    reviews = check_reviews(plan_dir / "reviews")
+    try:
+        results = []
+        for token, family_name, filename in specs:
+            path = reports_dir / filename
+            results.append(
+                {
+                    "family": family_name,
+                    "requested": token,
+                    "report": str(path),
+                    "failures": check_report(path, decisions),
+                }
+            )
+        reviews = check_reviews(plan_dir / "reviews")
+    except InputError as exc:
+        print(f"sweep:check: {exc}", file=sys.stderr)
+        return 2
     ok = not any(result["failures"] for result in results) and not any(
         review["failures"] for review in reviews
     )

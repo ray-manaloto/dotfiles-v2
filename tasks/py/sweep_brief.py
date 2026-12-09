@@ -33,6 +33,10 @@ def render_brief(family_name: str, entry: dict, plan_id: str) -> str:
         f"Mission: {entry['title']}. One bounded stream, one report file.",
         f"Plan id: {plan_id or '<PLAN_ID>'}",
         f"Report path: {report}",
+        f"Register this report before checking: add `{family_name}` to "
+        f"`{report.rsplit('/', 1)[0]}/requested.txt`, or pass "
+        f"`--families {family_name}` to sweep:check. Unregistered reports "
+        "are not validated.",
         "",
         "Anti-compaction rule: write every finding to the report file as you",
         "make it. Never carry sweep state only in session memory.",
@@ -130,6 +134,10 @@ def main(argv: list[str]) -> int:
             f"{', '.join(sweep_families.FAMILY_ORDER)}",
             file=sys.stderr,
         )
+        return 2
+
+    if args.plan_id and not sweep_families.valid_segment(args.plan_id):
+        print(f"sweep:brief: invalid plan id {args.plan_id!r}", file=sys.stderr)
         return 2
 
     if args.json:

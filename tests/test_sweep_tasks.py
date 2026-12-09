@@ -77,7 +77,7 @@ def test_status_maps_mise_outdated_tools(tmp_path, capsys, monkeypatch):
     assert status.main(["--repo", str(repo), "--plan-id", "P", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     rows = {row["family"]: row for row in payload["families"]}
-    assert payload["source"] == "mise outdated --json"
+    assert payload["source"] == "mise outdated --json (+ --bump)"
     assert rows["python"]["outdated"] == 2
     assert rows["jsts"]["outdated"] == 1
     assert rows["devops"]["outdated"] == 1
@@ -166,3 +166,111 @@ def test_shared_tools_precedence():
     assert families.family_for_tool("oci-cli") == "python"
     assert families.family_for_tool("pypi:modal") == "python"
     assert families.family_for_tool("swig") == "python"
+
+
+def test_status_escaped_pipe_row_counts(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    reports = tmp_path / "repo" / ".planning" / "P" / "reports"
+    reports.mkdir(parents=True)
+    (reports / "python.md").write_text(
+        "# python sweep\n\n## Pins\n\n"
+        "| Pin | Current | Upstream latest | Outdated |\n"
+        "| --- | --- | --- | --- |\n"
+        "| gcc \\| clang | 16 | 17 | yes |\n"
+        "| uv | 0.13 | 0.13 | no |\n"
+    )
+    cells = status.sweep_check.cells("| gcc \\| clang | 16 | 17 | yes |")
+    assert cells == ["gcc | clang", "16", "17", "yes"]
+    repo = tmp_path / "repo"
+    assert status.main(["--repo", str(repo), "--plan-id", "P", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["family"]: row for row in payload["families"]}
+    assert rows["python"]["outdated"] == 1
+    assert rows["python"]["source"] == "report"
+
+
+def test_status_unknown_freshness_is_not_zero(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    reports = tmp_path / "repo" / ".planning" / "P" / "reports"
+    reports.mkdir(parents=True)
+    (reports / "python.md").write_text(
+        "# python sweep\n\n## Pins\n\n"
+        "| Pin | Current | Upstream latest |\n"
+        "| --- | --- | --- |\n"
+        "| python | 3.15 | unknown |\n"
+    )
+    assert (
+        status.main(["--repo", str(tmp_path / "repo"), "--plan-id", "P", "--json"]) == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["family"]: row for row in payload["families"]}
+    assert rows["python"]["outdated"] is None
+    assert rows["python"]["source"] == "-"
+
+
+def test_status_split_reports_combine(tmp_path, capsys):
+    reports = tmp_path / "repo" / ".planning" / "P" / "reports"
+    reports.mkdir(parents=True)
+    template = (
+        "# python sweep\n\n## Pins\n\n"
+        "| Pin | Current | Upstream latest | Outdated |\n"
+        "| --- | --- | --- | --- |\n"
+        "| python | 3.14 | 3.15 | yes |\n"
+    )
+    (reports / "python-runtime.md").write_text(template)
+    (reports / "python-packages.md").write_text(
+        template.replace("3.14 | 3.15 | yes", "0.13 | 0.13 | no")
+    )
+    assert (
+        status.main(
+            [
+                "--repo",
+                str(tmp_path / "repo"),
+                "--plan-id",
+                "P",
+                "--no-mise",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["family"]: row for row in payload["families"]}
+    assert rows["python"]["report"] is True
+    assert rows["python"]["outdated"] == 1
+    assert rows["python"]["source"] == "report"
+
+
+def test_status_bump_probe_unions_tools(tmp_path, capsys, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = bin_dir / "mise"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = "--bump" ]; then printf \'%s\' \'{"ruff":{},"node":{}}\'; exit 0; fi\n'
+        "done\n"
+        "printf '%s' '{\"ruff\":{}}'\n"
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert status.main(["--repo", str(repo), "--plan-id", "P", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["family"]: row for row in payload["families"]}
+    assert payload["source"] == "mise outdated --json (+ --bump)"
+    assert rows["python"]["outdated"] == 1
+    assert rows["jsts"]["outdated"] == 1
+
+
+def test_status_empty_mise_output_is_a_named_fallback(tmp_path, capsys, monkeypatch):
+    bin_dir = fake_mise(tmp_path, "")
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    assert status.main(["--repo", str(repo), "--plan-id", "P", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["source"] == "mise outdated --json returned no output"
+    rows = {row["family"]: row for row in payload["families"]}
+    assert rows["python"]["outdated"] is None

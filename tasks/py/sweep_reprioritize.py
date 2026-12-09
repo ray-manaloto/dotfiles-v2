@@ -17,6 +17,10 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import sweep_families
+
 SCHEMA = "dotfiles-v2/sweep-reprioritize/1"
 HARNESS_PATHS = (
     "unix/home/.agents",
@@ -47,6 +51,9 @@ ISSUE_RENDER_LIMIT = 50
 RATE_LIMIT = re.compile(r"\b429\b|rate.?limit|too many requests", re.I)
 MODEL_MISSING = re.compile(
     r"unknown model|model[^\n]*(not found|missing|unknown)|invalid model", re.I
+)
+STATUS_LINE = re.compile(
+    r"^\s*(?:-\s+)?(?:\*\*Status:\*\*\s+in_progress|\[in_progress\])"
 )
 LAYER_TITLES = (
     ("Mission anchor", "mission_anchor"),
@@ -241,8 +248,10 @@ def open_prs(repo: Path) -> list:
         return [f"[U] gh pr list failed: {exc}"]
     if proc.returncode != 0:
         return [f"[U] gh pr list failed: {tail(proc.stderr or proc.stdout)}"]
+    if not (proc.stdout or "").strip():
+        return ["[U] gh pr list returned no output"]
     try:
-        data = json.loads(proc.stdout or "[]")
+        data = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return ["[U] gh pr list returned non-JSON output"]
     if not data:
@@ -332,8 +341,11 @@ def open_issues(repo: Path, repos=ISSUE_REPOS, now=None) -> list:
                 f"{tail(proc.stderr or proc.stdout)}"
             )
             continue
+        if not (proc.stdout or "").strip():
+            lines.append(f"[U] {repo_name}: gh issue list returned no output")
+            continue
         try:
-            data = json.loads(proc.stdout or "[]")
+            data = json.loads(proc.stdout)
         except json.JSONDecodeError:
             lines.append(f"[U] {repo_name}: gh issue list returned non-JSON output")
             continue
@@ -387,17 +399,17 @@ def running_pieces(plan_path: Path) -> list:
     """List phases marked in_progress in a planning-with-files task plan."""
     if not plan_path.is_file():
         return [f"[U] {plan_path.name} not found: running pieces unknown"]
+    try:
+        lines = plan_path.read_text(encoding="utf-8").splitlines()
+    except OSError, UnicodeDecodeError:
+        return [f"[U] {plan_path.name} unreadable: running pieces unknown"]
     pieces = []
     current = None
-    for line in plan_path.read_text(encoding="utf-8").splitlines():
+    for line in lines:
         heading = re.match(r"^###\s+(.+)$", line)
         if heading:
             current = heading.group(1).strip()
-        if (
-            current
-            and re.match(r"^-\s+\*\*Status:\*\*\s+in_progress", line)
-            and current not in pieces
-        ):
+        if current and STATUS_LINE.match(line) and current not in pieces:
             pieces.append(current)
     if not pieces:
         return ["[V] no phase marked in_progress"]
@@ -642,6 +654,12 @@ def main(argv: list[str]) -> int:
     if args.run and not args.plan_id:
         print(
             "sweep:reprioritize: --run needs --plan-id or PLAN_ID",
+            file=sys.stderr,
+        )
+        return 2
+    if args.plan_id and not sweep_families.valid_segment(args.plan_id):
+        print(
+            f"sweep:reprioritize: invalid plan id {args.plan_id!r}",
             file=sys.stderr,
         )
         return 2

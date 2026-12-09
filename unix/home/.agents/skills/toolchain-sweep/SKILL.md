@@ -149,7 +149,10 @@ as `Gap list, ranked`, a risks section) and a ranked gap list as either a
 `| Rank |` table or an ordered list. Rank gaps best-first; every
 recommendation is `adopt-now`, `later` or `skip`, and a `skip` says why. Cite
 only D-ids that exist in the decisions log, and leave no `TODO` or `TBD`
-placeholder.
+placeholder. Register every report — split or unsplit — in `requested.txt`
+(or pass `--families`); `sweep:check` validates only registered reports and
+exits 2 when none are named. The brief prints the registration step so a
+stream cannot finish unregistered.
 
 ## Prechecks before the first land
 
@@ -288,8 +291,9 @@ After the PRs land:
 
 1. Write the retro in `.planning/<PLAN_ID>/` (what changed, what was missed,
    calibration rows).
-2. Record the review:
-   `mise run learn:record-review --plan-key <plan_path> --plan-sha256 <sha256> --outcome <outcome> --survivor-count <n>`.
+2. Record the review (provenance is required by the ledger — pass
+   `--transcript-step <step>` or `--plan-error-ref <ref>`):
+   `mise run learn:record-review --plan-key <plan_path> --plan-sha256 <sha256> --outcome <outcome> --survivor-count <n> --transcript-step <step>`.
 3. File surviving proposals with
    `mise run learn:propose --dedup-key <key> --title <title> --summary <summary> --target-path <path> --tier <tier> --retention-class <class> --transcript-step <step>`
    (provenance via `--transcript-step` or `--plan-error-ref`); a repeat issue

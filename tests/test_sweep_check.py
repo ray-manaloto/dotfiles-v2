@@ -372,3 +372,52 @@ def test_unranked_header_does_not_count(tmp_path, capsys):
     code, out = run_check(repo, capsys, "--families", "python")
     assert code == 1
     assert "gap-rank-missing" in out.out
+
+
+def test_nested_long_fence_does_not_leak_headings(tmp_path, capsys):
+    inner = GOOD_REPORT.split("\n", 1)[1]
+    report = "# python sweep\n\n````markdown\n```markdown\n" + inner + "```\n````\n"
+    repo = make_repo(tmp_path, report)
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    for kind in ("pins", "gaps", "risks"):
+        assert f"missing-section: {kind}" in out.out
+
+
+def test_fenced_decision_id_is_ignored(tmp_path, capsys):
+    report = GOOD_REPORT + "\n```\nexample cites D9999\n```\n"
+    repo = make_repo(tmp_path, report)
+    code, _ = run_check(repo, capsys, "--families", "python")
+    assert code == 0
+
+
+def test_todo_stamp_text_fails(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    reviews = repo / ".planning" / PLAN_ID / "reviews"
+    reviews.mkdir()
+    (reviews / "reprioritize-20260101T000000Z.md").write_text(
+        "harness_rev: TODO fill this in\n\nResearch checked: TODO later\n"
+    )
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 1
+    assert "reprioritize-stamp" in out.out
+    assert "reprioritize-research" in out.out
+
+
+def test_non_utf8_report_is_a_named_error(tmp_path, capsys):
+    repo = make_repo(tmp_path, report=None)
+    reports = repo / ".planning" / PLAN_ID / "reports"
+    (reports / "python.md").write_bytes(b"# python sweep\n\xff\xfe invalid\n")
+    code, out = run_check(repo, capsys, "--families", "python")
+    assert code == 2
+    assert "not valid UTF-8" in out.err
+    assert "Traceback" not in out.err
+
+
+def test_plan_id_traversal_is_rejected(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    code = sweep_check.main(
+        ["--repo", str(repo), "--plan-id", "../escape", "--families", "python"]
+    )
+    assert code == 2
+    assert "invalid plan id" in capsys.readouterr().err

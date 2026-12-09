@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 FAMILY_ORDER = (
     "renovate",
     "python",
@@ -356,3 +358,16 @@ def shared_tools() -> dict:
         for marker in FAMILIES[family_name]["tools"]:
             owners.setdefault(marker.lower(), []).append(family_name)
     return {tool: names for tool, names in sorted(owners.items()) if len(names) > 1}
+
+
+SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def valid_segment(value: str) -> bool:
+    """True when value is one safe path segment (no separators, no dot-only).
+
+    PLAN_IDs and report names become path components under ``.planning/``;
+    anything else (``..``, ``/``, ``\\``, leading dot) is rejected so a
+    crafted id cannot traverse out of the plan directory.
+    """
+    return bool(value) and SEGMENT.fullmatch(value) is not None
