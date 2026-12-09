@@ -33,16 +33,13 @@ def test_run_passes_input_through_stdin_pipe() -> None:
 
 
 def test_timeout_keeps_child_output() -> None:
+    # Fast /bin/sh + 0.5s budget ensures stdout is flushed before timeout under CI load.
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         cancellation.run(
-            [
-                sys.executable,
-                "-c",
-                "import sys,time; print('started', flush=True); time.sleep(30)",
-            ],
+            ["/bin/sh", "-c", "printf 'started\\n'; exec sleep 30"],
             capture_output=True,
             text=True,
-            timeout=0.05,
+            timeout=0.5,
         )
 
     assert "started" in str(caught.value.stdout or "")
@@ -89,7 +86,7 @@ def test_sigterm_during_discovery_is_written_to_summary(tmp_path, monkeypatch) -
     monkeypatch.setattr(bulk, "_artifact_parent", lambda _root: tmp_path)
 
     def discover(_root):
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(bulk.mise_tools, "discover", discover)
     args = SimpleNamespace(
@@ -412,7 +409,7 @@ def test_apply_group_sigterm_rolls_back_candidate_without_bisect(
     monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
     monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
-        bulk, "gates", lambda _root: os.kill(os.getpid(), signal.SIGTERM)
+        bulk, "gates", lambda _root: signal.raise_signal(signal.SIGTERM)
     )
     row = {
         "name": "demo",
@@ -490,7 +487,7 @@ def test_sigterm_in_post_gate_progress_rolls_back_and_records_restored_tree(
     def progress(**updates: str) -> None:
         recorded_trees.append(updates["index_tree"])
         if len(recorded_trees) == 1:
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
     with pytest.raises(
         cancellation.CancellationRequested, match="cancelled by SIGTERM"

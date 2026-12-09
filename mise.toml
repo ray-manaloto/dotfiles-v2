@@ -324,6 +324,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.mac-build-disk-guard]
+description = "Every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py (>= 40 GiB start, < 25 GiB abort)"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py mac-build-disk-guard"
+hint = "Wrap every Mac Docker Desktop build (`tasks/container/up` up_mac, `tasks/cpp/cert`) with `python3 -I -B \"${root}/tasks/py/mac_build_guard.py\" -- ...`. Details: `mise run doctor:explain mac-build-disk-guard`."
+
 [doctor.checks.guest-lease-permissions]
 description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.toml grants the same permissions, including issues=read"
 timeout = "60s"
@@ -990,6 +996,15 @@ description = "Canonical ~/.agents/skills parity across Codex, OpenCode, AGY, Cl
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py skills-6harness-parity"
 hint = "Run `mise run bootstrap:skills` and keep canonical skills under unix/home/.agents/skills/. Details: `mise run doctor:explain skills-6harness-parity`."
+
+# Mixed-severity like agent-tab-health: hard upstream-metadata errors fail, while known
+# third-party name collisions print INFO lines and never fail. The hk step of the same
+# name carries the identical check at commit and push time.
+[doctor.checks.agents-skills-upstream]
+description = "Canonical skills declare metadata.upstream-kind matching assets/skills-upstream.json; marketplace copies fail (install the plugin instead), name collisions are INFO only"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py agents-skills-upstream"
+hint = "Declare `metadata:` in the SKILL.md frontmatter (see docs/skills-upstream.md); for a wrapper or mirror run `mise run skills:audit --write` to regenerate the allowlist. Details: `mise run doctor:explain agents-skills-upstream`."
 
 [doctor.checks.mise-outdated-coverage]
 description = "Every configured tool resolves a latest version, so `mise outdated` never prints \"Could not check\""

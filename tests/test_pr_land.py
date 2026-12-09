@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 import subprocess
+import sys
 import tomllib
 import types
 from pathlib import Path
@@ -832,3 +833,206 @@ def test_land_notice_to_a_claude_lead_accepts_deferral(rc, ok, monkeypatch):
     else:
         with pytest.raises(subprocess.CalledProcessError):
             module.notify({}, "/x/notice.json")
+
+
+def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env(
+    tmp_path: Path,
+) -> None:
+    """Contract: shipkit runs shipkit-land-gh with an allowlist that drops MISE_DATA_DIR.
+    In a container guest with /opt/mise/installs (and/or /etc/profile.d/dotfiles-v2-env.sh),
+    shipkit-land-gh must resolve gh and fnox without inherited MISE_DATA_DIR."""
+    helper_src = REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"
+    home = tmp_path / "home"
+    land_cfg = home / ".config/fnox/land/guest-linux.toml"
+    land_cfg.parent.mkdir(parents=True)
+    land_cfg.write_text("[providers]\n", encoding="utf-8")
+
+    guest_mise = tmp_path / "opt/mise"
+    gh_bin = guest_mise / "installs/github-cli/2.106.1/bin/gh"
+    gh_bin.parent.mkdir(parents=True)
+    gh_bin.write_text('#!/bin/sh\nprintf \'{"name":"kb"}\\n\'\n', encoding="utf-8")
+    gh_bin.chmod(0o755)
+    fnox_bin = guest_mise / "installs/fnox/1.51.0/fnox"
+    fnox_bin.parent.mkdir(parents=True)
+    fnox_bin.write_text(
+        "#!/bin/sh\n"
+        "seen_no_daemon=0\n"
+        "seen_proxy=0\n"
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "--no-daemon" ] && [ "$seen_proxy" -eq 0 ]; then seen_no_daemon=1; fi\n'
+        '  if [ "$1" = "proxy" ]; then seen_proxy=1; fi\n'
+        '  if [ "$1" = "--" ]; then\n'
+        '    test "$seen_no_daemon" -eq 1 || exit 3\n'
+        "    shift\n"
+        '    exec "$@"\n'
+        "  fi\n"
+        "  shift\n"
+        "done\n"
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    fnox_bin.chmod(0o755)
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_mise = bindir / "mise"
+    fake_mise.write_text(
+        "#!/bin/sh\n"
+        f'if [ "${{MISE_DATA_DIR:-}}" != "{guest_mise}" ]; then\n'
+        '  echo "mise ERROR github-cli is not installed" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        'if [ "$3 $4 $5" = "which --tool github-cli" ]; then\n'
+        f'  printf "%s\\n" "{gh_bin}"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$3 $4 $5" = "which --tool fnox" ]; then\n'
+        f'  printf "%s\\n" "{fnox_bin}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    fake_mise.chmod(0o755)
+
+    secrets = tmp_path / "run-agent-secrets"
+    secrets.mkdir()
+    (secrets / "gh-token.env").write_text("GH_TOKEN=fixture\n", encoding="utf-8")
+    env_file = tmp_path / "dotfiles-v2-env.sh"
+    env_file.write_text(f"export MISE_DATA_DIR={guest_mise}\n", encoding="utf-8")
+
+    minimal_env = {
+        "HOME": str(home),
+        "LOGNAME": "dev",
+        "MISE_ENV": "container",
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "PLAN_ID": "test-plan",
+        "PWD": str(tmp_path),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "container": "docker",
+    }
+
+    def run_contract(
+        use_env_file: bool, has_installs: bool, pass_guest_mise: bool
+    ) -> subprocess.CompletedProcess[str]:
+        installs_dir = guest_mise / "installs"
+        renamed = guest_mise / "installs.hidden"
+        if has_installs and renamed.exists():
+            renamed.rename(installs_dir)
+        elif not has_installs and installs_dir.exists():
+            installs_dir.rename(renamed)
+        mise_data_arg = (
+            guest_mise if pass_guest_mise else (tmp_path / "absent-opt-mise")
+        )
+        script = (
+            "import os, runpy, sys\n"
+            "from pathlib import Path\n"
+            f"ns = runpy.run_path({str(helper_src)!r}, run_name='under_test')\n"
+            "g = ns['main'].__globals__\n"
+            "g['profile'] = lambda: 'guest-linux'\n"
+            f"g['GUEST_MISE_DATA'] = Path({str(mise_data_arg)!r})\n"
+            f"g['CONTAINER_ENV_FILE'] = Path({str(env_file if use_env_file else tmp_path / 'absent.sh')!r})\n"
+            "sys.argv = ['shipkit-land-gh', 'repo', 'view', '--json', 'name']\n"
+            "raise SystemExit(ns['main']())\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-I", "-c", script],
+            cwd=tmp_path,
+            env=minimal_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    import ast
+
+    ast.parse(helper_src.read_text(encoding="utf-8"), feature_version=(3, 9))
+
+    # Case 1: resolves via CONTAINER_ENV_FILE alone (GUEST_MISE_DATA absent, MISE_DATA_DIR unset)
+    p1 = run_contract(use_env_file=True, has_installs=True, pass_guest_mise=False)
+    assert p1.returncode == 0, p1.stderr
+    assert json.loads(p1.stdout) == {"name": "kb"}
+
+    # Case 2: resolves via GUEST_MISE_DATA/installs layout even without CONTAINER_ENV_FILE
+    p2 = run_contract(use_env_file=False, has_installs=True, pass_guest_mise=True)
+    assert p2.returncode == 0, p2.stderr
+    assert json.loads(p2.stdout) == {"name": "kb"}
+
+    # Case 3: without MISE_DATA_DIR and without guest /opt/mise/installs layout, fails closed
+    p3 = run_contract(use_env_file=False, has_installs=False, pass_guest_mise=True)
+    assert p3.returncode != 0
+
+
+def test_shipkit_land_gh_resolve_fnox_falls_back_when_mise_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When mise is not executable (FileNotFoundError / OSError), resolve_fnox falls back to PATH."""
+    import runpy
+
+    ns = runpy.run_path(
+        str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"), run_name="under_test"
+    )
+    resolve_fn = ns["resolve_fnox"]
+    g = resolve_fn.__globals__
+
+    def _missing_mise(*args: str) -> str:
+        raise FileNotFoundError("mise not found")
+
+    fake_fnox = tmp_path / "fnox"
+    fake_fnox.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_fnox.chmod(0o755)
+    monkeypatch.setitem(g, "command", _missing_mise)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert resolve_fn() == str(fake_fnox)
+
+
+def test_shipkit_land_gh_passes_no_daemon_to_fnox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rotating mounted gh-token.env leases must pass --no-daemon to fnox proxy run."""
+    ns = runpy.run_path(
+        str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"), run_name="under_test"
+    )
+    g = ns["main"].__globals__
+    home = tmp_path / "home"
+    land_cfg = home / ".config/fnox/land/guest-linux.toml"
+    land_cfg.parent.mkdir(parents=True)
+    land_cfg.write_text("[daemon]\nenabled = false\n", encoding="utf-8")
+
+    captured: list[list[str]] = []
+
+    def _fake_command(*args: str) -> str:
+        return "/opt/mise/gh" if "github-cli" in args else "/opt/mise/fnox"
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> types.SimpleNamespace:
+        captured.append(list(cmd))
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setitem(g, "profile", lambda: "guest-linux")
+    monkeypatch.setitem(g, "command", _fake_command)
+    monkeypatch.setitem(g, "resolve_fnox", lambda: "/opt/mise/fnox")
+    monkeypatch.setattr(g["subprocess"], "run", _fake_run)
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", "repo", "view"])
+
+    assert ns["main"]() == 0
+    assert captured == [
+        [
+            "/opt/mise/fnox",
+            "--non-interactive",
+            "--no-daemon",
+            "-c",
+            str(land_cfg),
+            "-P",
+            "agents",
+            "--no-defaults",
+            "proxy",
+            "run",
+            "--",
+            "/opt/mise/gh",
+            "repo",
+            "view",
+        ]
+    ]

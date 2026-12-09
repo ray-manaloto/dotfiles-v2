@@ -184,6 +184,39 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
+## Shipping and landing from a container or VM (G32-0)
+
+All targets follow the same D103 shipping contract through `~/.local/bin/dotfiles-sanctioned --slot pr:ship`
+(which enforces D67 by running gates from a pinned export of `origin/main`) and `shipkit-land-gh`:
+
+- **Launcher layout derivation:** `unix/home/.local/bin/dotfiles-sanctioned` inspects fixed lease
+  mounts (`/run/agent-secrets` for containers, `/Volumes/My Shared Files/agent-secrets` for the VM)
+  and `/opt/mise/installs` to prepend `~/.config/agent-secrets/bin` and `/usr/lib/llvm-23/bin`
+  (when present), append `/opt/mise/shims` after system `PATH`, and set `MISE_DATA_DIR`, `MISE_CACHE_DIR`,
+  `MISE_ENV`, and `container` without trusting caller-supplied environment variables.
+- **Tool backends:** `unix/home/.config/mise/config.toml` and `config.container.toml` include
+  `"pipx"` in `enable_backends` so `pipx:cpplint` and similar project linters resolve cleanly.
+- **Ship identity and project shims:** `tasks/pr/ship` forwards `--author-email` (defaulting under
+  a GitHub App lease from non-bot `git config user.email`, never falling back to the App `[bot]`
+  address in `git-identity`, which GitHub rejects on merge), pins any mise-shim `gh` for draft promotion, and unsets
+  `MISE_IGNORED_CONFIG_PATHS` and `MISE_TRUSTED_CONFIG_PATHS` immediately before `exec "${shipkit_bin}" pr ship`
+  so `hk check --all` shims resolve project tools under `[settings].trusted_config_paths` (where
+  `config.container.toml` repeats the base roots alongside `/workspace` and `/project`, and mise shares
+  trust with linked worktrees).
+- **Landing under minimal helper env:** `unix/home/.local/bin/shipkit-land-gh` restores
+  `MISE_DATA_DIR` from `/etc/profile.d/dotfiles-v2-env.sh` or `/opt/mise/installs` when
+  `shipkit pr land`'s allowlisted helper environment omits it, and resolves `fnox` via `mise which`.
+  `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
+  for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
+  matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.
+- **Verification:** `mise -C mise/doctor doctor project` runs `guest-ship-route` across every
+  registered `dotfiles-v2` and `proj-*` container on `pc` (`launcher`, `tools`, `gh_wrapper`, `gh`,
+  `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
+  assigned `gh-<repo>` write permissions in `unix/home/.config/fnox/agents.toml`).
+- **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish` under the owner
+  identity (`gh pr merge --match-head-commit <READY sha> --author-email ...`); a GitHub App
+  installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).
+
 ## First-run trust and onboarding in a guest
 
 A recreated guest starts Claude and Codex without anyone at the keyboard. On Claude Code 2.1.337 a fresh
@@ -276,11 +309,15 @@ Hand-rolled `docker exec ... claude` or `ssh ... claude` launches skip `--remote
 unsupported. `mise run doctor:guest-agent-rc` (the `guest-agent-rc` doctor row) lists each guest's live agents and
 fails on one that runs without `--remote-control` or holds no Remote Control bridge.
 
+The Tart VM has the same launcher, `mise run vm:rc [--name <name>] ['first prompt']` (default name `vm-claude`;
+`--dry-run` prints the command). It shares its logic with `container:rc` (`tasks/lib/guest-rc.sh`) and the
+`guest-agent-rc` row and the `ready:table` reach cell cover the VM too.
+
 Remote Control needs a full-scope claude.ai login. The guest's `claude` wrapper injects the long-lived
 `CLAUDE_CODE_OAUTH_TOKEN`, which Claude limits to inference, so the launcher runs the native `~/.local/bin/claude` with
 that token removed from the environment. Credentials are never copied into a guest. The login is a human-only step,
 once per guest, stored on the guest's `-claude` volume (it survives a recreate); `container:rc` prints it and exits 2
-while it is missing:
+while it is missing (`vm:rc` prints the same step for the VM, run through `mise run vm:shell --tty`):
 
 ```sh
 mise run container:shell -p ray-manaloto/<repo> 'env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth login'
@@ -343,8 +380,18 @@ reads `held` and is never probed.
 
 Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
 `cpp:guest-accept` in a `proj-<repo>` guest, or `cpp:smoke` in mac, vm or ctr-pc (stale when the guest's `/project`
-HEAD, or the target's dotfiles-v2 checkout HEAD, moved or the receipt is older than
-`max_receipt_age_hours`). Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
+HEAD moved, or the smoke inputs moved or have uncommitted edits, or the receipt is older than `max_receipt_age_hours`).
+The smoke receipt is keyed to a content hash of the inputs that decide it (`INPUT_PATHS` in `tasks/py/ready_table.py`:
+`tasks/cpp`, `docker/ubuntu/Dockerfile`, the toolchain pins and locks, `conf.d`, the receipt schema), not to the
+checkout HEAD, so a merge that touches none of them keeps it valid.
+`sync:all` runs `ready:table --refresh-if-changed <target>` for each synced mac, vm and ctr-pc, which re-runs the smoke
+only when that hash (or the caller's script provenance, or the receipt age) says the receipt no longer covers the
+target; no human refresh step. Automatic refresh requires an executable `.venv/bin/python` in the checkout or its
+shared main checkout; without one, `sync:all` still succeeds and logs that refresh was skipped (run `mise deps uv` and
+rerun `sync:all`). It skips when either the caller or target checkout has uncommitted edits in its smoke
+inputs or is not at the target's inputs (that smoke could not yield a receipt that counts), retries a receipt that
+recorded a failure, and leaves a held target alone. Environment drift outside the hashed inputs (Homebrew, the SDK) is
+bounded only by `max_receipt_age_hours`. Install the toolchain through `sync:all`, never by hand. The `cpp-ready-table` doctor row reads the last stored table and warns; set `doctor_mode` to
 `fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in

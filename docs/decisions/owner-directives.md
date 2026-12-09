@@ -88,7 +88,19 @@ Interactive answers (AskUserQuestion) in the C++-ready plan grilling, one per de
 
 Source: owner's interactive answers of 2026-12-06, relayed by the lead. Only the option labels are the owner's selection; the option text and the readings in the decisions-log rows are inferred.
 
-## 2026-12-07 (D131)
+## 2026-12-07 (D131, D132, D133, D134, D135)
+
+Interactive answers (AskUserQuestion) in the post-EGM platform acceleration `/grill-me`, one per decision, in order D131 to D135:
+
+> (Recommended) Strict D108: finish ready:table 9/9 + CI flake fixes + already-clean #661 first, then Track 2 immediately after
+> (Recommended) Verify pc hub parity, delete 35 GiB Mac sessions.db* as rebuildable cache (no Drive offload), and harden wrapper allowlist + >1 MiB doctor guard in Track 2
+> (Recommended) Auto-dispatch OpenAI review from pr:ship on READY + per-worktree receipts + patch_key reuse for Stage 1 & OpenAI on disjoint clean main merges (keep Stage 2/CI strict tree_sha)
+> it doesnt have to be pure python stdlib / use the best modern best practices library/tool/service/cli/etc so we have less code to maintain and write
+> (Recommended) Exempt skills automated upstream-sync App by D-id (machine-only, CI-gated) + Track 2 dependency sweep (hk-config -> renovate-config -> skills -> shipkit #23 -> dotfiles-v2; kb-v2 via board)
+
+Source: owner's interactive answers of 2026-12-07 (post-EGM `/grill-me`), relayed by the lead. D134 is the owner's verbatim typed instruction; D131–D133 and D135 record the owner's selected option labels verbatim.
+
+## 2026-12-07 (D141)
 
 > Also action SHAs
 

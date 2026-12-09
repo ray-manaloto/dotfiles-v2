@@ -1769,6 +1769,82 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
     return errors
 
 
+def check_mac_build_disk_guard(repo_root: Path) -> list[str]:
+    """Verify every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py."""
+    errors: list[str] = []
+    guard = repo_root / "tasks" / "py" / "mac_build_guard.py"
+    if not guard.is_file():
+        errors.append("mac-build-disk-guard: tasks/py/mac_build_guard.py is missing")
+
+    up_path = repo_root / "tasks" / "container" / "up"
+    if not up_path.is_file():
+        errors.append("mac-build-disk-guard: tasks/container/up is missing")
+    else:
+        desktop_builds = [
+            (lineno, line)
+            for lineno, line in enumerate(
+                up_path.read_text(encoding="utf-8").splitlines(), start=1
+            )
+            if "--builder desktop-linux" in line and not line.lstrip().startswith("#")
+        ]
+        if not desktop_builds:
+            errors.append(
+                "mac-build-disk-guard: no Mac desktop-linux buildx build found in tasks/container/up"
+            )
+        for lineno, line in desktop_builds:
+            if "mac_build_guard.py" not in line:
+                errors.append(
+                    f"mac-build-disk-guard: unguarded Mac build in tasks/container/up:{lineno}"
+                )
+
+    cert_path = repo_root / "tasks" / "cpp" / "cert"
+    if not cert_path.is_file():
+        errors.append("mac-build-disk-guard: tasks/cpp/cert is missing")
+    else:
+        run_line = 'env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"'
+        cond_line = ""
+        guard_cond = ""
+        guard_lineno = -1
+        run_lineno = -1
+        for lineno, line in enumerate(
+            cert_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            stripped = line.lstrip()
+            if stripped.startswith("#"):
+                continue
+            if stripped.startswith("if "):
+                cond_line = stripped
+            elif stripped == "fi" or stripped.startswith("fi "):
+                cond_line = ""
+            if (
+                guard_lineno < 0
+                and "bcmd=(" in stripped
+                and "mac_build_guard.py" in stripped
+            ):
+                guard_lineno = lineno
+                guard_cond = cond_line
+            if run_lineno < 0 and run_line in stripped:
+                run_lineno = lineno
+        if guard_lineno < 0 or run_lineno < 0:
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert must wrap Mac bcmd with mac_build_guard.py"
+            )
+        elif guard_lineno > run_lineno:
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert wraps bcmd after executing buildx build"
+            )
+        elif not (
+            "== mac" in guard_cond
+            and "== local" in guard_cond
+            and "Darwin" in guard_cond
+            and "DOCKER_HOST" in guard_cond
+        ):
+            errors.append(
+                "mac-build-disk-guard: tasks/cpp/cert guard condition must cover both label==mac and Darwin non-ssh label==local"
+            )
+    return errors
+
+
 _HUB_WRITER_RE = re.compile(
     r"\b(?:ln|cp|install|mv|tee|rsync|dd|chmod|rm|truncate)\b"
     r"|\bsed\s+-\w*i|\b(?:curl|wget)\b.*\s(?:-[oO]|--output(?:-document)?)\b|\bof="
@@ -1956,7 +2032,7 @@ def _run_instructions(body: str) -> list[str]:
 
 # Renovate-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
-# and an action's commit SHA with its version comment (D131). Every other byte stays pinned.
+# and an action's commit SHA with its version comment (D141). Every other byte stays pinned.
 # Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
 # runs no postUpgradeTasks).
 _DIGEST_MASKS = (
@@ -1965,7 +2041,7 @@ _DIGEST_MASKS = (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
     ),
-    # A Renovate action bump (D131): the commit SHA and its version comment change, while the action
+    # A Renovate action bump (D141): the commit SHA and its version comment change, while the action
     # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
     (
         re.compile(
@@ -3646,6 +3722,105 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
     return errors
 
 
+def _leased_github_app_repos(agents: dict[str, Any]) -> tuple[list[str], list[str]]:
+    leases = agents.get("leases")
+    if not isinstance(leases, dict):
+        return (
+            [],
+            [
+                "config-hygiene: unix/home/.config/fnox/agents.toml missing [leases] table"
+            ],
+        )
+    repos: list[str] = []
+    errors: list[str] = []
+    for lease_name, lease in leases.items():
+        if not isinstance(lease, dict) or lease.get("type") != "github-app":
+            continue
+        raw_repos = lease.get("repositories")
+        if not isinstance(raw_repos, list) or not all(
+            isinstance(repo, str) and repo for repo in raw_repos
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/agents.toml "
+                f"[leases.{lease_name}].repositories must be a list of non-empty strings"
+            )
+            continue
+        repos.extend(raw_repos)
+    return repos, errors
+
+
+def _allowed_github_api_paths(
+    cfg: dict[str, Any], name: str
+) -> tuple[set[str], list[str]]:
+    proxy = cfg.get("proxy")
+    rules = proxy.get("rules") if isinstance(proxy, dict) else None
+    if not isinstance(rules, list):
+        return (
+            set(),
+            [
+                f"config-hygiene: unix/home/.config/fnox/land/{name} missing [[proxy.rules]] list"
+            ],
+        )
+    allowed: set[str] = set()
+    errors: list[str] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
+            continue
+        raw_paths = rule.get("paths")
+        if not isinstance(raw_paths, list) or not all(
+            isinstance(path, str) and path for path in raw_paths
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} "
+                f"proxy.rules[{idx}].paths must be a list of non-empty strings"
+            )
+            continue
+        allowed.update(raw_paths)
+    return allowed, errors
+
+
+def _check_guest_land_paths(repo_root: Path) -> list[str]:
+    """Every leased repository in agents.toml must be allowed in guest landing proxy rules."""
+    fnox_dir = repo_root / "unix" / "home" / ".config" / "fnox"
+    agents_path = fnox_dir / "agents.toml"
+    if not agents_path.is_file():
+        return []
+    try:
+        agents = tomllib.loads(agents_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [
+            f"config-hygiene: unix/home/.config/fnox/agents.toml cannot be read ({type(exc).__name__}); "
+            "guest land path checks did not run"
+        ]
+    repos, errors = _leased_github_app_repos(agents)
+    expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
+    for name in ("guest-linux.toml", "guest-vm.toml"):
+        land_path = fnox_dir / "land" / name
+        try:
+            cfg = tomllib.loads(land_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} cannot be read ({type(exc).__name__}); "
+                "guest land path checks did not run"
+            )
+            continue
+        daemon_cfg = cfg.get("daemon")
+        if not isinstance(daemon_cfg, dict) or daemon_cfg.get("enabled") is not False:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} must set [daemon] enabled = false "
+                "(rotating mounted lease must bypass fnox daemon cache)"
+            )
+        allowed, path_errors = _allowed_github_api_paths(cfg, name)
+        errors.extend(path_errors)
+        missing = sorted(expected - allowed)
+        if missing:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} api.github.com proxy rule "
+                f"is missing paths {', '.join(missing)}"
+            )
+    return errors
+
+
 def _check_bootstrap_file_parents(
     repo_root: Path, config_paths: list[Path]
 ) -> list[str]:
@@ -3834,6 +4009,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
     errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
     errors.extend(_check_guest_lease_wrappers(repo_root, mise_dir))
+    errors.extend(_check_guest_land_paths(repo_root))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
@@ -5245,6 +5421,26 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
         errors,
         "6-harness skills parity verified across Codex, OpenCode, AGY, Claude, ZCode, and Hermes",
     )
+
+
+def check_agents_skills_upstream(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Canonical skills' upstream metadata matches the allowlist asset.
+
+    Mixed severity: missing/invalid metadata, unlisted non-original skills,
+    allowlist drift and marketplace copies are errors; a skill name that
+    collides with a known unrelated third-party skill is INFO only. The
+    audit module loads from this script's own directory, not the (possibly
+    canary-fixture) repo root, so the check runs identically either way.
+    """
+    path = Path(__file__).resolve().parent / "skills_audit.py"
+    spec = importlib.util.spec_from_file_location("skills_audit", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_repo(repo_root)
 
 
 def _load_reviewer_plugins_lib(repo_root: Path):
@@ -10088,6 +10284,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("usage-lint")
     sub.add_parser("pitchfork-config")
     sub.add_parser("dockerignore-secret-guard")
+    sub.add_parser("mac-build-disk-guard")
     sub.add_parser("hub-managed-paths")
     sub.add_parser("image-build-cache")
     sub.add_parser("ci-health-contract")
@@ -10119,6 +10316,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rc = sub.add_parser("agy-rc-health")
     p_rc.add_argument("--strict-host", action="store_true")
     sub.add_parser("skills-6harness-parity")
+    sub.add_parser("agents-skills-upstream")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
     sub.add_parser("plugin-load-health")
@@ -10212,6 +10410,12 @@ def main(argv: list[str] | None = None) -> int:
             "dockerignore-secret-guard",
             check_dockerignore_secret_guard(repo_root),
             ".dockerignore excludes local secrets and build residue",
+        )
+    if args.cmd == "mac-build-disk-guard":
+        return _report(
+            "mac-build-disk-guard",
+            check_mac_build_disk_guard(repo_root),
+            "every Mac Docker Desktop image build runs through tasks/py/mac_build_guard.py",
         )
     if args.cmd == "apt-mirror-pin":
         return _report(
@@ -10463,6 +10667,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "skills-6harness-parity":
         errs, msg = check_skills_6harness_parity(repo_root)
         return _report("skills-6harness-parity", errs, msg)
+    if args.cmd == "agents-skills-upstream":
+        errs, infos, msg = check_agents_skills_upstream(repo_root)
+        for info in infos:
+            sys.stdout.write(f"{info}\n")
+        return _report("agents-skills-upstream", errs, msg)
     if args.cmd == "cpp26-core":
         return _report(
             "cpp26-core",
