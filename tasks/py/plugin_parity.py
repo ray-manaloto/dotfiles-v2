@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Post-sync plugin parity: every target runs the plugins the Mac host runs, at the same version.
 
-Sync always installs the latest of every declared plugin (no pins), so after a lock-step run the
-host holds "latest" and every other reachable target must match it. This compares, per harness
+Sync installs the latest of every declared plugin (agy archives are the manifest's pinned bytes), so
+after a lock-step run every other reachable target must match the host. This compares, per harness
 (claude, codex, agy), the plugins declared in assets/reviewer-plugins.json that apply to a target:
 missing or disabled there, or a version different from the host's, is drift. Plugins outside the
 manifest are not compared. Exit 0 = parity, 1 = drift or unreadable inventory (fail closed).
@@ -18,6 +18,10 @@ import sys
 from pathlib import Path
 
 HARNESSES = ("claude", "codex", "agy")
+# One env:inventory run at the default remote Codex catalog timeout (180 s) took this budget;
+# a longer DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S widens it by the difference.
+INVENTORY_TIMEOUT_S = 600.0
+INVENTORY_OTHER_PROBES_S = INVENTORY_TIMEOUT_S - 180
 # The platform each inventory target reports, in reviewer-plugins.json `platforms` terms.
 TARGET_HOSTS = {
     "host": {"os": "macos", "arch": "arm64", "env": "host"},
@@ -49,7 +53,11 @@ def plugin_versions(harness: dict) -> dict[str, str | None]:
     """id -> version of the enabled plugins one harness reports (name only for agy)."""
     out: dict[str, str | None] = {}
     for p in harness.get("plugins") or []:
-        if p.get("enabled") is False or p.get("scope") not in (None, "user"):
+        if (
+            p.get("enabled") is False
+            or p.get("installed") is False
+            or p.get("scope") not in (None, "user")
+        ):
             continue  # project/local-scope entries must not mask the user-scope install
         out.setdefault(str(p["id"]), p.get("version"))
     return out
@@ -112,13 +120,20 @@ def checked_inventories(doc: dict) -> list[dict]:
     return doc["inventories"]
 
 
-def _inventory(root: Path, target: str) -> list[dict]:
+def inventory_timeout(lib) -> float:
+    """One env:inventory run: the remote Codex catalog read (targets run in parallel) plus the rest."""
+    return max(
+        INVENTORY_TIMEOUT_S, lib.remote_list_timeout() + INVENTORY_OTHER_PROBES_S
+    )
+
+
+def _inventory(root: Path, target: str, timeout: float) -> list[dict]:
     proc = subprocess.run(
         ["mise", "-C", str(root), "run", "env:inventory", "--target", target, "--json"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=600,
+        timeout=timeout,
         check=False,
     )
     if proc.returncode != 0:
@@ -126,10 +141,10 @@ def _inventory(root: Path, target: str) -> list[dict]:
     return checked_inventories(json.loads(proc.stdout))
 
 
-def collect(root: Path) -> list[dict]:
+def collect(root: Path, timeout: float = INVENTORY_TIMEOUT_S) -> list[dict]:
     """The four standard inventory targets plus the pc machine itself (`pc-host`, over ssh)."""
-    by_target = {i["target"]: i for i in _inventory(root, "all")}
-    by_target.update({i["target"]: i for i in _inventory(root, "pc-host")})
+    by_target = {i["target"]: i for i in _inventory(root, "all", timeout)}
+    by_target.update({i["target"]: i for i in _inventory(root, "pc-host", timeout)})
     return list(by_target.values())
 
 
@@ -150,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.loads(args.inventory_file.read_text(encoding="utf-8"))
             )
             if args.inventory_file
-            else collect(args.root)
+            else collect(args.root, inventory_timeout(lib))
         )
         lines = drift(manifest, lib, inventories)
     except (

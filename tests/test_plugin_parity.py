@@ -218,3 +218,26 @@ def test_inventory_errors_are_input_errors(tmp_path: Path) -> None:
             check=False,
         )
         assert done.returncode == 1 and "env:inventory reported errors" in done.stdout
+
+
+def test_plugin_reported_as_uninstalled_does_not_count() -> None:
+    gone = _fleet()
+    for i in gone:
+        if i["target"] == "pc":
+            i["harnesses"]["agy"]["plugins"] = [
+                {"id": "egm", "version": "0.2.0", "enabled": True, "installed": False}
+            ]
+    assert _drift(gone) == ["agy plugin egm on ctr-pc: missing or disabled"]
+    unknown = _fleet()  # harnesses that do not report `installed` still count
+    for i in unknown:
+        if i["target"] == "pc":
+            i["harnesses"]["agy"]["plugins"][0]["installed"] = None
+    assert _drift(unknown) == []
+
+
+def test_inventory_budget_follows_the_codex_catalog_timeout(monkeypatch) -> None:
+    lib = pp.load_lib(ROOT)
+    monkeypatch.delenv("DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S", raising=False)
+    assert pp.inventory_timeout(lib) == 600.0
+    monkeypatch.setenv("DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S", "900")
+    assert pp.inventory_timeout(lib) == 1320.0  # the 900 s read plus the other probes

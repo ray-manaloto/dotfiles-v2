@@ -92,7 +92,14 @@ PIN_SOURCES = (
 )
 HERE = Path(__file__).resolve()
 PARITY = HERE.parent / "plugin_parity.py"
-PARITY_TIMEOUT_S = 1500  # two env:inventory collections of up to 600 s each, plus slack
+PARITY_SLACK_S = 300  # parity's own start-up and comparison
+
+
+def parity_timeout(root: Path) -> float:
+    """Two env:inventory collections at plugin_parity's per-collection budget, plus slack."""
+    from plugin_parity import inventory_timeout, load_lib
+
+    return 2 * inventory_timeout(load_lib(root)) + PARITY_SLACK_S
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -1196,13 +1203,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         r["status"] == "ok" for r in ordered.values()
     ):
         # Every target synced to the latest plugins; they must now agree with the Mac host.
+        timeout_s = parity_timeout(root)
         try:
             parity = subprocess.run(
                 [sys.executable, "-I", "-B", str(PARITY), "--root", str(root)],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
-                timeout=PARITY_TIMEOUT_S,
+                timeout=timeout_s,
                 check=False,
             )
             parity_out = parity.stdout + (
@@ -1211,7 +1219,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             parity_rc = parity.returncode
         except subprocess.TimeoutExpired:
             parity_out, parity_rc = (
-                f"plugin parity timed out after {PARITY_TIMEOUT_S}s\n",
+                f"plugin parity timed out after {timeout_s:.0f}s\n",
                 1,
             )
         (run_dir / "plugin-parity.log").write_text(parity_out, encoding="utf-8")

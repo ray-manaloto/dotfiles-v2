@@ -33,8 +33,9 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
   Exit is fail-closed: a target that left no result counts as failed.
-- **Plugins stay on latest:** every sync reinstalls each declared agy plugin (nothing is pinned). After an all-target run
-  with every target `ok`, `tasks/py/plugin_parity.py` compares the claude, codex and agy `env:inventory` plugin sets: a
+- **Plugins stay on latest:** every sync reinstalls each declared agy plugin from the archive URL and SHA-256 pinned in
+  `reviewer-plugins.json`, so a newer agy archive arrives only by bumping that pin. After an all-target run with every
+  target `ok`, `tasks/py/plugin_parity.py` compares the claude, codex and agy `env:inventory` plugin sets: a
   declared plugin missing on a target, an uninventoried target, or a version different from the Mac host's fails the receipt.
   The targets are the Mac host, the vm, both containers and the pc machine itself (`env:inventory --target pc-host`, over
   `ssh pc`; unreachable fails closed). A failure prints the error and the `plugin-parity.log` path in the sync summary.

@@ -1070,6 +1070,7 @@ def test_codex_remote_catalog_read_gets_the_sync_timeout(
             runner=timed,
         )
 
+    monkeypatch.delenv(collector_mod.CODEX_REMOTE_LIST_TIMEOUT_ENV, raising=False)
     collect()
     assert seen == {
         "codex plugin list --json": 15.0,
