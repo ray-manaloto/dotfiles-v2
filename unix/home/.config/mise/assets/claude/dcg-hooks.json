@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-pwf-guard.py\"; [ -f \"$HOOK\" ] || { printf \"%s\\n\" \"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"PWF guard missing: agy-pwf-guard.py is not installed (~/.gemini/config/hooks/); run mise bootstrap/host sync before editing.\\\"}}\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\" --harness claude'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-pwf-guard.py\"; DENY=\"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"PWF guard unavailable or failed: installed guard script, interpreter, or guard process failed; fix the installation (mise bootstrap/host sync) before editing.\\\"}}\"; [ -f \"$HOOK\" ] || { printf \"%s\\n\" \"$DENY\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; if [ \"$PY\" != python3 ] && [ ! -x \"$PY\" ]; then printf \"%s\\n\" \"$DENY\"; exit 0; fi; OUT=\"$(\"$PY\" -I -B \"$HOOK\" --harness claude 2>/dev/null)\" || { printf \"%s\\n\" \"$DENY\"; exit 0; }; [ -n \"$OUT\" ] || { printf \"%s\\n\" \"$DENY\"; exit 0; }; printf \"%s\\n\" \"$OUT\"'",
             "timeout": 10
           }
         ]

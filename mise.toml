@@ -497,6 +497,7 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-skill-cutoff.py is executable 
 description = "PWF PreToolUse guard (agy, Claude, Codex harness modes) passes --self-check and registers in hooks.json and the claude/codex dcg-hooks fragments"
 timeout = "60s"
 run = '''
+set -eu
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
 python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
 grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
