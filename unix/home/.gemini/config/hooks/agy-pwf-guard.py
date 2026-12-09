@@ -48,7 +48,7 @@ CODEX_EDIT_TOOL = "apply_patch"
 # Optional leading whitespace on the header line is matched as a superset:
 # extract-a-superset can only add targets the policy then evaluates (F7).
 PATCH_FILE_RE = re.compile(
-    r"^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\r?$",
+    r"^[^\S\n]*\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\r?$",
     re.MULTILINE,
 )
 DOCS_BYPASS_FILES = frozenset({"ROADMAP.md", "README.md", "CHANGELOG.md"})

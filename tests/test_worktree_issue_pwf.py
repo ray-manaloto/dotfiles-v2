@@ -329,7 +329,7 @@ class WorktreeIssuePwfTests(unittest.TestCase):
                             "cwd": str(repo),
                             "tool_name": "apply_patch",
                             "tool_input": {
-                                "command": "*** Begin Patch\n  *** Update File: app.py\n@@\n-x\n+y\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"
+                                "command": "*** Begin Patch\n\u00a0*** Update File: app.py\n@@\n-x\n+y\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"
                             },
                         },
                     )
