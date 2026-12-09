@@ -2,11 +2,15 @@
 // snapshot shell against fixture repos under plain node, and can exercise the
 // persisted view-state helpers against a fake storage object.
 export function buildSnapshotScript(repos) {
+  // Guard newline after every variable-output command: if a command's
+  // output lacks a trailing newline, the next "##<SECTION>"/"@@ <path>"
+  // header would glue onto its last line and merge sections silently.
   const repoLines = repos
     .map(
       (repo) => `
 echo "##WT_${repo.id}"
 git -C "${repo.path}" worktree list --porcelain 2>/dev/null
+printf '\n'
 `,
     )
     .join("");
@@ -21,6 +25,7 @@ if [ -d "${repo.path}/.planning" ]; then
   find "${repo.path}/.planning" -maxdepth 2 -name task_plan.md -mtime -3 2>/dev/null | while IFS= read -r p; do
     echo "@@ $p"
     sed 's/^/| /' "$p" 2>/dev/null
+    printf '\n'
   done
 fi
 `,
@@ -28,15 +33,17 @@ fi
     .join("");
   // PR state per repo: one `gh pr list` JSON line per repo. The JSON is a
   // single line (embedded newlines are escaped), so it can never forge a
-  // "##<SECTION>" header. A missing gh, no remote, or no auth degrades to an
-  // empty section. The trailing printf guarantees the NEXT header starts on
-  // its own line even if gh's output lacks a trailing newline: a section
-  // label glued to the previous output line would silently merge sections.
+  // "##<SECTION>" header. On gh failure (missing gh, no remote, no auth)
+  // the section carries the __PR_UNAVAILABLE__ sentinel instead of silence,
+  // so main.js keeps the last good PR list and marks the state stale
+  // instead of replacing it with an empty "no PR" reading. The trailing
+  // printf guarantees the NEXT header starts on its own line even if gh's
+  // output lacks a trailing newline.
   const prLines = repos
     .map(
       (repo) => `
 echo "##PR_${repo.id}"
-(cd "${repo.path}" && GH_PROMPT_DISABLED=1 gh pr list --state all --limit 50 --json number,title,headRefName,state,isDraft 2>/dev/null)
+if (cd "${repo.path}" && GH_PROMPT_DISABLED=1 gh pr list --state all --limit 50 --json number,title,headRefName,state,isDraft 2>/dev/null); then :; else echo "__PR_UNAVAILABLE__"; fi
 printf '\n'
 `,
     )
@@ -268,13 +275,37 @@ export function parsePlanDocument(text) {
   };
 }
 
+// The PLAN_ID is the path component right after ".planning/" in
+// ".planning/<PLAN_ID>/task_plan.md" — never the file name: taking the last
+// segment named every plan "task_plan.md", breaking PLAN_ID/slug display
+// and feeding generic words (task/plan) into the slug merges. Falls back
+// to the containing directory name when no .planning component exists.
+export function planIdFromFile(file) {
+  const parts = String(file ?? "")
+    .split("/")
+    .filter(Boolean);
+  const at = parts.indexOf(".planning");
+  if (at >= 0 && parts[at + 1]) return parts[at + 1];
+  return parts.length > 1 ? parts[parts.length - 2] : (parts[0] ?? String(file ?? ""));
+}
+
 export function parsePlans(text, repo) {
   const plans = [];
   let current = null;
   for (const line of (text ?? "").split("\n")) {
     if (line.startsWith("@@ ")) {
       if (current) plans.push(current);
-      current = { repo: repo.id, repoName: repo.name, dir: line.slice(3).trim(), lines: [] };
+      const file = line.slice(3).trim();
+      // `dir` keeps its historic meaning here (the marker path); the real
+      // plan directory is planDir, the marker file itself is file.
+      current = {
+        repo: repo.id,
+        repoName: repo.name,
+        dir: file,
+        file,
+        planDir: file.replace(/\/[^/]*$/, ""),
+        lines: [],
+      };
     } else if (current) {
       // Plan-content lines arrive prefixed "| " (snapshot.js); strip it so
       // the parsed plan text is the original again. Prefixed lines could
@@ -286,10 +317,62 @@ export function parsePlans(text, repo) {
   return plans
     .map((plan) => {
       const parsed = parsePlanDocument(plan.lines.join("\n"));
-      const id = plan.dir.split("/").filter(Boolean).pop() ?? plan.dir;
+      const id = planIdFromFile(plan.file);
       return { ...plan, id, slug: planSlug(id), ...parsed };
     })
     .filter((plan) => plan.phases.length > 0);
+}
+
+// Words that appear in half the slugs in this ecosystem; sharing one must
+// never merge two tickets. Distinctive overlap = full-slug containment, or
+// at least two non-generic shared words, or one shared word of 7+ chars.
+const GENERIC_SLUG_WORDS = new Set([
+  "task",
+  "plan",
+  "phase",
+  "dashboard",
+  "herdr",
+  "feat",
+  "feature",
+  "wt",
+  "fix",
+  "main",
+  "master",
+  "dev",
+  "pr",
+  "issue",
+  "workflow",
+  "status",
+  "board",
+  "worktree",
+  "repo",
+]);
+
+export function distinctiveSlugOverlap(a, b) {
+  const aWords = slugWords(a);
+  const bWords = slugWords(b);
+  if (!aWords.length || !bWords.length) return false;
+  // Full-slug containment: every word of the shorter slug appears in the
+  // other (covers slugs built entirely from domain words, e.g. plan slug
+  // "herdr-phase-dashboard" vs branch "wt/herdr-phase-dashboard").
+  const [shortWords, longWords] =
+    aWords.length <= bWords.length ? [aWords, bWords] : [bWords, aWords];
+  if (shortWords.every((word) => longWords.includes(word))) return true;
+  const bSet = new Set(bWords.filter((word) => !GENERIC_SLUG_WORDS.has(word)));
+  const overlap = aWords.filter((word) => !GENERIC_SLUG_WORDS.has(word) && bSet.has(word));
+  return overlap.length >= 2 || overlap.some((word) => word.length >= 7);
+}
+
+// Plan <-> worktree merge (same repo only): the worktree whose branch shares
+// distinctive slug words with the plan's PLAN_ID slug.
+export function worktreeForPlan(plan, worktrees) {
+  return (
+    worktrees.find(
+      (worktree) =>
+        worktree.repo === plan.repo &&
+        distinctiveSlugOverlap(plan.slug ?? plan.id, worktree.branch),
+    ) ?? null
+  );
 }
 
 // `gh pr list --json` output for one repo. Defensive: any malformed row is
@@ -317,8 +400,26 @@ export function parsePrs(text) {
   });
 }
 
-// Merge rule (same slug-overlap merge pr-flow uses for worktree<->plan):
-// exact head-branch match first, then slug-word overlap between the
+// PR section state: the snapshot shell emits __PR_UNAVAILABLE__ when gh
+// fails, so "gh broken" is distinguishable from "gh says no PRs". main.js
+// keeps the last available list per repo and marks the rest stale.
+export const PR_UNAVAILABLE = "__PR_UNAVAILABLE__";
+
+export function sectionPrState(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed || trimmed.includes(PR_UNAVAILABLE)) return { available: false, prs: [] };
+  let rows;
+  try {
+    rows = JSON.parse(trimmed);
+  } catch {
+    return { available: false, prs: [] };
+  }
+  if (!Array.isArray(rows)) return { available: false, prs: [] };
+  return { available: true, prs: parsePrs(trimmed) };
+}
+
+// Merge rule (same distinctive-slug merge pr-flow uses for worktree<->plan):
+// exact head-branch match first, then distinctive slug overlap between the
 // ticket's plan slug/branch and the PR head branch.
 export function prForTicket(ticket, prs) {
   if (!prs?.length) return null;
@@ -326,16 +427,9 @@ export function prForTicket(ticket, prs) {
     const exact = prs.find((pr) => pr.branch === ticket.branch);
     if (exact) return exact;
   }
-  const words = slugWords(ticket.slug ?? ticket.planId ?? ticket.branch ?? "");
-  if (!words.length) return null;
-  // Require a distinctive overlap (a long word, or two shared words): a
-  // single generic shared word like "feat" must not claim an unrelated PR.
-  return (
-    prs.find((pr) => {
-      const overlap = slugWords(pr.branch).filter((word) => words.includes(word));
-      return overlap.length >= 2 || overlap.some((word) => word.length >= 5);
-    }) ?? null
-  );
+  const words = ticket.slug ?? ticket.planId ?? ticket.branch ?? "";
+  if (!slugWords(words).length) return null;
+  return prs.find((pr) => distinctiveSlugOverlap(words, pr.branch)) ?? null;
 }
 
 export function phaseGroupFor(plan) {

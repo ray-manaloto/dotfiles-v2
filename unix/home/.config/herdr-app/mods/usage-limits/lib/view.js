@@ -302,6 +302,9 @@ function barReading(report, lastGood) {
 }
 
 function limitsBarGroup(p, st, now, prefs, active, samplesFor = null, fetching = {}) {
+  // showCredits gates the status bar too, not just fetching/panel: without
+  // this, hiding credits left stale segments rendering from shared state.
+  if (p.id === "credits" && prefs?.showCredits === false) return null;
   if (!isShown(prefs, p.id) || st?.installed === false) return null;
   const { mark, source } = barReading(st?.report ?? null, st?.lastGood ?? null);
   const segments = (source?.windows ?? [])

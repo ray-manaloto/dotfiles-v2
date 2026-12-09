@@ -50,9 +50,14 @@ persists in per-mod localStorage through the tolerant helpers in
 Watched repos are home-relative (`opencode`, `dotfiles-v2` under
 `~/dev/github/ray-manaloto/`), never literal home paths.
 
-Plans merge with worktrees by slug-word overlap (a `wt/<slug>` branch
-claims the plan whose PLAN_ID slug shares distinctive words); PRs merge
-the same way (exact head branch first, then distinctive slug overlap).
+Plans merge with worktrees, and PRs with tickets, by *distinctive* slug
+overlap (`snapshot.js:distinctiveSlugOverlap`): full-slug containment,
+or at least two shared non-generic words, or one shared word of 7+
+characters. Generic words (`task`, `plan`, `herdr`, `phase`, `wt`,
+`feat`, …) never merge on their own, so two plans differing only after
+generic words (…-herdr-task-alpha vs …-herdr-task-beta) stay separate.
+The PLAN_ID itself is the `.planning/<PLAN_ID>` path component — never
+the `task_plan.md` file name. PRs try exact head-branch match first.
 Agents match by `hc ls` cwd prefix.
 
 Checklist parsing (`snapshot.js:parsePlanDocument`) accepts both
@@ -85,8 +90,11 @@ including its 120 s freshness ceiling: credits windows have no
 reset/duration for pace projection, so recent samples are the only
 rate source, and the provider fetches every 60 s (`fetchEveryS`) to
 stay inside the ceiling, where the default 300 s cadence would age
-out. `observedAt` is read time; the cache's own `generated_at` drives
-the stale notice (15 min ceiling, matching `STALE_AFTER_S`).
+out. The minimum sample span (30 s in `format.js`) sits well below
+that 60 s cadence, so ±jitter between the first two fetches cannot
+drop the projection for a refresh. `observedAt` is read time; the
+cache's own `generated_at` drives the stale notice (15 min ceiling,
+matching `STALE_AFTER_S`).
 
 Visibility is the `showCredits` pref with the established precedence —
 saved pref > layout option `show_credits` > layout props > default
@@ -147,9 +155,10 @@ python3 -m pytest tests/test_herdr_phase_dashboard.py -q
   (`##PR_OPENCODE`), never positional; a missing section degrades to
   empty instead of shifting every later field.
 - **Trailing newline before sections.** A command whose output lacks
-  a final newline glues the next `##HEADER` to its last line and
-  merges sections. Emit a guard newline after variable output
-  (`gh` JSON gets `printf '\n'`).
+  a final newline glues the next `##HEADER` (or the next `@@ <path>`
+  plan marker) to its last line and merges sections/plans silently.
+  Emit a guard newline (`printf '\n'`) after every variable-output
+  command — worktree list, each plan's `sed`, and the `gh` JSON.
 - **Prefix/strip user text.** Plan lines are emitted `| `-prefixed so
   plan content can never forge a `##SECTION` header or an `@@` plan
   marker; the parser strips exactly that prefix.
@@ -168,6 +177,9 @@ python3 -m pytest tests/test_herdr_phase_dashboard.py -q
   file) and never the live `~/.config/herdr-app` from a repo task.
 - **No JS timers for animation.** Native `transition`/`frames`/`loop`
   only; `cx.timer` is for refresh cadence, paused while hidden.
-- **Never fake a reading.** Missing gh/cache/remote degrades to
-  "no PR" / "unreadable" with the last good snapshot kept and marked
-  stale — mirrors the disk-stats "Reading unavailable" rule.
+- **Never fake a reading.** A failed `gh` emits an explicit
+  `__PR_UNAVAILABLE__` sentinel: the last good PR list per repo is
+  kept and the ticker marks the state stale, instead of replacing it
+  with an empty "no PR" reading. A failed whole-snapshot `exec`
+  likewise keeps the last good snapshot, marked stale — mirrors the
+  disk-stats "Reading unavailable" rule.

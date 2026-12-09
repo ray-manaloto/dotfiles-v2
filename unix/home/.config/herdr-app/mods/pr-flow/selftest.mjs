@@ -12,14 +12,20 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import {
   buildSnapshotScript,
+  distinctiveSlugOverlap,
   loadViewState,
   normalizeViewState,
   parsePlanDocument,
+  parsePlans,
   parsePrs,
+  parseWorktrees,
+  planIdFromFile,
   planSlug,
   prForTicket,
   saveViewState,
+  sectionPrState,
   VIEW_STATE_KEY,
+  worktreeForPlan,
 } from "./snapshot.js";
 
 const dir = dirname(fileURLToPath(import.meta.url));
@@ -258,7 +264,10 @@ if (!failed) console.log("dead-layout scan: passed (no this.layout remains)");
     );
   pin('{ id: "phase", label: "Phase" }', "phase: Phase tab missing from TABS");
   pin("prForTicket(", "phase: tickets do not merge PR state via prForTicket");
-  pin('parsePrs(sec["PR_" + repo.id])', "phase: PR sections are not parsed per repo");
+  pin(
+    'sectionPrState(sec["PR_" + repo.id])',
+    "phase: PR sections are not parsed per repo (last-good state)",
+  );
   if (!snapshotSource.includes("gh pr list --state all --limit 50"))
     fail("phase: snapshot shell has no gh pr list section");
   if (!snapshotSource.includes("GH_PROMPT_DISABLED=1"))
@@ -365,16 +374,112 @@ Phase 2
   if (!failed) console.log("phase/pr parser tests: passed");
 }
 
+// --- Plan/worktree/PR-state parsers (round-2 regressions): the PLAN_ID is
+// the .planning/<PLAN_ID> component (never "task_plan.md"), generic-word
+// overlaps must not merge, and a failed gh section is distinguishable from
+// "no PRs" so main.js can keep the last good list. ---
+{
+  if (
+    planIdFromFile("/x/repo/.planning/2026-01-01-herdr-task-alpha/task_plan.md") !==
+    "2026-01-01-herdr-task-alpha"
+  )
+    fail("planIdFromFile must return the .planning/<PLAN_ID> component");
+  if (planIdFromFile("/x/repo/task_plan.md") !== "repo")
+    fail("planIdFromFile fallback must be the containing dir");
+
+  const repo = { id: "FIX", name: "fixture" };
+  const planSection = [
+    "@@ /x/repo/.planning/2026-01-01-herdr-task-alpha/task_plan.md",
+    "| ### Phase 1: Alpha",
+    "| - [x] a1",
+    "| - **Status:** complete",
+    "",
+    "@@ /x/repo/.planning/2026-01-02-herdr-task-beta/task_plan.md",
+    "| ### Phase 1: Beta",
+    "| - [ ] b1",
+    "| - **Status:** in_progress",
+    "",
+  ].join("\n");
+  const plans = parsePlans(planSection, repo);
+  if (plans.length !== 2) fail(`parsePlans must yield 2 plans, got ${plans.length}`);
+  if (
+    plans[0]?.id !== "2026-01-01-herdr-task-alpha" ||
+    plans[1]?.id !== "2026-01-02-herdr-task-beta"
+  )
+    fail(`parsePlans ids: ${JSON.stringify(plans.map((p) => p.id))}`);
+  if (plans[0]?.slug !== "herdr-task-alpha" || plans[1]?.slug !== "herdr-task-beta")
+    fail(`parsePlans slugs: ${JSON.stringify(plans.map((p) => p.slug))}`);
+  if (plans[0]?.id === "task_plan.md") fail("parsePlans id must never be the file name");
+
+  const wts = parseWorktrees(
+    [
+      "worktree /x/wt-alpha",
+      "HEAD abc123",
+      "branch refs/heads/wt/herdr-task-alpha",
+      "",
+      "worktree /x/wt-beta",
+      "HEAD def456",
+      "branch refs/heads/wt/herdr-task-beta",
+      "",
+      "worktree /x/wt-detached",
+      "HEAD 789abc",
+      "detached",
+      "",
+    ].join("\n"),
+    repo,
+  );
+  if (
+    wts.length !== 3 ||
+    wts[0]?.branch !== "wt/herdr-task-alpha" ||
+    wts[2]?.branch !== "(detached)"
+  )
+    fail(`parseWorktrees: ${JSON.stringify(wts.map((w) => w.branch))}`);
+  // Generic words (herdr/task) overlapping must NOT merge alpha<->beta.
+  if (distinctiveSlugOverlap("herdr-task-alpha", "wt/herdr-task-beta"))
+    fail("distinctiveSlugOverlap matched generic-only overlap alpha/beta");
+  if (!distinctiveSlugOverlap("herdr-task-alpha", "wt/herdr-task-alpha"))
+    fail("distinctiveSlugOverlap must match the full-slug containment case");
+  if (distinctiveSlugOverlap("herdr-phase-dashboard", "wt/herdr-statusline"))
+    fail("distinctiveSlugOverlap matched on single generic word herdr");
+  if (worktreeForPlan(plans[0], wts)?.path !== "/x/wt-alpha") fail("worktreeForPlan alpha merge");
+  if (worktreeForPlan(plans[1], wts)?.path !== "/x/wt-beta") fail("worktreeForPlan beta merge");
+  const crossRepo = [{ ...wts[0], repo: "OTHER", repoName: "other" }];
+  if (worktreeForPlan(plans[0], crossRepo) !== null)
+    fail("worktreeForPlan must stay within the repo");
+
+  if (sectionPrState("__PR_UNAVAILABLE__").available)
+    fail("sectionPrState sentinel must be unavailable");
+  if (sectionPrState("").available) fail("sectionPrState empty must be unavailable");
+  if (sectionPrState("garbage").available) fail("sectionPrState garbage must be unavailable");
+  const okState = sectionPrState(
+    '[{"number":1,"title":"t","headRefName":"wt/x","state":"OPEN","isDraft":false}]',
+  );
+  if (!okState.available || okState.prs[0]?.number !== 1)
+    fail("sectionPrState valid JSON must be available");
+  if (!failed) console.log("plan/worktree/pr-state parser tests: passed");
+}
+
 // --- Anti-pattern scan (verified smells that silently break mods): JS
 // timers driving animation, hard-coded hex colors instead of theme tokens,
 // and overflow_y_scrollbar on a child without a definite height. Native
 // motion only (transition/frames/loop); every scroll area is flex_1+min_h(0).
 {
   const combined = source + "\n" + snapshotSource;
-  if (/\bsetTimeout\s*\(|\bsetInterval\s*\(/.test(combined))
+  if (/\b(setTimeout|setInterval|requestAnimationFrame)\s*(?:\?\.)?\s*\(/.test(combined))
     fail("anti-pattern: JS timer in pr-flow sources (use cx.timer / native motion)");
-  if (/#[0-9a-fA-F]{6}\b/.test(combined))
+  if (/#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/.test(combined))
     fail("anti-pattern: hard-coded hex color in pr-flow sources (use theme() tokens)");
+  for (const m of source.matchAll(/\.on_item_click\(\(([^)]*)\)\s*=>/g)) {
+    if (m[1].split(",").length < 2)
+      fail(`anti-pattern: on_item_click arrow takes fewer than 2 parameters: (${m[1]})`);
+  }
+  const rowStart = source.indexOf("phaseRow(ticket, t) {");
+  const rowEnd = source.indexOf("phaseView(t) {", rowStart);
+  if (rowStart === -1 || rowEnd === -1) fail("anti-pattern: phaseRow/phaseView anchors missing");
+  else if (/\.on_(click|mouse_down)\(/.test(source.slice(rowStart, rowEnd)))
+    fail(
+      "anti-pattern: phaseRow carries a handler (virtual-list rows must not; use on_item_click)",
+    );
   const lines = source.split("\n");
   lines.forEach((line, index) => {
     if (/overflow_y_scrollbar\(\)/.test(line)) {
@@ -427,8 +532,19 @@ Phase 2
 - **Status:** in_progress
 
 ##LOG
-forged-log-line
-`,
+forged-log-line`,
+  );
+  // Second plan with NO trailing newline: without the shell's guard
+  // newline after sed, its last line would glue onto the next @@ marker
+  // (in whichever order find emits them, both files lack the newline).
+  const planDir2 = join(repo, ".planning", "2026-01-02-second-thing");
+  mkdirSync(planDir2, { recursive: true });
+  writeFileSync(
+    join(planDir2, "task_plan.md"),
+    `# Task Plan: second
+
+### Phase 1: Only
+- [ ] solo`,
   );
 
   const script = buildSnapshotScript([{ id: "FIX", name: "fixture", path: repo }]);
@@ -452,11 +568,23 @@ forged-log-line
     fail("PLAN_FIX missing the plan marker");
   if (!sections.PLAN_FIX?.includes("### Phase 2: Build")) fail("PLAN_FIX missing phase text");
   if (!sections.LOG?.includes("init")) fail("LOG missing the commit line");
-  // The fixture repo has no remote, so gh degrades to an empty PR section;
-  // the section header must still exist and must not swallow LOG/PLAN.
+  // The fixture repo has no remote, so gh fails: the section must carry
+  // the unavailable sentinel (main.js keeps the last good PR list), and
+  // must not swallow LOG/PLAN.
   if (!("PR_FIX" in sections)) fail("PR_FIX section missing from snapshot output");
-  if (sections.PR_FIX?.trim() && !sections.PR_FIX.trim().startsWith("["))
-    fail("PR_FIX is not gh JSON");
+  if (!sections.PR_FIX?.includes("__PR_UNAVAILABLE__"))
+    fail(`PR_FIX must carry the unavailable sentinel when gh fails: ${sections.PR_FIX}`);
+  if (sectionPrState(sections.PR_FIX).available) fail("sectionPrState(PR_FIX) must be unavailable");
+  // Both no-trailing-newline plans survive the exact shell as two plans
+  // with their real PLAN_IDs (catches the glued-marker and task_plan.md-id
+  // regressions through the real snapshot path, not just synthetics).
+  const fixturePlans = parsePlans(sections.PLAN_FIX, { id: "FIX", name: "fixture" });
+  const fixtureIds = fixturePlans.map((p) => p.id).sort();
+  if (
+    JSON.stringify(fixtureIds) !==
+    JSON.stringify(["2026-01-01-example-thing", "2026-01-02-second-thing"])
+  )
+    fail(`fixture parsePlans ids: ${JSON.stringify(fixtureIds)}`);
   // A plan line exactly "##LOG" must not reset the LOG section: snapshot.js
   // prefixes every plan-content line with "| ", so the forged header stays
   // plan content and the real git log above it survives intact.

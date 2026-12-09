@@ -38,8 +38,12 @@ export function pace(w, now) {
 }
 
 // Minimum span for a samples-derived rate: shorter spans overstate bursty
-// usage the moment a fetch lands.
-const MIN_SAMPLE_SPAN_S = 60;
+// usage the moment a fetch lands. Kept well below the shortest fetch
+// cadence (credits provider: fetchEveryS=60 on a 60 s tick) so sub-second
+// jitter between the first two fetches cannot dip dt under the span and
+// silently drop the projection for that refresh; the freshness ceiling
+// below plus the reset-drop tail guard the burst case instead.
+const MIN_SAMPLE_SPAN_S = 30;
 // Freshness ceiling for the newest sample: stale samples describe old burn,
 // so past this age the whole-window pace takes over again. Samples are
 // stamped in seconds (nowS / observedAt), so 120 s here is the 120000 ms

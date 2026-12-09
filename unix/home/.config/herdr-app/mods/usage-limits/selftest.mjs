@@ -121,7 +121,7 @@ eq(
 );
 
 const shortSpan = burnDown(win({ percent: 80, durationSec: 18000, resetsAt: now + 14400 }), now, [
-  { at: now - 30, percent: 70, resetsAt: now + 14400 },
+  { at: now - 10, percent: 70, resetsAt: now + 14400 },
   { at: now, percent: 80, resetsAt: now + 14400 },
 ]);
 eq("too-short sample span falls back to pace", shortSpan?.source, "pace");
@@ -515,6 +515,26 @@ eq(
     effectivePrefs({ showCredits: false }),
   );
   eq("credits hidden by showCredits pref", hiddenCard.groups.length, 0);
+  // The status bar must hide too (round-2 finding: stale segments survived
+  // showCredits=false because the bar gated only on isShown).
+  const hiddenPrefs = effectivePrefs({ showCredits: false });
+  eq(
+    "credits bar hidden by showCredits pref",
+    barModel(creditsStates, hiddenPrefs, now, creditsProvider).groups.length,
+    0,
+  );
+  eq(
+    "credits bar shown by default",
+    barModel(creditsStates, effectivePrefs(), now, creditsProvider).groups[0]?.segments.length,
+    2,
+  );
+  // Jitter pin: two samples 58 s apart (60 s cadence minus fetch jitter)
+  // must still project; the span floor now sits below the cadence.
+  const jittered = burnDown(openaiWin, now, [
+    { at: now - 58, percent: 70, resetsAt: null },
+    { at: now, percent: 74, resetsAt: null },
+  ]);
+  eq("credits burn survives cadence jitter", jittered?.source, "samples");
 
   // showCredits precedence: saved > layout option > props > default true.
   eq("credits default shown", effectivePrefs().showCredits, true);
@@ -602,8 +622,17 @@ if (existsSync(layoutPath)) {
     }
   }
   const combined = files.map((f) => `${f}\n${read(join(...f.split("/")))}`).join("\n");
-  ok("anti-pattern: no JS timers", !/\bsetTimeout\s*\(|\bsetInterval\s*\(/.test(combined));
-  ok("anti-pattern: no hard-coded hex colors", !/#[0-9a-fA-F]{6}\b/.test(combined));
+  ok(
+    "anti-pattern: no JS timers",
+    !/\b(setTimeout|setInterval|requestAnimationFrame)\s*(?:\?\.)?\s*\(/.test(combined),
+  );
+  ok(
+    "anti-pattern: no hard-coded hex colors",
+    !/#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/.test(combined),
+  );
+  for (const m of combined.matchAll(/\.on_item_click\(\(([^)]*)\)\s*=>/g)) {
+    ok("anti-pattern: on_item_click arity (key, cx)", m[1].split(",").length >= 2);
+  }
   for (const f of files) {
     const text = read(join(...f.split("/")));
     for (const m of text.matchAll(/\.on_click\(\(([^)]*)\)\s*=>/g)) {

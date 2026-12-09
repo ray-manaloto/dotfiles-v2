@@ -65,6 +65,10 @@ src_root=""
 if [[ -n ${src_override} && -d "${src_override}/mods/usage-limits" ]]; then
 	src_root="${src_override}"
 fi
+if [[ -n ${src_override} && -z ${src_root} ]]; then
+	echo "bootstrap:herdr-mods: HERDR_USAGE_LIMITS_SRC=${src_override} has no mods/usage-limits tree; refusing to ignore an explicitly set override" >&2
+	exit 1
+fi
 
 if [[ -n ${src_root} ]]; then
 	mkdir -p "${ul_dst}"

@@ -50,6 +50,10 @@ def test_pr_flow_palette_and_phase_tab_pins() -> None:
     assert "v_virtual_list(" in main_js
     assert ".on_item_click((key, cx)" in main_js
     assert "prForTicket(" in main_js
+    snapshot_js = (MODS_DIR / "pr-flow" / "snapshot.js").read_text(encoding="utf-8")
+    assert "planIdFromFile" in snapshot_js
+    assert "distinctiveSlugOverlap" in snapshot_js
+    assert "__PR_UNAVAILABLE__" in snapshot_js
 
 
 def test_usage_limits_credits_provider_pins() -> None:
@@ -90,6 +94,8 @@ def test_bootstrap_herdr_mods_validates_pr_flow_without_upstream_sync() -> None:
     # usage-limits extensions. The explicit override stays.
     assert "nozikov/herdr-usage-limits.git" not in text
     assert "HERDR_USAGE_LIMITS_SRC" in text
+    # An explicitly invalid override must fail loudly, not be ignored.
+    assert "refusing to ignore an explicitly set override" in text
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node selftests need node")

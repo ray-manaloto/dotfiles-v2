@@ -6,14 +6,14 @@ import {
   buildSnapshotScript,
   loadViewState,
   parsePlans,
-  parsePrs,
   parseSections,
   parseWorktrees,
   phaseGroupFor,
   phaseGroupForWorktree,
   prForTicket,
   saveViewState,
-  slugWords,
+  sectionPrState,
+  worktreeForPlan,
 } from "./snapshot.js";
 
 // The two checkouts this dashboard watches. Every data source below is a
@@ -126,6 +126,9 @@ export default class PrFlow extends View {
     this.selected = persisted?.selected ?? null;
     this.activeOnly = persisted?.activeOnly === true;
     this.history = [];
+    // Last available PR list per repo: a gh failure keeps it (and marks the
+    // repo stale in snap.prStaleRepos) instead of showing "no PR" for all.
+    this.prsByRepo = {};
     this.actionMsg = null;
     this.actionMsgAt = 0;
     // Focusable handshake (AGENTS.md:1128-1131, gpui-kit.d.ts:22898-22901):
@@ -175,29 +178,30 @@ export default class PrFlow extends View {
         }
         const worktrees = this.repos.flatMap((repo) => parseWorktrees(sec["WT_" + repo.id], repo));
         const plans = this.repos.flatMap((repo) => parsePlans(sec["PLAN_" + repo.id], repo));
-        const prsByRepo = Object.fromEntries(
-          this.repos.map((repo) => [repo.id, parsePrs(sec["PR_" + repo.id])]),
-        );
+        const prsByRepo = {};
+        const prStaleRepos = [];
+        for (const repo of this.repos) {
+          const state = sectionPrState(sec["PR_" + repo.id]);
+          if (state.available) this.prsByRepo[repo.id] = state.prs;
+          else prStaleRepos.push(repo.name);
+          prsByRepo[repo.id] = this.prsByRepo[repo.id] ?? [];
+        }
         const agentFor = (path) =>
           agents.find(
             (agent) => agent.cwd && (agent.cwd === path || agent.cwd.startsWith(path + "/")),
           ) ?? null;
         const tickets = [];
         for (const plan of plans) {
-          const words = slugWords(plan.id);
-          const match = worktrees.find((worktree) => {
-            const branchWords = slugWords(worktree.branch);
-            return worktree.repo === plan.repo && words.some((word) => branchWords.includes(word));
-          });
+          const match = worktreeForPlan(plan, worktrees);
           tickets.push({
-            id: "plan:" + plan.dir,
+            id: "plan:" + plan.file,
             kind: "plan",
             title: plan.id,
             planId: plan.id,
             slug: plan.slug,
             repo: plan.repo,
             repoName: plan.repoName,
-            path: match?.path ?? plan.dir.replace(/\/\.planning.*$/, ""),
+            path: match?.path ?? plan.planDir.replace(/\/\.planning$/, ""),
             branch: match?.branch ?? null,
             agent: match ? agentFor(match.path) : null,
             pr: prForTicket(
@@ -245,6 +249,7 @@ export default class PrFlow extends View {
           worktrees,
           plans,
           tickets,
+          prStaleRepos,
           log: (sec.LOG ?? "").trimEnd().split("\n").filter(Boolean),
         };
         const totalDone = tickets.reduce((sum, ticket) => sum + ticket.done, 0);
@@ -1084,6 +1089,15 @@ export default class PrFlow extends View {
         ),
       )
       .child(item("○", `${this.snap?.worktrees.length ?? 0} worktrees`, t.dim))
+      .when(this.snap?.prStaleRepos?.length, (el) =>
+        el.child(
+          item(
+            "!",
+            `PR state stale (${this.snap.prStaleRepos.join(", ")}: gh unavailable)`,
+            t.ansi3 ?? t.working,
+          ),
+        ),
+      )
       .child(
         item("●", this.actionMsg ?? "read-only dashboard", this.actionMsg ? t.foreground : t.dim),
       );
