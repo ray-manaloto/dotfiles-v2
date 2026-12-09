@@ -4,11 +4,11 @@
 # repo's default branch) into the slot's tools volume, which jobs see read-only at /cache/mise.
 # Build on the PC: gha-slot build  (bump the versions below, then rebuild).
 ARG RUNNER_VERSION=2.338.2
-ARG MISE_VERSION=2026.11.5
+ARG MISE_VERSION=2026.12.5
 FROM jdxcode/mise:${MISE_VERSION} AS mise
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}
-ARG SCCACHE_VERSION=0.19.0
-ARG UV_VERSION=0.13.7
+ARG SCCACHE_VERSION=0.21.0
+ARG UV_VERSION=0.13.13
 
 # The base image names its users; the runner image keeps that.
 # hadolint ignore=DL3066
