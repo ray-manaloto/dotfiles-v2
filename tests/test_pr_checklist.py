@@ -48,8 +48,19 @@ def test_complete_done_plan_passes_strict(tmp_path: Path) -> None:
     plan = _plan(tmp_path, _section())
     report = pr_checklist.validate_report(plan, strict=True)
     assert report["errors"] == []
-    assert len(report["items"]) == 52
+    assert len(report["items"]) == 54
     assert pr_checklist.main(["--plan", str(plan), "--strict"]) == 0
+
+
+def test_dispatch_integrity_items_present(tmp_path: Path) -> None:
+    plan = _plan(tmp_path, _section())
+    by_id = {i["id"]: i for i in pr_checklist.validate_report(plan)["items"]}
+    assert by_id["PROTO42"]["phase"] == "Work"
+    assert by_id["PROTO43"]["phase"] == "Continuous"
+    for item_id in ("PROTO42", "PROTO43"):
+        desc = by_id[item_id]["description"]
+        assert desc.startswith("Dispatch integrity: every subagent/tool dispatch")
+        assert "never claim a launch without an id" in desc
 
 
 def test_pending_passes_default_but_fails_strict(tmp_path: Path) -> None:

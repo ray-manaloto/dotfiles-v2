@@ -26,19 +26,21 @@ Hybrid enforcement, four layers:
 
 ## The template
 
-`templates/pr-checklist.md` seeds 52 items in seven phases, from the OPEN
+`templates/pr-checklist.md` seeds 54 items in seven phases, from the OPEN
 owner requirements mined 2026-12-08/09 plus the convention-only protocol
-steps (independent read-only extraction of the shipping protocol):
+steps (independent read-only extraction of the shipping protocol;
+`PROTO42`/`PROTO43` appended 2026-12-09 by owner directive, see
+Dispatch integrity below):
 
 | Phase | Items |
 |---|---|
 | Pre-work | 10 |
-| Work | 10 |
+| Work | 11 |
 | Pre-ship | 5 |
 | Ship | 2 |
 | Merge-land | 1 |
 | Post | 5 |
-| Continuous | 19 |
+| Continuous | 20 |
 
 Continuous items apply per trigger, not per PR: mark them `n-a` with the
 reason (no trigger fired) when they do not apply to this change.
@@ -100,6 +102,41 @@ renumbered; new convention-only steps append new ids with provenance.
    refused by the validator until they exist in the template).
 2. Copy it into in-flight plans that need it.
 3. Land it in the same PR as any validator change.
+
+## Dispatch integrity
+
+`PROTO42` (Work) and `PROTO43` (Continuous) carry the same rule, appended
+2026-12-09 by owner directive:
+
+> Dispatch integrity: every subagent/tool dispatch is verified by a returned
+> sessionID or background shell id; a dispatch without an id is NOT launched
+>
+> - retry once, then use the alternate route (hc run --bg or opencode
+> --standalone run --archived), and never claim a launch without an id.
+
+The verification habit is the id, not the rendered call: a `subagent` (or any
+tool) call that returns no sessionID, and a background shell that returns no
+shell id, is treated as not launched however convincingly it rendered.
+Retry the native dispatch once; if it again returns no id, use the alternate
+route instead — a background shell running
+`opencode --standalone run --archived --auto --model <model> "<prompt>"`, or
+`hc run --bg` when a watchable tab is wanted — and claim only the dispatch
+that returned an id, distinguishing dispatched (receipt pending) from
+receipt confirmed.
+
+Observed failure signature (live session, 2026-12-09): several `subagent`
+calls were emitted but never executed — no sessionID returned and nothing in
+the server log — so the calling agents believed work was dispatched when it
+was not: a silent drop, not an error.
+
+This is a review-enforced convention item. The strict gate proves the item
+is claimed done/`n-a` with ref-shaped evidence (see Known limits); it cannot prove a
+dispatch happened. The worktree sentinel (v1) likewise cannot
+machine-detect a claimed dispatch without an id: its four rules scan
+worktree files, git state, `gh` mergeability and session-directory mapping,
+none of which observes tool-call rendering or returned ids. No such
+detection is claimed here unless and until a sentinel rule gains a reliable
+input for it.
 
 ## Known limits
 

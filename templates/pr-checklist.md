@@ -13,7 +13,9 @@ Seed sources: the OPEN owner requirements mined 2026-12-08/09 (PW/DW/PS/ML/PT/CT
 convention-only protocol steps (PROTO ids). PROTO<n> numbering follows the ordered protocol-step
 list extracted 2026-12-08 (step numbers 3, 4, 7, 9, 14, 17, 22, 25, 26, 35, 39, 40, 41 were the
 convention-only ones); ids are stable and never renumbered — append new PROTO ids at the end with
-a provenance note instead. Continuous-phase items apply per trigger, not per PR:
+a provenance note instead. PROTO42 (Work) and PROTO43 (Continuous) were appended 2026-12-09 by
+owner directive after a live session rendered `subagent` calls that never executed (no returned
+sessionID, no server log entry). Continuous-phase items apply per trigger, not per PR:
 mark them `n-a` with the reason (no trigger fired) when they do not apply to this change.
 
 <!-- pr-checklist:start -->
@@ -44,6 +46,7 @@ mark them `n-a` with the reason (no trigger fired) when they do not apply to thi
 - [ ] `DW20` OpenCode-to-OpenCode communication uses native OpenCode session messaging — status: pending; evidence: ; reason:
 - [ ] `PROTO7` Stay in the worktree and keep scratch under the per-task tmp dir — status: pending; evidence: ; reason:
 - [ ] `PROTO9` Evidence rules applied: probe by running, cite executed output, tag claims verified, single-source or still-needed — status: pending; evidence: ; reason:
+- [ ] `PROTO42` Dispatch integrity: every subagent/tool dispatch is verified by a returned sessionID or background shell id; a dispatch without an id is NOT launched - retry once, then use the alternate route (hc run --bg or opencode --standalone run --archived), and never claim a launch without an id — status: pending; evidence: ; reason:
 
 ### Pre-ship
 
@@ -91,5 +94,6 @@ mark them `n-a` with the reason (no trigger fired) when they do not apply to thi
 - [ ] `CT18` Cross-repo GHA triggers and semantic version updates for shared tooling — status: pending; evidence: ; reason:
 - [ ] `PROTO40` Reprioritization critic run fired on its triggers before dispatching affected work — status: pending; evidence: ; reason:
 - [ ] `PROTO41` Intake dispositions recorded per open issue (keep, close-superseded, needs-work) — status: pending; evidence: ; reason:
+- [ ] `PROTO43` Dispatch integrity: every subagent/tool dispatch is verified by a returned sessionID or background shell id; a dispatch without an id is NOT launched - retry once, then use the alternate route (hc run --bg or opencode --standalone run --archived), and never claim a launch without an id — status: pending; evidence: ; reason:
 
 <!-- pr-checklist:end -->

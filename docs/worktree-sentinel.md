@@ -28,6 +28,39 @@ lead-owned and skipped, as are bare/prunable entries.
 | `receipts-stale` | The branch is ahead of `origin/main`, its open PR reports `MERGEABLE` via `gh pr list`, and the local-gates receipt in the worktree git dir names a sha that does not contain current `origin/main` |
 | `progress-failure-open` | `progress.md`'s Errors table (any heading level, `Errors` or `Errors Encountered` — real files use `### Errors`) holds a failure row (a fail-word cell) with an empty resolution cell |
 
+## Dispatch integrity
+
+Dispatch integrity is checklist items `PROTO42` (Work) and `PROTO43`
+(Continuous) in [the PR checklist](pr-checklist.md#dispatch-integrity),
+appended 2026-12-09 by owner directive:
+
+> Dispatch integrity: every subagent/tool dispatch is verified by a returned
+> sessionID or background shell id; a dispatch without an id is NOT launched
+>
+> - retry once, then use the alternate route (hc run --bg or opencode
+> --standalone run --archived), and never claim a launch without an id.
+
+The verification habit is the returned sessionID (for a `subagent` dispatch)
+or background shell id: no id means not launched, however convincingly the
+call rendered. Retry the native dispatch once, then fall back to a
+background shell running
+`opencode --standalone run --archived --auto --model <model> "<prompt>"`, or
+`hc run --bg` for a watchable tab, and never claim a launch without an id.
+
+Observed failure signature: in a live session, several `subagent` calls were
+emitted but never executed — no sessionID returned, nothing in the server
+log — so agents believed work was dispatched when it was not (a silent
+drop, not an error).
+
+The sentinel does not machine-check this. Its four rules scan worktree
+files, git state, `gh` mergeability and session-directory mapping; none
+observes a session's tool-call rendering or the ids a dispatch returned, so
+a claimed dispatch without an id leaves no input the v1 sentinel can judge.
+Dispatch integrity therefore stays a review-enforced convention item (the
+strict checklist gate proves the claim shape, not the dispatch truth) unless
+and until a sentinel rule gains a reliable input for it; no such detection
+is claimed here.
+
 ## Notify path
 
 Default is dry-run: violations print, nothing is sent. With `--notify`:
