@@ -2410,10 +2410,12 @@ _ABSENT = object()
 
 
 def _task_uv_link_mode(task_text: str):
-    """UV_LINK_MODE assignments in the container:phase1b task before its locked install.
+    """Exported UV_LINK_MODE assignments in the container:phase1b task before its locked install.
 
-    Returns the last assigned value, None after an `unset`, or _ABSENT when the task
-    never assigns it (the Dockerfile RUN's own value then applies).
+    Only exported assignments reach the retry wrapper and mise: `export UV_LINK_MODE=v`, a bare
+    assignment later exported, or an `UV_LINK_MODE=v <command>` prefix. Returns the last exported
+    value, None after an `unset`, or _ABSENT when the task exports nothing (the Dockerfile RUN's
+    own value then applies).
     """
     lines = [
         line for line in task_text.splitlines() if not line.lstrip().startswith("#")
@@ -2422,14 +2424,28 @@ def _task_uv_link_mode(task_text: str):
         (i for i, line in enumerate(lines) if "install --locked" in line), len(lines)
     )
     effective = _ABSENT
+    pending: str | None = None
     for line in lines[:install_at]:
         stripped = line.strip()
         if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
             effective = None
-        else:
-            assign = re.match(r"(?:export\s+)?UV_LINK_MODE=([^\s;]+)", stripped)
-            if assign:
-                effective = assign.group(1).strip("\"'")
+            pending = None
+        elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;]+)", stripped):
+            effective = assign.group(1).strip("\"'")
+            pending = effective
+        elif re.match(r"export\s+UV_LINK_MODE\s*$", stripped):
+            if pending is not None:
+                effective = pending
+        elif assign := re.match(r"UV_LINK_MODE=([^\s;]+)", stripped):
+            # A bare assignment only counts once exported (below or via `export`);
+            # a prefix applies to its own command only, handled at the install line.
+            pending = assign.group(1).strip("\"'")
+    if install_at < len(lines):
+        prefix = re.match(
+            r"UV_LINK_MODE=([^\s;]+)\s+(?:bash|mise)\b", lines[install_at].strip()
+        )
+        if prefix:
+            effective = prefix.group(1).strip("\"'")
     return effective
 
 

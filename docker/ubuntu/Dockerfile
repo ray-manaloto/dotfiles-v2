@@ -225,6 +225,7 @@ RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,ui
     chmod 0644 /tmp/phase1b/mise*.lock \
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
     && chmod +x /tmp/phase1b/tasks/bootstrap/* /tmp/phase1b/tasks/container/phase1b \
+    && touch /tmp/phase1b/.phase1b-staging \
     && MISE_AUTO_INSTALL=0 MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b mise -E container,linux run container:phase1b
 
 WORKDIR /workspace

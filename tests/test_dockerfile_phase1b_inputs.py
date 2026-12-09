@@ -163,6 +163,9 @@ def test_phase1b_run_delegates_to_container_phase1b_task() -> None:
     assert "install --locked" in task
     assert "run bootstrap" in task
     assert "tasks/container/phase1b" in _copied_files()
+    # The assembly marks the staging tree; the task refuses unmarked trees.
+    assert "touch /tmp/phase1b/.phase1b-staging" in DOCKERFILE
+    assert ".phase1b-staging" in task
 
 
 def _fake_phase1b(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
@@ -172,6 +175,7 @@ def _fake_phase1b(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     (staging / "tasks/bootstrap").mkdir(parents=True)
     (staging / "tasks/container").mkdir(parents=True)
     (staging / "mise.lock").write_text("", encoding="utf-8")
+    (staging / ".phase1b-staging").write_text("", encoding="utf-8")
     (staging / "lib/retry-on-download-mismatch.sh").write_text(
         '#!/usr/bin/env bash\necho "retry-wrapped:$*" >> "${PHASE1B_LOG}"\nexec "$@"\n',
         encoding="utf-8",
@@ -275,6 +279,28 @@ def test_container_phase1b_refuses_non_staging_dir(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "refusing to run" in result.stdout + result.stderr
     assert bare.exists()
+
+
+def test_container_phase1b_refuses_unmarked_source_tree(tmp_path: Path) -> None:
+    """A real config tree has the lock/retry/bootstrap files but no marker (#728 F1).
+
+    The task deletes its staging dir, so a source-shaped tree passed via --dir
+    must be refused untouched.
+    """
+    _staging, _log, env = _fake_phase1b(tmp_path)
+    source_tree = tmp_path / "source-mise"
+    (source_tree / "lib").mkdir(parents=True)
+    (source_tree / "tasks/bootstrap").mkdir(parents=True)
+    (source_tree / "mise.lock").write_text("", encoding="utf-8")
+    (source_tree / "lib/retry-on-download-mismatch.sh").write_text(
+        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+    )
+    sentinel = source_tree / "tasks/bootstrap/keep"
+    sentinel.write_text("keep\n", encoding="utf-8")
+    result = _run_phase1b_task(tmp_path, env, source_tree)
+    assert result.returncode != 0
+    assert "refusing to run" in result.stdout + result.stderr
+    assert sentinel.read_text(encoding="utf-8") == "keep\n"
 
 
 def test_phase1b_reviewer_plugins_assets_are_copied() -> None:

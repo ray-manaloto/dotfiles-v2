@@ -212,6 +212,24 @@ _TASK_INSTALL = "bash retry.sh mise -E container,linux install --locked\n"
             "# export UV_LINK_MODE=copy\n" + _TASK_INSTALL,
             False,
         ),
+        # a bare assignment is not exported to the wrapper/mise
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "UV_LINK_MODE=copy\n" + _TASK_INSTALL,
+            False,
+        ),
+        # a bare assignment exported later counts
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "UV_LINK_MODE=copy\nexport UV_LINK_MODE\n" + _TASK_INSTALL,
+            True,
+        ),
+        # an env prefix on the install command counts
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "UV_LINK_MODE=copy bash retry.sh mise -E container,linux install --locked\n",
+            True,
+        ),
         # delegation without the task file cannot be verified clean
         ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), None, False),
     ],

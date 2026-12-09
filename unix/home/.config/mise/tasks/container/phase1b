@@ -13,8 +13,11 @@ phase1b_dir="${usage_dir:-/tmp/phase1b}"
 link_path="${usage_link:-/home/dev/.config/mise}"
 
 # Fail closed: this task deletes its staging tree, so only ever run it on a
-# Phase 1b COPY tree (lock, retry wrapper and bootstrap tasks present).
-if [[ ! -f "${phase1b_dir}/mise.lock" ||
+# Phase 1b COPY tree. The .phase1b-staging marker is created by the Dockerfile
+# assembly; the real config tree carries the lock, retry wrapper and bootstrap
+# tasks too, but never the marker, so it is always refused.
+if [[ ! -f "${phase1b_dir}/.phase1b-staging" ||
+	! -f "${phase1b_dir}/mise.lock" ||
 	! -f "${phase1b_dir}/lib/retry-on-download-mismatch.sh" ||
 	! -d "${phase1b_dir}/tasks/bootstrap" ]]; then
 	echo "container:phase1b: ${phase1b_dir} is not a Phase 1b staging tree; refusing to run" >&2
