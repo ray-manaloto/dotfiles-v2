@@ -1,0 +1,755 @@
+{
+  "$schema": "../../../../../schemas/repo_settings.schema.json",
+  "owner": "ray-manaloto",
+  "repositories": [
+    {
+      "key": "dotfiles-v2",
+      "name": "ray-manaloto/dotfiles-v2",
+      "visibility": "public",
+      "profile": "A"
+    },
+    {
+      "key": "knowledge-base-v2",
+      "name": "ray-manaloto/knowledge-base-v2",
+      "visibility": "private",
+      "profile": "C"
+    },
+    {
+      "key": "shipkit",
+      "name": "ray-manaloto/shipkit",
+      "visibility": "public",
+      "profile": "B"
+    },
+    {
+      "key": "hk-config",
+      "name": "ray-manaloto/hk-config",
+      "visibility": "public",
+      "profile": "B"
+    },
+    {
+      "key": "renovate-config",
+      "name": "ray-manaloto/renovate-config",
+      "visibility": "public",
+      "profile": "B"
+    },
+    {
+      "key": "toolchains",
+      "name": "ray-manaloto/toolchains",
+      "visibility": "public",
+      "profile": "B"
+    },
+    {
+      "key": "skills",
+      "name": "ray-manaloto/skills",
+      "visibility": "public",
+      "profile": "B"
+    }
+  ],
+  "entries": [
+    {
+      "id": "secret-scanning",
+      "setting": "secret_scanning",
+      "api": "GET /repos/{owner}/{repo} .security_and_analysis.secret_scanning.status; PATCH /repos/{owner}/{repo} security_and_analysis[secret_scanning][status]=enabled",
+      "value": {
+        "status": "enabled"
+      },
+      "scope_note": "Free on public repos; private K reported skipped-visibility (security_and_analysis is null there).",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:135,216 (managing-security-and-analysis-settings-for-your-repository.md:40-46)"
+    },
+    {
+      "id": "secret-scanning-push-protection",
+      "setting": "secret_scanning_push_protection",
+      "api": "GET /repos/{owner}/{repo} .security_and_analysis.secret_scanning_push_protection.status; PATCH /repos/{owner}/{repo} security_and_analysis[secret_scanning_push_protection][status]=enabled",
+      "value": {
+        "status": "enabled"
+      },
+      "scope_note": "Blocks secrets before they land; free on public repos.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:136,216 (push-protection.md:91-105)"
+    },
+    {
+      "id": "secret-scanning-validity-checks",
+      "setting": "secret_scanning_validity_checks",
+      "api": "GET /repos/{owner}/{repo} .security_and_analysis.secret_scanning_validity_checks.status; PATCH /repos/{owner}/{repo} security_and_analysis[secret_scanning_validity_checks][status]=enabled",
+      "value": {
+        "status": "enabled"
+      },
+      "scope_note": "NOT API-settable as documented: live-verified 2026-12-08, PATCH returns 200 but status stays disabled on every public repo. Owner/UI check (may need GHAS or a feature flag); converge reports drift and never writes.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "owner",
+      "source": "audit.md:137 (managing-security-and-analysis-settings-for-your-repository.md:40-67)"
+    },
+    {
+      "id": "secret-scanning-non-provider-patterns",
+      "setting": "secret_scanning_non_provider_patterns",
+      "api": "GET /repos/{owner}/{repo} .security_and_analysis.secret_scanning_non_provider_patterns.status; PATCH /repos/{owner}/{repo} security_and_analysis[secret_scanning_non_provider_patterns][status]=enabled",
+      "value": {
+        "status": "enabled"
+      },
+      "scope_note": "NOT API-settable as documented: live-verified 2026-12-08, PATCH returns 200 but status stays disabled on every public repo. Owner/UI check (may need GHAS or a feature flag); converge reports drift and never writes.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "owner",
+      "source": "audit.md:137 (managing-security-and-analysis-settings-for-your-repository.md:40-67)"
+    },
+    {
+      "id": "vulnerability-alerts",
+      "setting": "dependabot_alerts",
+      "api": "GET/PUT /repos/{owner}/{repo}/vulnerability-alerts (204 = enabled)",
+      "value": {
+        "enabled": true
+      },
+      "scope_note": "Must be enabled before dependabot_security_updates (PUT returns 422 without it). Verified live 2026-12-08: PUT on private knowledge-base-v2 returned 204 and GET then returns 204. Knowledge-base-v2 entry order: alerts precede security updates.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:132 (supply-chain-security.md:178)"
+    },
+    {
+      "id": "dependabot-security-updates",
+      "setting": "dependabot_security_updates",
+      "api": "GET/PUT /repos/{owner}/{repo}/automated-security-fixes (also .security_and_analysis.dependabot_security_updates.status)",
+      "value": {
+        "enabled": true
+      },
+      "scope_note": "Auto PRs for known vulnerabilities. Applies to all repos; K (private Free) may 403/404 - recorded as an error row, never silently skipped.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:133,220 (supply-chain-security.md:180)"
+    },
+    {
+      "id": "private-vulnerability-reporting",
+      "setting": "private_vulnerability_reporting",
+      "api": "GET/PUT /repos/{owner}/{repo}/private-vulnerability-reporting",
+      "value": {
+        "enabled": true
+      },
+      "scope_note": "Public repos only; K returns 404 (skipped-visibility).",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:138,219 (best-practices-for-repositories.md:30-31)"
+    },
+    {
+      "id": "delete-branch-on-merge",
+      "setting": "delete_branch_on_merge",
+      "api": "GET /repos/{owner}/{repo} .delete_branch_on_merge; PATCH /repos/{owner}/{repo} delete_branch_on_merge=true",
+      "value": true,
+      "scope_note": "Was off only on shipkit + toolchains (audit.md:28,89).",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:89,223 (managing-the-automatic-deletion-of-branches.md:16-27)"
+    },
+    {
+      "id": "allow-update-branch",
+      "setting": "allow_update_branch",
+      "api": "GET /repos/{owner}/{repo} .allow_update_branch; PATCH /repos/{owner}/{repo} allow_update_branch=true",
+      "value": true,
+      "scope_note": "'Always suggest updating PR branches'; off everywhere (audit.md:90). Harmless without strict checks.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:90 (managing-suggestions-to-update-pull-request-branches.md:16)"
+    },
+    {
+      "id": "topics-dotfiles-v2",
+      "setting": "topics",
+      "api": "GET/PUT /repos/{owner}/{repo}/topics",
+      "value": ["dotfiles", "mise", "cpp26", "ubuntu"],
+      "scope_note": "Lowercase, <=50 chars, <=20 topics (audit.md:64).",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["dotfiles-v2"]
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:64 (classifying-your-repository-with-topics.md:34-37)"
+    },
+    {
+      "id": "topics-shipkit",
+      "setting": "topics",
+      "api": "GET/PUT /repos/{owner}/{repo}/topics",
+      "value": ["pr-workflow", "cpp26", "agent-skill"],
+      "scope_note": "Lowercase, <=50 chars, <=20 topics.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["shipkit"]
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:64 (classifying-your-repository-with-topics.md:34-37)"
+    },
+    {
+      "id": "topics-hk-config",
+      "setting": "topics",
+      "api": "GET/PUT /repos/{owner}/{repo}/topics",
+      "value": ["hk", "pkl", "git-hooks"],
+      "scope_note": "Lowercase, <=50 chars, <=20 topics.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["hk-config"]
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:64 (classifying-your-repository-with-topics.md:34-37)"
+    },
+    {
+      "id": "topics-renovate-config",
+      "setting": "topics",
+      "api": "GET/PUT /repos/{owner}/{repo}/topics",
+      "value": ["renovate", "preset"],
+      "scope_note": "Lowercase, <=50 chars, <=20 topics.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["renovate-config"]
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:64 (classifying-your-repository-with-topics.md:34-37)"
+    },
+    {
+      "id": "topics-toolchains",
+      "setting": "topics",
+      "api": "GET/PUT /repos/{owner}/{repo}/topics",
+      "value": ["cpp26", "clang", "toolchain"],
+      "scope_note": "Lowercase, <=50 chars, <=20 topics.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["toolchains"]
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:64 (classifying-your-repository-with-topics.md:34-37)"
+    },
+    {
+      "id": "topics-skills",
+      "setting": "topics",
+      "api": "GET/PUT /repos/{owner}/{repo}/topics",
+      "value": ["agent-skills", "plugin-marketplace"],
+      "scope_note": "Lowercase, <=50 chars, <=20 topics.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["skills"]
+      },
+      "risk": "low",
+      "apply_class": "safe",
+      "source": "audit.md:64 (classifying-your-repository-with-topics.md:34-37)"
+    },
+    {
+      "id": "allow-auto-merge-policy",
+      "setting": "allow_auto_merge",
+      "api": "GET/PATCH /repos/{owner}/{repo} .allow_auto_merge",
+      "value": false,
+      "scope_note": "Policy exception: desired OFF everywhere until a repo has strict required checks + a PR ruleset (audit.md:88,206). D+K already off; S/H/R/T/X on. Alternative (owner decision): keep on for B repos AND turn on strict checks - script never writes either way.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:88,206,222 (managing-auto-merge-for-pull-requests-in-your-repository.md:17-21)"
+    },
+    {
+      "id": "merge-methods-profile-a",
+      "setting": "merge_methods",
+      "api": "GET/PATCH /repos/{owner}/{repo} allow_merge_commit/allow_squash_merge/allow_rebase_merge",
+      "value": {
+        "allow_merge_commit": true,
+        "allow_squash_merge": true,
+        "allow_rebase_merge": false
+      },
+      "scope_note": "Profile A (dotfiles-v2): keep merge+squash, drop rebase (merge commits carry landing receipts).",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": ["dotfiles-v2"]
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:85 (about-merge-methods-on-github.md:16,19-21)"
+    },
+    {
+      "id": "merge-methods-profile-b",
+      "setting": "merge_methods",
+      "api": "GET/PATCH /repos/{owner}/{repo} allow_merge_commit/allow_squash_merge/allow_rebase_merge",
+      "value": {
+        "allow_merge_commit": false,
+        "allow_squash_merge": true,
+        "allow_rebase_merge": false
+      },
+      "scope_note": "Profile B (shipkit/hk-config/renovate-config/toolchains/skills): squash only + linear history. H/R/X already squash-only live.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": ["shipkit", "hk-config", "renovate-config", "toolchains", "skills"]
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:85 (about-merge-methods-on-github.md:16,19-21)"
+    },
+    {
+      "id": "merge-methods-profile-c",
+      "setting": "merge_methods",
+      "api": "GET/PATCH /repos/{owner}/{repo} allow_merge_commit/allow_squash_merge/allow_rebase_merge",
+      "value": {
+        "allow_merge_commit": false,
+        "allow_squash_merge": true,
+        "allow_rebase_merge": false
+      },
+      "scope_note": "Profile C (knowledge-base-v2): squash only (merge only if the plan stays Free - owner decision, audit.md:85). Live today: merge only.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": ["knowledge-base-v2"]
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:85 (about-merge-methods-on-github.md:16,19-21)"
+    },
+    {
+      "id": "has-wiki-off",
+      "setting": "has_wiki",
+      "api": "GET/PATCH /repos/{owner}/{repo} .has_wiki",
+      "value": false,
+      "scope_note": "Disable where unused (docs live in docs/ under review); wiki bypasses PR review. On today in D/H/R/X. Owner item: confirm no wiki content first.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:67,212 (about-wikis.md:17,37)"
+    },
+    {
+      "id": "has-projects-off",
+      "setting": "has_projects",
+      "api": "GET/PATCH /repos/{owner}/{repo} .has_projects",
+      "value": false,
+      "scope_note": "Disable per-repo (unused everywhere); org-level Projects remain. Owner item.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:68 (disabling-projects-in-a-repository.md:20-26)"
+    },
+    {
+      "id": "ruleset-baseline-s-t",
+      "setting": "ruleset_baseline",
+      "api": "GET/POST /repos/{owner}/{repo}/rulesets (target branch main: deletion + non-fast-forward + required PR 0 approvals + required status checks)",
+      "value": {
+        "target": "main",
+        "rules": [
+          "deletion",
+          "non_fast_forward",
+          "pull_request:0 approvals",
+          "required_status_checks"
+        ]
+      },
+      "scope_note": "Create in Evaluate, inspect Rule Insights, then Active. shipkit+toolchains have NO ruleset today. DO NOT APPLY via this task.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["shipkit", "toolchains"]
+      },
+      "risk": "high",
+      "apply_class": "ruleset",
+      "source": "audit.md:99-100,217 (about-rulesets.md:45-56; available-rules-for-rulesets.md:25-41)"
+    },
+    {
+      "id": "ruleset-tighten-dotfiles-v2",
+      "setting": "ruleset_tighten",
+      "api": "GET/PUT /repos/{owner}/{repo}/rulesets/{id} (add pull_request rule, required_review_thread_resolution=true, bypass_actors pull_request instead of always)",
+      "value": {
+        "pull_request": true,
+        "required_review_thread_resolution": true,
+        "bypass_mode": "pull_request"
+      },
+      "scope_note": "dotfiles-v2 ruleset today: required CI only, admin bypass always. DO NOT APPLY via this task.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["dotfiles-v2"]
+      },
+      "risk": "high",
+      "apply_class": "ruleset",
+      "source": "audit.md:102-107,217 (available-rules-for-rulesets.md:108-136; about-protected-branches.md:37,160-164)"
+    },
+    {
+      "id": "ruleset-knowledge-base-v2",
+      "setting": "ruleset_baseline",
+      "api": "GET/POST /repos/{owner}/{repo}/rulesets (403 on private Free - needs public visibility or Pro/Team)",
+      "value": {
+        "target": "main",
+        "rules": [
+          "deletion",
+          "non_fast_forward",
+          "pull_request:0 approvals",
+          "required_status_checks"
+        ]
+      },
+      "scope_note": "Blocked: live GET rulesets returns 403 for knowledge-base-v2. Owner visibility/plan decision first.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "private",
+        "repo_keys": ["knowledge-base-v2"]
+      },
+      "risk": "high",
+      "apply_class": "ruleset",
+      "source": "audit.md:32,99-100,218 (setting-repository-visibility.md:50-55; live 403)"
+    },
+    {
+      "id": "actions-selected-allowlist",
+      "setting": "actions_allowed_actions",
+      "api": "GET/PUT /repos/{owner}/{repo}/actions/permissions/selected-actions",
+      "value": {
+        "github_owned_allowed": true,
+        "verified_allowed": true
+      },
+      "scope_note": "Use 'selected' in every repo (currently 'all' except toolchains). DO NOT APPLY via this task (Actions pinning policy is owner-held).",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "high",
+      "apply_class": "owner",
+      "source": "audit.md:148,225 (managing-github-actions-settings-for-a-repository.md:21-31,51-57)"
+    },
+    {
+      "id": "actions-sha-pinning",
+      "setting": "actions_sha_pinning_required",
+      "api": "GET/PUT /repos/{owner}/{repo}/actions/permissions (sha_pinning_required)",
+      "value": true,
+      "scope_note": "Require full-length SHA pinning once the allowlist is stable. DO NOT APPLY via this task.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "high",
+      "apply_class": "owner",
+      "source": "audit.md:149,225 (data/reusables/actions/actions-use-policy-settings.md:5)"
+    },
+    {
+      "id": "code-scanning-default-setup",
+      "setting": "code_scanning_default_setup",
+      "api": "GET/PATCH /repos/{owner}/{repo}/code-scanning/default-setup",
+      "value": {
+        "state": "configured"
+      },
+      "scope_note": "CodeQL default setup where languages are supported (Python/JS/Actions). Not configured anywhere today. Owner/follow-up: confirm no advanced-setup conflict first.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:140,221 (managing-security-and-analysis-settings-for-your-repository.md:46)"
+    },
+    {
+      "id": "immutable-releases",
+      "setting": "immutable_releases",
+      "api": "GET/PUT /repos/{owner}/{repo}/immutable-releases [U verify]",
+      "value": true,
+      "scope_note": "Enable on repos whose releases are consumed (toolchains first). [U] endpoint + release:tag compatibility unverified - owner item.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "public",
+        "repo_keys": ["shipkit", "hk-config", "renovate-config", "toolchains"]
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:118,227,244-245 (supply-chain-security.md:160-162,182)"
+    },
+    {
+      "id": "merge-queue-off",
+      "setting": "merge_queue",
+      "api": "GET /repos/{owner}/{repo}/rulesets (look for merge_queue rule)",
+      "value": false,
+      "scope_note": "Keep OFF while a single land slot serializes merges; enable per-repo only with merge_group workflows at 2+ concurrent mergers. DO NOT APPLY.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:91,208 (managing-a-merge-queue.md:19,26-32,82-84)"
+    },
+    {
+      "id": "codeowners-required",
+      "setting": "codeowners",
+      "api": "PUT /repos/{owner}/{repo}/contents/.github/CODEOWNERS; ruleset pull_request.require_code_owner_review",
+      "value": {
+        "file": ".github/CODEOWNERS"
+      },
+      "scope_note": "Add CODEOWNERS per repo (+ own the file itself) and require code-owner review in the ruleset. Needs a file-commit PR + ruleset change. DO NOT APPLY via this task.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "follow-up",
+      "source": "audit.md:105,184,224 (about-code-owners.md:24,157-168)"
+    },
+    {
+      "id": "security-md",
+      "setting": "security_md",
+      "api": "PUT /repos/{owner}/{repo}/contents/.github/SECURITY.md",
+      "value": {
+        "file": ".github/SECURITY.md"
+      },
+      "scope_note": "Missing in all 7 repos (or one org-level default in a .github repo). File-commit PR.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "follow-up",
+      "source": "audit.md:139,219 (best-practices-for-repositories.md:30)"
+    },
+    {
+      "id": "readme-missing",
+      "setting": "readme",
+      "api": "PUT /repos/{owner}/{repo}/contents/README.md",
+      "value": {
+        "file": "README.md"
+      },
+      "scope_note": "README missing in dotfiles-v2 + knowledge-base-v2 today. File-commit PR.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": ["dotfiles-v2", "knowledge-base-v2"]
+      },
+      "risk": "low",
+      "apply_class": "follow-up",
+      "source": "audit.md:43,62 (best-practices-for-repositories.md:15)"
+    },
+    {
+      "id": "license-missing",
+      "setting": "license",
+      "api": "PUT /repos/{owner}/{repo}/contents/LICENSE",
+      "value": {
+        "file": "LICENSE"
+      },
+      "scope_note": "LICENSE missing in toolchains + knowledge-base-v2 today (toolchains is public). File-commit PR.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": ["toolchains", "knowledge-base-v2"]
+      },
+      "risk": "low",
+      "apply_class": "follow-up",
+      "source": "audit.md:43,63 (licensing-a-repository.md:20-31)"
+    },
+    {
+      "id": "issue-templates",
+      "setting": "issue_templates",
+      "api": "PUT /repos/{owner}/{repo}/contents/.github/ISSUE_TEMPLATE/*.yml",
+      "value": {
+        "blank_issues_enabled": false
+      },
+      "scope_note": "Bug+feature forms and config.yml blank_issues_enabled:false. File-commit PR.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "low",
+      "apply_class": "follow-up",
+      "source": "audit.md:182 (configuring-issue-templates-for-your-repository.md:17,68-79)"
+    },
+    {
+      "id": "release-notes-config",
+      "setting": "release_notes_config",
+      "api": "PUT /repos/{owner}/{repo}/contents/.github/release.yml",
+      "value": {
+        "file": ".github/release.yml"
+      },
+      "scope_note": "No .github/release.yml anywhere; add categories in releasing repos. File-commit PR.",
+      "applies_to": {
+        "scope": "repo",
+        "visibility": "any",
+        "repo_keys": ["shipkit", "hk-config", "renovate-config", "toolchains"]
+      },
+      "risk": "low",
+      "apply_class": "follow-up",
+      "source": "audit.md:120 (automatically-generated-release-notes.md:19-21,34-50)"
+    },
+    {
+      "id": "org-plan",
+      "setting": "org_plan",
+      "api": "GET /orgs/{owner}; org rulesets GET /orgs/{owner}/rulesets (Team required)",
+      "value": {
+        "plan": "owner decision (Pro/Team) before org rulesets, K protection, GHAS on private, or merge queue on private"
+      },
+      "scope_note": "Org is Free today (audit.md:47). Owner/billing decision; script never writes.",
+      "applies_to": {
+        "scope": "owner",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "high",
+      "apply_class": "owner",
+      "source": "audit.md:47,231-233"
+    },
+    {
+      "id": "org-default-repo-permission",
+      "setting": "default_repository_permission",
+      "api": "GET/PATCH /orgs/{owner} (default_repository_permission)",
+      "value": "read",
+      "scope_note": "Already 'read' live. Keep; README best practice. Owner item to change.",
+      "applies_to": {
+        "scope": "org",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:47,231"
+    },
+    {
+      "id": "org-fork-private",
+      "setting": "members_can_fork_private_repositories",
+      "api": "GET/PATCH /orgs/{owner} (members_can_fork_private_repositories)",
+      "value": false,
+      "scope_note": "Already false live (members cannot fork private repos). Keep.",
+      "applies_to": {
+        "scope": "org",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:47 (managing-the-forking-policy-for-your-repository.md:18-24)"
+    },
+    {
+      "id": "org-custom-properties",
+      "setting": "custom_properties_schema",
+      "api": "GET/PUT /orgs/{owner}/properties/schema; PATCH /repos/{owner}/{repo}/properties/values",
+      "value": {
+        "kind": ["tool", "config", "docs", "knowledge"],
+        "lifecycle": ["active", "maintained", "archived"]
+      },
+      "scope_note": "None defined today. Define kind+lifecycle schema, mark lifecycle required. Owner item.",
+      "applies_to": {
+        "scope": "org",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:173-175,248 (managing-custom-properties-for-repositories-in-your-organization.md:14-16,68-70)"
+    },
+    {
+      "id": "org-github-apps-review",
+      "setting": "github_apps_installations",
+      "api": "GET /orgs/{owner}/installations",
+      "value": {
+        "count_reviewed": "22 installations - owner review, remove unused"
+      },
+      "scope_note": "[U] which of the 22 installations are still used (audit.md:242). Owner item.",
+      "applies_to": {
+        "scope": "owner",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "owner",
+      "source": "audit.md:167,242 (best-practices-for-creating-a-github-app.md:15-17)"
+    },
+    {
+      "id": "org-community-health-repo",
+      "setting": "community_health_repo",
+      "api": "POST /orgs/{owner}/repos (create ray-manaloto/.github)",
+      "value": {
+        "repo": "ray-manaloto/.github"
+      },
+      "scope_note": "No .github community-health repo today; would carry org SECURITY.md/CONTRIBUTING defaults + profile README. Owner item.",
+      "applies_to": {
+        "scope": "owner",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "medium",
+      "apply_class": "follow-up",
+      "source": "audit.md:47,185,231"
+    },
+    {
+      "id": "org-actions-default-policy",
+      "setting": "org_actions_permissions",
+      "api": "GET/PUT /orgs/{owner}/actions/permissions (+ selected-actions, sha pinning)",
+      "value": {
+        "allowed_actions": "selected",
+        "sha_pinning_required": true
+      },
+      "scope_note": "Org-level counterpart of per-repo Actions hardening. DO NOT APPLY via this task (owner-held Actions policy).",
+      "applies_to": {
+        "scope": "org",
+        "visibility": "any",
+        "repo_keys": []
+      },
+      "risk": "high",
+      "apply_class": "owner",
+      "source": "audit.md:148-149,225,231"
+    }
+  ]
+}

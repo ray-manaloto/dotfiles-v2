@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
 
 class Thresholds(BaseModel):
@@ -13,3 +13,6 @@ class Thresholds(BaseModel):
     )
     warn_bytes_per_s: Annotated[StrictInt, Field(ge=0)]
     fail_bytes_per_s: Annotated[StrictInt, Field(ge=0)]
+
+
+type Summary = Annotated[StrictStr, Field(min_length=1)]
