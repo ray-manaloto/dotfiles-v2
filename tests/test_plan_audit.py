@@ -283,10 +283,24 @@ def test_carried_forward_under_a_level_3_subsection_is_seen() -> None:
     """The phase block survives a `### Notes` subsection (the #338 HEADING gap)."""
     close = load_module("plan_close")
     assert close.parse_phases(CARRIED_SUB) == [
-        (1, "complete", False),
-        (2, "in_progress", True),
+        (1, "complete", False, False),
+        (2, "in_progress", True, False),
     ]
     assert close.parse_phases(CARRIED)[1][2] is True
+
+
+def test_parse_phases_sees_open_items_with_any_list_marker() -> None:
+    """phase-status.sh recognises `-`, `*`, `+` and numbered items; open detection must too."""
+    close = load_module("plan_close")
+    text = (
+        "### Phase 1: Work\n"
+        "* [ ] star\n"
+        "1. [ ] numbered\n"
+        "    - [ ] nested\n"
+        "- [x] done\n"
+        "- **Status:** pending\n"
+    )
+    assert close.parse_phases(text) == [(1, "pending", False, True)]
 
 
 def test_doctor_check_warns_only_for_merged_open(tmp_path: Path, monkeypatch) -> None:

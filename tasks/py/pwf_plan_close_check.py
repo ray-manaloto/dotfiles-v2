@@ -59,6 +59,25 @@ Fixture goal
 |-------|------------|
 """
 
+# Phase 2 has an unchecked item: planning-with-files refuses to mark such a phase
+# complete ("Verify it before marking the phase complete"), so plan_close leaves it open.
+UNCHECKED = """# Task Plan: Fixture
+
+## Phases
+
+### Phase 1: Discovery
+- [x] Done
+- **Status:** complete
+
+### Phase 2: Implementation
+- [ ] Execute
+- **Status:** in_progress
+
+## Errors Encountered
+| Error | Resolution |
+|-------|------------|
+"""
+
 
 def _load_plan_close():
     path = Path(__file__).resolve().with_name("plan_close.py")
@@ -218,6 +237,25 @@ def main() -> int:
         for name, mtime in mtimes.items():
             if name != ".attestation" and (plan_dir / name).stat().st_mtime_ns != mtime:
                 return fail(f"a further run rewrote {name} with identical bytes", third)
+
+        # A phase with unchecked checklist items stays open and is reported, never closed.
+        open_root = root / "open-items"
+        open_dir = open_root / ".planning" / PLAN_ID
+        open_dir.mkdir(parents=True)
+        (open_dir / "task_plan.md").write_text(UNCHECKED, encoding="utf-8")
+        (open_dir / "progress.md").write_text("# Progress\n", encoding="utf-8")
+        left = run_helper(open_root, scripts)
+        if left.returncode != 0:
+            return fail("plan_close failed on a phase with unchecked items", left)
+        got = statuses(open_dir / "task_plan.md")
+        want = ["complete", "in_progress"]
+        if got != want:
+            return fail(f"unchecked phase statuses {got} != {want}", left)
+        if (
+            "unchecked items (left open): phase 2"
+            not in (left.stdout + left.stderr).lower()
+        ):
+            return fail("the unchecked phase was not reported", left)
     say(f"pwf-plan-close: plan_close honors the installed writer at {scripts}")
     return 0
 

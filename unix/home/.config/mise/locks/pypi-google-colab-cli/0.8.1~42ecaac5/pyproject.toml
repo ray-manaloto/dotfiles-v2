@@ -2,4 +2,4 @@
 name = "mise-pypi-tool-environment"
 version = "0.0.0"
 requires-python = "==3.13.*"
-dependencies = ["oci-cli==3.97.1"]
+dependencies = ["google-colab-cli==0.8.1"]

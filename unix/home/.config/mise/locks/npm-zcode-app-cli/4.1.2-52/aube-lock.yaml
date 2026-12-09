@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       zcode-app-cli:
-        specifier: 4.0.0-51
-        version: 4.0.0-51
+        specifier: 4.1.2-52
+        version: 4.1.2-52
 
 packages:
 
@@ -119,8 +119,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  zcode-app-cli@4.0.0-51:
-    resolution: {integrity: sha512-mrvYMNuOGEsBtRoH5M0buKfbDftJOD/F78PRglvvUnAUosfV1UnIsI4cBpm9aiZP1aGVz6H4T2yzAsugWJWJuw==}
+  zcode-app-cli@4.1.2-52:
+    resolution: {integrity: sha512-n71rm1kQK8qiNedKxPz0oRdnYkPUMgHRc2o3MNND43pIdsSdGMWMzScTE89YPIl9sYWEBzZ35tzvbxThkMTiZA==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
@@ -193,7 +193,7 @@ snapshots:
 
   playwright-core@1.59.1: {}
 
-  zcode-app-cli@4.0.0-51:
+  zcode-app-cli@4.1.2-52:
     dependencies:
       '@earendil-works/pi-tui': 1.8.0
       '@napi-rs/keyring': 2.1.2

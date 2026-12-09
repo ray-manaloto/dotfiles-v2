@@ -6,8 +6,8 @@ requires-python = ">=3.15"
 dependencies = [
   "PyYAML==6.0.4",
   "cyclopts==5.7.3",
-  "filelock==4.3.3",
-  "openai-agents==0.26.2",
+  "filelock==4.4.1",
+  "openai-agents==0.27.0",
   "orjson==3.13.0",
   "psutil==7.2.2",
   "pydantic==2.14.4",
