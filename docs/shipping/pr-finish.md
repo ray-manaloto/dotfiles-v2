@@ -3,7 +3,11 @@
 Start with [review and receipts](review-and-receipts.md#steps). The [lock-step sync](lockstep-sync.md#lock-step-sync), [stacked pull requests](stacked-prs.md#stacked-pull-requests), and [shared gate slots](gate-slots.md#shared-gate-slots) have their own pages.
 
 3. **Ship**: `~/.local/bin/dotfiles-sanctioned --slot pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
-   preflight (`wt/*` branch, clean tree, repository auto-merge off, no auto-merge request on the PR) → local gates → push →
+   preflight (`wt/*` branch, clean tree, no auto-merge request on the PR yet — repository `allow_auto_merge` is on
+   since 2026-12-08, but shipkit 0.1.6's repo-level preflight still refuses it ("repo allow_auto_merge is on; it
+   would bypass the gates"), so that check must be dropped in shipkit (keeping the per-PR request check) before
+   `pr:ship` works again; until then shipping needs that shipkit bump landed/re-pinned or an owner-terminal ship)
+   → local gates → push →
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
    Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
    exact-head Stage 1 receipt, including for docs. Other harnesses keep their independent Stage 1 review.
@@ -56,6 +60,23 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 6. **Merge** (the lead's step, the same for every task agent in every environment, D103): a task agent stops when `pr:ship` prints READY. After READY the lead re-runs `hk check --all` on that exact head with a clean tree, then
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
+   **Auto-merge (capability on, request lead-only, land still mandatory):** repository `allow_auto_merge` is `true`
+   since 2026-12-08, but that only permits a per-PR request; nothing merges until a request exists and the active
+   ruleset's three required checks pass (`Lint, Gates, and Tests`, `Bootstrap Convergence`, `Image Build`;
+   non-strict, RepositoryRole bypass `always` — see [review and receipts](review-and-receipts.md#decision)).
+   The lead requests it only after READY, receipts, the bot sweep and the OpenAI gate pass on the exact head,
+   replacing the immediate merge while the final checks are still finishing:
+   `gh pr merge N --auto --merge --match-head-commit <full sha>`; cancel with `gh pr merge N --disable-auto`.
+   This is option (b) — request only after receipts — over fire-and-forget (a): `pr:finish` already merges
+   immediately once checks are green, so `--auto` adds value only as a deliberate lead handoff, and requesting it
+   earlier would let required CI alone bypass the local gates and review receipts. When an auto-merge fires,
+   steps 7-8 (`pr:land`: learn review, plan close, main fast-forward, lock-step sync) are still mandatory —
+   `pr:finish` skips the merge for an already-MERGED PR at the same sha, records the review and runs `pr:land`.
+   Without a land dispatcher an auto-merged PR strands exactly those steps: code on `main` while the main
+   checkout, worktree cleanup, plan close and guest syncs lag until someone runs `pr:finish`/`pr:land`.
+   Merge queue is not enabled (the API accepts a `merge_queue` rule on this plan — probe accepted and rolled back
+   2026-12-08, see the decision note in review-and-receipts); if a queue is later enabled with a timeout above
+   observed CI time, the `--auto` form above is also the enrollment form.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
    `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the

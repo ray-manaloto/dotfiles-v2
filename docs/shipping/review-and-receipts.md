@@ -11,8 +11,29 @@ Applies to every agent-authored change in this public repository.
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
-- **Repository auto-merge is disabled** (`allow_auto_merge = false`). Auto-merge would merge on required CI alone, bypassing
-  the local gates and review.
+- **Repository auto-merge is enabled** (`allow_auto_merge = true`, flipped 2026-12-08; was `false` under D6).
+  Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
+  exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
+  Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time through
+  `pr:finish` (see [PR finish](pr-finish.md#pr-finish)) — never at ship time. A task agent never requests it, and
+  nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
+  fires (learn review, plan close, main fast-forward, lock-step sync); an auto-merged PR with no land dispatcher
+  strands its worktree, plan and syncs until `pr:finish`/`pr:land` runs.
+- **Verified protection truth (2026-12-08)**: classic branch protection returns 404 ("Branch not protected"); the
+  single active ruleset `main: required CI` (id 28122634, `~DEFAULT_BRANCH`) enforces deletion blocking,
+  `non_fast_forward`, and `required_status_checks` for `Lint, Gates, and Tests`, `Bootstrap Convergence` and
+  `Image Build`, with `strict_required_status_checks_policy = false` (a stale branch need not be up to date) and a
+  RepositoryRole bypass actor (actor_id 5, `always`; the current user can always bypass). So an auto-merge request
+  can only fire once those three checks pass on the head.
+- **Merge queue: API-supported, not enabled.** On 2026-12-08 a probe `PUT` adding a `merge_queue` rule
+  (`MERGE`, `ALLGREEN`, `check_response_timeout_minutes: 5`, 5 entries to build/merge, min 1) to ruleset 28122634
+  was accepted (HTTP 200), then immediately rolled back to the captured pre-probe JSON (re-GET verified identical
+  name/target/enforcement/conditions/rules/bypass actors). It was not left enabled: the 5-minute timeout leaves
+  under 20 seconds of margin over the observed 4m42s `Lint, Gates, and Tests` run (PR #692), and a live queue
+  would break `pr:finish`'s direct `--merge` form until it enrolls PRs with `--auto`. Re-enabling needs a timeout
+  comfortably above observed CI time (recommend at least 30m) plus that `pr:finish` change. Rollback for any
+  future ruleset change: re-`PUT` the captured JSON (`name`/`target`/`enforcement`/`conditions`/`rules`/
+  `bypass_actors` only) to `/repos/ray-manaloto/dotfiles-v2/rulesets/28122634` and re-GET to verify.
 - Hosted Claude Ship (Code Review, PR Steward) is out of scope: the docs restrict it to Team and Enterprise organizations.
 
 ## Roles
@@ -20,7 +41,7 @@ Applies to every agent-authored change in this public repository.
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
 | Task agent (any environment)                           | edits in its own worktree, runs gates, ships `wt/*` with `pr:ship` and stops at READY            | merge, force-push, delete branches                                       |
-| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--auto`, `--squash`, `--rebase`, `--admin` |
+| Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`, under the owner identity          | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
@@ -198,7 +219,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 | Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell                                                                                                                                                     | `claude-ship-env` doctor check |
 | No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`)                                                                                                                                                                                                         | `config-hygiene`               |
 | Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root                                                                                                                          | `no-repo-skills`               |
-| Repository auto-merge stays off                                                                                                                                                                                                                                                                               | `pr:ship` preflight            |
+| Repository auto-merge capability is on, but a per-PR request exists only after receipts on the exact head (lead/`pr:finish` only)                                                                                                                                                                          | `pr:ship` preflight (per-PR request; the repo-level check in shipkit 0.1.6 is pending a shipkit bump — see PR finish) |
 | A merged worktree is landed only after its learn review is recorded and nothing unshipped remains                                                                                                                                                                                                             | `pr:land`                      |
 
 Scope telemetry opt-outs to the one command that needs them (for example `DO_NOT_TRACK=1 repowise init`), never globally.
