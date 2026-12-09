@@ -11,11 +11,15 @@ Applies to every agent-authored change in this public repository.
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
-- **Repository auto-merge is enabled** (`allow_auto_merge = true`, flipped 2026-12-08, briefly flipped back
-  externally and re-enabled the same evening; that clause of D6 is amended by D140). The shipkit pin is 0.1.7
-  (`v0.1.7`, commit `1a9e6221`),
-  whose repo-level preflight warns instead of refusing, so `pr:ship` ships with the capability on while still
-  refusing a PR that already carries a per-PR auto-merge request.
+- **Repository auto-merge is enabled after the 0.1.7 pin lands** (D140 amends that clause of D6). While shipkit
+  0.1.6 is still pinned/installed on `main`, the flag stays `false` (`allow_auto_merge = false`): 0.1.6 refuses
+  `pr:ship` while it is `true`. This change bumps the pin to 0.1.7 (`v0.1.7`, commit `1a9e6221`), whose repo-level
+  preflight warns instead of refusing (it still refuses a PR that already carries a per-PR auto-merge request).
+  Re-enabling is a post-merge step, after this pin bump is on `main` and `pr:land` has synced hosts to 0.1.7:
+  `gh api -X PATCH repos/ray-manaloto/dotfiles-v2 -F allow_auto_merge=true`, then verify
+  `gh api repos/ray-manaloto/dotfiles-v2 --jq .allow_auto_merge` prints `true` (re-apply once if an external
+  flip-back is observed, and report it). Until that step runs, no PR can request auto-merge and `pr:ship` is
+  unaffected.
   Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
   exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
   Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time, today
@@ -225,7 +229,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 | Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell                                                                                                                                                     | `claude-ship-env` doctor check |
 | No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`)                                                                                                                                                                                                         | `config-hygiene`               |
 | Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root                                                                                                                          | `no-repo-skills`               |
-| Repository auto-merge capability is on, but a per-PR request exists only after receipts on the exact head (lead/`pr:finish` only)                                                                                                                                                                          | `pr:ship` preflight (shipkit 0.1.7 warns on the repo-level setting, refuses a per-PR request at ship time) |
+| Repository auto-merge capability is enabled after the 0.1.7 pin lands (flag stays `false` until the post-merge re-enable step), and a per-PR request exists only after receipts on the exact head (lead/owner-terminal only; `pr:finish` merges immediately and never requests it) | `pr:ship` preflight (shipkit 0.1.7 warns on the repo-level setting, refuses a per-PR request at ship time) |
 | A merged worktree is landed only after its learn review is recorded and nothing unshipped remains                                                                                                                                                                                                             | `pr:land`                      |
 
 Scope telemetry opt-outs to the one command that needs them (for example `DO_NOT_TRACK=1 repowise init`), never globally.
