@@ -12,7 +12,7 @@ locked = true
 firebase = "npm:firebase-tools"
 
 [tools]
-"aqua:anthropics/anthropic-cli" = "2.16.0"
+"aqua:anthropics/anthropic-cli" = "2.17.0"
 "aqua:docker/buildx" = { version = "0.39.1", os = [
   "macos",
 ], postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' } }
@@ -29,26 +29,26 @@ bottom = "0.15.0"
 bun = "1.4.5"
 cloud-sql-proxy = "2.28.2"
 cmake = "4.5.1"
-communique = { version = "1.10.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+communique = { version = "1.11.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 delta = "0.23.0"
 docker-cli = { version = "29.10.1", os = ["macos"] }
 docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
-doctl = "2.14.0"
+doctl = "2.15.1"
 editorconfig-checker = "4.0.2"
 fd = "10.5.2"
 firebase = "15.38.1"
-fnox = { version = "1.51.0", workflow = "release.yml", minimum_release_age = "0s" }
+fnox = { version = "1.52.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
-"github:0xMassi/webclaw" = { version = "0.7.6", minimum_release_age = "0s" }
+"github:0xMassi/webclaw" = { version = "0.7.7", minimum_release_age = "0s" }
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
 # that path a symlink to the mise-managed binary; it survives upgrades and the doctor check codebase-memory-mcp-hook-bin
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.12.1", minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, linux-arm64 = { asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz" }, linux-x64 = { asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
-"github:Dicklesworthstone/destructive_command_guard" = { version = "0.17.2", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
-"github:agent-sh/agnix" = { version = "0.62.1", minimum_release_age = "0s" }
+"github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
+"github:agent-sh/agnix" = { version = "0.65.1", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
@@ -58,17 +58,17 @@ fzf = "0.75.0"
 "github:microsoft/vcpkg-tool" = { version = "2026-11-30", additional_asset_patterns = [
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
-"github:openai/openai-cli" = { version = "1.60.0", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
+"github:openai/openai-cli" = { version = "1.63.1", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
 "github:ray-manaloto/shipkit" = { version = "0.1.6", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.106.1"
-hadolint = "2.15.1"
+hadolint = "2.16.1"
 hk = { version = "2.15.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
-jactionlint = { version = "2.7.0", minimum_release_age = "0s" }
+jactionlint = { version = "2.7.1", minimum_release_age = "0s" }
 jouet = { version = "0.0.6", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 jq = "1.8.2"
-kingfisher = "2.20.0"
+kingfisher = "2.22.0"
 lychee = "0.24.2"
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
@@ -110,52 +110,33 @@ pinact = "5.0.2"
   "macos",
   "linux/x64",
 ] }
-pitchfork = { version = "2.37.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+pitchfork = { version = "2.38.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.1"
-pnpm = { version = "12.26.0", os = ["macos"] }
+pnpm = { version = "12.28.0", os = ["macos"] }
 prettier = "3.10.2"
 python = "3.15.2"
 rclone = "1.76.0"
 ripgrep = "16.0.0"
 ruff = "0.17.6"
 rumdl = "v0.3.10"
-sccache = "0.20.1"
+sccache = "0.21.0"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
-starship = "1.27.0"
+starship = "1.28.0"
 syft = "1.57.2"
 tart = { version = "2.42.0", os = ["macos"] }
 tombi = "1.11.4"
-ty = "1.1.0"
+ty = "1.3.0"
 typos = "1.53.0"
-usage = { version = "7.5.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
-uv = "0.13.12"
-yt-dlp = "2026.11.23"
+usage = { version = "7.6.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
+uv = "0.13.13"
+yt-dlp = "2026.12.06"
 zizmor = "1.33.1"
 zoxide = "0.11.0"
 
-[tools."http:gcloud"]
-version = "594.0.1"
+[tools.gcloud]
+version = "595.0.0"
 os = ["linux", "macos/arm64"]
-# Google publishes no registry/aqua entry; list versions from the official release metadata so
-# `mise outdated` can resolve a latest (otherwise "no latest version found").
-version_list_url = "https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json"
-version_json_path = ".version"
-
-[tools."http:gcloud".platforms.linux-x64]
-url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-{{ version }}-linux-x86_64.tar.gz"
-format = "tar.gz"
-strip_components = 1
-
-[tools."http:gcloud".platforms.linux-arm64]
-url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-{{ version }}-linux-arm.tar.gz"
-format = "tar.gz"
-strip_components = 1
-
-[tools."http:gcloud".platforms.macos-arm64]
-url = "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-{{ version }}-darwin-arm.tar.gz"
-format = "tar.gz"
-strip_components = 1
 
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
@@ -257,6 +238,7 @@ exclude = ["*"]
 "~/.agents/skills/gcloud-cli" = { source = "gcloud-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
+"~/.agents/skills/herdr-opencode-savant" = { source = "herdr-opencode-savant", mode = "symlink", main_checkout = true }
 "~/.agents/skills/herdr-roll" = { source = "herdr-roll", mode = "symlink", main_checkout = true }
 "~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
@@ -745,6 +727,7 @@ enable_backends = [
   "packslip",
   "pipx",
   "pypi",
+  "vfox",
 ]
 exec_auto_install = false
 experimental = true
