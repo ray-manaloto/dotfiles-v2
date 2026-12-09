@@ -184,7 +184,12 @@ case "$*" in
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
-  "api"*pulls/9) cat "$FX/premerge.json" ;;
+  "api"*pulls/9)
+    if [ -e "$FX/stack-flip" ]; then
+      n=0; [ -f "$FX/stackreads" ] && n=$(cat "$FX/stackreads")
+      echo $((n + 1)) > "$FX/stackreads"
+      if [ "$n" -lt 1 ]; then cat "$FX/premerge.json"; else cat "$FX/premerge-linked.json"; fi
+    else cat "$FX/premerge.json"; fi ;;
   "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
   "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
   "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
@@ -527,37 +532,67 @@ def test_finish_stack_layer(tmp_path, parent, check, ok):
             "state": "open",
             "base": {"ref": "main" if check == "retarget" else parent},
             "head": {"sha": f.sha},
-            "stack": {"number": 1} if check == "linked" else None,
+            "stack": None,
         },
     )
+    if check == "linked":
+        # Early guard reads standalone; the late pre-merge re-read finds the stack. The flip
+        # counter in the fake gh serves premerge.json first, premerge-linked.json after.
+        (f.fx / "stack-flip").write_text("1")
+        f.put(
+            "premerge-linked.json",
+            {
+                "state": "open",
+                "base": {"ref": parent},
+                "head": {"sha": f.sha},
+                "stack": {"number": 1},
+            },
+        )
     result = finish(f, *NO_NEW, "--base", "wt/parent")
     assert (result.returncode == 0) == ok, result.stderr
     assert merged(f) == ok
     if check in ("retarget", "linked"):
+        # `linked` must fail at the late re-read (early read was standalone): its message
+        # names the linked-upper case, unlike the early guard's "belongs to" wording.
         assert (
-            "changed before merge" if check == "retarget" else "gh stack unstack"
+            "changed before merge" if check == "retarget" else "linked upper PR"
         ) in result.stderr
     assert "run pr:land" not in f.log()
     if ok:
         assert "deferred" in result.stdout and "learn:record-review" in f.log()
 
 
-def test_native_stack_member_refuses_before_merge(tmp_path):
-    """A main-targeting PR in a native GitHub stack (REST `stack` non-null) is refused early."""
+@pytest.mark.parametrize(
+    ("stack", "ok", "needle"),
+    [
+        ("absent", False, "[U]"),
+        ("null", True, ""),
+        ("object", False, "native GitHub stack"),
+    ],
+)
+def test_native_stack_field_matrix(tmp_path, stack, ok, needle):
+    """REST `stack`: absent refuses fail-closed ([U]), explicit null proceeds, object refuses.
+
+    Main-targeting PR, so only the early guard (base main) can refuse the non-null/absent cases.
+    """
     f = make_fx(tmp_path)
-    f.put(
-        "premerge.json",
-        {
-            "state": "open",
-            "base": {"ref": "main"},
-            "head": {"sha": f.sha},
-            "stack": {"number": 9},
-        },
-    )
+    pull = {
+        "state": "open",
+        "base": {"ref": "main"},
+        "head": {"sha": f.sha},
+    }
+    if stack != "absent":
+        pull["stack"] = None if stack == "null" else {"number": 9}
+    f.put("premerge.json", pull)
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "native GitHub stack" in r.stderr
-    assert "gh stack unstack" in r.stderr
-    assert not merged(f)
+    assert (r.returncode == 0) == ok, r.stderr
+    assert merged(f) == ok
+    if needle:
+        assert needle in r.stderr
+    if stack == "absent":
+        assert "no `stack` field" in r.stderr
+    if stack == "object":
+        assert "gh stack unstack" in r.stderr
 
 
 def test_requires_exactly_one_of_proposals_or_no_new(tmp_path):

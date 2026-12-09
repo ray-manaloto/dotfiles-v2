@@ -1,9 +1,9 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-action.json
 # Locked mise setup shared by CI jobs: install this repo's pinned mise, then run the locked
-# install through the same retry wrapper every workflow used inline. The mise-action cache is
-# keyed on the mise.lock hash; the locked install step still runs unconditionally afterwards,
-# so a cache hit only skips downloads and can never change what gets installed. Checkout stays
-# per-job (callers differ in fetch-depth and ref). docs/gha-pr-automation.md has the rollout.
+# install through the same retry wrapper every workflow used inline. Behaviour is byte-identical
+# to the inline steps it replaced, including cache: false (enabling the mise-action cache is a
+# separate decision; docs/gha-pr-automation.md). Checkout stays per-job (callers differ in
+# fetch-depth and ref).
 name: Install locked mise tools
 description: Install the repo-pinned mise and run `mise install --locked` for unix/home/.config/mise
 
@@ -20,8 +20,7 @@ runs:
       uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92  # v5.5.0
       with:
         version: 2026.12.2
-        cache: true
-        cache_key: mise-locked-{{platform}}-{{version}}-{{cache_period}}-${{ hashFiles('unix/home/.config/mise/mise.lock', 'unix/home/.config/mise/mise.container.lock', 'unix/home/.config/mise/mise.pc.lock') }}
+        cache: false
         install: false
         working_directory: ${{ inputs.working-directory }}
 

@@ -3230,7 +3230,7 @@ def check_packslip_mise_pin(
 
 
 def check_mise_version_parity(repo_root: Path) -> list[str]:
-    """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
+    """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, composite actions, AGENTS.md, and configs."""
     errors: list[str] = []
     observed: dict[str, str] = {}
 
@@ -3282,20 +3282,26 @@ def check_mise_version_parity(repo_root: Path) -> list[str]:
                 )
 
     workflows_dir = repo_root / ".github" / "workflows"
+    pin_files: list[Path] = []
     if workflows_dir.is_dir():
-        for wf in sorted(workflows_dir.glob("*.y*ml")):
-            lines = wf.read_text(encoding="utf-8").splitlines()
-            for idx, line in enumerate(lines):
-                if "jdx/mise-action@" not in line:
-                    continue
-                found = _mise_action_with_version(lines, idx)
-                rel = f"{wf.relative_to(repo_root)}:{idx + 1}"
-                if found:
-                    observed[rel] = found
-                else:
-                    errors.append(
-                        f"mise-version-parity: {rel} uses jdx/mise-action without a pinned `version:`"
-                    )
+        pin_files += sorted(workflows_dir.glob("*.y*ml"))
+    actions_dir = repo_root / ".github" / "actions"
+    if actions_dir.is_dir():
+        # Composite actions pin mise too (mise-locked); a workflows-only glob left that copy stale.
+        pin_files += sorted(actions_dir.rglob("action.y*ml"))
+    for wf in pin_files:
+        lines = wf.read_text(encoding="utf-8").splitlines()
+        for idx, line in enumerate(lines):
+            if "jdx/mise-action@" not in line:
+                continue
+            found = _mise_action_with_version(lines, idx)
+            rel = f"{wf.relative_to(repo_root)}:{idx + 1}"
+            if found:
+                observed[rel] = found
+            else:
+                errors.append(
+                    f"mise-version-parity: {rel} uses jdx/mise-action without a pinned `version:`"
+                )
 
     agents_md = repo_root / "AGENTS.md"
     if agents_md.is_file():

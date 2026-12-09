@@ -357,7 +357,12 @@ def pr_view(args, repo: str) -> dict:
     )
 
 
-def check_native_stack(args, repo: str) -> dict:
+STACK_ABSENT = (
+    object()
+)  # sentinel: distinguishes a missing `stack` key from explicit null
+
+
+def check_native_stack(args, repo: str, *, late: bool = False) -> dict:
     """Refuse a PR that belongs to a native GitHub stack, and return the REST pull object.
 
     Membership is the REST pulls object's `stack` field (null for a standalone PR; verified
@@ -365,11 +370,28 @@ def check_native_stack(args, repo: str) -> dict:
     goes through `gh api`. A native stack merges atomically bottom-up and `gh pr merge` does
     not work on it, so neither a main-targeting nor a wt/*-targeting PR may be finished here.
     Local wt/* stacks (ordinary parent-targeting PRs) have `stack: null` and are unaffected.
+    A *missing* `stack` key is not null: the guard cannot read its input, so it refuses
+    fail-closed instead of silently treating the PR as standalone. `late` is the pre-merge
+    re-read, whose message names the linked-upper case so a regression there is visible.
     """
     current = gh_json(["api", f"repos/{repo}/pulls/{args.pr}"])
-    if current.get("stack") is not None:
+    stack = current.get("stack", STACK_ABSENT)
+    if stack is STACK_ABSENT:
         raise Fail(
-            f"PR #{args.pr} belongs to a native GitHub stack (REST `stack` is not null): "
+            f"[U] PR #{args.pr}: the REST pull object has no `stack` field, so native-stack "
+            "membership cannot be proven either way; refusing fail-closed rather than "
+            "proceeding as if standalone. The field was present (null for standalone PRs) "
+            "when verified live on 2026-12-08; if GitHub changed the payload, re-verify the "
+            "field name before finishing anything (docs/gha-pr-automation.md)."
+        )
+    if stack is not None:
+        where = (
+            "linked upper PR: PR #{} joined a native GitHub stack"
+            if late
+            else "PR #{} belongs to a native GitHub stack"
+        ).format(args.pr)
+        raise Fail(
+            f"{where} (REST `stack` is not null): "
             "a native stack merge is atomic bottom-up and includes linked layers, and "
             "`gh pr merge` does not work on it. Coordinate `gh stack unstack` with the "
             "stack owner, confirm the parent and re-ship each standalone PR before "
@@ -1117,13 +1139,17 @@ def finish(args) -> int:
     if not merged:
         if args.base != "main":
             # REST exposes native stack membership and the current target in one read.
-            current = check_native_stack(args, repo["name"])
+            current = check_native_stack(args, repo["name"], late=True)
             if (
                 current.get("state") != "open"
                 or (current.get("base") or {}).get("ref") != args.base
                 or (current.get("head") or {}).get("sha") != args.sha
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
+        else:
+            # Re-read for main too: a stack created during the checks above must not slip
+            # past the early guard into the merge.
+            check_native_stack(args, repo["name"], late=True)
         step(
             merge_argv(args.pr, repo["name"], args.sha),
             label=f"sanctioned merge of #{args.pr}",

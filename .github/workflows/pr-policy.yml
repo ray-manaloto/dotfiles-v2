@@ -63,6 +63,8 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
         run: |
           violations=0
+          # One downgrade rule for every policy failure: advisory mode warns, enforcing mode
+          # errors and counts a violation (the step exits with the count at the end).
           fail_or_warn() {
             if [[ "${PR_POLICY_ADVISORY}" == "true" ]]; then
               echo "::warning::${1}"
@@ -92,12 +94,15 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title || '' }}
           PR_BODY: ${{ github.event.pull_request.body || '' }}
         run: |
+          # Same advisory downgrade as the branch step: warn in advisory mode, error in
+          # enforcing mode and record it in `failed` (the unpinned branch exits with it).
+          failed=0
           fail_or_warn() {
             if [[ "${PR_POLICY_ADVISORY}" == "true" ]]; then
               echo "::warning::${1}"
             else
               echo "::error::${1}"
-              return 1
+              failed=1
             fi
           }
           if [[ -f mise.local.toml ]]; then
@@ -109,7 +114,7 @@ jobs:
           ' 2>/dev/null || true)"
             if [[ -z "${plan_id}" ]]; then
               fail_or_warn "mise.local.toml is present in the head tree but carries no [env].PLAN_ID pin."
-              exit 1
+              exit "${failed}"
             fi
             echo "PLAN_ID pin in head tree: ${plan_id}"
             {
@@ -149,6 +154,8 @@ jobs:
           # Default mode of pr_ship_receipts.py (stale-receipt and empty-Errors-table gates).
           # Receipts live in the local git common dir, so in CI this judges only a head tree that
           # carries them; the hk pre-push review-receipts step remains the blocking authority.
+          # This executes the head-tree copy of the script, which a PR could weaken to exit 0;
+          # before this job is promoted to blocking it must run the base-pinned script instead.
           rc=0
           python3 -I -B tasks/py/pr_ship_receipts.py --repo . || rc=$?
           if [[ "${rc}" -ne 0 ]]; then
@@ -168,7 +175,9 @@ jobs:
       contents: read
       pull-requests: read  # read PR title/body and comments for the policy digest
     steps:
+      # Non-blocking by construction: even a malformed gh response must never fail this job.
       - name: Digest unaddressed bot comments (non-blocking)
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
@@ -189,7 +198,10 @@ jobs:
                   raise SystemExit(f"gh api {endpoint} failed: {out.stderr.strip()[:200]}")
               items, decoder, pos, text = [], json.JSONDecoder(), 0, out.stdout.strip()
               while pos < len(text):
-                  value, pos = decoder.raw_decode(text, pos)
+                  try:
+                      value, pos = decoder.raw_decode(text, pos)
+                  except ValueError as exc:
+                      raise SystemExit(f"gh api {endpoint} returned non-JSON: {exc}")
                   items.extend(value if isinstance(value, list) else [value])
                   while pos < len(text) and text[pos].isspace():
                       pos += 1

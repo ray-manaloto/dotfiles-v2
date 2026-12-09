@@ -13,7 +13,8 @@ the parent, review and verify its new head, then ship it before finishing into m
 
 Use ordinary parent-targeting PRs for this sequence. GitHub merges a native linked upper together with all lower
 layers. The finish gate refuses native stack membership (REST pulls `stack` non-null; `gh pr view --json` has no
-`stack` field in gh 2.106.1) for every base up front, and re-checks immediately before merging a stack layer.
+`stack` field in gh 2.106.1) for every base up front, and re-checks immediately before merging. A REST payload
+with no `stack` field at all also refuses fail-closed (`[U]`): absent is not the explicit null of a standalone PR.
 Coordinate unstacking with the stack owner, verify each parent and re-ship the standalone PRs if the gate reports native membership.
 Serialize PR retargeting with finish. GitHub's single-PR merge checks the expected head atomically. Finish also
 re-reads the base immediately before the request, but GitHub offers no atomic expected-base condition.

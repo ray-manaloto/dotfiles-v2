@@ -11,7 +11,7 @@ Research base: the 2026-12-08 event-stream brief (event catalog, live ruleset re
 | `pull_request` (`opened`, `synchronize`, `ready_for_review`, `reopened`, `edited`) | `pr-policy.yml` (`branch-and-plan`, `receipts`, `bots-settled` jobs) | PR-invariant checks on the PR head tree (data only; read-only token) |
 | `merge_group` (`checks_requested`) | `pr-policy.yml`, `ci.yml` | Same checks on the queue SHA; the branch-convention check is skipped for queue builds |
 | `workflow_call` | `pr-policy.yml` reusable unit (`advisory`, `head_sha`, `pr_number` inputs) | Callable from any future caller; pinning is an owner ruleset action (below) |
-| (none — build-time helper) | `.github/actions/mise-locked` composite action | Pinned mise + retry-wrapped `mise install --locked`, cached by lock hash |
+| (none — build-time helper) | `.github/actions/mise-locked` composite action | Pinned mise + retry-wrapped `mise install --locked` |
 | `pull_request closed` / `workflow_run`, bot review and comment events | Designed, not built (bot-sweep aggregator, below) | Digest + `bots-settled` status; post-merge learn/land requesting |
 
 Delivery facts that shape every row (verified in the brief, restated because they bite):
@@ -29,19 +29,19 @@ Delivery facts that shape every row (verified in the brief, restated because the
 ### `mise-locked` composite action (`.github/actions/mise-locked/action.yml`)
 
 Inputs: `working-directory` (optional, default `.`). Steps: `jdx/mise-action` at the repo pin
-(`7e2b3c3…`, mise `2026.12.2`, `install: false`) with its cache keyed on
-`hashFiles('…/mise.lock', …)`, then the unchanged
-`mise trust --all` + retry-wrapped `MISE_YES=1 … install --locked` with `MISE_GITHUB_TOKEN` scoped
-to that step. The locked install runs unconditionally, so a cache hit only skips downloads.
-Checkout stays per-job.
+(`7e2b3c3…`, mise `2026.12.2`, `install: false`, `cache: false` — byte-identical to the inline
+steps it replaced), then the unchanged `mise trust --all` + retry-wrapped
+`MISE_YES=1 … install --locked` with `MISE_GITHUB_TOKEN` scoped to that step. Checkout stays
+per-job. Enabling the mise-action cache (keyed by lock hash) is a separate decision: the repo
+bans `actions/cache` in `ci.yml` (doctor `image-build-cache`), so it needs its own review.
 
 Converted (byte-identical setups only): `health.yml` weekly audit and the `ci.yml`
 bootstrap-convergence job. Deliberately not converted, because their installs are subsets or carry
 extra steps and converting would change semantics: `pc-hub-qualify.yml` (Python only), the CI
 leak-scan job (betterleaks only), `ci.yml` lint-and-test and the `apt-*` captures (extra
 `mise deps`), `renovate-relock.yml` (relock, not install), `openai-pr-autofix.yml` (trusted-tree
-layout). `[U]` verify on the first post-merge CI runs that the composite's nested mise-action
-cache actually saves/restores (look for a cache-hit line); the install step is correct either way.
+layout). The composite pin is covered by the `mise-version-parity` doctor glob
+(`.github/actions/**/action.yml`) and the renovate mise-action manager, so it cannot drift stale.
 
 ### `pr-policy` reusable workflow (`.github/workflows/pr-policy.yml`)
 
@@ -64,7 +64,8 @@ artifact/attestation, or an App-posted check) — deferred item 6/7 of the brief
 ### Native-stack guard in `pr:finish`
 
 `tasks/py/pr_finish.py` refuses any open PR whose REST pull object has `stack` non-null, for every
-base, before merging (plus the pre-existing atomic re-read for stack layers). A MERGED PR skips the
+base, before merging, and re-reads immediately before the merge for every base. A *missing* `stack`
+key also refuses, fail-closed with a `[U]` message (absent ≠ explicit null standalone); a MERGED PR skips the
 guard so a resumed learn/land run can finish. Field verified live 2026-12-08: `gh pr view --json`
 in gh 2.106.1 exposes no `stack` field, while `GET /repos/…/pulls/N` returns `"stack": null` for a
 standalone PR (read on open PR #692). Local `wt/*` stacks are ordinary parent-targeting PRs with
@@ -105,7 +106,8 @@ digest content, no posting, no status.
 ## Rollout order
 
 1. Merge slice 1; `pr-policy` runs visibly but is not required. Watch the first CI runs for false
-   positives (branch/base) and for the mise-locked cache actually hitting.
+   positives (branch/base). Before promoting `receipts` to blocking, run the base-pinned script
+   instead of the head-tree copy it executes today (a PR could weaken its own gate).
 2. Owner pins the required workflow (and optionally required checks) in the `main` ruleset.
 3. Decide merge queue vs owner-identity merge commit; only then touch `pr:finish` enqueueing.
 4. Build a receipt/PLAN_ID transport from `pr:ship`; then promote the `receipts` and PLAN_ID
