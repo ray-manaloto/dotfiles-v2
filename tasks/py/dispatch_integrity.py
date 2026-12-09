@@ -4,9 +4,10 @@
 Two failure signatures are checked:
 
 * ``text-subagent-markup`` - an assistant text part carries a dispatch-like ``<subagent>``
-  block (empty body, or a JSON payload) while the same message contains no dispatch tool
-  call. The harness never executed such markup, so the dispatch silently did not happen.
-  Mentions inside inline code or fenced blocks are ignored; they are prose about markup.
+  block (empty body, or a JSON payload) while the same message contains no successful
+  dispatch tool call. The harness never executed such markup, so the dispatch silently did
+  not happen. Mentions inside inline code or fenced blocks are ignored; they are prose
+  about markup.
 * ``running-after-exit`` - a record still says ``running`` although it already recorded an
   end: a tool part with ``state.time.end``/``completed`` or ``metadata.exit``, a ``shell``
   session message with an ``exit``/``time.completed``, or a ``job`` whose child session
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sqlite3
@@ -33,15 +35,87 @@ from pathlib import Path
 
 DISPATCH_TOOLS = frozenset({"subagent", "task", "delegate_task", "call_omo_agent"})
 SUBAGENT_TAG = re.compile(r"(?is)<subagent\b[^>]*>(.*?)</subagent>")
-FENCED_CODE = re.compile(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$")
-INLINE_CODE = re.compile(r"`[^`\n]*`")
 IDLE_GRACE_MS = 120_000
 DEFAULT_WINDOW_HOURS = 24.0
 
 
+def _fence_run(stripped: str) -> tuple[str, int]:
+    """Leading backtick/tilde run of a left-stripped line as (char, length)."""
+    if not stripped or stripped[0] not in ("`", "~"):
+        return "", 0
+    char = stripped[0]
+    length = 0
+    while length < len(stripped) and stripped[length] == char:
+        length += 1
+    return char, length
+
+
+def _strip_fenced(text: str) -> str:
+    """Drop fenced code blocks (CommonMark): a closing fence needs the opener's char
+    and at least its length; an unclosed fence runs to the end of the text."""
+    kept: list[str] = []
+    fence_char, fence_len = "", 0
+    for line in text.splitlines():
+        stripped = line.lstrip(" \t")
+        if fence_char:
+            char, length = _fence_run(stripped)
+            if (
+                char == fence_char
+                and length >= fence_len
+                and not stripped[length:].strip()
+            ):
+                fence_char, fence_len = "", 0
+            continue
+        char, length = _fence_run(stripped)
+        if length >= 3 and not (char == "`" and "`" in stripped[length:]):
+            fence_char, fence_len = char, length
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _strip_inline(text: str) -> str:
+    """Drop inline code spans: a span opened by a backtick run closes at the next run
+    of exactly the same length, so shorter runs inside are preserved."""
+    out: list[str] = []
+    pos, end = 0, len(text)
+    while pos < end:
+        if text[pos] != "`":
+            nxt = text.find("`", pos)
+            if nxt == -1:
+                out.append(text[pos:])
+                break
+            out.append(text[pos:nxt])
+            pos = nxt
+            continue
+        close = pos
+        while close < end and text[close] == "`":
+            close += 1
+        run = close - pos
+        scan, found = close, -1
+        while scan < end:
+            if text[scan] != "`":
+                scan += 1
+                continue
+            inner_end = scan
+            while inner_end < end and text[inner_end] == "`":
+                inner_end += 1
+            if inner_end - scan == run:
+                found = inner_end
+                break
+            scan = inner_end
+        if found == -1:
+            out.append(text[pos:close])
+            pos = close
+        else:
+            out.append(" ")
+            pos = found
+    return "".join(out)
+
+
 def strip_code(text: str) -> str:
     """Drop fenced blocks and inline code spans, where ``<subagent>`` is a mention, not a dispatch."""
-    return INLINE_CODE.sub(" ", FENCED_CODE.sub(" ", text))
+    return _strip_inline(_strip_fenced(text))
 
 
 def dispatch_blocks(text: str) -> list[str]:
@@ -111,6 +185,9 @@ def _dispatch_evidence(part: dict) -> bool:
     state = part.get("state") or {}
     if state.get("status") == "error":
         return False
+    if state.get("status") in ("running", "pending"):
+        # Still in flight: it may yet return an id, so it is not a silent drop.
+        return True
     metadata = state.get("metadata") or {}
     if any(metadata.get(key) for key in ("sessionID", "shellID", "task_id")):
         return True
@@ -139,7 +216,7 @@ def _text_markup_findings(
                     "text-subagent-markup: "
                     f"message {message_id} (session {session_id}) has "
                     f"{len(kinds)} dispatch-like <subagent> block(s) "
-                    f"[{', '.join(kinds)}] in text and no dispatch tool call"
+                    f"[{', '.join(kinds)}] in text and no successful dispatch"
                 )
     return findings
 
@@ -158,7 +235,8 @@ def _running_tool_findings(con: sqlite3.Connection, cutoff: int) -> list[str]:
             continue
         timing = state.get("time") or {}
         metadata = state.get("metadata") or {}
-        if "end" in timing or "completed" in timing or metadata.get("exit") is not None:
+        ended = timing.get("end") is not None or timing.get("completed") is not None
+        if ended or metadata.get("exit") is not None:
             findings.append(
                 "running-after-exit: "
                 f"tool part {message_id} ({_tool_name(part)}) says running "
@@ -177,7 +255,7 @@ def _running_shell_findings(con: sqlite3.Connection, cutoff: int) -> list[str]:
         record = _json(data)
         timing = record.get("time") or {}
         if record.get("status") == "running" and (
-            record.get("exit") is not None or "completed" in timing
+            record.get("exit") is not None or timing.get("completed") is not None
         ):
             findings.append(
                 "running-after-exit: "
@@ -251,8 +329,10 @@ def scan(db: Path, *, now_ms: int, window_ms: int | None) -> tuple[list[str], in
 
 def _window_hours(value: str) -> float:
     hours = float(value)
-    if hours < 0:
-        raise argparse.ArgumentTypeError("must be >= 0 (0 inspects every record)")
+    if not math.isfinite(hours) or hours < 0:
+        raise argparse.ArgumentTypeError(
+            "must be finite and >= 0 (0 inspects every record)"
+        )
     return hours
 
 

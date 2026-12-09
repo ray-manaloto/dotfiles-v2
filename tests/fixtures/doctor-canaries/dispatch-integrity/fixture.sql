@@ -1,5 +1,8 @@
--- Known-bad fixture for the dispatch-integrity doctor check (regenerate tree/.dispatch-integrity/opencode.db):
---   sqlite3 tree/.dispatch-integrity/opencode.db < fixture.sql
+-- Known-bad fixture for the dispatch-integrity doctor check.
+-- Regenerate into a fresh temporary database, then replace the committed file with it:
+--   tmp_db=$(mktemp) && sqlite3 "$tmp_db" < fixture.sql \
+--     && cp "$tmp_db" tree/.dispatch-integrity/opencode.db
+-- (Opening the committed database directly would fail: its tables and rows already exist.)
 -- tests/test_dispatch_integrity.py::test_canary_database_matches_its_fixture_sql keeps the committed
 -- binary database tied to this file.
 -- An assistant text part carries dispatch-like <subagent> JSON markup while the message has no

@@ -120,6 +120,31 @@ def test_dispatch_blocks_flags_empty_and_json_but_not_prose_or_code(mod) -> None
     assert mod.dispatch_blocks("<subagent>hello there</subagent>") == []
 
 
+def test_dispatch_blocks_follows_fence_and_span_rules(mod) -> None:
+    # A closing fence may be longer than the opening fence.
+    assert mod.dispatch_blocks("~~~\n<subagent>{}</subagent>\n~~~~") == []
+    # An unclosed fence runs to the end of the text.
+    assert mod.dispatch_blocks("```py\n<subagent>{}</subagent>") == []
+    # A shorter fence does not close a longer opening fence ...
+    assert mod.dispatch_blocks(
+        "~~~~\n<subagent>{}</subagent>\n~~~\n<subagent>{}</subagent>\n~~~~"
+        "\n<subagent>{}</subagent>"
+    ) == ["json"]
+    # ... and neither does the other fence character.
+    assert mod.dispatch_blocks(
+        "```\n~~~\n<subagent>{}</subagent>\n```\n<subagent>{}</subagent>"
+    ) == ["json"]
+    # Markup after a closed fence is a dispatch attempt again.
+    assert mod.dispatch_blocks(
+        "```\n<subagent>{}</subagent>\n```\n<subagent>{}</subagent>"
+    ) == ["json"]
+    # A code span opened with two backticks preserves single backticks inside.
+    assert mod.dispatch_blocks('``<subagent>{"prompt":"`x`"}</subagent>``') == []
+    assert mod.dispatch_blocks("``code`` and `<subagent>{}</subagent>`") == []
+    # An unmatched backtick run is literal text, so the markup still counts.
+    assert mod.dispatch_blocks("`<subagent>{}</subagent>") == ["json"]
+
+
 def test_scan_flags_text_markup_without_tool_call(tmp_path: Path, mod) -> None:
     db, con = make_db(tmp_path)
     add_message(con, "msg_1")
@@ -209,6 +234,23 @@ def test_scan_accepts_a_completed_dispatch_with_an_unknown_id_shape(
     assert scan(db, mod) == []
 
 
+def test_scan_accepts_a_dispatch_still_in_flight(tmp_path: Path, mod) -> None:
+    # A running dispatch has not failed yet; it may still return an id.
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(
+        con,
+        "msg_1",
+        "subagent",
+        {"status": "running", "time": {"start": NOW - 1000}},
+        ordinal=1,
+    )
+    con.commit()
+
+    assert scan(db, mod) == []
+
+
 def test_scan_flags_running_tool_that_recorded_an_end(tmp_path: Path, mod) -> None:
     db, con = make_db(tmp_path)
     add_message(con, "msg_1")
@@ -235,6 +277,45 @@ def test_scan_leaves_a_genuinely_running_tool_alone(tmp_path: Path, mod) -> None
     con.commit()
 
     assert scan(db, mod) == []
+
+
+def test_scan_ignores_null_end_timestamps(tmp_path: Path, mod) -> None:
+    # A present-but-null end is no end evidence (OpenAI review F1 on #725).
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_tool(
+        con,
+        "msg_1",
+        "shell",
+        {
+            "status": "running",
+            "time": {"start": NOW - 2000, "end": None, "completed": None},
+        },
+    )
+    con.commit()
+
+    assert scan(db, mod) == []
+
+
+def test_scan_flags_a_running_tool_with_exit_zero(tmp_path: Path, mod) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_tool(
+        con,
+        "msg_1",
+        "shell",
+        {
+            "status": "running",
+            "time": {"start": NOW - 2000},
+            "metadata": {"exit": 0},
+        },
+    )
+    con.commit()
+
+    findings = scan(db, mod)
+
+    assert len(findings) == 1
+    assert findings[0].startswith("running-after-exit: tool part msg_1 (shell)")
 
 
 def test_running_tool_label_uses_the_legacy_tool_field(tmp_path: Path, mod) -> None:
@@ -305,6 +386,25 @@ def test_scan_flags_shell_record_running_with_exit(tmp_path: Path, mod) -> None:
 
     assert len(findings) == 1
     assert findings[0].startswith("running-after-exit: shell record msg_shell")
+
+
+def test_scan_ignores_a_shell_record_with_null_completion(tmp_path: Path, mod) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_shell", mtype="shell")
+    con.execute(
+        "update session_message set data = ? where id = 'msg_shell'",
+        (
+            json.dumps(
+                {
+                    "time": {"created": NOW - 2000, "completed": None},
+                    "status": "running",
+                }
+            ),
+        ),
+    )
+    con.commit()
+
+    assert scan(db, mod) == []
 
 
 def test_scan_flags_job_running_after_child_idle(tmp_path: Path, mod) -> None:
@@ -391,7 +491,7 @@ def test_scan_windows_out_old_records(tmp_path: Path, mod) -> None:
     assert scan(db, mod) == []
     assert scan(db, mod, window_hours=0) == [
         "text-subagent-markup: message msg_old (session ses_parent) "
-        "has 1 dispatch-like <subagent> block(s) [json] in text and no dispatch tool call"
+        "has 1 dispatch-like <subagent> block(s) [json] in text and no successful dispatch"
     ]
 
 
@@ -475,4 +575,12 @@ def test_cli_rejects_a_negative_window(tmp_path: Path) -> None:
     result = run_cli(tmp_path, "--window-hours", "-1")
 
     assert result.returncode == 2
-    assert "must be >= 0" in result.stderr
+    assert "must be finite" in result.stderr
+
+
+def test_cli_rejects_a_non_finite_window(tmp_path: Path) -> None:
+    for value in ("nan", "inf", "-inf"):
+        result = run_cli(tmp_path, f"--window-hours={value}")
+
+        assert result.returncode == 2, value
+        assert "must be finite" in result.stderr
