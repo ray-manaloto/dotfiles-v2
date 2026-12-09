@@ -4,6 +4,8 @@ description: >-
   Use when fetching, scraping, searching, mapping, or crawling web pages cleanly
   via `webclaw` (free local tier), `firecrawl` (`npm:firecrawl-cli` via `fnox`
   research proxy or `pc` gateway), and `agent-browser` without Firecrawl MCP bloat.
+metadata:
+  upstream-kind: original
 ---
 
 # Web Extraction & Search (`webclaw` -> `firecrawl` -> `agent-browser`)

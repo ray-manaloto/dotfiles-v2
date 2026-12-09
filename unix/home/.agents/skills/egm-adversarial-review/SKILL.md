@@ -1,6 +1,11 @@
 ---
 name: egm-adversarial-review
 description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, Antigravity, and OpenCode (D136) with mandatory harness_rev fingerprinting and multi-source research gates.
+metadata:
+  upstream-kind: wrapper
+  upstream: google/elephant-goldfish-model
+  upstream-justification: Wrapper around the EGM marketplace plugin (egm@egm); the plugin install stays in reviewer-plugins.json.
+  upstream-reviewed: 2026-12-08
 ---
 
 # EGM Adversarial Review (Cross-Harness Tuned Protocol)

@@ -4,6 +4,8 @@ description: >-
   Use when managing Google Cloud resources (`gcloud`, `bq`, `gcloud storage`),
   opening IAM-authenticated `cloud-sql-proxy` tunnels, or deploying with
   `firebase` CLI using keyless impersonation and budget-first checks.
+metadata:
+  upstream-kind: original
 ---
 
 # Google Cloud, Cloud SQL Proxy & Firebase CLIs

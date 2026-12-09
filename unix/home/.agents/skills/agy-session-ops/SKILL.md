@@ -6,6 +6,8 @@ description: >-
   reloading settings.json or mcp_config.json, coordinating via hybrid native
   send_message and idle Herdr wake doorbells with peer agy sessions, or
   verifying host ~/.gemini/config/ sync.
+metadata:
+  upstream-kind: original
 ---
 
 # Antigravity Session & Peer Coordination Checklist
