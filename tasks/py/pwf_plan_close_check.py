@@ -7,10 +7,11 @@ this is a host fact no hermetic unit test can see: run the real helper against t
 installed scripts in a scratch plan and require
 
 - checked phases close (`complete`), a `Carried forward:` phase stays `pending`,
-- a second run changes nothing (idempotent) and appends the landing line once,
-- a stale `.attestation` is repaired to the final plan digest.
+- a stale-only `.attestation` is repaired without rewriting the closed plan, a further
+  run changes nothing (idempotent) and the landing line is written once,
 
-Passes with a note when planning-with-files is not installed. Under
+and it pins the `tasks/pr/land-post` wiring that passes shipkit's plan, PR and merge sha to
+the helper. Passes with a note when planning-with-files is not installed. Under
 `DOTFILES_DOCTOR_CANARY=1` it uses the fixture tree's `scripts/` instead of the host
 install, so the known-bad canary proves the check can fail.
 """
@@ -126,7 +127,31 @@ def fail(problem: str, proc: subprocess.CompletedProcess | None = None) -> int:
     return 1
 
 
+def land_post_problems() -> list:
+    """The land-post wiring that feeds plan_close from shipkit's env vars (repo fact)."""
+    land_post = Path(__file__).resolve().parents[2] / "tasks/pr/land-post"
+    try:
+        text = land_post.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [f"cannot read {land_post}: {exc}"]
+    wanted = {
+        "the helper": "tasks/py/plan_close.py",
+        "--main-root": '--main-root "${main_root}"',
+        "--plan-id": '--plan-id "${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}"',
+        "--pr": '--pr "${SHIPKIT_PR_NUMBER:-}"',
+        "--merge-sha": '--merge-sha "${SHIPKIT_MERGE_COMMIT:-}"',
+    }
+    return [
+        f"tasks/pr/land-post does not pass {label} ({needle})"
+        for label, needle in wanted.items()
+        if needle not in text
+    ]
+
+
 def main() -> int:
+    wiring = land_post_problems()
+    if wiring:
+        return fail("; ".join(wiring))
     plan_close = _load_plan_close()
     scripts = scripts_dir(plan_close)
     if scripts is None:
@@ -139,9 +164,8 @@ def main() -> int:
         plan_file = plan_dir / "task_plan.md"
         plan_file.write_text(PLAN, encoding="utf-8")
         (plan_dir / "progress.md").write_text("# Progress\n", encoding="utf-8")
-        # Deliberately stale: a previous run's hash, older than the plan.
-        (plan_dir / ".attestation").write_text("0" * 64 + "\n", encoding="utf-8")
-        os.utime(plan_dir / ".attestation", ns=(1, 1))
+        digest = hashlib.sha256(PLAN.encode()).hexdigest()
+        (plan_dir / ".attestation").write_text(digest + "\n", encoding="utf-8")
 
         first = run_helper(root, scripts)
         if first.returncode != 0:
@@ -152,22 +176,37 @@ def main() -> int:
             return fail(f"phase statuses {got} != {want}", first)
         if "carried forward" not in (first.stdout + first.stderr).lower():
             return fail("the carried-forward phase was not reported", first)
-        snapshot = {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
-
-        second = run_helper(root, scripts)
-        if second.returncode != 0:
-            return fail("plan_close is not idempotent", second)
-        if snapshot != {
-            p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()
-        }:
-            return fail("a second run changed the closed plan", second)
         progress = (plan_dir / "progress.md").read_text(encoding="utf-8")
         if progress.count(MERGE_SHA) != 1:
-            return fail("the landing line was not appended exactly once", second)
-        attested = (plan_dir / ".attestation").read_text(encoding="utf-8").strip()
+            return fail("the landing line was not appended exactly once", first)
+        snapshot = {p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()}
+
+        # Stale-only repair: after the close every phase is complete, so this run takes
+        # changed=False, stale=True and must repair the attestation without touching the plan.
+        attestation = plan_dir / ".attestation"
+        attestation.write_text("0" * 64 + "\n", encoding="utf-8")
+        os.utime(attestation, ns=(1, 1))
+        stale = run_helper(root, scripts)
+        if stale.returncode != 0:
+            return fail("plan_close failed repairing a stale attestation", stale)
         digest = hashlib.sha256(plan_file.read_bytes()).hexdigest()
-        if attested != digest:
-            return fail("the stale attestation was not repaired", second)
+        if attestation.read_text(encoding="utf-8").strip() != digest:
+            return fail("the stale-only attestation was not repaired", stale)
+        after_stale = {
+            p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()
+        }
+        if snapshot["task_plan.md"] != after_stale["task_plan.md"]:
+            return fail("stale repair rewrote the already-closed plan", stale)
+        if snapshot["progress.md"] != after_stale["progress.md"]:
+            return fail("stale repair rewrote progress.md", stale)
+
+        third = run_helper(root, scripts)
+        if third.returncode != 0:
+            return fail("plan_close is not idempotent", third)
+        if after_stale != {
+            p.name: p.read_bytes() for p in plan_dir.iterdir() if p.is_file()
+        }:
+            return fail("a further run changed the closed plan", third)
     say(f"pwf-plan-close: plan_close honors the installed writer at {scripts}")
     return 0
 
