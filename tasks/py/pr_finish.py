@@ -411,7 +411,13 @@ def _stack_evidence(args, repo: str, current: dict):
             f"[U] GraphQL stack query for PR #{args.pr} returned errors; stack is unknown"
         )
         return None
-    pull = ((data.get("data") or {}).get("repository") or {}).get("pullRequest")
+
+    def as_dict(value):
+        return value if isinstance(value, dict) else {}
+
+    pull = as_dict(
+        as_dict(as_dict(data.get("data")).get("repository")).get("pullRequest")
+    )
     if not isinstance(pull, dict):
         say(f"[U] GraphQL pullRequest for PR #{args.pr} is missing; stack is unknown")
         return None
@@ -437,6 +443,11 @@ def check_native_stack(args, repo: str, *, late: bool = False) -> dict:
     reach the irreversible merge on a repo that has stacks.
     """
     current = gh_json(["api", f"repos/{repo}/pulls/{args.pr}"])
+    if not isinstance(current, dict):
+        raise Fail(
+            f"[U] REST pull object for PR #{args.pr} is not a JSON object; refusing to "
+            "finish on unreadable input"
+        )
     evidence = _stack_evidence(args, repo, current)
     if evidence is None and late:
         try:

@@ -637,6 +637,21 @@ def test_native_stack_field_matrix(
         assert "gh stack unstack" in r.stderr
 
 
+def test_native_stack_malformed_bodies_refuse_or_degrade_cleanly(tmp_path):
+    """Nested non-dict GraphQL shapes degrade to unknown ([U] proceed); a non-dict REST
+    pull object refuses with a named Fail instead of AttributeError downstream."""
+    f = make_fx(tmp_path)
+    f.put("stack-gql.json", {"data": ["oops"]})
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0 and merged(f) and "[U]" in r.stdout, r.stderr
+
+    f = make_fx(tmp_path / "second")
+    f.put("premerge.json", ["not", "an", "object"])
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "not a JSON object" in r.stderr
+    assert not merged(f)
+
+
 def test_native_stack_rest_positive_evidence_refuses(tmp_path):
     """Belt-and-braces: a non-null REST `stack` (if GitHub ever exposes one) also refuses,
     even when GraphQL says standalone."""
