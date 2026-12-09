@@ -290,6 +290,8 @@ exclude = ["*"]
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
+"~/.config/opencode/plugins/opencode-picker/package.json" = { main_checkout = true }
+"~/.config/opencode/plugins/opencode-picker/tui.ts" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/starship.toml" = { main_checkout = true }
 "~/.config/zsh/.zshenv" = { source = "~/.zshenv", main_checkout = true, depends = [
