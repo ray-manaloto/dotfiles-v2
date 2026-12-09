@@ -11,7 +11,10 @@ Applies to every agent-authored change in this public repository.
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
-- **Repository auto-merge is enabled** (`allow_auto_merge = true`, flipped 2026-12-08; was `false` under D6).
+- **Repository auto-merge is enabled** (`allow_auto_merge = true`, flipped 2026-12-08 and re-enabled 2026-12-09
+  after an external flip-back; was `false` under D6). The shipkit pin is 0.1.7 (`v0.1.7`, commit `1a9e6221`),
+  whose repo-level preflight warns instead of refusing, so `pr:ship` ships with the capability on while still
+  refusing a PR that already carries a per-PR auto-merge request.
   Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
   exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
   Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time through
@@ -219,7 +222,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
 | Same for managed Claude settings (`env`, `skillOverrides`, `disableBundledSkills`) and, on the live host, `~/.claude/settings.json` and the current shell                                                                                                                                                     | `claude-ship-env` doctor check |
 | No checkout `.venv` on PATH (`python.uv_venv_auto = false`; tasks use `uv run` or `.venv/bin/python`)                                                                                                                                                                                                         | `config-hygiene`               |
 | Claude Code runtime state under `.claude/` (for example `scheduled_tasks.lock`) never fails a check; only `.claude/skills` and `.agents/skills` are forbidden at the repository root                                                                                                                          | `no-repo-skills`               |
-| Repository auto-merge capability is on, but a per-PR request exists only after receipts on the exact head (lead/`pr:finish` only)                                                                                                                                                                          | `pr:ship` preflight (per-PR request; the repo-level check in shipkit 0.1.6 is pending a shipkit bump — see PR finish) |
+| Repository auto-merge capability is on, but a per-PR request exists only after receipts on the exact head (lead/`pr:finish` only)                                                                                                                                                                          | `pr:ship` preflight (shipkit 0.1.7 warns on the repo-level setting, refuses a per-PR request at ship time) |
 | A merged worktree is landed only after its learn review is recorded and nothing unshipped remains                                                                                                                                                                                                             | `pr:land`                      |
 
 Scope telemetry opt-outs to the one command that needs them (for example `DO_NOT_TRACK=1 repowise init`), never globally.

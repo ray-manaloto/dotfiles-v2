@@ -4,9 +4,9 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 3. **Ship**: `~/.local/bin/dotfiles-sanctioned --slot pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, no auto-merge request on the PR yet — repository `allow_auto_merge` is on
-   since 2026-12-08, but shipkit 0.1.6's repo-level preflight still refuses it ("repo allow_auto_merge is on; it
-   would bypass the gates"), so that check must be dropped in shipkit (keeping the per-PR request check) before
-   `pr:ship` works again; until then shipping needs that shipkit bump landed/re-pinned or an owner-terminal ship)
+   since 2026-12-08 (re-enabled 2026-12-09 after an external flip-back); shipkit 0.1.6 refused that setting, but
+   the pinned shipkit 0.1.7 (`v0.1.7`) warns on the repo-level setting instead of refusing, while still refusing a
+   PR that already carries an auto-merge request)
    → local gates → push →
    find or open a draft PR → verify the local Stage 1 receipt for its head → mark ready → wait → bot sweep → verdict.
    Plain docs can pass the push hook without receipts. Promoting a newly opened draft still requires its
@@ -61,7 +61,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
    **Auto-merge (capability on, request lead-only, land still mandatory):** repository `allow_auto_merge` is `true`
-   since 2026-12-08, but that only permits a per-PR request; nothing merges until a request exists and the active
+   since 2026-12-08 (re-enabled 2026-12-09 after an external flip-back; shipkit 0.1.7, pinned here, warns on the
+   repo-level setting instead of refusing), but that only permits a per-PR request; nothing merges until a request exists and the active
    ruleset's three required checks pass (`Lint, Gates, and Tests`, `Bootstrap Convergence`, `Image Build`;
    non-strict, RepositoryRole bypass `always` — see [review and receipts](review-and-receipts.md#decision)).
    The lead requests it only after READY, receipts, the bot sweep and the OpenAI gate pass on the exact head,
