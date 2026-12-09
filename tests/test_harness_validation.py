@@ -7,6 +7,7 @@ against this host) are covered by the doctor checks, not by pytest (verification
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 from typing import Any
 
@@ -305,6 +306,15 @@ def test_claude_advice_and_directory_findings() -> None:
     assert len(warnings) == 1 and "icon" in warnings[0]
 
 
+def test_claude_failure_without_findings_is_not_clean() -> None:
+    errors, warnings, advice, shape = _doctor().claude_validate_sections(
+        _claude(success=False)
+    )
+    assert shape == ""
+    assert (warnings, advice) == ([], [])
+    assert errors == ["validator reported failure with no parsed finding"]
+
+
 def test_claude_malformed_payloads_fail() -> None:
     doctor = _doctor()
     assert "unrecognised" in doctor.claude_validate_sections([])[3]
@@ -356,7 +366,9 @@ def test_marketplace_upstream_debt_demotes_errors() -> None:
     errors, warnings, _ = _doctor()._marketplace_verdict(
         "known",
         _marketplace_payload(errors=2),
-        upstream_debt={"known": "upstream catalog reason"},
+        upstream_debt={
+            "known": ("upstream catalog reason", r"^plugins\[\d+\]\.name: ")
+        },
     )
     assert errors == []
     assert (
@@ -366,9 +378,31 @@ def test_marketplace_upstream_debt_demotes_errors() -> None:
     )
 
 
+def test_marketplace_debt_leaves_unmatched_errors_blocking() -> None:
+    payload = _claude(
+        success=False,
+        manifest={
+            "errors": [
+                {"path": "plugins[1].name", "message": "reserved name"},
+                {"path": "plugins[2].source", "message": "missing source"},
+            ],
+            "warnings": [],
+        },
+    )
+    errors, warnings, _ = _doctor()._marketplace_verdict(
+        "known",
+        payload,
+        upstream_debt={"known": ("upstream reason", r"^plugins\[\d+\]\.name: ")},
+    )
+    assert len(errors) == 1 and "plugins[2].source" in errors[0]
+    assert len(warnings) == 1 and "1 errors" in warnings[0]
+
+
 def test_marketplace_stale_debt_entry_warns() -> None:
     errors, warnings, _ = _doctor()._marketplace_verdict(
-        "known", _marketplace_payload(), upstream_debt={"known": "upstream reason"}
+        "known",
+        _marketplace_payload(),
+        upstream_debt={"known": ("upstream reason", r"^plugins")},
     )
     assert errors == []
     assert len(warnings) == 1 and "stale upstream-debt entry" in warnings[0]
@@ -378,7 +412,7 @@ def test_marketplace_errors_fail_and_are_capped() -> None:
     errors, _, _ = _doctor()._marketplace_verdict(
         "third-party",
         _marketplace_payload(errors=5),
-        upstream_debt={"known": "other"},
+        upstream_debt={"known": ("other", r"^plugins")},
     )
     assert len(errors) == 4  # three named errors plus the remainder line
     assert "+2 more errors" in errors[-1]
@@ -441,3 +475,51 @@ def test_canary_facts_only_reads_the_fixture_tree(
     assert doctor._canary_facts(tree, "missing.json") == (True, None)
     monkeypatch.delenv("DOTFILES_DOCTOR_CANARY")
     assert doctor._canary_facts(tree, "facts.json") == (False, None)
+
+
+# --- manifest shape guards ---
+
+
+def _manifest_repo(tmp_path: Path, payload: Any) -> Path:
+    assets = tmp_path / "unix/home/.config/mise/assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    (assets / "reviewer-plugins.json").write_text(json.dumps(payload), encoding="utf-8")
+    return tmp_path
+
+
+def _no_live_env(monkeypatch: Any) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+
+
+def test_agy_check_rejects_malformed_manifest(tmp_path: Path, monkeypatch: Any) -> None:
+    _no_live_env(monkeypatch)
+    doctor = _doctor()
+    errors, _, _ = doctor.check_agy_plugin_validate(
+        _manifest_repo(tmp_path, ["not", "an", "object"]), which=lambda _: None
+    )
+    assert "not an object" in errors[0]
+    errors, _, _ = doctor.check_agy_plugin_validate(
+        _manifest_repo(tmp_path, {"agy": ["x"]}), which=lambda _: None
+    )
+    assert "no agy plugins declared" in errors[0]
+    errors, _, _ = doctor.check_agy_plugin_validate(
+        _manifest_repo(tmp_path, {"agy": {"plugins": []}}), which=lambda _: None
+    )
+    assert "agy.plugins is not an object" in errors[0]
+
+
+def test_claude_check_rejects_malformed_manifest(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _no_live_env(monkeypatch)
+    doctor = _doctor()
+    errors, _, _ = doctor.check_claude_marketplace_validate(
+        _manifest_repo(tmp_path, {"claude": {"marketplaces": []}}),
+        which=lambda _: None,
+    )
+    assert "claude.marketplaces is not an object" in errors[0]
+    errors, _, _ = doctor.check_claude_marketplace_validate(
+        _manifest_repo(tmp_path, {"claude": "x"}), which=lambda _: None
+    )
+    assert "no Claude marketplaces declared" in errors[0]

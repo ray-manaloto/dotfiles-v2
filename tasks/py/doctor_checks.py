@@ -8495,11 +8495,15 @@ CODEX_DOCTOR_ADVISORY_CHECKS = {
     "mcp.config": "optional node_repl env vars are set only inside a Codex session",
 }
 # Third-party marketplace catalogs whose validator errors are upstream debt this repo cannot
-# fix: each is WARN while present and reported stale once the validator comes back clean.
-MARKETPLACE_VALIDATION_UPSTREAM_DEBT = {
+# fix: (reason, pattern every demoted error message must match). Only matching errors are
+# demoted, so a new manifest error from the same catalog still fails. An entry that demotes
+# nothing is reported stale once the validator comes back clean.
+MARKETPLACE_VALIDATION_UPSTREAM_DEBT: Mapping[str, tuple[str, str]] = {
     "claude-community": (
         "anthropics/claude-plugins-community lists plugins named claude-*, "
-        "which the validator reserves"
+        "which the validator reserves",
+        r"^plugins\[\d+\]\.name: Plugin name .*"
+        r"(?:is reserved|reads as one of Anthropic's own)",
     ),
 }
 _CODEX_ROLLOUT_MISMATCH = re.compile("mismatch|missing|duplicate|malformed")
@@ -8765,7 +8769,6 @@ def check_agy_plugin_validate(
                 repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
             ).read_text(encoding="utf-8")
         )
-        declared = sorted((manifest.get("agy") or {}).get("plugins") or {})
     except (OSError, ValueError) as exc:  # fmt: skip
         return (
             [
@@ -8775,6 +8778,17 @@ def check_agy_plugin_validate(
             [],
             "",
         )
+    if not isinstance(manifest, dict):
+        return ["agy-plugin-validate: reviewer-plugins.json is not an object"], [], ""
+    agy = manifest.get("agy")
+    plugins = agy.get("plugins") if isinstance(agy, dict) else None
+    if plugins is not None and not isinstance(plugins, dict):
+        return (
+            ["agy-plugin-validate: reviewer-plugins.json agy.plugins is not an object"],
+            [],
+            "",
+        )
+    declared = sorted(plugins or {})
     if not declared:
         return ["agy-plugin-validate: no agy plugins declared"], [], ""
     canary, facts = _canary_facts(repo_root, "agy.json")
@@ -8908,6 +8922,9 @@ def claude_validate_sections(
                 finding.get("blocking") is True or finding.get("severity") == "error"
             )
             (errors if blocking else warnings).append(text)
+    if payload["success"] is False and not (errors or warnings or advice):
+        # Never report a failed validator as clean just because it named nothing.
+        errors.append("validator reported failure with no parsed finding")
     return errors, warnings, advice, ""
 
 
@@ -8915,26 +8932,30 @@ def _marketplace_verdict(
     name: str,
     payload: Any,
     *,
-    upstream_debt: Mapping[str, str] = MARKETPLACE_VALIDATION_UPSTREAM_DEBT,
+    upstream_debt: Mapping[str, tuple[str, str]] = MARKETPLACE_VALIDATION_UPSTREAM_DEBT,
 ) -> tuple[list[str], list[str], str]:
     """(errors, warnings, ok message) for one marketplace, with recorded upstream debt.
 
-    Errors fail (unless recorded as upstream debt); warnings and advice are summarized into
-    one WARN line so a chatty third-party catalog cannot flood doctor output.
+    Errors fail unless they match the recorded upstream-debt pattern; warnings and advice are
+    summarized into one WARN line so a chatty third-party catalog cannot flood doctor output.
     """
     label = f"claude-marketplace-validate: {name}"
     errors, warnings, advice, shape = claude_validate_sections(payload)
     if shape:
         return [f"{label}: {shape}"], [], ""
     notes: list[str] = []
-    reason = upstream_debt.get(name)
-    if reason and errors:
-        notes.append(f"upstream debt ({reason}): {len(errors)} errors")
-        errors = []
-    elif reason:
-        notes.append(
-            f"stale upstream-debt entry ({reason}): the validator is clean now"
-        )
+    debt = upstream_debt.get(name)
+    if debt:
+        reason, pattern = debt
+        matcher = re.compile(pattern)
+        demoted = [error for error in errors if matcher.search(error)]
+        errors = [error for error in errors if not matcher.search(error)]
+        if demoted:
+            notes.append(f"upstream debt ({reason}): {len(demoted)} errors")
+        elif not errors:
+            notes.append(
+                f"stale upstream-debt entry ({reason}): the validator is clean now"
+            )
     if warnings:
         notes.append(f"{len(warnings)} warnings, first: {warnings[0]}")
     if advice:
@@ -8963,7 +8984,6 @@ def check_claude_marketplace_validate(
                 repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
             ).read_text(encoding="utf-8")
         )
-        declared = sorted((manifest.get("claude") or {}).get("marketplaces") or {})
     except (OSError, ValueError) as exc:  # fmt: skip
         return (
             [
@@ -8973,6 +8993,24 @@ def check_claude_marketplace_validate(
             [],
             "",
         )
+    if not isinstance(manifest, dict):
+        return (
+            ["claude-marketplace-validate: reviewer-plugins.json is not an object"],
+            [],
+            "",
+        )
+    claude = manifest.get("claude")
+    marketplaces = claude.get("marketplaces") if isinstance(claude, dict) else None
+    if marketplaces is not None and not isinstance(marketplaces, dict):
+        return (
+            [
+                "claude-marketplace-validate: reviewer-plugins.json "
+                "claude.marketplaces is not an object"
+            ],
+            [],
+            "",
+        )
+    declared = sorted(marketplaces or {})
     if not declared:
         return ["claude-marketplace-validate: no Claude marketplaces declared"], [], ""
     canary, facts = _canary_facts(repo_root, "claude.json")
