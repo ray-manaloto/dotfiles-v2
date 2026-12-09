@@ -55,6 +55,21 @@ target = "~/.config/herdr-app/mods/disk-stats"
 mode = "copy"
 exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
 
+# Adopted from the live ~/.config/herdr-app/mods copies (docs/herdr-phase-dashboard.md):
+# these managed trees are now the source of truth rendered to the live mod dirs.
+# gpui-kit.d.ts/jsconfig.json stay excluded: `herdr-app check` regenerates them there.
+[dotfile_groups.herdr-pr-flow]
+root = ".config/herdr-app/mods/pr-flow"
+target = "~/.config/herdr-app/mods/pr-flow"
+mode = "copy"
+exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
+
+[dotfile_groups.herdr-usage-limits]
+root = ".config/herdr-app/mods/usage-limits"
+target = "~/.config/herdr-app/mods/usage-limits"
+mode = "copy"
+exclude = ["gpui-kit.d.ts", "jsconfig.json", ".DS_Store"]
+
 # Background services are declared here, never hand-written (see docs/mise-services.md).
 # Apply on the Mac host with `mise run host:services`; the VM applies them through vm:up's bootstrap.
 [bootstrap.services.mise-history]

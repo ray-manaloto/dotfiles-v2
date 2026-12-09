@@ -1,0 +1,35 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "PR / Issue Flow",
+      "command": "tab.new",
+      "args": {
+        "name": "pr flow",
+        "mod": "pr-flow"
+      },
+      "words": "pr issue ticket workflow phase dashboard checklist board"
+    },
+    {
+      "title": "PR Flow: refresh",
+      "command": "pr-flow.refresh",
+      "words": "pr flow refresh snapshot board tickets"
+    },
+    {
+      "title": "PR Flow: pause",
+      "command": "pr-flow.pause",
+      "words": "pr flow pause resume polling"
+    },
+    {
+      "title": "PR Flow: active only",
+      "command": "pr-flow.active_only",
+      "words": "pr flow active only filter board"
+    },
+    {
+      "title": "PR Flow: metrics",
+      "command": "pr-flow.metrics",
+      "words": "pr flow metrics rate sparkline counts"
+    }
+  ]
+}

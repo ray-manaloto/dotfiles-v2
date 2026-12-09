@@ -1,0 +1,334 @@
+#!/usr/bin/env node
+// Dynamic verification for the pr-flow mod: builds a real fixture git repo
+// (a worktree plus a .planning checklist), runs the SAME snapshot shell the
+// mod runs, and asserts the sections the parser depends on. Then checks the
+// render contract via `herdr-app check`, and the two interaction rules that
+// silently broke an earlier mod (captured render cx, missing stable ids).
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import {
+  buildSnapshotScript,
+  loadViewState,
+  normalizeViewState,
+  saveViewState,
+  VIEW_STATE_KEY,
+} from "./snapshot.js";
+
+const dir = dirname(fileURLToPath(import.meta.url));
+const source = readFileSync(join(dir, "main.js"), "utf8");
+const snapshotSource = readFileSync(join(dir, "snapshot.js"), "utf8");
+// Managed-copy hygiene: repo paths are home()-relative, never a literal
+// home path (config-hygiene / private-paths gates scan for these).
+if (source.includes("/Us" + "ers/") || snapshotSource.includes("/Us" + "ers/")) {
+  console.error("FAIL: literal home path in managed pr-flow sources");
+  process.exit(1);
+}
+let failed = false;
+const fail = (message) => {
+  console.error("FAIL: " + message);
+  failed = true;
+};
+
+// Interaction rules: handlers use their own cx; every click target has an id.
+source.split("\n").forEach((line, index) => {
+  if (/\.on_click\(\(\)\s*=>/.test(line))
+    fail(`main.js:${index + 1}: on_click captures no cx (must be (event, cx) =>)`);
+  if (/\.on_click\(\s*\(?[a-zA-Z_]*\)?\s*=>/.test(line) && !/\([^)]*,[^)]*\)\s*=>/.test(line)) {
+    fail(`main.js:${index + 1}: on_click arrow takes fewer than 2 parameters`);
+  }
+  if (/\.on_click\(/.test(line)) {
+    const nearby = source
+      .split("\n")
+      .slice(Math.max(0, index - 30), index + 1)
+      .join("\n");
+    if (!/\.id\(/.test(nearby)) fail(`main.js:${index + 1}: on_click element has no nearby .id()`);
+  }
+});
+
+// --- B1: persisted view-state helpers, exercised for real against a fake
+// storage (snapshot.js has no herdr imports, so these run under plain node).
+{
+  const TAB_IDS = ["board", "detail", "metrics", "activity"];
+  const makeStorage = () => {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      map,
+    };
+  };
+  const storage = makeStorage();
+  if (!VIEW_STATE_KEY.startsWith("pr-flow"))
+    fail(`VIEW_STATE_KEY not namespaced per mod: ${VIEW_STATE_KEY}`);
+  if (
+    !saveViewState(
+      storage,
+      { tab: "metrics", selected: "wt:/x", userPaused: true, activeOnly: true, junk: 1 },
+      TAB_IDS,
+    )
+  ) {
+    fail("B1: saveViewState returned false against a working storage");
+  }
+  const raw = storage.map.get(VIEW_STATE_KEY) ?? "";
+  if (raw.includes("junk")) fail("B1: unknown keys leaked into the persisted view state");
+  const roundTrip = loadViewState(storage, TAB_IDS);
+  if (
+    JSON.stringify(roundTrip) !==
+    JSON.stringify({ tab: "metrics", selected: "wt:/x", userPaused: true, activeOnly: true })
+  ) {
+    fail(`B1: round-trip mismatch: ${JSON.stringify(roundTrip)}`);
+  }
+  const bad = normalizeViewState(
+    { tab: "nope", selected: 42, userPaused: "yes", activeOnly: 1 },
+    TAB_IDS,
+  );
+  if (
+    JSON.stringify(bad) !==
+    JSON.stringify({ tab: "board", selected: null, userPaused: false, activeOnly: false })
+  ) {
+    fail(`B1: invalid values not sanitized to defaults: ${JSON.stringify(bad)}`);
+  }
+  if (normalizeViewState(null, TAB_IDS) !== null) fail("B1: normalizeViewState(null) must be null");
+  if (normalizeViewState([], TAB_IDS) !== null) fail("B1: normalizeViewState([]) must be null");
+  const corrupt = makeStorage();
+  corrupt.setItem(VIEW_STATE_KEY, "not-json{");
+  if (loadViewState(corrupt, TAB_IDS) !== null) fail("B1: corrupt JSON must load as null");
+  if (loadViewState(null, TAB_IDS) !== null) fail("B1: null storage must load as null");
+  if (saveViewState(null, { tab: "board" }, TAB_IDS) !== false)
+    fail("B1: null storage must save as false");
+  const throwing = {
+    getItem() {
+      throw new Error("denied");
+    },
+    setItem() {
+      throw new Error("denied");
+    },
+  };
+  if (loadViewState(throwing, TAB_IDS) !== null) fail("B1: throwing getItem must load as null");
+  if (saveViewState(throwing, { tab: "board" }, TAB_IDS) !== false)
+    fail("B1: throwing setItem must save as false");
+  if (!/loadViewState\(\s*viewStorage\(\),\s*VIEW_TAB_IDS\)/.test(source))
+    fail("B1: init does not restore via loadViewState(viewStorage(), ...)");
+  if (!/saveViewState\(\s*viewStorage\(\),/.test(source))
+    fail("B1: persistView does not save via saveViewState(viewStorage(), ...)");
+  if (!failed) console.log("B1 persistence helpers: passed");
+}
+
+// --- B10: palette entries in mod.json (mod commands take no args; they are
+// delivered to a shown copy's nextCommand()).
+{
+  const modJson = JSON.parse(readFileSync(join(dir, "mod.json"), "utf8"));
+  const byTitle = new Map((modJson.palette ?? []).map((entry) => [entry.title, entry]));
+  const expected = [
+    ["PR Flow: refresh", "pr-flow.refresh"],
+    ["PR Flow: pause", "pr-flow.pause"],
+    ["PR Flow: active only", "pr-flow.active_only"],
+    ["PR Flow: metrics", "pr-flow.metrics"],
+  ];
+  for (const [title, command] of expected) {
+    const entry = byTitle.get(title);
+    if (!entry) {
+      fail(`B10: palette entry missing: ${title}`);
+      continue;
+    }
+    if (entry.command !== command)
+      fail(`B10: ${title} command is ${entry.command}, want ${command}`);
+    if (entry.args !== undefined) fail(`B10: ${title} mod command must carry no args`);
+  }
+  const opener = byTitle.get("PR / Issue Flow");
+  if (!opener || opener.command !== "tab.new" || opener.args?.mod !== "pr-flow") {
+    fail("B10: the original open entry (tab.new {mod: pr-flow}) must be preserved");
+  }
+  if (!failed) console.log("B10 palette entries: passed");
+}
+
+// --- Focusable handshake: mod.json declares "focusable": true, so the mod
+// must create a focus handle in init, focus it on the "focus" command, track
+// it on the root element, and handle keys (j/k, Enter, 1-4, r, p, Esc via
+// pane.go). AGENTS.md:1128-1131; gpui-kit.d.ts:365, 771, 1067, 22898-22901.
+{
+  const modJson = JSON.parse(readFileSync(join(dir, "mod.json"), "utf8"));
+  if (modJson.focusable !== true)
+    fail('focusable: mod.json must keep "focusable": true for the handshake pins below');
+  const pin = (needle, message) => {
+    if (!source.includes(needle)) fail(message);
+  };
+  pin(
+    "this.handle = cx.focus_handle();",
+    "focusable: init does not create the focus handle via cx.focus_handle()",
+  );
+  pin('case "focus":', 'focusable: handleCommand has no case "focus"');
+  pin("this.handle?.focus();", "focusable: focus command does not call handle.focus()");
+  pin(".track_focus(this.handle)", "focusable: root element does not track_focus(this.handle)");
+  pin(
+    ".on_key_down((event, cx) => this.handleKey(event, cx))",
+    "focusable: root element has no on_key_down -> handleKey",
+  );
+  pin(
+    'if (key === "j" || key === "k")',
+    "focusable: handleKey does not handle j/k selection movement",
+  );
+  pin('if (key === "enter")', "focusable: handleKey does not handle Enter (open detail)");
+  pin(
+    '["1", "2", "3", "4"].includes(key)',
+    "focusable: handleKey does not handle 1-4 tab switching",
+  );
+  pin('if (key === "r")', "focusable: handleKey does not handle r (refresh)");
+  pin('if (key === "p")', "focusable: handleKey does not handle p (pause)");
+  pin('if (key === "escape")', "focusable: handleKey does not handle Esc (leave)");
+  pin('run("pane.go", { direction: "left" })', "focusable: Esc does not leave via pane.go");
+  pin(
+    'line.startsWith("| ") ? line.slice(2) : line',
+    'snapshot prefix: parsePlans does not strip the "| " plan-content prefix',
+  );
+  if (!failed) console.log("focusable handshake pins: passed");
+}
+
+// --- B2/B6/B8 + command plumbing and the dead-field removal: render-only
+// behavior, asserted here as static pins on main.js (herdr-app check below
+// validates the APIs themselves load).
+{
+  const pin = (needle, message) => {
+    if (!source.includes(needle)) fail(message);
+  };
+  const count = (needle) => source.split(needle).length - 1;
+  if (!/import \{[^}]*\brun\b[^}]*\} from "herdr"/.test(source))
+    fail('B2: run is not imported from "herdr"');
+  if (!/import \{[^}]*\bnextCommand\b[^}]*\} from "herdr"/.test(source))
+    fail('B10: nextCommand is not imported from "herdr"');
+  pin(
+    'run("terminal.open", { folder: ticket.path, place: "right" })',
+    'B2: terminal.open call with {folder: ticket.path, place: "right"} missing',
+  );
+  if (!source.includes("cx.stop_propagation()"))
+    fail("B2: open affordance does not stop propagation to the card select");
+  pin('.transition("width", { duration: 250 })', "B6: width transition policy missing");
+  if (count('.transition("width", { duration: 250 })') < 2)
+    fail("B6: width transition must cover the progress fills (bar helper and metrics)");
+  if (!/when\(this\.busy[\s\S]{0,200}?\.frames\(SPINNER_FRAMES, 90\)/.test(source))
+    fail("B6: header spinner (frames while busy) missing");
+  pin(
+    '.loop("opacity", { from: 1, to: 0.45, period: 1200 })',
+    "B6: Active-header opacity pulse missing",
+  );
+  if (count(".tooltip(ticket.path)") < 2)
+    fail("B8: tooltip on truncated ticket paths missing (card and detail)");
+  if (count(".tooltip(ticket.currentPhase)") < 2)
+    fail("B8: tooltip on current-phase labels missing (with-bar and zero-total branches)");
+  if (!source.includes("await nextCommand()")) fail("B10: no nextCommand() listener loop");
+  for (const cmd of ["refresh", "pause", "active_only", "metrics"]) {
+    if (!source.includes(`case "${cmd}":`)) fail(`B10: handleCommand has no case "${cmd}"`);
+  }
+  if (
+    !/this\.activeOnly \? tickets\.filter\(\(ticket\) => ticket\.group === "active"\)/.test(source)
+  ) {
+    fail("B10: boardView does not honor the activeOnly filter");
+  }
+  if (/this\.layout/.test(source))
+    fail("dead field: this.layout is assigned but nothing reads it; remove it");
+  const execCalls = source.match(/exec\(/g) ?? [];
+  if (execCalls.length !== 1)
+    fail(`snapshot batching: expected exactly ONE exec per refresh, found ${execCalls.length}`);
+  if (!failed)
+    console.log("B2/B6/B8/B10 static pins: passed (render-only behavior pinned statically)");
+}
+if (!failed) console.log("dead-layout scan: passed (no this.layout remains)");
+
+// Dynamic run against a fixture repository.
+const fixture = mkdtempSync(join(tmpdir(), "pr-flow-"));
+try {
+  const repo = join(fixture, "repo");
+  mkdirSync(repo);
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: repo, stdio: "pipe", encoding: "utf8" });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "README.md"), "# fixture\n");
+  git("-c", "user.email=t@example.com", "-c", "user.name=T", "add", "README.md");
+  git("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init");
+  git("worktree", "add", "-q", join(fixture, "wt-feat"), "-b", "feat/example-thing");
+
+  const planDir = join(repo, ".planning", "2026-01-01-example-thing");
+  mkdirSync(planDir, { recursive: true });
+  writeFileSync(
+    join(planDir, "task_plan.md"),
+    `# Task Plan: example
+
+## Current Phase
+Phase 2
+
+## Phases
+
+### Phase 1: Setup
+- [x] one
+- **Status:** complete
+
+### Phase 2: Build
+- [x] two
+- [ ] three
+- **Status:** in_progress
+
+##LOG
+forged-log-line
+`,
+  );
+
+  const script = buildSnapshotScript([{ id: "FIX", name: "fixture", path: repo }]);
+  const out = execFileSync("sh", ["-c", script], { encoding: "utf8", timeout: 30000 });
+  const sections = {};
+  let key = null;
+  for (const line of out.split("\n")) {
+    const head = line.match(/^##([A-Z_]+)$/);
+    if (head) {
+      key = head[1];
+      sections[key] = [];
+    } else if (key) sections[key].push(line);
+  }
+  for (const k of Object.keys(sections)) sections[k] = sections[k].join("\n").trim();
+
+  const realRepo = realpathSync(repo); // macOS /var is a symlink; git prints resolved paths
+  if (!sections.WT_FIX?.includes("worktree " + realRepo)) fail("WT_FIX missing the main worktree");
+  if (!sections.WT_FIX?.includes("feat/example-thing"))
+    fail("WT_FIX missing the linked worktree branch");
+  if (!sections.PLAN_FIX?.includes("@@ " + join(planDir, "task_plan.md")))
+    fail("PLAN_FIX missing the plan marker");
+  if (!sections.PLAN_FIX?.includes("### Phase 2: Build")) fail("PLAN_FIX missing phase text");
+  if (!sections.LOG?.includes("init")) fail("LOG missing the commit line");
+  // A plan line exactly "##LOG" must not reset the LOG section: snapshot.js
+  // prefixes every plan-content line with "| ", so the forged header stays
+  // plan content and the real git log above it survives intact.
+  if (sections.LOG?.includes("forged-log-line"))
+    fail('LOG forged by plan text: a "##LOG" line in the plan reset/polluted the LOG section');
+  if (!sections.PLAN_FIX?.includes("| ##LOG"))
+    fail('PLAN_FIX missing the prefixed forged header ("| ##LOG")');
+  if (!sections.PLAN_FIX?.includes("| forged-log-line"))
+    fail("PLAN_FIX missing the prefixed line after the forged header");
+} catch (error) {
+  fail(`fixture snapshot threw: ${error.stdout ?? ""} ${error.stderr ?? error}`);
+} finally {
+  rmSync(fixture, { recursive: true, force: true });
+}
+
+// `herdr-app check` GENERATES gpui-kit.d.ts + jsconfig.json into the mod
+// dir, so it must run against a scratch copy (~/dev/tmp via os.tmpdir()),
+// never the managed repo dir and never the live ~/.config copy.
+const scratch = mkdtempSync(join(tmpdir(), "pr-flow-check-"));
+try {
+  cpSync(dir, scratch, { recursive: true });
+  execFileSync("herdr-app", ["check", scratch], { stdio: "pipe" });
+  console.log("herdr-app check (scratch copy): passed");
+} catch (error) {
+  console.error(String(error.stdout ?? "") + String(error.stderr ?? ""));
+  failed = true;
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
+}
+
+if (failed) {
+  console.error("pr-flow selftest: FAILED");
+  process.exit(1);
+}
+console.log("pr-flow selftest: OK");
