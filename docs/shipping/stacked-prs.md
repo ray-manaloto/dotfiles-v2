@@ -6,9 +6,11 @@
   `0.3.0` in the user-global layer (`unix/home/.config/mise/config.toml`,
   `github:github/gh-stack` with a postinstall that links it into `gh`).
   `command -v gh-stack` resolves to the mise install, `gh extension list`
-  shows `gh stack github/gh-stack v0.3.0`, and doctor check `gh-extensions`
-  proves the link stays pinned at the mise version. No project-local install
-  is needed; a machine following this repo's mise config gets it.
+  shows `gh stack github/gh-stack v0.3.0`, and on macOS doctor check
+  `gh-extensions` proves the link stays pinned at the mise version (that
+  check is `os = "macos"` only, so Linux containers are not doctor-verified).
+  No project-local install is needed; a machine following this repo's mise
+  config gets it.
 - The agent-facing procedure is the `stacked-prs` skill
   (`unix/home/.agents/skills/stacked-prs/SKILL.md`). This page is the
   canonical workflow; keep the two in step when either changes.
@@ -51,8 +53,8 @@ against a real GitHub remote, never faked locally.
   `~/.local/bin/dotfiles-sanctioned pr:ship --base wt/<parent>` from the
   upper branch; its receipt preflight counts only commits beyond that
   parent. Regular pull-request CI runs on both `main` and stack bases with
-  read-only permissions. A real example already in flight: PR #639 bases on
-  `wt/freshness-gate`.
+  read-only permissions. A real example as of 2026-12-09: PR #639 bases on
+  `wt/freshness-gate` (point-in-time state; re-check before citing it).
 - **Native linked stacks (`gh stack submit`).** `gh stack submit --auto`
   pushes all layers atomically and opens one PR per layer, linked as a
   Stack on GitHub (new PRs are drafts; add `--open` for ready-for-review).
@@ -74,7 +76,12 @@ against a real GitHub remote, never faked locally.
   stops on conflict (exit 3): resolve, `git add`, `gh stack rebase
   --continue`; `--abort` restores every branch.
 - `gh stack sync` fetches, reconciles and re-pushes a published stack
-  (it never opens PRs; `submit` does that).
+  (it never opens PRs; `submit` does that). Caveat: the pre-push
+  `review-receipts` guard refuses any `gh stack push`/`submit` that does
+  not create or fast-forward a matching `wt/*` ref, and requires a Stage 1
+  receipt for every pushed head — so rewriting a published stack through
+  `sync`/`push` is refused here; use the merge-the-published-parent flow
+  above instead.
 - Rebase rewrites shas, so any receipt bound to a layer's sha needs a fresh
   review round afterwards. Mutation locks cover `gh stack` processes only,
   not git, editors or agents: keep every worktree that owns a stack branch
@@ -97,10 +104,12 @@ against a real GitHub remote, never faked locally.
   upper merge, fast-forward the parent, review and verify its new head,
   then ship it before finishing into main. Main-targeting PRs use the
   regular `pr:land` path.
-- `gh stack merge` (native stacks only) merges all layers up to the chosen
-  PR in one all-or-nothing call; it is a lead/owner operation for the same
-  reason as `pr:finish`, never a task-agent shortcut around per-layer
-  receipts.
+- `gh stack merge` exists upstream (native stacks only; one all-or-nothing
+  call), but it is **not a sanctioned merge path in this repo**: it would
+  bypass `pr:finish`'s expected-head/base, CI-job, learn-receipt and
+  per-layer receipt checks. Do not use it here, by lead or task agent
+  alike; for a native stack, unstack with the owner first (above), re-ship
+  standalone PRs, then finish each layer with `pr:finish`.
 - Serialize PR retargeting with finish. GitHub's single-PR merge checks the
   expected head atomically. Finish also re-reads the base immediately
   before the request, but GitHub offers no atomic expected-base condition.
