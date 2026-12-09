@@ -66,6 +66,17 @@ export function createRecentsStore(opts: {
   const now = opts.now ?? Date.now;
   let cache: RecentsFile | undefined;
   let counter = 0;
+  // Serializes record()'s read-modify-write: without it, two concurrent
+  // records load the same base and the second save drops the first entry.
+  let tail: Promise<void> = Promise.resolve();
+  const withLock = <T>(run: () => Promise<T>): Promise<T> => {
+    const result = tail.then(run);
+    tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
 
   const load = async (): Promise<RecentsFile> => {
     if (cache) return cache;
@@ -98,13 +109,15 @@ export function createRecentsStore(opts: {
         ),
       );
     },
-    async record(providerId, id) {
-      const file = await load();
-      const existing = file.providers[providerId] ?? [];
-      const previous = existing.find((entry) => entry.id === id);
-      const entry: RecentEntry = { id, atMs: now(), count: (previous?.count ?? 0) + 1 };
-      const next = [entry, ...existing.filter((item) => item.id !== id)].slice(0, limit);
-      await save({ version: 1, providers: { ...file.providers, [providerId]: next } });
+    record(providerId, id) {
+      return withLock(async () => {
+        const file = await load();
+        const existing = file.providers[providerId] ?? [];
+        const previous = existing.find((entry) => entry.id === id);
+        const entry: RecentEntry = { id, atMs: now(), count: (previous?.count ?? 0) + 1 };
+        const next = [entry, ...existing.filter((item) => item.id !== id)].slice(0, limit);
+        await save({ version: 1, providers: { ...file.providers, [providerId]: next } });
+      });
     },
   };
 }

@@ -62,6 +62,22 @@ describe("createRecentsStore", () => {
     assert.deepEqual(await store.list("models"), ["c", "a"]);
   });
 
+  it("serializes concurrent records so neither update is lost", async () => {
+    const fs = memoryFs();
+    const store = createRecentsStore({ path: "/state/recents.json", fs });
+    // Without the read-modify-write lock both records load the same base and
+    // the second save drops the first entry (both ids must survive).
+    await Promise.all([
+      store.record("models", "a"),
+      store.record("models", "b"),
+      store.record("models", "c"),
+    ]);
+    const ids = await store.list("models");
+    assert.deepEqual([...ids].sort(), ["a", "b", "c"]);
+    const persisted = JSON.parse(fs.files.get("/state/recents.json")!);
+    assert.equal(persisted.providers.models.length, 3);
+  });
+
   it("writes atomically: sibling temp file, then rename over the target", async () => {
     const fs = memoryFs();
     const store = createRecentsStore({ path: "/state/recents.json", fs });
