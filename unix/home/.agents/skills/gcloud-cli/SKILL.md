@@ -14,7 +14,7 @@ Cross-harness guide for the `mise`-pinned Google infrastructure CLIs (`http:gclo
 
 ## Safety & Flag Discovery Rules
 
-- **Verify commands before invoking:** Never guess flags or subcommands; inspect `gcloud <group> <command> --help` (or `firebase <cmd> --help`, `cloud-sql-proxy --help`) first.
+- **Upstream `gcloud` validation rules:** Follow the upstream `gcloud` skill in `google/skills` (`skills/cloud/gcloud/SKILL.md`; plugin copy at `plugins/cloud/google-cloud-developer/skills/gcloud/SKILL.md`) for leaf-level syntax validation — run `gcloud help <leaf_command>` before proposing flags — and for its data-reduction rules; this skill does not restate them. Inspect `firebase <cmd> --help` and `cloud-sql-proxy --help` the same way for those CLIs.
 - **Explicit scope where supported:** Pass `--project="$PROJECT"` for project-scoped commands, pass `--region` for regional resources or `--zone` for zonal resources (omit location flags on global commands such as `gcloud projects describe`), pass `--quiet` for non-interactive runs, and bound list output with `--limit`, `--filter`, or `--format=json` so context stays small.
 - **Keyless identity only (never create SA JSON keys):** Authenticate with `gcloud auth login` + ADC (`mise run offload:gcp:auth`) and act via `--impersonate-service-account=offload-burst@<project>.iam.gserviceaccount.com`.
 - **Budget & network invariants for `dotfiles-v2-burst`:**
