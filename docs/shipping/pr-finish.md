@@ -130,7 +130,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    what it applied; a `source_missing` entry only warns, because apply cannot fix it. It acts only when the main checkout is on
    `main` and `~/.config/mise` resolves into it (the `pre-dotfiles` guard refuses worktree dotfiles).
    Before any of those steps, `land-post` runs `tasks/py/plan_close.py`, which marks the landed `PLAN_ID`'s open phases `complete` through the
-   planning-with-files `phase-status.sh` (re-attesting) and appends a `Landed: PR #N merged <sha>` line to `progress.md`; shipkit copies the plan into
+   planning-with-files `phase-status.sh` (ticking the unchecked checklist items it reports, and re-attesting) and appends a `Landed: PR #N merged <sha>` line to `progress.md`; shipkit copies the plan into
    main only after the hook, so it closes the worktree's plan. A phase with a `Carried forward:` line stays open and is reported; a missing or invalid `PLAN_ID` closes nothing and warns. shipkit 0.1.1 reports a
    failing `land-post` hook as a warning and exits 0 (verified against `shipkit pr land` in `tests/test_pr_land.py`), so
    `tasks/pr/land` re-runs the same helper read-only (`--check`) after shipkit returns and exits 1 with an ERROR while entries

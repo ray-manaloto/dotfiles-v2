@@ -11,6 +11,9 @@ Rules:
   `task_plan.md` under main or any worktree fails closed and touches nothing.
 - Only `### Phase N` blocks of that one plan change, through the planning-with-files own
   `phase-status.sh` (the sanctioned writer), then `attest-plan.sh` when the plan was attested.
+  Since planning-with-files 3.30 the writer refuses to complete a phase that still has an
+  unchecked checklist item (naming the line on stderr); a landed plan is closed, so that one
+  reported item is ticked and the writer retried.
 - A phase that carries a `Carried forward:` line (for example a live deploy that is not done) is
   left as it is and reported.
 - Idempotent: a closed plan is not rewritten, and the landing line is appended once.
@@ -36,7 +39,8 @@ PHASE = re.compile(r"^### Phase (\d+)\b")
 HEADING = re.compile(r"^#{1,2} ")
 STATUS = re.compile(r"\*\*Status:\*\*\s*(\S+)")
 CARRIED = re.compile(r"carried[ -]forward:", re.IGNORECASE)
-OPEN_ITEM = re.compile(r"^(\s*)- \[ \]")
+OPEN_LINE = re.compile(r"unchecked checklist item at line (\d+)")
+OPEN_BOX = re.compile(r"\[ \]")
 
 
 def find_scripts(home: Path) -> Path:
@@ -109,7 +113,10 @@ def parse_phases(text: str) -> list:
     return [(p["n"], p["status"], p["carried"]) for p in phases]
 
 
-def run_script(script: Path, root: Path, plan_id: str, *args: str) -> None:
+def run_script_status(
+    script: Path, root: Path, plan_id: str, *args: str
+) -> tuple[int, str]:
+    """Run one planning-with-files script; return (rc, detail) without raising."""
     env = {k: v for k, v in os.environ.items() if k not in ("PLAN_ID", "PWF_PLAN_ROOT")}
     env.update(PLAN_ID=plan_id, PWF_PLAN_ROOT=str(root))
     proc = subprocess.run(
@@ -121,36 +128,49 @@ def run_script(script: Path, root: Path, plan_id: str, *args: str) -> None:
         check=False,
         stdin=subprocess.DEVNULL,
     )
-    if proc.returncode:
-        detail = (proc.stderr or proc.stdout).strip()
+    return proc.returncode, (proc.stderr or proc.stdout).strip()
+
+
+def run_script(script: Path, root: Path, plan_id: str, *args: str) -> None:
+    rc, detail = run_script_status(script, root, plan_id, *args)
+    if rc:
         raise SystemExit(
-            f"plan_close: {script.name} {' '.join(args)} failed "
-            f"(rc {proc.returncode}): {detail}"
+            f"plan_close: {script.name} {' '.join(args)} failed (rc {rc}): {detail}"
         )
 
 
-def tick_open_items(plan_file: Path, phase_number: int) -> bool:
-    """Check off one closed phase's unchecked items; True when the plan changed.
+def complete_phase(
+    scripts: Path, root: Path, plan_id: str, plan_file: Path, number: int
+) -> None:
+    """Complete one phase, ticking the items the sanctioned writer reports open.
 
-    planning-with-files 3.30 refuses `phase-status.sh <n> complete` while the phase
-    still has an unchecked item. pr:land closes the plan after the merge, so the
-    landed phase's items are ticked before the status is set.
+    planning-with-files 3.30 refuses `phase-status.sh <n> complete` while the
+    phase still has an unchecked item (naming the line on stderr). pr:land closes
+    the plan after the merge, so each reported item is ticked and the writer
+    retried; any other refusal fails loudly.
     """
-    lines = plan_file.read_text(encoding="utf-8").splitlines(keepends=True)
-    in_phase = False
-    changed = False
-    for index, line in enumerate(lines):
-        match = PHASE.match(line)
-        if match:
-            in_phase = int(match.group(1)) == phase_number
-        elif in_phase and HEADING.match(line):
-            in_phase = False
-        if in_phase and OPEN_ITEM.match(line):
-            lines[index] = OPEN_ITEM.sub(r"\1- [x]", line, count=1)
-            changed = True
-    if changed:
+    for _ in range(1000):
+        rc, detail = run_script_status(
+            scripts / "phase-status.sh", root, plan_id, str(number), "complete"
+        )
+        if rc == 0:
+            return
+        reported = OPEN_LINE.search(detail)
+        if not reported:
+            raise SystemExit(
+                f"plan_close: phase-status.sh {number} complete failed "
+                f"(rc {rc}): {detail}"
+            )
+        line_no = int(reported.group(1))
+        lines = plan_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not 1 <= line_no <= len(lines) or not OPEN_BOX.search(lines[line_no - 1]):
+            raise SystemExit(
+                f"plan_close: phase-status.sh reported an open item at line "
+                f"{line_no}, but that line has no '[ ]'"
+            )
+        lines[line_no - 1] = OPEN_BOX.sub("[x]", lines[line_no - 1], count=1)
         plan_file.write_text("".join(lines), encoding="utf-8")
-    return changed
+    raise SystemExit(f"plan_close: phase {number} still reports open items")
 
 
 def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
@@ -170,9 +190,7 @@ def close_plan(root: Path, plan_id: str, scripts: Path, landing: str) -> list:
         if is_carried:
             carried.append(number)
             continue
-        if tick_open_items(plan_file, number):
-            changed = True
-        run_script(scripts / "phase-status.sh", root, plan_id, str(number), "complete")
+        complete_phase(scripts, root, plan_id, plan_file, number)
         changed = True
     existing = progress.read_text(encoding="utf-8") if progress.is_file() else ""
     if landing not in existing.splitlines():
