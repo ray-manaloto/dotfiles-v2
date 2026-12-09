@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../../../schemas/skills-upstream.schema.json",
+  "skills": {
+    "marketplace-copy": {
+      "kind": "marketplace",
+      "upstream": "example/marketplace-plugin",
+      "reason": "Canary fixture for the agents-skills-upstream doctor check.",
+      "reviewed": "2026-12-08"
+    }
+  }
+}

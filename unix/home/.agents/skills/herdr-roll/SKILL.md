@@ -4,6 +4,8 @@ description: >-
   Use when restarting, snapshotting, stopping, resuming, or self-restarting
   Herdr agent sessions across agy, codex, claude, opencode, hermes, and zcode
   tabs via global `mise run roll:*` tasks.
+metadata:
+  upstream-kind: original
 ---
 
 # Herdr Rolling Restarts (`roll:*`)

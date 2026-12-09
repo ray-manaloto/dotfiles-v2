@@ -4,6 +4,8 @@ description: >-
   Use when running Kaggle kernels, checking weekly accelerator quotas,
   downloading datasets, or running benchmarks via the mise-pinned `kaggle` CLI
   under scoped `fnox` profile `offload-kaggle` instead of remote `kaggle-mcp`.
+metadata:
+  upstream-kind: original
 ---
 
 # Kaggle CLI (`kaggle`)

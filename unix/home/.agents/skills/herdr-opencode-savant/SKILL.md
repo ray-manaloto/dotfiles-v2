@@ -5,6 +5,8 @@ description: >-
   read-only OpenCode SubQ Savant 1.4 Free [max] Herdr tab (`--agent plan`):
   Pass 1 `@egm-adversarial-review` on PR plans and Pass 2 plain-prompt pre-push code review
   before GHA CI/CD, with automatic fail-open skip on retirement or rate limits.
+metadata:
+  upstream-kind: original
 ---
 
 # Temporary OpenCode SubQ Savant 1.4 Free Review (`D136`)

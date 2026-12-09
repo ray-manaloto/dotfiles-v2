@@ -4,6 +4,9 @@ description: >-
   Use when creating or managing Google Colab CPU/GPU/TPU runtimes, running
   one-off scripts, syncing files, or configuring Colab ADC auth via the
   mise-pinned `colab` CLI instead of `colab-mcp`.
+metadata:
+  upstream-kind: original
+  upstream-note: Name collides with an unrelated third-party skill; this skill is original dotfiles-v2 content.
 ---
 
 # Colab Session Operator (`colab` CLI)
