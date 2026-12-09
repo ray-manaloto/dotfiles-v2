@@ -3240,6 +3240,27 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         (
             "graphify-opencode@1.1.1",
             0,
+            "graphify.opencode  1.0.0  graphify-opencode@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode",
+            0,
+            "graphify.opencode  1.2.3  graphify-opencode@1.2.3",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
             "graphify-opencode-extra@1.1.1",
             False,
             "opencode plugin not loaded",

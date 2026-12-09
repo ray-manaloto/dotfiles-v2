@@ -1027,21 +1027,36 @@ def check(
                         for name in want:
                             # Recognized-row match only: a listing row is
                             # ID VERSION SOURCE, so require >= 3 columns with
-                            # a version-like second column, then the spec as
-                            # the last column or name/version as the first
-                            # two. Whole-output token matching would pass on
-                            # warning text that merely names the package, and
-                            # substring or version-less matching stale pins.
-                            base, _, ver = name.rpartition("@")
-                            loaded = any(
-                                len(toks) >= 3
-                                and (toks[1][0].isdigit() or toks[1] == "local")
-                                and (
-                                    toks[-1] == name
-                                    or (ver and toks[0] == base and toks[1] == ver)
-                                )
-                                for toks in rows
-                            )
+                            # a version-like second column. For a pinned spec
+                            # the reported version must equal the pin even
+                            # when the source column matches (a stale cached
+                            # 1.0.0 must not pass a 1.1.1 pin); for an
+                            # unpinned spec any reported version matches.
+                            # Whole-output token matching would pass on
+                            # warning text that merely names the package.
+                            if "@" in name[1:]:
+                                base, _, ver = name.rpartition("@")
+                            else:
+                                base, ver = name, ""
+                            loaded = False
+                            for toks in rows:
+                                if len(toks) < 3 or not (
+                                    toks[1][0].isdigit() or toks[1] == "local"
+                                ):
+                                    continue
+                                if ver:
+                                    row_match = toks[1] == ver and (
+                                        toks[-1] == name or toks[0] == base
+                                    )
+                                else:
+                                    row_match = (
+                                        toks[-1] == name
+                                        or toks[-1].startswith(base + "@")
+                                        or toks[0] == base
+                                    )
+                                if row_match:
+                                    loaded = True
+                                    break
                             if not loaded:
                                 errors.append(
                                     f"opencode plugin not loaded: {name} (declared in "
