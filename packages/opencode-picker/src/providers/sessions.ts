@@ -2,13 +2,19 @@ import { execFile } from "node:child_process";
 import { basename } from "node:path";
 import type { SessionRowData } from "../rankers.ts";
 import type { CommandRunner, Provider, Row } from "../types.ts";
+import { providerErrorRow } from "../types.ts";
 
 const defaultRunner: CommandRunner = (file, args, opts) =>
   new Promise((resolve, reject) => {
     execFile(
       file,
       [...args],
-      { cwd: opts?.cwd, timeout: opts?.timeoutMs ?? 30_000, maxBuffer: 16 * 1024 * 1024 },
+      {
+        cwd: opts?.cwd,
+        timeout: opts?.timeoutMs ?? 30_000,
+        maxBuffer: 16 * 1024 * 1024,
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      },
       (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout);
@@ -89,7 +95,7 @@ export function createSessionsProvider(opts: {
   return {
     id: "sessions",
     title: "Sessions",
-    async items() {
+    async items(_query, signal) {
       let sessions: readonly SessionPayload[] | undefined;
       if (opts.clientSessions) {
         try {
@@ -99,8 +105,17 @@ export function createSessionsProvider(opts: {
         }
       }
       if (!sessions?.length) {
-        const text = await runner(binary, ["api", "get", "/api/session"]);
-        sessions = parseSessionsOutput(text);
+        try {
+          const text = await runner(
+            binary,
+            ["api", "get", "/api/session"],
+            signal ? { signal } : undefined,
+          );
+          sessions = parseSessionsOutput(text);
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          return [providerErrorRow<SessionRowData>("Sessions", error)];
+        }
       }
       const nowMs = now();
       return sessions.map((session) => sessionRow(session, nowMs));

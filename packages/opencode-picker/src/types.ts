@@ -25,8 +25,29 @@ export type Provider<TData = unknown> = {
 export type CommandRunner = (
   file: string,
   args: readonly string[],
-  opts?: { readonly cwd?: string; readonly timeoutMs?: number },
+  opts?: { readonly cwd?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal },
 ) => Promise<string>;
+
+/**
+ * Disabled row a provider returns when its source fails, so one broken source
+ * degrades to a visible error instead of blanking the whole palette.
+ */
+export function providerErrorRow<TData>(providerTitle: string, error: unknown): Row<TData> {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    id: `error:${providerTitle.toLowerCase()}`,
+    title: `${providerTitle} unavailable`,
+    description: message,
+    badge: "error",
+    disabled: true,
+    data: { error: true, message } as unknown as TData,
+  };
+}
+
+/** True for rows produced by providerErrorRow. */
+export function isProviderErrorRow(row: Row<unknown>): boolean {
+  return row.id.startsWith("error:");
+}
 
 export type Section<TData = unknown> = {
   readonly id: string;

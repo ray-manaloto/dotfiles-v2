@@ -111,9 +111,9 @@ function materialize<TData>(
 ): Pick<PickerState<TData>, "sections" | "flat" | "activeIndex"> {
   let rows: readonly Row<TData>[];
   if (state.query.trim()) {
-    // While searching, fuzzy score is primary (searchRows already tie-breaks
-    // by input index, i.e. the domain-ranked order when rank was applied by
-    // the provider). The domain ranker is not re-applied here.
+    // While searching, fuzzy score is primary and the domain ranker breaks
+    // ties (before falling back to input order), so `rank` stays meaningful
+    // for typed queries even when the provider returned unranked rows.
     const hits = searchRows(
       state.query,
       items,
@@ -121,7 +121,10 @@ function materialize<TData>(
       config.fieldWeights,
       config.threshold,
     );
-    rows = hits.map((hit) => hit.row);
+    const rank = config.rank;
+    rows = [...hits]
+      .sort((a, b) => b.score01 - a.score01 || (rank ? rank(a.row, b.row) : 0) || a.index - b.index)
+      .map((hit) => hit.row);
   } else {
     rows = config.rank ? [...items].sort(config.rank) : items;
   }

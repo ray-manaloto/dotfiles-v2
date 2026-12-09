@@ -241,6 +241,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List(".github/openai-review/**")
     check = "python3 -I -B -m unittest discover -s .github/openai-review -p 'test_*.py'"
   }
+  // The picker package's node --test suite sits outside pytest; run it here so pre-commit, pre-push and CI cover it.
+  ["opencode-picker-tests"] = new Step {
+    glob =
+      List(
+        "packages/opencode-picker/**",
+        "unix/home/.config/opencode/plugins/opencode-picker/**",
+      )
+    check =
+      #"d=packages/opencode-picker; if [ ! -d "$d/node_modules/fuzzysort" ]; then (cd "$d" && npm install --ignore-scripts --no-audit --no-fund >/dev/null 2>&1) || exit 1; fi; node --test "$d/tests" </dev/null"#
+  }
   ["schema-first-ast"] = new Step {
     glob = List("**/*.py")
     check = "python3 -I -B tasks/py/schema_first_ast.py {{ files }}"
@@ -970,6 +980,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["py39-compat"] = fastSteps["py39-compat"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
+  ["opencode-picker-tests"] = fastSteps["opencode-picker-tests"]
 }
 
 // Leaf keys: `name` for a Step, `group/sub-step` for each member of a Group.

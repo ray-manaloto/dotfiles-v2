@@ -1,13 +1,19 @@
 import { execFile } from "node:child_process";
 import type { ModelFact, ModelRowData } from "../rankers.ts";
 import type { CommandRunner, Provider, Row } from "../types.ts";
+import { providerErrorRow } from "../types.ts";
 
 const defaultRunner: CommandRunner = (file, args, opts) =>
   new Promise((resolve, reject) => {
     execFile(
       file,
       [...args],
-      { cwd: opts?.cwd, timeout: opts?.timeoutMs ?? 30_000, maxBuffer: 16 * 1024 * 1024 },
+      {
+        cwd: opts?.cwd,
+        timeout: opts?.timeoutMs ?? 30_000,
+        maxBuffer: 16 * 1024 * 1024,
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+      },
       (error, stdout) => {
         if (error) reject(error);
         else resolve(stdout);
@@ -102,7 +108,7 @@ export function createModelsProvider(opts: {
   return {
     id: "models",
     title: "Models",
-    async items() {
+    async items(_query, signal) {
       let ids: readonly string[] | undefined;
       if (opts.clientModelIDs) {
         try {
@@ -112,8 +118,13 @@ export function createModelsProvider(opts: {
         }
       }
       if (!ids?.length) {
-        const text = await runner(binary, ["models"]);
-        ids = parseModelsOutput(text);
+        try {
+          const text = await runner(binary, ["models"], signal ? { signal } : undefined);
+          ids = parseModelsOutput(text);
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          return [providerErrorRow<ModelRowData>("Models", error)];
+        }
       }
       const roster = opts.roster ?? new Map<string, ModelFact>();
       const seen = new Set<string>();

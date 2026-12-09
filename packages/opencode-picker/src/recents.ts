@@ -74,12 +74,14 @@ export function createRecentsStore(opts: {
   };
 
   const save = async (file: RecentsFile): Promise<void> => {
-    cache = file;
     await opts.fs.makeDirs(dirname(opts.path));
     counter += 1;
     const tmp = `${opts.path}.tmp-${process.pid}-${counter}`;
     await opts.fs.writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`);
     await opts.fs.rename(tmp, opts.path);
+    // Cache only after the write lands: a failed write must not leave the
+    // store claiming state it never persisted.
+    cache = file;
   };
 
   return {

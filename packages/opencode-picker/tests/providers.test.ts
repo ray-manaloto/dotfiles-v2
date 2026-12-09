@@ -140,12 +140,53 @@ describe("files provider", () => {
     ]);
   });
 
-  it("yields an empty list outside a git repo instead of throwing", async () => {
-    const provider = createFilesProvider({
-      runner: (async () => {
-        throw new Error("not a git repository");
-      }) as unknown as CommandRunner,
-    });
-    assert.deepEqual(await provider.items(""), []);
+  it("parses -z output (NUL-separated, unicode and spaces unquoted)", () => {
+    assert.deepEqual(parseLsFilesOutput("a.ts\0ünïcode b.ts\0src/x.ts\0"), [
+      "a.ts",
+      "ünïcode b.ts",
+      "src/x.ts",
+    ]);
+  });
+});
+
+describe("provider failure isolation", () => {
+  const failing = (async () => {
+    throw new Error("binary missing");
+  }) as unknown as CommandRunner;
+
+  it("models: CLI failure yields a disabled error row, not a rejection", async () => {
+    const rows = await createModelsProvider({ runner: failing }).items("");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.disabled, true);
+    assert.match(rows[0]?.id ?? "", /^error:/);
+    assert.match(rows[0]?.description ?? "", /binary missing/);
+  });
+
+  it("sessions: CLI failure yields a disabled error row, not a rejection", async () => {
+    const rows = await createSessionsProvider({ runner: failing }).items("");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.disabled, true);
+    assert.match(rows[0]?.title ?? "", /Sessions unavailable/);
+  });
+
+  it("files: runner failure yields a disabled error row, not a rejection", async () => {
+    const rows = await createFilesProvider({ runner: failing }).items("");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.disabled, true);
+  });
+
+  it("forwards the AbortSignal to the runner", async () => {
+    let seenSignal: AbortSignal | undefined;
+    const runner = (async (
+      _file: string,
+      _args: readonly string[],
+      opts?: { signal?: AbortSignal },
+    ) => {
+      seenSignal = opts?.signal;
+      return "p/m1\n";
+    }) as unknown as CommandRunner;
+    const controller = new AbortController();
+    await createModelsProvider({ runner }).items("", controller.signal);
+    assert.equal(seenSignal, controller.signal);
   });
 });

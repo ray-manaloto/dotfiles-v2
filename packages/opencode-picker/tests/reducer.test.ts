@@ -123,6 +123,31 @@ describe("transitionPicker", () => {
     assert.equal(selectPreviewRow(page.state)?.id, state.flat[2]?.id);
   });
 
+  it("breaks typed-query fuzzy ties with the domain ranker (score primary, rank secondary)", () => {
+    // Two rows with identical titles score identically; provider order puts
+    // the low-value one first, the ranker (free first) must win the tie.
+    const tied: Row<unknown>[] = [
+      { id: "model:p/paid", title: "alpha", category: "p", data: { free: false } },
+      { id: "model:p/free", title: "alpha", category: "p", data: { free: true } },
+    ];
+    const ranked: PickerConfigFor<unknown> = {
+      ...config,
+      rank: (a, b) =>
+        Number((b.data as { free?: boolean }).free === true) -
+        Number((a.data as { free?: boolean }).free === true),
+    };
+    const start = transitionPicker(createPickerState("alpha"), { type: "items.reload" }, ranked);
+    const done = transitionPicker(
+      start.state,
+      { type: "load.resolved", attempt: start.state.attempt, items: tied },
+      ranked,
+    );
+    assert.deepEqual(
+      done.state.flat.map((row) => row.id),
+      ["model:p/free", "model:p/paid"],
+    );
+  });
+
   it("emits a select effect on submit", () => {
     const { state } = loadedState();
     const submitted = transitionPicker(state, { type: "submit" }, config);
@@ -156,6 +181,20 @@ describe("createPickerSession", () => {
     assert.equal(session.state.flat.length, 5);
     session.dispose();
     assert.equal(session.state.status, "disposed");
+  });
+
+  it("marks a rejecting provider failed (no unhandled rejection)", async () => {
+    const broken: Provider<unknown> = {
+      id: "broken",
+      title: "Broken",
+      items: async () => {
+        throw new Error("source down");
+      },
+    };
+    const session = createPickerSession(broken, config);
+    await session.settle();
+    assert.equal(session.state.status, "failed");
+    session.dispose();
   });
 
   it("marks a slow provider failed after the load timeout", async () => {

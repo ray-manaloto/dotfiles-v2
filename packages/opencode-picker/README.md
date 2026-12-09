@@ -18,7 +18,9 @@ providers ──► reducer (query → filtered → ranked → sectioned → sel
 
 - **Providers** (`src/providers/`): async `items(query)` sources — models,
   sessions, files. Each returns `Row[]` (`id`, `title`, `category`,
-  `searchText`, `data`).
+  `searchText`, `data`). Providers never reject on source failure: they
+  return a disabled `providerErrorRow` so one dead source cannot blank a
+  palette that mixes providers.
 - **Matcher** (`src/matcher.ts`): `Matcher` adapter over
   [fuzzysort](https://github.com/farzher/fuzzysort) 4.0.2 (MIT), with a
   subsequence fallback when fuzzysort is not installed. `searchRows` applies

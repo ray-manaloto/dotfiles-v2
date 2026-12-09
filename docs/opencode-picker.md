@@ -31,8 +31,10 @@ providers (models, sessions, files)         ▼
   catalog, and the recents store.
 - **Providers** — `models` (host client ids → `opencode models` lines →
   optional roster facts), `sessions` (host cache → `opencode api get
-  /api/session`), `files` (tolerant `git ls-files`). The pull-request
-  provider is v2; see the package README roadmap.
+  /api/session`), `files` (tolerant `git ls-files -z`). Each provider
+  isolates its own failures as a disabled error row, and the renderer
+  toasts an error state instead of opening an empty dialog. The
+  pull-request provider is v2; see the package README roadmap.
 - **TUI renderer** — `plugins/opencode-picker/tui.ts` registers a global
   keymap layer and renders through the plugin `dialog.select` API: empty
   query shows the curated Suggested view, searching is flat with the 0.7

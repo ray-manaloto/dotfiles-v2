@@ -24,6 +24,8 @@ type FuzzysortResult = {
   readonly _indexes?: readonly number[];
 };
 
+/** Bounded so a long-lived TUI preparing ever-changing titles cannot grow it without limit. */
+const PREPARED_CACHE_LIMIT = 4096;
 const preparedCache = new Map<string, string>();
 
 function normalizeFuzzysortScore(raw: number, queryLength: number): number {
@@ -49,6 +51,7 @@ export async function createFuzzysortMatcher(
       let prepared = preparedCache.get(text);
       if (prepared === undefined) {
         prepared = fuzzysort.prepare(text);
+        if (preparedCache.size >= PREPARED_CACHE_LIMIT) preparedCache.clear();
         preparedCache.set(text, prepared);
       }
       const result = fuzzysort.single(query, prepared) as FuzzysortResult | null;

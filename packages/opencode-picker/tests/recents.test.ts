@@ -76,6 +76,22 @@ describe("createRecentsStore", () => {
     assert.equal(parsed.version, 1);
   });
 
+  it("does not poison the cache when a write fails", async () => {
+    const fs = memoryFs();
+    const store = createRecentsStore({ path: "/state/recents.json", fs });
+    await store.record("models", "a");
+    const realWrite = fs.writeFile.bind(fs);
+    fs.writeFile = async () => {
+      throw new Error("disk full");
+    };
+    await assert.rejects(() => store.record("models", "b"), /disk full/);
+    fs.writeFile = realWrite;
+    // Cache still holds only the persisted entry, not the failed write.
+    assert.deepEqual(await store.list("models"), ["a"]);
+    const persisted = JSON.parse(fs.files.get("/state/recents.json")!);
+    assert.equal(persisted.providers.models.length, 1);
+  });
+
   it("loads missing or corrupt files as empty", async () => {
     const missing = createRecentsStore({ path: "/nope.json", fs: memoryFs() });
     assert.deepEqual(await missing.list("models"), []);

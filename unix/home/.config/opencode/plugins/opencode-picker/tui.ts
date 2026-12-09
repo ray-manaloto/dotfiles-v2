@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_KEYMAP,
+  applyRank,
   createFilesProvider,
   createModelsProvider,
   createPickerSession,
@@ -14,9 +15,11 @@ import {
   createSessionsProvider,
   fileComparator,
   getDefaultMatcher,
+  isProviderErrorRow,
   mergePickerConfig,
   modelComparator,
   nodeRecentsFs,
+  providerErrorRow,
   resolveRecentsPath,
   searchRows,
   sessionComparator,
@@ -35,7 +38,13 @@ type DialogOption = {
   readonly disabled?: boolean;
 };
 
-/** Structural subset of the OpenCode TUI plugin Context this renderer uses. */
+/**
+ * Structural subset of the OpenCode TUI plugin Context this renderer uses.
+ * Hand-rolled on purpose: the plugin must load without the host package
+ * installed, so types stay local. Verified against `@opencode/plugin/tui`
+ * context.ts at sst/opencode 53c2055 (dialog.select options, keymap command
+ * fields, tabs.open boolean); re-check fields when the host API moves.
+ */
 type PluginContext = {
   readonly location?: { readonly directory?: string };
   readonly ui: {
@@ -173,7 +182,14 @@ async function setup(context: PluginContext) {
       const parts: Row<unknown>[] = [];
       for (const kind of config.providers) {
         const provider = byKind[kind];
-        if (provider) parts.push(...(await provider.items(query, signal)));
+        if (!provider) continue;
+        try {
+          parts.push(...(await provider.items(query, signal)));
+        } catch (error) {
+          // Per-provider isolation: one dead source must not blank the palette.
+          if (signal?.aborted) throw error;
+          parts.push(providerErrorRow(kind, error));
+        }
       }
       return parts;
     },
@@ -183,10 +199,12 @@ async function setup(context: PluginContext) {
     if (kind === "models") return modelComparator(config.modelWeights);
     if (kind === "sessions") return sessionComparator();
     if (kind === "files") {
+      // Recents ids are already full row ids (`file:<path>`); key the history
+      // by them verbatim so fileComparator lookups by row.id hit.
       const history = new Map(
-        [...(await recents.frequencies("files")).entries()].map(([path, entry]) => [
-          `file:${path}`,
-          { path, opens: entry.count, lastOpenedMs: entry.lastUsedMs },
+        [...(await recents.frequencies("files")).entries()].map(([id, entry]) => [
+          id,
+          { path: id.replace(/^file:/, ""), opens: entry.count, lastOpenedMs: entry.lastUsedMs },
         ]),
       );
       return fileComparator(history, Date.now());
@@ -202,16 +220,46 @@ async function setup(context: PluginContext) {
         ? [...(await Promise.all(config.providers.map((k) => recents.list(k))))].flat()
         : await recents.list(kind);
     const rank = await rankFor(kind);
-    const session = createPickerSession(provider, {
-      matcher,
-      threshold: config.threshold,
-      fieldWeights: config.fieldWeights,
-      ...(rank ? { rank } : {}),
-      recents: recentIds,
-      sectionOrder: [...config.sectionOrder],
-    });
+    const session = createPickerSession(
+      provider,
+      {
+        matcher,
+        threshold: config.threshold,
+        fieldWeights: config.fieldWeights,
+        ...(rank ? { rank } : {}),
+        recents: recentIds,
+        sectionOrder: [...config.sectionOrder],
+      },
+      { loadTimeoutMs: config.loadTimeoutMs },
+    );
     await session.settle();
     const uniqueRows = [...new Map(session.state.flat.map((row) => [row.id, row])).values()];
+    // Fail closed: a failed load or all-error rows toast instead of opening
+    // an empty dialog that reads as "no matches".
+    const errorRows = uniqueRows.filter((row) => isProviderErrorRow(row));
+    if (
+      session.state.status === "failed" ||
+      (uniqueRows.length > 0 && errorRows.length === uniqueRows.length)
+    ) {
+      session.dispose();
+      const detail =
+        session.state.status === "failed"
+          ? `${provider.title} failed to load`
+          : errorRows.map((row) => row.description ?? row.title).join("; ");
+      context.ui.toast.show({ title: "Picker", message: detail, variant: "error" });
+      return;
+    }
+    if (uniqueRows.length === 0) {
+      session.dispose();
+      context.ui.toast.show({
+        title: "Picker",
+        message: `No ${provider.title.toLowerCase()} available`,
+        variant: "warning",
+      });
+      return;
+    }
+    // Pre-rank so searchRows' input-index tiebreak is the domain order.
+    const rankedRows = rank ? applyRank(uniqueRows, rank) : uniqueRows;
     const options: DialogOption[] = [];
     for (const section of session.state.sections)
       for (const row of section.rows) options.push(toOption(row, section.title === "Suggested"));
@@ -220,11 +268,16 @@ async function setup(context: PluginContext) {
       title: provider.title,
       placeholder: `Search ${provider.title.toLowerCase()}`,
       options,
-      // Flat fuzzy order while searching, title weighted 2x (dialog-select precedent).
-      search: (query) =>
-        searchRows(query, uniqueRows, matcher, config.fieldWeights, config.threshold).map((hit) =>
-          toOption(hit.row, false),
-        ),
+      // DialogSelect also routes the empty query through search; return the
+      // section-built options untouched then (Suggested copies included).
+      // Non-empty: flat fuzzy order, title weighted 2x, rank breaks ties via
+      // the pre-ranked input order.
+      search: (query, opts) =>
+        query.trim()
+          ? searchRows(query, rankedRows, matcher, config.fieldWeights, config.threshold).map(
+              (hit) => toOption(hit.row, false),
+            )
+          : opts,
     });
     session.dispose();
     if (value === undefined) return;

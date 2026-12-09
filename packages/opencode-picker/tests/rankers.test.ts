@@ -95,6 +95,20 @@ describe("fileComparator / fileFrecency", () => {
     assert.ok(fresh > stale);
   });
 
+  it("matches history keyed by full row id (plugin boundary ids carry the file: prefix)", () => {
+    // Regression (SubQ finding 1): recents store full row ids (`file:<path>`);
+    // history keyed by those ids must hit rows whose id is the same string.
+    const history = new Map([["file:src/a.ts", { path: "src/a.ts", opens: 5, lastOpenedMs: now }]]);
+    const rows: Row<unknown>[] = [
+      { id: "file:top.ts", title: "top.ts", data: null },
+      { id: "file:src/a.ts", title: "src/a.ts", data: null },
+    ];
+    assert.deepEqual(
+      applyRank(rows, fileComparator(history, now)).map((row) => row.id),
+      ["file:src/a.ts", "file:top.ts"],
+    );
+  });
+
   it("ranks history above no-history, shallower paths win ties", () => {
     const history = new Map([["src/a.ts", { path: "src/a.ts", opens: 3, lastOpenedMs: now }]]);
     const rows: Row<unknown>[] = [

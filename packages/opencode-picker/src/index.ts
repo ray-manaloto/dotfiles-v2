@@ -51,7 +51,15 @@ export {
   type RecentsFs,
   type RecentsStore,
 } from "./recents.ts";
-export type { CommandRunner, FieldWeights, Provider, Row, Section } from "./types.ts";
+export {
+  isProviderErrorRow,
+  providerErrorRow,
+  type CommandRunner,
+  type FieldWeights,
+  type Provider,
+  type Row,
+  type Section,
+} from "./types.ts";
 export {
   createFilesProvider,
   createModelsProvider,
