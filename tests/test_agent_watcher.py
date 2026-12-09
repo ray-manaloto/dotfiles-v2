@@ -30,7 +30,9 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_WATCHER_CALLS"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps(args) + "\\n")
 fixture = json.load(open(os.environ["FAKE_WATCHER_FIXTURE"], encoding="utf-8"))
-if args[:2] == ["api", "get"]:
+if args[:1] == ["models"]:
+    print("\\n".join(fixture.get("models", [])))
+elif args[:2] == ["api", "get"]:
     path = args[2]
     params = {}
     for i, a in enumerate(args):
@@ -74,18 +76,30 @@ def _fake(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path, Path]:
     return script, fixture, posts, calls
 
 
-def _session(tmp_path: Path, model_id: str, agent: str = "build") -> dict:
+def _session(
+    tmp_path: Path,
+    model_id: str,
+    agent: str = "build",
+    input_tokens: int = 0,
+) -> dict:
     return {
         "id": SESSION_ID,
         "agent": agent,
         "model": {"id": model_id, "providerID": "opencode", "variant": "max"},
+        "tokens": {"input": input_tokens, "output": 0},
         "location": {"directory": str(tmp_path)},
     }
 
 
-def _write_fixture(fixture: Path, session: dict, messages: list[dict]) -> None:
+def _write_fixture(
+    fixture: Path,
+    session: dict,
+    messages: list[dict],
+    models: list[str] | None = None,
+) -> None:
     fixture.write_text(
-        json.dumps({"session": session, "messages": messages}), encoding="utf-8"
+        json.dumps({"session": session, "messages": messages, "models": models or []}),
+        encoding="utf-8",
     )
 
 
@@ -160,17 +174,28 @@ def _scan(
     now: datetime = T0,
     dry_run: bool = False,
     max_corrections: int = 5,
-    watcher_family: str = "subq-savant",
+    watcher_family: str | None = "subq-savant",
+    model: str = "auto",
 ) -> dict:
     return watcher.scan_once(
         str(script),
         SESSION_ID,
         watcher_family=watcher_family,
+        model=model,
         state_path=tmp_path / "state" / "watcher.json",
         dry_run=dry_run,
         max_corrections=max_corrections,
         now=now,
     )
+
+
+ROSTER = [
+    "opencode/muse-ember-1.1-free",
+    "opencode/subq-savant-1.4-free",
+    "opencode/seaglass-alpha-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/mimo-v2.6-flash-free",
+]
 
 
 # --- family resolution -----------------------------------------------------
@@ -186,13 +211,10 @@ def test_model_family_normalization() -> None:
 
 
 def test_resolve_watcher_family_precedence() -> None:
-    assert watcher.resolve_watcher_family("muse", "subq", "deepseek") == "muse"
-    assert watcher.resolve_watcher_family(None, "subq", "deepseek") == "subq-savant"
-    assert (
-        watcher.resolve_watcher_family(None, None, "opencode/subq-savant-1.4-free#max")
-        == "subq-savant"
-    )
-    assert watcher.resolve_watcher_family(None, None, "") is None
+    assert watcher.resolve_watcher_family("muse", "subq") == "muse"
+    assert watcher.resolve_watcher_family(None, "subq") == "subq-savant"
+    assert watcher.resolve_watcher_family(None, None) is None
+    assert watcher.resolve_watcher_family("", "") is None
 
 
 def test_parse_interval_bounds() -> None:
@@ -205,6 +227,210 @@ def test_parse_interval_bounds() -> None:
         except ValueError:
             continue
         raise AssertionError(f"{bad!r} should be refused")
+
+
+# --- dynamic model selection (--model auto) --------------------------------
+
+
+def test_session_is_long_heuristic() -> None:
+    assert watcher.session_is_long({"tokens": {"input": 2_000_000}})
+    assert watcher.session_is_long(
+        {"tokens": {"input": 5}, "time": {"created": 0, "updated": 3_600_000}}
+    )
+    assert not watcher.session_is_long(
+        {"tokens": {"input": 5}, "time": {"created": 0, "updated": 1000}}
+    )
+    assert not watcher.session_is_long({})
+
+
+def test_pick_auto_long_requires_1m_cross_family() -> None:
+    pick = watcher.pick_watcher_model(
+        ROSTER,
+        watched_model_id="muse-ember-1.1-free",
+        watched_family="muse",
+        long_session=True,
+    )
+    assert pick == "opencode/subq-savant-1.4-free"
+    assert watcher.ctx_for_model(pick) >= watcher.CONTEXT_1M
+    assert watcher.model_family(pick) != "muse"
+
+
+def test_pick_auto_short_may_use_small_ctx() -> None:
+    pick = watcher.pick_watcher_model(
+        ["opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free"],
+        watched_model_id="muse-ember-1.1-free",
+        watched_family="muse",
+        long_session=False,
+    )
+    assert pick == "opencode/deepseek-v4.1-flash-free"
+    assert watcher.ctx_for_model(pick) < watcher.CONTEXT_1M
+
+
+def test_pick_auto_none_when_only_same_family() -> None:
+    pick = watcher.pick_watcher_model(
+        ["opencode/muse-ember-1.1-free", "openrouter/meta/muse-ember-1.1:free"],
+        watched_model_id="muse-ember-1.1-free",
+        watched_family="muse",
+        long_session=False,
+    )
+    assert pick is None
+
+
+def test_pick_auto_skips_cooling_and_rotates() -> None:
+    first = watcher.pick_watcher_model(
+        ROSTER,
+        watched_model_id="deepseek-v4.1-flash-free",
+        watched_family="deepseek",
+        long_session=False,
+        cooling={"opencode/muse-ember-1.1-free"},
+    )
+    assert watcher.model_family(first or "") == "subq-savant"
+    pick1 = watcher.pick_watcher_model(
+        ROSTER,
+        watched_model_id="deepseek-v4.1-flash-free",
+        watched_family="deepseek",
+        long_session=False,
+    )
+    pick2 = watcher.pick_watcher_model(
+        ROSTER,
+        watched_model_id="deepseek-v4.1-flash-free",
+        watched_family="deepseek",
+        long_session=False,
+        last_family=watcher.model_family(pick1 or ""),
+    )
+    assert watcher.model_family(pick1 or "") == "muse"
+    assert watcher.model_family(pick2 or "") == "subq-savant"
+
+
+def test_scan_auto_long_session_picks_1m(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free", input_tokens=2_000_000),
+        [_text_msg("m1", 1, "hello")],
+        models=ROSTER,
+    )
+    report = _scan(script, tmp_path, watcher_family=None)
+    assert report["long_session"] is True
+    assert report["watcher_model"] == "opencode/subq-savant-1.4-free"
+    assert report["watcher_family"] == "subq-savant"
+
+
+def test_scan_auto_rotates_across_runs(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "deepseek-v4.1-flash-free"),
+        [_text_msg("m1", 1, "hello")],
+        models=ROSTER,
+    )
+    first = _scan(script, tmp_path, watcher_family=None)
+    second = _scan(script, tmp_path, watcher_family=None, now=T0 + timedelta(minutes=1))
+    assert first["watcher_family"] == "muse"
+    assert second["watcher_family"] == "subq-savant"
+    state = watcher.load_state(tmp_path / "state" / "watcher.json", T0)
+    assert state["last_watcher_model"] == second["watcher_model"]
+
+
+def test_scan_auto_refuses_when_only_same_family(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free"),
+        [_text_msg("m1", 1, "hello")],
+        models=["opencode/muse-ember-1.1-free"],
+    )
+    try:
+        _scan(script, tmp_path, watcher_family=None)
+    except watcher.RefusalError as exc:
+        assert "no eligible watcher model" in str(exc)
+    else:
+        raise AssertionError("auto with only same-family roster must refuse")
+    assert _posts(posts) == []
+
+
+def test_scan_auto_skips_state_cooling(tmp_path: Path, monkeypatch) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "deepseek-v4.1-flash-free"),
+        [_text_msg("m1", 1, "hello")],
+        models=ROSTER,
+    )
+    watcher.save_state(
+        tmp_path / "state" / "watcher.json",
+        {
+            "sessions": {},
+            "model_usage": {
+                "opencode/muse-ember-1.1-free": {
+                    "cooling_until": (T0 + timedelta(hours=1)).isoformat()
+                }
+            },
+        },
+        T0,
+    )
+    report = _scan(script, tmp_path, watcher_family=None)
+    assert report["watcher_model"] != "opencode/muse-ember-1.1-free"
+
+
+def test_explicit_model_bypasses_rank_but_not_family(
+    tmp_path: Path, monkeypatch
+) -> None:
+    script, fixture, _posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free", input_tokens=2_000_000),
+        [_text_msg("m1", 1, "hello")],
+        models=ROSTER,
+    )
+    # Explicit small-ctx model is honored even for a long session...
+    report = _scan(
+        script,
+        tmp_path,
+        watcher_family=None,
+        model="opencode/deepseek-v4.1-flash-free",
+    )
+    assert report["watcher_model"] == "opencode/deepseek-v4.1-flash-free"
+    # ...but the same family as the watched session still refuses.
+    try:
+        _scan(
+            script,
+            tmp_path,
+            watcher_family=None,
+            model="opencode/muse-ember-1.1-free",
+            now=T0 + timedelta(minutes=1),
+        )
+    except watcher.RefusalError as exc:
+        assert "cross-family" in str(exc)
+    else:
+        raise AssertionError("explicit same-family model must refuse")
+
+
+def test_main_model_auto_end_to_end(tmp_path: Path, monkeypatch, capsys) -> None:
+    _script, fixture, posts, _calls = _fake(tmp_path, monkeypatch)
+    _write_fixture(
+        fixture,
+        _session(tmp_path, "muse-ember-1.1-free", input_tokens=2_000_000),
+        [_text_msg("m1", 1, "hello")],
+        models=ROSTER,
+    )
+    rc = watcher.main(
+        [
+            "--session",
+            SESSION_ID,
+            "--model",
+            "auto",
+            "--once",
+            "--dry-run",
+            "--state",
+            str(tmp_path / "state.json"),
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "model=opencode/subq-savant-1.4-free" in out
+    assert "watcher=subq-savant watched=muse" in out
+    assert _posts(posts) == []
 
 
 # --- classification, one class at a time -----------------------------------

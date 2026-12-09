@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Watch one OpenCode session in real time on a different model family and natively post bounded, deduped corrections for drift (repeated errors, failing tests, out-of-worktree edits, forbidden commands, stuck loops, stale plans); dry-run by default reporting, --once for cron/agent scans (docs/agent-watcher.md)"
 #USAGE flag "--session <id>" required=#true help="Watched OpenCode session id"
-#USAGE flag "--model-family <name>" help="Watcher model family (default: WATCHER_MODEL_FAMILY env, then the agent-watcher asset model); must differ from the watched session family"
+#USAGE flag "--model <id|auto>" default="auto" help="Watcher model: auto picks dynamically from the live free roster (cross-family, 1M+ ctx for long sessions, cooling skipped, rotated across runs) or an explicit provider/id; family must differ from the watched session"
+#USAGE flag "--model-family <name>" help="Legacy watcher family pin (default: WATCHER_MODEL_FAMILY env); ignored when --model names an explicit id"
 #USAGE flag "--interval <duration>" default="20s" help="Poll interval between scans (5s-3600s), ignored with --once"
 #USAGE flag "--max-corrections <n>" default="5" help="Corrections per run across all classes (0-20)"
 #USAGE flag "--dry-run" help="Print the corrections that would be sent; post nothing and record no dedupe state"
@@ -14,7 +15,7 @@ set -euo pipefail
 
 # Thin facade: all logic is tasks/py/agent_watcher.py (docs/agent-watcher.md).
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-args=(--session "${usage_session:?}" --interval "${usage_interval:-20s}" --max-corrections "${usage_max_corrections:-5}")
+args=(--session "${usage_session:?}" --model "${usage_model:-auto}" --interval "${usage_interval:-20s}" --max-corrections "${usage_max_corrections:-5}")
 if [[ -n ${usage_model_family:-} ]]; then args+=(--model-family "${usage_model_family}"); fi
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
 [[ ${usage_once:-false} == "true" ]] && args+=(--once)

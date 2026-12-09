@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Watch one OpenCode session in real time and natively correct drift.
 
-The watcher runs on a *different model family* than the watched session:
-`resolve_watcher_family` (flag > env > the agent-watcher asset model)
-must differ from the watched session's family, or the run refuses before
-any message is fetched or posted (exit 2). A watched session whose agent
-is `agent-watcher` also refuses: a watcher session is never watched.
+The watcher runs on a *different model family* than the watched session.
+`--model auto` (the default) picks dynamically from the live free roster
+(`opencode models`) intersected with the checked-in context facts below:
+1M+ ctx when the watched session is long, family != watched family, the
+watched model itself excluded, cooling (429) models skipped, and the
+family rotated across runs via state. An explicit `--model <id>` bypasses
+the ranking but never the cross-family rule, and a legacy
+`--model-family`/env family pins the family directly. Any equality with
+the watched family refuses before messages are fetched or posted
+(exit 2). A watched session whose agent is `agent-watcher` also refuses:
+a watcher session is never watched.
 
 Each poll is one bounded native-API round trip:
 
@@ -47,11 +53,28 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-AGENT_ASSET = (
-    REPO_ROOT / "unix/home/.config/mise/assets/opencode/agents/agent-watcher.md"
-)
 WATCHER_AGENT = "agent-watcher"
+
+CONTEXT_1M = 1_048_576
+# Checked-in context facts (owner free-roster inventory 2026-12-09, see
+# docs/agent-watcher.md; not re-verified against provider cards). Matched
+# as bare-id fragments, first hit wins; unknown models get 0 (short tier
+# only). Roster membership always comes from live `opencode models`.
+CONTEXT_FACTS = (
+    ("muse-ember", CONTEXT_1M),
+    ("subq-savant", CONTEXT_1M),
+    ("seaglass", CONTEXT_1M),
+    ("hy4-flash", CONTEXT_1M),
+    ("super-vl", CONTEXT_1M),
+    ("tidepool", CONTEXT_1M),
+    ("tinsel", CONTEXT_1M),
+    ("deepseek", 262_144),
+    ("mimo", 262_144),
+    ("flint", 200_000),
+    ("iceman", 200_000),
+)
+LONG_INPUT_TOKENS = 1_000_000
+LONG_AGE_MS = 3_600_000
 
 WINDOW_MESSAGES = 20
 WINDOW_CHARS = 40_000
@@ -183,26 +206,119 @@ def model_family(ref: str) -> str:
     return stem.split("-")[0].split("_")[0] or "unknown"
 
 
-def resolve_watcher_family(
-    flag_value: str | None,
-    env_value: str | None,
-    asset_model: str = "",
-) -> str | None:
-    """Flag > env > agent-asset model; None when nothing is configured."""
-    for candidate in (flag_value, env_value, asset_model):
+def resolve_watcher_family(flag_value: str | None, env_value: str | None) -> str | None:
+    """Legacy family pin: `--model-family` flag > `WATCHER_MODEL_FAMILY` env."""
+    for candidate in (flag_value, env_value):
         if candidate and candidate.strip():
             return model_family(candidate)
     return None
 
 
-def asset_model_family(asset: Path = AGENT_ASSET) -> str:
-    """Family of the managed agent-watcher asset's model ('' when unreadable)."""
+def _bare_id(ref: str) -> str:
+    text = (ref or "").strip().lower().split("#", 1)[0]
+    return text.rsplit("/", 1)[-1].replace(":free", "-free")
+
+
+def ctx_for_model(ref: str) -> int:
+    """Checked-in context-window fact for a roster id (0 when unknown)."""
+    bare = _bare_id(ref)
+    for fragment, ctx in CONTEXT_FACTS:
+        if fragment in bare:
+            return ctx
+    return 0
+
+
+def live_roster(opencode_bin: str) -> list[str]:
+    """Model ids from live `opencode models` output, in roster order."""
     try:
-        text = asset.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    match = re.search(r'^model:\s*"?([^"\n]+)"?\s*$', text, re.M)
-    return match.group(1) if match else ""
+        proc = subprocess.run(
+            [opencode_bin, "models"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=API_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WatcherError(
+            f"[U] opencode models failed ({exc.__class__.__name__})"
+        ) from exc
+    if proc.returncode != 0:
+        raise WatcherError(f"[U] opencode models exited non-zero ({proc.returncode})")
+    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def session_is_long(session: dict[str, Any]) -> bool:
+    """Long-session heuristic: >=1M cumulative input tokens or >=1h age."""
+    raw_tokens = session.get("tokens")
+    tokens: dict[str, Any] = raw_tokens if isinstance(raw_tokens, dict) else {}
+    total = tokens.get("input")
+    if isinstance(total, (int, float)) and total >= LONG_INPUT_TOKENS:
+        return True
+    raw_time = session.get("time")
+    time_field: dict[str, Any] = raw_time if isinstance(raw_time, dict) else {}
+    created, updated = time_field.get("created"), time_field.get("updated")
+    return (
+        isinstance(created, (int, float))
+        and isinstance(updated, (int, float))
+        and updated - created >= LONG_AGE_MS
+    )
+
+
+def pick_watcher_model(
+    roster_ids: list[str],
+    *,
+    watched_model_id: str,
+    watched_family: str,
+    long_session: bool,
+    last_family: str = "",
+    cooling: frozenset[str] | set[str] = frozenset(),
+) -> str | None:
+    """Auto pick: cross-family, not the watched model, ctx-tiered, rotated.
+
+    Ranking is ctx descending then roster order. The chosen family is the
+    highest-ranked eligible family different from `last_family` (so repeat
+    runs rotate families); the top model inside that family wins.
+    """
+    watched_bare = _bare_id(watched_model_id)
+    candidates: list[tuple[int, int, str, str]] = []
+    for index, roster_id in enumerate(roster_ids):
+        if _bare_id(roster_id) == watched_bare:
+            continue
+        family = model_family(roster_id)
+        if family == watched_family:
+            continue
+        ctx = ctx_for_model(roster_id)
+        if long_session and ctx < CONTEXT_1M:
+            continue
+        if roster_id in cooling or _bare_id(roster_id) in cooling:
+            continue
+        candidates.append((-ctx, index, roster_id, family))
+    if not candidates:
+        return None
+    candidates.sort()
+    chosen_family = next(
+        (fam for _neg, _idx, _rid, fam in candidates if fam != last_family),
+        candidates[0][3],
+    )
+    return next(rid for _n, _i, rid, fam in candidates if fam == chosen_family)
+
+
+def _cooling_models(
+    state: dict[str, Any], env_value: str, moment: datetime
+) -> set[str]:
+    """Cooling ids from `WATCHER_COOLING_MODELS` env + unexpired state entries."""
+    cooling = {tok.strip() for tok in env_value.split(",") if tok.strip()}
+    raw_usage = state.get("model_usage")
+    usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+    for model_id, info in usage.items():
+        if not isinstance(info, dict):
+            continue
+        until = _parse_ts(info.get("cooling_until"))
+        if until is not None and until > moment:
+            cooling.add(str(model_id))
+    return cooling
 
 
 def parse_interval(value: str) -> float:
@@ -676,7 +792,17 @@ def load_state(path: Path, now: datetime | None = None) -> dict[str, Any]:
         for sid, entry in data["sessions"].items()
         if isinstance(entry, dict)
     }
-    return {"sessions": sessions}
+    state: dict[str, Any] = {"sessions": sessions}
+    # Rotation/cooling memory survives the load-save cycle (auto picks).
+    for key in ("last_watcher_model", "last_watcher_family"):
+        if isinstance(data.get(key), str) and data[key]:
+            state[key] = data[key]
+    usage = data.get("model_usage")
+    if isinstance(usage, dict):
+        state["model_usage"] = {
+            str(mid): info for mid, info in usage.items() if isinstance(info, dict)
+        }
+    return state
 
 
 def save_state(path: Path, state: dict[str, Any], now: datetime | None = None) -> None:
@@ -725,7 +851,8 @@ def scan_once(
     opencode_bin: str,
     session_id: str,
     *,
-    watcher_family: str,
+    watcher_family: str | None = None,
+    model: str = "auto",
     state_path: Path,
     dry_run: bool = False,
     max_corrections: int = DEFAULT_MAX_CORRECTIONS,
@@ -740,6 +867,42 @@ def scan_once(
     counter = run_counter if run_counter is not None else {"count": 0}
     session = fetch_session(opencode_bin, session_id)
     watched_family, watched_model = _watched_family(session)
+    state = load_state(state_path, moment)
+    long_session = session_is_long(session)
+    watcher_model: str | None = None
+    # Precedence: explicit --model id > legacy family pin > auto roster pick.
+    if model != "auto":
+        watcher_model = model
+        watcher_family = model_family(model)
+    elif watcher_family is None:
+        pick = pick_watcher_model(
+            live_roster(opencode_bin),
+            watched_model_id=watched_model,
+            watched_family=watched_family,
+            long_session=long_session,
+            last_family=str(state.get("last_watcher_family") or ""),
+            cooling=_cooling_models(
+                state, os.environ.get("WATCHER_COOLING_MODELS", ""), moment
+            ),
+        )
+        if pick is None:
+            raise RefusalError(
+                "REFUSED no eligible watcher model (auto): every roster model "
+                f"is same-family as watched '{watched_model or '?'}', cooling, "
+                "or under 1M ctx for a long session"
+            )
+        watcher_model = pick
+        watcher_family = model_family(pick)
+        if not dry_run:
+            usage: dict[str, Any] = state.setdefault("model_usage", {})
+            raw_entry = usage.get(pick)
+            usage_entry: dict[str, Any] = (
+                raw_entry if isinstance(raw_entry, dict) else {}
+            )
+            usage_entry["last_used"] = moment.isoformat()
+            usage[pick] = usage_entry
+            state["last_watcher_model"] = pick
+            state["last_watcher_family"] = watcher_family
     if watched_family == watcher_family:
         raise RefusalError(
             f"REFUSED cross-family: watcher family '{watcher_family}' equals "
@@ -752,7 +915,6 @@ def scan_once(
         )
 
     window = bound_window(fetch_messages(opencode_bin, session_id))
-    state = load_state(state_path, moment)
     entry = state["sessions"].setdefault(
         session_id,
         {"last_seen_id": "", "notified": {}, "class_sent": {}},
@@ -849,6 +1011,8 @@ def scan_once(
     return {
         "session_id": session_id,
         "watcher_family": watcher_family,
+        "watcher_model": watcher_model,
+        "long_session": long_session,
         "watched_family": watched_family,
         "watched_model": watched_model,
         "window": len(window),
@@ -872,11 +1036,15 @@ def _print_report(report: dict[str, Any], as_json: bool) -> None:
     for note in report["notes"]:
         sys.stdout.write(f"{note}\n")
     mode = "dry-run" if report["dry_run"] else "live"
+    model_suffix = (
+        f" model={report['watcher_model']}" if report.get("watcher_model") else ""
+    )
     sys.stdout.write(
         f"agent-watcher: session={report['session_id']} "
         f"watcher={report['watcher_family']} watched={report['watched_family']} "
         f"window={report['window']} scanned={report['scanned']} "
-        f"findings={len(report['findings'])} sent={report['sent']} ({mode})\n"
+        f"findings={len(report['findings'])} sent={report['sent']}"
+        f"{model_suffix} ({mode})\n"
     )
 
 
@@ -884,10 +1052,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", required=True, help="Watched session id")
     parser.add_argument(
+        "--model",
+        default="auto",
+        help="Watcher model: auto (dynamic cross-family 1M-aware roster "
+        "pick, rotated across runs) or an explicit provider/id whose "
+        "family must differ from the watched session",
+    )
+    parser.add_argument(
         "--model-family",
         default="",
-        help="Watcher model family (default: WATCHER_MODEL_FAMILY env, "
-        "then the agent-watcher asset model)",
+        help="Legacy watcher family pin (default: WATCHER_MODEL_FAMILY env); "
+        "ignored when --model names an explicit id",
     )
     parser.add_argument("--interval", default="20s", help="Poll interval, e.g. 20s")
     parser.add_argument(
@@ -918,17 +1093,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         sys.stderr.write(f"agent-watcher: REFUSED {exc}\n")
         return 2
+    # None here means pure auto: scan_once picks from the live roster.
     watcher_family = resolve_watcher_family(
         args.model_family or None,
         os.environ.get("WATCHER_MODEL_FAMILY"),
-        asset_model_family(),
     )
-    if not watcher_family:
-        sys.stderr.write(
-            "agent-watcher: REFUSED watcher model family unknown; pass "
-            "--model-family or set WATCHER_MODEL_FAMILY\n"
-        )
-        return 2
     opencode_bin = _api_bin()
     if not opencode_bin:
         sys.stderr.write(
@@ -946,6 +1115,7 @@ def main(argv: list[str] | None = None) -> int:
                     opencode_bin,
                     args.session,
                     watcher_family=watcher_family,
+                    model=args.model,
                     state_path=state_path,
                     dry_run=args.dry_run,
                     max_corrections=args.max_corrections,
