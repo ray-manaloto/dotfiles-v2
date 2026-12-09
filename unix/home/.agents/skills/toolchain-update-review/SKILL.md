@@ -4,6 +4,8 @@ description: >-
   Use when running a cross-OS toolchain, OCI image, Python, hk preset, native
   harness, or OpenWiki dependency update review using `mise run deps:audit`,
   changelog triage, lockfile regeneration, and verification gates.
+metadata:
+  upstream-kind: original
 ---
 
 # Toolchain & Dependency Update Review

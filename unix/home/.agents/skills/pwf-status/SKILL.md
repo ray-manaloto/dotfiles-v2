@@ -5,6 +5,11 @@ description: >-
   sibling git worktrees by running `mise run pwf:status`. Use when invoked via
   `/pwf-status` or when the user asks for PWF status, active plans, phase
   progress, or plan-doctor health.
+metadata:
+  upstream-kind: wrapper
+  upstream: OthmanAdi/planning-with-files
+  upstream-justification: Thin status wrapper around the planning-with-files plugin tasks; the plugin install stays in reviewer-plugins.json.
+  upstream-reviewed: 2026-12-08
 ---
 
 # PWF Status
