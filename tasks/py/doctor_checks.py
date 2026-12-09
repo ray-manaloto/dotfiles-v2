@@ -10197,7 +10197,6 @@ def check_request_intake(
 
 
 ADVISORY_CHECKS = {
-    "request-intake": check_request_intake,
     "reviewer-plugins-auth": check_reviewer_plugins_auth,
     "main-checkout-plan-pin": check_main_checkout_plan_pin,
     "apt-snapshot-age": check_apt_snapshot_age,
@@ -10207,6 +10206,7 @@ ADVISORY_CHECKS = {
     "host-load": check_host_load,
     "stale-workaround": check_stale_workaround,
     "codex-catalog-cache": check_codex_catalog_cache,
+    "request-intake": check_request_intake,
 }
 
 # Mixed-severity checks: fail non-zero on hard errors and exit 0 with WARN
