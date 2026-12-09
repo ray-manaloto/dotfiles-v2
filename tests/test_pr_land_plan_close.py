@@ -240,6 +240,8 @@ def test_plan_close_keeps_carried_forward_phase(tmp_path):
 def test_plan_close_ticks_unchecked_items_before_completing(tmp_path):
     """planning-with-files 3.30 refuses `complete` on a phase with an open item."""
     scripts = _pwf_scripts()
+    if "unchecked checklist item" not in (scripts / "phase-status.sh").read_text():
+        pytest.skip("planning-with-files < 3.30 does not refuse open checklist items")
     plan_dir = _make_plan(tmp_path, PLAN_ID, PLAN)
     result = _run_helper(tmp_path, PLAN_ID, scripts)
     assert result.returncode == 0, result.stdout + result.stderr

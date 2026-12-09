@@ -162,14 +162,16 @@ def complete_phase(
                 f"(rc {rc}): {detail}"
             )
         line_no = int(reported.group(1))
-        lines = plan_file.read_text(encoding="utf-8").splitlines(keepends=True)
+        # awk counts records split on "\n" only, so do the same (splitlines()
+        # would also split on \f, \v, U+2028 and lone \r and shift the index).
+        lines = plan_file.read_text(encoding="utf-8").split("\n")
         if not 1 <= line_no <= len(lines) or not OPEN_BOX.search(lines[line_no - 1]):
             raise SystemExit(
                 f"plan_close: phase-status.sh reported an open item at line "
                 f"{line_no}, but that line has no '[ ]'"
             )
         lines[line_no - 1] = OPEN_BOX.sub("[x]", lines[line_no - 1], count=1)
-        plan_file.write_text("".join(lines), encoding="utf-8")
+        plan_file.write_text("\n".join(lines), encoding="utf-8")
     raise SystemExit(f"plan_close: phase {number} still reports open items")
 
 
