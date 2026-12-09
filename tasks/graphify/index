@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Build or refresh the local graphify code graph for a repo (offline AST extract, --code-only --no-cluster)"
-#USAGE flag "--repo <path>" help="Repository to index (default: git toplevel of the current directory, else the dotfiles-v2 root)"
-#USAGE flag "--out <dir>" help="Graph parent dir; graphify writes <dir>/graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>/ otherwise so foreign checkouts stay clean)"
+#USAGE flag "--repo <path>" help="Repository to index (default: git toplevel of the current directory, else the dotfiles-v2 root; subdirectories resolve to the checkout root)"
+#USAGE flag "--out <dir>" help="Graph parent dir; graphify writes <dir>/graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>-<pathhash12>/ otherwise so foreign checkouts stay clean)"
 set -euo pipefail
 
 task_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
@@ -13,19 +13,27 @@ if [[ ! -d ${repo} ]]; then
 	echo "graphify:index: --repo must be an existing git repository directory: ${repo}" >&2
 	exit 2
 fi
-repo="$(cd "${repo}" && pwd -P)"
-if ! git -C "${repo}" rev-parse --show-toplevel >/dev/null 2>&1; then
+if ! toplevel="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)"; then
 	echo "graphify:index: --repo must be an existing git repository directory: ${repo}" >&2
 	exit 2
 fi
+repo="$(cd "${toplevel}" && pwd -P)"
 repo_name="$(basename "${repo}")"
+# Stable storage key for a canonical checkout path: "<basename>-<sha256[:12]>".
+# Basename alone collides across sibling checkouts/worktrees sharing a name.
+repo_key_for() {
+	local digest
+	digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$1")"
+	printf '%s-%s\n' "$(basename "$1")" "${digest}"
+}
+
 out="${usage_out:-}"
 in_repo=0
 if [[ -z ${out} ]]; then
 	if [[ ${repo_name} == dotfiles-v2* ]]; then
 		in_repo=1
 	else
-		out="${HOME}/.local/state/graphify/${repo_name}"
+		out="${HOME}/.local/state/graphify/$(repo_key_for "${repo}")"
 	fi
 fi
 

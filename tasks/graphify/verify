@@ -2,7 +2,7 @@
 #MISE description="Refresh the local graphify index, map the diff vs a base ref to symbols, and report callers/tests/affected/chain per touched symbol (warn-only unless --strict)"
 #USAGE flag "--base <ref>" default="main" help="Base git ref to diff against (working tree vs base)"
 #USAGE flag "--repo <path>" help="Repository to verify (default: git toplevel of the current directory, else the dotfiles-v2 root)"
-#USAGE flag "--out <dir>" help="Graph parent dir holding graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>/ otherwise)"
+#USAGE flag "--out <dir>" help="Graph parent dir holding graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>-<pathhash12>/ otherwise)"
 #USAGE flag "--strict" help="Exit 1 when a touched symbol is missing from the graph or has callers but no tests"
 set -euo pipefail
 
@@ -15,20 +15,29 @@ if [[ ! -d ${repo} ]]; then
 	echo "graphify:verify: --repo must be an existing git repository directory: ${repo}" >&2
 	exit 2
 fi
-repo="$(cd "${repo}" && pwd -P)"
-if ! git -C "${repo}" rev-parse --show-toplevel >/dev/null 2>&1; then
+if ! toplevel="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)"; then
 	echo "graphify:verify: --repo must be an existing git repository directory: ${repo}" >&2
 	exit 2
 fi
+repo="$(cd "${toplevel}" && pwd -P)"
 base_ref="${usage_base:-main}"
 repo_name="$(basename "${repo}")"
+
+# Stable storage key for a canonical checkout path: "<basename>-<sha256[:12]>".
+# Basename alone collides across sibling checkouts/worktrees sharing a name.
+repo_key_for() {
+	local digest
+	digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$1")"
+	printf '%s-%s\n' "$(basename "$1")" "${digest}"
+}
+
 out="${usage_out:-}"
 in_repo=0
 if [[ -z ${out} ]]; then
 	if [[ ${repo_name} == dotfiles-v2* ]]; then
 		in_repo=1
 	else
-		out="${HOME}/.local/state/graphify/${repo_name}"
+		out="${HOME}/.local/state/graphify/$(repo_key_for "${repo}")"
 	fi
 fi
 # Graph path honoring GRAPHIFY_OUT with graphify's own join semantics:
@@ -91,6 +100,8 @@ qrun() {
 missing_lines=()
 no_test_lines=()
 ok_lines=()
+unlocated_lines=()
+outline_fail_lines=()
 skipped=0
 symbol_count=0
 while IFS= read -r file; do
@@ -101,26 +112,95 @@ while IFS= read -r file; do
 	orc=0
 	outline_out="$(run_graphify outline "${repo}/${file}" --graph "${graph}" 2>&1)" || orc=$?
 	if [[ ${orc} -ne 0 || -z ${outline_out} ]]; then
-		skipped=$((skipped + 1))
+		# Supported source files must outline; anything else is unsupported
+		# and skipped. A failed/empty outline for a supported file is a
+		# named verification failure (strict mode exits 1 on it).
+		case ${file} in
+		*.py | *.sh | *.bash | *.zsh | *.js | *.mjs | *.cjs | *.ts | *.jsx | *.tsx | *.go | *.rs | *.java | *.c | *.h | *.cpp | *.cc | *.cxx | *.hpp | *.cs | *.rb | *.php | *.swift | *.kt | *.kts | *.scala | *.hs | *.lua | *.pl | *.pm | *.r | *.R | *.jl | *.ml | *.mli | *.clj | *.ex | *.exs | *.erl | *.dart | *.vue | *.svelte)
+			outline_fail_lines+=("OUTLINE-FAIL ${file} (outline rc=${orc}; refresh the index with graphify:index --repo ${repo} and re-run)")
+			;;
+		*)
+			skipped=$((skipped + 1))
+			;;
+		esac
 		continue
 	fi
-	# Outline lines are "<path>:<line>  <label>()" (located) or
-	# "<path>  <label>()" (no source_location). Strip the location token
-	# (delimiter-stable); keep unlocated labels whole, marked with "?".
-	symbols="$({
-		printf '%s\n' "${outline_out}" | grep -E ':[0-9]+[[:space:]]' | sed -E 's/^[^[:space:]]+:[0-9]+[[:space:]]+//' | sed -e 's/()$//' -e 's/[[:space:]]*$//'
-		printf '%s\n' "${outline_out}" | grep -Ev ':[0-9]+[[:space:]]' | sed -E 's/^[^[:space:]]+[[:space:]]+/?/' | sed -e 's/()$//' -e 's/[[:space:]]*$//'
-	} | sort -u || true)"
-	while IFS= read -r sym; do
-		[[ -n ${sym} ]] || continue
-		symbol_count=$((symbol_count + 1))
+	# Changed-line ranges on the new side of the diff vs base, for this file.
+	hunk_starts=()
+	hunk_ends=()
+	while IFS= read -r hunk_range; do
+		[[ -n ${hunk_range} ]] || continue
+		hunk_start="${hunk_range%% *}"
+		hunk_count="${hunk_range##* }"
+		[[ -n ${hunk_count} ]] || hunk_count=1
+		hunk_starts+=("${hunk_start}")
+		if [[ ${hunk_count} -gt 0 ]]; then
+			hunk_ends+=("$((hunk_start + hunk_count - 1))")
+		else
+			hunk_ends+=("${hunk_start}")
+		fi
+	done < <(git -C "${repo}" diff --unified=0 "${base_ref}" -- "${file}" | awk '/^@@ / { split($3, parts, ","); start = substr(parts[1], 2); count = (length(parts) > 1 ? parts[2] : 1); print start " " count }')
+	# Outline rows: "<path>:<line>  <label>()" (located) or
+	# "<path>  <label>()" (no source_location). Keep locations; unlocated
+	# labels are kept whole, marked with a "?" prefix.
+	entry_lines=()
+	entry_labels=()
+	entry_unlocated=()
+	while IFS= read -r orow; do
+		[[ -n ${orow} ]] || continue
+		if [[ ${orow} =~ ^[^[:space:]]+:([0-9]+)[[:space:]]+(.*)$ ]]; then
+			row_line="${BASH_REMATCH[1]}"
+			slabel="${BASH_REMATCH[2]}"
+			slabel="${slabel%()}"
+			slabel="${slabel%"${slabel##*[![:space:]]}"}"
+			entry_lines+=("${row_line}")
+			entry_labels+=("${slabel}")
+			entry_unlocated+=("0")
+		elif [[ ${orow} =~ ^[^[:space:]]+[[:space:]]+(.*)$ ]]; then
+			slabel="${BASH_REMATCH[1]}"
+			slabel="${slabel%()}"
+			slabel="${slabel%"${slabel##*[![:space:]]}"}"
+			entry_lines+=("0")
+			entry_labels+=("?${slabel}")
+			entry_unlocated+=("1")
+		fi
+	done <<<"${outline_out}"
+	entry_count=${#entry_labels[@]}
+	for ((idx = 0; idx < entry_count; idx++)); do
+		sym="${entry_labels[$idx]}"
 		display_sym="${sym}"
 		sym="${sym#\?}"
+		is_unlocated="${entry_unlocated[$idx]}"
+		if [[ ${is_unlocated} -eq 0 ]]; then
+			# Symbol span: [own line, next located symbol's line - 1].
+			# Only symbols whose span intersects a changed hunk are checked.
+			span_line="${entry_lines[$idx]}"
+			span_end=999999999
+			for ((next_idx = idx + 1; next_idx < entry_count; next_idx++)); do
+				if [[ ${entry_unlocated[$next_idx]} -eq 0 ]]; then
+					span_end=$((${entry_lines[$next_idx]} - 1))
+					break
+				fi
+			done
+			touched=0
+			for ((h = 0; h < ${#hunk_starts[@]}; h++)); do
+				if ((span_line <= hunk_ends[h] && hunk_starts[h] <= span_end)); then
+					touched=1
+					break
+				fi
+			done
+			[[ ${touched} -eq 1 ]] || continue
+		fi
+		symbol_count=$((symbol_count + 1))
 		qname="${file}:${sym}"
 		drc=0
 		def_out="$(qrun def "${qname}")" || drc=$?
 		if [[ ${drc} -ne 0 ]] || grep -q '^not found' <<<"${def_out}"; then
-			missing_lines+=("MISSING-DEF ${display_sym} (${file})")
+			if [[ ${is_unlocated} -eq 1 ]]; then
+				unlocated_lines+=("UNLOCATED ${display_sym} (${file}) def-not-found")
+			else
+				missing_lines+=("MISSING-DEF ${display_sym} (${file})")
+			fi
 			continue
 		fi
 		callers_out="$(qrun callers "${qname}")" || true
@@ -141,23 +221,29 @@ while IFS= read -r file; do
 			krc=0
 			chain_out="$(run_graphify chain "${caller_file}:${caller_sym}" "${qname}" --graph "${graph}" 2>&1)" || krc=$?
 			if [[ ${krc} -ne 0 ]]; then
+				krc=0
 				chain_out="$(run_graphify chain "${caller_sym}" "${sym}" --graph "${graph}" 2>&1)" || krc=$?
 			fi
 			if [[ ${krc} -eq 0 && -n ${chain_out} ]]; then
 				chain_note="$(printf '%s\n' "${chain_out}" | head -n 1)"
 			fi
 		fi
-		if [[ ${caller_count} -gt 0 && ${has_tests} -eq 0 ]]; then
+		if [[ ${is_unlocated} -eq 1 ]]; then
+			unlocated_lines+=("UNLOCATED ${display_sym} (${file}) callers=${caller_count} tests=${has_tests} affected=${affected_count}")
+		elif [[ ${caller_count} -gt 0 && ${has_tests} -eq 0 ]]; then
 			no_test_lines+=("NO-TEST ${display_sym} (${file}) callers=${caller_count} affected=${affected_count} chain: ${chain_note}")
 		else
 			ok_lines+=("OK ${display_sym} (${file}) callers=${caller_count} tests=${has_tests} affected=${affected_count} chain: ${chain_note}")
 		fi
-	done <<<"${symbols}"
+	done
 done <<<"${changed_files}"
 
 printf 'graphify:verify: repo=%s base=%s graph=%s\n' "${repo}" "${base_ref}" "${graph}"
 printf 'graphify:verify: changed_files=%s skipped_unindexed=%s symbols=%s\n' \
 	"$(printf '%s\n' "${changed_files}" | grep -c . || true)" "${skipped}" "${symbol_count}"
+if ((${#outline_fail_lines[@]} > 0)); then
+	printf '%s\n' "${outline_fail_lines[@]}"
+fi
 if ((${#missing_lines[@]} > 0)); then
 	printf '%s\n' "${missing_lines[@]}"
 fi
@@ -167,10 +253,13 @@ fi
 if ((${#ok_lines[@]} > 0)); then
 	printf '%s\n' "${ok_lines[@]}"
 fi
-printf 'graphify:verify: missing_def=%s no_test=%s ok=%s\n' \
-	"${#missing_lines[@]}" "${#no_test_lines[@]}" "${#ok_lines[@]}"
+if ((${#unlocated_lines[@]} > 0)); then
+	printf '%s\n' "${unlocated_lines[@]}"
+fi
+printf 'graphify:verify: missing_def=%s no_test=%s ok=%s outline_fail=%s unlocated=%s\n' \
+	"${#missing_lines[@]}" "${#no_test_lines[@]}" "${#ok_lines[@]}" "${#outline_fail_lines[@]}" "${#unlocated_lines[@]}"
 
-if [[ ${usage_strict:-false} == true ]] && { ((${#missing_lines[@]} > 0)) || ((${#no_test_lines[@]} > 0)); }; then
+if [[ ${usage_strict:-false} == true ]] && { ((${#missing_lines[@]} > 0)) || ((${#no_test_lines[@]} > 0)) || ((${#outline_fail_lines[@]} > 0)); }; then
 	echo "graphify:verify: --strict failed" >&2
 	exit 1
 fi

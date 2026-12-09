@@ -8,6 +8,8 @@ tmp dir; repos are tmp git repos.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import stat
 import subprocess
@@ -116,8 +118,11 @@ def main():
         return 0
     if cmd == "outline":
         target = args[1]
+        if SCENARIO == "outline-fail":
+            sys.stdout.write("not found: no file matching\n")
+            return 4
         if SCENARIO == "cpp" and target.endswith("ops.cpp"):
-            sys.stdout.write("src/ops.cpp:10  operator bool()\n")
+            sys.stdout.write("src/ops.cpp:1  operator bool()\n")
             return 0
         if target.endswith("app.py"):
             if SCENARIO == "unlocated":
@@ -229,7 +234,7 @@ def _fake_env(tmp_path: Path, **extra: str) -> dict[str, str]:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env = {
-        "PATH": f"{fakebin}:/usr/bin:/bin",
+        "PATH": f"{fakebin}:/usr/bin:/bin:{os.environ.get('PATH', '')}",
         "HOME": str(home),
         "FAKE_GRAPHIFY_BIN": str(graphify),
     }
@@ -309,12 +314,13 @@ def test_index_state_dir_default(tmp_path) -> None:
     env = _fake_env(tmp_path)
     res = _run(INDEX, {**env, "usage_repo": str(repo)})
     assert res.returncode == 0, res.stderr
+    digest = hashlib.sha256(str(repo).encode()).hexdigest()[:12]
     artifact = (
         home
         / ".local"
         / "state"
         / "graphify"
-        / "widget"
+        / f"widget-{digest}"
         / "graphify-out"
         / "graph.json"
     )
@@ -358,11 +364,28 @@ def test_index_graphify_out_whitespace_trimmed(tmp_path) -> None:
     assert f"artifact={repo}/custom-out/graph.json" in res.stdout
 
 
-def _verify_repo(tmp_path: Path) -> Path:
-    repo = _git_repo(tmp_path / "dotfiles-v2-wt", {"src/app.py": APP_PY})
-    (repo / "src" / "app.py").write_text(
-        APP_PY + "\ndef orphan(x):\n    return helper(x)\n"
+def _verify_repo(tmp_path: Path, touch: str = "orphan") -> Path:
+    # Fake outline lines: helper=1, main_entry=4, orphan=8 (spans between them).
+    lines = [
+        "def helper(x):",
+        "    return x + 1",
+        "",
+        "def main_entry(x):",
+        "    return helper(x) * 2",
+        "",
+        "# pad",
+        "def orphan(x):",
+        "    return helper(x) + 5",
+    ]
+    repo = _git_repo(
+        tmp_path / "dotfiles-v2-wt", {"src/app.py": "\n".join(lines) + "\n"}
     )
+    modified = list(lines)
+    if touch == "orphan":
+        modified[8] = "    return helper(x) + 6"
+    elif touch == "helper":
+        modified[1] = "    return x + 2"
+    (repo / "src" / "app.py").write_text("\n".join(modified) + "\n")
     return repo
 
 
@@ -372,7 +395,8 @@ def test_verify_warn_only_exit0(tmp_path) -> None:
     res = _run(VERIFY, {**env, "usage_repo": str(repo), "usage_base": "main"})
     assert res.returncode == 0, res.stderr
     assert "NO-TEST orphan" in res.stdout
-    assert "OK helper" in res.stdout
+    # helper's span does not intersect the orphan-only diff, so it is not reported.
+    assert "OK helper" not in res.stdout
 
 
 def test_verify_strict_exit1(tmp_path) -> None:
@@ -388,6 +412,9 @@ def test_verify_strict_exit1(tmp_path) -> None:
 
 def test_verify_missing_def_strict(tmp_path) -> None:
     repo = _verify_repo(tmp_path)
+    # Append lines 10-12 so the ghost span (fake line 12) intersects the diff.
+    with (repo / "src" / "app.py").open("a") as fh:
+        fh.write("\n\n# tail\n")
     env = _fake_env(tmp_path, FAKE_GRAPHIFY_SCENARIO="ghost")
     warn = _run(VERIFY, {**env, "usage_repo": str(repo), "usage_base": "main"})
     assert warn.returncode == 0, warn.stderr
@@ -421,8 +448,36 @@ def test_verify_unlocated_outline_rows_kept(tmp_path) -> None:
     env = _fake_env(tmp_path, FAKE_GRAPHIFY_SCENARIO="unlocated")
     res = _run(VERIFY, {**env, "usage_repo": str(repo), "usage_base": "main"})
     assert res.returncode == 0, res.stderr
+    # helper is the only located symbol (span to EOF, intersects); unlocated orphan reported separately.
     assert "symbols=2" in res.stdout
-    assert "NO-TEST ?orphan" in res.stdout
+    assert "OK helper" in res.stdout
+    assert "UNLOCATED ?orphan" in res.stdout
+
+
+def test_verify_strict_ignores_untouched_symbols(tmp_path) -> None:
+    repo = _verify_repo(tmp_path, touch="helper")
+    env = _fake_env(tmp_path)
+    res = _run(
+        VERIFY,
+        {**env, "usage_repo": str(repo), "usage_base": "main", "usage_strict": "true"},
+    )
+    assert res.returncode == 0, res.stderr
+    assert "OK helper" in res.stdout
+    assert "NO-TEST orphan" not in res.stdout
+
+
+def test_verify_outline_fail_strict(tmp_path) -> None:
+    repo = _verify_repo(tmp_path)
+    env = _fake_env(tmp_path, FAKE_GRAPHIFY_SCENARIO="outline-fail")
+    warn = _run(VERIFY, {**env, "usage_repo": str(repo), "usage_base": "main"})
+    assert warn.returncode == 0, warn.stderr
+    assert "OUTLINE-FAIL src/app.py" in warn.stdout
+    strict = _run(
+        VERIFY,
+        {**env, "usage_repo": str(repo), "usage_base": "main", "usage_strict": "true"},
+    )
+    assert strict.returncode == 1
+    assert "OUTLINE-FAIL src/app.py" in strict.stdout
 
 
 def _blast_home(tmp_path: Path, names: tuple[str, ...]) -> dict[str, str]:
@@ -438,8 +493,8 @@ def test_blast_global_happy_attribution(tmp_path) -> None:
     res = _run(BLAST, {**env, "usage_symbol": "helper"})
     assert res.returncode == 0, res.stderr
     assert "mode=global" in res.stdout
-    assert "repo: shipkit" in res.stdout
-    assert "repo: hk-config" in res.stdout
+    assert "repo: shipkit-" in res.stdout
+    assert "repo: hk-config-" in res.stdout
 
 
 def test_blast_corrupt_global_falls_back(tmp_path) -> None:
@@ -498,3 +553,54 @@ def test_blast_missing_symbol_fails(tmp_path) -> None:
     res = _run(BLAST, env)
     assert res.returncode != 0
     assert "usage_symbol" in res.stderr
+
+
+def test_index_same_basename_distinct_keys(tmp_path) -> None:
+    home = tmp_path / "home"
+    env = _fake_env(tmp_path)
+    artifacts = []
+    for parent in ("a", "b"):
+        repo = _git_repo(tmp_path / parent / "widget", {"src/app.py": APP_PY})
+        res = _run(INDEX, {**env, "usage_repo": str(repo)})
+        assert res.returncode == 0, res.stderr
+        digest = hashlib.sha256(str(repo).encode()).hexdigest()[:12]
+        artifact = (
+            home
+            / ".local"
+            / "state"
+            / "graphify"
+            / f"widget-{digest}"
+            / "graphify-out"
+            / "graph.json"
+        )
+        assert artifact.is_file(), artifact
+        artifacts.append(artifact)
+    assert artifacts[0] != artifacts[1]
+
+
+def test_blast_same_basename_distinct_tags(tmp_path) -> None:
+    home = tmp_path / "home"
+    env = _fake_env(tmp_path)
+    for parent in ("a", "b"):
+        repo = _git_repo(tmp_path / parent / "widget", {"src/app.py": APP_PY})
+        res = _run(BLAST, {**env, "usage_symbol": "helper", "usage_repo": str(repo)})
+        assert res.returncode == 0, res.stderr
+    global_file = home / ".graphify" / "global-graph.json"
+    repos = {node["repo"] for node in json.loads(global_file.read_text())["nodes"]}
+    assert len([r for r in repos if r.startswith("widget-")]) == 2
+
+
+def test_index_subdir_repo_normalizes_to_root(tmp_path) -> None:
+    repo = _git_repo(tmp_path / "dotfiles-v2-wt", {"src/app.py": APP_PY})
+    env = _fake_env(tmp_path)
+    res = _run(INDEX, {**env, "usage_repo": str(repo / "src")})
+    assert res.returncode == 0, res.stderr
+    assert (repo / "graphify-out" / "graph.json").is_file()
+
+
+def test_blast_absolute_graphify_out_rejected_multi(tmp_path) -> None:
+    env = _blast_home(tmp_path, ("shipkit", "hk-config"))
+    env["GRAPHIFY_OUT"] = str(tmp_path / "abs-out")
+    res = _run(BLAST, {**env, "usage_symbol": "helper"})
+    assert res.returncode == 2
+    assert "absolute GRAPHIFY_OUT" in res.stderr

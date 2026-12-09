@@ -74,16 +74,22 @@ All flags are verified against `graphify --help` (0.9.128).
   a ranked report (`MISSING-DEF`, then `NO-TEST` = has callers but no tests,
   then `OK`) with `def`/`callers`/`tests`/`affected`/`chain` per symbol
   (qualified `FILE:NAME`, bare name as fallback). Warn-only (exit 0) by
-  default; `--strict` exits 1 on `MISSING-DEF`/`NO-TEST`. Tracked files are
-  never modified.
+  default; `--strict` exits 1 on `MISSING-DEF`/`NO-TEST`/`OUTLINE-FAIL`
+  lines. Tracked files are never modified. Only symbols whose spans
+  intersect a changed hunk are checked; symbols without a location are
+  reported separately as `UNLOCATED`; a failed/empty outline for a
+  supported source file is an `OUTLINE-FAIL` verification failure.
 - `graphify:blast <symbol>` refreshes each repo index and re-registers it in
   the global graph, resolves the symbol there with
   `def`/`callers`/`importers`/`affected`, and attributes same-label
   definition hits to repos via the nodes' `repo` attribute (caller/
   importer/affected lines are repo-relative and not attributed per repo;
   sequential per-repo fallback if the global query fails). Warn-only
-  exit 0. `--repo` limits refresh to one repo and filters attribution;
-  `--no-refresh` queries the stored global graph as-is.
+  exit 0. `--repo` limits refresh to one repo and filters attribution
+  (subdirectories resolve to the checkout root first); an absolute
+  `GRAPHIFY_OUT` is rejected for multi-repo runs (exit 2, every repo would
+  share one graph file); `--no-refresh` queries the stored global graph
+  as-is.
 - Direct queries: `mise x pypi:graphifyy -- graphify def <symbol> --graph <path/to/graph.json>`.
 
 ## Index storage and per-repo indexing
@@ -96,10 +102,17 @@ All flags are verified against `graphify --help` (0.9.128).
   resolve it consistently, but tooling that assumes the default name may
   not find a renamed directory.
 
-- Every other repo: `~/.local/state/graphify/<basename>/graphify-out/` via
-  the verified `extract --out <dir>` flag, so foreign checkouts stay clean
-  (verified: after indexing all four repos below, each checkout has no
-  `graphify-out/` residue). `--out <dir>` overrides either default.
+- Every other repo: `~/.local/state/graphify/<basename>-<pathhash12>/graphify-out/`
+  via the verified `extract --out <dir>` flag, so foreign checkouts stay
+  clean (verified: after indexing all four repos below, each checkout has
+  no `graphify-out/` residue). `--out <dir>` overrides either default. The
+  key is `<basename>-<sha256(canonical repo path)[:12]>` (global-graph tags
+  use the same key), so sibling checkouts sharing a basename — e.g. two
+  hk-config worktrees — never collide; `--repo` subdirectories resolve to
+  the checkout root first. Pre-keying state dirs (`<basename>/`) and
+  plain-basename global tags are orphaned by the re-keying: re-running
+  `index`/`blast` recreates keyed entries; drop stale tags with
+  `graphify global remove <tag>`.
 
 - `GRAPHIFY_OUT`: the tasks honor it with graphify's own resolution —
   relative values join under the storage root (the repo or the state dir),
@@ -130,7 +143,8 @@ Verified 2026-12-08: all five repos added (`dotfiles-v2` 19647,
 `knowledge-base-v2` 1412, `shipkit` 994, `hk-config` 394,
 `renovate-config` 776 nodes in the global graph per
 `graphify global list`; counts differ slightly from per-repo graphs due to
-global-graph pruning/dedup).
+global-graph pruning/dedup; tags are canonical-path keys since the
+re-keying, so re-run blast to re-register under keyed tags).
 
 `graphify:blast` queries the global graph
 (`--graph "$(graphify global path)"`) and attributes same-label definition

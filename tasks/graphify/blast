@@ -5,30 +5,50 @@
 #USAGE flag "--no-refresh" help="Skip per-repo refresh and global add; query the stored global graph as-is"
 set -euo pipefail
 
+# Stable storage/tag key for a canonical checkout path: "<basename>-<sha256[:12]>".
+# Basename alone collides across sibling checkouts/worktrees sharing a name.
+repo_key_for() {
+	local digest
+	digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$1")"
+	printf '%s-%s\n' "$(basename "$1")" "${digest}"
+}
+
 symbol="${usage_symbol:?}"
 root_base="${HOME}/dev/github/ray-manaloto"
 repo_paths=()
 only_tag=""
 if [[ -n ${usage_repo:-} ]]; then
 	repo_paths+=("${usage_repo}")
-	only_tag="$(basename "${usage_repo}")"
-	if [[ ${only_tag} == dotfiles-v2* ]]; then
-		only_tag="dotfiles-v2"
-	fi
 else
 	for repo_name in dotfiles-v2 knowledge-base-v2 shipkit hk-config renovate-config; do
 		repo_paths+=("${root_base}/${repo_name}")
 	done
 fi
 if [[ -n ${usage_repo:-} ]]; then
-	if [[ ! -d ${usage_repo} ]] || ! git -C "${usage_repo}" rev-parse --show-toplevel >/dev/null 2>&1; then
+	if [[ ! -d ${usage_repo} ]]; then
 		echo "graphify:blast: --repo must be an existing git repository directory: ${usage_repo}" >&2
 		exit 2
 	fi
+	if ! toplevel="$(git -C "${usage_repo}" rev-parse --show-toplevel 2>/dev/null)"; then
+		echo "graphify:blast: --repo must be an existing git repository directory: ${usage_repo}" >&2
+		exit 2
+	fi
+	repo_paths[0]="$(cd "${toplevel}" && pwd -P)"
+	only_tag="$(repo_key_for "${repo_paths[0]}")"
 fi
 refresh_enabled=1
 if [[ ${usage_no_refresh:-false} == true ]]; then
 	refresh_enabled=0
+fi
+
+# An absolute GRAPHIFY_OUT would send every repo to the same graph file.
+if [[ ${#repo_paths[@]} -gt 1 ]]; then
+	go_value="${GRAPHIFY_OUT:-}"
+	go_value="${go_value#"${go_value%%[![:space:]]*}"}"
+	if [[ ${go_value} == /* ]]; then
+		echo "graphify:blast: absolute GRAPHIFY_OUT is not supported for multi-repo runs (every repo would share one graph file); unset GRAPHIFY_OUT or pass --repo for a single repo" >&2
+		exit 2
+	fi
 fi
 
 # Graph path honoring GRAPHIFY_OUT with graphify's own join semantics:
@@ -52,15 +72,15 @@ run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
 resolve_repo() {
 	local repo_path="$1"
 	repo_path="$(cd "${repo_path}" && pwd -P)"
+	repo_path="$(cd "$(git -C "${repo_path}" rev-parse --show-toplevel)" && pwd -P)"
 	local base_name
 	base_name="$(basename "${repo_path}")"
+	repo_tag="$(repo_key_for "${repo_path}")"
 	if [[ ${base_name} == dotfiles-v2* ]]; then
-		repo_tag="dotfiles-v2"
 		out_dir=""
 		graph_path="$(graph_path_for "${repo_path}")"
 	else
-		repo_tag="${base_name}"
-		out_dir="${HOME}/.local/state/graphify/${base_name}"
+		out_dir="${HOME}/.local/state/graphify/${repo_tag}"
 		graph_path="$(graph_path_for "${out_dir}")"
 	fi
 }
