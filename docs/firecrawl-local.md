@@ -38,7 +38,11 @@ To re-enable the hand-off, change the env value to `auto` (or `search`) in
 ## Commands (on pc)
 
 ```sh
-# Apply after changing the declaration (also installs the pinned tools on first run)
+# 1. Install the pinned tools (dotfiles, tools, task only; never system parts).
+#    The first run compiles the crate from source and takes a while.
+mise run pc:sync
+
+# 2. Apply the system declaration: writes and starts the user units.
 mise run pc:apply-system --apply
 
 systemctl --user status dev.mise.firecrawl-local.service
@@ -51,20 +55,28 @@ curl -fsS http://127.0.0.1:3002/health
 systemctl --user status dev.mise.firecrawl-local-health.timer
 ```
 
-First install compiles the crate from source, so the first `pc:apply-system --apply`
-after the pin lands takes a while; later applies reuse the installed binary.
+The split matters: `pc:apply-system` runs with `MISE_AUTO_INSTALL=0` and applies only
+`files,services,firewall,linux-systemd-units` — it never installs tools. If the units are
+applied before `pc:sync` has installed the pin, `~/.local/share/mise/shims/firecrawl-local`
+is missing, the service restart-loops every 5s into a failed state, and the health timer
+goes red. Run `mise run pc:sync`, then restart the unit
+(`systemctl --user restart dev.mise.firecrawl-local.service`).
 
 ## MCP (OpenCode)
 
 `unix/home/.config/opencode/opencode.json` declares a local `firecrawl` server:
-`npx -y firecrawl-mcp@3.42.0` with `FIRECRAWL_API_URL=http://127.0.0.1:3002`, so MCP
-scrape/crawl/map calls run against this service. The MCP policy
-(`assets/mcp-policy.json`) records the split: OpenCode keeps the local server; agy,
-Claude and Codex stay on the `firecrawl` CLI through `fnox`.
+`mise x npm:firecrawl-mcp -- firecrawl-mcp` (version pinned in `[tools]` and the lockfile) with
+`FIRECRAWL_API_URL=http://127.0.0.1:3002`, so MCP scrape/crawl/map calls run against this
+service. The MCP policy (`assets/mcp-policy.json`) records the split: OpenCode keeps the
+local server; agy, Claude and Codex stay on the `firecrawl` CLI through `fnox`.
 
-When the service is down the MCP server still starts, but its tool calls fail. Fall back
-to the skill pipeline: `webclaw` first for static pages, then the `firecrawl` CLI
-through the scoped research proxy, then `agent-browser` (see the `firecrawl` skill).
+**Reachability:** `127.0.0.1:3002` is pc loopback, and `opencode.json` is deployed to
+every host. Only OpenCode sessions running on pc itself can reach the service; from the
+Mac host, the VM or containers the URL points at nothing and every firecrawl MCP tool
+call fails there even while pc is healthy. When the service is down the MCP server still
+starts, but the same calls fail. Either way, fall back to the skill pipeline: `webclaw`
+first for static pages, then the `firecrawl` CLI through the scoped research proxy, then
+`agent-browser` (see the `firecrawl` skill).
 
 ## Direct API use
 

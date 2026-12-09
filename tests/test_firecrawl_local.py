@@ -100,8 +100,16 @@ def test_opencode_mcp_points_at_the_loopback_service() -> None:
     )
     server = cfg["mcp"]["servers"]["firecrawl"]
     assert server["type"] == "local"
-    assert server["command"][:2] == ["npx", "-y"]
-    assert re.fullmatch(r"firecrawl-mcp@\d+\.\d+\.\d+", server["command"][2])
+    assert server["command"] == [
+        "mise",
+        "x",
+        "npm:firecrawl-mcp",
+        "--",
+        "firecrawl-mcp",
+    ]
+    # The version comes from the mise pin/lock, never an ad-hoc npx resolution.
+    tools = tomllib.loads((MISE / "config.toml").read_text(encoding="utf-8"))["tools"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(tools["npm:firecrawl-mcp"]["version"]))
     assert server["environment"]["FIRECRAWL_API_URL"] == f"http://127.0.0.1:{PORT}"
 
 

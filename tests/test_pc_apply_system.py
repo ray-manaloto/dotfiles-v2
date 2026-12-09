@@ -117,6 +117,29 @@ def test_classify_clean_plan_is_exit_0(helper: ModuleType) -> None:
     ) == (0, [])
 
 
+def test_classify_firecrawl_local_units_and_state_dir_are_safe(
+    helper: ModuleType,
+) -> None:
+    plan = {
+        "resources": [
+            res("directory", "/home/someone/.local/state/firecrawl-local", "create"),
+            res("linux-systemd-unit", "firecrawl-local", "update"),
+            res("linux-systemd-unit", "firecrawl-local-health", "update"),
+            res("linux-systemd-unit", "firecrawl-local-health-timer", "update"),
+        ]
+    }
+    code, lines = helper.decide(plan, False)
+    assert code == 10
+    assert not [ln for ln in lines if ln.startswith(("RUNNER", "REFUSE"))]
+    # A neighbouring unlisted directory still refuses fail-closed.
+    code, lines = helper.decide(
+        {"resources": [res("directory", "/home/someone/.local/state/other", "create")]},
+        False,
+    )
+    assert code == 11
+    assert any(ln.startswith("RUNNER directory:") for ln in lines)
+
+
 def test_classify_disk_health_apply_restarts_only_its_units(helper: ModuleType) -> None:
     plan = {
         "resources": [

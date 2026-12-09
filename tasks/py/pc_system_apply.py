@@ -36,6 +36,9 @@ SAFE_FILES = frozenset(
     }
 )
 SAFE_DIRECTORIES = frozenset({"/var/lib/scrutiny"})
+# Home-relative directories reach the plan expanded to the applying user's home, so match the
+# distinctive tail instead of one absolute path (docs/firecrawl-local.md).
+SAFE_DIRECTORY_SUFFIXES = frozenset({"/.local/state/firecrawl-local"})
 SAFE_SERVICES = frozenset(
     {
         "smartd.service",
@@ -66,6 +69,9 @@ USER_SYSTEMD_UNITS = frozenset(
         "agents-secrets-timer",
         "drive-offload",
         "drive-offload-timer",
+        "firecrawl-local",
+        "firecrawl-local-health",
+        "firecrawl-local-health-timer",
         "harness-upgrade",
         "harness-upgrade-timer",
         "host-reclaim",
@@ -93,7 +99,9 @@ def is_protected(kind: str, name: str) -> bool:
     if kind == "file":
         return name not in SAFE_FILES
     if kind == "directory":
-        return name not in SAFE_DIRECTORIES
+        return name not in SAFE_DIRECTORIES and not name.endswith(
+            tuple(SAFE_DIRECTORY_SUFFIXES)
+        )
     if kind in ("service", "user-service"):
         return name not in SAFE_SERVICES
     return True

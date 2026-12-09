@@ -25,7 +25,7 @@
       },
       "firecrawl": {
         "type": "local",
-        "command": ["npx", "-y", "firecrawl-mcp@3.42.0"],
+        "command": ["mise", "x", "npm:firecrawl-mcp", "--", "firecrawl-mcp"],
         "environment": { "FIRECRAWL_API_URL": "http://127.0.0.1:3002" }
       }
     }

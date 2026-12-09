@@ -12,6 +12,10 @@ ollama = "0.40.21"
 # Firecrawl Local (docs/firecrawl-local.md): the Rust binary from crates.io, built with the
 # cargo backend. rust is declared beside it because mise installs it before cargo tools
 # (mise.jdx.dev/dev-tools/backends/cargo.html); the source build needs the cc already on pc.
+# Constraint: this [tools] rust pin is pc-global — every pc mise shell gets this toolchain as
+# its default `rustc`, and mise has no per-tool scoping for the cargo prerequisite. Nothing on
+# pc uses rustc directly today; bump the pin here when the crate (or a future cargo tool) needs
+# a newer compiler, and expect bare-metal cargo work on pc to follow it.
 "cargo:firecrawl-local" = { version = "0.1.1", minimum_release_age = "0s" }
 rust = { version = "1.100.1", minimum_release_age = "0s" }
 
