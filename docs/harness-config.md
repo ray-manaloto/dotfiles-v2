@@ -31,6 +31,15 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
+OpenCode plugins are declared in opencode.json's v2 `plugins` array (for example
+`graphify-opencode@1.1.1`) and mirrored in `assets/reviewer-plugins.json`;
+opencode installs the npm package at first session start. The Graphify MCP the
+plugin adds signs in per host or guest with `opencode mcp auth graphify` (an
+owner browser step, like the Claude guest MCP logins). On the full Mac-host
+path the `reviewer-plugins` doctor check also probes `opencode plugin list`, so
+a declared-but-not-loaded plugin fails instead of passing on the JSON string
+alone; guests and CI keep the declaration check.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:
