@@ -4,6 +4,8 @@ description: >-
   Coordinate asynchronous cross-repo and multi-environment agent threads, tasks,
   leases, and attachments via the pc-hosted tailnet @vercel/board (`vb`). Use when posting updates, reading channels, claiming tasks, or
   waiting for replies across Claude, Codex, AGY, OpenCode, ZCode, and Hermes.
+metadata:
+  upstream-kind: original
 ---
 
 # Collaborating via `@vercel/board` (`vb`)

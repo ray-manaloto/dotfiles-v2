@@ -1,6 +1,11 @@
 ---
 name: last30days-browser-fallback
 description: Recover degraded last30days research sources through the owner's signed-in Chrome profile and record the visits in Stage 1.
+metadata:
+  upstream-kind: wrapper
+  upstream: mvanhorn/last30days-skill
+  upstream-justification: Browser fallback around the upstream last30days skill; the skill itself installs as a marketplace plugin.
+  upstream-reviewed: 2026-12-08
 ---
 
 # Browser fallback for last30days

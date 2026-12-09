@@ -352,6 +352,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/env_policy_language_lint.py"
   }
+  // Canonical skills declare upstream metadata matching the allowlist; marketplace copies fail
+  // (install the plugin from reviewer-plugins.json instead). Name collisions are INFO only.
+  ["skills-upstream-audit"] = new Step {
+    glob =
+      List(
+        "unix/home/.agents/skills/*/SKILL.md",
+        "unix/home/.config/mise/assets/skills-upstream.json",
+        "schemas/skills-upstream.schema.json",
+        "tasks/py/skills_audit.py",
+        "tasks/skills/audit",
+      )
+    check = "python3 -I -B tasks/py/skills_audit.py"
+  }
   ["image-build-cache"] = new Step {
     glob = List(".github/workflows/ci.yml", "tasks/py/doctor_checks.py")
     check = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
@@ -947,6 +960,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["image-build-cache"] = fastSteps["image-build-cache"]
   ["ci-health-contract"] = fastSteps["ci-health-contract"]
   ["env-policy-language"] = fastSteps["env-policy-language"]
+  ["skills-upstream-audit"] = fastSteps["skills-upstream-audit"]
   ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]

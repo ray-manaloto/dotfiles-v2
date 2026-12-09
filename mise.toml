@@ -1004,6 +1004,15 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py skills-6harness-parity"
 hint = "Run `mise run bootstrap:skills` and keep canonical skills under unix/home/.agents/skills/. Details: `mise run doctor:explain skills-6harness-parity`."
 
+# Mixed-severity like agent-tab-health: hard upstream-metadata errors fail, while known
+# third-party name collisions print INFO lines and never fail. The hk step of the same
+# name carries the identical check at commit and push time.
+[doctor.checks.agents-skills-upstream]
+description = "Canonical skills declare metadata.upstream-kind matching assets/skills-upstream.json; marketplace copies fail (install the plugin instead), name collisions are INFO only"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py agents-skills-upstream"
+hint = "Declare `metadata:` in the SKILL.md frontmatter (see docs/skills-upstream.md); for a wrapper or mirror run `mise run skills:audit --write` to regenerate the allowlist. Details: `mise run doctor:explain agents-skills-upstream`."
+
 [doctor.checks.mise-outdated-coverage]
 description = "Every configured tool resolves a latest version, so `mise outdated` never prints \"Could not check\""
 run = "python3 -I -B tasks/py/doctor_checks.py mise-outdated-coverage"
