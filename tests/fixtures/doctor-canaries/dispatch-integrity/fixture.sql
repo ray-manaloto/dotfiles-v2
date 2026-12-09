@@ -1,5 +1,7 @@
 -- Known-bad fixture for the dispatch-integrity doctor check (regenerate tree/.dispatch-integrity/opencode.db):
 --   sqlite3 tree/.dispatch-integrity/opencode.db < fixture.sql
+-- tests/test_dispatch_integrity.py::test_canary_database_matches_its_fixture_sql keeps the committed
+-- binary database tied to this file.
 -- An assistant text part carries dispatch-like <subagent> JSON markup while the message has no
 -- dispatch tool call, exactly the silent-drop signature from #709.
 create table session_v2 (

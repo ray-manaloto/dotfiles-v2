@@ -14,8 +14,9 @@ Two failure signatures are checked:
 
 Only OpenCode's v2 tables (``session_message``, ``session_part``, ``job``, ``session_v2``) are
 read, read-only, and only records newer than ``--window-hours`` (default 24) so historical
-noise cannot wedge the doctor. The check proves a *claim* mismatch, not a live process: a
-plain ``running`` record with no end evidence is not flagged because it may genuinely run.
+noise cannot wedge the doctor; a running ``job`` is live state and is judged regardless of
+age. The check proves a *claim* mismatch, not a live process: a plain ``running`` record with
+no end evidence is not flagged because it may genuinely run.
 """
 
 from __future__ import annotations
@@ -88,6 +89,15 @@ def _tool_parts(con: sqlite3.Connection, cutoff: int) -> dict[str, list[dict]]:
     return parts
 
 
+def _tool_name(part: dict) -> str:
+    """Tool name from the v2 shape (``name``) or the legacy one (``tool``)."""
+    for key in ("name", "tool"):
+        value = part.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return "?"
+
+
 def _text_markup_findings(
     con: sqlite3.Connection, cutoff: int, parts: dict[str, list[dict]]
 ) -> list[str]:
@@ -99,7 +109,7 @@ def _text_markup_findings(
     for message_id, session_id in rows:
         message_parts = parts.get(message_id, [])
         launched = any(
-            part.get("part_type") == "tool" and part.get("name") in DISPATCH_TOOLS
+            part.get("part_type") == "tool" and _tool_name(part) in DISPATCH_TOOLS
             for part in message_parts
         )
         if launched:
@@ -135,7 +145,7 @@ def _running_tool_findings(con: sqlite3.Connection, cutoff: int) -> list[str]:
         if "end" in timing or "completed" in timing or metadata.get("exit") is not None:
             findings.append(
                 "running-after-exit: "
-                f"tool part {message_id} ({part.get('name', '?')}) says running "
+                f"tool part {message_id} ({_tool_name(part)}) says running "
                 "but records an end/exit"
             )
     return findings
@@ -160,9 +170,8 @@ def _running_shell_findings(con: sqlite3.Connection, cutoff: int) -> list[str]:
     return findings
 
 
-def _running_job_findings(
-    con: sqlite3.Connection, cutoff: int, now_ms: int
-) -> list[str]:
+def _running_job_findings(con: sqlite3.Connection, now_ms: int) -> list[str]:
+    """A running job is live state, not history, so it is not windowed: an old stuck job is the worst case."""
     findings: list[str] = []
     rows = con.execute(
         "select j.id, j.child_session_id, s.time_archived, "
@@ -171,8 +180,7 @@ def _running_job_findings(
         "  (select m.time_created from session_message m where m.session_id = j.child_session_id "
         "   order by m.seq desc limit 1) "
         "from job j left join session_v2 s on s.id = j.child_session_id "
-        "where j.status = 'running' and j.time_created >= ?",
-        (cutoff,),
+        "where j.status = 'running'"
     )
     for job_id, child_id, archived, last_type, last_ms in rows:
         if not child_id:
@@ -197,7 +205,7 @@ def _running_job_findings(
 
 def scan(db: Path, *, now_ms: int, window_ms: int | None) -> tuple[list[str], int]:
     """Return (findings, scanned message count) for one OpenCode database."""
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
     try:
         con.execute("pragma query_only = 1")
         tables = {
@@ -206,7 +214,7 @@ def scan(db: Path, *, now_ms: int, window_ms: int | None) -> tuple[list[str], in
                 "select name from sqlite_master where type = 'table'"
             )
         }
-        required = {"session_message", "session_part", "job"}
+        required = {"session_message", "session_part", "session_v2", "job"}
         if not required <= tables:
             return [], 0
         cutoff = 0 if window_ms is None else now_ms - window_ms
@@ -218,11 +226,18 @@ def scan(db: Path, *, now_ms: int, window_ms: int | None) -> tuple[list[str], in
             *_text_markup_findings(con, cutoff, parts),
             *_running_tool_findings(con, cutoff),
             *_running_shell_findings(con, cutoff),
-            *_running_job_findings(con, cutoff, now_ms),
+            *_running_job_findings(con, now_ms),
         ]
         return findings, scanned
     finally:
         con.close()
+
+
+def _window_hours(value: str) -> float:
+    hours = float(value)
+    if hours < 0:
+        raise argparse.ArgumentTypeError("must be >= 0 (0 inspects every record)")
+    return hours
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -235,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--window-hours",
-        type=float,
+        type=_window_hours,
         default=DEFAULT_WINDOW_HOURS,
         help="only inspect records newer than this (0 = all; default: 24)",
     )

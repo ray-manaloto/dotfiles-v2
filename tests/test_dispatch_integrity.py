@@ -90,10 +90,15 @@ def add_text(
 
 
 def add_tool(
-    con: sqlite3.Connection, message_id: str, name: str, state: dict, ordinal: int = 1
+    con: sqlite3.Connection,
+    message_id: str,
+    name: str,
+    state: dict,
+    ordinal: int = 1,
+    field: str = "name",
 ) -> None:
     add_part(
-        con, message_id, ordinal, "tool", {"type": "tool", "name": name, "state": state}
+        con, message_id, ordinal, "tool", {"type": "tool", field: name, "state": state}
     )
 
 
@@ -148,6 +153,26 @@ def test_scan_accepts_text_markup_when_a_dispatch_tool_call_exists(
     assert scan(db, mod) == []
 
 
+def test_scan_accepts_a_dispatch_tool_call_in_the_legacy_tool_field(
+    tmp_path: Path, mod
+) -> None:
+    # Older part shapes carry the tool name in `tool` instead of `name`.
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent>{}</subagent>", ordinal=0)
+    add_tool(
+        con,
+        "msg_1",
+        "subagent",
+        {"status": "completed", "metadata": {"sessionID": "ses_child"}},
+        ordinal=1,
+        field="tool",
+    )
+    con.commit()
+
+    assert scan(db, mod) == []
+
+
 def test_scan_flags_running_tool_that_recorded_an_end(tmp_path: Path, mod) -> None:
     db, con = make_db(tmp_path)
     add_message(con, "msg_1")
@@ -174,6 +199,53 @@ def test_scan_leaves_a_genuinely_running_tool_alone(tmp_path: Path, mod) -> None
     con.commit()
 
     assert scan(db, mod) == []
+
+
+def test_running_tool_label_uses_the_legacy_tool_field(tmp_path: Path, mod) -> None:
+    db, con = make_db(tmp_path)
+    add_message(con, "msg_1")
+    add_tool(
+        con,
+        "msg_1",
+        "shell",
+        {"status": "running", "time": {"start": NOW - 2000, "end": NOW - 1000}},
+        field="tool",
+    )
+    con.commit()
+
+    findings = scan(db, mod)
+
+    assert len(findings) == 1
+    assert findings[0].startswith("running-after-exit: tool part msg_1 (shell)")
+
+
+def test_scan_degrades_when_a_v2_table_is_missing(tmp_path: Path, mod) -> None:
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript(
+        """
+        create table session_message (id text, session_id text, type text, time_created integer, data text);
+        create table session_part (message_id text, type text, time_created integer, data text);
+        create table job (id text, child_session_id text, status text);
+        """
+    )
+    con.commit()
+    con.close()
+
+    assert mod.scan(db, now_ms=NOW, window_ms=None) == ([], 0)
+
+
+def test_scan_reads_a_database_path_with_uri_special_characters(
+    tmp_path: Path, mod
+) -> None:
+    weird = tmp_path / "we?ird#dir"
+    weird.mkdir()
+    db, con = make_db(weird)
+    add_message(con, "msg_1")
+    add_text(con, "msg_1", "<subagent> </subagent>")
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
 
 
 def test_scan_flags_shell_record_running_with_exit(tmp_path: Path, mod) -> None:
@@ -243,6 +315,30 @@ def test_scan_waits_for_the_idle_grace_period(tmp_path: Path, mod) -> None:
     assert scan(db, mod) == []
 
 
+def test_scan_flags_a_job_older_than_the_window_that_is_still_running(
+    tmp_path: Path, mod
+) -> None:
+    # A running job is live state, not history: age must not hide it.
+    db, con = make_db(tmp_path)
+    old = NOW - 30 * HOUR_MS
+    con.execute(
+        "insert into session_v2 values ('ses_child', 'ses_parent', '/repo', ?, null)",
+        (old,),
+    )
+    con.execute(
+        "insert into job values ('n1', 'job_1', 'ses_parent', 'ses_child', 'subagent', 't', "
+        "'running', null, null, '{}', ?, ?)",
+        (old, old),
+    )
+    add_message(con, "msg_idle", mtype="idle", ts=old + HOUR_MS)
+    con.execute(
+        "update session_message set session_id = 'ses_child' where id = 'msg_idle'"
+    )
+    con.commit()
+
+    assert len(scan(db, mod)) == 1
+
+
 def test_scan_windows_out_old_records(tmp_path: Path, mod) -> None:
     db, con = make_db(tmp_path)
     old = NOW - 25 * HOUR_MS
@@ -261,6 +357,21 @@ def test_scan_windows_out_old_records(tmp_path: Path, mod) -> None:
         "text-subagent-markup: message msg_old (session ses_parent) "
         "has 1 dispatch-like <subagent> block(s) [json] in text and no dispatch tool call"
     ]
+
+
+def test_canary_database_matches_its_fixture_sql(tmp_path: Path, mod) -> None:
+    # The committed binary canary must stay tied to the readable fixture.sql.
+    canary = REPO_ROOT / "tests/fixtures/doctor-canaries/dispatch-integrity"
+    regenerated = tmp_path / "regenerated.db"
+    con = sqlite3.connect(regenerated)
+    con.executescript((canary / "fixture.sql").read_text(encoding="utf-8"))
+    con.commit()
+    con.close()
+
+    committed = canary / "tree/.dispatch-integrity/opencode.db"
+    assert mod.scan(committed, now_ms=NOW, window_ms=None) == mod.scan(
+        regenerated, now_ms=NOW, window_ms=None
+    )
 
 
 def run_cli(
@@ -315,3 +426,10 @@ def test_cli_reads_the_canary_tree_database(tmp_path: Path) -> None:
 
     assert result.returncode == 1, result.stdout
     assert "text-subagent-markup" in result.stdout
+
+
+def test_cli_rejects_a_negative_window(tmp_path: Path) -> None:
+    result = run_cli(tmp_path, "--window-hours", "-1")
+
+    assert result.returncode == 2
+    assert "must be >= 0" in result.stderr
