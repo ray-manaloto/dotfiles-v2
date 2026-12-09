@@ -2405,12 +2405,44 @@ def _workflow_steps(lines: list[str]) -> list[str]:
     return steps
 
 
-def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
+_PHASE1B_DELEGATION = re.compile(r"\bmise\s[^&;|]*\brun\b[^&;|]*\bcontainer:phase1b\b")
+_ABSENT = object()
+
+
+def _task_uv_link_mode(task_text: str):
+    """UV_LINK_MODE assignments in the container:phase1b task before its locked install.
+
+    Returns the last assigned value, None after an `unset`, or _ABSENT when the task
+    never assigns it (the Dockerfile RUN's own value then applies).
+    """
+    lines = [
+        line for line in task_text.splitlines() if not line.lstrip().startswith("#")
+    ]
+    install_at = next(
+        (i for i, line in enumerate(lines) if "install --locked" in line), len(lines)
+    )
+    effective = _ABSENT
+    for line in lines[:install_at]:
+        stripped = line.strip()
+        if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
+            effective = None
+        else:
+            assign = re.match(r"(?:export\s+)?UV_LINK_MODE=([^\s;]+)", stripped)
+            if assign:
+                effective = assign.group(1).strip("\"'")
+    return effective
+
+
+def _uv_link_mode_errors(
+    dockerfile_text: str, phase1b_task_text: str | None = None
+) -> list[str]:
     """Problems with the effective UV_LINK_MODE at each mise install RUN that mounts the uv cache.
 
     Tracks the value through `ENV`/`ARG` (both `K=V` and `K V`), inherits it across `FROM <stage>`,
     then applies the RUN's own assignments before the install; the last assignment wins, so a later
-    override (or `unset`) invalidates `copy`.
+    override (or `unset`) invalidates `copy`. A RUN that delegates to the container:phase1b task
+    (#719) is judged on the task's own assignment before its locked install, falling back to the
+    RUN's effective value when the task never assigns it.
     """
     lines = [
         line
@@ -2436,20 +2468,37 @@ def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
                 env = value.strip("\"'") or None
         elif keyword == "RUN" and "uv-cache" in head:
             match = _MISE_INSTALL.search(head)
-            if not match:
+            delegated = _PHASE1B_DELEGATION.search(head)
+            if not match and not delegated:
                 continue
             found = True
             effective = env
+            anchor = match or delegated
+            if anchor is None:  # pragma: no cover - guarded above
+                continue
             for verb, value in re.findall(
-                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?", head[: match.start()]
+                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?",
+                head[: anchor.start()],
             ):
                 if verb:
                     effective = None
                 elif value:
                     effective = value.strip("\"';")
+            suffix = ""
+            if delegated and not match:
+                suffix = " (via container:phase1b)"
+                if phase1b_task_text is None:
+                    errors.append(
+                        "the mise install RUN mounting the uv cache delegates to container:phase1b "
+                        "but unix/home/.config/mise/tasks/container/phase1b is missing"
+                    )
+                    continue
+                task_effective = _task_uv_link_mode(phase1b_task_text)
+                if task_effective is not _ABSENT:
+                    effective = task_effective
             if effective != "copy":
                 errors.append(
-                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}"
+                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}{suffix}"
                 )
     if not found:
         errors.append("no mise install RUN mounting the uv cache was found")
@@ -2566,10 +2615,16 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
                     f"{label}: ci.yml runs `{command.strip()}`; every build needs its own explicit "
                     "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
                 )
+    phase1b_task = repo_root / "unix/home/.config/mise/tasks/container/phase1b"
+    task_text = (
+        phase1b_task.read_text(encoding="utf-8") if phase1b_task.is_file() else None
+    )
     errors.extend(
         f"{label}: docker/ubuntu/Dockerfile: {problem} (the uv cache mount and the install target "
         "are different filesystems: `Failed to hardlink files`; it must be `copy`)"
-        for problem in _uv_link_mode_errors(dockerfile.read_text(encoding="utf-8"))
+        for problem in _uv_link_mode_errors(
+            dockerfile.read_text(encoding="utf-8"), task_text
+        )
     )
     return errors
 

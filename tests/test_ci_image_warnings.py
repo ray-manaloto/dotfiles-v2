@@ -44,11 +44,17 @@ def test_non_warnings_are_skipped(line):
     assert warnings.warnings_in([line]) == []
 
 
-def _tree(tmp_path: Path, build: str, dockerfile: str) -> Path:
+def _tree(
+    tmp_path: Path, build: str, dockerfile: str, phase1b_task: str | None = None
+) -> Path:
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / "docker/ubuntu").mkdir(parents=True)
     (tmp_path / ".github/workflows/ci.yml").write_text(_STEP + build, encoding="utf-8")
     (tmp_path / "docker/ubuntu/Dockerfile").write_text(dockerfile, encoding="utf-8")
+    if phase1b_task is not None:
+        task = tmp_path / "unix/home/.config/mise/tasks/container/phase1b"
+        task.parent.mkdir(parents=True)
+        task.write_text(phase1b_task, encoding="utf-8")
     return tmp_path
 
 
@@ -160,6 +166,58 @@ def test_uv_link_mode_is_scoped_to_the_mise_install_run(tmp_path, dockerfile, cl
 )
 def test_effective_uv_link_mode(tmp_path, dockerfile, clean):
     root = _tree(tmp_path, "", dockerfile)
+    errors = doctor.check_ci_image_warnings(root)
+    assert (errors == []) is clean, errors
+
+
+_DELEGATED = (
+    "RUN --mount=type=cache,id=uv-cache-amd64,target=/home/dev/.cache/uv \\\n"
+    "    @PRE@mise -E container,linux run container:phase1b\n"
+)
+_TASK_INSTALL = "bash retry.sh mise -E container,linux install --locked\n"
+
+
+@pytest.mark.parametrize(
+    "dockerfile,task,clean",
+    [
+        # the task exports copy before its locked install
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "export UV_LINK_MODE=copy\n" + _TASK_INSTALL,
+            True,
+        ),
+        # the task never assigns it; the RUN's own export applies
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", "export UV_LINK_MODE=copy && "),
+            _TASK_INSTALL,
+            True,
+        ),
+        # neither the RUN nor the task sets it
+        ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), _TASK_INSTALL, False),
+        # the task's override wins over the RUN's copy
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", "export UV_LINK_MODE=copy && "),
+            "export UV_LINK_MODE=hardlink\n" + _TASK_INSTALL,
+            False,
+        ),
+        # an assignment after the install does not count
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            _TASK_INSTALL + "export UV_LINK_MODE=copy\n",
+            False,
+        ),
+        # a comment in the task is not a setting
+        (
+            "FROM a\n" + _DELEGATED.replace("@PRE@", ""),
+            "# export UV_LINK_MODE=copy\n" + _TASK_INSTALL,
+            False,
+        ),
+        # delegation without the task file cannot be verified clean
+        ("FROM a\n" + _DELEGATED.replace("@PRE@", ""), None, False),
+    ],
+)
+def test_delegated_phase1b_uv_link_mode(tmp_path, dockerfile, task, clean):
+    root = _tree(tmp_path, "", dockerfile, phase1b_task=task)
     errors = doctor.check_ci_image_warnings(root)
     assert (errors == []) is clean, errors
 
