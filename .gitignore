@@ -11,3 +11,6 @@ __pycache__/
 unix/home/.config/mise/assets/*.json.lock
 
 /tasks/doctor/.deps/node_modules/
+
+# graphify local index (graphify:index writes graphify-out/ in dotfiles-v2 checkouts)
+graphify-out/

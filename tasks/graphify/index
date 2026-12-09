@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+#MISE description="Build or refresh the local graphify code graph for a repo (offline AST extract, --code-only --no-cluster)"
+#USAGE flag "--repo <path>" help="Repository to index (default: git toplevel of the current directory, else the dotfiles-v2 root; subdirectories resolve to the checkout root)"
+#USAGE flag "--out <dir>" help="Graph parent dir; graphify writes <dir>/graphify-out/ (default: in-repo graphify-out/ for dotfiles-v2 checkouts, ~/.local/state/graphify/<basename>-<pathhash12>/ otherwise so foreign checkouts stay clean)"
+set -euo pipefail
+
+task_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+repo="${usage_repo:-}"
+if [[ -z ${repo} ]]; then
+	repo="$(git -C "${PWD}" rev-parse --show-toplevel 2>/dev/null || printf '%s' "${task_root}")"
+fi
+if [[ ! -d ${repo} ]]; then
+	echo "graphify:index: --repo must be an existing git repository directory: ${repo}" >&2
+	exit 2
+fi
+if ! toplevel="$(git -C "${repo}" rev-parse --show-toplevel 2>/dev/null)"; then
+	echo "graphify:index: --repo must be an existing git repository directory: ${repo}" >&2
+	exit 2
+fi
+repo="$(cd "${toplevel}" && pwd -P)"
+repo_name="$(basename "${repo}")"
+# Stable storage key for a canonical checkout path: "<basename>-<sha256[:12]>".
+# Basename alone collides across sibling checkouts/worktrees sharing a name.
+repo_key_for() {
+	local digest
+	digest="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$1")"
+	printf '%s-%s\n' "$(basename "$1")" "${digest}"
+}
+
+out="${usage_out:-}"
+in_repo=0
+if [[ -z ${out} ]]; then
+	if [[ ${repo_name} == dotfiles-v2* ]]; then
+		in_repo=1
+	else
+		out="${HOME}/.local/state/graphify/$(repo_key_for "${repo}")"
+	fi
+fi
+
+# Graph path honoring GRAPHIFY_OUT with graphify's own join semantics:
+# relative values join under the storage root, absolute values replace it,
+# unset defaults to <root>/graphify-out.
+graph_path_for() {
+	local value="${GRAPHIFY_OUT:-}"
+	value="${value#"${value%%[![:space:]]*}"}"
+	value="${value%"${value##*[![:space:]]}"}"
+	case ${value} in
+	"" | . | ..) printf '%s/graphify-out/graph.json\n' "$1" ;;
+	/*) printf '%s/graph.json\n' "${value}" ;;
+	./*) printf '%s/%s/graph.json\n' "$1" "${value#./}" ;;
+	*) printf '%s/%s/graph.json\n' "$1" "${value}" ;;
+	esac
+}
+
+run_graphify() { mise x pypi:graphifyy -- graphify "$@"; }
+
+if [[ ${in_repo} -eq 1 ]]; then
+	run_graphify extract "${repo}" --code-only --no-cluster
+	graph="$(graph_path_for "${repo}")"
+else
+	mkdir -p "${out}"
+	run_graphify extract "${repo}" --code-only --no-cluster --out "${out}"
+	graph="$(graph_path_for "${out}")"
+fi
+
+counts="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("nodes", [])), len(d.get("edges", [])))' "${graph}")"
+read -r nodes edges <<<"${counts}"
+printf 'graphify:index: repo=%s nodes=%s edges=%s artifact=%s\n' "${repo}" "${nodes}" "${edges}" "${graph}"
