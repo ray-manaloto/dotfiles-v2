@@ -5,6 +5,8 @@
 #USAGE flag "--json" help="Emit schema-validated IntakeReconcileResponse JSON"
 #USAGE flag "--create-issues" help="Open one intake-labelled issue per unmatched request (needs gh)"
 #USAGE flag "--dry-run" help="Preview issue creation without calling gh (the default for creation)"
+#USAGE flag "--no-dry-run" help="Really create issues (only effective together with --create-issues)"
+#USAGE flag "--server-url <url>" help="AgentsView server URL (default: AGENTSVIEW_SERVER env or ~/.config/agentsview/env.sh)"
 #USAGE flag "--output <path>" help="Also write the JSON report to this state file (pitchfork cron + doctor)"
 #USAGE flag "--no-board" help="Skip vb board matching"
 #USAGE flag "--issues-cache <path>" help="Local JSON cache of gh issue list output, used when gh fails"

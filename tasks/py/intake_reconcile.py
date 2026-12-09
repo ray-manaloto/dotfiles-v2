@@ -15,9 +15,11 @@ docs/request-intake.md for the protocol.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -46,7 +48,11 @@ from dotfiles_py.generated.request_intake_schema import (  # noqa: E402
 )
 
 REPO = "ray-manaloto/dotfiles-v2"
-DEFAULT_SERVER = "https://nzxth1desktop.tail7ab6eb.ts.net/agentsview"
+# The AgentsView server URL is host-local configuration, never committed:
+# --server-url wins, then $AGENTSVIEW_SERVER, then the AGENTSVIEW_SERVER
+# export in ~/.config/agentsview/env.sh (written by hub:sync-clients).
+# Example shape: https://<agentsview-host>/agentsview
+SERVER_URL_ENV = "AGENTSVIEW_SERVER"
 COMMAND_TIMEOUT_S = 30
 REPO_ROOT = _IMPLEMENTATION_ROOT
 
@@ -68,6 +74,23 @@ _SYNTHETIC_PREFIXES = (
     "you are the builder",
     "lander verified",
     "subq review of your",
+)
+# Agent-to-agent status reports arrive as user-role messages in the peer
+# session; they are coordination noise, not owner requests.
+_AGENT_REPORT = re.compile(
+    r"^(lander verified|subq review|.*\bbranch round-\d+ (passed|failed)\b|"
+    r".*\breview of your\b.*\bbranch\b|.*\bpr #\d+\b.*\bmerge conflict\b|"
+    r"your .*?\bpr\b.*\bblocked on\b|tab-cap branch|.*\bbranch passed review\b|"
+    r".*\bbranch (passed|failed)\b.*\(report )",
+    re.IGNORECASE,
+)
+_TAILNET_HOST = re.compile(r"https?://[A-Za-z0-9.-]+\.ts\.net\b")
+_SECRET_PATTERNS = (
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{12,}"),
+    re.compile(r"(?i)\b(bearer|token|password|passwd|secret)\s*[:=]\s*\S+"),
 )
 _IMPERATIVE_VERBS = frozenset(
     {
@@ -112,23 +135,36 @@ def extract_marker(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+def redact_text(text: str) -> str:
+    """Strip secrets and private tailnet hostnames before publishing text."""
+    redacted = _TAILNET_HOST.sub("https://<agentsview-host>", text)
+    for pattern in _SECRET_PATTERNS:
+        redacted = pattern.sub("<redacted>", redacted)
+    return redacted
+
+
 def is_request_like(text: str) -> bool:
     """Heuristic gate: imperative or long user messages are requests.
 
     Synthetic harness context (background results, system updates, tool
-    results), already-marked messages, and short chatter never qualify.
+    results), agent-to-agent status reports, already-marked messages, and
+    short chatter never qualify. Short imperatives ("deploy it now") do.
     """
     normalized = normalize_text(text)
     lowered = normalized.lower()
     if lowered.startswith(_SYNTHETIC_PREFIXES):
         return False
+    if _AGENT_REPORT.match(normalized[:300]):
+        return False
     if "<background-result" in lowered[:300] or extract_marker(normalized):
         return False
-    if len(normalized) < 20:
+    if len(normalized) < 8:
         return False
     first_word = re.split(r"[^a-z]", lowered, maxsplit=1)[0]
     if first_word in _IMPERATIVE_VERBS:
         return True
+    if len(normalized) < 20:
+        return False
     if len(normalized) >= 120:
         return True
     return "?" in normalized and len(normalized) >= 60
@@ -211,6 +247,50 @@ def _run(runner: Runner, argv: Sequence[str]) -> tuple[int, str, str]:
         return runner(argv)
     except Exception as exc:  # a dead CLI must degrade, never crash check mode
         return 127, "", str(exc)
+
+
+def resolve_server_url(
+    explicit: str | None = None,
+    *,
+    environ: dict[str, str] | None = None,
+    env_sh: Path | None = None,
+) -> str | None:
+    """Resolve the AgentsView server URL without any committed hostname.
+
+    Order: explicit --server-url, $AGENTSVIEW_SERVER, then the
+    AGENTSVIEW_SERVER export in ~/.config/agentsview/env.sh (parsed, never
+    executed). Returns None when nothing is configured (local path only).
+    """
+    if explicit:
+        return explicit
+    env = environ if environ is not None else dict(os.environ)
+    from_env = (env.get(SERVER_URL_ENV) or "").strip()
+    if from_env:
+        return from_env
+    sh_path = env_sh or (Path.home() / ".config" / "agentsview" / "env.sh")
+    try:
+        text = sh_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.search(
+        r'(?m)^\s*(?:export\s+)?AGENTSVIEW_SERVER=(?:"([^"]+)"|\'([^\']+)\'|(\S+))',
+        text,
+    )
+    if not match:
+        return None
+    return next(group for group in match.groups() if group) or None
+
+
+def resolve_token_file(
+    explicit: Path | None = None, *, environ: dict[str, str] | None = None
+) -> Path:
+    if explicit is not None:
+        return explicit
+    env = environ if environ is not None else dict(os.environ)
+    configured = (env.get("AGENTSVIEW_SERVER_TOKEN_FILE") or "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".config" / "agentsview" / "server-token"
 
 
 def _server_args(server_url: str | None, token_file: Path | None) -> list[str] | None:
@@ -306,6 +386,7 @@ def fetch_messages(
     session_id: str,
     server_args: list[str] | None,
     max_messages: int,
+    errors: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     argv = [
         "agentsview",
@@ -322,38 +403,57 @@ def fetch_messages(
     ]
     if server_args:
         argv.extend(server_args)
-    rc, stdout, _stderr = _run(runner, argv)
-    if rc != 0:
+    bare_argv = [
+        "agentsview",
+        "session",
+        "messages",
+        session_id,
+        "--role",
+        "user",
+        "--direction",
+        "desc",
+        "--limit",
+        str(max_messages),
+        "--json",
+    ]
+    rc, stdout, stderr = _run(runner, argv)
+    if rc != 0 and server_args:
         # Retry once without the server flags: a server-mode session list can
-        # still degrade per-call.
-        rc, stdout, _stderr = _run(
-            runner,
-            [
-                "agentsview",
-                "session",
-                "messages",
-                session_id,
-                "--role",
-                "user",
-                "--direction",
-                "desc",
-                "--limit",
-                str(max_messages),
-                "--json",
-            ],
-        )
+        # still degrade per-call. A bare attempt that already failed is not
+        # retried identically.
+        rc, stdout, stderr = _run(runner, bare_argv)
     if rc != 0:
+        if errors is not None:
+            errors.append(
+                {
+                    "code": IntakeErrorCode.ERR_AGENTS_VIEW_UNAVAILABLE,
+                    "message": (
+                        f"[U] agentsview messages unreadable for session "
+                        f"{session_id[:60]}; partial scan"
+                    ),
+                    "detail": {"stderr_tail": stderr.strip()[-300:]},
+                }
+            )
         return []
     try:
         payload = json.loads(stdout)
     except ValueError:
-        return []
+        payload = None
     messages = payload.get("messages") if isinstance(payload, dict) else None
-    return (
-        [m for m in messages if isinstance(m, dict)]
-        if isinstance(messages, list)
-        else []
-    )
+    if not isinstance(messages, list):
+        if errors is not None:
+            errors.append(
+                {
+                    "code": IntakeErrorCode.ERR_AGENTS_VIEW_UNAVAILABLE,
+                    "message": (
+                        f"[U] agentsview messages payload malformed for "
+                        f"session {session_id[:60]}; partial scan"
+                    ),
+                    "detail": None,
+                }
+            )
+        return []
+    return [m for m in messages if isinstance(m, dict)]
 
 
 def fetch_issues(
@@ -381,7 +481,13 @@ def fetch_issues(
         except ValueError:
             payload = None
         if isinstance(payload, list):
-            return [i for i in payload if isinstance(i, dict)]
+            issues = [i for i in payload if isinstance(i, dict)]
+            if issues_cache is not None:
+                # Producer for the cache fallback: a successful listing
+                # refreshes it so a later gh outage still matches markers.
+                with contextlib.suppress(OSError):
+                    _write_json_atomic(issues_cache, issues)
+            return issues
     if issues_cache is not None and issues_cache.is_file():
         try:
             payload = json.loads(issues_cache.read_text(encoding="utf-8"))
@@ -469,6 +575,14 @@ def match_request(
     return IntakeRequestStatus.UNMATCHED, IntakeMatchKind.NONE, None
 
 
+def _write_json_atomic(path: Path, payload: Any) -> None:
+    """Write JSON via a sibling temp file + rename (no torn snapshots)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def create_issue(
     runner: Runner, row: dict[str, Any], errors: list[dict[str, Any]]
 ) -> int | None:
@@ -476,7 +590,7 @@ def create_issue(
         f"{row['marker']}\n\n"
         f"Source: agentsview session `{row['session_id']}` ordinal "
         f"{row['ordinal']} at {row['timestamp']}.\n\n"
-        f"> {row['text'][:2000]}"
+        f"> {redact_text(row['text'][:2000])}"
     )
     rc, stdout, stderr = _run(
         runner,
@@ -487,7 +601,7 @@ def create_issue(
             "--repo",
             REPO,
             "--title",
-            row["snippet"][:80],
+            redact_text(row["snippet"][:80]),
             "--body",
             body,
             "--label",
@@ -521,7 +635,7 @@ def reconcile(
     runner: Runner | None = None,
     now: dt.datetime | None = None,
     repo_root: Path | None = None,
-    server_url: str | None = DEFAULT_SERVER,
+    server_url: str | None = None,
     token_file: Path | None = None,
     create_issues: bool = False,
     dry_run: bool = True,
@@ -535,10 +649,8 @@ def reconcile(
     root = repo_root or REPO_ROOT
     moment = now or dt.datetime.now(dt.UTC)
     cutoff = moment - dt.timedelta(hours=hours)
-    token = token_file
-    if token is None:
-        token = Path.home() / ".config" / "agentsview" / "server-token"
-    server_args = _server_args(server_url, token)
+    token = resolve_token_file(token_file)
+    server_args = _server_args(resolve_server_url(server_url), token)
 
     errors: list[dict[str, Any]] = []
     sessions, source = fetch_sessions(run, hours, server_args, errors)
@@ -555,6 +667,7 @@ def reconcile(
             session_id,
             server_args if source is IntakeSource.AGENTSVIEW_SERVER else None,
             max_messages,
+            errors,
         )
         found, scanned, skipped = extract_requests(messages, cutoff)
         scanned_messages += scanned
@@ -658,10 +771,10 @@ def format_table(response: IntakeReconcileResponse) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _fallback_response(message: str) -> IntakeReconcileResponse:
+def _fallback_response(message: str, window_hours: int = 24) -> IntakeReconcileResponse:
     stamp, ns = _envelope()
     return IntakeReconcileResponse(
-        window_hours=24,
+        window_hours=max(1, window_hours),
         source=IntakeSource.AGENTSVIEW_LOCAL,
         scanned_sessions=0,
         scanned_messages=0,
@@ -682,7 +795,7 @@ def _fallback_response(message: str) -> IntakeReconcileResponse:
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--json", action="store_true")
@@ -692,8 +805,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--no-board", action="store_true")
     parser.add_argument("--issues-cache", type=Path, default=None)
-    parser.add_argument("--server-url", default=DEFAULT_SERVER)
+    parser.add_argument(
+        "--server-url",
+        default=None,
+        help="AgentsView server URL (default: $AGENTSVIEW_SERVER or ~/.config/agentsview/env.sh)",
+    )
     parser.add_argument("--token-file", type=Path, default=None)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.hours < 1:
         parser.error("--hours must be >= 1")
@@ -708,11 +830,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             token_file=args.token_file,
         )
     except Exception as exc:  # check mode never crashes
-        response = _fallback_response(f"[U] intake:reconcile failed: {exc}")
+        response = _fallback_response(
+            f"[U] intake:reconcile failed: {exc}", window_hours=args.hours
+        )
     payload = response.model_dump(mode="json", exclude_none=False)
     if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        _write_json_atomic(args.output, payload)
     if args.json:
         sys.stdout.write(json.dumps(payload) + "\n")
     else:

@@ -21,10 +21,13 @@ the dedupe key everywhere:
 - otherwise the request is **unmatched** and needs an id.
 
 Messages already carrying a marker are skipped by the scanner, as are tool
-results, `<background-result>`/system/harness synthetic context, and short
-non-imperative chatter. The heuristic is deliberately simple (imperative
-start, `?` plus length, or a long message); false negatives surface as
-unmatched rows for a human to route, never as silent drops of matched work.
+results, `<background-result>`/system/harness synthetic context,
+agent-to-agent status reports (review/merge tallies injected as user-role
+messages), and short non-imperative chatter. The heuristic is deliberately
+simple (imperative start — including short imperatives like "deploy it
+now" — `?` plus length, or a long message). Skipped messages are counted
+(`skipped_count`) but never appear as rows; a skipped short imperative is a
+known false negative the count makes visible in aggregate.
 
 ## Single intake writer
 
@@ -47,17 +50,28 @@ launcher's task allowlist is a separate owner-approved change ([U] below).
 - The scan reads recent sessions from AgentsView: the pc hub server first
   (`agentsview session list/messages --server … --server-token-file …`),
   falling back to the local SQLite/daemon path with an
-  `ERR_AGENTS_VIEW_DEGRADED` row when the server is unreachable. Session
-  search is not used for enumeration because it needs a pattern and returns
-  truncated snippets, which cannot produce a stable content hash.
+  `ERR_AGENTS_VIEW_DEGRADED` row when the server is unreachable. The server
+  URL is host-local configuration, never committed: `--server-url`, then
+  `$AGENTSVIEW_SERVER`, then the `AGENTSVIEW_SERVER` export in
+  `~/.config/agentsview/env.sh` (written by `hub:sync-clients`; example
+  shape `https://<agentsview-host>/agentsview`). Per-session message-read
+  failures add `[U] ERR_AGENTS_VIEW_UNAVAILABLE` rows naming the session, so
+  a partial scan never looks complete. Session search is not used for
+  enumeration because it needs a pattern and returns truncated snippets,
+  which cannot produce a stable content hash.
 - The warn-only `request-intake` doctor check reports the snapshot age and
   unmatched count; it warns when the snapshot is missing, older than
-  90 minutes (three missed runs), or shows unmatched requests. It never
-  fails a doctor run.
+  90 minutes (three missed runs), shows unmatched requests, or recorded an
+  AgentsView degradation (`ERR_AGENTS_VIEW_UNAVAILABLE` with nothing
+  scanned, or `ERR_AGENTS_VIEW_DEGRADED` local-only data) — a degraded
+  snapshot never passes as clean. It never fails a doctor run.
 - Creating issues stays a deliberate human/agent action:
   `mise run intake:reconcile --create-issues --no-dry-run` opens one
   `intake`-labelled issue per unmatched request, body carrying the marker,
-  so the next run dedupes instead of duplicating.
+  so the next run dedupes instead of duplicating. Request text quoted into
+  the body (and title) is redacted first: token-shaped strings and private
+  tailnet hostnames never reach GitHub. Snapshots are written atomically
+  (temp file + rename).
 
 ## How an id closes
 

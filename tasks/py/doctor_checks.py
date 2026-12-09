@@ -10155,6 +10155,27 @@ def check_request_intake(
                 f"request-intake: last reconcile run is {age_s / 60:.0f} minutes old "
                 f"(> {REQUEST_INTAKE_STALE_AFTER_S // 60} minutes; cron missed)"
             )
+    # A fresh snapshot that recorded AgentsView unavailable scanned nothing:
+    # unmatched=0 there means "no data", never "all tracked". Fail closed
+    # (warn) and name the degradation instead of passing.
+    error_codes = {
+        entry.get("code")
+        for entry in payload.get("errors") or []
+        if isinstance(entry, dict)
+    }
+    if "ERR_AGENTS_VIEW_UNAVAILABLE" in error_codes:
+        warnings.append(
+            "request-intake: last reconcile run recorded ERR_AGENTS_VIEW_UNAVAILABLE "
+            "(AgentsView server and local fallback both failed; nothing was scanned, "
+            "so 0 unmatched is not a clean bill) — check the AgentsView hub via "
+            "`mise run hub:status` and re-run `mise run intake:reconcile`"
+        )
+    elif "ERR_AGENTS_VIEW_DEGRADED" in error_codes:
+        warnings.append(
+            "request-intake: last reconcile run recorded ERR_AGENTS_VIEW_DEGRADED "
+            "(AgentsView server unreachable; local fallback data only) — check the "
+            "AgentsView hub via `mise run hub:status`"
+        )
     unmatched = payload.get("unmatched_count")
     if isinstance(unmatched, int) and unmatched > 0:
         warnings.append(

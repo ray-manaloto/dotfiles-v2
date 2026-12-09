@@ -20,11 +20,40 @@ permissions:
     resource: "gh issue view *"
     effect: allow
   - action: shell
+    resource: "vb read"
+    effect: allow
+  - action: shell
     resource: "vb read *"
     effect: allow
   - action: shell
-    resource: "mise run intake:reconcile *"
+    resource: "mise run intake:reconcile --json"
     effect: allow
+  - action: shell
+    resource: "mise run intake:reconcile --hours *"
+    effect: allow
+  - action: shell
+    resource: "mise run intake:reconcile --json --hours *"
+    effect: allow
+  - action: shell
+    resource: "mise run intake:reconcile --hours * --json"
+    effect: allow
+  # Explicit denies last (last matching rule wins): creation and file-output
+  # shapes must never become reachable by appending flags to an allow above.
+  - action: shell
+    resource: "mise run intake:reconcile *--create-issues*"
+    effect: deny
+  - action: shell
+    resource: "mise run intake:reconcile *--no-dry-run*"
+    effect: deny
+  - action: shell
+    resource: "mise run intake:reconcile *--output*"
+    effect: deny
+  - action: shell
+    resource: "mise run intake:reconcile *--issues-cache*"
+    effect: deny
+  - action: shell
+    resource: "gh issue create *"
+    effect: deny
 ---
 
 # Request dispatcher

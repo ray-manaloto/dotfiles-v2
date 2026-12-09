@@ -44,9 +44,18 @@ def msg(content: str, ordinal: int, **extra: object) -> dict:
 class FakeRunner:
     """Substring-routed fake CLI runner; mutable issue store for round-trips."""
 
-    def __init__(self, *, server_ok: bool = True, local_ok: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        server_ok: bool = True,
+        local_ok: bool = True,
+        messages_fail_for: frozenset[str] = frozenset(),
+        extra_sessions: tuple[str, ...] = (),
+    ) -> None:
         self.server_ok = server_ok
         self.local_ok = local_ok
+        self.messages_fail_for = messages_fail_for
+        self.extra_sessions = extra_sessions
         self.calls: list[list[str]] = []
         self.issues: list[dict] = [
             {
@@ -84,8 +93,11 @@ class FakeRunner:
                 not is_server and not self.local_ok
             ):
                 return 1, "", "unreachable"
-            return 0, json.dumps({"sessions": [{"id": "ses_test"}]}), ""
+            sessions = [{"id": "ses_test"}, *({"id": s} for s in self.extra_sessions)]
+            return 0, json.dumps({"sessions": sessions}), ""
         if "session messages" in line:
+            if any(sid in line for sid in self.messages_fail_for):
+                return 1, "", "messages unreadable"
             return 0, json.dumps({"messages": self.messages}), ""
         if "issue list" in line:
             return 0, json.dumps(self.issues), ""
@@ -123,6 +135,7 @@ def run_reconcile(runner: FakeRunner, token_file: Path, **kwargs: object):
         hours=24,
         runner=runner,
         now=NOW,
+        server_url="https://<agentsview-host>/agentsview",
         token_file=token_file,
         plan_texts={"2026-12-08-request-intake-loop": "plan body"},
         **kwargs,
@@ -290,6 +303,158 @@ def test_pitchfork_cron_wiring() -> None:
     assert 'schedule = "0 7,37 * * * *"' in pitchfork
     assert "intake:reconcile --json" in pitchfork
     assert "request-intake/last-run.json" in pitchfork
+
+
+def test_no_committed_hostname_and_server_url_resolution(tmp_path: Path) -> None:
+    source = (ROOT / "tasks/py/intake_reconcile.py").read_text(encoding="utf-8")
+    assert "ts" + ".net" not in source
+    assert ir.resolve_server_url("https://explicit.example/agentsview") == (
+        "https://explicit.example/agentsview"
+    )
+    assert (
+        ir.resolve_server_url(
+            None, environ={"AGENTSVIEW_SERVER": "https://env.example/x"}
+        )
+        == "https://env.example/x"
+    )
+    env_sh = tmp_path / "env.sh"
+    env_sh.write_text(
+        'export AGENTSVIEW_SERVER="https://from-envsh.example/agentsview"\n',
+        encoding="utf-8",
+    )
+    assert (
+        ir.resolve_server_url(None, environ={}, env_sh=env_sh)
+        == "https://from-envsh.example/agentsview"
+    )
+    assert ir.resolve_server_url(None, environ={}, env_sh=tmp_path / "absent") is None
+
+
+def test_parser_accepts_documented_create_path() -> None:
+    usage = (ROOT / "tasks/intake/reconcile").read_text(encoding="utf-8")
+    assert '"--no-dry-run"' in usage
+    parser = ir.build_parser()
+    args = parser.parse_args(["--create-issues", "--no-dry-run", "--hours", "2"])
+    assert args.create_issues is True
+    assert args.dry_run is False
+    assert args.hours == 2
+    default_args = parser.parse_args(["--create-issues"])
+    assert default_args.dry_run is True
+
+
+def test_messages_failure_propagates_named_u_row(token_file: Path) -> None:
+    runner = FakeRunner(
+        messages_fail_for=frozenset({"ses_dead"}),
+        extra_sessions=("ses_dead",),
+    )
+    response = run_reconcile(runner, token_file)
+    rows = [
+        e
+        for e in response.errors
+        if e.code.value == "ERR_AGENTS_VIEW_UNAVAILABLE"
+        and "ses_dead" in (e.message or "")
+    ]
+    assert len(rows) == 1
+    assert "[U]" in (rows[0].message or "")
+    # Partial scan stays visible but the healthy session still reconciles.
+    assert response.unmatched_count == 1
+    assert response.tracked_count == 2
+
+
+def test_doctor_degraded_snapshot_warns(tmp_path: Path) -> None:
+    doctor_checks = load_module("doctor_checks")
+    state = tmp_path / "last-run.json"
+    now_ns = 1_800_000_000_000_000_000
+    state.write_text(
+        json.dumps(
+            {
+                "timestamp_unix_ns": now_ns,
+                "unmatched_count": 0,
+                "errors": [{"code": "ERR_AGENTS_VIEW_UNAVAILABLE"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    warnings, _ = doctor_checks.check_request_intake(ROOT, state, now_ns)
+    assert any("ERR_AGENTS_VIEW_UNAVAILABLE" in w for w in warnings)
+    state.write_text(
+        json.dumps(
+            {
+                "timestamp_unix_ns": now_ns,
+                "unmatched_count": 0,
+                "errors": [{"code": "ERR_AGENTS_VIEW_DEGRADED"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    warnings, _ = doctor_checks.check_request_intake(ROOT, state, now_ns)
+    assert any("ERR_AGENTS_VIEW_DEGRADED" in w for w in warnings)
+
+
+def test_dispatcher_permissions_resolver_denies_create_and_output() -> None:
+    import fnmatch
+
+    import yaml
+
+    asset = ROOT / "unix/home/.config/mise/assets/opencode/agents/request-dispatcher.md"
+    head = asset.read_text(encoding="utf-8").split("---", 2)[1]
+    permissions = yaml.safe_load(head)["permissions"]
+
+    def effect_for(command: str) -> str:
+        effect = "deny"
+        for rule in permissions:
+            if rule["action"] in ("*", "shell") and fnmatch.fnmatchcase(
+                command, rule["resource"]
+            ):
+                effect = rule["effect"]
+        return effect
+
+    assert effect_for("mise run intake:reconcile --json") == "allow"
+    assert effect_for("mise run intake:reconcile --hours 2 --json") == "allow"
+    assert effect_for("mise run intake:reconcile --json --hours 2") == "allow"
+    assert effect_for("vb read") == "allow"
+    assert (
+        effect_for("mise run intake:reconcile --create-issues --no-dry-run") == "deny"
+    )
+    assert effect_for("mise run intake:reconcile --json --output /tmp/x.json") == "deny"
+    assert effect_for("mise run intake:reconcile --hours 2 --create-issues") == "deny"
+    assert effect_for("gh issue create --title x") == "deny"
+    assert effect_for("git push origin main") == "deny"
+
+
+def test_atomic_snapshot_write_and_fallback_window(tmp_path: Path) -> None:
+    target = tmp_path / "state" / "last-run.json"
+    ir._write_json_atomic(target, {"ok": True})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
+    assert not list(target.parent.glob(".*tmp*"))
+    fallback = ir._fallback_response("[U] x", window_hours=3)
+    assert fallback.window_hours == 3
+
+
+def test_create_redacts_secrets_and_agent_reports_skip() -> None:
+    secret = "ghp_" + "x" * 20
+    tailnet = "https://a-host." + "ts" + ".net/x"
+    assert secret not in ir.redact_text(f"token is {secret} see {tailnet}")
+    assert "ts" + ".net" not in ir.redact_text(f"see {tailnet}")
+    assert ir.is_request_like("Deploy it now") is True
+    assert (
+        ir.is_request_like("Tab-cap branch PASSED review at abc123 (report x)") is False
+    )
+    assert (
+        ir.is_request_like("PR #688 (your bulk branch) now has a MERGE CONFLICT")
+        is False
+    )
+
+
+def test_create_issue_body_is_redacted(token_file: Path) -> None:
+    runner = FakeRunner()
+    secret = "ghp_" + "y" * 20
+    runner.messages = [msg(f"Fix the widget using token {secret} please now", 1)]
+    response = run_reconcile(runner, token_file, create_issues=True, dry_run=False)
+    create_calls = [c for c in runner.calls if "issue create" in " ".join(c)]
+    assert len(create_calls) == 1
+    assert secret not in " ".join(create_calls[0])
+    assert "<redacted>" in " ".join(create_calls[0])
+    assert response.requests[0].created_issue_number is not None
 
 
 def test_both_agentsview_paths_down_never_crashes(token_file: Path) -> None:
