@@ -4,7 +4,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 3. **Ship**: `~/.local/bin/dotfiles-sanctioned --slot pr:ship [--title T --body-file F]`. The task is re-runnable and reads state before every step:
    preflight (`wt/*` branch, clean tree, no auto-merge request on the PR yet — repository `allow_auto_merge` is on
-   since 2026-12-08 (re-enabled 2026-12-09 after an external flip-back); shipkit 0.1.6 refused that setting, but
+   since 2026-12-08 (briefly flipped back externally and re-enabled the same evening); shipkit 0.1.6 refused that setting, but
    the pinned shipkit 0.1.7 (`v0.1.7`) warns on the repo-level setting instead of refusing, while still refusing a
    PR that already carries an auto-merge request)
    → local gates → push →
@@ -61,13 +61,16 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `gh pr merge N --merge --match-head-commit <sha> --author-email <owner noreply>` (the form the owner's auto-mode policy
    allows; `pr:ship` prints the exact command with the owner's GitHub noreply address). A moved head makes the merge fail closed.
    **Auto-merge (capability on, request lead-only, land still mandatory):** repository `allow_auto_merge` is `true`
-   since 2026-12-08 (re-enabled 2026-12-09 after an external flip-back; shipkit 0.1.7, pinned here, warns on the
+   since 2026-12-08 (briefly flipped back externally and re-enabled the same evening; shipkit 0.1.7, pinned here, warns on the
    repo-level setting instead of refusing), but that only permits a per-PR request; nothing merges until a request exists and the active
    ruleset's three required checks pass (`Lint, Gates, and Tests`, `Bootstrap Convergence`, `Image Build`;
    non-strict, RepositoryRole bypass `always` — see [review and receipts](review-and-receipts.md#decision)).
-   The lead requests it only after READY, receipts, the bot sweep and the OpenAI gate pass on the exact head,
-   replacing the immediate merge while the final checks are still finishing:
+   The lead requests it only after READY, receipts, the bot sweep and the OpenAI gate pass on the exact head, as
+   a handoff instead of waiting at the keyboard for the last checks:
    `gh pr merge N --auto --merge --match-head-commit <full sha>`; cancel with `gh pr merge N --disable-auto`.
+   That form is lead/owner-terminal only, not a Claude-lead form: managed Claude policy allows a Claude lead only
+   the immediate `--merge` form above (never `--auto`), and `pr:finish` does not yet request auto-merge — it
+   merges immediately with the sanctioned form. Until either changes, a Claude lead uses the immediate form.
    This is option (b) — request only after receipts — over fire-and-forget (a): `pr:finish` already merges
    immediately once checks are green, so `--auto` adds value only as a deliberate lead handoff, and requesting it
    earlier would let required CI alone bypass the local gates and review receipts. When an auto-merge fires,

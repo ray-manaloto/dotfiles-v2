@@ -11,14 +11,17 @@ Applies to every agent-authored change in this public repository.
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
   with `git -c core.hooksPath=/dev/null`, runs only "the project's own fast checks", and so lands code that never passed this
   repository's gates. They stay available for the owner's own ad-hoc use elsewhere.
-- **Repository auto-merge is enabled** (`allow_auto_merge = true`, flipped 2026-12-08 and re-enabled 2026-12-09
-  after an external flip-back; was `false` under D6). The shipkit pin is 0.1.7 (`v0.1.7`, commit `1a9e6221`),
+- **Repository auto-merge is enabled** (`allow_auto_merge = true`, flipped 2026-12-08, briefly flipped back
+  externally and re-enabled the same evening; that clause of D6 is amended by D140). The shipkit pin is 0.1.7
+  (`v0.1.7`, commit `1a9e6221`),
   whose repo-level preflight warns instead of refusing, so `pr:ship` ships with the capability on while still
   refusing a PR that already carries a per-PR auto-merge request.
   Enabling the repository capability does not by itself merge anything: a PR merges only when an auto-merge request
   exists on that PR and its required checks pass. Request auto-merge only after the receipts in [Steps](#steps), the
-  Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time through
-  `pr:finish` (see [PR finish](pr-finish.md#pr-finish)) — never at ship time. A task agent never requests it, and
+  Stage 1/2 gates, the bot sweep and the OpenAI gate pass on the exact head — i.e. only at lead merge time, today
+  through `pr:finish`'s immediate sanctioned merge or as a lead/owner-terminal `--auto` request (see
+  [PR finish](pr-finish.md#pr-finish); `pr:finish` does not yet request auto-merge, and managed Claude policy
+  allows a Claude lead only the immediate `--merge` form) — never at ship time. A task agent never requests it, and
   nobody requests it on a branch whose receipts are missing. `pr:land` remains mandatory after any auto-merge
   fires (learn review, plan close, main fast-forward, lock-step sync); an auto-merged PR with no land dispatcher
   strands its worktree, plan and syncs until `pr:finish`/`pr:land` runs.

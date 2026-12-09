@@ -27,8 +27,9 @@ re-add a rule the preset covers; change the preset instead.
    Dashboard (see Known behaviours), because required CI cannot catch what they
    break.
 3. **Renovate merges it.** `platformAutomerge: false` and `automergeType: "pr"`:
-   this repo has `allow_auto_merge=false` and no branch protection, so
-   GitHub-native auto-merge never fires. Renovate merges its own PR when every
+   GitHub-native auto-merge is available on this repo (`allow_auto_merge=true` since
+   2026-12-08, gated by the `main: required CI` ruleset), but Renovate does not use
+   it. Renovate merges its own PR when every
    status check on the branch is green (`ignoreTests` is unset, so a red or
    pending check blocks it). `lockFileMaintenance` runs weekly (`before 6am on monday`, Chicago time) and
    follows the same merge path.
