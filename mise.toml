@@ -488,6 +488,12 @@ test -n "$resolved" && test -f "$resolved/task_plan.md"
 '''
 hint = "Run 'mise run worktree:new <slug>' or verify .planning/$PLAN_ID. Details: `mise run doctor:explain pwf-worktree-plan`."
 
+[doctor.checks.pwf-plan-close]
+description = "plan_close honors the installed planning-with-files writer: checked phases close, a carried-forward phase stays open, a rerun is idempotent and a stale attestation is repaired"
+timeout = "60s"
+run = "python3 -I -B tasks/py/pwf_plan_close_check.py"
+hint = "Fix tasks/py/plan_close.py or align the installed planning-with-files scripts (`mise run plugins:update`). Details: `mise run doctor:explain pwf-plan-close`."
+
 [doctor.checks.agy-skill-cutoff]
 description = "Antigravity 24 KB skill cutoff hook and universal rule are valid and replace hardcoded last30days rule"
 timeout = "60s"
