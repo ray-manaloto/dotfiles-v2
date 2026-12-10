@@ -40,7 +40,7 @@ those standards. Follow call chains in the repo files the patch touches.
 Output exactly this envelope first, then any EGM report body:
 verdict: approve|reject|unable
 pass: plan-egm|code-review
-head: `<full HEAD sha8, pass 2 only>`
+head: `<full head SHA, pass 2 only>`
 findings:
 
 - severity: critical|high|medium|low|nit

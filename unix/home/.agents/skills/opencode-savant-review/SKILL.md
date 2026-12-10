@@ -17,8 +17,8 @@ Advisory, fail-open dual-pass review while `opencode/subq-savant-1.4-free` stays
 ## Guardrails
 
 1. **Always fail open (`D3`, `D24`):** the wrapper probes first and classifies every non-delivered outcome as a skip (retired, 429, timeout, error, unable). Skips are logged and the caller proceeds; never retry. Retirement evidence is an absent ID after `opencode models` exits 0 (twice consecutively, or owner confirmation via `#679`); a missing binary, nonzero probe exit, or probe timeout is a temporary skip, not retirement.
-2. **Read-only:** the agent file denies `edit`, `shell`, `subagent`, and `question` outright. Prompts carry only repo-relative paths (never absolute home paths) with cwd = the worktree. Callers still record pre-pass `git status --short`, `git rev-parse HEAD`, and `git show-ref` and re-verify them afterwards.
-3. **Privacy:** free-tier requests are retained for misuse review and the hosted model reads the artefacts it is pointed at. Before either pass, locally inspect and scan the target: manual inspection for the git-ignored plan, and for Pass 2 the exact saved patch through `betterleaks stdin --config .betterleaks.toml --no-banner`. Redact or skip (fail open) if any unredacted secret, token, private hostname, or local home-directory path remains.
+2. **Read-only:** the agent file denies `edit`, `shell`, `subagent`, and `question` outright. Prompts carry only repo-relative paths (never absolute home paths) with cwd = the worktree. Callers still record pre-pass `git status --short`, `git rev-parse HEAD`, and `git show-ref` and re-verify them afterwards. Verified live 2026-12-10: the `edit` tool is absent from the savant toolset, an attempted edit writes nothing, and `session export` shows `model.id = subq-savant-1.4-free` on the pinned `#max` agent.
+3. **Privacy:** free-tier requests are retained for misuse review and the hosted model reads the artefacts it is pointed at. Before either pass, locally inspect and scan the target: manual inspection for the git-ignored plan, and for Pass 2 both the exact saved patch through `betterleaks stdin --config .betterleaks.toml --no-banner` and `mise run privacy:scan --outgoing` (betterleaks finds secrets; the privacy scan also catches private hostnames and home-directory paths). Redact or skip (fail open) if any unredacted secret, token, private hostname, or local home-directory path remains.
 4. **Receipts:** the wrapper appends one structured entry per pass to the scratch `.planning/<PLAN_ID>/reviews/savant-verdicts.md` (advisory only). Append those entries to `stage1.md` prose only after the final Stage 1 report (with its `stage1-findings` block) exists. Never `--record` Savant output; it never alters Stage 1 `Done` or `D110`'s 2-round cap, and no gate reads it.
 
 ## Wrapper usage
@@ -35,6 +35,7 @@ python3 ~/.agents/skills/opencode-savant-review/scripts/run_savant.py pass1 \
 # Pass 2 (caller first: full BASE/HEAD SHAs, save + privacy-scan the exact patch)
 git -C <wt> diff "$BASE_SHA...$HEAD_SHA" > <wt>/.planning/<PLAN_ID>/reviews/pass2.patch
 betterleaks stdin --config .betterleaks.toml --no-banner < <wt>/.planning/<PLAN_ID>/reviews/pass2.patch
+mise -C <wt> run privacy:scan --outgoing
 python3 ~/.agents/skills/opencode-savant-review/scripts/run_savant.py pass2 \
   --patch .planning/<PLAN_ID>/reviews/pass2.patch \
   --base "$BASE_SHA" --head "$HEAD_SHA" --slug <slug>

@@ -13,10 +13,12 @@ Stage 1/2 machine receipts.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -157,13 +159,19 @@ def parse_verdict(text: str) -> str | None:
 
 
 def classify_result(
-    *, timed_out: bool, returncode: int | None, stdout: str, stderr: str, text: str
+    *, timed_out: bool, returncode: int | None, stderr: str, text: str
 ) -> tuple[str, int, str | None]:
-    """Classify one spawn outcome into (status, wrapper exit code, verdict)."""
+    """Classify one spawn outcome into (status, wrapper exit code, verdict).
+
+    The rate-limit check reads stderr only, and only on a non-zero exit:
+    stdout carries the review text, tool output and JSONL metadata, all of
+    which can legitimately mention "429" or "rate" (Stage 1 F1 on
+    b927b366). A delivered verdict is never discarded over review content.
+    """
     verdict = parse_verdict(text)
     if timed_out:
         return "skip-timeout", EXIT_TIMEOUT, verdict
-    if _RATE_RE.search(stdout) or _RATE_RE.search(stderr):
+    if returncode != 0 and _RATE_RE.search(stderr):
         return "skip-429", EXIT_RATE_LIMITED, verdict
     if returncode != 0:
         return "skip-error", EXIT_ERROR, verdict
@@ -220,12 +228,44 @@ def resolve_plan_id(worktree: Path, explicit: str | None, *rel_paths: str) -> st
     )
 
 
-def _coerce_text(value: object) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    return ""
+def _spawn_with_timeout(
+    argv: list[str], *, cwd: Path, timeout: float
+) -> tuple[bool, int | None, str, str]:
+    """Run one spawn bounded by `timeout`; return (timed_out, rc, stdout, stderr).
+
+    The child starts its own session and a timeout SIGKILLs the whole
+    process group: killing only the direct child leaves grandchildren
+    holding the output pipes, and the follow-up communicate() would block
+    past the budget (Stage 1 F4 on b927b366). If a process outside the
+    killed group still holds the pipes after a grace communicate, the
+    pipes are abandoned instead of overrunning the caller's budget.
+    """
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return False, proc.returncode, stdout or "", stderr or ""
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            stdout, stderr = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            for stream in (proc.stdout, proc.stderr):
+                with contextlib.suppress(OSError):
+                    if stream is not None:
+                        stream.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+            return True, None, "", ""
+        return True, None, stdout or "", stderr or ""
 
 
 def _append_verdict_entry(
@@ -340,22 +380,9 @@ def _run_pass(
     stdout = ""
     stderr = ""
     try:
-        proc = subprocess.run(
-            argv,
-            cwd=worktree,
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
+        timed_out, returncode, stdout, stderr = _spawn_with_timeout(
+            argv, cwd=worktree, timeout=timeout
         )
-        returncode = proc.returncode
-        stdout = proc.stdout
-        stderr = proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        stdout = _coerce_text(exc.stdout)
-        stderr = _coerce_text(exc.stderr)
     except OSError as exc:
         stderr = str(exc)
 
@@ -369,7 +396,6 @@ def _run_pass(
     status, exit_code, verdict = classify_result(
         timed_out=timed_out,
         returncode=returncode,
-        stdout=stdout,
         stderr=stderr,
         text=text,
     )

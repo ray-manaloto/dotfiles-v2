@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -61,8 +62,17 @@ def _write_stub(
         run_body = 'printf "%s\\n" "Free usage limit reached (429)" >&2\nexit 1\n'
     elif run == "error":
         run_body = 'printf "%s\\n" "spawn exploded" >&2\nexit 3\n'
+    elif run == "approve-mentions-limit":
+        # Stage 1 F1 regression: review text mentioning 429/rate must still deliver.
+        run_body = (
+            "printf '%s\\n' "
+            '\'{"type":"text","part":{"type":"text","text":"verdict: approve\\nfindings:\\n- severity: low\\n  finding: HTTP 429 rate handling looks correct (verified)\\n"}}\'\n'
+        )
     elif run == "sleep":
         run_body = "exec sleep 10\n"
+    elif run == "sleep-grandchild":
+        # Grandchild inherits the output pipes; only a process-group kill frees them.
+        run_body = "(sleep 10 &)\nexec sleep 10\n"
     else:  # pragma: no cover - guard
         raise AssertionError(run)
 
@@ -301,6 +311,42 @@ def test_pass2_timeout_classifies_skip_timeout(
         encoding="utf-8"
     )
     assert exit_file.strip() == "timeout"
+
+
+def test_pass2_verdict_mentioning_429_still_delivers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wrap = _load_wrapper()
+    wt = _worktree(tmp_path)
+    _use_stub(
+        monkeypatch,
+        _write_stub(tmp_path, models="listed", run="approve-mentions-limit"),
+    )
+    rc = wrap.main(_pass2_args(wt))
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["status"] == "delivered"
+    assert payload["verdict"] == "approve"
+
+
+def test_pass2_timeout_kills_grandchildren_holding_pipes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wrap = _load_wrapper()
+    wt = _worktree(tmp_path)
+    _use_stub(
+        monkeypatch, _write_stub(tmp_path, models="listed", run="sleep-grandchild")
+    )
+    args = _pass2_args(wt)
+    args[args.index("--timeout-seconds") + 1] = "1"
+    started = time.monotonic()
+    rc = wrap.main(args)
+    elapsed = time.monotonic() - started
+    assert rc == 5
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["status"] == "skip-timeout"
+    # Without a process-group kill the wrapper would block ~9s on the grandchild-held pipes.
+    assert elapsed < 8
 
 
 def test_pass1_prompt_path_resolves_plan_id_and_delivers(
