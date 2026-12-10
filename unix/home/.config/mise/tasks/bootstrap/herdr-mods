@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install or sync nozikov/herdr-usage-limits, main-stats Herdr layout, and validate env-stats + usage-limits mods (macOS host only)"
+#MISE description="Validate managed Herdr mods (usage-limits, pr-flow, env-stats, env-board-controls, disk-stats) and rebuild the main-stats layout (macOS host only)"
 #USAGE flag "--check" help="Verify Herdr mods and main-stats layout without modifying files"
 set -euo pipefail
 
@@ -9,12 +9,16 @@ fi
 
 check_only="${usage_check:-false}"
 herdr_home="${HERDR_APP_HOME:-${HOME}/.config/herdr-app}"
-cache_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/dotfiles-v2/herdr-usage-limits.noindex"
+# usage-limits is managed in this repo (unix/home/.config/herdr-app/mods/
+# usage-limits, rendered by [dotfile_groups.herdr-usage-limits]) and is the
+# source of truth; it is no longer rsynced from the upstream nozikov fork,
+# whose --delete sync would erase the local credits extension. An explicit
+# HERDR_USAGE_LIMITS_SRC override still rsyncs that tree over the live copy.
 src_override="${HERDR_USAGE_LIMITS_SRC:-}"
-repo_url="https://github.com/nozikov/herdr-usage-limits.git"
 
 mods_dir="${herdr_home}/mods"
 ul_dst="${mods_dir}/usage-limits"
+pr_dst="${mods_dir}/pr-flow"
 env_stats_dst="${mods_dir}/env-stats"
 controls_dst="${mods_dir}/env-board-controls"
 disk_dst="${mods_dir}/disk-stats"
@@ -25,6 +29,10 @@ stats_layout="${layouts_dir}/main-stats.json"
 if [[ ${check_only} == "true" ]]; then
 	if [[ ! -d ${ul_dst} || ! -f "${ul_dst}/main.js" ]]; then
 		echo "bootstrap:herdr-mods: missing ${ul_dst}" >&2
+		exit 1
+	fi
+	if [[ ! -d ${pr_dst} || ! -f "${pr_dst}/main.js" ]]; then
+		echo "bootstrap:herdr-mods: missing ${pr_dst}" >&2
 		exit 1
 	fi
 	if [[ ! -d ${env_stats_dst} || ! -f "${env_stats_dst}/main.js" ]]; then
@@ -43,6 +51,7 @@ if [[ ${check_only} == "true" ]]; then
 	done
 	if command -v herdr-app >/dev/null 2>&1; then
 		herdr-app check "${ul_dst}"
+		herdr-app check "${pr_dst}"
 		herdr-app check "${env_stats_dst}"
 		herdr-app check "${controls_dst}"
 		herdr-app check "${disk_dst}"
@@ -50,23 +59,15 @@ if [[ ${check_only} == "true" ]]; then
 	exit 0
 fi
 
+# Managed usage-limits (see header): only an explicit override tree replaces
+# the live copy; the default path leaves the dotfile_groups rendering alone.
 src_root=""
 if [[ -n ${src_override} && -d "${src_override}/mods/usage-limits" ]]; then
 	src_root="${src_override}"
-elif [[ ${MISE_OFFLINE:-0} == "1" || ${MISE_OFFLINE:-false} == "true" ]]; then
-	if [[ -d "${cache_dir}/mods/usage-limits" ]]; then
-		src_root="${cache_dir}"
-	fi
-else
-	mkdir -p "$(dirname "${cache_dir}")"
-	if [[ -d "${cache_dir}/.git" ]]; then
-		git -C "${cache_dir}" pull --ff-only --quiet || true
-	else
-		git clone --depth 1 --quiet "${repo_url}" "${cache_dir}"
-	fi
-	if [[ -d "${cache_dir}/mods/usage-limits" ]]; then
-		src_root="${cache_dir}"
-	fi
+fi
+if [[ -n ${src_override} && -z ${src_root} ]]; then
+	echo "bootstrap:herdr-mods: HERDR_USAGE_LIMITS_SRC=${src_override} has no mods/usage-limits tree; refusing to ignore an explicitly set override" >&2
+	exit 1
 fi
 
 if [[ -n ${src_root} ]]; then
@@ -135,6 +136,7 @@ fi
 if command -v herdr-app >/dev/null 2>&1; then
 	[[ -d ${disk_dst} ]] && herdr-app check "${disk_dst}"
 	[[ -d ${ul_dst} ]] && herdr-app check "${ul_dst}"
+	[[ -d ${pr_dst} ]] && herdr-app check "${pr_dst}"
 	[[ -d ${env_stats_dst} ]] && herdr-app check "${env_stats_dst}"
 	[[ -d ${controls_dst} ]] && herdr-app check "${controls_dst}"
 fi

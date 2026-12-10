@@ -1,0 +1,25 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Usage Limits: Refresh",
+      "command": "usage-limits.refresh",
+      "words": "usage limits quota refresh claude codex agy opencode"
+    },
+    {
+      "title": "Usage Limits: Settings",
+      "command": "usage-limits.settings",
+      "words": "usage limits settings preferences bars windows reset time"
+    },
+    {
+      "title": "Usage Limits: Toggle bars",
+      "command": "usage-limits.toggle_bars",
+      "words": "usage limits toggle bars show hide quota"
+    },
+    {
+      "title": "Usage Limits: Credits",
+      "command": "usage-limits.credits",
+      "words": "usage limits credits balance api spend cache colab modal toggle"
+    }
+  ]
+}

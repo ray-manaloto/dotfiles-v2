@@ -1130,6 +1130,10 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
         mod_dir.parent / "disk-stats",
         herdr_home / "mods" / "disk-stats",
     )
+    shutil.copytree(
+        mod_dir.parent / "pr-flow",
+        herdr_home / "mods" / "pr-flow",
+    )
     (herdr_home / "layouts" / "main.json").write_text(
         json.dumps(
             {
