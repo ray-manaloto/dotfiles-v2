@@ -15,7 +15,7 @@ const PACKAGE_PATH = new URL(
   "../../../../../../../opencode-utils/packages/opencode-picker/src/index.ts",
   import.meta.url,
 );
-const packagePresent = existsSync(PACKAGE_PATH.pathname);
+const packagePresent = existsSync(PACKAGE_PATH);
 
 type FakeCommand = {
   id?: string;
