@@ -64,6 +64,16 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "tasks/pr/ship-gates",
+        True,
+        ('mise -C "$HOME" which python', "local_gate_receipt.py"),
+    ),
+    (
+        "hk.pkl",
+        False,
+        ('mise -C "$HOME" which python', "local_gate_receipt.py"),
+    ),
+    (
         "docs/project-containers.md",
         False,
         (
