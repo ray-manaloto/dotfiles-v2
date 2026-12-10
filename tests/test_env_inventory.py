@@ -1183,3 +1183,7 @@ def test_pc_host_falls_back_to_the_login_users_home(
             assert not any("home lookup" in (e.message or "") for e in inv.errors)
         else:
             assert any("pc-host home lookup" in (e.message or "") for e in inv.errors)
+            assert not any(
+                ".agents/skills" in r for r in remotes
+            )  # nothing probed under "/"
+            assert not inv.harnesses.agy.plugins

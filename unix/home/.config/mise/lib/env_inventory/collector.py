@@ -1465,8 +1465,11 @@ def _collect_target_inventory_with_discovered(
             rc_un, out_un, _ = run_pc_host(["uname", "-m"], 10.0)
             if rc_un == 0 and out_un.strip():
                 arch = _normalize_container_arch(out_un.strip())
-            mise_inv = _probe_mise(run_pc_host, target_home, errors)
-            harnesses = _probe_harnesses(target, run_pc_host, target_home, errors)
+            if (
+                target_home
+            ):  # no home: the lookup error is recorded; never probe paths under "/"
+                mise_inv = _probe_mise(run_pc_host, target_home, errors)
+                harnesses = _probe_harnesses(target, run_pc_host, target_home, errors)
             returns.append(
                 InventoryReturnEntry(
                     code=(
