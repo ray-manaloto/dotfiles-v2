@@ -1,10 +1,10 @@
-// hk-config v1.3.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v2.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/presets.pkl"
 
+import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/helpers.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -698,6 +698,14 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
   }
+  // Repo scope: the canonical skills every harness reads pass Claude's strict loader validator
+  // (a visible SKIP when the claude CLI is absent, e.g. CI). Validator warnings/advice and a
+  // timeout are WARN/SKIP (host CLI version and load), so pre-push depends only on the branch;
+  // validator errors still fail.
+  ["skill-validate-claude"] = new Step {
+    glob = List("unix/home/.agents/skills/**", "tasks/py/doctor_checks.py")
+    check = "python3 -I -B tasks/py/doctor_checks.py skill-validate-claude"
+  }
   ["mcp-policy"] = new Step {
     glob =
       List(
@@ -939,6 +947,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["codex-catalog-warmer"] = fastSteps["codex-catalog-warmer"]
   ["pc-updates-current"] = fastSteps["pc-updates-current"]
   ["plugin-load-allowlist"] = fastSteps["plugin-load-allowlist"]
+  ["skill-validate-claude"] = fastSteps["skill-validate-claude"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   ["codegen-check"] = fastSteps["codegen-check"]

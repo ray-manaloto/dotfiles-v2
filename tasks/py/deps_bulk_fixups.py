@@ -218,7 +218,7 @@ def _before_hk_apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
         raise RuntimeError(
             f"hk {new} is blocked before mutation: committed GATE_INERT_BASELINE_HK is {baseline}. "
             "Coordinate the knowledge-base-v2 hk-pin-match check, regenerate its accepted baseline, "
-            "then update this repo's [tools].hk, hk.pkl Builtins import, and baseline together."
+            "then update this repo's [tools].hk, hk.pkl import, and baseline together."
         )
     return [
         f"hk {new} matches the current inert baseline; coordinate the knowledge-base-v2 hk-pin-match check."
@@ -455,11 +455,20 @@ def _apply_lockstep_note(
     new = str(row.get("new") or "")
     if not old or not new:
         raise RuntimeError("hk lockstep fixup requires old and new versions")
+    hk_scheme = False
+    rewritten = False
     for target in files:
         relative_path = str(target["path"])
         path = _repo_file(repo_root, relative_path)
-        pattern = re.compile(str(target["pattern"]))
         content = path.read_text(encoding="utf-8")
+        # `hk:/Builtins.pkl` is served by the running hk, so the import carries no version
+        # to rewrite; the [tools].hk pin and GATE_INERT_BASELINE_HK move together instead.
+        if re.search(
+            r'^import\s+"hk:/Builtins\.pkl"\s*(?://.*)?$', content, re.MULTILINE
+        ):
+            hk_scheme = True
+            continue
+        pattern = re.compile(str(target["pattern"]))
         matches = list(pattern.finditer(content))
         if len(matches) != 1:
             raise RuntimeError(f"Expected one hk Builtins import in {relative_path}")
@@ -476,6 +485,15 @@ def _apply_lockstep_note(
             content,
         )
         _write_text(repo_root, relative_path, updated, on_write)
+        rewritten = True
+    if hk_scheme:
+        return [
+            f"hk.pkl imports hk:/Builtins.pkl; bumped hk to {new} and coordinate knowledge-base-v2 hk-pin-match and its baseline."
+        ]
+    if not rewritten:
+        return [
+            f"hk.pkl Builtins import is already hk {new}; coordinate knowledge-base-v2 hk-pin-match and its baseline."
+        ]
     return [
         f"Updated the Builtins import and coordinate hk {new} with knowledge-base-v2 hk-pin-match and its baseline."
     ]

@@ -443,7 +443,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox herdr-roll hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
+for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
 	test -f "/home/dev/.agents/skills/${_sk}/SKILL.md"
 	test -f "/home/dev/.claude/skills/${_sk}/SKILL.md"
 done
@@ -642,7 +642,7 @@ for entry in entries:
 if isinstance(dot_data, dict):
     assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
-for _sk in agy-session-ops aube communique flint fnox herdr-roll hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
+for _sk in agy-session-ops aube communique flint fnox hk-configure hk-debug mise-bootstrap-ops pitchfork post-task-learn pwf-status usage vercel-board; do
   test -f "${HOME}/.agents/skills/${_sk}/SKILL.md"
   test -f "${HOME}/.claude/skills/${_sk}/SKILL.md"
 done

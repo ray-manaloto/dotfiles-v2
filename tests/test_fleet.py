@@ -1350,18 +1350,6 @@ def test_disk_full_refusal_uses_the_registry_fail_threshold(registry) -> None:
     )
 
 
-def test_roll_start_apply_refuses_on_a_full_disk(monkeypatch, capsys) -> None:
-    from herdr_roll import cli as roll_cli
-
-    called: list[bool] = []
-    monkeypatch.setattr(roll_cli, "cmd_start", lambda **kw: called.append(True) or 0)
-    monkeypatch.setattr(core, "disk_full_refusal", lambda: "disk is 96% used")
-    assert roll_cli.main(["start", "--all", "--apply"]) == 73
-    assert not called and "96% used" in capsys.readouterr().err
-    # A dry run never checks the disk and still plans.
-    assert roll_cli.main(["start", "--all"]) == 0 and called
-
-
 def test_failure_note_reads_the_whole_output_and_never_the_footer() -> None:
     progress = "\n".join(f"INFO pruning {i}" for i in range(30))
     note = reclaim._failure_note(
@@ -1427,46 +1415,3 @@ def test_output_masks_url_credentials() -> None:
     )
     text = "\n".join([done.note or "", *done.output_tail])
     assert secret not in text and "https://***@example.com/x" in text
-
-
-def test_roll_start_uv_fallback_refuses_on_a_full_disk(tmp_path: Path) -> None:
-    """Without a venv, roll:start --apply would `uv run` (which can write); gate:slot's disk rule refuses first."""
-    import subprocess
-
-    root = Path(__file__).resolve().parents[1]
-    repo = tmp_path / "repo"
-    tasks = repo / "unix/home/.config/mise/tasks/roll"
-    assets = repo / "unix/home/.config/mise/assets"
-    (repo / "unix/home/.config/mise/lib").mkdir(parents=True)
-    (repo / "tasks/py").mkdir(parents=True)
-    tasks.mkdir(parents=True)
-    assets.mkdir(parents=True)
-    (tasks / "start").write_text(
-        (root / "unix/home/.config/mise/tasks/roll/start").read_text()
-    )
-    (repo / "tasks/py/gate_slot.py").write_text(
-        (root / "tasks/py/gate_slot.py").read_text()
-    )
-    # A 1% fail threshold makes any real disk full.
-    (assets / "fleet-registry.json").write_text(
-        '{"retention": {"disk_fail_percent": 1}}'
-    )
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    marker = tmp_path / "uv-ran"
-    (bindir / "uv").write_text(f'#!/bin/sh\ntouch "{marker}"\n')
-    (bindir / "uv").chmod(0o755)
-    res = subprocess.run(
-        ["bash", str(tasks / "start")],
-        env={
-            "PATH": f"{bindir}:/usr/bin:/bin",
-            "usage_apply": "true",
-            "HOME": str(tmp_path),
-        },
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert res.returncode == 73, res.stderr
-    assert "host:reclaim" in res.stderr and not marker.exists()

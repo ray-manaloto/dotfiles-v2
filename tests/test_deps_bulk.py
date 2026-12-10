@@ -1203,8 +1203,6 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
     )
     originals = {
         "unix/home/.config/mise/config.pc.toml": 'ollama = "0.40.18"\n',
-        "tasks/hub/up": 'ollama_ver="0.40.18"\n',
-        "unix/home/.config/mise/lib/pc_hub/config.py": 'OLLAMA_VERSION = "0.40.18"\n',
     }
     files = {
         **originals,
@@ -1212,7 +1210,7 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
         "schemas/deps_bulk_fixups.schema.json": schema.read_text(encoding="utf-8"),
     }
     _git_repo(tmp_path, files)
-    raced_path = tmp_path / "tasks/hub/up"
+    raced_path = tmp_path / "unix/home/.config/mise/config.pc.toml"
     original_replace = bulk.fixups.os.replace
     signalled = False
 

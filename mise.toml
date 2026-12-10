@@ -731,19 +731,6 @@ mise run doctor:bootstrap-skills
 '''
 hint = "Ensure pitchfork config, jdx tools, npm:@vercel/board, bootstrap:skills, and canonical ~/.agents/skills are configured cleanly. Details: `mise run doctor:explain vercel-board-config`."
 
-[doctor.checks.herdr-roll]
-description = "Clean-room herdr_roll engine tests and executable roll:* tasks pass validation"
-timeout = "60s"
-depends = "py-deps-fresh"
-run = '''
-for task in snapshot restart stop start verify self; do
-  test -x "unix/home/.config/mise/tasks/roll/$task"
-done
-test -f "unix/home/.agents/skills/herdr-roll/SKILL.md"
-.venv/bin/python -I -B -m unittest discover -s unix/home/.config/mise/lib/herdr_roll/tests -t unix/home/.config/mise/lib
-'''
-hint = "Ensure unix/home/.config/mise/tasks/roll/* are executable, .venv is synced via `mise deps uv`, and herdr_roll unit tests pass. Details: `mise run doctor:explain herdr-roll`."
-
 [doctor.checks.agy-learn-heal]
 description = "Self-healing agy-learn ledger and schemas pass read-only health check"
 timeout = "60s"
@@ -814,13 +801,6 @@ description = "Antigravity CLI Remote Control guard and LaunchAgent health pass 
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py agy-rc-health"
 hint = "Inspect or heal Remote Control via `mise run host:agy-rc-guard`. Details: `mise run doctor:explain agy-rc-health`."
-
-[doctor.checks.pc-hub-config]
-description = "pc Hub Compose, Caddyfile, SearXNG, mac-agent, B1 zero-OTel or exact B2 telemetry allowlist (#285), and zero-CBM-HTTP invariants pass offline validation"
-timeout = "60s"
-depends = "py-deps-fresh"
-run = "mise run hub:doctor --offline"
-hint = "Inspect docker/pc-hub/{compose.yaml,Caddyfile,searxng/settings.yml} and docker/mac-agent/compose.yaml with `mise run hub:doctor --offline`. Details: `mise run doctor:explain pc-hub-config`."
 
 [doctor.checks.claude-ship-env]
 description = "Managed and live Claude settings never disable feature-flag fetching, /ship or /steward, and keep claude.ai connectors off (env, skillOverrides, disableBundledSkills, disableClaudeAiConnectors, shell env, active checkout venv)"
@@ -896,6 +876,24 @@ description = "No installed Claude (and Codex/agy where exposed) plugin reports 
 run = "python3 -I -B tasks/py/doctor_checks.py plugin-load-health"
 timeout = "120s"
 hint = "Fix or update the named plugin via the `claude plugin` CLI, or add an entry with a real upstream issue URL to unix/home/.config/mise/assets/plugin-load-allowlist.json. Details: `mise run doctor:explain plugin-load-health`."
+
+[doctor.checks.codex-doctor]
+description = "`codex doctor --json` has no blocking non-ok check (network/desktop/title/updates/system/git categories and recorded advisories print WARN) and no unexcused state-parity mismatch; SKIP when codex is absent"
+run = "python3 -I -B tasks/py/doctor_checks.py codex-doctor"
+timeout = "120s"
+hint = "Fix the named Codex check, or record an advisory category in tasks/py/doctor_checks.py. Inspect with `codex doctor --summary`. Details: `mise run doctor:explain codex-doctor`."
+
+[doctor.checks.agy-plugin-validate]
+description = "Every declared agy plugin (reviewer-plugins.json) is installed and passes `agy plugin validate --strict --json` with no error finding; warnings print WARN; SKIP when agy is absent"
+run = "python3 -I -B tasks/py/doctor_checks.py agy-plugin-validate"
+timeout = "120s"
+hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
+
+[doctor.checks.claude-marketplace-validate]
+description = "Every declared Claude marketplace's cached manifest passes `claude plugin validate --strict --json` at its live install location; manifest errors fail (recorded upstream debt prints WARN), warnings/advice print WARN; SKIP when claude is absent"
+run = "python3 -I -B tasks/py/doctor_checks.py claude-marketplace-validate"
+timeout = "240s"
+hint = "Refresh a named marketplace with `claude plugin marketplace update <name>`; drop an upstream-debt entry in tasks/py/doctor_checks.py once the validator is clean. Details: `mise run doctor:explain claude-marketplace-validate`."
 
 # Warn-only like worktree-stale. The check resolves the main checkout from any worktree.
 [doctor.checks.main-checkout-plan-pin]
