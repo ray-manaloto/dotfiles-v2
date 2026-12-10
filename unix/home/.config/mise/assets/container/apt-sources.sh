@@ -29,9 +29,26 @@ set -euo pipefail
 # probe_cache <url>: can this network open the cache's TCP port? The cache URL is http://host:port,
 # and this runs inside the build, so a cache the task host reaches but the builder does not is
 # caught here (the health probe on the host cannot see the builder's network).
+# sanitize_url <url>: print the URL with any userinfo (user:pass@) removed, for
+# log lines that must never carry a cache credential.
+sanitize_url() {
+	local u="${1:-}" scheme="" rest
+	case "${u}" in
+	*://*)
+		scheme="${u%%://*}://"
+		rest="${u#*://}"
+		;;
+	*) rest="${u}" ;;
+	esac
+	rest="${rest##*@}"
+	printf '%s%s' "${scheme}" "${rest}"
+}
+
 probe_cache() {
-	local scheme="${1%%://*}" hp="${1#*://}" host port rest default_port probe_pid watcher_pid rc=0
-	case "${1}" in *://*) ;; *) return 1 ;; esac
+	local scheme="${1:-}" hp="${1:-}" host port rest default_port probe_pid watcher_pid rc=0
+	scheme="${scheme%%://*}"
+	hp="${hp#*://}"
+	case "${1:-}" in *://*) ;; *) return 1 ;; esac
 	hp="${hp%%/*}"
 	hp="${hp##*@}"
 	default_port=80
@@ -85,10 +102,10 @@ if [ "${1:-}" = "--probe-cache" ]; then
 		exit 2
 	fi
 	if probe_cache "$2"; then
-		echo "apt-sources: apt cache $2 answers" >&2
+		echo "apt-sources: apt cache $(sanitize_url "$2") answers" >&2
 		exit 0
 	fi
-	echo "apt-sources: apt cache $2 is unreachable" >&2
+	echo "apt-sources: apt cache $(sanitize_url "$2") is unreachable" >&2
 	exit 1
 fi
 
@@ -148,7 +165,7 @@ else
 			mode=cache
 			base="http://HTTPS///snapshot.ubuntu.com/ubuntu/${pin}/"
 		else
-			echo "apt-sources: apt cache ${DOTFILES_APT_CACHE} is unreachable from the build network; using the pinned snapshot" >&2
+			echo "apt-sources: apt cache $(sanitize_url "${DOTFILES_APT_CACHE}") is unreachable from the build network; using the pinned snapshot" >&2
 		fi
 	fi
 fi

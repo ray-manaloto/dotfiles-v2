@@ -742,6 +742,13 @@ exit "${{CANARY_RC:-0}}"
         '[{"databaseId": 41, "status": "completed", "conclusion": "failure"}]',
     )
     assert snapshot_canary_failure(repo="o/r") is None  # no timestamp is stale too
+    # A future timestamp (clock skew or malformed updatedAt) is not recent either.
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 41, "status": "completed", "conclusion": "failure", '
+        f'"updatedAt": "{_stamp(hours=-72)}"}}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
     # The issue stays open through the first healthy rounds: a recovered canary stops
     # the exemption, and an in-flight run is skipped for the newest completed one.
     monkeypatch.setenv(

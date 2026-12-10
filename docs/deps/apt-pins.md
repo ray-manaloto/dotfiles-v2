@@ -117,7 +117,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   [`apt-sources.sh`](../../unix/home/.config/mise/assets/container/apt-sources.sh) then replaces
   `ubuntu.sources` with one stanza with `Snapshot: no`. Its base is
   `file:/mirror/ubuntu/<id>/` (mirror), else `http://HTTPS///snapshot.ubuntu.com/ubuntu/<id>/`
-  (`DOTFILES_APT_CACHE`, pc), else `https://snapshot.ubuntu.com/ubuntu/<id>/`. The script refuses
+  (`DOTFILES_APT_CACHE` set and reachable from the build, pc), else
+  `https://snapshot.ubuntu.com/ubuntu/<id>/`. The script refuses
   any other apt source, and fails unless `apt-get --print-uris update` lists only that base.
   Stock sources plus `APT::Snapshot` also fetched the live `archive.ubuntu.com` and
   `security.ubuntu.com` indexes on every update. Each phase ends with `apt-sources.sh --final`,
@@ -185,8 +186,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `main/binary-<arch>/Packages` index, then one small pool `.deb` named by that
   index, with the same retry budget, and stops with
   `snapshot.ubuntu.com <id> unavailable (HTTP NNN); retry later`. It never changes
-  the pin or falls back to another mirror. It is skipped with `DOTFILES_APT_CACHE`,
-  because the cache may still serve the files. The retries also cover each `.deb`
+  the pin or falls back to another mirror. It is skipped when the cache base was
+  selected (`DOTFILES_APT_CACHE` set and reachable from the build), because the
+  cache may still serve the files. The retries also cover each `.deb`
   download, so a degradation that starts mid-install (502/503 on `pool/`) is retried
   per package. Each phase 1a package bootstrap then runs under
   [`apt-snapshot-guard.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-guard.sh),

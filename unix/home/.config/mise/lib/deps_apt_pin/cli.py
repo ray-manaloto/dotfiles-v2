@@ -521,7 +521,8 @@ def _recent(value: object, *, now: datetime | None = None) -> bool:
         return False
     if stamp.tzinfo is None:
         return False
-    return (now or datetime.now(UTC)) - stamp <= CANARY_MAX_AGE
+    delta = (now or datetime.now(UTC)) - stamp
+    return timedelta(0) <= delta <= CANARY_MAX_AGE
 
 
 def _gh_json(gh: str, args: list[str], timeout_s: float) -> object | None:

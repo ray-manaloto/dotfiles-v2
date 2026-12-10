@@ -51,12 +51,11 @@ def test_probe_cache_accepts_an_open_port() -> None:
 
 
 def test_probe_cache_defaults_to_port_80_without_a_port() -> None:
-    try:
-        server = socket.socket()
-        server.bind(("127.0.0.1", 80))
-    except OSError:
-        pytest.skip("binding port 80 needs privileges this runner does not have")
-    with server:
+    with socket.socket() as server:
+        try:
+            server.bind(("127.0.0.1", 80))
+        except OSError:
+            pytest.skip("binding port 80 needs privileges this runner does not have")
         server.listen(1)
         done = _run("--probe-cache", "http://127.0.0.1")
     assert done.returncode == 0
@@ -95,6 +94,17 @@ def test_probe_cache_never_interpolates_the_host_into_a_shell_string(
     )
     assert done.returncode == 1
     assert not (tmp_path / marker).exists()
+
+
+def test_probe_cache_never_prints_url_userinfo() -> None:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        done = _run("--probe-cache", f"http://user:s3cr3t-value@127.0.0.1:{port}")
+    assert done.returncode == 1
+    assert "unreachable" in done.stderr
+    assert "s3cr3t-value" not in done.stderr
+    assert "user:" not in done.stderr
 
 
 def test_probe_cache_requires_one_url() -> None:
