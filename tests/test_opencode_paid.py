@@ -15,7 +15,14 @@ OPENCODE_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
 case "$*" in
-"api get /api/session/active") cat "${FIXTURE}/active.json" ;;
+"service status")
+	if [[ ${SERVICE_DOWN:-0} == 1 ]]; then exit 1; fi
+	printf 'http://127.0.0.1:1\\n'
+	;;
+"api get /api/session/active")
+	if [[ ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
+	cat "${FIXTURE}/active.json"
+	;;
 "api get /api/info")
 	if [[ -f ${FIXTURE}/restarted ]]; then
 		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
@@ -23,7 +30,10 @@ case "$*" in
 		printf '{"pid": %s}\\n' "${PID_BEFORE:-100}"
 	fi
 	;;
-"service restart") touch "${FIXTURE}/restarted" ;;
+"service restart")
+	if [[ ${RESTART_FAIL:-0} == 1 ]]; then exit 7; fi
+	touch "${FIXTURE}/restarted"
+	;;
 *)
 	printf 'unexpected opencode args: %s\\n' "$*" >&2
 	exit 1
@@ -70,6 +80,10 @@ def prepare(
     pid_after: str = "200",
     ps_eww: str = "",
     fnox_check_rc: int = 0,
+    service_down: bool = False,
+    active_fail: bool = False,
+    restart_fail: bool = False,
+    verify_timeout: str = "2",
 ) -> tuple[Path, Path]:
     home = Path(os.environ["HOME"])
     (home / ".config" / "fnox").mkdir(parents=True, exist_ok=True)
@@ -96,6 +110,10 @@ def prepare(
     monkeypatch.setenv("PID_AFTER", pid_after)
     monkeypatch.setenv("PS_EWW", ps_eww)
     monkeypatch.setenv("FNOX_CHECK_RC", str(fnox_check_rc))
+    monkeypatch.setenv("SERVICE_DOWN", "1" if service_down else "0")
+    monkeypatch.setenv("ACTIVE_FAIL", "1" if active_fail else "0")
+    monkeypatch.setenv("RESTART_FAIL", "1" if restart_fail else "0")
+    monkeypatch.setenv("OPENCODE_PAID_VERIFY_TIMEOUT", verify_timeout)
     return home, calls
 
 
@@ -141,6 +159,7 @@ def test_restart_success_records_ledger(tmp_path, monkeypatch):
         "ts": entry["ts"],
         "action": "restart",
         "profile": "opencode-paid",
+        "env_mode": "exec",
         "pid_before": "100",
         "pid_after": "200",
         "muse_key": True,
@@ -157,6 +176,23 @@ def test_running_session_refuses(tmp_path, monkeypatch):
     assert "exec" not in (calls / "fnox.calls").read_text()
     assert "service restart" not in (calls / "opencode.calls").read_text()
     assert not ledger_path(home).exists()
+
+
+def test_unreadable_active_sessions_refuses(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch, active_fail=True)
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_no_running_server_proceeds(tmp_path, monkeypatch):
+    prepare(
+        tmp_path, monkeypatch, service_down=True, ps_eww="MUSE_API_KEY=x", pid_before=0
+    )
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_idle_session_does_not_block(tmp_path, monkeypatch):
@@ -179,6 +215,17 @@ def test_fnox_check_failure_stops_before_restart(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
+def test_restart_failure_records_ledger(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, restart_fail=True)
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 7
+    assert "opencode service restart failed (exit 7)" in proc.stderr
+    entry = last_ledger(home)
+    assert entry["result"] == "restart-failed"
+    assert entry["muse_key"] is False
+    assert entry["info_ok"] is False
+
+
 def test_restart_without_muse_key_fails_and_records(tmp_path, monkeypatch):
     home, _ = prepare(tmp_path, monkeypatch, ps_eww="opencode 200 ...")
     proc = run_task({"restart": "true", "yes": "true"})
@@ -190,16 +237,22 @@ def test_restart_without_muse_key_fails_and_records(tmp_path, monkeypatch):
     assert entry["result"] == "muse-key-missing"
 
 
-def test_unchanged_pid_fails_and_records(tmp_path, monkeypatch):
-    home, _ = prepare(tmp_path, monkeypatch, pid_after="100", ps_eww="MUSE_API_KEY=x")
+def test_unchanged_pid_times_out_and_records(tmp_path, monkeypatch):
+    home, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        pid_after="100",
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="0",
+    )
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 1
     assert "did not produce a new server pid" in proc.stderr
     assert last_ledger(home)["result"] == "pid-unchanged"
 
 
-def test_unreachable_info_fails_and_records(tmp_path, monkeypatch):
-    home, _ = prepare(tmp_path, monkeypatch, pid_after="")
+def test_unreachable_info_times_out_and_records(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, pid_after="", verify_timeout="0")
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 1
     assert "no answer from /api/info" in proc.stderr

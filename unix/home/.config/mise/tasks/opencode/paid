@@ -11,6 +11,7 @@ profile="${usage_profile:-opencode-paid}"
 opencode_bin="${HOME}/.opencode/bin/opencode"
 state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/opencode-launch"
 ledger="${state_dir}/launches.jsonl"
+verify_timeout="${OPENCODE_PAID_VERIFY_TIMEOUT:-60}"
 fnox_cmd=(fnox --non-interactive -c "${cfg}" -P "${profile}" --no-defaults)
 
 die() {
@@ -19,17 +20,44 @@ die() {
 }
 
 [[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
+[[ ${verify_timeout} =~ ^[0-9]+$ ]] || die "OPENCODE_PAID_VERIFY_TIMEOUT must be a whole number of seconds (got '${verify_timeout}')" 2
 
 info_pid() {
 	"${opencode_bin}" api get /api/info 2>/dev/null | jq -r '.pid // empty' 2>/dev/null || true
 }
 
+# The URL of the running background server, empty when it is not running.
+service_url() {
+	"${opencode_bin}" service status 2>/dev/null || true
+}
+
+# Refuse unless this positively confirms no running session. A server that
+# answers badly is not proof of idleness; only "no server" is.
 active_sessions() {
-	local count
-	count="$("${opencode_bin}" api get /api/session/active 2>/dev/null |
-		jq -r '(.data // {}) | to_entries | map(select(.value.type == null or .value.type == "running")) | length' 2>/dev/null || true)"
-	[[ ${count} =~ ^[0-9]+$ ]] || count=0
+	local json count
+	if [[ -z "$(service_url)" ]]; then
+		printf '0\n'
+		return 0
+	fi
+	json="$("${opencode_bin}" api get /api/session/active 2>/dev/null)" || return 1
+	count="$(printf '%s' "${json}" |
+		jq -er '(.data // {}) | to_entries | map(select(.value.type == null or .value.type == "running")) | length' 2>/dev/null)" || return 1
+	[[ ${count} =~ ^[0-9]+$ ]] || return 1
 	printf '%s\n' "${count}"
+}
+
+# Wait for /api/info to answer with a pid different from the pre-restart one.
+wait_for_new_pid() {
+	local deadline=$((SECONDS + verify_timeout)) pid
+	while :; do
+		pid="$(info_pid)"
+		if [[ -n ${pid} && ${pid} != "${before:-}" ]]; then
+			printf '%s\n' "${pid}"
+			return 0
+		fi
+		((SECONDS < deadline)) || return 1
+		sleep 1
+	done
 }
 
 # 1. Validate: the profile config and every provider secret resolve. --strict turns warnings into
@@ -48,7 +76,10 @@ if [[ ${usage_restart:-false} != true ]]; then
 fi
 
 # 2. Drain: refuse while the server reports running sessions; a restart ends them.
-active="$(active_sessions)"
+active=""
+if ! active="$(active_sessions)"; then
+	die "refusing to restart: cannot read active sessions from the OpenCode server; confirm it is idle or stop it first" 2
+fi
 if ((active > 0)); then
 	die "refusing to restart: ${active} active OpenCode session(s); wait for them to finish (opencode api get /api/session/active)" 2
 fi
@@ -72,19 +103,25 @@ if [[ ${usage_yes:-false} != true ]]; then
 	esac
 fi
 
-"${restart_cmd[@]}"
+restart_rc=0
+"${restart_cmd[@]}" || restart_rc=$?
 
 # 4. Verify the new server: /api/info answers with a new pid that carries MUSE_API_KEY. Presence
 # only: the ps output is never printed.
-after="$(info_pid)"
+after=""
 info_ok=false
-[[ -n ${after} ]] && info_ok=true
 muse_key=false
-if [[ -n ${after} ]]; then
-	ps_out="$(ps eww -p "${after}" 2>/dev/null || true)"
-	case "${ps_out}" in
-	*MUSE_API_KEY=*) muse_key=true ;;
-	esac
+if ((restart_rc == 0)); then
+	if after="$(wait_for_new_pid)"; then
+		info_ok=true
+		ps_out="$(ps eww -p "${after}" 2>/dev/null || true)"
+		case "${ps_out}" in
+		*MUSE_API_KEY=*) muse_key=true ;;
+		esac
+	else
+		after="$(info_pid)"
+		[[ -n ${after} ]] && info_ok=true
+	fi
 fi
 
 record() {
@@ -94,24 +131,29 @@ record() {
 		--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		--arg action restart \
 		--arg profile "${profile}" \
+		--arg env_mode exec \
 		--arg before "${before:-}" \
 		--arg after "${after:-}" \
 		--argjson muse_key "${muse_key}" \
 		--argjson info_ok "${info_ok}" \
 		--arg result "${result}" \
-		'{ts: $ts, action: $action, profile: $profile, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
+		'{ts: $ts, action: $action, profile: $profile, env_mode: $env_mode, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
 		>>"${ledger}"
 }
 
 # 5. Ledger: append-only JSONL, one object per attempted restart (timestamp, pid, profile,
 # verification results).
+if ((restart_rc != 0)); then
+	record restart-failed
+	die "opencode service restart failed (exit ${restart_rc})" "${restart_rc}"
+fi
 if [[ ${info_ok} != true ]]; then
 	record info-unavailable
-	die "no answer from /api/info after restart (pid before=${before:-none})"
+	die "no answer from /api/info after restart within ${verify_timeout}s (pid before=${before:-none})"
 fi
 if [[ ${after} == "${before:-}" ]]; then
 	record pid-unchanged
-	die "restart did not produce a new server pid (before=${before} after=${after})"
+	die "restart did not produce a new server pid within ${verify_timeout}s (before=${before} after=${after})"
 fi
 if [[ ${muse_key} != true ]]; then
 	record muse-key-missing
@@ -119,3 +161,4 @@ if [[ ${muse_key} != true ]]; then
 fi
 record ok
 printf 'opencode:paid: restarted pid %s -> %s (MUSE_API_KEY present, /api/info ok)\n' "${before:-none}" "${after}"
+printf 'opencode:paid: env-mode secrets only; proxy-backed provider keys need the service supervised under fnox proxy\n'
