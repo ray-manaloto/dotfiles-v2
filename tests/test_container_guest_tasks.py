@@ -424,6 +424,19 @@ def test_doctor_comment_stripper_cases() -> None:
         ['x = #"""', "a /* needle kept */ b", '"""#', "y = 1"]
     )
     assert "needle" in raw[1] and raw[3] == "y = 1"
+    seg = mod.strip_block_comments(
+        [
+            'x /* gone1 */ = #"""',
+            "raw /* kept */ text",
+            '"""# /* gone2 */ y = 1',
+            'a = #""" /* kept2 */ """# /* gone3 */ b = 2',
+            "c = 3 /* gone4 */",
+        ]
+    )
+    assert "gone1" not in seg[0] and "kept" in seg[1]
+    assert "gone2" not in seg[2] and "y = 1" in seg[2]
+    assert "kept2" in seg[3] and "gone3" not in seg[3] and "b = 2" in seg[3]
+    assert "gone4" not in seg[4]
 
 
 @pytest.mark.parametrize(

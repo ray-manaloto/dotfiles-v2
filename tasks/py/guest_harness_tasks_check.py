@@ -155,19 +155,20 @@ def strip_block_comments(lines: list[str]) -> list[str]:
     in_block = False
     in_raw = False
     for line in lines:
-        if in_raw:
-            out.append(line)
-            if '"""#' in line:
-                in_raw = False
-            continue
-        if '#"""' in line:
-            in_raw = True
-            out.append(line)
-            continue
         buf: list[str] = []
         in_double = False
         i = 0
         while i < len(line):
+            if in_raw:
+                end = line.find('"""#', i)
+                if end == -1:
+                    buf.append(line[i:])
+                    i = len(line)
+                else:
+                    buf.append(line[i : end + 4])
+                    i = end + 4
+                    in_raw = False
+                continue
             if in_block:
                 if line[i : i + 2] == "*/":
                     in_block = False
@@ -183,6 +184,10 @@ def strip_block_comments(lines: list[str]) -> list[str]:
                     buf.append(line[i])
                 else:
                     in_double = ch != '"'
+            elif ch == "#" and line[i : i + 4] == '#"""':
+                in_raw = True
+                buf.append('#"""')
+                i += 3
             elif ch == '"':
                 in_double = True
                 buf.append(ch)
