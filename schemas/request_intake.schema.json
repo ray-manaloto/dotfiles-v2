@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/request_intake.schema.json",
+  "title": "RequestIntakeReconcile",
+  "description": "Lost-message reconciliation for owner requests: every request-like user message in the scan window carries a content-hash marker and is matched against GitHub issues, active PLAN_IDs, and board messages (docs/request-intake.md).",
+  "$ref": "#/$defs/IntakeReconcileResponse",
+  "$defs": {
+    "IntakeErrorCode": {
+      "type": "string",
+      "description": "Closed domain error codes for intake:reconcile. ERR_AGENTS_VIEW_DEGRADED names the [U] fallback row: the pc AgentsView server was unreachable and the local SQLite/daemon path answered instead.",
+      "enum": [
+        "ERR_UNKNOWN",
+        "ERR_INVALID_INPUT",
+        "ERR_AGENTS_VIEW_UNAVAILABLE",
+        "ERR_AGENTS_VIEW_DEGRADED",
+        "ERR_GH_UNAVAILABLE",
+        "ERR_BOARD_UNAVAILABLE",
+        "ERR_TIMEOUT"
+      ]
+    },
+    "IntakeErrorEntry": {
+      "type": "object",
+      "description": "Typed intake domain error entry.",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/IntakeErrorCode"
+        },
+        "message": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        },
+        "detail": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "default": null
+        }
+      }
+    },
+    "IntakeSource": {
+      "type": "string",
+      "description": "agentsview_server: the pc hub via --server/--server-token-file. agentsview_local: the local SQLite/daemon fallback after the server failed (always paired with an ERR_AGENTS_VIEW_DEGRADED row).",
+      "enum": ["agentsview_server", "agentsview_local"]
+    },
+    "IntakeMatchKind": {
+      "type": "string",
+      "description": "issue: a GitHub issue body/title carries the marker or hash. plan: an active PLAN_ID (worktree mise.local.toml, or its plan markdown) carries the marker/hash or the message names the plan. board: a board message carries the marker/hash. none: no id yet.",
+      "enum": ["issue", "plan", "board", "none"]
+    },
+    "IntakeRequestStatus": {
+      "type": "string",
+      "description": "tracked: matched_kind names the id that owns this request. unmatched: no id yet; --create-issues would open one intake-labelled issue carrying the marker.",
+      "enum": ["tracked", "unmatched"]
+    },
+    "IntakeRequest": {
+      "type": "object",
+      "description": "One request-like user message, its content-hash marker, and its reconciliation verdict.",
+      "additionalProperties": false,
+      "required": [
+        "content_hash",
+        "marker",
+        "session_id",
+        "ordinal",
+        "timestamp",
+        "snippet",
+        "status",
+        "matched_kind"
+      ],
+      "properties": {
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$",
+          "description": "First 12 hex of sha256 of the whitespace-normalized message text."
+        },
+        "marker": {
+          "type": "string",
+          "pattern": "^<!-- intake:[0-9a-f]{12} -->$",
+          "description": "Dedupe marker embedded in created issue bodies: <!-- intake:<content_hash> -->."
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "AgentsView session id the message came from."
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based message ordinal inside the session."
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Message timestamp as reported by AgentsView (RFC3339)."
+        },
+        "snippet": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Whitespace-normalized message preview, at most 200 characters."
+        },
+        "status": {
+          "$ref": "#/$defs/IntakeRequestStatus"
+        },
+        "matched_kind": {
+          "$ref": "#/$defs/IntakeMatchKind"
+        },
+        "matched_ref": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null,
+          "description": "Issue number (as text), PLAN_ID, or board reference that owns the request; null when unmatched."
+        },
+        "created_issue_number": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": null,
+          "description": "Issue number opened by this run under --create-issues (not --dry-run); null otherwise."
+        }
+      }
+    },
+    "IntakeReconcileResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window_hours",
+        "source",
+        "scanned_sessions",
+        "scanned_messages",
+        "skipped_count",
+        "requests",
+        "unmatched_count",
+        "tracked_count",
+        "timestamp",
+        "timestamp_unix_ns",
+        "errors",
+        "returns"
+      ],
+      "properties": {
+        "window_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Scan window in hours (--hours, default 24)."
+        },
+        "source": {
+          "$ref": "#/$defs/IntakeSource"
+        },
+        "scanned_sessions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scanned_messages": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "User-role messages read before heuristic filtering."
+        },
+        "skipped_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Messages dropped by the heuristics (tool results, background-result/synthetic context, already-marked, too short, duplicate hash)."
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntakeRequest"
+          }
+        },
+        "unmatched_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tracked_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timestamp": {
+          "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp"
+        },
+        "timestamp_unix_ns": {
+          "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IntakeErrorEntry"
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "$ref": "common/envelope.schema.json#/$defs/ReturnEntry"
+          }
+        }
+      }
+    }
+  }
+}
