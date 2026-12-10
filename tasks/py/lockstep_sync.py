@@ -95,6 +95,9 @@ PIN_SOURCES = (
     ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
+# The pc apt cache fallback endpoint (tasks/lib/apt-cache.sh owns the shell copy): the SSH
+# alias can resolve to a MagicDNS name another host does not resolve, while this address answers.
+PC_APT_CACHE_FALLBACK = "http://100.123.126.7:3142"
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -608,16 +611,23 @@ def image_matches(
             )
         if args.get("target") != expected_target:
             return False
-        ssh_config = probe(["ssh", "-G", "pc"])
-        hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
-        if not hostname:
-            return False
-        cache = f"http://{hostname[1]}:3142"
+        # tasks/lib/apt-cache.sh owns the endpoint: the SSH alias resolves on a host shell but
+        # not inside a Docker build network namespace, so only the tailnet address is expected.
         available = probe(
-            ["curl", "-fsS", "--noproxy", "*", "--max-time", "2", cache + "/healthz"]
+            [
+                "curl",
+                "-fsS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "2",
+                PC_APT_CACHE_FALLBACK + "/healthz",
+            ]
         )
         expected = (
-            {"build-arg:DOTFILES_APT_CACHE": cache} if available is not None else {}
+            {"build-arg:DOTFILES_APT_CACHE": PC_APT_CACHE_FALLBACK}
+            if available is not None
+            else {}
         )
         recipe = git(root, "show", f"{sha}:{dockerfile}")
         build_args = {k: v for k, v in args.items() if k.startswith("build-arg:")}

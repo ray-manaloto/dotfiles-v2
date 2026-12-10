@@ -3,6 +3,9 @@
 # `check` runs `mise run deps:apt-pin --check` and fails when a pinned version is no longer installable from the
 # index or snapshot that serves it, or when APT::Snapshot is older than APT_SNAPSHOT_MAX_AGE_DAYS (default 14): a
 # snapshot pin freezes Ubuntu security fixes until the date moves, so a stale snapshot must never pass silently.
+# While the snapshot canary is failing (an open `ci-health-canary` tracking issue such as #724 whose newest
+# run failed) the age guard only warns: snapshot.ubuntu.com does not expire the pinned data, apt-bump cannot move
+# the pin while the service is down, and the deadline is this check, not the snapshot.
 # `bump` runs `mise run deps:apt-pin --group <group>` once per group (ubuntu: the Ubuntu archive pins and the
 # APT::Snapshot date in assets/container/apt-snapshot.conf, which move together). LLVM 23 is no longer an apt group:
 # it is the checksum-pinned release tarball in the Dockerfile `llvm-tarball` stage, which never expires. A group with
@@ -37,10 +40,13 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      issues: read  # the snapshot-age guard reads the open canary tracking issue
+      actions: read  # ... and the newest snapshot-canary run (its live verdict)
     env:
       MISE_CONFIG_DIR: ${{ github.workspace }}/unix/home/.config/mise
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
       MAX_AGE_DAYS: ${{ vars.APT_SNAPSHOT_MAX_AGE_DAYS || '14' }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

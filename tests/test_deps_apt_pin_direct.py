@@ -6,14 +6,16 @@ architecture) and reads it through `--indexes DIR` (`file:` URIs), the same code
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import lzma
+import os
 import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -145,6 +147,12 @@ CONFIG_CPP = (
     f'"apt:clang-23" = "{LLVM_OLD}"\n'
     '"apt:make" = "4.4.1-3"\n'
 )
+
+
+def _stamp(*, days: int = 0, hours: int = 0) -> str:
+    """A GitHub-style ISO-8601 UTC timestamp relative to now."""
+    moment = datetime.now(UTC) - timedelta(days=days, hours=hours)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _stanzas(pkgs: dict[str, list[str]]) -> str:
@@ -631,7 +639,10 @@ def test_packages_parser_and_snapshot_regex() -> None:
     assert direct.read_snapshot_id("APT::Snapshot nope;") is None
 
 
-def test_stale_snapshot_fails_check_only_past_max_age(tmp_path: Path, capsys) -> None:
+def test_stale_snapshot_fails_check_only_past_max_age(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("deps_apt_pin.cli.snapshot_canary_failure", lambda: None)
     repo, idx = make_repo(tmp_path, snapshot="20200101T000000Z"), make_indexes(tmp_path)
     ok_snap = {s: dict(p) for s, p in UBUNTU_SUITES.items()}
     ok_snap["stonking-updates"] = {"ca-certificates": ["20261130ubuntu0.26.10.1"]}
@@ -651,6 +662,131 @@ def test_stale_snapshot_fails_check_only_past_max_age(tmp_path: Path, capsys) ->
     assert cli_main([*base, "--max-snapshot-age", "14"]) == 2
     assert "ERR_SNAPSHOT_STALE" in capsys.readouterr().out
     assert cli_main([*base, "--max-snapshot-age", "100000"]) == 0
+
+
+def test_stale_snapshot_only_warns_while_the_canary_is_failing(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("deps_apt_pin.cli.snapshot_canary_failure", lambda: "#724")
+    repo, idx = make_repo(tmp_path, snapshot="20200101T000000Z"), make_indexes(tmp_path)
+    ok_snap = {s: dict(p) for s, p in UBUNTU_SUITES.items()}
+    ok_snap["stonking-updates"] = {"ca-certificates": ["20261130ubuntu0.26.10.1"]}
+    write_source(idx, "ubuntu-snapshot", ok_snap)
+    rc = cli_main(
+        [
+            "--repo",
+            str(repo),
+            "--indexes",
+            str(idx),
+            "--check",
+            "--fail-on",
+            "gone",
+            "--max-snapshot-age",
+            "14",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "exempt" in out and "#724" in out
+
+
+def test_snapshot_canary_failure_reads_the_rolling_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deps_apt_pin.cli import snapshot_canary_failure
+
+    log = tmp_path / "gh.log"
+    gh = tmp_path / "gh"
+    gh.write_text(
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> "{log}"
+case "$*" in
+  *"issue list"*) printf '%s' "${{CANARY_ISSUES:-[]}}" ;;
+  *"run list"*) printf '%s' "${{CANARY_RUNS:-[]}}" ;;
+  *"run view"*) if [ -n "${{CANARY_JOBS:-}}" ]; then printf '%s' "${{CANARY_JOBS}}"; else printf '%s' '{{"jobs": []}}'; fi ;;
+  *) exit 1 ;;
+esac
+exit "${{CANARY_RC:-0}}"
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv(
+        "CANARY_ISSUES",
+        '[{"number": 724, "title": "CI health: snapshot.ubuntu.com canary failing (rolling tracking issue)"}]',
+    )
+    failing = (
+        '[{"databaseId": 42, "status": "completed", "conclusion": "failure", '
+        f'"updatedAt": "{_stamp(hours=0)}"}}]'
+    )
+    probes_failing = (
+        '{"jobs": [{"name": "probe amd64", "conclusion": "failure"}, '
+        '{"name": "probe arm64", "conclusion": "failure"}, '
+        '{"name": "tracking issue", "conclusion": "success"}]}'
+    )
+    monkeypatch.setenv("CANARY_RUNS", failing)
+    monkeypatch.setenv("CANARY_JOBS", probes_failing)
+    assert snapshot_canary_failure(repo="o/r") == "#724"
+    # Only scheduled production runs count: a manual red-case dispatch never does.
+    assert "--event schedule" in log.read_text()
+    # A stopped canary keeps an old failure and an open issue: its verdict is stale.
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 41, "status": "completed", "conclusion": "failure", '
+        f'"updatedAt": "{_stamp(days=3)}"}}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 41, "status": "completed", "conclusion": "failure"}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None  # no timestamp is stale too
+    # A future timestamp (clock skew or malformed updatedAt) is not recent either.
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 41, "status": "completed", "conclusion": "failure", '
+        f'"updatedAt": "{_stamp(hours=-72)}"}}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    # The issue stays open through the first healthy rounds: a recovered canary stops
+    # the exemption, and an in-flight run is skipped for the newest completed one.
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 43, "status": "completed", "conclusion": "success", '
+        f'"updatedAt": "{_stamp(hours=0)}"}}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    # A failed run whose probes all passed is the alert job, not the canary.
+    monkeypatch.setenv(
+        "CANARY_JOBS",
+        '{"jobs": [{"name": "probe amd64", "conclusion": "success"}, '
+        '{"name": "probe arm64", "conclusion": "success"}, '
+        '{"name": "tracking issue", "conclusion": "failure"}]}',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 44, "status": "in_progress", "conclusion": null}, '
+        f'{{"databaseId": 42, "status": "completed", "conclusion": "failure", "updatedAt": "{_stamp(hours=0)}"}}]',
+    )
+    monkeypatch.setenv("CANARY_JOBS", probes_failing)
+    assert snapshot_canary_failure(repo="o/r") == "#724"
+    monkeypatch.setenv("CANARY_RUNS", "[]")
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 45, "status": "completed", "conclusion": "cancelled", '
+        f'"updatedAt": "{_stamp(hours=0)}"}}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv("CANARY_ISSUES", "[]")
+    monkeypatch.setenv("CANARY_RUNS", failing)
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv("CANARY_RC", "1")
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert snapshot_canary_failure(repo="o/r") is None
 
 
 def test_failed_pin_write_rolls_back_every_write_of_the_run(
@@ -815,6 +951,58 @@ def test_only_inrelease_is_ever_fetched(tmp_path: Path) -> None:
     assert releases and {u.rsplit("/", 1)[1] for u in releases} == {"InRelease"}
 
 
+def test_file_index_falls_through_to_a_compression_the_mirror_holds(
+    tmp_path: Path,
+) -> None:
+    """The OCI mirror stores Packages.gz; its verbatim InRelease lists Packages.xz first."""
+    idx = make_indexes(tmp_path)
+    ubuntu = idx / "ubuntu"
+    for suite in UBUNTU_SUITES:
+        dists = ubuntu / "dists" / suite
+
+        def add_gz(body: str, dists: Path = dists) -> str:
+            out: list[str] = []
+            for line in body.splitlines():
+                out.append(line)
+                m = re.match(r"^ ([0-9a-f]+) (\d+) (.+/Packages)\.xz$", line)
+                if m:
+                    data = (dists / f"{m.group(3)}.gz").read_bytes()
+                    out.append(
+                        f" {hashlib.sha512(data).hexdigest()} {len(data)} {m.group(3)}.gz"
+                    )
+            return "\n".join(out) + "\n"
+
+        for comp in ("main", "universe"):
+            for arch in ("amd64", "arm64"):
+                xz = dists / comp / f"binary-{arch}" / "Packages.xz"
+                gz = xz.with_suffix(".gz")
+                gz.write_bytes(gzip.compress(lzma.decompress(xz.read_bytes())))
+                xz.unlink()
+        resign(dists / "InRelease", add_gz)  # keeps the .xz lines, adds the .gz ones
+
+    seen: list[str] = []
+
+    def spy(url: str) -> bytes:
+        seen.append(url)
+        return direct.fetch(url)
+
+    src = direct.build_sources(None, indexes_dir=idx)["ubuntu"]
+    index = direct.read_index(src, {"zsh"}, spy)
+    assert index.packages["amd64"]["zsh"] == ["5.9-8ubuntu3"]
+    assert not [u for u in seen if u.endswith("Packages.xz")]
+
+
+def test_file_index_with_none_of_the_listed_names_on_disk_is_refused(
+    tmp_path: Path,
+) -> None:
+    idx = make_indexes(tmp_path)
+    for xz in (idx / "ubuntu").rglob("Packages.xz"):
+        xz.unlink()
+    src = direct.build_sources(None, indexes_dir=idx)["ubuntu"]
+    with pytest.raises(direct.AptPinIndexError, match="holds none of the listed"):
+        direct.read_index(src, {"zsh"})
+
+
 def test_unrelated_malformed_config_does_not_crash_the_llvm_lookup(
     tmp_path: Path,
 ) -> None:
@@ -894,16 +1082,22 @@ def test_signature_by_an_expired_key_is_refused(tmp_path: Path, keys: _Keys) -> 
 
 
 def test_snapshot_age_compares_the_full_elapsed_time(tmp_path: Path) -> None:
-    from datetime import timedelta
-
     from deps_apt_pin.cli import _stale_snapshot
     from dotfiles_py.generated.deps_apt_pin_schema import AptPinSnapshot
 
     stamp = (datetime.now(UTC) - timedelta(days=14, hours=1)).strftime("%Y%m%dT%H%M%SZ")
     snap = AptPinSnapshot(path=SNAPSHOT_REL, current=stamp, target=None, moved=False)
-    msg = _stale_snapshot(snap, 14)
-    assert msg is not None and "14 days 1 hours" in msg  # 14d1h is older than 14 days
+    result = _stale_snapshot(snap, 14)
+    assert result is not None
+    msg, exemptable = result
+    assert "14 days 1 hours" in msg  # 14d1h is older than 14 days
+    assert exemptable  # a failing canary can exempt an old pin
     assert _stale_snapshot(snap, 15) is None
+    missing = AptPinSnapshot(path=SNAPSHOT_REL, current=None, target=None, moved=False)
+    assert _stale_snapshot(missing, 14) == (
+        "APT::Snapshot is missing or unreadable, so its age cannot be judged",
+        False,
+    )
 
 
 def test_fetch_retries_a_truncated_read(monkeypatch: pytest.MonkeyPatch) -> None:
