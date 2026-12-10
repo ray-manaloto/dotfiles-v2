@@ -17,10 +17,12 @@ set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
 case "$*" in
 "service status")
-	if [[ ${SERVER_DOWN:-0} == 1 ]]; then exit 1; fi
+	if [[ -f ${FIXTURE}/restarted ]]; then printf 'http://127.0.0.1:1\\n'; exit 0; fi
+	if [[ ${SERVER_DOWN:-0} == 1 ]]; then printf 'not running\\n'; exit 1; fi
 	printf 'http://127.0.0.1:1\\n'
 	;;
 "api get /api/session/active")
+	if [[ ${SERVER_DOWN:-0} == 1 && ! -f ${FIXTURE}/restarted ]]; then touch "${FIXTURE}/autostarted"; fi
 	if [[ ${SERVER_DOWN:-0} == 1 || ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
 	if [[ ${ACTIVE_GARBAGE:-0} == 1 ]]; then printf 'not json\\n'; exit 0; fi
 	if [[ ${ACTIVE_NO_DATA:-0} == 1 ]]; then printf '{"sessions": []}\\n'; exit 0; fi
@@ -44,6 +46,7 @@ case "$*" in
 	if [[ -f ${FIXTURE}/restarted ]]; then
 		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
 	elif [[ ${SERVER_DOWN:-0} == 1 ]]; then
+		touch "${FIXTURE}/autostarted"
 		exit 1
 	else
 		printf '{"pid": %s}\\n' "${PID_BEFORE:-100}"
@@ -264,6 +267,9 @@ def test_no_running_server_proceeds(tmp_path, monkeypatch):
     )
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 0, proc.stderr
+    # Probes are gated on `service status`: a stopped server is never
+    # `api`-probed, so the task cannot autostart it before the restart.
+    assert not (tmp_path / "fixture" / "autostarted").exists()
 
 
 def test_idle_session_does_not_block(tmp_path, monkeypatch):
@@ -366,7 +372,9 @@ def test_fast_probe_does_not_wait_the_budget(tmp_path, monkeypatch):
     assert time.monotonic() - started < 5
 
 
-def test_fallback_verification_checks_the_key(tmp_path, monkeypatch):
+def test_late_answer_gets_no_second_verification_budget(tmp_path, monkeypatch):
+    # The first post-restart probe hangs past the 1s deadline; a fallback probe
+    # must not spend a second budget and rescue the verification.
     home, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -375,11 +383,12 @@ def test_fallback_verification_checks_the_key(tmp_path, monkeypatch):
         verify_timeout="1",
     )
     proc = run_task({"restart": "true", "yes": "true"})
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 1
+    assert "no answer from /api/info" in proc.stderr
     entry = last_ledger(home)
-    assert entry["pid_after"] == "200"
-    assert entry["muse_key"] is True
-    assert entry["result"] == "ok"
+    assert entry["pid_after"] == ""
+    assert entry["info_ok"] is False
+    assert entry["result"] == "info-unavailable"
 
 
 def test_restart_dry_run_prints_exec_without_standalone(tmp_path, monkeypatch):
@@ -389,8 +398,34 @@ def test_restart_dry_run_prints_exec_without_standalone(tmp_path, monkeypatch):
     assert "exec --" in proc.stdout
     assert "service restart" in proc.stdout
     assert "--standalone" not in proc.stdout
-    assert "service restart" not in (calls / "opencode.calls").read_text()
+    # Dry-run exits before any probe: the opencode stub is never invoked.
+    opencode_calls = calls / "opencode.calls"
+    assert not opencode_calls.exists() or opencode_calls.read_text() == ""
     assert not ledger_path(home).exists()
+
+
+def test_restart_dry_run_with_stopped_server_never_probes(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch, server_down=True)
+    proc = run_task({"restart": "true", "dry_run": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "service restart" in proc.stdout
+    opencode_calls = calls / "opencode.calls"
+    assert not opencode_calls.exists() or opencode_calls.read_text() == ""
+    assert not (tmp_path / "fixture" / "autostarted").exists()
+    assert not ledger_path(home).exists()
+
+
+def test_zero_prefixed_timeout_is_decimal(tmp_path, monkeypatch):
+    # Bash reads 08 as an invalid octal literal in arithmetic; the task must
+    # normalize the validated timeout to decimal before any probe.
+    prepare(
+        tmp_path,
+        monkeypatch,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="08",
+    )
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_tui_dry_run_prints_proxy_run_with_standalone(tmp_path, monkeypatch):

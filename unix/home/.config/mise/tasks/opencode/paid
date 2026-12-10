@@ -21,10 +21,26 @@ die() {
 
 [[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
 [[ ${verify_timeout} =~ ^[0-9]+$ ]] || die "OPENCODE_PAID_VERIFY_TIMEOUT must be a whole number of seconds (got '${verify_timeout}')" 2
+# Bash reads a leading-zero number as octal (08/09 are arithmetic errors); force decimal.
+verify_timeout=$((10#${verify_timeout}))
+
+# URL of the registered background service, or empty when none is registered.
+# `opencode api` starts a service when none is healthy, so every probe below is
+# gated on this non-starting discovery first (status prints the registered URL;
+# a stopped service prints no URL, whatever message and exit code it uses).
+service_url() {
+	local status
+	status="$("${opencode_bin}" service status 2>/dev/null || true)"
+	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
+		printf '%s\n' "${BASH_REMATCH[0]}"
+	fi
+}
 
 # Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive the budget.
+# Never probes a stopped service: that would autostart it (see service_url).
 info_pid() {
 	local budget="$1" out rc=0 deadline probe
+	[[ -n $(service_url) ]] || return 0
 	out="$(mktemp)"
 	"${opencode_bin}" api get /api/info >"${out}" 2>/dev/null &
 	probe=$!
@@ -51,10 +67,13 @@ muse_key_for() {
 }
 
 # Refuse unless this positively confirms no running session. A server that
-# answers badly is not proof of idleness: only a server answering nothing at
-# all counts as not running.
+# answers badly is not proof of idleness: only a positively stopped service
+# (no registered URL) counts as idle, and probing it with `api` would start it.
 active_sessions() {
-	local json count status
+	local json count
+	[[ -n $(service_url) ]] || {
+		printf '0\n'; return 0
+	}
 	if json="$("${opencode_bin}" api get /api/session/active 2>/dev/null)"; then
 		# Require the documented shape; count everything not explicitly idle as busy.
 		count="$(printf '%s' "${json}" |
@@ -63,11 +82,7 @@ active_sessions() {
 		printf '%s\n' "${count}"
 		return 0
 	fi
-	status="$("${opencode_bin}" service status 2>/dev/null || true)"
-	if [[ -n ${status} ]] || "${opencode_bin}" api get /api/info >/dev/null 2>&1; then
-		return 1
-	fi
-	printf '0\n'
+	return 1
 }
 
 # Refuse (exit 2) unless the drain check confirms no running session.
@@ -82,19 +97,26 @@ drain() {
 }
 
 # Wait for /api/info to answer with a pid different from the pre-restart one.
+# On timeout, print the last pid observed inside the deadline (for the
+# pid-unchanged diagnostic) instead of spending a second verification budget.
 wait_for_new_pid() {
-	local deadline=$((SECONDS + verify_timeout)) pid remaining
+	local deadline=$((SECONDS + verify_timeout)) pid remaining last=""
 	while :; do
 		remaining=$((deadline - SECONDS))
 		((remaining > 0)) || remaining=0
 		pid="$(info_pid "${remaining}")"
+		[[ -n ${pid} ]] && last="${pid}"
 		if [[ -n ${pid} && ${pid} != "${before:-}" ]]; then
 			printf '%s\n' "${pid}"
 			return 0
 		fi
-		((SECONDS < deadline)) || return 1
+		((SECONDS < deadline)) || break
 		sleep 1
 	done
+	if [[ -n ${last} ]]; then
+		printf '%s\n' "${last}"
+	fi
+	return 1
 }
 
 # 1. Validate: the profile config and every provider secret resolve. --strict turns warnings into
@@ -112,17 +134,18 @@ if [[ ${usage_restart:-false} != true ]]; then
 	exec "${launch_cmd[@]}"
 fi
 
-# 2. Drain: refuse while the server reports running sessions; a restart ends them.
-drain
-
-# 3. Restart under `fnox exec` (env-only): the detached daemon must not inherit a proxy that dies
+# 2. Restart under `fnox exec` (env-only): the detached daemon must not inherit a proxy that dies
 # with this short-lived client. No --standalone: the service is the background server.
+# --dry-run exits here, before any probe, so it cannot autostart a stopped service.
 restart_cmd=("${fnox_cmd[@]}" exec -- "${opencode_bin}" service restart)
 if [[ ${usage_dry_run:-false} == true ]]; then
 	printf '%q ' "${restart_cmd[@]}"
 	printf '\n'
 	exit 0
 fi
+
+# 3. Drain: refuse while the server reports running sessions; a restart ends them.
+drain
 
 before="$(info_pid "${verify_timeout}")"
 if [[ ${usage_yes:-false} != true ]]; then
@@ -146,12 +169,10 @@ after=""
 info_ok=false
 muse_key=false
 if ((restart_rc == 0)); then
-	if after="$(wait_for_new_pid)"; then
-		info_ok=true
-	else
-		after="$(info_pid "${verify_timeout}")"
-		[[ -n ${after} ]] && info_ok=true
-	fi
+	# wait_for_new_pid prints the new pid, or the last pid it observed, within
+	# the single verification deadline; no second budget is spent here.
+	after="$(wait_for_new_pid)" || true
+	[[ -n ${after} ]] && info_ok=true
 	if [[ ${info_ok} == true ]] && muse_key_for "${after}"; then
 		muse_key=true
 	fi
