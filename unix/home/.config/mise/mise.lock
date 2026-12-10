@@ -758,27 +758,27 @@ url_api = "https://api.github.com/repos/github/gh-stack/releases/assets/67982670
 provenance = "github-attestations"
 
 [[tools."github:kenn-io/agentsview"]]
-version = "0.50.0"
+version = "0.51.0"
 backend = "github:kenn-io/agentsview"
-specifiers = ["0.50.0"]
+specifiers = ["0.51.0"]
 
 [tools."github:kenn-io/agentsview"."platforms.linux-arm64"]
-checksum = "sha256:8b90ac683e46ce6189dffccb53736d473e3d3f3b21365307de056fb95cd40d64"
+checksum = "sha256:51986982082b1258f4f309ac4857910bec169033783e336bc43f943e982d1818"
 checksum_source = "mise-versions"
-url = "https://github.com/kenn-io/agentsview/releases/download/v0.50.0/agentsview_0.50.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/835222281"
+url = "https://github.com/kenn-io/agentsview/releases/download/v0.51.0/agentsview_0.51.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/857019370"
 
 [tools."github:kenn-io/agentsview"."platforms.linux-x64"]
-checksum = "sha256:4e2268b2b28bb4932f1e84b5e8bebe002da69e1d830d8835ef343c40070b32b6"
+checksum = "sha256:da370af547cf244d7365ffb59625f9d28a0c7b85ba66b3fc58fae5f7c409283a"
 checksum_source = "mise-versions"
-url = "https://github.com/kenn-io/agentsview/releases/download/v0.50.0/agentsview_0.50.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/835222239"
+url = "https://github.com/kenn-io/agentsview/releases/download/v0.51.0/agentsview_0.51.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/857019309"
 
 [tools."github:kenn-io/agentsview"."platforms.macos-arm64"]
-checksum = "sha256:c890eb246c91b57f44116ba1b46880f75c572ad6384ca56070f7de807d6ce268"
+checksum = "sha256:ec09ad5edec11f0c691b17ad87c607cf0ba37100340141d7e7710381af367020"
 checksum_source = "mise-versions"
-url = "https://github.com/kenn-io/agentsview/releases/download/v0.50.0/agentsview_0.50.0_darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/835222009"
+url = "https://github.com/kenn-io/agentsview/releases/download/v0.51.0/agentsview_0.51.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/kenn-io/agentsview/releases/assets/857018978"
 
 [[tools."github:microsoft/vcpkg-tool"]]
 version = "2026-11-30"
