@@ -1,4 +1,4 @@
-"""The managed OpenCode config selects multi-provider web search without carrying key material."""
+"""The managed OpenCode config declares web search and the Meta provider without carrying key material."""
 
 from __future__ import annotations
 
@@ -39,3 +39,13 @@ def test_websearch_carries_no_provider_key() -> None:
         value = os.environ.get(name)
         if value:
             assert value not in text, f"{name} value must not be committed"
+
+
+def test_meta_provider_is_openai_compatible_with_an_env_key_reference() -> None:
+    meta = _config()["providers"]["meta"]
+    assert meta["npm"] == "@ai-sdk/openai"
+    assert meta["options"]["baseURL"] == "https://api.meta.ai/v1"
+    assert meta["options"]["apiKey"] == "{env:MUSE_API_KEY}", (
+        "the key is referenced from the environment, never committed"
+    )
+    assert set(meta["models"]) == {"muse-spark-1.3", "muse-wonder-1.0"}
