@@ -832,15 +832,15 @@
       "id": "board-pc-only",
       "feature": "Board hosted only on pc (board-pc-only doctor check)",
       "source": {
-        "repo": "dotfiles-v2",
-        "path": "hub:up",
+        "repo": "other",
+        "path": "ray-manaloto/pc-hub docker/pc-hub + tasks/hub/up",
         "sha": null
       },
       "status": "ported",
       "location": "mise.toml",
       "slug": null,
-      "notes": "Doctor check board-pc-only.",
-      "verified": "2026-11-30"
+      "notes": "Doctor check board-pc-only; the hub stack moved to ray-manaloto/pc-hub.",
+      "verified": "2026-12-09"
     },
     {
       "id": "herdr-roll-supervisor",

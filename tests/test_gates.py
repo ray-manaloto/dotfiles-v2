@@ -797,27 +797,17 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
     )
     monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
     monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
-    tasks = [
-        {
-            "name": f"roll:{sub}",
-            "source": str(mise_dir / "tasks/roll" / sub),
-        }
-        for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
-    ]
     tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
     dotfiles_state = {"files": [], "edits": [], "orphaned": []}
     monkeypatch.setattr(
         doc_mod.subprocess,
         "check_output",
-        lambda cmd, **_kw: json.dumps(
-            tool_state if "ls" in cmd else tasks if "tasks" in cmd else dotfiles_state
-        ),
+        lambda cmd, **_kw: json.dumps(tool_state if "ls" in cmd else dotfiles_state),
     )
 
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
 
     assert not any("uv@0.9.22" in error for error in errors), errors
-    assert not any("roll-ownership" in error for error in errors), errors
 
     tool_state.clear()
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
@@ -2160,12 +2150,8 @@ def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
     assert seen_env["PATH"] == f"{shims}{os.pathsep}/opt/homebrew/bin"
 
 
-def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
-    monkeypatch,
-    tmp_path,
-) -> None:
-
-    repo_root, doc_mod = _load_doctor_checks()
+def test_guest_shim_first_path(tmp_path) -> None:
+    repo_root, _doc_mod = _load_doctor_checks()
 
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
@@ -2213,57 +2199,6 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"'
         in env_doctor
     )
-
-    mise_toml = merged_config(project_config_paths(repo_root))
-    assert mise_toml["doctor"]["checks"]["herdr-roll"].get("depends") == "py-deps-fresh"
-
-    monkeypatch.delenv("CI", raising=False)
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        fake_repo = root / "workspace"
-        home = root / "home"
-        (fake_repo / "unix" / "home" / ".config" / "mise" / "tasks" / "roll").mkdir(
-            parents=True
-        )
-        (fake_repo / "unix" / "home" / ".config" / "mise" / "config.toml").write_text(
-            "[tools]\n", encoding="utf-8"
-        )
-        for sub in ("snapshot", "restart", "stop", "start", "verify", "self"):
-            (
-                fake_repo
-                / "unix"
-                / "home"
-                / ".config"
-                / "mise"
-                / "tasks"
-                / "roll"
-                / sub
-            ).write_text("#!/bin/sh\n", encoding="utf-8")
-        mise_link = home / ".config" / "mise"
-        mise_link.parent.mkdir(parents=True)
-        mise_link.symlink_to(fake_repo / "unix" / "home" / ".config" / "mise")
-        monkeypatch.setenv("HOME", str(home))
-
-        tasks_payload = [
-            {
-                "name": f"roll:{sub}",
-                "source": str(home / ".config" / "mise" / "tasks" / "roll" / sub),
-            }
-            for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
-        ]
-
-        def fake_check_output(cmd, **kwargs):
-            if "ls" in cmd:
-                return "{}"
-            if "tasks" in cmd:
-                return json.dumps(tasks_payload)
-            if "dot" in cmd:
-                return "{}"
-            return ""
-
-        monkeypatch.setattr(doc_mod.subprocess, "check_output", fake_check_output)
-        errs, _ = doc_mod.check_host_option_a(fake_repo, strict_host=True)
-        assert not [e for e in errs if e.startswith("roll-ownership:")], errs
 
 
 def test_normalize_path_for_mise_doctor_shim_and_activated_modes(monkeypatch) -> None:
@@ -3211,6 +3146,166 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
     )
     assert not any("agy plugin" in error for error in errs)
     assert not any("Authenticate" in error for error in errs)
+
+
+@pytest.mark.parametrize(
+    ("spec", "rc", "out", "plugins_only", "needle"),
+    [
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode@1.1.1",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.0.0  graphify-opencode@1.0.0",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.0.0  graphify-opencode@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode  1.1.1  other-package@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode@9.9.9",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode",
+            0,
+            "graphify.opencode  1.2.3  graphify-opencode@1.2.3",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode",
+            0,
+            "graphify-opencode  1.2.3  other-package@1.2.3",
+            False,
+            "opencode plugin not loaded",
+        ),
+        ("@scope/pkg", 0, "pkg  2.0.0  @scope/pkg@2.0.0", False, None),
+        (
+            "graphify-opencode",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode-extra@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "WARN could not load graphify-opencode@1.1.1\nNo plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode\n1.1.1 something-else",
+            False,
+            "opencode plugin not loaded",
+        ),
+        ("@scope/pkg@1.0.0", 0, "pkg  1.0.0  @scope/pkg@1.0.0", False, None),
+        (
+            "@scope/pkg@1.0.0",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            1,
+            "boom",
+            False,
+            "DEGRADED: opencode plugin list unavailable",
+        ),
+        ("graphify-opencode@1.1.1", 0, "No plugins found", True, None),
+    ],
+)
+def test_reviewer_plugins_opencode_live_load_probe(
+    monkeypatch, tmp_path, spec, rc, out, plugins_only, needle
+) -> None:
+    """#718: on the full path the check asks opencode itself, not just the JSON."""
+    doc_mod = _load_task_module("doctor_checks")
+    lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
+    home = tmp_path / "home"
+    oc_dir = home / ".config" / "opencode"
+    oc_dir.mkdir(parents=True)
+    (oc_dir / "opencode.json").write_text(
+        json.dumps(
+            {
+                "plugins": [spec],
+                "mcp": {"servers": {"repowise": {"type": "local"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(
+        lib, "_bin", lambda name, _h: "opencode" if name == "opencode" else None
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(argv, timeout=180):
+        calls.append(argv)
+        return rc, out
+
+    monkeypatch.setattr(lib, "_run", fake_run)
+    monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
+    manifest = {
+        "opencode": {
+            "plugins": [spec],
+            "mcp_servers": ["repowise"],
+        }
+    }
+    errs = lib.check(manifest, home, plugins_only=plugins_only)
+    if needle is None:
+        assert errs == [], errs
+    else:
+        assert any(needle in e for e in errs), errs
+    if plugins_only:
+        assert calls == []
+    else:
+        assert calls == [["opencode", "plugin", "list"]]
 
 
 @pytest.mark.parametrize(

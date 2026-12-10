@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Antigravity PreToolUse guard requiring an unambiguous active PWF plan in PWF-adopted repos."""
+"""PreToolUse guard requiring an unambiguous active PWF plan in PWF-adopted repos.
+
+Native Antigravity (agy) payloads by default; `--harness claude|codex` accepts
+those harnesses' PreToolUse payloads and emits hookSpecificOutput deny JSON,
+reusing the same enforcement logic (#710).
+"""
 
 from __future__ import annotations
 
@@ -36,6 +41,16 @@ ISSUE_URL_RE = re.compile(
     r"https?://github\.com/[^/\s]+/[^/\s]+/issues/([1-9][0-9]*)\b"
 )
 NS_TIMESTAMP_RE = re.compile(r"^\d{8}T\d{6}\.\d{9}[+-]\d{4}$")
+CLAUDE_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+CODEX_EDIT_TOOL = "apply_patch"
+# Capture the path verbatim: only a CR line terminator may follow it, never
+# stripped trailing whitespace (a filename may legitimately end in a space).
+# Optional leading whitespace on the header line is matched as a superset:
+# extract-a-superset can only add targets the policy then evaluates (F7).
+PATCH_FILE_RE = re.compile(
+    r"^[^\S\n]*\*\*\* (?:(?:Add|Update|Delete) File:|Move to:) (.+?)\r?$",
+    re.MULTILINE,
+)
 DOCS_BYPASS_FILES = frozenset({"ROADMAP.md", "README.md", "CHANGELOG.md"})
 DOCS_BYPASS_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
 SHELL_WRAPPERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh"})
@@ -94,7 +109,8 @@ def _resolve_target_path(args: Any, base_dir: Path | None) -> Path | None:
     for key in ("Path", "TargetFile", "path", "target_file"):
         val = args.get(key)
         if isinstance(val, str) and val.strip():
-            candidate = Path(os.path.expanduser(val.strip()))
+            # Verbatim path: stripping is only the blank check above (F4).
+            candidate = Path(os.path.expanduser(val))
             if not candidate.is_absolute() and base_dir is not None:
                 candidate = base_dir / candidate
             try:
@@ -1222,6 +1238,80 @@ def _run_hook(payload: dict[str, Any]) -> dict[str, Any]:
     return _allow()
 
 
+def _harness_deny_output(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, Any]:
+    """Claude/Codex PreToolUse modes: translate to synthetic agy payloads, reuse _run_hook.
+
+    Claude edit tools carry tool_input.file_path; Codex apply_patch carries a
+    unified patch in tool_input.command. Allow is `{}`; deny is the shared
+    hookSpecificOutput.permissionDecision form both harnesses accept.
+    """
+    tool_name = payload.get("tool_name")
+    if not isinstance(tool_name, str):
+        return {}
+    recognized_edit = (harness == "claude" and tool_name in CLAUDE_EDIT_TOOLS) or (
+        harness == "codex" and tool_name == CODEX_EDIT_TOOL
+    )
+    if not recognized_edit:
+        return {}
+    tool_input = payload.get("tool_input")
+    cwd_raw = payload.get("cwd")
+    cwd = cwd_raw if isinstance(cwd_raw, str) and cwd_raw.strip() else None
+    targets: list[str] = []
+    if isinstance(tool_input, dict):
+        if harness == "claude":
+            for key in ("file_path", "notebook_path"):
+                val = tool_input.get(key)
+                if isinstance(val, str) and val.strip():
+                    # Verbatim (F4): strip only proves non-blank.
+                    targets.append(val)
+                    break
+        else:
+            for key in ("command", "patch"):
+                val = tool_input.get(key)
+                if isinstance(val, str) and val:
+                    targets.extend(m.group(1) for m in PATCH_FILE_RE.finditer(val))
+                    break
+            if cwd:
+                # Codex treats a leading ~/ literally (cwd/~/...), never
+                # home-expanded; qualify against cwd so the shared resolver
+                # cannot expanduser the target outside the adopted repo.
+                base = Path(cwd)
+                targets = [str(base / t) if t.startswith("~") else t for t in targets]
+    if not targets:
+        # A recognized edit whose payload carries no target path must not slip
+        # through as an allow: the harness schema may have changed, or the
+        # patch parser failed. Fail closed with a diagnostic (#727 F2).
+        return _harness_deny_output(
+            "PWF guard: recognized edit call carries no target path "
+            f"(tool={tool_name}, harness={harness}); the harness payload schema "
+            "may have changed or the patch could not be parsed. Refusing the "
+            "edit instead of skipping plan enforcement."
+        )
+    for target in targets:
+        res = _run_hook(
+            {
+                **({"cwd": cwd} if cwd else {}),
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": target},
+                },
+            }
+        )
+        if res.get("decision") == "deny":
+            return _harness_deny_output(str(res.get("reason", DENY_REASON)))
+    return {}
+
+
 def _process_stdin_text(raw_stdin: str) -> dict[str, Any]:
     try:
         payload = json.loads(raw_stdin)
@@ -2106,6 +2196,157 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             )
             checks.append("worktree_rm_errors_encountered_cross_check")
 
+            # 19. Claude/Codex harness modes reuse the same PLAN_ID enforcement:
+            # no pin (ambiguous plans) denies, mise.local.toml pin allows.
+            os.environ.pop("PLAN_ID", None)
+            (wt_active / "mise.local.toml").unlink(missing_ok=True)
+            res_claude_deny = _run_hook_other_harness(
+                {
+                    "cwd": str(wt_active),
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(wt_active / "src.py")},
+                },
+                "claude",
+            )
+            assert (
+                res_claude_deny.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"claude edit without PLAN_ID pin should deny: {res_claude_deny}"
+            res_codex_deny = _run_hook_other_harness(
+                {
+                    "cwd": str(wt_active),
+                    "tool_name": "apply_patch",
+                    "tool_input": {
+                        "command": "*** Begin Patch\n*** Update File: src.py\n@@\n-x\n+y\n*** End Patch\n"
+                    },
+                },
+                "codex",
+            )
+            assert (
+                res_codex_deny.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"codex apply_patch without PLAN_ID pin should deny: {res_codex_deny}"
+            (wt_active / "mise.local.toml").write_text(
+                '[env]\nPLAN_ID = "plan-a"\n', encoding="utf-8"
+            )
+            assert (
+                _run_hook_other_harness(
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": str(wt_active / "src.py")},
+                    },
+                    "claude",
+                )
+                == {}
+            ), "claude edit with PLAN_ID pin should allow"
+            assert (
+                _run_hook_other_harness(
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "apply_patch",
+                        "tool_input": {
+                            "command": "*** Begin Patch\n*** Update File: src.py\n@@\n-x\n+y\n*** End Patch\n"
+                        },
+                    },
+                    "codex",
+                )
+                == {}
+            ), "codex apply_patch with PLAN_ID pin should allow"
+            assert (
+                _run_hook_other_harness(
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "Read",
+                        "tool_input": {"file_path": str(wt_active / "src.py")},
+                    },
+                    "claude",
+                )
+                == {}
+            ), "non-edit claude tools should allow"
+            # Recognized edits with no extractable target fail closed (#727 F2).
+            for harness_name, payload in (
+                (
+                    "claude",
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "Edit",
+                        "tool_input": {},
+                    },
+                ),
+                (
+                    "codex",
+                    {
+                        "cwd": str(wt_active),
+                        "tool_name": "apply_patch",
+                        "tool_input": {"command": "*** Begin Patch\n*** End Patch\n"},
+                    },
+                ),
+            ):
+                res_notarget = _run_hook_other_harness(payload, harness_name)
+                assert (
+                    res_notarget.get("hookSpecificOutput", {}).get("permissionDecision")
+                    == "deny"
+                ), (
+                    f"{harness_name} recognized edit without target should deny: {res_notarget}"
+                )
+            # Verbatim paths (#727 final F3/F4): a trailing-space docs path is a
+            # different file and must not inherit the main-checkout docs bypass.
+            res_space = _run_hook_other_harness(
+                {
+                    "cwd": str(pwf_repo),
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(pwf_repo / "docs" / "guide.md ")},
+                },
+                "claude",
+            )
+            assert (
+                res_space.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"trailing-space docs path must not inherit bypass: {res_space}"
+            res_space_patch = _run_hook_other_harness(
+                {
+                    "cwd": str(pwf_repo),
+                    "tool_name": "apply_patch",
+                    "tool_input": {
+                        "command": "*** Begin Patch\n*** Update File: docs/guide.md \n@@\n-x\n+y\n*** End Patch\n"
+                    },
+                },
+                "codex",
+            )
+            assert (
+                res_space_patch.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"patch trailing-space path must not inherit bypass: {res_space_patch}"
+            # Leading-whitespace headers are extracted as a superset (F7).
+            res_indented = _run_hook_other_harness(
+                {
+                    "cwd": str(pwf_repo),
+                    "tool_name": "apply_patch",
+                    "tool_input": {
+                        "command": "*** Begin Patch\n  *** Update File: src.py\n@@\n-x\n+y\n*** Add File: docs/guide.md\n+hi\n*** End Patch\n"
+                    },
+                },
+                "codex",
+            )
+            assert (
+                res_indented.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), f"indented patch header must be extracted: {res_indented}"
+            # Codex ~/ patch paths are literal cwd-relative (never expanded):
+            # qualified against wt_active they hit the same plan checks.
+            tilde_payload = {
+                "cwd": str(wt_active),
+                "tool_name": "apply_patch",
+                "tool_input": {
+                    "command": "*** Begin Patch\n*** Add File: ~/new.py\n+hi\n*** End Patch\n"
+                },
+            }
+            assert _run_hook_other_harness(tilde_payload, "codex") == {}, (
+                "codex ~/ patch with PLAN_ID pin should allow"
+            )
+            checks.append("claude_codex_harness_modes_enforced")
+
         if hooks_json_path is not None:
             _check_hooks_json(hooks_json_path)
             checks.append("hooks_json_portable")
@@ -2132,7 +2373,31 @@ def main() -> int:
         default=None,
         help="Verify hooks.json registers agy-pwf-guard cleanly.",
     )
+    parser.add_argument(
+        "--harness",
+        choices=("agy", "claude", "codex"),
+        default="agy",
+        help="Payload/output dialect; agy is the native hooks.json format.",
+    )
     args = parser.parse_args()
+
+    if args.harness != "agy" and not args.self_check:
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+            result = (
+                _run_hook_other_harness(payload, args.harness)
+                if isinstance(payload, dict)
+                else {}
+            )
+        except (
+            Exception
+        ) as exc:  # fail closed: a broken guard must not wave edits through
+            result = _harness_deny_output(
+                f"PWF guard error ({type(exc).__name__}): {exc}. "
+                "Fix agy-pwf-guard.py before editing repository files."
+            )
+        sys.stdout.write(json.dumps(result) + "\n")
+        return 0
 
     if args.self_check:
         checks = _run_self_check(args.check_hooks_json)

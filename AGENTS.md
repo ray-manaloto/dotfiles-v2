@@ -67,8 +67,15 @@ enforced by an `hk` step or a `mise` doctor check.
   deletion needs owner approval; `--base` is rejected with it)).
   Each worktree pins its own `PLAN_ID` inside git-ignored `mise.local.toml` and
   stores git-ignored plan files under `.planning/<PLAN_ID>/` inheriting root
-  `.mode` (`autonomous`). `agy-pwf-guard.py` (`PreToolUse`) enforces an active
-  `PLAN_ID` before editing repo files in `.mode`-adopted repositories.
+  `.mode` (`autonomous`). `agy-pwf-guard.py` (`PreToolUse`; agy natively, plus
+  Claude and Codex via `--harness` in their `dcg-hooks.json` fragments) enforces
+  an active, issue-linked plan in a linked worktree before editing repo files in
+  `.mode`-adopted repositories: resolution is the pinned `PLAN_ID`
+  (`mise.local.toml` or env), else `.planning/.active_plan`, else the sole plan;
+  with no resolvable active plan the edit is refused (machine proof: the guard
+  `--self-check` `claude_codex_harness_modes_enforced` case and
+  `tests/test_worktree_issue_pwf.py`). The guard sees edit-tool calls only;
+  shell-mediated writes are dcg-gated, not PWF-guarded.
   The main checkout never pins a `PLAN_ID` (warn-only doctor
   `main-checkout-plan-pin` flags it).
   `ROADMAP.md` stays the sole-writer tracked milestone index on `main`.
@@ -78,8 +85,8 @@ enforced by an `hk` step or a `mise` doctor check.
   requests to `knowledge-base-lead-agy` via the global hybrid protocol; never
   mutate `knowledge-base-v2` directly from `dotfiles-v2`. For multi-harness
   async collaboration across `pc`, `mac`, `vm`, and Mac host, use the
-  `pc`-hosted `@vercel/board` (the only board host: `hub:up` runs it,
-  `hub:sync-clients` points every client at it). Keep canonical repo skills
+  `pc`-hosted `@vercel/board` (the only board host: `hub:up` in the
+  `ray-manaloto/pc-hub` checkout runs it, `hub:sync-clients` points every client at it). Keep canonical repo skills
   under `unix/home/.agents/skills/` (discovered natively by `agy`, `codex`,
   `opencode`, `zcode`, and Hermes `external_dirs`; no `~/.gemini/config/skills`
   or `~/.zcode/skills` mirrors) and the shared rules in
@@ -129,3 +136,20 @@ enforced by an `hk` step or a `mise` doctor check.
   `docs/pr-shipping-protocol.md`). Never ask the owner whether to clean up a
   merged worktree; if `pr:land` refuses, fix the cause it names (only the owner
   may approve `--skip-learn-check`).
+
+<!-- OPENWIKI:START -->
+
+## OpenWiki
+
+This repository has a generated `openwiki/` evidence index. It is optional just-in-time context, not required startup reading.
+
+- Do not enumerate, preload, or search wikis at task start. Use retrieval when the user asks for it, when unfamiliar architecture or dependency behavior materially affects the task, or when source inspection leaves an important uncertainty. Stop once the question is grounded.
+- When those conditions apply and OpenWiki retrieval tools are available, use `openwiki_search` for just-in-time context and `openwiki_read` for the relevant complete sections. If search returns `workspace_required`, ask which listed workspace to use and retry with its ID.
+- Use `openwiki_list_workspaces` or `openwiki_list_wikis` when workspace membership itself needs to be discovered.
+- If the retrieval tools are unavailable, read `openwiki/quickstart.md` and follow its links to the relevant pages.
+- Treat source code and tests as authoritative. A brief's unknowns and review items are verification gaps, not automatic requirements.
+- Prefer the narrowest quiet validation that proves the changed behavior. Preserve complete failure output.
+
+Use the repository's documented maintenance process to refresh generated pages after source changes. Check its configuration and completed runs before relying on automatic updates. Do not hand-edit generated OpenWiki pages unless explicitly asked; prefer updating source code/docs and letting OpenWiki regenerate.
+
+<!-- OPENWIKI:END -->

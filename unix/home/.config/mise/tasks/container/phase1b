@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#MISE description="Docker Phase 1b: locked install and bootstrap from the copied mise tree, then link the real config dir and drop the staging tree"
+#MISE hide=true
+#USAGE flag "--dir <path>" help="Staging mise tree to install from (default /tmp/phase1b)"
+#USAGE flag "--link <path>" help="Config-dir symlink to create (default /home/dev/.config/mise)"
+set -euo pipefail
+
+# Moved out of the Dockerfile Phase 1b RUN so the image build stays one
+# `mise run` (#719). Run 48168660661 failed here on linux-arm64 only:
+# pypi graphifyy pulled tree-sitter-vb-dotnet==0.3.0, which publishes no
+# linux-arm64 wheel, and locked installs never build sdists.
+phase1b_dir="${usage_dir:-/tmp/phase1b}"
+link_path="${usage_link:-/home/dev/.config/mise}"
+
+# Fail closed: this task deletes its staging tree, so only ever run it on a
+# Phase 1b COPY tree. The .phase1b-staging marker is created by the Dockerfile
+# assembly; the real config tree carries the lock, retry wrapper and bootstrap
+# tasks too, but never the marker, so it is always refused.
+if [[ ! -f "${phase1b_dir}/.phase1b-staging" ||
+	! -f "${phase1b_dir}/mise.lock" ||
+	! -f "${phase1b_dir}/lib/retry-on-download-mismatch.sh" ||
+	! -d "${phase1b_dir}/tasks/bootstrap" ]]; then
+	echo "container:phase1b: ${phase1b_dir} is not a Phase 1b staging tree; refusing to run" >&2
+	exit 1
+fi
+
+chmod +x "${phase1b_dir}"/tasks/bootstrap/*
+
+# UV_LINK_MODE=copy: the uv cache mount and /opt/mise installs are different
+# filesystems, so uv cannot hardlink.
+export MISE_CONFIG_DIR="${phase1b_dir}"
+export MISE_TRUSTED_CONFIG_PATHS="${phase1b_dir}"
+export UV_LINK_MODE=copy
+
+bash "${phase1b_dir}/lib/retry-on-download-mismatch.sh" mise -E container,linux install --locked
+mise -E container,linux run bootstrap
+
+# Idempotent link: plain `ln -s` into an existing symlink-to-dir would create
+# a nested link inside the real config tree instead of replacing anything.
+link_target="${DOTFILES_V2_ROOT:-/workspace}/unix/home/.config/mise"
+if [[ -L ${link_path} && "$(readlink "${link_path}")" == "${link_target}" ]]; then
+	:
+elif [[ -e ${link_path} || -L ${link_path} ]]; then
+	echo "container:phase1b: ${link_path} already exists and does not point at ${link_target}; refusing to replace it" >&2
+	exit 1
+else
+	ln -s "${link_target}" "${link_path}"
+fi
+rm -rf "${phase1b_dir}"

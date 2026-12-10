@@ -1,7 +1,7 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.2"
+min_version = "2026.12.6"
 
 [tool_config]
 locked = true
@@ -34,7 +34,7 @@ delta = "0.23.0"
 docker-cli = { version = "29.10.1", os = ["macos"] }
 docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
-doctl = "2.15.1"
+doctl = "2.16.0"
 editorconfig-checker = "4.0.2"
 fd = "10.5.2"
 firebase = "15.38.1"
@@ -48,13 +48,13 @@ fzf = "0.75.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.12.1", minimum_release_age = "0s", platforms = { macos-arm64 = { asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz" }, linux-arm64 = { asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz" }, linux-x64 = { asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz" } }, postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", platforms = { macos-arm64 = { asset_pattern = "dcg-aarch64-apple-darwin.tar.xz" }, linux-arm64 = { asset_pattern = "dcg-aarch64-unknown-linux-gnu.tar.xz" }, linux-x64 = { asset_pattern = "dcg-x86_64-unknown-linux-musl.tar.xz" } } }
-"github:agent-sh/agnix" = { version = "0.65.1", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "0.66.0", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and Renovate bumps
 # the version here. Releases ship bare per-platform binaries, so each platform names its asset and the exe is renamed.
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", platforms = { macos-arm64 = { asset_pattern = "darwin-arm64" }, linux-arm64 = { asset_pattern = "linux-arm64" }, linux-x64 = { asset_pattern = "linux-amd64" } }, postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
-"github:kenn-io/agentsview" = { version = "0.49.1", minimum_release_age = "0s" }
+"github:kenn-io/agentsview" = { version = "0.50.0", minimum_release_age = "0s" }
 "github:microsoft/vcpkg-tool" = { version = "2026-11-30", additional_asset_patterns = [
   "vcpkg-standalone-bundle.tar.gz",
 ], rename_exe = "vcpkg", platforms = { macos-arm64 = { asset_pattern = "vcpkg-macos" }, linux-x64 = { asset_pattern = "vcpkg-glibc" }, linux-arm64 = { asset_pattern = "vcpkg-glibc-arm64" } } }
@@ -72,22 +72,22 @@ kingfisher = "2.22.0"
 lychee = "0.24.2"
 mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
-node = "26.14.0"
-"npm:@opencode/browse" = { version = "0.3.0", minimum_release_age = "0s" }
-"npm:@vercel/board" = { version = "0.60.0", minimum_release_age = "0s" }
+node = "26.15.0"
+"npm:@opencode/browse" = { version = "0.4.0", minimum_release_age = "0s" }
+"npm:@vercel/board" = { version = "0.71.2", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.14.0"
-"npm:ctx7" = { version = "0.13.1", minimum_release_age = "0s" }
+"npm:ctx7" = { version = "0.13.3", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.30.0", minimum_release_age = "0s" }
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.14.1", trust_policy_excludes = [
+"npm:renovate" = { version = "45.25.2", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.10.1", minimum_release_age = "0s" }
-"npm:zcode-app-cli" = { version = "4.0.0-51", prerelease = true, minimum_release_age = "0s" }
+"npm:zcode-app-cli" = { version = "4.1.2-52", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.7.1"
-oxfmt = "0.81.0"
+oxfmt = "0.82.0"
 # Pin Linux builds in config.container.toml, where the image provides the required libxml2.so.16.
 "packslip:github.com/ray-manaloto/toolchains/clang-p2996" = { version = "21.20261103.0", workflow = "publish.yml@refs/heads/main", os = [
   "macos/arm64",
@@ -95,10 +95,10 @@ oxfmt = "0.81.0"
 "packslip:grafana/flint" = "0.22.15"
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
-"pypi:google-colab-cli" = { version = "0.8.0", python = "3.13" }
+"pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
 "pypi:kaggle" = { version = "2.2.5", python = "3.13", with = ["six==1.17.0"] }
 "pypi:modal" = { version = "1.7.0", python = "3.13" }
-"pypi:oci-cli" = { version = "3.97.1", python = "3.13" }
+"pypi:oci-cli" = { version = "3.98.0", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
@@ -113,18 +113,18 @@ pitchfork = { version = "2.38.0", workflow = "release.yml@refs/heads/main", mini
 pkl = "0.33.1"
 pnpm = { version = "12.28.0", os = ["macos"] }
 prettier = "3.10.2"
-python = "3.15.2"
+python = "3.15.3"
 rclone = "1.76.0"
 ripgrep = "16.0.0"
 ruff = "0.17.6"
-rumdl = "v0.3.10"
+rumdl = "0.4.1"
 sccache = "0.21.0"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
 starship = "1.28.0"
 syft = "1.57.2"
 tart = { version = "2.42.0", os = ["macos"] }
-tombi = "1.11.4"
+tombi = "1.12.0"
 ty = "1.3.0"
 typos = "1.53.0"
 usage = { version = "7.6.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
@@ -238,7 +238,6 @@ exclude = ["*"]
 "~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/herdr-opencode-savant" = { source = "herdr-opencode-savant", mode = "symlink", main_checkout = true }
-"~/.agents/skills/herdr-roll" = { source = "herdr-roll", mode = "symlink", main_checkout = true }
 "~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
 "~/.agents/skills/mise-bootstrap-ops" = { source = "mise-bootstrap-ops", mode = "symlink", main_checkout = true }

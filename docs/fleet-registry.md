@@ -22,7 +22,8 @@ name, the shielding one wins. A declared container counts as present for drift w
 running or stopped.
 
 Fixed members of a stack are declared by exact name (each pc-hub container and volume, and the
-seven `dotfiles-v2-*` data volumes per host), so a missing one shows as drift. A declaration with
+seven `dotfiles-v2-*` data volumes per host), so a missing one shows as drift. The stack itself is
+built from `ray-manaloto/pc-hub`; the registry only describes what should exist on the hosts. A declaration with
 `"optional": true` (the pc hub's telemetry-profile containers and images) is never reported
 missing, because the hub's default mode runs without it, but it still shields from reclaim. Globs are for families whose membership varies (`pc-x86-*`, `gha-*`).
 
@@ -116,7 +117,7 @@ pc, then check the next run's JSONL log.
 ## Doctor checks (live host only, skipped under `DOTFILES_DOCTOR_SCOPE=repo`) <!-- env-policy: ok live-machine doctor checks need the live machine, a mechanism -->
 
 - **`disk-pressure`** warns at `disk_warn_percent` (85%) and fails at `disk_fail_percent` (95%). It checks the data volume: `/System/Volumes/Data` on macOS, `/` on pc. It reads only the disk (and `docker system df` when the level is not OK), never the full workload inventory, so a slow probe cannot push it past its doctor timeout. The message names the three largest Docker reclaimable categories, largest first, and the exact `host:reclaim` command. These are Docker's own engine totals, which can include bytes the registry shields; the per-object plan from `host:reclaim` is authoritative, and the Tart and tool caches publish no size estimate.
-- **Resume guard:** `gate:slot` (exit 73) and `roll:start --apply` refuse to start at or above `disk_fail_percent`, naming the
+- **Resume guard:** `gate:slot` (exit 73) refuses to start at or above `disk_fail_percent`, naming the
   free GiB and the `host:reclaim` steps (`docs/pr-shipping-protocol.md`, Shared gate slots).
 - **`fleet-drift`** is warn-only and always passes. It lists undeclared workloads and declared ones that are missing.
 

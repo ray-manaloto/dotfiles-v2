@@ -1,0 +1,26 @@
+{
+  "marketplaces": [
+    {
+      "name": "demo",
+      "installLocation": "."
+    }
+  ],
+  "validate": {
+    "demo": {
+      "success": false,
+      "strict": true,
+      "target": "demo/.claude-plugin/marketplace.json",
+      "manifest": {
+        "errors": [
+          {
+            "path": "plugins[0].source",
+            "message": "missing source"
+          }
+        ],
+        "warnings": []
+      },
+      "advice": [],
+      "directory": null
+    }
+  }
+}
