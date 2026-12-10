@@ -36,6 +36,10 @@ case "$*" in
 	cat "${FIXTURE}/active.json"
 	;;
 "api get /api/info")
+	if [[ ${INFO_SLOW_ONCE:-0} == 1 && -f ${FIXTURE}/restarted && ! -f ${FIXTURE}/slow_once ]]; then
+		touch "${FIXTURE}/slow_once"
+		exec sleep 5
+	fi
 	if [[ ${INFO_HANG:-0} == 1 ]]; then exec sleep 30; fi
 	if [[ -f ${FIXTURE}/restarted ]]; then
 		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
@@ -103,6 +107,7 @@ def prepare(
     restart_fail: bool = False,
     ledger_blocked: bool = False,
     info_hang: bool = False,
+    info_slow_once: bool = False,
     verify_timeout: str = "2",
 ) -> tuple[Path, Path]:
     # Keep the caller's real HOME out of it even if the suite's isolation changes.
@@ -145,6 +150,7 @@ def prepare(
     monkeypatch.setenv("ACTIVE_REBUSY", "1" if active_rebusy else "0")
     monkeypatch.setenv("RESTART_FAIL", "1" if restart_fail else "0")
     monkeypatch.setenv("INFO_HANG", "1" if info_hang else "0")
+    monkeypatch.setenv("INFO_SLOW_ONCE", "1" if info_slow_once else "0")
     monkeypatch.setenv("OPENCODE_PAID_VERIFY_TIMEOUT", verify_timeout)
     return home, calls
 
@@ -350,6 +356,30 @@ def test_hung_info_probe_is_bounded(tmp_path, monkeypatch):
     assert proc.returncode == 1
     assert "no answer from /api/info" in proc.stderr
     assert time.monotonic() - started < 20
+
+
+def test_fast_probe_does_not_wait_the_budget(tmp_path, monkeypatch):
+    prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x", verify_timeout="5")
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert time.monotonic() - started < 5
+
+
+def test_fallback_verification_checks_the_key(tmp_path, monkeypatch):
+    home, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        info_slow_once=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="1",
+    )
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+    entry = last_ledger(home)
+    assert entry["pid_after"] == "200"
+    assert entry["muse_key"] is True
+    assert entry["result"] == "ok"
 
 
 def test_restart_dry_run_prints_exec_without_standalone(tmp_path, monkeypatch):

@@ -24,22 +24,30 @@ die() {
 
 # Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive the budget.
 info_pid() {
-	local budget="$1" out rc=0 probe guard
+	local budget="$1" out rc=0 deadline probe
 	out="$(mktemp)"
 	"${opencode_bin}" api get /api/info >"${out}" 2>/dev/null &
 	probe=$!
-	(
-		sleep "${budget}"
-		kill "${probe}" 2>/dev/null
-	) &
-	guard=$!
+	deadline=$((SECONDS + budget))
+	while jobs -pr | grep -x "${probe}" >/dev/null; do
+		if ((SECONDS >= deadline)); then
+			kill "${probe}" 2>/dev/null || true
+			break
+		fi
+		sleep 0.05
+	done
 	wait "${probe}" || rc=$?
-	kill "${guard}" 2>/dev/null || true
-	wait "${guard}" 2>/dev/null || true
 	if ((rc == 0)); then
 		jq -r '.pid // empty' "${out}" 2>/dev/null || true
 	fi
 	rm -f "${out}"
+}
+
+# Presence of a non-empty MUSE_API_KEY in one process's environment, never printed.
+muse_key_for() {
+	local ps_out
+	ps_out="$(ps eww -p "$1" 2>/dev/null || true)"
+	[[ ${ps_out} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]
 }
 
 # Refuse unless this positively confirms no running session. A server that
@@ -140,13 +148,12 @@ muse_key=false
 if ((restart_rc == 0)); then
 	if after="$(wait_for_new_pid)"; then
 		info_ok=true
-		ps_out="$(ps eww -p "${after}" 2>/dev/null || true)"
-		if [[ ${ps_out} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]; then
-			muse_key=true
-		fi
 	else
 		after="$(info_pid "${verify_timeout}")"
 		[[ -n ${after} ]] && info_ok=true
+	fi
+	if [[ ${info_ok} == true ]] && muse_key_for "${after}"; then
+		muse_key=true
 	fi
 fi
 
