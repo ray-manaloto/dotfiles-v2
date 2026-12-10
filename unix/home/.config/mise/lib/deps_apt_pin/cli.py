@@ -537,10 +537,11 @@ def snapshot_canary_failure(
     The snapshot-canary workflow keeps one rolling issue open (label and title as in
     tasks/py/ci_snapshot_canary.py) while snapshot.ubuntu.com fails its probes, but it
     stays open through the first healthy rounds, so an open issue alone is not proof:
-    the newest completed snapshot-canary run on the default branch is the canary's live
-    verdict. Exempt only on a failed latest run; a recovered canary (success), any other
-    conclusion, or an unreadable state (no gh, no auth, no network) is None, so the age
-    guard stays strict.
+    the newest completed scheduled snapshot-canary run on the default branch is the
+    canary's live verdict, and its probe jobs (not the alert job, which can fail on an
+    issue update) decide. Manual red-case dispatches are excluded by `--event schedule`.
+    Exempt only on a failed probe; a recovered canary, any other conclusion, or an
+    unreadable state (no gh, no auth, no network) is None, so the age guard stays strict.
     """
     gh = shutil.which("gh")
     if gh is None:
@@ -585,21 +586,50 @@ def snapshot_canary_failure(
             target,
             "--workflow",
             CANARY_WORKFLOW,
+            "--event",
+            "schedule",
             "--branch",
             CANARY_BRANCH,
             "--limit",
             "5",
             "--json",
-            "status,conclusion",
+            "databaseId,status,conclusion",
         ],
         timeout_s,
     )
+    newest = None
     for run in runs if isinstance(runs, list) else []:
-        if not isinstance(run, dict):
-            continue
-        if run.get("status") == "completed" and run.get("conclusion"):
-            return ref if run["conclusion"] == "failure" else None
-    return None
+        if (
+            isinstance(run, dict)
+            and run.get("status") == "completed"
+            and run.get("conclusion")
+        ):
+            newest = run
+            break
+    if newest is None or newest["conclusion"] != "failure":
+        return None  # no verdict yet, recovered, or another conclusion: no exemption
+    view = _gh_json(
+        gh,
+        [
+            "run",
+            "view",
+            str(newest.get("databaseId")),
+            "--repo",
+            target,
+            "--json",
+            "jobs",
+        ],
+        timeout_s,
+    )
+    jobs = view.get("jobs") if isinstance(view, dict) else None
+    probes = {
+        str(job.get("conclusion"))
+        for job in (jobs if isinstance(jobs, list) else [])
+        if isinstance(job, dict) and str(job.get("name", "")).startswith("probe ")
+    }
+    if probes == {"success"}:
+        return None  # only the alert job failed: the service was reachable
+    return ref if "failure" in probes else None
 
 
 def _stale_snapshot(

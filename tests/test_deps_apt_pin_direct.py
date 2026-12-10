@@ -689,13 +689,19 @@ def test_snapshot_canary_failure_reads_the_rolling_issue(
 ) -> None:
     from deps_apt_pin.cli import snapshot_canary_failure
 
+    log = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     gh.write_text(
-        '#!/bin/sh\ncase "$*" in\n'
-        '  *"issue list"*) printf \'%s\' "${CANARY_ISSUES:-[]}" ;;\n'
-        '  *"run list"*) printf \'%s\' "${CANARY_RUNS:-[]}" ;;\n'
-        "  *) exit 1 ;;\n"
-        'esac\nexit "${CANARY_RC:-0}"\n',
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> "{log}"
+case "$*" in
+  *"issue list"*) printf '%s' "${{CANARY_ISSUES:-[]}}" ;;
+  *"run list"*) printf '%s' "${{CANARY_RUNS:-[]}}" ;;
+  *"run view"*) if [ -n "${{CANARY_JOBS:-}}" ]; then printf '%s' "${{CANARY_JOBS}}"; else printf '%s' '{{"jobs": []}}'; fi ;;
+  *) exit 1 ;;
+esac
+exit "${{CANARY_RC:-0}}"
+""",
         encoding="utf-8",
     )
     gh.chmod(0o755)
@@ -704,19 +710,38 @@ def test_snapshot_canary_failure_reads_the_rolling_issue(
         "CANARY_ISSUES",
         '[{"number": 724, "title": "CI health: snapshot.ubuntu.com canary failing (rolling tracking issue)"}]',
     )
-    failing = '[{"status": "completed", "conclusion": "failure"}]'
+    failing = '[{"databaseId": 42, "status": "completed", "conclusion": "failure"}]'
+    probes_failing = (
+        '{"jobs": [{"name": "probe amd64", "conclusion": "failure"}, '
+        '{"name": "probe arm64", "conclusion": "failure"}, '
+        '{"name": "tracking issue", "conclusion": "success"}]}'
+    )
     monkeypatch.setenv("CANARY_RUNS", failing)
+    monkeypatch.setenv("CANARY_JOBS", probes_failing)
     assert snapshot_canary_failure(repo="o/r") == "#724"
-    # The issue stays open through the first healthy rounds: a recovered live canary
-    # must stop the exemption, and an in-flight run is skipped for the last verdict.
+    # Only scheduled production runs count: a manual red-case dispatch never does.
+    assert "--event schedule" in log.read_text()
+    # The issue stays open through the first healthy rounds: a recovered canary stops
+    # the exemption, and an in-flight run is skipped for the newest completed one.
     monkeypatch.setenv(
-        "CANARY_RUNS", '[{"status": "completed", "conclusion": "success"}]'
+        "CANARY_RUNS",
+        '[{"databaseId": 43, "status": "completed", "conclusion": "success"}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    # A failed run whose probes all passed is the alert job, not the canary.
+    monkeypatch.setenv(
+        "CANARY_JOBS",
+        '{"jobs": [{"name": "probe amd64", "conclusion": "success"}, '
+        '{"name": "probe arm64", "conclusion": "success"}, '
+        '{"name": "tracking issue", "conclusion": "failure"}]}',
     )
     assert snapshot_canary_failure(repo="o/r") is None
     monkeypatch.setenv(
         "CANARY_RUNS",
-        '[{"status": "in_progress", "conclusion": null}, ' + failing[1:],
+        '[{"databaseId": 44, "status": "in_progress", "conclusion": null}, '
+        '{"databaseId": 42, "status": "completed", "conclusion": "failure"}]',
     )
+    monkeypatch.setenv("CANARY_JOBS", probes_failing)
     assert snapshot_canary_failure(repo="o/r") == "#724"
     monkeypatch.setenv("CANARY_RUNS", "[]")
     assert snapshot_canary_failure(repo="o/r") is None
