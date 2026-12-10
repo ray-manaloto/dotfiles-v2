@@ -32,7 +32,7 @@ descendant_pids() {
 	while read -r kid; do
 		[[ -n ${kid} ]] || continue
 		printf '%s\n' "${kid}"
-		descendant_pids "${kid}"
+		descendant_pids "${kid}" || true
 	done < <(pgrep -P "$1" 2>/dev/null || true)
 }
 
@@ -59,13 +59,16 @@ kill_tree() {
 	if ! command -v pgrep >/dev/null 2>&1; then
 		printf 'opencode:paid: warning: pgrep not found; bounded-child cleanup will only signal the direct child\n' >&2
 	fi
-	desc="$(descendant_pids "${target}")"
-	read -r target_pgid < <(ps -o pgid= -p "${target}" 2>/dev/null || true)
+	desc="$(descendant_pids "${target}" || true)"
+	# Guarded reads: a descendant exiting mid-scan makes ps print
+	# nothing and read hit EOF — unguarded, set -e would kill the
+	# caller (observed rc1 under Linux CI timing, round 19 fallout).
+	read -r target_pgid < <(ps -o pgid= -p "${target}" 2>/dev/null || true) || target_pgid=""
 	target_pgid="${target_pgid//[[:space:]]/}"
 	if [[ -n ${target_pgid} ]]; then
 		while read -r d; do
 			[[ -n ${d} ]] || continue
-			read -r d_pgid < <(ps -o pgid= -p "${d}" 2>/dev/null || true)
+			read -r d_pgid < <(ps -o pgid= -p "${d}" 2>/dev/null || true) || d_pgid=""
 			d_pgid="${d_pgid//[[:space:]]/}"
 			if [[ ${d_pgid} == "${target_pgid}" ]]; then
 				filtered+="${d}"$'\n'
