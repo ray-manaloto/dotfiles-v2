@@ -1180,6 +1180,6 @@ def test_pc_host_falls_back_to_the_login_users_home(
         if home_found:
             assert any("/home/dev/.agents/skills" in r for r in remotes)
             assert not any(" /.agents/skills" in r for r in remotes)
-            assert not any("home lookup" in e.message for e in inv.errors)
+            assert not any("home lookup" in (e.message or "") for e in inv.errors)
         else:
-            assert any("pc-host home lookup" in e.message for e in inv.errors)
+            assert any("pc-host home lookup" in (e.message or "") for e in inv.errors)
