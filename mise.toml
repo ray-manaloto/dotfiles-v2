@@ -342,6 +342,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/guest_lease_permissions.py static"
 hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"read\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
 
+[doctor.checks.guest-harness-tasks]
+description = "Project-guest harness tasks stay wired: container:guest-smoke, container:auth, and env:zcode-login --project exist, declare their flags, delegate as documented, and docs/project-containers.md plus the mise-bootstrap-ops runbook still name them"
+timeout = "60s"
+run = "python3 -I -B tasks/py/guest_harness_tasks_check.py"
+hint = "Restore the missing task, flag, delegation, or doc section named on stderr. Behaviour is unit-tested in tests/test_container_guest_tasks.py; this check pins only the standing wiring. Details: `mise run doctor:explain guest-harness-tasks`."
+
 [doctor.checks.env-policy-language]
 description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"
 timeout = "60s"
