@@ -58,16 +58,19 @@ probe_cache() {
 	esac
 	[[ -n ${host} && ${port} =~ ^[0-9]+$ ]] || return 1
 	if command -v timeout >/dev/null 2>&1; then
-		timeout 3 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
+		timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "${host}" "${port}" 2>/dev/null
 	else
 		# No timeout(1): bound the /dev/tcp connect with a watchdog that kills it after 3 s,
 		# so an unreachable cache cannot stall the build until the kernel gives up.
-		bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null &
+		# Host and port go to bash -c as arguments, never interpolated into its command
+		# string, and the watchdog's stdout/stderr are /dev/null so a killed watcher's
+		# orphaned sleep cannot hold a caller's $(...) capture pipe open.
+		bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "${host}" "${port}" 2>/dev/null &
 		probe_pid=$!
 		(
 			sleep 3
 			kill "${probe_pid}" 2>/dev/null
-		) &
+		) >/dev/null 2>&1 &
 		watcher_pid=$!
 		wait "${probe_pid}" 2>/dev/null || rc=$?
 		kill "${watcher_pid}" 2>/dev/null || true

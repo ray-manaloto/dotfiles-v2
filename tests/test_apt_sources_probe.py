@@ -16,7 +16,7 @@ SCRIPT = REPO_ROOT / "unix/home/.config/mise/assets/container/apt-sources.sh"
 
 
 def _run(
-    *args: str, env: dict[str, str] | None = None
+    *args: str, env: dict[str, str] | None = None, cwd: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
     merged = {**os.environ, **env} if env is not None else None
     return subprocess.run(
@@ -25,6 +25,7 @@ def _run(
         text=True,
         check=False,
         env=merged,
+        cwd=cwd,
     )
 
 
@@ -79,6 +80,21 @@ def test_probe_cache_without_timeout_still_bounds_the_connect(tmp_path: Path) ->
     assert done.returncode == 1
     assert "unreachable" in done.stderr
     assert elapsed < 20
+
+
+def test_probe_cache_never_interpolates_the_host_into_a_shell_string(
+    tmp_path: Path,
+) -> None:
+    # A host carrying shell syntax must be treated as a (nonsense) hostname for
+    # /dev/tcp, never executed: host/port reach bash -c as arguments only.
+    marker = "pwned_probe"
+    done = _run(
+        "--probe-cache",
+        f"http://$(touch${{IFS}}{marker})",
+        cwd=tmp_path,
+    )
+    assert done.returncode == 1
+    assert not (tmp_path / marker).exists()
 
 
 def test_probe_cache_requires_one_url() -> None:
