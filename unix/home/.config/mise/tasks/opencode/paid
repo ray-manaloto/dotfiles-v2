@@ -27,8 +27,9 @@ verify_timeout=$((10#${verify_timeout}))
 # Run a command with a hard wall-clock bound: SIGTERM at the deadline, then
 # SIGKILL after a short bounded grace (1s at SECONDS granularity) if the
 # command ignores TERM, then reap it. Stdout goes to the given file, stderr
-# is discarded, and the command's exit status is returned (143/137 when the
-# bound fired), so a hung probe cannot outlive budget + grace. SECONDS ticks
+# is discarded, and the command's exit status is returned — or 124 when the
+# bound fired, even if the command caught TERM and exited 0/1 within the
+# grace — so a hung probe cannot outlive budget + grace. SECONDS ticks
 # are aligned to shell start, so a plain SECONDS+budget deadline can fire up
 # to 1s early; the +1 makes the real bound at least budget seconds (at most
 # budget+1) instead of starving a fast probe that straddles a tick.
@@ -36,11 +37,13 @@ run_bounded() {
 	local budget="$1" out="$2"
 	shift 2
 	local probe rc=0 deadline grace_deadline
+	run_bounded_timed_out=0
 	"$@" >"${out}" 2>/dev/null &
 	probe=$!
 	deadline=$((SECONDS + budget + 1))
 	while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null; do
 		if ((SECONDS >= deadline)); then
+			run_bounded_timed_out=1
 			kill -TERM "${probe}" 2>/dev/null || true
 			grace_deadline=$((SECONDS + 1))
 			while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null &&
@@ -55,6 +58,9 @@ run_bounded() {
 		sleep 0.05
 	done
 	wait "${probe}" || rc=$?
+	if ((run_bounded_timed_out)); then
+		return 124
+	fi
 	return "${rc}"
 }
 
@@ -72,7 +78,7 @@ service_url() {
 	run_bounded "${budget}" "${out}" "${opencode_bin}" service status || rc=$?
 	status="$(cat "${out}" 2>/dev/null || true)"
 	rm -f "${out}"
-	if ((rc == 143 || rc == 137)); then
+	if ((rc == 124)); then
 		return 124
 	fi
 	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
@@ -84,8 +90,9 @@ service_url() {
 # the budget. One deadline covers discovery and the probe alike: whichever
 # looks up the service first spends from the same budget the probe gets.
 # Remaining budget is floored at 1s (for a positive budget) so a deadline
-# straddling a SECONDS tick cannot starve a fast probe entirely; total
-# overshoot stays within the run_bounded grace.
+# straddling a SECONDS tick cannot starve a fast probe entirely; worst-case
+# overshoot is bounded by that floor plus each phase's +1s/grace allowance
+# in run_bounded, never an unbounded wait.
 # Never probes a stopped service: that would autostart it (see service_url).
 info_pid() {
 	local budget="$1" out rc=0 deadline remaining url

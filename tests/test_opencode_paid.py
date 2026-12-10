@@ -18,6 +18,7 @@ printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
 case "$*" in
 "service status")
 	if [[ ${SERVICE_STATUS_HANG:-0} == 1 ]]; then exec sleep 30; fi
+	if [[ ${SERVICE_STATUS_TERM_EXIT0:-0} == 1 ]]; then trap 'exit 0' TERM; sleep 30 & wait $!; exit 0; fi
 	if [[ -f ${FIXTURE}/restarted ]]; then printf 'http://127.0.0.1:1\\n'; exit 0; fi
 	if [[ ${SERVER_DOWN:-0} == 1 ]]; then printf 'not running\\n'; exit 1; fi
 	printf 'http://127.0.0.1:1\\n'
@@ -118,6 +119,7 @@ def prepare(
     info_fail: bool = False,
     info_ignore_term: bool = False,
     service_status_hang: bool = False,
+    service_status_term_exit0: bool = False,
     active_hang: bool = False,
     verify_timeout: str = "2",
 ) -> tuple[Path, Path]:
@@ -165,6 +167,9 @@ def prepare(
     monkeypatch.setenv("INFO_FAIL", "1" if info_fail else "0")
     monkeypatch.setenv("INFO_IGNORE_TERM", "1" if info_ignore_term else "0")
     monkeypatch.setenv("SERVICE_STATUS_HANG", "1" if service_status_hang else "0")
+    monkeypatch.setenv(
+        "SERVICE_STATUS_TERM_EXIT0", "1" if service_status_term_exit0 else "0"
+    )
     monkeypatch.setenv("ACTIVE_HANG", "1" if active_hang else "0")
     monkeypatch.setenv("OPENCODE_PAID_VERIFY_TIMEOUT", verify_timeout)
     return home, calls
@@ -482,6 +487,23 @@ def test_hanging_service_status_is_bounded(tmp_path, monkeypatch):
     # forever; a discovery timeout is an unknown state and the drain refuses.
     home, calls = prepare(
         tmp_path, monkeypatch, service_status_hang=True, verify_timeout="1"
+    )
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=12)
+    assert time.monotonic() - started < 12
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_service_status_term_exit_is_still_a_timeout(tmp_path, monkeypatch):
+    # Stage 1 round 10 F12: a status command that hangs, catches the SIGTERM
+    # run_bounded sends at the deadline and exits 0 within the grace must
+    # still be reported as a timed-out discovery (unknown state), not read
+    # as a positively stopped service that lets the drain pass with 0.
+    home, calls = prepare(
+        tmp_path, monkeypatch, service_status_term_exit0=True, verify_timeout="1"
     )
     started = time.monotonic()
     proc = run_task({"restart": "true", "yes": "true"}, timeout=12)
