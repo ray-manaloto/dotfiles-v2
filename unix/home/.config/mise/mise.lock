@@ -1179,6 +1179,12 @@ aube = { path = "locks/npm-firecrawl-cli/1.30.0", digest = "sha256:37013e4593ee6
 backend = "npm:firecrawl-cli"
 specifiers = ["1.30.0"]
 
+[[tools."npm:firecrawl-mcp"]]
+version = "3.42.0"
+aube = { path = "locks/npm-firecrawl-mcp/3.42.0", digest = "sha256:f8dbbb5ef4aa2e0a55ab174a18b9d462b1f1195f3039f833b0c2bb4af39d43e1" }
+backend = "npm:firecrawl-mcp"
+specifiers = ["3.42.0"]
+
 [[tools."npm:openwiki"]]
 version = "0.9.0"
 aube = { path = "locks/npm-openwiki/0.9.0~db21a3e0", digest = "sha256:db343118e44fc45212b73c6b48c1d99ee864884eeadda8d96c6253c091e39c81" }

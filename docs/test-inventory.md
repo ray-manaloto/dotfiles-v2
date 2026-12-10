@@ -89,6 +89,7 @@ Modules added after the timing run (2026-11-27, not in the totals above):
 | `tests/test_isolated_import_lint.py` | 11 | n/a | migrate | one test lints the real tracked tree; hk `isolated-import-lint` covers it at commit time and in `hooks["pre-push"]` (flags `python3 -I script.py` siblings without a sys.path bootstrap, and `-I -m unittest <name>`) |
 | `tests/test_env_board.py` | 11 | n/a | keep | `env:board` parsing and rendering with fixtures |
 | `tests/test_herdr_tidy.py` | 6 | n/a | keep | `shipkit herdr tidy` / `tasks/herdr/tidy` rules with a fake `hc` |
+| `tests/test_firecrawl_local.py` | 7 | n/a | migrate | committed-config assertions (pc pins, systemd units, health probe, OpenCode MCP env); the mcp-policy part is covered by doctor `mcp-policy` |
 
 `tests/tasks_py_loader.py` is a helper and has no tests.
 

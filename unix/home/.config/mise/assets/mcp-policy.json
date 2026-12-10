@@ -44,10 +44,18 @@
     {
       "name": "firecrawl",
       "kind": "server",
-      "harnesses": ["agy", "claude", "codex", "opencode"],
+      "harnesses": ["agy", "claude", "codex"],
       "decision": "cli",
       "reason": "Run Firecrawl requests through the scoped research proxy.",
       "replacement": "firecrawl CLI with fnox proxy run"
+    },
+    {
+      "name": "firecrawl",
+      "kind": "server",
+      "harnesses": ["opencode"],
+      "decision": "keep",
+      "reason": "Local-only MCP against the pc loopback service (docs/firecrawl-local.md): scrape/crawl/map run on pc with no key or cloud hand-off; the CLI remains the route for cloud search.",
+      "replacement": "firecrawl CLI with fnox proxy run; webclaw when the local service is down"
     },
     {
       "name": "apify",
