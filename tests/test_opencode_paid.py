@@ -19,7 +19,9 @@ case "$*" in
 "service status")
 	if [[ ${SERVICE_STATUS_HANG:-0} == 1 ]]; then exec sleep 30; fi
 	if [[ ${SERVICE_STATUS_TERM_EXIT0:-0} == 1 ]]; then trap 'exit 0' TERM; sleep 30 & wait $!; exit 0; fi
+	if [[ ${STATUS_DELAY:-0} == 1 && -f ${FIXTURE}/restarted ]]; then sleep 1; printf 'http://127.0.0.1:1\\n'; exit 0; fi
 	if [[ -f ${FIXTURE}/restarted ]]; then printf 'http://127.0.0.1:1\\n'; exit 0; fi
+	if [[ ${REGISTERED_STOPPED:-0} == 1 ]]; then printf 'stopped\\n'; exit 1; fi
 	if [[ ${SERVER_DOWN:-0} == 1 ]]; then printf 'not running\\n'; exit 1; fi
 	printf 'http://127.0.0.1:1\\n'
 	;;
@@ -118,6 +120,10 @@ def prepare(
     info_slow_once: bool = False,
     info_fail: bool = False,
     info_ignore_term: bool = False,
+    status_delay: bool = False,
+    registered_stopped: bool = False,
+    registered_pid: int | None = None,
+    registered_corrupt: bool = False,
     service_status_hang: bool = False,
     service_status_term_exit0: bool = False,
     active_hang: bool = False,
@@ -166,6 +172,28 @@ def prepare(
     monkeypatch.setenv("INFO_SLOW_ONCE", "1" if info_slow_once else "0")
     monkeypatch.setenv("INFO_FAIL", "1" if info_fail else "0")
     monkeypatch.setenv("INFO_IGNORE_TERM", "1" if info_ignore_term else "0")
+    monkeypatch.setenv("STATUS_DELAY", "1" if status_delay else "0")
+    monkeypatch.setenv("REGISTERED_STOPPED", "1" if registered_stopped else "0")
+    # Registration fixture at the path the task resolves from XDG_STATE_HOME
+    # (set above to home/.local/state): <state>/opencode/service.json.
+    reg_dir = home / ".local" / "state" / "opencode"
+    if registered_corrupt:
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        (reg_dir / "service.json").write_text("not json\n")
+    elif registered_pid is not None:
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        (reg_dir / "service.json").write_text(
+            json.dumps(
+                {
+                    "id": "fixture-service",
+                    "version": "0.0.0-fixture",
+                    "url": "http://127.0.0.1:1",
+                    "pid": registered_pid,
+                    "password": "not" + "-a-real-one",
+                }
+            )
+            + "\n"
+        )
     monkeypatch.setenv("SERVICE_STATUS_HANG", "1" if service_status_hang else "0")
     monkeypatch.setenv(
         "SERVICE_STATUS_TERM_EXIT0", "1" if service_status_term_exit0 else "0"
@@ -539,3 +567,81 @@ def test_hanging_active_sessions_refuses_within_bound(tmp_path, monkeypatch):
     assert "cannot read active sessions" in proc.stderr
     assert "service restart" not in (calls / "opencode.calls").read_text()
     assert not ledger_path(home).exists()
+
+
+def test_stopped_status_with_live_registration_refuses(tmp_path, monkeypatch):
+    # CodeRabbit Major 4878713686: upstream `service status` prints
+    # "stopped" both for "no registration" and for a registered server
+    # whose health probe fails (Service.discover returns undefined unless
+    # the registered service is ready). The stub prints stopped+exit 1
+    # while service.json registers a live pid (this test process): the
+    # no-URL result is NOT proof of idleness and the drain must refuse.
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        registered_stopped=True,
+        registered_pid=os.getpid(),
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_stopped_status_with_dead_registration_counts_idle(tmp_path, monkeypatch):
+    # Positive stopped proof preserved: status prints stopped+exit 1 and
+    # service.json registers a pid that no longer exists. No server can
+    # hold sessions, so the restart proceeds (and revives the service).
+    child = subprocess.Popen(["true"])
+    child.wait()
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        registered_stopped=True,
+        registered_pid=child.pid,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    assert "service restart" in (calls / "opencode.calls").read_text()
+    entry = last_ledger(home)
+    assert entry["pid_before"] == ""
+    assert entry["pid_after"] == "200"
+    assert entry["result"] == "ok"
+
+
+def test_corrupt_registration_refuses(tmp_path, monkeypatch):
+    # A registration file exists but yields no pid: stopped cannot be
+    # proven (upstream read() also maps corrupt -> no info -> "stopped"),
+    # so the drain refuses instead of treating no-URL as idle.
+    home, calls = prepare(
+        tmp_path, monkeypatch, registered_stopped=True, registered_corrupt=True
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_late_pid_after_deadline_is_not_accepted(tmp_path, monkeypatch):
+    # CodeRabbit Minor 4878713664: a new pid first observed after the
+    # verification deadline must not be accepted as a successful restart.
+    # Here post-restart discovery takes a real 1s (status stub sleeps 1),
+    # so with a 1s budget the fast info answer carrying the new pid lands
+    # at/after the wait deadline; the wait must time out as
+    # info-unavailable even though a pid was eventually seen.
+    home, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        status_delay=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="1",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
+    assert proc.returncode == 1
+    assert "no answer from /api/info" in proc.stderr
+    entry = last_ledger(home)
+    assert entry["result"] == "info-unavailable"
+    assert entry["info_ok"] is False

@@ -66,8 +66,12 @@ paid `opencode-paid` fnox profile (`unix/home/.config/mise/tasks/opencode/paid`)
 `fnox ... proxy run -- opencode --standalone` for the foreground TUI. With `--restart` it drains
 fail-closed (refuses while the server reports running sessions, and when
 `opencode api get /api/session/active` cannot be read or has an unexpected shape; only a server that
-is not running counts as idle; the drain probe itself is bounded to 5s, discovery included, and a
-timeout is an unknown state that refuses), re-checks immediately before the restart, confirms (unless `--yes`),
+is not running counts as idle — positively stopped means no registration file
+(`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`) or a registered pid that no longer
+exists, because `service status` prints `stopped` for a registered-but-unhealthy server too, and a
+live registered pid with no URL is unknown and refuses; the drain probe itself is bounded by a 5s
+budget, discovery included (plus the bounded TERM/KILL grace), and a timeout is an unknown state
+that refuses), re-checks immediately before the restart, confirms (unless `--yes`),
 restarts the background service with `fnox exec -- opencode service restart` (no `--standalone`),
 then polls `/api/info` for a new pid (discovery and each probe share the one remaining
 `OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s, deadline — spent once, with no second budget — and a
@@ -80,7 +84,8 @@ proxy-rule provider keys, so those need the background service itself supervised
 `profile`, `env_mode`, `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
 `restart-failed`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
 only warns. Probes are gated on `opencode service status` (the registered URL) because
-`opencode api` starts a stopped service: a positively stopped service counts as idle without an
+`opencode api` starts a stopped service: a positively stopped service (no registration, or a
+registered pid that no longer exists) counts as idle without an
 `api` probe, `--dry-run` exits before any probe, and cancelling the confirmation cannot autostart
 one. The pre-restart pid probe is likewise skipped when no service is registered, and a registered
 service whose pre-restart `/api/info` gives no pid refuses before any prompt or restart (an empty

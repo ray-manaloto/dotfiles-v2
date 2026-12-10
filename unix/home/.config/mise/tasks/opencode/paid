@@ -64,16 +64,25 @@ run_bounded() {
 	return "${rc}"
 }
 
-# URL of the registered background service, or empty when none is registered.
-# `opencode api` starts a service when none is healthy, so every probe below is
-# gated on this non-starting discovery first (status prints the registered URL;
-# a stopped service prints no URL, whatever message and exit code it uses).
-# Discovery is itself bounded by the caller's remaining budget; a timed-out
-# discovery returns 124 (distinct from a completed status that found no
-# service, which returns 0 with no URL) so fail-closed callers can tell
-# "unknown" from "positively stopped".
+# URL of the registered background service, or empty when it is positively
+# stopped. `opencode api` starts a service when none is healthy, so every
+# probe below is gated on this non-starting discovery first.
+# A missing URL alone is NOT proof of stoppage: upstream `service status`
+# prints "stopped" whenever discovery finds nothing ready — no
+# registration at all, but equally a registered server that is unhealthy,
+# still starting, incompatible, or version-mismatched (discover requires
+# state "ready"). No URL therefore counts as stopped only when the
+# registration file (<state>/opencode/service.json, upstream's discovery
+# contract) is absent, or registers a pid that no longer exists (kill -0,
+# the same liveness upstream's own stop path uses). A live
+# registered pid, or a registration no pid can be read from, is unknown.
+# Discovery is itself bounded by the caller's remaining budget; unknown
+# discoveries (timeout, live registration, unreadable pid) return 124 so
+# fail-closed callers refuse instead of treating the service as idle.
+# Only the pid field is read from the registration; its password is never
+# touched or printed.
 service_url() {
-	local budget="${1:-${verify_timeout}}" out rc=0 status
+	local budget="${1:-${verify_timeout}}" out rc=0 status registration reg_pid
 	out="$(mktemp)"
 	run_bounded "${budget}" "${out}" "${opencode_bin}" service status || rc=$?
 	status="$(cat "${out}" 2>/dev/null || true)"
@@ -83,7 +92,17 @@ service_url() {
 	fi
 	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
 		printf '%s\n' "${BASH_REMATCH[0]}"
+		return 0
 	fi
+	registration="${XDG_STATE_HOME:-${HOME}/.local/state}/opencode/service.json"
+	if [[ ! -e ${registration} && ! -L ${registration} ]]; then
+		return 0
+	fi
+	reg_pid="$(jq -r '.pid // empty' "${registration}" 2>/dev/null || true)"
+	if [[ ${reg_pid} =~ ^[0-9]+$ ]] && ! kill -0 "${reg_pid}" 2>/dev/null; then
+		return 0
+	fi
+	return 124
 }
 
 # Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive
@@ -168,8 +187,10 @@ drain() {
 }
 
 # Wait for /api/info to answer with a pid different from the pre-restart one.
-# On timeout, print the last pid observed inside the deadline (for the
-# pid-unchanged diagnostic) instead of spending a second verification budget.
+# Only a pid observed before the deadline is accepted as success; a new pid
+# first seen after it is kept in `last` for diagnostics but reported as a
+# timeout (return 1) so the caller can never record it as a restart. On
+# timeout, print the last pid observed instead of spending a second budget.
 wait_for_new_pid() {
 	local deadline=$((SECONDS + verify_timeout)) pid remaining last=""
 	while :; do
@@ -177,7 +198,7 @@ wait_for_new_pid() {
 		((remaining > 0)) || remaining=0
 		pid="$(info_pid "${remaining}")"
 		[[ -n ${pid} ]] && last="${pid}"
-		if [[ -n ${pid} && ${pid} != "${before:-}" ]]; then
+		if [[ -n ${pid} && ${pid} != "${before:-}" ]] && ((SECONDS < deadline)); then
 			printf '%s\n' "${pid}"
 			return 0
 		fi
@@ -223,8 +244,9 @@ before="$(info_pid "${verify_timeout}")"
 # a service is registered but /api/info gave no pid, wait_for_new_pid would
 # accept any later pid as "new" — an unchanged daemon already carrying the
 # key would pass as a successful restart. Refuse before prompting or
-# restarting; a timed-out discovery (service_url rc 124) is not a confirmed
-# stop either, so it refuses on the same path.
+# restarting; an unproven discovery (service_url rc 124: timeout, a live
+# registered pid with no URL, or an unreadable registration) is not a
+# confirmed stop either, so it refuses on the same path.
 if [[ -z ${before} ]]; then
 	if ! registered="$(service_url "${verify_timeout}")" || [[ -n ${registered} ]]; then
 		die "refusing to restart: service is registered but /api/info gave no baseline pid; confirm it is stopped or answering /api/info first" 2
@@ -249,13 +271,23 @@ restart_rc=0
 # only: the ps output is never printed.
 after=""
 info_ok=false
+accepted=false
 muse_key=false
 if ((restart_rc == 0)); then
-	# wait_for_new_pid prints the new pid, or the last pid it observed, within
-	# the single verification deadline; no second budget is spent here.
-	after="$(wait_for_new_pid)" || true
-	[[ -n ${after} ]] && info_ok=true
-	if [[ ${info_ok} == true ]] && muse_key_for "${after}"; then
+	# wait_for_new_pid prints the new pid accepted inside the single
+	# verification deadline, or the last pid it observed (diagnostic only);
+	# no second budget is spent here. Only an accepted pid can record ok:
+	# info_ok additionally covers the unchanged-pid diagnostic, so a new
+	# pid first seen after the deadline reports info-unavailable.
+	wait_rc=0
+	after="$(wait_for_new_pid)" || wait_rc=$?
+	if ((wait_rc == 0)); then
+		accepted=true
+	fi
+	if [[ ${accepted} == true ]] || [[ -n ${after} && ${after} == "${before:-}" ]]; then
+		info_ok=true
+	fi
+	if [[ ${accepted} == true ]] && muse_key_for "${after}"; then
 		muse_key=true
 	fi
 fi
