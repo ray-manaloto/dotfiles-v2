@@ -78,7 +78,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
   `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors, or an
-  extracted OCI mirror for `--check`). For a `file:` base it falls through the
+  extracted OCI mirror: its `ubuntu/<id>` tree must be reachable as both `<dir>/ubuntu`
+  and `<dir>/ubuntu-snapshot`, which `--check` reads for the snapshot view). For a
+  `file:` base it falls through the
   `Packages` names its `InRelease` lists (`.xz` first) to the first one the tree
   actually holds: the mirror keeps what the snapshot served (`Packages.gz`), not
   every compression the `InRelease` names.
