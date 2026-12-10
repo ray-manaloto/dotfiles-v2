@@ -152,7 +152,7 @@ def test_guest_smoke_all_pass_reports_ready(tmp_path: Path) -> None:
     assert "rev-parse" in calls[0]
     # %q log: the whole in-guest command must arrive as ONE container:shell argument.
     assert calls[1].endswith(
-        "mise\\ -C\\ /workspace\\ run\\ env:smoke\\ --timeout\\ 120"
+        "mise\\ -C\\ /workspace\\ run\\ env:smoke\\ --timeout\\ 120\\ --harness\\ claude\\,codex\\,agy\\,opencode\\,zcode"
     )
     assert "--project ray-manaloto/knowledge-base-v2" in calls[1]
 
@@ -403,6 +403,13 @@ def test_doctor_comment_stripper_cases() -> None:
     assert strip('#USAGE --flag "x"') == '#USAGE --flag "x"'
     assert strip("x // needle", slash=True) == "x"
     assert strip('x "a // b"', slash=True) == 'x "a // b"'
+    assert strip("echo $'a\\'b' # needle") == "echo $'a\\'b'"
+    blocked = "\n".join(
+        mod.strip_block_comments(["x /* needle */ y /* multi", "line */ z"])
+    )
+    assert "needle" not in blocked and "multi" not in blocked
+    kept = mod.strip_block_comments(['x "a /* kept */ b"'])[0]
+    assert "kept" in kept
 
 
 @pytest.mark.parametrize(

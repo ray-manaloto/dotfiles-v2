@@ -2,7 +2,7 @@
 #MISE description="Run env:smoke inside a pc project guest (quota-gated per-harness prompts as dev); fails if any selected harness fails"
 #USAGE flag "--project <ray-manaloto/repo>" required=#true help="Project guest proj-<repo> on pc"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
-#USAGE flag "--harness <names>" help="Comma list subset of claude,codex,agy,opencode,zcode,hermes (default all 6, as env:smoke)"
+#USAGE flag "--harness <names>" help="Comma list subset of claude,codex,agy,opencode,zcode (default those five; hermes is guest-excluded)"
 #USAGE flag "--dry-run" help="Forward to env:smoke: zero-token quota/auth pre-flight only, never sends a prompt"
 #USAGE flag "--skill-check" help="Forward to env:smoke: agentsview-finding-history CLI-vs-MCP check instead of the OK prompt"
 #USAGE flag "--timeout <seconds>" default="120" help="Per-harness prompt timeout inside the guest"
@@ -64,8 +64,12 @@ fi
 guest="proj-${project#*/}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-smoke_cmd="mise -C /workspace run env:smoke --timeout ${timeout}"
-[[ -z ${harness_joined} ]] || smoke_cmd+=" --harness ${harness_joined}"
+if [[ -z ${harness_joined} ]]; then
+	# Default to the five guest-supported harnesses: env:smoke's hermes SKIP_MISSING would
+	# otherwise read as an unqualified PASS/READY for a harness that never ran.
+	harness_joined="claude,codex,agy,opencode,zcode"
+fi
+smoke_cmd="mise -C /workspace run env:smoke --timeout ${timeout} --harness ${harness_joined}"
 [[ ${usage_dry_run:-false} != true ]] || smoke_cmd+=" --dry-run"
 [[ ${usage_skill_check:-false} != true ]] || smoke_cmd+=" --skill-check"
 

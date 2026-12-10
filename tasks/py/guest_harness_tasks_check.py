@@ -68,7 +68,10 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
     (
         "tasks/pr/ship-gates",
         True,
-        ('which python)" -I -B "${root}/tasks/py/local_gate_receipt.py"',),
+        (
+            'which python)" -I -B "${root}/tasks/py/local_gate_receipt.py"',
+            "mise not found before PATH restore",
+        ),
     ),
     (
         "hk.pkl",
@@ -109,11 +112,16 @@ def strip_trailing_comment(line: str, *, slash: bool = False) -> str:
     """
     if DECLARATION.match(line):
         return line
-    in_single = in_double = False
+    in_single = in_double = in_ansi = False
     i = 0
     while i < len(line):
         ch = line[i]
-        if in_single:
+        if in_ansi:
+            if ch == "\\":
+                i += 1
+            else:
+                in_ansi = ch != "'"
+        elif in_single:
             in_single = ch != "'"
         elif in_double:
             if ch == "\\":
@@ -122,6 +130,8 @@ def strip_trailing_comment(line: str, *, slash: bool = False) -> str:
                 in_double = ch != '"'
         elif ch == "\\":
             i += 1
+        elif ch == "'" and i > 0 and line[i - 1] == "$":
+            in_ansi = True
         elif ch == "'":
             in_single = True
         elif ch == '"':
@@ -132,6 +142,52 @@ def strip_trailing_comment(line: str, *, slash: bool = False) -> str:
             return line[:i].rstrip()
         i += 1
     return line
+
+
+def strip_block_comments(lines: list[str]) -> list[str]:
+    """Remove /* ... */ spans (multi-line ok) outside double-quoted strings, line-wise.
+
+    Quote state resets per line (hk receipt strings are single-line) while block-comment
+    state carries across lines; glob strings like ".mise/locks/**" stay intact because the
+    scanner is in-string there.
+    """
+    out: list[str] = []
+    in_block = False
+    for line in lines:
+        buf: list[str] = []
+        in_double = False
+        i = 0
+        while i < len(line):
+            if in_block:
+                if line[i : i + 2] == "*/":
+                    in_block = False
+                    i += 1
+                    buf.append(" ")
+                i += 1
+                continue
+            ch = line[i]
+            if in_double:
+                buf.append(ch)
+                if ch == "\\" and i + 1 < len(line):
+                    i += 1
+                    buf.append(line[i])
+                else:
+                    in_double = ch != '"'
+            elif ch == '"':
+                in_double = True
+                buf.append(ch)
+            elif ch == "/" and line[i + 1 : i + 2] == "*":
+                in_block = True
+                buf.append(" ")
+                i += 1
+            elif ch == "/" and line[i + 1 : i + 2] == "/":
+                buf.append(line[i:])
+                break
+            else:
+                buf.append(ch)
+            i += 1
+        out.append("".join(buf))
+    return out
 
 
 def main(argv: list[str]) -> int:
@@ -157,7 +213,7 @@ def main(argv: list[str]) -> int:
         elif rel == "hk.pkl":
             raw = "\n".join(
                 strip_trailing_comment(line, slash=True)
-                for line in raw.splitlines()
+                for line in strip_block_comments(raw.splitlines())
                 if not line.lstrip().startswith("//")
             )
         text = raw

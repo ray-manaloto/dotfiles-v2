@@ -5,6 +5,10 @@ set -euo pipefail
 # Resolve mise before the PATH restore below: the restored PATH is the very hazard this pin
 # guards against for python3, and it may equally lack the mise binary directory.
 mise_bin="$(command -v mise || true)"
+if [[ -z ${mise_bin} ]]; then
+	echo "tasks/pr/ship-gates: mise not found before PATH restore; refusing to fall back to restored PATH" >&2
+	exit 64
+fi
 
 if [[ -n ${DOTFILES_PR_SHIP_ORIGINAL_PATH:-} ]]; then
 	PATH=${DOTFILES_PR_SHIP_ORIGINAL_PATH}

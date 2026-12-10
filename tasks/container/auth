@@ -145,6 +145,13 @@ codex_flow() {
 			open_first_url "${line}"
 			continue
 		fi
+		# Timeout or EOF with a partial line buffered: surface it (URL/code display) before deciding.
+		if [[ -n ${line} ]]; then
+			line="${line%$'\r'}"
+			printf '[%s] %s\n' "${flow}" "${line}"
+			open_first_url "${line}"
+			line=""
+		fi
 		kill -0 "${pid}" 2>/dev/null || break
 	done <"${fifo}"
 	wait "${pid}" || rc=$?
