@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -114,28 +115,18 @@ def probe_model(
     }
 
 
-def _collect_text(node: Any, out: list[str]) -> None:
-    if isinstance(node, dict):
-        for key, value in node.items():
-            if key == "text" and isinstance(value, str):
-                out.append(value)
-            else:
-                _collect_text(value, out)
-    elif isinstance(node, list):
-        for item in node:
-            _collect_text(item, out)
-
-
 def extract_jsonl_text(stdout: str) -> str:
     """Extract assistant `text` parts from OpenCode `--format json` JSONL.
 
     Only top-level `text` events contribute: tool-result payloads also carry
     nested `text` values, and collecting those would glue tool output in
-    front of the verdict envelope. Falls back to a recursive collect when
-    no `text` events exist (shape drift), so classification still sees text.
+    front of the verdict envelope or mistake tool text for a delivered
+    verdict. No fallback: shape drift yields no text and a fail-open
+    skip-error, never a false delivery. Parts are newline-guarded so a
+    part not ending in a newline cannot glue the next part's `verdict:`
+    off its line start.
     """
     parts: list[str] = []
-    fallback: list[str] = []
     for line in stdout.splitlines():
         stripped = line.strip()
         if not stripped:
@@ -146,10 +137,18 @@ def extract_jsonl_text(stdout: str) -> str:
             continue
         if isinstance(event, dict) and event.get("type") == "text":
             part = event.get("part")
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
+            if (
+                isinstance(part, dict)
+                and isinstance(part.get("text"), str)
+                and part["text"]
+            ):
                 parts.append(part["text"])
-        _collect_text(event, fallback)
-    return "".join(parts) if parts else "".join(fallback)
+    joined = ""
+    for part in parts:
+        if joined and not joined.endswith("\n"):
+            joined += "\n"
+        joined += part
+    return joined
 
 
 def parse_verdict(text: str) -> str | None:
@@ -291,9 +290,18 @@ def _append_verdict_entry(
     if body:
         entry += f"{body}\n"
     path = reviews_dir / "savant-verdicts.md"
-    existing = path.read_text(encoding="utf-8") if path.is_file() else ""
-    separator = "\n" if existing and not existing.endswith("\n") else ""
-    path.write_text(existing + separator + entry, encoding="utf-8")
+    with path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() > 0:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != "\n":
+                    fh.write("\n")
+            fh.seek(0, os.SEEK_END)
+            fh.write(entry)
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _emit(payload: dict[str, Any]) -> int:
@@ -385,6 +393,7 @@ def _run_pass(
         )
     except OSError as exc:
         stderr = str(exc)
+        returncode = 127
 
     prefix.with_suffix(".jsonl").write_text(stdout, encoding="utf-8")
     prefix.with_suffix(".err").write_text(stderr, encoding="utf-8")

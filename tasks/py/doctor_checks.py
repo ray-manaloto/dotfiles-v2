@@ -2078,27 +2078,44 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
         errors.append(f"{label}: missing {agent_rel}")
     else:
         text = agent_path.read_text(encoding="utf-8")
+        # Only the frontmatter counts: a pin or deny quoted in the body or a
+        # comment must not satisfy the check (PR #761 bot F1). Permissions
+        # are parsed in order and must leave an effective broad deny per
+        # action under last-match-wins, not merely contain a deny string.
+        fm_lines = text.splitlines()
+        frontmatter = ""
+        if fm_lines and fm_lines[0].strip() == "---":
+            for idx_end in range(1, len(fm_lines)):
+                if fm_lines[idx_end].strip() == "---":
+                    frontmatter = "\n".join(fm_lines[1:idx_end])
+                    break
         for needle, why in (
             ("mode: subagent", "mode must be subagent"),
             (
                 "model: opencode/subq-savant-1.4-free#max",
                 "model must pin opencode/subq-savant-1.4-free#max in-file",
             ),
-            (
-                '{ action: "edit", resource: "*", effect: "deny" }',
-                "edit must be denied",
-            ),
-            (
-                '{ action: "shell", resource: "*", effect: "deny" }',
-                "shell must be denied",
-            ),
-            (
-                '{ action: "subagent", resource: "*", effect: "deny" }',
-                "subagent must be denied",
-            ),
         ):
-            if needle not in text:
+            if needle not in frontmatter:
                 errors.append(f"{label}: {agent_rel} {why} (missing {needle!r})")
+        perm_re = re.compile(
+            r'action:\s*"([^"]+)".*?resource:\s*"([^"]+)".*?effect:\s*"([^"]+)"'
+        )
+        parsed_perms = [
+            (m.group(1), m.group(2), m.group(3))
+            for line in frontmatter.splitlines()
+            if (m := perm_re.search(line))
+        ]
+        for action in ("edit", "shell", "subagent"):
+            effective: str | None = None
+            for p_action, p_resource, p_effect in parsed_perms:
+                if p_action == action and p_resource in ("*", "**"):
+                    effective = p_effect
+            if effective != "deny":
+                errors.append(
+                    f"{label}: {agent_rel} lacks an effective broad {action} "
+                    f"deny in frontmatter permissions (effective: {effective!r})"
+                )
     for rel in (
         "unix/home/.agents/skills/opencode-savant-review/SKILL.md",
         "unix/home/.agents/skills/opencode-savant-review/scripts/run_savant.py",
@@ -2138,6 +2155,9 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             warnings,
             "repo facts verified; live model probe skipped (no binary)",
         )
+    # Shared 45s deadline for both live probes: the mise task timeout is
+    # 60s, so two independent 30s timeouts could overrun it (PR #761 F2).
+    live_deadline = time.monotonic() + 45
     try:
         proc = subprocess.run(
             [binary, "models"],
@@ -2145,7 +2165,7 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             text=True,
             check=False,
             stdin=subprocess.DEVNULL,
-            timeout=30,
+            timeout=max(1.0, live_deadline - time.monotonic()),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         warnings.append(f"{label}: live model probe failed ({exc})")
@@ -2176,7 +2196,7 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             text=True,
             check=False,
             stdin=subprocess.DEVNULL,
-            timeout=30,
+            timeout=max(1.0, live_deadline - time.monotonic()),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         warnings.append(f"{label}: `opencode debug agents` failed ({exc})")
