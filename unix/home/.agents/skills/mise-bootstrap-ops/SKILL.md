@@ -180,7 +180,9 @@ metadata:
   checkout fails at a different first error after recreate; a missing lease fails at the
   agent-secrets stage — read the first new error before re-trying.
 - **Bring a project guest up in pin order:** `container:up --project … --ref main` (or
-  `container:sync --sha <pin>` in place), then `container:guest-smoke --dry-run`, then the
+  `container:sync --project ray-manaloto/<repo> --ref main --sha <pin>` in place — never the bare
+  `container:sync --sha`, which defaults to the dotfiles-v2 container), then
+  `container:guest-smoke --dry-run`, then the
   `container:auth` flows, then live `container:guest-smoke`, then `doctor:guest-mcp-auth` and
   `ready:table`. Done when guest-smoke prints READY for the selected harnesses and
   guest-mcp-auth passes for `proj-<repo>`. Pin every sync to a stated sha and re-ack the lead

@@ -22,8 +22,10 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
         True,
         (
             '"--project <ray-manaloto/repo>" required=#true',
+            '"--host <ssh_host>"',
             '"--harness <names>"',
             '"--dry-run"',
+            '"--skill-check"',
             '"--timeout <seconds>"',
             "ray-manaloto/dotfiles-v2",
             "container:shell --target pc",
@@ -34,12 +36,22 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
         "tasks/container/auth",
         True,
         (
+            '"--project <ray-manaloto/repo>" required=#true',
+            '"--host <ssh_host>"',
             '"--flow <name>" required=#true',
+            '"--server <name>"',
+            '"--status"',
+            '"--force"',
+            '"--no-open"',
             "codex | zcode | claude-mcp | opencode-graphify",
             "codex login --device-auth",
-            "env:zcode-login",
+            "run env:zcode-login",
             "claude mcp login",
             "opencode mcp auth graphify",
+            "codex) codex_flow ;;",
+            "zcode) zcode_flow ;;",
+            "claude-mcp) claude_mcp_flow ;;",
+            "opencode-graphify) graphify_flow ;;",
         ),
     ),
     (
@@ -78,7 +90,18 @@ def main(argv: list[str]) -> int:
             continue
         if executable and not os.access(path, os.X_OK):
             errors.append(f"guest-harness-tasks: {rel}: not executable")
-        text = path.read_text(encoding="utf-8", errors="replace")
+        # Strip plain comments before asserting: needles must be satisfied by code (or by
+        # #USAGE/#MISE declarations), never by prose mentioning the thing. Docs keep their
+        # markdown headings intact.
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        if rel.startswith("tasks/"):
+            raw = "\n".join(
+                line
+                for line in raw.splitlines()
+                if not line.lstrip().startswith("#")
+                or line.lstrip().startswith(("#USAGE", "#MISE"))
+            )
+        text = raw
         for needle in needles:
             if needle not in text:
                 errors.append(f"guest-harness-tasks: {rel}: missing {needle!r}")

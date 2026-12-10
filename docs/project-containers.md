@@ -194,14 +194,14 @@ quota-gated, so a Mac-side run proves nothing about the guest), and `container:a
 owner-browser flow. Run them in this order, pinning the guest to a stated dotfiles ref:
 
 ```sh
-mise run container:up --project ray-manaloto/<repo> --ref main        # or container:sync --sha <pin>
-mise run container:guest-smoke --project ray-manaloto/<repo> --dry-run
+mise run container:up --project ray-manaloto/<repo> --ref main        # or: mise run container:sync --project ray-manaloto/<repo> --ref main --sha <pin>
+mise run container:guest-smoke --project ray-manaloto/<repo> --harness claude,codex,agy,opencode,zcode --dry-run
 mise run container:auth --project ray-manaloto/<repo> --flow codex            # device-auth: approve at the printed URL/code
 mise run container:auth --project ray-manaloto/<repo> --flow zcode            # Z.AI OAuth (env:zcode-login --project)
 mise run container:auth --project ray-manaloto/<repo> --flow claude-mcp --server plugin:coderabbit:coderabbit
 mise run container:auth --project ray-manaloto/<repo> --flow claude-mcp --server plugin:graphify:graphify
 mise run container:auth --project ray-manaloto/<repo> --flow opencode-graphify
-mise run container:guest-smoke --project ray-manaloto/<repo>
+mise run container:guest-smoke --project ray-manaloto/<repo> --harness claude,codex,agy,opencode,zcode
 mise run doctor:guest-mcp-auth --guest proj-<repo>
 mise run ready:table
 ```

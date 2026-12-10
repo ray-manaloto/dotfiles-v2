@@ -41,17 +41,17 @@ def _fake_docker(tmp_path: Path) -> Path:
     fake = bindir / "docker"
     fake.write_text(
         "#!/usr/bin/env bash\n"
-        'printf "%s\\n" "$*" >>"${FAKE_DOCKER_LOG:?}"\n'
-        '[[ "$*" == *"container inspect"* ]] && { echo true; exit 0; }\n'
+        '{ printf "DOCKER_HOST=%s" "${DOCKER_HOST:-}"; for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; printf "%s\\n" "$*"; } >>"${FAKE_DOCKER_LOG:?}"\n'
+        '[[ "$*" == *"container inspect"* ]] && { if [[ ${FAKE_RUNNING:-true} == false ]]; then echo false; else echo true; fi; exit 0; }\n'
         "for word in ${FAKE_FAIL:-}; do\n"
         '  [[ "$*" == *"${word}"* ]] && exit 3\n'
         "done\n"
         '[[ "$*" == *"codex login --device-auth"* ]] && { echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; exit 0; }\n'
         '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
-        '[[ "$*" == *"claude mcp list"* ]] && { echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - Connected"; exit 0; }\n'
+        '[[ "$*" == *"claude mcp list"* ]] && { if [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - ! Needs authentication"; else echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - Connected"; fi; exit 0; }\n'
         '[[ "$*" == *"opencode mcp auth graphify"* ]] && { echo "graphify approved"; exit 0; }\n'
-        '[[ "$*" == *"opencode mcp list"* ]] && { echo "graphify connected"; exit 0; }\n'
+        '[[ "$*" == *"opencode mcp list"* ]] && { if [[ ${FAKE_GRAPHIFY_NEEDS_AUTH:-0} == 1 ]]; then echo "graphify needs-auth"; else echo "graphify connected"; fi; exit 0; }\n'
         'exit "${FAKE_EXEC_RC:-0}"\n',
         encoding="utf-8",
     )
@@ -81,7 +81,10 @@ def _run_guest_smoke(
 
 
 def _run_auth(
-    tmp_path: Path, *, codex_rc: str = "0", **flags: str
+    tmp_path: Path,
+    *,
+    codex_rc: str = "0",
+    **flags: str,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
     bindir = _fake_mise(tmp_path)
     _fake_docker(tmp_path)
@@ -93,11 +96,11 @@ def _run_auth(
         "FAKE_LOG": str(log),
         "FAKE_DOCKER_LOG": str(docker_log),
         "FAKE_CODEX_STATUS_RC": codex_rc,
-        # Never open a real browser from a unit test on macOS.
-        "usage_no_open": "true",
         "usage_project": "ray-manaloto/knowledge-base-v2",
         "usage_host": "pc",
     }
+    # Tests inject FAKE_* controls via monkeypatch.setenv.
+    env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
     env.update({f"usage_{k}": v for k, v in flags.items()})
     res = subprocess.run(
         [SHELL, str(AUTH)], env=env, capture_output=True, text=True, check=False
@@ -171,8 +174,11 @@ def test_guest_smoke_failure_reports_not_ready(tmp_path: Path) -> None:
         ({"project": "someone-else/repo"}, "--project takes"),
         ({"host": "-oProxyCommand=x"}, "--host takes"),
         ({"harness": "claude,bogus"}, "--harness takes"),
+        ({"harness": "claude\ntouch-pwned-marker"}, "--harness takes"),
         ({"timeout": "0"}, "--timeout takes"),
         ({"timeout": "1x"}, "--timeout takes"),
+        ({"timeout": "3601"}, "--timeout takes"),
+        ({"timeout": "99999999999999999999999999"}, "--timeout takes"),
     ],
 )
 def test_guest_smoke_bad_input_is_refused_before_any_call(
@@ -185,7 +191,8 @@ def test_guest_smoke_bad_input_is_refused_before_any_call(
 
 
 def test_auth_codex_flow_prints_url_and_passes(tmp_path: Path) -> None:
-    res, _calls, docker_calls = _run_auth(tmp_path, flow="codex")
+    # no_open: never open a real browser from a unit test on macOS.
+    res, _calls, docker_calls = _run_auth(tmp_path, flow="codex", no_open="true")
     assert res.returncode == 0, res.stderr
     assert "https://chatgpt.com/device" in res.stdout
     assert "codex login saved" in res.stdout
@@ -193,6 +200,17 @@ def test_auth_codex_flow_prints_url_and_passes(tmp_path: Path) -> None:
     status = next(i for i, c in enumerate(docker_calls) if "codex login status" in c)
     assert device < status
     assert any("proj-knowledge-base-v2" in c for c in docker_calls)
+    assert any(c.startswith("DOCKER_HOST=ssh://pc") for c in docker_calls)
+
+
+def test_auth_codex_flow_fails_when_guest_not_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_RUNNING", "false")
+    res, _calls, docker_calls = _run_auth(tmp_path, flow="codex", no_open="true")
+    assert res.returncode == 1
+    assert "not running" in res.stdout
+    assert not any("--device-auth" in c for c in docker_calls)
 
 
 def test_auth_codex_status_miss_starts_no_flow(tmp_path: Path) -> None:
@@ -205,7 +223,9 @@ def test_auth_codex_status_miss_starts_no_flow(tmp_path: Path) -> None:
 
 
 def test_auth_codex_flow_fails_when_status_still_missing(tmp_path: Path) -> None:
-    res, _calls, _docker_calls = _run_auth(tmp_path, flow="codex", codex_rc="1")
+    res, _calls, _docker_calls = _run_auth(
+        tmp_path, flow="codex", no_open="true", codex_rc="1"
+    )
     assert res.returncode == 1
     assert "codex login did not complete" in res.stdout
 
@@ -219,12 +239,20 @@ def test_auth_zcode_flow_delegates_with_project(tmp_path: Path) -> None:
     )
 
 
-def test_auth_zcode_flow_forwards_status_force_no_open(tmp_path: Path) -> None:
+def test_auth_zcode_flow_forwards_status_and_no_open(tmp_path: Path) -> None:
     res, calls, _docker_calls = _run_auth(
-        tmp_path, flow="zcode", status="true", force="true", no_open="true"
+        tmp_path, flow="zcode", status="true", no_open="true"
     )
     assert res.returncode == 0, res.stderr
-    assert "--status" in calls[0] and "--force" in calls[0] and "--no-open" in calls[0]
+    assert (
+        "--status" in calls[0] and "--no-open" in calls[0] and "--force" not in calls[0]
+    )
+
+
+def test_auth_zcode_flow_forwards_force_without_status(tmp_path: Path) -> None:
+    res, calls, _docker_calls = _run_auth(tmp_path, flow="zcode", force="true")
+    assert res.returncode == 0, res.stderr
+    assert "--force" in calls[0] and "--status" not in calls[0]
 
 
 def test_auth_claude_mcp_flow_logins_and_verifies(tmp_path: Path) -> None:
@@ -233,7 +261,10 @@ def test_auth_claude_mcp_flow_logins_and_verifies(tmp_path: Path) -> None:
     )
     assert res.returncode == 0, res.stderr
     assert any(
-        "claude mcp login plugin:coderabbit:coderabbit --no-browser" in c
+        "claude mcp login" in c
+        and "plugin:coderabbit:coderabbit" in c
+        and "--no-browser" in c
+        and "CLAUDE_CODE_OAUTH_TOKEN" in c
         for c in docker_calls
     )
     assert any("claude mcp list" in c for c in docker_calls)
@@ -245,6 +276,46 @@ def test_auth_graphify_flow_logins_and_verifies(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stderr
     assert any("opencode mcp auth graphify" in c for c in docker_calls)
     assert "graphify login stored" in res.stdout
+
+
+def test_auth_claude_mcp_needs_auth_row_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_MCP_NEEDS_AUTH", "1")
+    res, _calls, _docker_calls = _run_auth(
+        tmp_path,
+        flow="claude-mcp",
+        server="plugin:coderabbit:coderabbit",
+    )
+    assert res.returncode == 1
+    assert "did not complete" in res.stdout
+    assert "PASS" not in res.stdout
+
+
+def test_auth_claude_mcp_login_failure_still_verifies_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_FAIL", "mcp login")
+    res, _calls, docker_calls = _run_auth(
+        tmp_path,
+        flow="claude-mcp",
+        server="plugin:coderabbit:coderabbit",
+    )
+    assert res.returncode == 1
+    assert "did not complete (exit 3" in res.stdout
+    login_at = next(i for i, c in enumerate(docker_calls) if "mcp login" in c)
+    list_at = next(i for i, c in enumerate(docker_calls) if "mcp list" in c)
+    assert login_at < list_at
+
+
+def test_auth_graphify_needs_auth_row_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_GRAPHIFY_NEEDS_AUTH", "1")
+    res, _calls, _docker_calls = _run_auth(tmp_path, flow="opencode-graphify")
+    assert res.returncode == 1
+    assert "did not complete" in res.stdout
+    assert "PASS" not in res.stdout
 
 
 @pytest.mark.parametrize(
@@ -260,6 +331,12 @@ def test_auth_graphify_flow_logins_and_verifies(tmp_path: Path) -> None:
         ),
         ({"flow": "codex", "project": "ray-manaloto/dotfiles-v2"}, "--project takes"),
         ({"flow": "codex", "host": "-oProxyCommand=x"}, "--host takes"),
+        ({"flow": "codex", "force": "true"}, "--force applies only"),
+        (
+            {"flow": "claude-mcp", "server": "graphify", "no_open": "true"},
+            "--no-open applies only",
+        ),
+        ({"flow": "zcode", "status": "true", "force": "true"}, "mutually exclusive"),
     ],
 )
 def test_auth_bad_input_is_refused_before_any_call(
@@ -312,3 +389,15 @@ def test_zcode_login_bad_project_is_refused_before_any_call(
     assert res.returncode == 64
     assert message in res.stderr
     assert docker_calls == []
+
+
+def test_zcode_login_dotfiles_v2_spelling_keeps_all_targets(tmp_path: Path) -> None:
+    res, docker_calls = _run_zcode_login(
+        tmp_path,
+        project="ray-manaloto/dotfiles-v2",
+        target="mac",
+        status="true",
+    )
+    assert res.returncode == 0, res.stderr
+    assert any("container inspect" in c for c in docker_calls)
+    assert not any("proj-dotfiles-v2" in c for c in docker_calls)

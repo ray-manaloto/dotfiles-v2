@@ -29,11 +29,18 @@ if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
 	echo "container:guest-smoke: --host takes an SSH host alias" >&2
 	exit 64
 fi
-if [[ ! ${timeout} =~ ^[0-9]+$ || ${timeout} -eq 0 ]]; then
-	echo "container:guest-smoke: --timeout takes a positive number of seconds" >&2
+if [[ ! ${timeout} =~ ^[0-9]+$ || ${#timeout} -gt 4 || ${timeout} -eq 0 || ${timeout} -gt 3600 ]]; then
+	echo "container:guest-smoke: --timeout takes a positive number of seconds (at most 3600)" >&2
 	exit 64
 fi
+harness_joined=""
 if [[ -n ${harness} ]]; then
+	case "${harness}" in
+	*$'\n'* | *$'\r'*)
+		echo "container:guest-smoke: --harness takes a comma list without newlines" >&2
+		exit 64
+		;;
+	esac
 	IFS=',' read -r -a harness_items <<<"${harness}"
 	for item in "${harness_items[@]}"; do
 		case "${item}" in
@@ -44,13 +51,16 @@ if [[ -n ${harness} ]]; then
 			;;
 		esac
 	done
+	# Forward only the validated items, rejoined: the raw value never reaches the in-guest shell line.
+	joined="$(printf '%s,' "${harness_items[@]}")"
+	harness_joined="${joined%,}"
 fi
 
 guest="proj-${project#*/}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 smoke_cmd="mise -C /workspace run env:smoke --timeout ${timeout}"
-[[ -z ${harness} ]] || smoke_cmd+=" --harness ${harness}"
+[[ -z ${harness_joined} ]] || smoke_cmd+=" --harness ${harness_joined}"
 [[ ${usage_dry_run:-false} != true ]] || smoke_cmd+=" --dry-run"
 [[ ${usage_skill_check:-false} != true ]] || smoke_cmd+=" --skill-check"
 

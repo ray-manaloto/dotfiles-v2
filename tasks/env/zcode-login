@@ -18,22 +18,23 @@ project="${usage_project:-}"
 name="dotfiles-v2"
 if [[ -n ${project} ]]; then
 	# A project guest exists only on pc (D39), named proj-<repo> there; mac/vm keep the default guest.
+	# Both spellings of the default guest (bare or ray-manaloto/dotfiles-v2) keep every target.
 	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
-	if [[ ${project} == dotfiles-v2 ]]; then
+	if [[ ${project} == dotfiles-v2 || ${project} == ray-manaloto/dotfiles-v2 ]]; then
 		name="dotfiles-v2"
 	elif [[ ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ ]]; then
 		name="proj-${project#*/}"
+		case "${target}" in
+		pc | all) target="pc" ;;
+		*)
+			echo "env:zcode-login: --project guests run on pc only (got --target ${target})" >&2
+			exit 64
+			;;
+		esac
 	else
 		echo "env:zcode-login: --project takes ray-manaloto/<repo> (or dotfiles-v2), got '${usage_project}'" >&2
 		exit 64
 	fi
-	case "${target}" in
-	pc | all) target="pc" ;;
-	*)
-		echo "env:zcode-login: --project guests run on pc only (got --target ${target})" >&2
-		exit 64
-		;;
-	esac
 fi
 vm_name="dotfiles-v2-macos"
 fail_count=0

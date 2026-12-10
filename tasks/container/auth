@@ -58,10 +58,37 @@ if [[ ${status_only} == true && (${flow} == claude-mcp || ${flow} == opencode-gr
 	echo "container:auth: --status applies to --flow codex or zcode (MCP status: doctor:guest-mcp-auth)" >&2
 	exit 64
 fi
+if [[ ${force} == true && ${flow} != zcode ]]; then
+	echo "container:auth: --force applies only to --flow zcode" >&2
+	exit 64
+fi
+if [[ ${no_open} == true && ${flow} != zcode && ${flow} != codex ]]; then
+	echo "container:auth: --no-open applies only to --flow codex or zcode (the URL-opening flows)" >&2
+	exit 64
+fi
+if [[ ${status_only} == true && ${force} == true ]]; then
+	echo "container:auth: --status and --force are mutually exclusive" >&2
+	exit 64
+fi
 
 guest="proj-${project#*/}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export DOCKER_HOST="ssh://${host}"
+
+active_pid=""
+active_tmpdir=""
+cleanup() {
+	if [[ -n ${active_pid} ]]; then
+		kill "${active_pid}" >/dev/null 2>&1 || true
+		wait "${active_pid}" >/dev/null 2>&1 || true
+		active_pid=""
+	fi
+	if [[ -n ${active_tmpdir} && -d ${active_tmpdir} ]]; then
+		rm -rf -- "${active_tmpdir}"
+		active_tmpdir=""
+	fi
+}
+trap cleanup EXIT INT TERM
 
 guest_running() {
 	[[ "$(docker container inspect --format '{{.State.Running}}' "${guest}" 2>/dev/null || echo false)" == true ]]
@@ -98,10 +125,12 @@ codex_flow() {
 	printf 'AUTH  %s  starting codex device-auth in %s; approve at the printed URL/code...\n' "${flow}" "${guest}"
 	local tmpdir fifo line rc=0
 	tmpdir="$(mktemp -d)"
+	active_tmpdir="${tmpdir}"
 	fifo="${tmpdir}/out.fifo"
 	mkfifo "${fifo}"
 	docker exec "${guest}" /bin/bash -lc 'codex login --device-auth </dev/null' </dev/null >"${fifo}" 2>&1 &
 	pid=$!
+	active_pid="${pid}"
 	opened=0
 	while IFS= read -r line || [[ -n ${line} ]]; do
 		line="${line%$'\r'}"
@@ -109,7 +138,9 @@ codex_flow() {
 		open_first_url "${line}"
 	done <"${fifo}"
 	wait "${pid}" || rc=$?
+	active_pid=""
 	rm -rf -- "${tmpdir}"
+	active_tmpdir=""
 	if [[ ${rc} -ne 0 ]] || ! in_guest 'codex login status >/dev/null 2>&1'; then
 		printf 'FAIL  %s  codex login did not complete (exit %d)\n' "${guest}" "${rc}"
 		return 1
@@ -133,14 +164,19 @@ claude_mcp_flow() {
 	printf 'AUTH  %s  approve %s in the browser, then paste the redirect URL back at the prompt\n' "${flow}" "${server}"
 	local tty_args=(-i)
 	[[ ! -t 0 ]] || tty_args=(-it)
-	docker exec "${tty_args[@]}" "${guest}" /bin/bash -lc "claude mcp login ${server} --no-browser"
+	# Mirror doctor:guest-mcp-auth's sanctioned login form: native claude with the inference-only
+	# lease token stripped, so the OAuth login lands on the -claude volume as a full login.
+	local rc=0
+	docker exec "${tty_args[@]}" "${guest}" /bin/bash -lc "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \${HOME}/.local/bin/claude mcp login '${server}' --no-browser" || rc=$?
 	local mcp_list=""
 	mcp_list="$(in_guest 'claude mcp list' 2>/dev/null || true)"
-	if grep -Fq -- "${server}" <<<"${mcp_list}"; then
+	local row=""
+	row="$(grep -F -- "${server}" <<<"${mcp_list}" || true)"
+	if [[ ${rc} -eq 0 && ${row} == *"Connected"* && ${row} != *"Needs authentication"* ]]; then
 		printf 'PASS  %s  %s login stored on the %s-claude volume\n' "${guest}" "${server}" "${guest}"
 		return 0
 	fi
-	printf 'FAIL  %s  %s is not connected yet (doctor:guest-mcp-auth is the receipt)\n' "${guest}" "${server}"
+	printf 'FAIL  %s  %s login did not complete (exit %d; doctor:guest-mcp-auth is the receipt)\n' "${guest}" "${server}" "${rc}"
 	return 1
 }
 
@@ -150,14 +186,19 @@ graphify_flow() {
 		return 1
 	fi
 	printf 'AUTH  %s  approve graphify for opencode in %s (forward the pc callback if the URL is localhost)\n' "${flow}" "${guest}"
-	docker exec -i "${guest}" /bin/bash -lc 'opencode mcp auth graphify'
+	local rc=0
+	docker exec -i "${guest}" /bin/bash -lc 'opencode mcp auth graphify' || rc=$?
 	local mcp_list=""
 	mcp_list="$(in_guest 'opencode mcp list' 2>/dev/null || true)"
-	if grep -Fiq graphify <<<"${mcp_list}"; then
+	local row=""
+	row="$(grep -Fi graphify <<<"${mcp_list}" || true)"
+	if [[ ${rc} -eq 0 && -n ${row} ]] &&
+		grep -qiE '(^|[^[:alnum:]_])(connected|ok)([^[:alnum:]_]|$)|✓' <<<"${row}" &&
+		! grep -qiE 'needs[-_ ]auth|not[-_ ]connected|unauthenticated' <<<"${row}"; then
 		printf 'PASS  %s  graphify login stored for opencode\n' "${guest}"
 		return 0
 	fi
-	printf 'FAIL  %s  graphify is not listed for opencode yet\n' "${guest}"
+	printf 'FAIL  %s  graphify login did not complete (exit %d; opencode mcp list is the receipt)\n' "${guest}" "${rc}"
 	return 1
 }
 
