@@ -9,9 +9,10 @@ import runpy
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 from xml.etree import ElementTree
+
+import tomllib
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
@@ -77,7 +78,7 @@ def hidden_input_error(cwd: Path) -> str:
         for path in sorted(cwd.glob(pattern)):
             try:
                 data = tomllib.loads(path.read_text())
-            except OSError, tomllib.TOMLDecodeError:
+            except (OSError, tomllib.TOMLDecodeError):
                 return f"{path.name} cannot be read (fail closed)"
             if "doctor" in data or "tasks" in data:
                 return f"{path.name} defines doctor checks or tasks that can shadow committed ones"
