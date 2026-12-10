@@ -348,6 +348,16 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 fpath = uv_dir / required_file
                 if not fpath.is_file():
                     errors.append(f"Missing {fpath.relative_to(resolved_root)}")
+        elif any(
+            str(e.get("backend", "")).startswith("cargo:")
+            or str(e.get("backend", "")) == "core:rust"
+            for e in matching
+        ):
+            # cargo Git sources build in place and core:rust installs via
+            # rustup-init; mise records only version+options for both, with no
+            # per-platform downloads to pin. Version parity above still applies
+            # and mise-lock-fresh catches any drift from `mise lock`.
+            pass
         elif not (
             re.fullmatch(r"pypi:[\w.-]+/[\w.-]+#subdirectory=.+", tool_name)
             and re.fullmatch(r"[0-9a-f]{40}", want_ver or "")

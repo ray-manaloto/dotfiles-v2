@@ -53,6 +53,7 @@ path = ["/usr/lib/llvm-23/bin"]
 enable_backends = [
   "core",
   "aqua",
+  "cargo",
   "github",
   "http",
   "npm",

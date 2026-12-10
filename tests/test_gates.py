@@ -3588,6 +3588,44 @@ def test_mise_lock_integrity_accepts_commit_pinned_pypi_git_subdirectory(
         assert errors == []
 
 
+def test_mise_lock_integrity_accepts_cargo_and_core_rust_without_platforms(
+    monkeypatch, tmp_path
+) -> None:
+    """cargo: sources and core:rust lock version+options only (no per-platform downloads)."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    cargo_tool = "cargo:https://github.com/0xMassi/webclaw"
+    (mise_dir / "config.toml").write_text(
+        f'[tools]\n"{cargo_tool}" = {{ version = "tag:v0.7.7", crate = "webclaw-cli", features = ["browser"] }}\n'
+        'rust = { version = "1.100.1", profile = "minimal" }\n'
+        '[settings]\nlockfile_platforms = ["linux-x64", "macos-arm64"]\n',
+        encoding="utf-8",
+    )
+    lock = mise_dir / "mise.lock"
+    lock.write_text(
+        f'[[tools."{cargo_tool}"]]\nversion = "tag:v0.7.7"\nbackend = "{cargo_tool}"\n'
+        'specifiers = ["tag:v0.7.7"]\n'
+        f'[tools."{cargo_tool}".options]\ncrate = "webclaw-cli"\nfeatures = "browser"\n'
+        '[[tools.rust]]\nversion = "1.100.1"\nbackend = "core:rust"\n'
+        'specifiers = ["1.100.1"]\n[tools.rust.options]\nprofile = "minimal"\n',
+        encoding="utf-8",
+    )
+    lock.chmod(0o644)
+    assert doc_mod.check_mise_lock_integrity(tmp_path) == []
+    # Version parity still applies to the exempt backends.
+    lock.write_text(
+        lock.read_text(encoding="utf-8").replace(
+            'version = "tag:v0.7.7"', 'version = "tag:v0.7.6"', 1
+        ),
+        encoding="utf-8",
+    )
+    lock.chmod(0o644)
+    errors = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert any(f"version mismatch for {cargo_tool}" in e for e in errors), errors
+
+
 def test_config_hygiene_allows_backend_for_tools_not_in_registry(
     monkeypatch, tmp_path
 ) -> None:
