@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -147,6 +147,12 @@ CONFIG_CPP = (
     f'"apt:clang-23" = "{LLVM_OLD}"\n'
     '"apt:make" = "4.4.1-3"\n'
 )
+
+
+def _stamp(*, days: int = 0, hours: int = 0) -> str:
+    """A GitHub-style ISO-8601 UTC timestamp relative to now."""
+    moment = datetime.now(UTC) - timedelta(days=days, hours=hours)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _stanzas(pkgs: dict[str, list[str]]) -> str:
@@ -710,7 +716,10 @@ exit "${{CANARY_RC:-0}}"
         "CANARY_ISSUES",
         '[{"number": 724, "title": "CI health: snapshot.ubuntu.com canary failing (rolling tracking issue)"}]',
     )
-    failing = '[{"databaseId": 42, "status": "completed", "conclusion": "failure"}]'
+    failing = (
+        '[{"databaseId": 42, "status": "completed", "conclusion": "failure", '
+        f'"updatedAt": "{_stamp(hours=0)}"}}]'
+    )
     probes_failing = (
         '{"jobs": [{"name": "probe amd64", "conclusion": "failure"}, '
         '{"name": "probe arm64", "conclusion": "failure"}, '
@@ -721,11 +730,24 @@ exit "${{CANARY_RC:-0}}"
     assert snapshot_canary_failure(repo="o/r") == "#724"
     # Only scheduled production runs count: a manual red-case dispatch never does.
     assert "--event schedule" in log.read_text()
+    # A stopped canary keeps an old failure and an open issue: its verdict is stale.
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 41, "status": "completed", "conclusion": "failure", '
+        f'"updatedAt": "{_stamp(days=3)}"}}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"databaseId": 41, "status": "completed", "conclusion": "failure"}]',
+    )
+    assert snapshot_canary_failure(repo="o/r") is None  # no timestamp is stale too
     # The issue stays open through the first healthy rounds: a recovered canary stops
     # the exemption, and an in-flight run is skipped for the newest completed one.
     monkeypatch.setenv(
         "CANARY_RUNS",
-        '[{"databaseId": 43, "status": "completed", "conclusion": "success"}]',
+        '[{"databaseId": 43, "status": "completed", "conclusion": "success", '
+        f'"updatedAt": "{_stamp(hours=0)}"}}]',
     )
     assert snapshot_canary_failure(repo="o/r") is None
     # A failed run whose probes all passed is the alert job, not the canary.
@@ -739,14 +761,16 @@ exit "${{CANARY_RC:-0}}"
     monkeypatch.setenv(
         "CANARY_RUNS",
         '[{"databaseId": 44, "status": "in_progress", "conclusion": null}, '
-        '{"databaseId": 42, "status": "completed", "conclusion": "failure"}]',
+        f'{{"databaseId": 42, "status": "completed", "conclusion": "failure", "updatedAt": "{_stamp(hours=0)}"}}]',
     )
     monkeypatch.setenv("CANARY_JOBS", probes_failing)
     assert snapshot_canary_failure(repo="o/r") == "#724"
     monkeypatch.setenv("CANARY_RUNS", "[]")
     assert snapshot_canary_failure(repo="o/r") is None
     monkeypatch.setenv(
-        "CANARY_RUNS", '[{"status": "completed", "conclusion": "cancelled"}]'
+        "CANARY_RUNS",
+        '[{"databaseId": 45, "status": "completed", "conclusion": "cancelled", '
+        f'"updatedAt": "{_stamp(hours=0)}"}}]',
     )
     assert snapshot_canary_failure(repo="o/r") is None
     monkeypatch.setenv("CANARY_ISSUES", "[]")

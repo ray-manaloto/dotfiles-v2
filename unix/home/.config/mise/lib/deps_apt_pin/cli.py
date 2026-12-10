@@ -506,6 +506,22 @@ CANARY_TITLE = "CI health: snapshot.ubuntu.com canary failing"
 CANARY_REPO = "ray-manaloto/dotfiles-v2"
 CANARY_WORKFLOW = "snapshot-canary.yml"
 CANARY_BRANCH = "main"
+# The canary runs every 15 minutes; 2 hours (8 missed rounds) means it stopped, so an old
+# verdict proves nothing about the service now.
+CANARY_MAX_AGE = timedelta(hours=2)
+
+
+def _recent(value: object, *, now: datetime | None = None) -> bool:
+    """True when an ISO-8601 timestamp is set, parseable, and at most CANARY_MAX_AGE old."""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        return False
+    return (now or datetime.now(UTC)) - stamp <= CANARY_MAX_AGE
 
 
 def _gh_json(gh: str, args: list[str], timeout_s: float) -> object | None:
@@ -538,9 +554,10 @@ def snapshot_canary_failure(
     tasks/py/ci_snapshot_canary.py) while snapshot.ubuntu.com fails its probes, but it
     stays open through the first healthy rounds, so an open issue alone is not proof:
     the newest completed scheduled snapshot-canary run on the default branch is the
-    canary's live verdict, and its probe jobs (not the alert job, which can fail on an
-    issue update) decide. Manual red-case dispatches are excluded by `--event schedule`.
-    Exempt only on a failed probe; a recovered canary, any other conclusion, or an
+    canary's live verdict, it must be at most CANARY_MAX_AGE old (the workflow runs every
+    15 minutes), and its probe jobs (not the alert job, which can fail on an issue update)
+    decide. Manual red-case dispatches are excluded by `--event schedule`. Exempt only on
+    a recent failed probe; a recovered canary, a stopped one, any other conclusion, or an
     unreadable state (no gh, no auth, no network) is None, so the age guard stays strict.
     """
     gh = shutil.which("gh")
@@ -593,7 +610,7 @@ def snapshot_canary_failure(
             "--limit",
             "5",
             "--json",
-            "databaseId,status,conclusion",
+            "databaseId,status,conclusion,updatedAt",
         ],
         timeout_s,
     )
@@ -608,6 +625,8 @@ def snapshot_canary_failure(
             break
     if newest is None or newest["conclusion"] != "failure":
         return None  # no verdict yet, recovered, or another conclusion: no exemption
+    if not _recent(newest.get("updatedAt")):
+        return None  # the canary stopped running: its old failure proves nothing now
     view = _gh_json(
         gh,
         [

@@ -102,7 +102,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   MagicDNS name, which resolves on a host shell but not inside a Docker build network
   namespace;
   [`tasks/lib/apt-cache.sh`](../../tasks/lib/apt-cache.sh) probes the address and never
-  passes an unreachable cache),
+  passes an unreachable cache; `apt-sources.sh` probes it again inside the build and
+  keeps the snapshot base when the builder cannot reach it),
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.
@@ -201,15 +202,16 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
   `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
   While the rolling `ci-health-canary` issue (such as #724) is open and the
-  newest completed scheduled `snapshot-canary` run on `main` concluded
-  `failure` with a failed `probe` job (read with `gh`), the
+  newest completed scheduled `snapshot-canary` run on `main` is at most 2 hours
+  old (the workflow runs every 15 minutes) and concluded `failure` with a
+  failed `probe` job (read with `gh`), the
   `--max-snapshot-age` guard only warns and records the exemption in the
   snapshot note: snapshot.ubuntu.com does not expire the pin, the pin cannot
   move while the service is down, and the deadline is this check, not the
   snapshot. The threshold itself does not change. A recovered canary (the
-  issue can stay open through the first healthy rounds), a manual red-case
-  dispatch, an alert-only failure, any other conclusion, or an unreadable
-  canary state keeps the failure (fail closed).
+  issue can stay open through the first healthy rounds), a stopped canary
+  (stale run), a manual red-case dispatch, an alert-only failure, any other
+  conclusion, or an unreadable canary state keeps the failure (fail closed).
 - **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
   (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
   and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an

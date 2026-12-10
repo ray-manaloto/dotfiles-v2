@@ -9,7 +9,8 @@
 #   mirror    file:<mirror>/ubuntu/<id>/: the digest-pinned OCI apt mirror bind-mounted at <mirror>
 #             (verbatim signed InRelease, its indexes and every pinned .deb; no network at all)
 #   cache     http://HTTPS///snapshot.ubuntu.com/ubuntu/<id>/ through apt-cacher-ultra
-#             (DOTFILES_APT_CACHE set, the pc build path)
+#             (DOTFILES_APT_CACHE set and reachable from the build, the pc build path; an
+#             unreachable cache keeps the snapshot base below)
 #   snapshot  https://snapshot.ubuntu.com/ubuntu/<id>/ (no mirror mounted: forks, no package access)
 # It never falls back to an unpinned archive. apt still verifies the InRelease signature against the
 # Ubuntu archive keyring and every index and .deb checksum, whatever the base.
@@ -21,8 +22,40 @@
 #
 # Usage: apt-sources.sh <apt-snapshot.conf> <mirror dir>   select a source; prints the mode
 #        apt-sources.sh --final <apt-snapshot.conf>          the image's runtime source (snapshot)
+#        apt-sources.sh --probe-cache <url>                  exit 0 iff the apt cache answers there
 # Exit: 0 ok, 1 refused (message on stderr), 2 usage error.
 set -euo pipefail
+
+# probe_cache <url>: can this network open the cache's TCP port? The cache URL is http://host:port,
+# and this runs inside the build, so a cache the task host reaches but the builder does not is
+# caught here (the health probe on the host cannot see the builder's network).
+probe_cache() {
+	local hp="${1#*://}" host port
+	hp="${hp%%/*}"
+	host="${hp%:*}"
+	port="${hp##*:}"
+	host="${host#[}"
+	host="${host%]}"
+	[[ -n ${host} && ${port} =~ ^[0-9]+$ ]] || return 1
+	if command -v timeout >/dev/null 2>&1; then
+		timeout 3 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
+	else
+		bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
+	fi
+}
+
+if [ "${1:-}" = "--probe-cache" ]; then
+	if [ "$#" -ne 2 ]; then
+		echo "usage: apt-sources.sh --probe-cache <url>" >&2
+		exit 2
+	fi
+	if probe_cache "$2"; then
+		echo "apt-sources: apt cache $2 answers" >&2
+		exit 0
+	fi
+	echo "apt-sources: apt cache $2 is unreachable" >&2
+	exit 1
+fi
 
 final=0
 if [ "${1:-}" = "--final" ]; then
@@ -76,8 +109,12 @@ else
 		echo "apt-sources: ${mirror} is not empty but has no .dotfiles-apt-mirror marker; refusing an unknown apt mirror" >&2
 		exit 1
 	elif [ -n "${DOTFILES_APT_CACHE:-}" ]; then
-		mode=cache
-		base="http://HTTPS///snapshot.ubuntu.com/ubuntu/${pin}/"
+		if probe_cache "${DOTFILES_APT_CACHE}"; then
+			mode=cache
+			base="http://HTTPS///snapshot.ubuntu.com/ubuntu/${pin}/"
+		else
+			echo "apt-sources: apt cache ${DOTFILES_APT_CACHE} is unreachable from the build network; using the pinned snapshot" >&2
+		fi
 	fi
 fi
 
