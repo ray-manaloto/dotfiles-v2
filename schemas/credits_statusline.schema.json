@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/credits_statusline.schema.json",
+  "title": "CreditsStatuslineResult",
+  "description": "Response DTO of the cache-only credits renderer (`tasks/py/credits_statusline.py --json`, docs/credits-statusline.md). `segments` are the rendered statusline strings (already width-fitted); `sources` echoes the cache rows verbatim (same shape as CreditsSourceRow in schemas/credits_cache.schema.json); `age_seconds` is the cache age at render time; `stale` is true when any row is stale or the cache is older than 15 minutes; `error` is present only when the cache was unavailable (segments/sources empty).",
+  "$ref": "#/$defs/CreditsStatuslineResult",
+  "$defs": {
+    "CreditsSourceKind": {
+      "type": "string",
+      "description": "How the value was obtained: local ledger fold, bounded CLI probe, harness usage cache file, or a browser-only balance carried forward from a previous read.",
+      "enum": ["ledger", "cli", "cache", "browser-carried"]
+    },
+    "CreditsSourceRow": {
+      "type": "object",
+      "description": "One credit source mirrored from the credits cache (schemas/credits_cache.schema.json). `value` is null exactly when the probe failed (`error` set); `cap` is the standing cap in the same unit when one exists.",
+      "additionalProperties": false,
+      "required": ["id", "kind", "label", "value", "unit", "stale", "read_at"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable machine id, e.g. api-openai, anthropic-balance, colab, claude-weekly.",
+          "minLength": 1
+        },
+        "kind": { "$ref": "#/$defs/CreditsSourceKind" },
+        "label": {
+          "type": "string",
+          "description": "Short human label for statuslines, e.g. openai, colab.",
+          "minLength": 1
+        },
+        "value": {
+          "type": ["number", "null"],
+          "description": "Observed value in `unit` (spend committed, balance, percentage used, or compute units). Null on probe failure."
+        },
+        "cap": {
+          "type": ["number", "null"],
+          "description": "Standing cap in the same unit, or null when no cap applies.",
+          "default": null
+        },
+        "unit": {
+          "type": "string",
+          "description": "Display unit: USD, CCU, %, budgets.",
+          "minLength": 1
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "True when the value was not freshly read (carried-forward browser-only balance)."
+        },
+        "read_at": {
+          "type": "string",
+          "description": "When this source was read (ISO 8601). Preserved across carry-forwards.",
+          "minLength": 1
+        },
+        "error": {
+          "type": ["string", "null"],
+          "description": "Truncated one-line probe failure, or null when the read succeeded. Never contains secrets.",
+          "minLength": 1,
+          "default": null
+        }
+      }
+    },
+    "CreditsStatuslineResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["segments", "sources", "generated_at", "age_seconds", "stale"],
+      "properties": {
+        "segments": {
+          "type": "array",
+          "description": "Rendered statusline segments in display order, already width-fitted.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "sources": {
+          "type": "array",
+          "description": "Cache rows echoed verbatim, in display order.",
+          "items": { "$ref": "#/$defs/CreditsSourceRow" }
+        },
+        "generated_at": {
+          "type": ["string", "null"],
+          "description": "Cache generation stamp (YYYYmmddTHHMMSS.NNNNNNNNN±HHMM), or null when the cache is unavailable or carries no parseable stamp.",
+          "pattern": "^[0-9]{8}T[0-9]{6}\\.[0-9]{9}(?:Z|[+-][0-9]{4})$"
+        },
+        "age_seconds": {
+          "type": ["integer", "null"],
+          "description": "Cache age in seconds at render time, or null when no generation stamp is available."
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "True when any source row is stale, the cache is older than 15 minutes, or the cache was unavailable."
+        },
+        "error": {
+          "type": ["string", "null"],
+          "description": "Present only when the cache was unavailable (`cache-unavailable`); empty segments/sources then hold.",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

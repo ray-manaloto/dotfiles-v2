@@ -1,0 +1,15 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "AI Credits (statusline cache)",
+      "command": "tab.new",
+      "args": {
+        "name": "AI Credits",
+        "mod": "credits-stats"
+      },
+      "words": "credits balance api spend colab modal billing cache statusline"
+    }
+  ]
+}

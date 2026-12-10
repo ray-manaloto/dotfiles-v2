@@ -1,0 +1,69 @@
+{
+  "segments": [
+    "openai $37/$50",
+    "~anthropic-bal $122.36",
+    "colab 1,800CCU",
+    "modal !",
+    "claude-wk 40%"
+  ],
+  "sources": [
+    {
+      "id": "api-openai",
+      "kind": "ledger",
+      "label": "openai",
+      "value": 37.0,
+      "cap": 50.0,
+      "unit": "USD",
+      "stale": false,
+      "read_at": "2026-12-08T00:00:00Z",
+      "error": null
+    },
+    {
+      "id": "anthropic-balance",
+      "kind": "browser-carried",
+      "label": "anthropic-bal",
+      "value": 122.36,
+      "cap": null,
+      "unit": "USD",
+      "stale": true,
+      "read_at": "2026-11-27T23:22:41.055Z",
+      "error": null
+    },
+    {
+      "id": "colab",
+      "kind": "cli",
+      "label": "colab",
+      "value": 1800.0,
+      "cap": null,
+      "unit": "CCU",
+      "stale": false,
+      "read_at": "2026-12-08T00:00:00Z",
+      "error": null
+    },
+    {
+      "id": "modal",
+      "kind": "cli",
+      "label": "modal",
+      "value": null,
+      "cap": null,
+      "unit": "USD",
+      "stale": false,
+      "read_at": "2026-12-08T00:00:00Z",
+      "error": "modal: token missing"
+    },
+    {
+      "id": "claude-seven_day",
+      "kind": "cache",
+      "label": "claude-wk",
+      "value": 40.0,
+      "cap": 100.0,
+      "unit": "%",
+      "stale": false,
+      "read_at": "2026-12-08T00:00:00Z",
+      "error": null
+    }
+  ],
+  "generated_at": "20231114T161320.000000000-0600",
+  "age_seconds": 3600,
+  "stale": true
+}

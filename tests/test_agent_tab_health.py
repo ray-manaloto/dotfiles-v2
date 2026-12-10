@@ -20,6 +20,13 @@ from tasks_py_loader import load_module  # noqa: E402
 from fleet import tab_health  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _pin_xdg_cache(monkeypatch, tmp_path: Path) -> None:
+    # tab_health honours XDG_CACHE_HOME (statusline.sh does too); pin it to
+    # the tmp home so an ambient value cannot leak the real cache dir in.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / ".cache"))
+
+
 def _quota(windows: dict[str, list[dict]]) -> dict:
     return {
         "readings": [

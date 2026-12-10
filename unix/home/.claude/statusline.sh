@@ -2,7 +2,7 @@
 # Claude Code statusline — reads ONLY the JSON payload on stdin, plus one git call.
 # No plugin, no network, no credentials, no background processes. Its one side
 # effect: subscription rate limits are cached (atomically, at most once a minute
-# unless they change) in ~/.cache/claude-usage.json for `mise doctor project`
+# unless they change) in ${XDG_CACHE_HOME:-~/.cache}/claude-usage.json for `mise doctor project`
 # (agent-tab-health) and the shepherd. Only the four rate-limit numbers and the
 # write time are stored; nothing else from the payload.
 #
@@ -354,11 +354,20 @@ add "$tail_seg"
 
 printf '%s\n' "$out"
 
+# AI-credits segment on a second line (docs/credits-statusline.md): the
+# deployed renderer reads only the 0600 credits cache the 10-minute
+# pitchfork collector writes, so this stays a fast local file read. No
+# cache or helper renders nothing; stdin was already consumed above.
+if [[ -x ${HOME}/.local/bin/credits-statusline ]]; then
+	_credits=$("${HOME}/.local/bin/credits-statusline" --width "${COLUMNS:-120}" </dev/null 2>/dev/null) &&
+		[[ -n $_credits ]] && printf '%s\n' "$_credits"
+fi
+
 # Cache the subscription windows for agent-tab-health. Skip when the payload has
 # none (API-key sessions, or before the first response) so a good file survives.
 # Builtins only, except one mv when the values change or the file is a minute old.
 # Runs last, after git, so umask 077 (owner-only file) affects nothing else.
-usage_file="${HOME}/.cache/claude-usage.json"
+usage_file="${XDG_CACHE_HOME:-${HOME}/.cache}/claude-usage.json"
 if [[ -n ${usage_win:-} && ${now_s:-} =~ ^[0-9]+$ && ${now_ns:-} =~ ^[0-9]+$ ]]; then
 	_prev=""
 	[[ -r $usage_file ]] && IFS= read -r _prev <"$usage_file"

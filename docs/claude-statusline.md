@@ -9,6 +9,8 @@ the same Claude Code status line and a host-specific concurrent subagent cap fro
 - `~/.claude/statusline.sh` (the `statusLine` command, owned by `assets/claude/settings-common.json`)
   draws the Claude row: repo, branch, model, context, rate limits, cost. It also keeps the
   rate-limit cache that `agent-tab-health` reads (`tests/test_statusline_usage.py`).
+  A second line appends the AI-credits segments from the cache-only renderer
+  (`~/.local/bin/credits-statusline`; see `docs/credits-statusline.md`).
 - The `where-line` Claude Code mod (`unix/home/.local/share/claude-mods/where-line`, deployed by
   the `claude-mods` dotfile group and loaded through `CLAUDE_CODE_PLUGIN_DIRS`) hooks the
   `StatusLine` render site and adds a powerline row under that output:
