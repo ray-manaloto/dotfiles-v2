@@ -9,8 +9,8 @@ Everything that can be checked is checked BEFORE the merge: local `HEAD == --sha
 the learn inputs (pure-local, so they surface before any network gate), the PR head, the required
 checks and mergeability (a short bounded re-read while GitHub says UNKNOWN), unaddressed bot
 comments, and the OpenAI review disposition for the exact sha. In `--dry-run` a learn, bot-comment
-or OpenAI refusal becomes a warning and the run carries on past it, so one dry run lists each of
-those blockers instead of stopping at the first. A retry after a partial run
+or OpenAI refusal becomes a warning and the run carries on past it, so one dry run can surface all
+three kinds of blocker together instead of one at a time. A retry after a partial run
 is safe: the merge is skipped when already merged and the
 review is not recorded twice for the same `(plan_key, plan_sha256)`.
 
@@ -1010,8 +1010,8 @@ def finish(args) -> int:
     # run it here, before any network gate, so a bad --reason/--plan-error-ref
     # surfaces immediately instead of after a bot/OpenAI cycle. In --dry-run
     # soft_fail turns each refusal into a warning and the run carries on, so
-    # one dry run lists each of those blockers (learn, bot comments, OpenAI
-    # verdict) instead of stopping at the first.
+    # one dry run can surface a learn, bot-comment and OpenAI refusal together
+    # instead of one bot/OpenAI cycle at a time.
     if errors and not proposals and len(args.plan_error_ref) == 0:
         soft_fail(
             args,
