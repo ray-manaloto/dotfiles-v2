@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#MISE description="Build EGM reprioritization briefs from live state; --run executes the critics headless"
+#USAGE flag "--run" help="Run the critics headless with opencode run and write reviews/reprioritize-<UTCts>.md"
+#USAGE flag "--critics <choice>" help="Which critics to build: both, design or readiness" {
+#USAGE   choices "both" "design" "readiness"
+#USAGE }
+#USAGE flag "--plan-id <id>" help="Plan id for task_plan.md and the reviews directory (default: PLAN_ID)"
+#USAGE flag "--repo <path>" help="Repository root (default: the caller's directory)"
+#USAGE flag "--egm-rev <rev>" help="Override the installed EGM revision stamped into harness_rev"
+#USAGE flag "--timeout-sec <s>" help="Wall-clock limit per headless critic"
+#USAGE flag "--no-anchor" help="Skip the ready:table --deep mission anchor probe"
+#USAGE flag "--json" help="Emit the brief or run payload as JSON"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+venv_py="${root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "sweep:reprioritize: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=()
+if (($# > 0)); then
+	args=("$@")
+else
+	[[ ${usage_run:-false} == true ]] && args+=(--run)
+	[[ -n ${usage_critics:-} ]] && args+=(--critics "${usage_critics}")
+	[[ -n ${usage_plan_id:-} ]] && args+=(--plan-id "${usage_plan_id}")
+	[[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
+	[[ -n ${usage_egm_rev:-} ]] && args+=(--egm-rev "${usage_egm_rev}")
+	[[ -n ${usage_timeout_sec:-} ]] && args+=(--timeout-sec "${usage_timeout_sec}")
+	[[ ${usage_no_anchor:-false} == true ]] && args+=(--no-anchor)
+	[[ ${usage_json:-false} == true ]] && args+=(--json)
+fi
+exec "${venv_py}" -I -B "${root}/tasks/py/sweep_reprioritize.py" ${args[@]+"${args[@]}"}

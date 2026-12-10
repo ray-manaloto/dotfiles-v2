@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#MISE description="Validate sweep reports: required sections, D-ids, placeholders and reprioritize stamps"
+#USAGE flag "--plan-id <id>" help="Plan id (default: PLAN_ID)"
+#USAGE flag "--families <list>" help="Comma list of families or report files to validate (python, python.md, python/runtime); default: reports/requested.txt"
+#USAGE flag "--repo <path>" help="Repository root (default: the caller's directory)"
+#USAGE flag "--json" help="Emit the SweepCheckResponse JSON"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+venv_py="${root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+if [[ ! -x ${venv_py} ]]; then
+	echo "sweep:check: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=()
+if (($# > 0)); then
+	args=("$@")
+else
+	[[ -n ${usage_plan_id:-} ]] && args+=(--plan-id "${usage_plan_id}")
+	[[ -n ${usage_families:-} ]] && args+=(--families "${usage_families}")
+	[[ -n ${usage_repo:-} ]] && args+=(--repo "${usage_repo}")
+	[[ ${usage_json:-false} == true ]] && args+=(--json)
+fi
+exec "${venv_py}" -I -B "${root}/tasks/py/sweep_check.py" ${args[@]+"${args[@]}"}
