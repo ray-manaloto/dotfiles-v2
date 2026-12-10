@@ -16,16 +16,19 @@ set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
 case "$*" in
 "service status")
-	if [[ ${SERVICE_DOWN:-0} == 1 ]]; then exit 1; fi
+	if [[ ${SERVER_DOWN:-0} == 1 ]]; then exit 1; fi
 	printf 'http://127.0.0.1:1\\n'
 	;;
 "api get /api/session/active")
-	if [[ ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
+	if [[ ${SERVER_DOWN:-0} == 1 || ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
+	if [[ ${ACTIVE_GARBAGE:-0} == 1 ]]; then printf 'not json\\n'; exit 0; fi
 	cat "${FIXTURE}/active.json"
 	;;
 "api get /api/info")
 	if [[ -f ${FIXTURE}/restarted ]]; then
 		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
+	elif [[ ${SERVER_DOWN:-0} == 1 ]]; then
+		exit 1
 	else
 		printf '{"pid": %s}\\n' "${PID_BEFORE:-100}"
 	fi
@@ -80,8 +83,9 @@ def prepare(
     pid_after: str = "200",
     ps_eww: str = "",
     fnox_check_rc: int = 0,
-    service_down: bool = False,
+    server_down: bool = False,
     active_fail: bool = False,
+    active_garbage: bool = False,
     restart_fail: bool = False,
     verify_timeout: str = "2",
 ) -> tuple[Path, Path]:
@@ -110,8 +114,9 @@ def prepare(
     monkeypatch.setenv("PID_AFTER", pid_after)
     monkeypatch.setenv("PS_EWW", ps_eww)
     monkeypatch.setenv("FNOX_CHECK_RC", str(fnox_check_rc))
-    monkeypatch.setenv("SERVICE_DOWN", "1" if service_down else "0")
+    monkeypatch.setenv("SERVER_DOWN", "1" if server_down else "0")
     monkeypatch.setenv("ACTIVE_FAIL", "1" if active_fail else "0")
+    monkeypatch.setenv("ACTIVE_GARBAGE", "1" if active_garbage else "0")
     monkeypatch.setenv("RESTART_FAIL", "1" if restart_fail else "0")
     monkeypatch.setenv("OPENCODE_PAID_VERIFY_TIMEOUT", verify_timeout)
     return home, calls
@@ -178,6 +183,14 @@ def test_running_session_refuses(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
+def test_busy_session_refuses(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, active={"ses_1": {"type": "busy"}})
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 2
+    assert "refusing to restart: 1 active OpenCode session(s)" in proc.stderr
+    assert not ledger_path(home).exists()
+
+
 def test_unreadable_active_sessions_refuses(tmp_path, monkeypatch):
     home, calls = prepare(tmp_path, monkeypatch, active_fail=True)
     proc = run_task({"restart": "true", "yes": "true"})
@@ -187,9 +200,17 @@ def test_unreadable_active_sessions_refuses(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
+def test_malformed_active_sessions_refuses(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, active_garbage=True)
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert not ledger_path(home).exists()
+
+
 def test_no_running_server_proceeds(tmp_path, monkeypatch):
     prepare(
-        tmp_path, monkeypatch, service_down=True, ps_eww="MUSE_API_KEY=x", pid_before=0
+        tmp_path, monkeypatch, server_down=True, ps_eww="MUSE_API_KEY=x", pid_before=0
     )
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 0, proc.stderr

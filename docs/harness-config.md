@@ -72,9 +72,9 @@ idle), confirms (unless `--yes`), restarts the background service with
 (presence via `ps eww`, never printed). A restart injects env-mode secrets only: `fnox exec` cannot
 deliver the proxy-rule provider keys, so those need the background service itself supervised under
 `fnox proxy run` (pitchfork/launchd). Every attempted restart appends one JSON object to
-`~/.local/state/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`, `profile`, `env_mode`,
-`pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`, `restart-failed`,
-`info-unavailable`, `pid-unchanged` or `muse-key-missing`).
+`${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
+`profile`, `env_mode`, `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
+`restart-failed`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`).
 
 ## What the check accepts
 

@@ -26,24 +26,24 @@ info_pid() {
 	"${opencode_bin}" api get /api/info 2>/dev/null | jq -r '.pid // empty' 2>/dev/null || true
 }
 
-# The URL of the running background server, empty when it is not running.
-service_url() {
-	"${opencode_bin}" service status 2>/dev/null || true
-}
-
 # Refuse unless this positively confirms no running session. A server that
-# answers badly is not proof of idleness; only "no server" is.
+# answers badly is not proof of idleness: only a server answering nothing at
+# all counts as not running.
 active_sessions() {
-	local json count
-	if [[ -z "$(service_url)" ]]; then
-		printf '0\n'
+	local json count status
+	if json="$("${opencode_bin}" api get /api/session/active 2>/dev/null)"; then
+		# Count everything that is not explicitly idle: an unknown status is busy.
+		count="$(printf '%s' "${json}" |
+			jq -er '(.data // {}) | to_entries | map(select(.value.type != "idle")) | length' 2>/dev/null)" || return 1
+		[[ ${count} =~ ^[0-9]+$ ]] || return 1
+		printf '%s\n' "${count}"
 		return 0
 	fi
-	json="$("${opencode_bin}" api get /api/session/active 2>/dev/null)" || return 1
-	count="$(printf '%s' "${json}" |
-		jq -er '(.data // {}) | to_entries | map(select(.value.type == null or .value.type == "running")) | length' 2>/dev/null)" || return 1
-	[[ ${count} =~ ^[0-9]+$ ]] || return 1
-	printf '%s\n' "${count}"
+	status="$("${opencode_bin}" service status 2>/dev/null || true)"
+	if [[ -n ${status} ]] || "${opencode_bin}" api get /api/info >/dev/null 2>&1; then
+		return 1
+	fi
+	printf '0\n'
 }
 
 # Wait for /api/info to answer with a pid different from the pre-restart one.
