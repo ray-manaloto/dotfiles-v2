@@ -1,0 +1,53 @@
+name: CodeQL
+
+on:
+  pull_request:
+    branches:
+      - main
+      - wt/**
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Only PR runs supersede each other: a push, the weekly schedule and a dispatch keep their analysis.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write  # upload the CodeQL analysis to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        # Shell scripts are not a CodeQL language; python, javascript-typescript
+        # and actions cover every supported source in this repository.
+        language: [actions, javascript-typescript, python]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+          trap-caching: false
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
