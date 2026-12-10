@@ -333,7 +333,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
   }
-  // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
   // D141: ephemeral savant agent file, skill, wrapper and sync entries stay aligned.
   ["savant-agent"] = new Step {
     glob =
@@ -347,6 +346,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py savant-agent"
   }
+  // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
   ["env-policy-language"] = new Step {
     glob =
       List(

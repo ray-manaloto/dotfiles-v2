@@ -2206,16 +2206,22 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             "(not synced yet or daemon stale); permission resolution unprobed"
         )
         return errors, warnings, msg
-    resolved = {
-        (p.get("action"), p.get("effect"))
-        for p in (savant.get("permissions") or [])
-        if isinstance(p, dict)
-    }
+    # Last match wins for a broad (`*`/`**`) resource: a later broad allow
+    # overrides an earlier narrow deny, so check the effective broad rule
+    # per action, not mere presence of any deny (Stage 1 F9 on d57bcb04).
+    perms = [p for p in (savant.get("permissions") or []) if isinstance(p, dict)]
     for action in ("edit", "shell", "subagent"):
-        if (action, "deny") not in resolved:
+        effective: object = None
+        for perm in perms:
+            if perm.get("action") == action and str(perm.get("resource")) in (
+                "*",
+                "**",
+            ):
+                effective = perm.get("effect")
+        if effective != "deny":
             errors.append(
-                f"{label}: daemon-resolved savant agent lacks {action} deny "
-                f"(resolved permissions: {sorted(str(r) for r in resolved)})"
+                f"{label}: daemon-resolved savant agent lacks an effective "
+                f"broad {action} deny (effective: {effective!r})"
             )
     if errors:
         return errors, warnings, ""
