@@ -58,6 +58,19 @@ attempted provider's error, not proof that every provider is out of quota: check
 providers' cooldown causes before adding or rotating a key, and do not pin a provider to dodge it.
 The session's remembered provider is not config, and a restart clears it.
 
+### OpenCode paid launches
+
+`mise run opencode:paid [--restart] [--yes] [--dry-run] [--profile <name>]` is the launch path for the
+paid `opencode-paid` fnox profile (`unix/home/.config/mise/tasks/opencode/paid`). It always runs
+`fnox check --all --strict` first and never prints values. Without `--restart` it execs
+`fnox ... proxy run -- opencode --standalone` for the foreground TUI. With `--restart` it refuses while
+`opencode api get /api/session/active` reports running sessions, confirms (unless `--yes`), restarts the
+background service with `fnox exec -- opencode service restart` (no `--standalone`), and verifies that
+`/api/info` answers with a new pid carrying `MUSE_API_KEY` (presence via `ps eww`, never printed). Each
+attempted restart appends one JSON object to
+`~/.local/state/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`, `profile`, `pid_before`,
+`pid_after`, `muse_key`, `info_ok`, `result`).
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:

@@ -1,0 +1,230 @@
+"""Drive the opencode:paid task with stub fnox/opencode/ps: never restarts a real server."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TASK = ROOT / "unix/home/.config/mise/tasks/opencode/paid"
+
+OPENCODE_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
+case "$*" in
+"api get /api/session/active") cat "${FIXTURE}/active.json" ;;
+"api get /api/info")
+	if [[ -f ${FIXTURE}/restarted ]]; then
+		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
+	else
+		printf '{"pid": %s}\\n' "${PID_BEFORE:-100}"
+	fi
+	;;
+"service restart") touch "${FIXTURE}/restarted" ;;
+*)
+	printf 'unexpected opencode args: %s\\n' "$*" >&2
+	exit 1
+	;;
+esac
+"""
+
+FNOX_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >>"${CALLS}/fnox.calls"
+sub="${7:-}"
+case "${sub}" in
+check) exit "${FNOX_CHECK_RC:-0}" ;;
+exec)
+	shift 7
+	if [[ ${1:-} == -- ]]; then shift; fi
+	exec "$@"
+	;;
+proxy)
+	shift 7
+	if [[ ${1:-} == run ]]; then shift; fi
+	if [[ ${1:-} == -- ]]; then shift; fi
+	exec "$@"
+	;;
+*)
+	printf 'unexpected fnox args: %s\\n' "$*" >&2
+	exit 1
+	;;
+esac
+"""
+
+PS_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"${CALLS}/ps.calls"
+printf '%s\\n' "${PS_EWW:-}"
+"""
+
+
+def prepare(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    active: dict | None = None,
+    pid_before: int = 100,
+    pid_after: str = "200",
+    ps_eww: str = "",
+    fnox_check_rc: int = 0,
+) -> tuple[Path, Path]:
+    home = Path(os.environ["HOME"])
+    (home / ".config" / "fnox").mkdir(parents=True, exist_ok=True)
+    (home / ".config" / "fnox" / "opencode-paid.toml").write_text("# fixture\n")
+    opencode = home / ".opencode" / "bin" / "opencode"
+    opencode.parent.mkdir(parents=True)
+    opencode.write_text(OPENCODE_STUB)
+    opencode.chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("fnox", FNOX_STUB), ("ps", PS_STUB)):
+        stub = bin_dir / name
+        stub.write_text(body)
+        stub.chmod(0o755)
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    (fixture / "active.json").write_text(json.dumps({"data": active or {}}))
+    calls = tmp_path / "calls"
+    calls.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CALLS", str(calls))
+    monkeypatch.setenv("FIXTURE", str(fixture))
+    monkeypatch.setenv("PID_BEFORE", str(pid_before))
+    monkeypatch.setenv("PID_AFTER", pid_after)
+    monkeypatch.setenv("PS_EWW", ps_eww)
+    monkeypatch.setenv("FNOX_CHECK_RC", str(fnox_check_rc))
+    return home, calls
+
+
+def ledger_path(home: Path) -> Path:
+    return (
+        home / ".local" / "state" / "dotfiles-v2" / "opencode-launch" / "launches.jsonl"
+    )
+
+
+def last_ledger(home: Path) -> dict:
+    lines = ledger_path(home).read_text().splitlines()
+    assert len(lines) == 1
+    return json.loads(lines[0])
+
+
+def run_task(usage: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.update({f"usage_{key}": value for key, value in usage.items()})
+    return subprocess.run(
+        ["bash", str(TASK)], capture_output=True, text=True, env=env, timeout=60
+    )
+
+
+def test_restart_success_records_ledger(tmp_path, monkeypatch):
+    home, calls = prepare(
+        tmp_path, monkeypatch, ps_eww="opencode 200 ... MUSE_API_KEY=not-a-real-secret"
+    )
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+    # Presence is checked, never printed.
+    assert "not-a-real-secret" not in proc.stdout + proc.stderr
+    fnox_calls = (calls / "fnox.calls").read_text().splitlines()
+    assert len(fnox_calls) == 2
+    assert "-P opencode-paid --no-defaults check --all --strict" in fnox_calls[0]
+    assert fnox_calls[1].endswith(
+        f"exec -- {home}/.opencode/bin/opencode service restart"
+    )
+    assert "--standalone" not in "\n".join(fnox_calls)
+    assert (calls / "ps.calls").read_text().strip() == "eww -p 200"
+    entry = last_ledger(home)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", entry["ts"])
+    assert entry == {
+        "ts": entry["ts"],
+        "action": "restart",
+        "profile": "opencode-paid",
+        "pid_before": "100",
+        "pid_after": "200",
+        "muse_key": True,
+        "info_ok": True,
+        "result": "ok",
+    }
+
+
+def test_running_session_refuses(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch, active={"ses_1": {"type": "running"}})
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 2
+    assert "refusing to restart: 1 active OpenCode session(s)" in proc.stderr
+    assert "exec" not in (calls / "fnox.calls").read_text()
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_idle_session_does_not_block(tmp_path, monkeypatch):
+    prepare(
+        tmp_path,
+        monkeypatch,
+        active={"ses_1": {"type": "idle"}},
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_fnox_check_failure_stops_before_restart(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch, fnox_check_rc=1)
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 1
+    assert "fnox check failed for profile opencode-paid" in proc.stderr
+    assert "exec" not in (calls / "fnox.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_restart_without_muse_key_fails_and_records(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, ps_eww="opencode 200 ...")
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 1
+    assert "did not inherit MUSE_API_KEY" in proc.stderr
+    entry = last_ledger(home)
+    assert entry["muse_key"] is False
+    assert entry["info_ok"] is True
+    assert entry["result"] == "muse-key-missing"
+
+
+def test_unchanged_pid_fails_and_records(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, pid_after="100", ps_eww="MUSE_API_KEY=x")
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 1
+    assert "did not produce a new server pid" in proc.stderr
+    assert last_ledger(home)["result"] == "pid-unchanged"
+
+
+def test_unreachable_info_fails_and_records(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, pid_after="")
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 1
+    assert "no answer from /api/info" in proc.stderr
+    entry = last_ledger(home)
+    assert entry["info_ok"] is False
+    assert entry["result"] == "info-unavailable"
+
+
+def test_restart_dry_run_prints_exec_without_standalone(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch)
+    proc = run_task({"restart": "true", "dry_run": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "exec --" in proc.stdout
+    assert "service restart" in proc.stdout
+    assert "--standalone" not in proc.stdout
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_tui_dry_run_prints_proxy_run_with_standalone(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch)
+    proc = run_task({"dry_run": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "proxy run --" in proc.stdout
+    assert "--standalone" in proc.stdout
+    assert "exec --" not in proc.stdout
+    assert (calls / "fnox.calls").read_text().count("check --all --strict") == 1
+    assert not ledger_path(home).exists()

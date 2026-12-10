@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+#MISE description="Launch OpenCode under the fnox opencode-paid profile, or restart its background service with a drain check, post-restart verification and a ledger entry"
+#USAGE flag "--restart" help="Restart the background service instead of opening the TUI"
+#USAGE flag "--yes" help="Skip the restart confirmation prompt"
+#USAGE flag "--dry-run" help="Validate and print the planned command without running it"
+#USAGE flag "--profile <name>" default="opencode-paid" help="fnox profile"
+set -euo pipefail
+
+cfg="${HOME}/.config/fnox/opencode-paid.toml"
+profile="${usage_profile:-opencode-paid}"
+opencode_bin="${HOME}/.opencode/bin/opencode"
+state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/opencode-launch"
+ledger="${state_dir}/launches.jsonl"
+fnox_cmd=(fnox --non-interactive -c "${cfg}" -P "${profile}" --no-defaults)
+
+die() {
+	printf 'opencode:paid: %s\n' "$1" >&2
+	exit "${2:-1}"
+}
+
+[[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
+
+info_pid() {
+	"${opencode_bin}" api get /api/info 2>/dev/null | jq -r '.pid // empty' 2>/dev/null || true
+}
+
+active_sessions() {
+	local count
+	count="$("${opencode_bin}" api get /api/session/active 2>/dev/null |
+		jq -r '(.data // {}) | to_entries | map(select(.value.type == null or .value.type == "running")) | length' 2>/dev/null || true)"
+	[[ ${count} =~ ^[0-9]+$ ]] || count=0
+	printf '%s\n' "${count}"
+}
+
+# 1. Validate: the profile config and every provider secret resolve. --strict turns warnings into
+# errors. fnox never prints values (same primitive as `mise run secret:doctor`).
+"${fnox_cmd[@]}" check --all --strict ||
+	die "fnox check failed for profile ${profile} (no values printed; see mise run secret:doctor)"
+
+if [[ ${usage_restart:-false} != true ]]; then
+	launch_cmd=("${fnox_cmd[@]}" proxy run -- "${opencode_bin}" --standalone)
+	if [[ ${usage_dry_run:-false} == true ]]; then
+		printf '%q ' "${launch_cmd[@]}"
+		printf '\n'
+		exit 0
+	fi
+	exec "${launch_cmd[@]}"
+fi
+
+# 2. Drain: refuse while the server reports running sessions; a restart ends them.
+active="$(active_sessions)"
+if ((active > 0)); then
+	die "refusing to restart: ${active} active OpenCode session(s); wait for them to finish (opencode api get /api/session/active)" 2
+fi
+
+# 3. Restart under `fnox exec` (env-only): the detached daemon must not inherit a proxy that dies
+# with this short-lived client. No --standalone: the service is the background server.
+restart_cmd=("${fnox_cmd[@]}" exec -- "${opencode_bin}" service restart)
+if [[ ${usage_dry_run:-false} == true ]]; then
+	printf '%q ' "${restart_cmd[@]}"
+	printf '\n'
+	exit 0
+fi
+
+before="$(info_pid)"
+if [[ ${usage_yes:-false} != true ]]; then
+	answer=""
+	read -r -p "Restarting the OpenCode service ends live sessions (pid ${before:-none}). Continue? [y/N] " answer || answer=""
+	case "${answer}" in
+	y | Y) ;;
+	*) die "restart cancelled" 1 ;;
+	esac
+fi
+
+"${restart_cmd[@]}"
+
+# 4. Verify the new server: /api/info answers with a new pid that carries MUSE_API_KEY. Presence
+# only: the ps output is never printed.
+after="$(info_pid)"
+info_ok=false
+[[ -n ${after} ]] && info_ok=true
+muse_key=false
+if [[ -n ${after} ]]; then
+	ps_out="$(ps eww -p "${after}" 2>/dev/null || true)"
+	case "${ps_out}" in
+	*MUSE_API_KEY=*) muse_key=true ;;
+	esac
+fi
+
+record() {
+	local result="$1"
+	mkdir -p "${state_dir}"
+	jq -cn \
+		--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		--arg action restart \
+		--arg profile "${profile}" \
+		--arg before "${before:-}" \
+		--arg after "${after:-}" \
+		--argjson muse_key "${muse_key}" \
+		--argjson info_ok "${info_ok}" \
+		--arg result "${result}" \
+		'{ts: $ts, action: $action, profile: $profile, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
+		>>"${ledger}"
+}
+
+# 5. Ledger: append-only JSONL, one object per attempted restart (timestamp, pid, profile,
+# verification results).
+if [[ ${info_ok} != true ]]; then
+	record info-unavailable
+	die "no answer from /api/info after restart (pid before=${before:-none})"
+fi
+if [[ ${after} == "${before:-}" ]]; then
+	record pid-unchanged
+	die "restart did not produce a new server pid (before=${before} after=${after})"
+fi
+if [[ ${muse_key} != true ]]; then
+	record muse-key-missing
+	die "server pid ${after} did not inherit MUSE_API_KEY; check the fnox ${profile} profile"
+fi
+record ok
+printf 'opencode:paid: restarted pid %s -> %s (MUSE_API_KEY present, /api/info ok)\n' "${before:-none}" "${after}"
