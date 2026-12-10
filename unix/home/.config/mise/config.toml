@@ -289,6 +289,7 @@ exclude = ["*"]
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
+"~/.config/opencode/agents/agent-watcher.md" = { source = "assets/opencode/agents/agent-watcher.md", mode = "copy", permissions = "0600" }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
 "~/.config/starship.toml" = { main_checkout = true }
 "~/.config/zsh/.zshenv" = { source = "~/.zshenv", main_checkout = true, depends = [
