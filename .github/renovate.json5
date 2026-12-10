@@ -303,7 +303,7 @@
       automerge: false,
     },
     {
-      description: "ollama is pinned in three places (config.pc.toml, tasks/hub/up ollama_ver, lib/pc_hub/config.py OLLAMA_VERSION) and Renovate bumps only the first, so its PR fails the pin-parity test: keep it out of the all-non-major group and never automerge it; bump the other two sites by hand on its branch.",
+      description: "ollama is pinned in config.pc.toml (the pc mise pin); the pc Hub installer and service constants moved to ray-manaloto/pc-hub. Keep it out of the all-non-major group and never automerge it; relock mise.pc.lock on its branch.",
       matchDepNames: ["ollama"],
       groupName: null,
       automerge: false,

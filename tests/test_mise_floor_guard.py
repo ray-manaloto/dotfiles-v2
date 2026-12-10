@@ -15,21 +15,18 @@ SCRIPTS = [
     ("tasks/pc/sync", "pc:up"),
     ("tasks/vm/sync", "vm:up"),
     ("tasks/container/sync", "container:up"),
-    ("tasks/hub/up", "pc:up"),
 ]
 # The shipped invocation line per script: the config path read and the remedy named.
 CALLS = {
     "tasks/pc/sync": 'mise_floor_guard /usr/local/bin/mise "$checkout/unix/home/.config/mise/config.toml" pc:up',
     "tasks/vm/sync": 'mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up',
     "tasks/container/sync": 'mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4"',
-    "tasks/hub/up": 'mise_floor_guard mise "${REMOTE_HOME}/.config/mise/config.toml" pc:up',
 }
 # The first guest mise use that the guard must precede.
 FIRST_MISE = {
     "tasks/pc/sync": 'target="$checkout/',
     "tasks/vm/sync": 'if [[ -e "${HOME}/.config/mise"',
     "tasks/container/sync": 'MISE_LOCKED=1 /bin/bash -c "$3"',
-    "tasks/hub/up": 'MISE_YES=1 mise -C "${REMOTE_HOME}" install',
 }
 BLOCK = re.compile(r"# mise-floor-guard:begin\n(.*?)# mise-floor-guard:end", re.S)
 

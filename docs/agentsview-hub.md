@@ -5,6 +5,12 @@ before changing `hub:mac-pull-key`, `hub:up --mac-ssh`, `hub:vector` or the
 `agentsview-mac-pull` row of `hub:status`. Facts are for the pinned AgentsView
 v0.50.0; links point at that tag.
 
+> The pc Hub stack tasks (`hub:up`, `hub:down`, `hub:status`, `hub:doctor`,
+> `hub:telemetry`, `hub:alerts`, `hub:backup`, `hub:vector`, `hub:agent-up`,
+> `hub:agentsview-offload`) live in `ray-manaloto/pc-hub`; run them from that
+> checkout. `hub:mac-pull-key`, `hub:embed` and `hub:sync-clients` remain in
+> dotfiles-v2.
+
 Upstream sources: [configuration.md][cfg], [semantic-search.md][ss],
 [semantic-search-internals.md][ssi].
 
