@@ -39,6 +39,9 @@ _POLICY_CANDIDATE_RE = re.compile(r"^\s+Candidate:\s+(\S+)\s*$")
 _DOCKER_TIMEOUT_S = 180
 _HTTP_TIMEOUT_S = 30
 _HEALTHZ_TIMEOUT_S = 2.0
+# The pc apt cache tailnet address (tasks/lib/apt-cache.sh owns the shell copy): the SSH alias
+# can resolve to a MagicDNS name another host does not resolve, while this address answers.
+_PC_APT_CACHE_FALLBACK = "http://100.123.126.7:3142"
 
 
 class AptPinResolveError(RuntimeError):
@@ -94,40 +97,42 @@ def probe_apt_cache_url(
     *,
     timeout_s: float = _HEALTHZ_TIMEOUT_S,
 ) -> str | None:
-    """Return `http://<resolved-host>:3142` when `acu-trial` `/healthz` responds HTTP 200, else `None`."""
-    if not shutil.which("ssh"):
-        return None
-    try:
-        out = subprocess.check_output(
-            ["ssh", "-G", host_alias],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            timeout=3,
-        )
-    except OSError, subprocess.SubprocessError:
-        return None
+    """The healthy `acu-trial` apt cache URL: the resolved host first, else the pc tailnet address.
 
-    hostname = ""
-    for line in out.splitlines():
-        if line.startswith("hostname "):
-            hostname = line.split(None, 1)[1].strip()
-            break
-    if not hostname:
-        return None
+    The SSH alias can resolve to a MagicDNS name another host does not resolve (the Mac
+    today), while the tailnet address answers. Only a URL whose `/healthz` responds is
+    returned, never an unreachable cache. tasks/lib/apt-cache.sh owns the shell copy.
+    """
+    candidates: list[str] = []
+    if shutil.which("ssh"):
+        try:
+            out = subprocess.check_output(
+                ["ssh", "-G", host_alias],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except OSError, subprocess.SubprocessError:
+            out = ""
+        for line in out.splitlines():
+            if line.startswith("hostname "):
+                candidates.append(f"http://{line.split(None, 1)[1].strip()}:3142")
+                break
+    candidates.append(_PC_APT_CACHE_FALLBACK)
 
-    healthz_url = f"http://{hostname}:3142/healthz"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    req = urllib.request.Request(
-        healthz_url,
-        headers={"User-Agent": "dotfiles-v2-deps-apt-pin/1.0"},
-    )
-    try:
-        with opener.open(req, timeout=timeout_s) as resp:
-            if 200 <= getattr(resp, "status", 200) < 400:
-                return f"http://{hostname}:3142"
-    except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
-        return None
+    for url in candidates:
+        req = urllib.request.Request(
+            f"{url}/healthz",
+            headers={"User-Agent": "dotfiles-v2-deps-apt-pin/1.0"},
+        )
+        try:
+            with opener.open(req, timeout=timeout_s) as resp:
+                if 200 <= getattr(resp, "status", 200) < 400:
+                    return url
+        except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
+            continue
     return None
 
 

@@ -95,6 +95,9 @@ PIN_SOURCES = (
     ("tasks/pc/up", re.compile(r"^PACKSLIP_(VER|MISE_PIN)=")),
 )
 HERE = Path(__file__).resolve()
+# The pc apt cache fallback endpoint (tasks/lib/apt-cache.sh owns the shell copy): the SSH
+# alias can resolve to a MagicDNS name another host does not resolve, while this address answers.
+PC_APT_CACHE_FALLBACK = "http://100.123.126.7:3142"
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
@@ -610,15 +613,32 @@ def image_matches(
             return False
         ssh_config = probe(["ssh", "-G", "pc"])
         hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
-        if not hostname:
-            return False
-        cache = f"http://{hostname[1]}:3142"
-        available = probe(
-            ["curl", "-fsS", "--noproxy", "*", "--max-time", "2", cache + "/healthz"]
-        )
-        expected = (
-            {"build-arg:DOTFILES_APT_CACHE": cache} if available is not None else {}
-        )
+        # Same order as tasks/lib/apt-cache.sh: the resolved name, then the pc tailnet address.
+        # Only a healthy cache is expected, so container:up's build args match this record.
+        cache = None
+        for candidate in (
+            f"http://{hostname[1]}:3142" if hostname else None,
+            PC_APT_CACHE_FALLBACK,
+        ):
+            if candidate is None:
+                continue
+            if (
+                probe(
+                    [
+                        "curl",
+                        "-fsS",
+                        "--noproxy",
+                        "*",
+                        "--max-time",
+                        "2",
+                        candidate + "/healthz",
+                    ]
+                )
+                is not None
+            ):
+                cache = candidate
+                break
+        expected = {"build-arg:DOTFILES_APT_CACHE": cache} if cache is not None else {}
         recipe = git(root, "show", f"{sha}:{dockerfile}")
         build_args = {k: v for k, v in args.items() if k.startswith("build-arg:")}
         # G26: container:up passes the recipe's own digest-pinned apt mirror, or `scratch` when the

@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
@@ -404,6 +405,39 @@ def parse_packages(
     return found
 
 
+def _file_url_path(url: str) -> Path:
+    """The local path a `file:` URL names (the --indexes vectors and an extracted mirror)."""
+    return Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+
+
+def _index_path(
+    base: str, suite: str, comp: str, arch: str, sums: dict[str, tuple[str, int]]
+) -> str | None:
+    """The Packages index to read, or None when the release file lists none.
+
+    A `file:` base (the OCI apt mirror extracted to a tree) may hold only some of the
+    compressions its verbatim InRelease lists: the mirror stores what the snapshot served
+    (for example Packages.gz), while the InRelease lists every name it published, Packages.xz
+    first. So for `file:` a listed name that is absent on disk falls through to the next one
+    instead of fetching a path the tree does not have.
+    """
+    listed = [
+        f"{comp}/binary-{arch}/{name}"
+        for name in PACKAGES_FILES
+        if f"{comp}/binary-{arch}/{name}" in sums
+    ]
+    if not listed or not base.startswith("file:"):
+        return listed[0] if listed else None
+    for path in listed:
+        if _file_url_path(f"{base}dists/{suite}/{path}").is_file():
+            return path
+    msg = (
+        f"{base}dists/{suite}/{comp}/binary-{arch}: the mirror holds none of the listed "
+        f"Packages indexes ({', '.join(listed)}); refused"
+    )
+    raise AptPinIndexError(msg)
+
+
 def read_index(
     src: Source,
     wanted: Collection[str] | None = None,
@@ -427,14 +461,7 @@ def read_index(
             index.date = max(index.date or date, date)
             for comp in src.components:
                 for arch in ARCHES:
-                    path = next(
-                        (
-                            f"{comp}/binary-{arch}/{n}"
-                            for n in PACKAGES_FILES
-                            if f"{comp}/binary-{arch}/{n}" in sums
-                        ),
-                        None,
-                    )
+                    path = _index_path(src.base, suite, comp, arch, sums)
                     if path is None:
                         msg = f"{url}: no {comp}/binary-{arch} Packages index listed"
                         raise AptPinIndexError(msg)

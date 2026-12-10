@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -354,11 +356,34 @@ def run_apt_pin(
         if max_snapshot_age is not None:
             stale = _stale_snapshot(outcome.snapshot, max_snapshot_age)
             if stale is not None:
-                outcome.errors.append(
-                    AptPinErrorEntry(
-                        code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=stale
+                message, exemptable = stale
+                canary = snapshot_canary_failure() if exemptable else None
+                if canary is None:
+                    outcome.errors.append(
+                        AptPinErrorEntry(
+                            code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=message
+                        )
                     )
-                )
+                else:
+                    # The snapshot does not expire and apt-bump cannot move it while the
+                    # service is down, so the deadline is our own check: warn, do not fail.
+                    note = (
+                        f"{message}; exempt while the snapshot canary ({canary}) is "
+                        "failing: the snapshot does not expire"
+                    )
+                    logger.warning(
+                        "apt_snapshot_age_exempt", canary=canary, detail=message
+                    )
+                    if outcome.snapshot is not None:
+                        outcome.snapshot = outcome.snapshot.model_copy(
+                            update={
+                                "note": (
+                                    f"{outcome.snapshot.note}; {note}"
+                                    if outcome.snapshot.note
+                                    else note
+                                )
+                            }
+                        )
         return _build_response(
             repo_root=resolved_root,
             base_image=base_image,
@@ -476,23 +501,94 @@ def run_apt_pin(
     )
 
 
-def _stale_snapshot(snapshot: AptPinSnapshot | None, max_days: int) -> str | None:
-    """A snapshot pin freezes Ubuntu security fixes; report a missing, unreadable or too-old one."""
+CANARY_LABEL = "ci-health-canary"
+CANARY_TITLE = "CI health: snapshot.ubuntu.com canary failing"
+CANARY_REPO = "ray-manaloto/dotfiles-v2"
+
+
+def snapshot_canary_failure(
+    *, repo: str | None = None, timeout_s: float = 15.0
+) -> str | None:
+    """The open snapshot-canary tracking issue (`#N`) while the canary is failing, else None.
+
+    The snapshot-canary workflow keeps one rolling issue open (label and title as in
+    tasks/py/ci_snapshot_canary.py) while snapshot.ubuntu.com fails its probes. Any read
+    failure (no gh, no auth, no network) is None, so the age guard stays strict.
+    """
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    target = repo or os.environ.get("GITHUB_REPOSITORY") or CANARY_REPO
+    try:
+        done = subprocess.run(
+            [
+                gh,
+                "issue",
+                "list",
+                "--repo",
+                target,
+                "--label",
+                CANARY_LABEL,
+                "--state",
+                "open",
+                "--json",
+                "number,title",
+                "--limit",
+                "10",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout_s,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if done.returncode != 0:
+        return None
+    try:
+        issues = orjson.loads(done.stdout or "[]")
+    except orjson.JSONDecodeError:
+        return None
+    for issue in issues if isinstance(issues, list) else []:
+        if not isinstance(issue, dict):
+            continue
+        number = issue.get("number")
+        if str(issue.get("title", "")).startswith(CANARY_TITLE) and isinstance(
+            number, int
+        ):
+            return f"#{number}"
+    return None
+
+
+def _stale_snapshot(
+    snapshot: AptPinSnapshot | None, max_days: int
+) -> tuple[str, bool] | None:
+    """A snapshot pin problem, and whether a failing snapshot canary can exempt it.
+
+    A snapshot pin freezes Ubuntu security fixes, so an old one is an error; but while
+    snapshot.ubuntu.com itself is failing, the pin cannot move and the snapshot does not
+    expire, so only the age message is exemptable (a missing or malformed pin never is).
+    """
     if snapshot is None or snapshot.current is None:
-        return "APT::Snapshot is missing or unreadable, so its age cannot be judged"
+        return (
+            "APT::Snapshot is missing or unreadable, so its age cannot be judged",
+            False,
+        )
     try:
         stamp = datetime.strptime(snapshot.current, "%Y%m%dT%H%M%SZ").replace(
             tzinfo=UTC
         )
     except ValueError:
-        return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp"
+        return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp", False
     elapsed = datetime.now(UTC) - stamp
     age = f"{elapsed.days} days {elapsed.seconds // 3600} hours"
     if elapsed <= timedelta(days=max_days):
         return None
     return (
         f"APT::Snapshot {snapshot.current} is {age} old (> {max_days}); "
-        "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
+        "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it",
+        True,
     )
 
 

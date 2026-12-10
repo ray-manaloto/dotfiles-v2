@@ -52,6 +52,8 @@ fi
 # Throwaway guests run with the production development guest flags (D46).
 # shellcheck source=tasks/lib/guest-run-flags.sh
 source "${root}/tasks/lib/guest-run-flags.sh"
+# shellcheck source=tasks/lib/apt-cache.sh
+source "${root}/tasks/lib/apt-cache.sh"
 
 if [[ -n ${shipkit_dir} && ! -d ${shipkit_dir} ]]; then
 	echo "cpp:cert: --shipkit dir not found: ${shipkit_dir}" >&2
@@ -80,12 +82,8 @@ tar_xattr_flags=()
 [[ "$(uname -s)" == "Darwin" ]] && tar_xattr_flags=(--no-xattrs)
 
 resolve_apt_cache_url() {
-	local pc_host
-	pc_host="$(ssh -G "${host}" 2>/dev/null | awk '/^hostname / {print $2; exit}')"
-	[[ -n ${pc_host} ]] || return 0
-	if curl -fsS --noproxy '*' --max-time 2 "http://${pc_host}:3142/healthz" >/dev/null 2>&1; then
-		printf 'http://%s:3142' "${pc_host}"
-	fi
+	# The cache is optional and is never used unreachable (tasks/lib/apt-cache.sh probes /healthz).
+	pc_apt_cache_url "${host}"
 }
 
 run_shipkit_in_container() {

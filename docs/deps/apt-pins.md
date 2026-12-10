@@ -77,7 +77,11 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
-  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors).
+  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors, or an
+  extracted OCI mirror for `--check`). For a `file:` base it falls through the
+  `Packages` names its `InRelease` lists (`.xz` first) to the first one the tree
+  actually holds: the mirror keeps what the snapshot served (`Packages.gz`), not
+  every compression the `InRelease` names.
   `--resolver container` keeps the older path (`apt-cache policy` inside
   throwaway `-e container=docker` containers); it never moves the snapshot.
 - **`APT::Snapshot` is the single source of truth**: the snapshot ID lives only in
@@ -89,7 +93,11 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   read the new pins from. It never moves backwards, and a partial or llvm-only run
   never moves it. `--check` judges Ubuntu pins against the snapshot that serves
   them and reports `unavailable` when a pinned version is not in it
-  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`,
+  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`
+  (`http://100.123.126.7:3142`, the pc cache: the `pc` alias's MagicDNS name does not
+  resolve from every host, so
+  [`tasks/lib/apt-cache.sh`](../../tasks/lib/apt-cache.sh) probes the alias and falls
+  back to that address, and never uses an unreachable cache),
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.
@@ -187,6 +195,12 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
   after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
   `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
+  While the snapshot canary is failing (an open `ci-health-canary` tracking issue
+  such as #724, read with `gh`), the `--max-snapshot-age` guard only warns and
+  records the exemption in the snapshot note: snapshot.ubuntu.com does not expire
+  the pin, the pin cannot move while the service is down, and the deadline is this
+  check, not the snapshot. The threshold itself does not change, and an
+  unreadable canary state keeps the failure (fail closed).
 - **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
   (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
   and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an
@@ -205,5 +219,5 @@ mise run deps:apt-pin --check              # exit non-zero on drift or non-exact
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
-mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache
+mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass the pc apt cache
 ```
