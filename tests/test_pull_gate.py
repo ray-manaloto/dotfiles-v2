@@ -10,7 +10,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PULL_GATE = REPO_ROOT / "unix/home/.config/mise/assets/agentsview/pull-gate.sh"
 
-# AgentsView 0.49.1 internal/sshremote: probeScript, serveScript and installScript, sent as `sh -c '<script>'`.
+# AgentsView 0.50.0 internal/sshremote: probeScript, serveScript and installScript, sent as `sh -c '<script>'`.
 _AV_BIN = "$HOME/.cache/agentsview/bin"
 _AV_MISSING = 'echo "agentsview is no longer installed on the remote" >&2; exit 69'
 _AV_CASE = (
@@ -87,7 +87,7 @@ def gate_home(tmp_path: Path) -> Path:
     bin_dir.mkdir()
     stub = bin_dir / "agentsview"
     stub.write_text(
-        '#!/bin/sh\nif [ "$1" = version ]; then echo "agentsview v0.49.1"; exit 0; fi\n'
+        '#!/bin/sh\nif [ "$1" = version ]; then echo "agentsview v0.50.0"; exit 0; fi\n'
         'echo "STUB $*"\n',
         encoding="utf-8",
     )
@@ -105,7 +105,7 @@ def test_pull_gate_allows_exactly_the_agentsview_sync_commands(gate_home: Path) 
     assert "os=" in probe.stdout
     assert "arch=" in probe.stdout
     assert "path STUB remote-sync probe" in probe.stdout
-    for op in ("targets", "manifest", "archive"):
+    for op in ("targets", "manifest", "archive", "origin-metadata"):
         served = _gate(_av_serve(op, None), home=gate_home)
         assert served.returncode == 0, served.stderr
         assert served.stdout.strip() == f"STUB remote-sync serve --op {op}"

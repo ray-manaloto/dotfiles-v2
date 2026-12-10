@@ -750,7 +750,7 @@
       "kind": "plugin",
       "harnesses": ["opencode"],
       "decision": "keep",
-      "reason": "Local general picker TUI plugin (thin renderer over packages/opencode-picker); no MCP server or external package.",
+      "reason": "Local general picker TUI plugin (thin renderer over @ray-manaloto/opencode-picker, package source in ray-manaloto/opencode-utils); no MCP server or external package.",
       "replacement": null
     }
   ]

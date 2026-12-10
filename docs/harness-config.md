@@ -31,6 +31,42 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
 
+OpenCode plugins are declared in opencode.json's v2 `plugins` array (for example
+`graphify-opencode@1.1.1`) and mirrored in `assets/reviewer-plugins.json`;
+opencode installs the npm package at first session start. The Graphify MCP the
+plugin adds signs in per host or guest with `opencode mcp auth graphify` (an
+owner browser step, like the Claude guest MCP logins). On the full Mac-host
+path the `reviewer-plugins` doctor check also probes `opencode plugin list`, so
+a declared-but-not-loaded plugin fails instead of passing on the JSON string
+alone; guests and CI keep the declaration check.
+
+OpenCode web search is declared in `opencode.json` as `websearch.provider = "random"`, the only
+multi-provider mode (<https://opencode.ai/docs/websearch>): OpenCode keeps a randomly selected
+provider until it fails, then switches to another available provider, while a provider pinned by
+id never fails over. A provider is available only when its key is in OpenCode's environment
+(`EXA_API_KEY`, `FIRECRAWL_API_KEY`, `PARALLEL_API_KEY`, `TAVILY_API_KEY`, `TINYFISH_API_KEY`;
+TinyFish's is optional), and no key is committed here.
+
+Key delivery is not wired yet: `shared.toml` declares Exa and Firecrawl with `env = false`, no
+proxy rule covers a websearch provider from the paid profile, and the other three names appear
+nowhere. Until the keys reach OpenCode (Doppler names plus fnox proxy rules per provider domain),
+`random` has little to rotate across. Limits
+(<https://opencode.ai/docs/websearch#limits>): a rate-limited provider waits `Retry-After`
+(60 s default), a used-up quota or provider error waits 15 minutes, and when every provider is
+cooling down the search fails immediately with the last provider's error. An HTTP 402 is the last
+attempted provider's error, not proof that every provider is out of quota: check the other
+providers' cooldown causes before adding or rotating a key, and do not pin a provider to dodge it.
+The session's remembered provider is not config, and a restart clears it.
+
+OpenCode's Meta provider (`providers.meta`) uses the native v2 provider shape
+(<https://opencode.ai/docs/providers#custom>): `package =
+@opencode/ai/providers/openai-compatible/responses`, `env = ["MUSE_API_KEY"]`, and
+`settings.baseURL = "https://api.meta.ai/v1"` with `settings.apiKey = "{env:MUSE_API_KEY}"`.
+Each model (`muse-spark-1.3`, `muse-wonder-1.0`) declares native `capabilities` (input/output
+media, reasoning) and `settings` (`reasoningEffort`, `reasoningSummary`, `include`) instead of
+the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently drops under
+`providers`. The key value comes from OpenCode's environment (Doppler-managed), never from the file.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:

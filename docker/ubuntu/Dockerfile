@@ -5,7 +5,7 @@
 # snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
 ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261201T192657Z@sha256:47ee2346dda62ac222ac55b231436cecf79b265c0365d66205f7dffe895049d6
 
-FROM ghcr.io/jdx/mise:2026.12.2@sha256:a10cf4151d6a109c4a13279bc05b5008c0b507966bd15c8997ce37bf96649d79 AS mise
+FROM ghcr.io/jdx/mise:2026.12.6@sha256:69dd5e24afd791466468353c293028f47ec9e6cf198f27924285c539db8d01ee AS mise
 
 # hadolint ignore=DL3006
 FROM ${APT_MIRROR_IMAGE} AS apt-mirror
@@ -205,7 +205,8 @@ RUN --mount=type=bind,from=apt-mirror,target=/mirror \
 USER 1000:1000
 
 # Phase 1b reads only these files: the container/linux config layers, the locks, the two
-# `postinstall` hook tasks (bootstrap:skills, host:harden-bins), `bootstrap:*` and what they source.
+# `postinstall` hook tasks (bootstrap:skills, host:harden-bins), `bootstrap:*`, the
+# `container:phase1b` task that runs them, and what they source.
 # Keep this list narrow so a merge that touches nothing here does not rebuild the image
 # (tests/test_dockerfile_phase1b_inputs.py guards it). `unix/home/.config/mise/` stays out on purpose.
 COPY --chown=1000:1000 unix/home/.config/mise/config.toml unix/home/.config/mise/config.container.toml unix/home/.config/mise/config.linux.toml unix/home/.config/mise/miserc.toml unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.container.lock /tmp/phase1b/
@@ -214,18 +215,18 @@ COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh 
 COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/host/harden-bins /tmp/phase1b/tasks/host/harden-bins
+COPY --chown=1000:1000 unix/home/.config/mise/tasks/container/phase1b /tmp/phase1b/tasks/container/phase1b
 
-# UV_LINK_MODE=copy: the uv cache mount and /opt/mise installs are different filesystems, so uv cannot hardlink.
+# The lock chmod must precede mise (it reads the locks before any task can run); the rest of
+# Phase 1b is the container:phase1b mise task (#719). MISE_AUTO_INSTALL=0 keeps the outer run
+# from installing unlocked, outside the task's locked retry-wrapped install.
 RUN --mount=type=cache,id=mise-downloads-${TARGETARCH},target=/opt/mise/cache,uid=1000,gid=1000 \
     --mount=type=cache,id=uv-cache-${TARGETARCH},target=/home/dev/.cache/uv,uid=1000,gid=1000 \
     chmod 0644 /tmp/phase1b/mise*.lock \
     && find /tmp/phase1b/locks -type f -exec chmod 0644 {} + \
-    && chmod +x /tmp/phase1b/tasks/bootstrap/* \
-    && export MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b UV_LINK_MODE=copy \
-    && bash /tmp/phase1b/lib/retry-on-download-mismatch.sh mise -E container,linux install --locked \
-    && mise -E container,linux run bootstrap \
-    && ln -s "${DOTFILES_V2_ROOT}/unix/home/.config/mise" /home/dev/.config/mise \
-    && rm -rf /tmp/phase1b
+    && chmod +x /tmp/phase1b/tasks/bootstrap/* /tmp/phase1b/tasks/container/phase1b \
+    && touch /tmp/phase1b/.phase1b-staging \
+    && MISE_AUTO_INSTALL=0 MISE_CONFIG_DIR=/tmp/phase1b MISE_TRUSTED_CONFIG_PATHS=/tmp/phase1b mise -E container,linux run container:phase1b
 
 WORKDIR /workspace
 ENV DOTFILES_TS_UDP_PORT=0 DOTFILES_TS_PROXY_PORT=1055

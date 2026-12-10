@@ -130,5 +130,5 @@ if [[ ${pwn_rc} -ne 77 ]] || ! grep -q 'agentsview-pull-gate: refused' <<<"${pwn
 	exit 1
 fi
 echo "PASS  hub:mac-pull-key: ${host} reaches this Mac as ${alias_name} (sync probe allowed, arbitrary command refused)"
-echo "next: optionally test a scratch-archive sync (AGENTSVIEW_DATA_DIR=<dir> agentsview sync); the next hub:up wires the live pull"
-echo "      by itself for the default alias (a custom alias needs: mise run hub:up --mac-ssh ${alias_name})"
+echo "next: optionally test a scratch-archive sync (AGENTSVIEW_DATA_DIR=<dir> agentsview sync); the next hub:up (ray-manaloto/pc-hub) wires the live pull"
+echo "      by itself for the default alias (a custom alias needs: mise -C <pc-hub checkout> run hub:up --mac-ssh ${alias_name})"

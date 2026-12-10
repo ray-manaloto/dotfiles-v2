@@ -4,19 +4,11 @@
   "fixups": {
     "ollama": {
       "kind": "version_sync",
-      "description": "Keep the pc mise pin, hub installer pin, and pc Hub service constant aligned.",
+      "description": "Keep the pc mise pin aligned with the pc Hub service constant (owned by ray-manaloto/pc-hub).",
       "files": [
         {
           "path": "unix/home/.config/mise/config.pc.toml",
           "pattern": "(?m)^(ollama\\s*=\\s*)\"[^\"]+\"$"
-        },
-        {
-          "path": "tasks/hub/up",
-          "pattern": "(?m)^(ollama_ver=)\"[^\"]+\"$"
-        },
-        {
-          "path": "unix/home/.config/mise/lib/pc_hub/config.py",
-          "pattern": "(?m)^(OLLAMA_VERSION = )\"[^\"]+\"$"
         }
       ]
     },
