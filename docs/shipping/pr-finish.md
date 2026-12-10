@@ -92,9 +92,11 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
    `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
    from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
-   worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
-   `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each id is in `--ack-comments`);
-   the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
+   worktree's `mise.local.toml`, ahead of the environment); every learn input — pure-local, so a bad one refuses before any network gate (a plan that
+   logged errors with no proposals needs `--plan-error-ref`; the `task_plan.md` path, `--plan-error-ref` shape, `--reason` substance for an
+   error-logging no-proposals review, and `--closes-proposal` ids present in the learn ledger); PR head, required checks and `MERGEABLE` (a short
+   bounded re-read while GitHub says `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each
+   id is in `--ack-comments`); and the OpenAI review disposition for the exact sha.
    The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
    on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
    To dispatch it by hand (agents cannot run raw `gh workflow run`), use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
@@ -112,7 +114,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review
    (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
    twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
-   and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns each refusal into a warning and prints the rest.
+   and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, prints the OpenAI verdict, turns a learn-input, bot-comment or OpenAI refusal into a warning and carries on past it, so one dry run can surface all three kinds of blocker together instead of one at a time (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 7. **Learn**: run the `post-task-learn` skill for the worktree and record its review
    (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
