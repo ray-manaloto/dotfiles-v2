@@ -2065,7 +2065,9 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     herdr entry. The live `opencode models` listing is probed only outside
     CI/repo scope and reported as a warning, never an error: retirement
     must not block (D136/D141 fail-open) and skip classification is the
-    wrapper probe's job.
+    wrapper probe's job. When the daemon resolves a synced `savant`
+    agent, its resolved edit/shell/subagent denies are an error if
+    missing (schema-drift detection); absence from the daemon warns only.
     """
     label = "savant-agent"
     errors: list[str] = []
@@ -2159,8 +2161,65 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             f"{label}: opencode/subq-savant-1.4-free not listed "
             "(retired? the wrapper skips fail-open)"
         )
-        return errors, warnings, "repo facts verified; model not listed live (see WARN)"
-    return errors, warnings, "agent file and sync entries verified; model listed live"
+        msg = "repo facts verified; model not listed live (see WARN)"
+    else:
+        msg = "agent file and sync entries verified; model listed live"
+    # Permission-resolution probe (live only): when the daemon can resolve
+    # the synced `savant` agent, its edit/shell/subagent denies must be
+    # present in the resolved permissions, so an OpenCode schema change
+    # that silently drops the block is detected here, not by a stray write.
+    # Absence from the daemon list (not yet synced, stale daemon) warns only.
+    try:
+        dbg = subprocess.run(
+            [binary, "debug", "agents"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        warnings.append(f"{label}: `opencode debug agents` failed ({exc})")
+        return errors, warnings, msg
+    if dbg.returncode != 0:
+        warnings.append(
+            f"{label}: `opencode debug agents` exited {dbg.returncode}; "
+            "permission resolution unprobed"
+        )
+        return errors, warnings, msg
+    try:
+        agents = json.loads(dbg.stdout)
+    except json.JSONDecodeError:
+        warnings.append(f"{label}: `opencode debug agents` output unparsable")
+        return errors, warnings, msg
+    savant = None
+    if isinstance(agents, list):
+        for agent in agents:
+            if isinstance(agent, dict) and (
+                agent.get("name") == "savant" or agent.get("id") == "savant"
+            ):
+                savant = agent
+                break
+    if savant is None:
+        warnings.append(
+            f"{label}: savant not visible to `opencode debug agents` "
+            "(not synced yet or daemon stale); permission resolution unprobed"
+        )
+        return errors, warnings, msg
+    resolved = {
+        (p.get("action"), p.get("effect"))
+        for p in (savant.get("permissions") or [])
+        if isinstance(p, dict)
+    }
+    for action in ("edit", "shell", "subagent"):
+        if (action, "deny") not in resolved:
+            errors.append(
+                f"{label}: daemon-resolved savant agent lacks {action} deny "
+                f"(resolved permissions: {sorted(str(r) for r in resolved)})"
+            )
+    if errors:
+        return errors, warnings, ""
+    return errors, warnings, msg
 
 
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
