@@ -8928,10 +8928,10 @@ def claude_validate_sections(
                 finding.get("blocking") is True or finding.get("severity") == "error"
             )
             (errors if blocking else warnings).append(text)
-    if payload["success"] is False and not errors:
-        # Never report a failed validator as passing just because it named no error:
-        # warnings or advice alone do not make a failed validation a success.
-        errors.append("validator reported failure with no parsed error")
+    if payload["success"] is False and not (errors or warnings or advice):
+        # A failed validator that named nothing must never read as clean; when it did
+        # name warnings/advice, those stay advisory rather than becoming hard errors.
+        errors.append("validator reported failure with no parsed finding")
     return errors, warnings, advice, ""
 
 

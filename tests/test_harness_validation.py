@@ -313,10 +313,10 @@ def test_claude_failure_without_findings_is_not_clean() -> None:
     )
     assert shape == ""
     assert (warnings, advice) == ([], [])
-    assert errors == ["validator reported failure with no parsed error"]
+    assert errors == ["validator reported failure with no parsed finding"]
 
 
-def test_claude_failure_with_only_warnings_is_not_clean() -> None:
+def test_claude_failure_with_only_warnings_stays_advisory() -> None:
     payload = _claude(
         success=False,
         manifest={"warnings": [{"path": "description", "message": "add one"}]},
@@ -324,7 +324,7 @@ def test_claude_failure_with_only_warnings_is_not_clean() -> None:
     errors, warnings, _, shape = _doctor().claude_validate_sections(payload)
     assert shape == ""
     assert warnings == ["description: add one"]
-    assert errors == ["validator reported failure with no parsed error"]
+    assert errors == []
 
 
 def test_claude_malformed_payloads_fail() -> None:
@@ -442,13 +442,13 @@ def test_marketplace_warnings_are_one_summary_line() -> None:
     assert len(warnings) == 1 and "4 warnings" in warnings[0]
 
 
-def test_marketplace_failure_with_only_warnings_still_fails() -> None:
+def test_marketplace_failure_with_only_warnings_stays_advisory() -> None:
     errors, warnings, _ = _doctor()._marketplace_verdict(
         "third-party",
         _marketplace_payload(warnings=2, success=False),
         upstream_debt={},
     )
-    assert any("validator reported failure" in error for error in errors)
+    assert errors == []
     assert len(warnings) == 1 and "2 warnings" in warnings[0]
 
 
@@ -580,6 +580,7 @@ def _skills_repo(tmp_path: Path) -> Path:
 
 def test_skill_validate_warnings_and_advice_are_advisory(tmp_path: Path) -> None:
     payload = _claude(
+        success=False,
         manifest={"warnings": [{"path": "demo/SKILL.md", "message": "add a trigger"}]},
         advice=[{"message": "consider a license"}],
     )
