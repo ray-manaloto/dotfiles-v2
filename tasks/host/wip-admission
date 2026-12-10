@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Resource-based WIP admission: ADMIT/HOLD for a new mutating piece from live load/memory pressure (gate:slot signals; exit 75 on HOLD)"
+#USAGE flag "--kind <kind>" help="mutating (default, resource-gated) or readonly (always ADMIT)"
+#USAGE flag "--json" help="Print the verdict as JSON"
+#
+# Thin facade like gate:slot: all logic is tasks/py/wip_admission.py, which shares gate_slot's
+# pressure signals and thresholds (one source of truth, D137). Read-only research fans out
+# uncapped; the keep-CI-green lane is exempt by policy.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+args=()
+[[ -n ${usage_kind:-} ]] && args+=(--kind "${usage_kind}")
+if [[ ${usage_json:-false} == "true" ]]; then args+=(--json); fi
+
+exec python3 -I -B "${here}/../py/wip_admission.py" ${args[@]+"${args[@]}"}

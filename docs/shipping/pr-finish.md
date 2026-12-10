@@ -95,18 +95,22 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    worktree's `mise.local.toml`, ahead of the environment); PR head, required checks and `MERGEABLE` (a short bounded re-read while GitHub says
    `UNKNOWN`); unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each id is in `--ack-comments`);
    the OpenAI review disposition for the exact sha; and every learn input (task_plan.md path, `--plan-error-ref`, `--reason`, `--closes-proposal` ids).
-   The OpenAI gate reuses a completed review, waits for an active one, or dispatches `openai-pr-review.yml`
-   on trusted main with the PR number and expected SHA, then waits via `gh:watch-run`. Dry runs are read-only.
+   The OpenAI gate is advisory and event-driven: `openai-pr-review.yml` runs on `pull_request_target` events
+   (opened, synchronize, ready_for_review, reopened) in parallel with CI like the bot reviews, and the gate
+   only reads the latest posted verdict for the exact sha — it never dispatches or waits. Dry runs are read-only.
    To dispatch it by hand (agents cannot run raw `gh workflow run`), use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=N`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
    (a review-thread reply) or `... gh:reply --issue N --body-file F` (an issue or PR comment). It posts only to those two endpoints in `ray-manaloto/dotfiles-v2`,
    reads the body from a UTF-8 file of at most 32 KiB, calls `gh` by its resolved absolute path and refuses everything else with exit 2. Raw `gh api ... -f` and
    `gh issue comment` still prompt the owner.
-   If a dispatched review fails transiently, retry the same run with `gh run rerun <run-id>` and repeat `pr:finish` for that head.
-   A queued or in-progress review has no override. The gate refuses open critical/high/medium
-   or untriaged findings unless `--allow-openai-findings --openai-review-reason "<20+ chars>"`, and refuses a failed or missing run unless
-   `--skip-openai-review --openai-review-reason "<20+ chars>"`; an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
+   If a manually dispatched review fails transiently, retry it with `gh run rerun <run-id>` (or dispatch again by hand); the next
+   `pr:finish` reads whatever verdict is then posted.
+   The gate refuses a posted open critical/high/medium or untriaged verdict unless
+   `--allow-openai-findings --openai-review-reason "<20+ chars>"`. A running, failed or missing review never blocks: the gate proceeds
+   and records an `advisory review not yet posted` note (a posted finding is never silently dropped).
+   `--skip-openai-review --openai-review-reason "<20+ chars>"` remains as a compatibility override that records the skip explicitly;
+   an override is appended to the review notes. Docs-only (the workflow's `paths:` filter, which
    still reviews `AGENTS.md`, `SKILL.md` and `CLAUDE.md`), fork and private cases skip cleanly.
    Before any merge or ledger write it refuses when the PR has no usable commit timestamp (`pr:land`'s review window cannot be computed; `--dry-run` warns).
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha), records each proposal and the review

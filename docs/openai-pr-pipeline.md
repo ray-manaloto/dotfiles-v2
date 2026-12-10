@@ -5,7 +5,14 @@ open, reopen, or receive a push. Documentation-only changes and fork PRs
 skip automatic review. A new head cancels the previous review. Manual review
 remains available from the default branch, including explicit private opt-in.
 GitHub loads both automatic workflows from the trusted base on `main` through
-`pull_request_target`.
+`pull_request_target`. The review runs in parallel with CI on opened,
+synchronize, ready-for-review and reopened events, like the advisory bot
+reviews. `pr:finish` treats it as advisory: it reads the latest posted
+verdict for the exact head and refuses only a posted blocking or untriaged
+verdict; a pending, failed or absent review proceeds with a recorded
+`advisory review not yet posted` note. `pr:finish` never dispatches or waits
+for a review; manual dispatch (`workflow_dispatch`, via `gh:dispatch`)
+remains an escape hatch.
 
 ## Review and triage
 

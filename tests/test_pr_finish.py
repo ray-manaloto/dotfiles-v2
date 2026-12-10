@@ -176,8 +176,6 @@ case "$*" in
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
   "api"*pulls/9) cat "$FX/premerge.json" ;;
-  "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
-  "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
   "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
   "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
   "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
@@ -643,6 +641,141 @@ def test_openai_medium_blocks_too(tmp_path):
     assert finish(f, *NO_NEW).returncode == 1 and not merged(f)
 
 
+def test_openai_blocked_then_running_still_refuses(tmp_path):
+    """Older completed run posted blocking; a newer same-head rerun is still in flight."""
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "created_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert not merged(f)
+
+
+def test_openai_blocked_then_failed_still_refuses(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "created_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert "[high] a.py:3" in r.stderr and not merged(f)
+
+
+def test_openai_posted_blocking_refuses_while_rerun_in_progress(tmp_path):
+    """One run id (gh run rerun): in_progress must not hide the posted blocking comment."""
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    runs = json.loads((f.fx / "runs.json").read_text())
+    runs["workflow_runs"][0].update(status="in_progress", conclusion=None)
+    f.put("runs.json", runs)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert "[high] a.py:3" in r.stderr and not merged(f)
+
+
+def test_openai_posted_blocking_refuses_when_run_failed(tmp_path):
+    """One run id concluded failure: the already-posted blocking comment still refuses."""
+    f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    f.put(
+        "artifacts.json",
+        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
+    )
+    runs = json.loads((f.fx / "runs.json").read_text())
+    runs["workflow_runs"][0]["conclusion"] = "failure"
+    f.put("runs.json", runs)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
+    assert "[high] a.py:3" in r.stderr and not merged(f)
+
+
+def test_openai_rerun_of_same_head_newest_posted_verdict_wins(tmp_path):
+    f = make_fx(tmp_path)
+    f.put(
+        "issues.json",
+        [
+            advisory(f.sha, ["F1 [high] a.py:3", "claim"]),
+            advisory(f.sha, []),
+        ],
+    )
+    f.put(
+        "runs.json",
+        {
+            "workflow_runs": [
+                {
+                    "id": 77,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": 78,
+                    "head_sha": f.sha,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "created_at": "2026-01-02T00:00:00Z",
+                },
+            ]
+        },
+    )
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 0, r.stderr
+    assert ": clean" in r.stdout
+    assert merged(f)
+
+
 def test_openai_advisory_for_another_head_is_ignored(tmp_path):
     f = make_fx(tmp_path)
     f.put("issues.json", [advisory("c" * 40, ["F1 [high] a.py:3", "claim"])])
@@ -650,52 +783,76 @@ def test_openai_advisory_for_another_head_is_ignored(tmp_path):
     assert r.returncode == 0, r.stderr  # the empty artifact for this head wins
 
 
-def test_openai_run_in_progress_refuses_even_with_override(tmp_path):
+def test_openai_run_in_progress_is_advisory_and_proceeds(tmp_path):
     f = make_fx(tmp_path)
     runs = json.loads((f.fx / "runs.json").read_text())
     runs["workflow_runs"][0].update(status="in_progress", conclusion=None)
     f.put("runs.json", runs)
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "not finished" in r.stderr and not merged(f)
+    assert r.returncode == 0, r.stderr
+    assert merged(f)
+    assert "advisory review not yet posted" in r.stdout
+    assert "advisory review not yet posted" in f.log()
+    assert "/dispatches" not in f.log() and "gh:watch-run" not in f.log()
+
+    g = make_fx(tmp_path / "two")
+    runs = json.loads((g.fx / "runs.json").read_text())
+    runs["workflow_runs"][0].update(status="in_progress", conclusion=None)
+    g.put("runs.json", runs)
+    r = finish(g, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "running" in r.stdout and not merged(g)
     r = finish(
-        f,
+        g,
         *NO_NEW,
-        "--allow-openai-findings",
         "--skip-openai-review",
         "--openai-review-reason",
         OVERRIDE,
     )
-    assert r.returncode == 1 and "not finished" in r.stderr and not merged(f)
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "would refuse" in r.stdout
+    assert r.returncode == 0, r.stderr
+    assert merged(g) and "skipped by --skip-openai-review" in g.log()
 
 
-def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
+def test_openai_failed_run_is_advisory_and_skip_is_recorded(tmp_path):
     f = make_fx(tmp_path)
     runs = json.loads((f.fx / "runs.json").read_text())
     runs["workflow_runs"][0]["conclusion"] = "failure"
     f.put("runs.json", runs)
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "OpenAI review failed" in r.stderr
-    r = finish(
-        f, *NO_NEW, "--allow-openai-findings", "--openai-review-reason", OVERRIDE
-    )
-    assert r.returncode == 1 and not merged(f)  # allow is not skip
-    r = finish(f, *NO_NEW, "--skip-openai-review")
-    assert r.returncode == 1 and "at least 20" in r.stderr
-    r = finish(f, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
     assert r.returncode == 0, r.stderr
-    assert merged(f) and "skipped by --skip-openai-review" in f.log()
+    assert merged(f)
+    assert ": failed" in r.stdout
+    assert "OpenAI review failed" in f.log()
+    assert "advisory review not yet posted" in f.log()
+    assert "/dispatches" not in f.log() and "gh:watch-run" not in f.log()
+
+    g = make_fx(tmp_path / "two")
+    runs = json.loads((g.fx / "runs.json").read_text())
+    runs["workflow_runs"][0]["conclusion"] = "failure"
+    g.put("runs.json", runs)
+    r = finish(g, *NO_NEW, "--skip-openai-review")
+    assert r.returncode == 1 and "at least 20" in r.stderr
+    r = finish(g, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
+    assert r.returncode == 0, r.stderr
+    assert merged(g) and "skipped by --skip-openai-review" in g.log()
 
 
-def test_openai_missing_run_refuses_then_skip_works(tmp_path):
+def test_openai_missing_run_is_advisory_and_skip_works(tmp_path):
     f = make_fx(tmp_path)
     f.put("runs.json", {"workflow_runs": []})
     r = finish(f, *NO_NEW, "--dry-run")
     assert r.returncode == 0 and "OpenAI review missing" in r.stdout
     assert "/dispatches" not in f.log()
-    r = finish(f, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
+    r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
+    assert merged(f)
+    assert "advisory review not yet posted" in f.log()
+    assert "/dispatches" not in f.log() and "gh:watch-run" not in f.log()
+
+    g = make_fx(tmp_path / "two")
+    g.put("runs.json", {"workflow_runs": []})
+    r = finish(g, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
+    assert r.returncode == 0, r.stderr
+    assert merged(g) and "skipped by --skip-openai-review" in g.log()
 
 
 def test_openai_run_for_other_sha_does_not_count(tmp_path):
@@ -710,7 +867,7 @@ def test_openai_run_for_other_sha_does_not_count(tmp_path):
     "existing",
     ["none", "manual", "legacy", "automatic", "skipped", "skipped-and-manual", "saved"],
 )
-def test_finish_requests_only_missing_review(tmp_path, existing):
+def test_finish_never_dispatches_or_waits_for_review(tmp_path, existing):
     f = make_fx(tmp_path)
     completed = {
         "id": 81,
@@ -743,16 +900,14 @@ def test_finish_requests_only_missing_review(tmp_path, existing):
         )
     if existing == "saved":
         (f.main / ".git" / f"pr-review-9-{f.sha}.run").write_text("81")
-    f.put("dispatch.json", {"workflow_run_id": 81})
-    f.put("dispatched-run.json", completed)
+    # Advisory and event-driven: whatever review state exists (none, manual,
+    # legacy, automatic, skipped, or a stale dispatch marker), pr:finish only
+    # reads the latest posted verdict — it never dispatches or waits.
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
-    dispatch = existing in {"none", "skipped"}
-    assert f.log().count("/dispatches") == int(dispatch)
-    assert ("gh:watch-run" in f.log()) == (dispatch or existing == "saved")
-    if dispatch:
-        assert f"inputs[expected_head]={f.sha}" in f.log()
-        assert f.log().index("gh:watch-run") < f.log().index("pr merge")
+    assert merged(f)
+    assert "/dispatches" not in f.log()
+    assert "gh:watch-run" not in f.log()
 
 
 def test_openai_untriaged_artifact_needs_allow(tmp_path):
@@ -1195,8 +1350,13 @@ def test_openai_advisory_comment_for_another_pr_is_ignored(tmp_path):
         "artifacts.json",
         {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
     )
+    # The #88 comment is not this PR's verdict: no review is posted for this
+    # head, so the advisory gate proceeds — and #88's finding never counts
+    # as a blocking finding here.
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "merged" not in r.stdout and not merged(f)
+    assert r.returncode == 0, r.stderr
+    assert ": missing" in r.stdout
+    assert merged(f)
 
 
 @pytest.mark.parametrize("commits", [[], None, [{"committedDate": "not-a-date"}]])
@@ -1242,7 +1402,7 @@ def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
     assert "run pr:land" not in f.log()
 
 
-def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
+def test_openai_missing_policy_is_an_advisory_note():
     args = type(
         "A",
         (),
@@ -1254,9 +1414,6 @@ def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
             "allow_openai_findings": False,
         },
     )()
-    with pytest.raises(pf.Fail) as err:
-        pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
-    assert (
-        "dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
-        f"-f expected_head={'b' * 40}" in str(err.value)
-    )
+    note = pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
+    assert "advisory review not yet posted" in note
+    assert "proceeded without it" in note

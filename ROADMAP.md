@@ -48,8 +48,14 @@
   - **Operating rules:**
     - Freeze, but keep CI green: work that moves no row waits in the backlog;
       anything that turns main's checks red is fixed immediately.
-    - WIP cap of 3: at most 3 PRs in flight on the critical path, plus the
-      keep-CI-green lane.
+    - WIP admission is resource-based, not an agent count (D137, amending
+      D109): a new mutating piece starts only when `mise run host:wip-admission`
+      says ADMIT — 1-minute load at most 2x cores, Linux PSI cpu <90% and
+      memory <25%, macOS memory-pressure level <4 with at least 8% idle+nice
+      CPU, disk below the fleet fail threshold (the same `gate:slot` pressure
+      signals, one source of truth in `tasks/py/wip_admission.py`). HOLD names
+      every tripped threshold; read-only research fans out uncapped, and the
+      keep-CI-green lane is exempt so red main is fixed immediately.
     - Stop rule: 2 review rounds per PR; after that only critical and high
       findings get commits. Bot and AI reviews are advisory and a depleted service
       never blocks (G44 enforces this in `pr:finish`).

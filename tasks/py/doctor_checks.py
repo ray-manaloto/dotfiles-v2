@@ -9701,6 +9701,110 @@ def check_host_load(
     ], ""
 
 
+def _wip_admission_module() -> ModuleType:
+    """Load wip_admission (which bootstraps gate_slot) for the WIP admission check."""
+    path = Path(__file__).resolve().parent / "wip_admission.py"
+    spec = importlib.util.spec_from_file_location("wip_admission", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_wip_admission(
+    repo_root: Path,
+    *,
+    signals: dict[str, float | None] | None = None,
+    cores: int | None = None,
+    disk_reason: str | None = None,
+) -> tuple[list[str], str]:
+    """Warn-only: resource-based WIP admission for new mutating work (D137, amends D109).
+
+    ADMIT only while load/core, PSI/memory pressure and disk stay within the
+    gate:slot limits that tasks/py/wip_admission.py shares from gate_slot;
+    HOLD warns with every tripped threshold. Live host state never fails the
+    doctor (like host-load); read-only research is uncapped by policy.
+    """
+    mod = _wip_admission_module()
+    canary = os.environ.get("DOTFILES_DOCTOR_CANARY") == "1" and (
+        "/tests/fixtures/doctor-canaries/" in str(repo_root.resolve())
+    )
+    if signals is None and canary:
+        # Canary mode only (roster-state-drift precedent): recorded fixture facts
+        # from the canary tree instead of the live host, so the known-bad
+        # fixture deterministically HOLDs on any machine. A missing or
+        # malformed fixture fails closed (HOLD) rather than substituting live
+        # host state or evaluating empty signals as ADMIT.
+        fixture = repo_root / ".wip-admission" / "signals.json"
+        data = None
+        if fixture.is_file():
+            try:
+                parsed = json.loads(fixture.read_text(encoding="utf-8"))
+            except OSError, ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                raw_signals = parsed.get("signals")
+                raw_cores = parsed.get("cores")
+                if (
+                    isinstance(raw_signals, dict)
+                    and all(
+                        value is None
+                        or (
+                            isinstance(value, int | float)
+                            and not isinstance(value, bool)
+                        )
+                        for value in raw_signals.values()
+                    )
+                    and isinstance(raw_cores, int)
+                    and not isinstance(raw_cores, bool)
+                    and raw_cores >= 1
+                ):
+                    data = (raw_signals, raw_cores)
+        if data is None:
+            return [
+                "wip-admission: HOLD (fail-closed): canary fixture "
+                f"{fixture} is missing or malformed; refusing to substitute "
+                "live host state or empty signals"
+            ], ""
+        raw_signals, raw_cores = data
+        return _wip_admission_result(
+            mod.evaluate(raw_signals, raw_cores, kind="mutating")
+        )
+    if _live_host_skipped():
+        return [], f"wip-admission skipped ({_skip_reason('live host pressure probe')})"
+    try:
+        admission = (
+            mod.live_evaluate(kind="mutating")
+            if signals is None
+            else mod.evaluate(
+                signals,
+                cores or mod.gate_slot.ncpu(),
+                kind="mutating",
+                disk_reason=disk_reason,
+            )
+        )
+    except SystemExit as exc:  # gate_slot fails closed (exit 70) on unreadable signals
+        return [
+            "wip-admission: HOLD (fail-closed): cannot read host pressure signals "
+            f"(gate:slot exit {exc.code}); new mutating work waits, read-only research is uncapped"
+        ], ""
+    return _wip_admission_result(admission)
+
+
+def _wip_admission_result(admission: Any) -> tuple[list[str], str]:
+    """Render one Admission verdict as (warnings, ok message) for the warn-only check."""
+    if admission.admitted:
+        return [], (
+            "ADMIT new mutating work (load/core, PSI/memory pressure and disk "
+            "within gate:slot limits)"
+        )
+    return [
+        "wip-admission: HOLD for new mutating work: "
+        + "; ".join(admission.reasons)
+        + ". Read-only research is uncapped; details: `mise run host:wip-admission`"
+    ], ""
+
+
 def check_host_dns(
     repo_root: Path,
     *,
@@ -10962,6 +11066,7 @@ ADVISORY_CHECKS = {
     "landed-plan-open-phases": check_landed_plan_open_phases,
     "host-dns": check_host_dns,
     "host-load": check_host_load,
+    "wip-admission": check_wip_admission,
     "stale-workaround": check_stale_workaround,
     "codex-catalog-cache": check_codex_catalog_cache,
 }
@@ -11405,6 +11510,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "reviewer-plugins":
         errs, msg = check_reviewer_plugins(repo_root)
         return _report("reviewer-plugins", errs, msg)
+    if args.cmd == "wip-admission":
+        # Warn-only in production (exit 0, HOLD is a WARN line); the doctor
+        # canary runner sets DOTFILES_DOCTOR_CANARY=1 against a recorded
+        # known-bad fixture, where HOLD must exit non-zero to prove the check.
+        warnings, msg = check_wip_admission(repo_root)
+        if warnings and os.environ.get("DOTFILES_DOCTOR_CANARY") == "1":
+            return _report("wip-admission", warnings, msg)
+        for warning in warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        if not warnings:
+            sys.stdout.write(f"wip-admission: {msg}\n")
+        return 0
     if args.cmd in ADVISORY_CHECKS:
         # Warn-only (like roadmap-drift): exit 0 so a host-auth or stale-pin note never fails doctor.
         warn_check = ADVISORY_CHECKS[args.cmd]

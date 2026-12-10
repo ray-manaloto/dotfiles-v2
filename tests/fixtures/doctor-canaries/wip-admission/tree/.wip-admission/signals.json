@@ -1,0 +1,10 @@
+{
+  "cores": 10,
+  "signals": {
+    "cpu_available": 50.0,
+    "load": 5.0,
+    "mem_level": 1.0,
+    "psi_cpu": 10.0,
+    "psi_mem": 80.0
+  }
+}
