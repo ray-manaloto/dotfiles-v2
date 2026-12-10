@@ -567,8 +567,16 @@ def test_real_run_order_merges_proposes_records_lands(tmp_path):
 
 def test_errors_without_error_ref_fail_before_merge(tmp_path):
     f = make_fx(tmp_path, plan_errors=True)
-    r = finish(f, *NO_NEW, "--dry-run")
+    r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "--plan-error-ref" in r.stderr
+    assert not merged(f)
+    # pure-local accounting: no bot/OpenAI network read happened first
+    assert "issues/9/comments" not in f.log() and "pulls/9/comments" not in f.log()
+    assert "openai-pr-review.yml" not in f.log()
+    # dry-run collects it as a warning and carries on (collect-all contract)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0 and "--plan-error-ref" in r.stdout
+    assert "WARNING (a real run would refuse)" in r.stdout
     assert not merged(f)
     r = finish(f, *NO_NEW, "--plan-error-ref", "boom row", "--dry-run")
     assert r.returncode == 0, r.stderr
@@ -1002,6 +1010,46 @@ def test_learn_inputs_are_validated_before_the_merge(tmp_path):
         f, "--no-new-proposals", "--reason", "x" * 45, "--plan-error-ref", "boom row"
     )
     assert r.returncode == 1 and "substantive" in r.stderr and not merged(f)
+
+
+def test_bad_learn_inputs_refuse_before_any_bot_or_openai_network_call(tmp_path):
+    """Shift-left (P1): a pure-local learn refusal surfaces before any network gate."""
+    f = make_fx(tmp_path)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    f.put("runs.json", {"workflow_runs": []})  # OpenAI would be missing too
+    r = finish(f, *NO_NEW, "--closes-proposal", "prop-unknown")
+    assert r.returncode == 1 and "not in the learn ledger" in r.stderr
+    assert not merged(f)
+    log = f.log()
+    for needle in (
+        "issues/9/comments",
+        "pulls/9/comments",
+        "openai-pr-review.yml",
+        "actions/runs",
+        "/dispatches",
+    ):
+        assert needle not in log, needle
+
+
+def test_dry_run_collects_learn_bot_and_openai_refusals(tmp_path):
+    """Dry-run collect-all (P1): one run surfaces every refusal as a WARNING."""
+    f = make_fx(tmp_path)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
+    r = finish(f, *NO_NEW, "--closes-proposal", "prop-unknown", "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "WARNING (a real run would refuse):" in r.stdout
+    assert "not in the learn ledger" in r.stdout
+    assert "55 (coderabbitai[bot], line)" in r.stdout
+    assert "OpenAI review blocking" in r.stdout
+    assert not merged(f)
+
+
+def test_clean_inputs_dry_run_has_no_learn_warnings(tmp_path):
+    f = make_fx(tmp_path)
+    r = finish(f, *NO_NEW, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "WARNING" not in r.stdout
 
 
 def test_closes_proposal_marks_shipped_with_the_merge_sha_after_record(tmp_path):
