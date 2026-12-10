@@ -133,6 +133,7 @@ def prepare(
     pid_before2: str | None = None,
     info_before2_empty: bool = False,
     lock_holder_pid: int | None = None,
+    lock_reclaim_held: bool = False,
     fnox_check_rc: int = 0,
     server_down: bool = False,
     active_fail: bool = False,
@@ -193,6 +194,9 @@ def prepare(
         lock_dir = restart_lock_path(home)
         lock_dir.mkdir(parents=True)
         (lock_dir / "pid").write_text(f"{lock_holder_pid}\n")
+    if lock_reclaim_held:
+        reclaim_dir = restart_lock_path(home).parent / "restart.lock.reclaim"
+        reclaim_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CALLS", str(calls))
     monkeypatch.setenv("FIXTURE", str(fixture))
@@ -771,6 +775,31 @@ def test_restart_lock_stale_is_reclaimed_and_cleaned(tmp_path, monkeypatch):
     assert "service restart" in (calls / "opencode.calls").read_text()
     assert last_ledger(home)["result"] == "ok"
     assert not restart_lock_path(home).exists()
+    assert not (restart_lock_path(home).parent / "restart.lock.reclaim").exists()
+
+
+def test_restart_lock_reclaim_held_refuses_without_touching_lock(tmp_path, monkeypatch):
+    # Stage 1 round 14 F16: stale reclaim must be serialized by its own
+    # atomic guard. With the guard held elsewhere, this invocation
+    # refuses (exit 2) instead of renaming the lock path aside — the
+    # rename could move a live lock a racing reclaimer just took. The
+    # dead lock and the guard are left exactly as placed.
+    child = subprocess.Popen(["true"])
+    child.wait()
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        lock_holder_pid=child.pid,
+        lock_reclaim_held=True,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "restart.lock" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+    assert (restart_lock_path(home) / "pid").read_text().strip() == str(child.pid)
+    assert (restart_lock_path(home).parent / "restart.lock.reclaim").exists()
 
 
 def test_muse_key_argv_token_is_not_env(tmp_path, monkeypatch):

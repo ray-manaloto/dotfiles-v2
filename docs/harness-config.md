@@ -74,7 +74,8 @@ budget, discovery included (plus the bounded TERM/KILL grace), and a timeout is 
 that refuses), confirms (unless `--yes`), then under an atomic `restart.lock` mkdir in the state
 dir (held across the final drain re-check, the restart, verification and the ledger record; a
 live holder refuses exit 2 naming manual lock removal as recovery, a dead holder pid is
-reclaimed) recaptures the baseline pid and refuses if it changed during confirmation, re-checks
+reclaimed under an atomic reclaim guard) recaptures the baseline pid and refuses if it changed
+during confirmation, re-checks
 the drain immediately before the restart, restarts the background service with
 `fnox exec -- opencode service restart` (no `--standalone`), then polls `/api/info` for a new
 pid (discovery and each probe share the one remaining `OPENCODE_PAID_VERIFY_TIMEOUT`, default

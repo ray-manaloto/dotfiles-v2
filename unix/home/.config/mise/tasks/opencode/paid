@@ -12,6 +12,7 @@ opencode_bin="${HOME}/.opencode/bin/opencode"
 state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/opencode-launch"
 ledger="${state_dir}/launches.jsonl"
 restart_lock="${state_dir}/restart.lock"
+restart_reclaim_lock="${restart_lock}.reclaim"
 verify_timeout="${OPENCODE_PAID_VERIFY_TIMEOUT:-60}"
 fnox_cmd=(fnox --non-interactive -c "${cfg}" -P "${profile}" --no-defaults)
 
@@ -233,21 +234,31 @@ require_baseline_or_stopped() {
 # lock is an atomic mkdir inside the state dir (bash 3.2 has no flock
 # dependency here) recording the holder pid; it is acquired only after
 # the confirmation prompt, so an operator deciding is never holding it.
-# A dead holder pid is reclaimed by atomically renaming the stale lock
-# aside (only the renamed copy whose recorded pid is still the dead one
-# we read is discarded); a live or unrecorded holder refuses exit 2.
+# A dead holder pid is reclaimed only under a second atomic mkdir guard
+# (restart.lock.reclaim): the holder is re-read inside the guard and the
+# stale lock removed only while the guard is held, so a racing reclaimer
+# that already took a fresh live lock is never renamed aside or removed
+# (Stage 1 round 14 F16). A live or unrecorded holder refuses exit 2.
 # Pid reuse by an unrelated process reads as live and refuses too —
 # fail closed; the die messages name the manual recovery (remove the
-# lock directory when no restart is running). The EXIT trap releases
-# the lock on every exit path; bash does not run EXIT traps in $(...)
-# subshells, so probes under the lock cannot release it early.
+# lock directories when no restart is running). The EXIT trap releases
+# the lock (and the reclaim guard, if held) on every exit path, and
+# only removes the lock when its recorded pid is still ours — an empty
+# or foreign pid file is left in place rather than deleting a lock that
+# may now belong to another invocation. Bash does not run EXIT traps
+# in $(...) subshells, so probes under the lock cannot release it early.
 restart_lock_owned=false
+restart_reclaim_owned=false
 release_restart_lock() {
 	local recorded=""
+	if [[ ${restart_reclaim_owned} == true ]]; then
+		restart_reclaim_owned=false
+		rmdir "${restart_reclaim_lock}" 2>/dev/null || true
+	fi
 	if [[ ${restart_lock_owned} == true ]]; then
 		restart_lock_owned=false
 		recorded="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
-		if [[ -z ${recorded} || ${recorded} == "$$" ]]; then
+		if [[ ${recorded} == "$$" ]]; then
 			rm -f "${restart_lock}/pid" 2>/dev/null || true
 			rmdir "${restart_lock}" 2>/dev/null || true
 		fi
@@ -258,7 +269,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 acquire_restart_lock() {
-	local holder="" moved_holder="" stale_dir="" attempt=0
+	local holder="" holder_now="" attempt=0
 	mkdir -p "${state_dir}" 2>/dev/null ||
 		die "refusing to restart: cannot create state directory ${state_dir} for the restart lock ${restart_lock}; fix it or remove ${restart_lock} manually if no restart is running, then re-run" 2
 	while ((attempt < 3)); do
@@ -277,34 +288,43 @@ acquire_restart_lock() {
 			die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${holder}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
 		fi
 		if [[ ${holder} =~ ^[0-9]+$ ]]; then
-			# Dead holder: reclaim atomically. Rename-aside is atomic on
-			# one filesystem; verify the moved copy still records the
-			# dead pid we decided on before discarding it.
-			stale_dir="${restart_lock}.stale.$$.${attempt}"
-			if ! mv "${restart_lock}" "${stale_dir}" 2>/dev/null; then
+			# Dead holder: reclaim only under the reclaim guard. Another
+			# reclaimer holding the guard makes us retry, then refuse —
+			# the lock path is never renamed or removed by a contender
+			# that lost the guard race (F16). Inside the guard, re-read
+			# the holder: remove the lock only if it is still the dead
+			# pid decided on; a changed lock is left untouched (the EXIT
+			# trap releases the guard on the die paths). A missing lock
+			# means a previous reclaimer already cleaned it up.
+			if ! mkdir "${restart_reclaim_lock}" 2>/dev/null; then
 				continue
 			fi
-			moved_holder=""
-			[[ -f ${stale_dir}/pid ]] && moved_holder="$(cat "${stale_dir}/pid" 2>/dev/null || true)"
-			if [[ ${moved_holder} == "${holder}" ]]; then
-				rm -f "${stale_dir}/pid" 2>/dev/null || true
-				rmdir "${stale_dir}" 2>/dev/null || true
-				continue
-			fi
-			# A different (newer) lock than the dead one we read won the
-			# race between read and rename: put it back if the lock path
-			# is free, then refuse under its recorded holder.
+			restart_reclaim_owned=true
+			holder_now=""
+			[[ -f ${restart_lock}/pid ]] && holder_now="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
 			if [[ ! -e ${restart_lock} && ! -L ${restart_lock} ]]; then
-				mv "${stale_dir}" "${restart_lock}" 2>/dev/null || true
+				release_restart_lock
+				continue
 			fi
-			if [[ ${moved_holder} =~ ^[0-9]+$ ]] && kill -0 "${moved_holder}" 2>/dev/null; then
-				die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${moved_holder}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
+			if [[ ${holder_now} == "${holder}" ]]; then
+				rm -f "${restart_lock}/pid" 2>/dev/null || true
+				rmdir "${restart_lock}" 2>/dev/null || true
+				release_restart_lock
+				continue
 			fi
-			die "refusing to restart: restart lock ${restart_lock} changed while reclaiming a stale lock (recorded pid '${moved_holder:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
+			if [[ ${holder_now} =~ ^[0-9]+$ ]] && kill -0 "${holder_now}" 2>/dev/null; then
+				die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${holder_now}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
+			fi
+			if [[ ${holder_now} =~ ^[0-9]+$ ]]; then
+				# A different dead holder: release the guard and retry.
+				release_restart_lock
+				continue
+			fi
+			die "refusing to restart: restart lock ${restart_lock} changed while reclaiming a stale lock (recorded pid '${holder_now:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
 		fi
 		die "refusing to restart: restart lock ${restart_lock} exists but records no live holder pid ('${holder:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
 	done
-	die "refusing to restart: could not acquire restart lock ${restart_lock} after reclaiming stale locks; wait for the other restart to finish, or remove ${restart_lock} manually if no restart is running, and re-run" 2
+	die "refusing to restart: could not acquire restart lock ${restart_lock} (stale-lock reclaim contended or contended by a live holder); wait for the other restart to finish, or remove ${restart_lock} and ${restart_reclaim_lock} manually if no restart is running, and re-run" 2
 }
 
 # Wait for /api/info to answer with a pid different from the pre-restart one.
