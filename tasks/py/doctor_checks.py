@@ -2055,6 +2055,22 @@ def _step_fields(step: list[str]) -> dict[str, str]:
     return fields
 
 
+def _mise_sync_targets(config: dict[str, Any]) -> set[str]:
+    """Target paths `mise dotfiles apply` syncs: `[dotfiles]` keys plus `[dotfile_groups.*.entries]` keys."""
+    targets: set[str] = set()
+    dotfiles = config.get("dotfiles")
+    if isinstance(dotfiles, dict):
+        targets.update(dotfiles)
+    groups = config.get("dotfile_groups")
+    if isinstance(groups, dict):
+        for group in groups.values():
+            if isinstance(group, dict):
+                entries = group.get("entries")
+                if isinstance(entries, dict):
+                    targets.update(entries)
+    return targets
+
+
 def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     """Verify the ephemeral Savant agent repo facts (D141); live listing is advisory.
 
@@ -2124,21 +2140,35 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             errors.append(f"{label}: missing {rel}")
     cfg_rel = "unix/home/.config/mise/config.toml"
     cfg_path = repo_root / cfg_rel
-    cfg_text = (
-        cfg_path.read_text(encoding="utf-8", errors="replace")
-        if cfg_path.is_file()
-        else ""
-    )
-    for entry in (
-        '"~/.config/opencode/agents/savant.md"',
-        '"~/.agents/skills/opencode-savant-review"',
-    ):
-        if entry not in cfg_text:
-            errors.append(f"{label}: {cfg_rel} missing sync entry {entry}")
-    if '"~/.agents/skills/herdr-opencode-savant"' in cfg_text:
-        errors.append(
-            f"{label}: {cfg_rel} still carries the retired herdr-opencode-savant entry"
-        )
+    # Parse the sync tables instead of substring-searching the file: a
+    # commented-out entry or a path under an unrelated table ([tools],
+    # [env]) must not satisfy the check (PR #761 bot F1). `mise dotfiles
+    # apply` reads target paths as keys of [dotfiles] and of
+    # [dotfile_groups.<group>.entries]; a malformed file fails closed.
+    sync_targets: set[str] | None = None
+    if not cfg_path.is_file():
+        errors.append(f"{label}: missing {cfg_rel}")
+    else:
+        try:
+            cfg_data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"{label}: {cfg_rel} unreadable or invalid TOML ({exc})")
+        else:
+            sync_targets = _mise_sync_targets(cfg_data)
+    if sync_targets is not None:
+        for entry in (
+            "~/.config/opencode/agents/savant.md",
+            "~/.agents/skills/opencode-savant-review",
+        ):
+            if entry not in sync_targets:
+                errors.append(
+                    f"{label}: {cfg_rel} missing sync entry {entry!r} as a "
+                    "[dotfiles] or [dotfile_groups.*.entries] key"
+                )
+        if "~/.agents/skills/herdr-opencode-savant" in sync_targets:
+            errors.append(
+                f"{label}: {cfg_rel} still carries the retired herdr-opencode-savant entry"
+            )
     if errors:
         return errors, warnings, ""
     if _live_host_skipped():

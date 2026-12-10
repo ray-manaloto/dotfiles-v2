@@ -637,3 +637,98 @@ def test_skill_validate_errors_still_fail(tmp_path: Path) -> None:
         runner=lambda *_a, **_k: _Proc(json.dumps(payload)),
     )
     assert errors == ["skill-validate-claude: demo/SKILL.md: missing name"]
+
+
+# --- savant agent sync entries ([dotfiles] / [dotfile_groups.*.entries]) ---
+
+_SAVANT_AGENT = """---
+mode: subagent
+model: opencode/subq-savant-1.4-free#max
+permissions:
+  - { action: "edit", resource: "*", effect: "deny" }
+  - { action: "shell", resource: "*", effect: "deny" }
+  - { action: "subagent", resource: "*", effect: "deny" }
+---
+"""
+
+_SAVANT_SYNC_CFG = """[dotfiles]
+"~/.config/opencode/agents/savant.md" = { main_checkout = true }
+
+[dotfile_groups.agents-skills.entries]
+"~/.agents/skills/opencode-savant-review" = { source = "opencode-savant-review", mode = "symlink" }
+"""
+
+
+def _savant_repo(tmp_path: Path, cfg_text: str) -> Path:
+    agent = tmp_path / "unix/home/.config/opencode/agents/savant.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text(_SAVANT_AGENT, encoding="utf-8")
+    skill = tmp_path / "unix/home/.agents/skills/opencode-savant-review"
+    (skill / "scripts").mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: opencode-savant-review\n---\n", encoding="utf-8"
+    )
+    (skill / "scripts/run_savant.py").write_text("", encoding="utf-8")
+    (tmp_path / "unix/home/.config/mise").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "unix/home/.config/mise/config.toml").write_text(
+        cfg_text, encoding="utf-8"
+    )
+    return tmp_path
+
+
+def _savant_errors(tmp_path: Path, monkeypatch: Any, cfg_text: str) -> list[str]:
+    monkeypatch.setenv("CI", "1")  # skip live probes; repo facts only
+    errors, _, _ = _doctor().check_savant_agent(_savant_repo(tmp_path, cfg_text))
+    return errors
+
+
+def test_savant_agent_sync_entries_in_sync_tables_pass(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    assert _savant_errors(tmp_path, monkeypatch, _SAVANT_SYNC_CFG) == []
+
+
+def test_savant_agent_commented_out_sync_entries_fail(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    cfg = """[dotfiles]
+# "~/.config/opencode/agents/savant.md" = { main_checkout = true }
+
+[dotfile_groups.agents-skills.entries]
+# "~/.agents/skills/opencode-savant-review" = { source = "opencode-savant-review", mode = "symlink" }
+"""
+    errors = _savant_errors(tmp_path, monkeypatch, cfg)
+    assert len(errors) == 2
+    assert all("missing sync entry" in error for error in errors)
+
+
+def test_savant_agent_sync_entries_under_wrong_table_fail(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    cfg = """[tools]
+"~/.config/opencode/agents/savant.md" = "latest"
+"~/.agents/skills/opencode-savant-review" = "latest"
+"""
+    errors = _savant_errors(tmp_path, monkeypatch, cfg)
+    assert len(errors) == 2
+    assert all("missing sync entry" in error for error in errors)
+
+
+def test_savant_agent_retired_sync_entry_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    cfg = _SAVANT_SYNC_CFG + (
+        '"~/.agents/skills/herdr-opencode-savant" = { source = "herdr-opencode-savant" }\n'
+    )
+    errors = _savant_errors(tmp_path, monkeypatch, cfg)
+    assert len(errors) == 1
+    assert "retired herdr-opencode-savant" in errors[0]
+
+
+def test_savant_agent_malformed_config_toml_is_an_error_not_a_crash(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    errors = _savant_errors(tmp_path, monkeypatch, "[dotfiles\n")
+    assert len(errors) == 1
+    assert "unix/home/.config/mise/config.toml" in errors[0]
+    assert "TOML" in errors[0]
