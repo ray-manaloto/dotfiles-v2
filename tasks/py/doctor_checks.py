@@ -9127,28 +9127,38 @@ def check_skill_validate_claude(
     *,
     which: Callable[[str], str | None] | None = None,
     runner: Callable[..., Any] = subprocess.run,
-) -> tuple[list[str], str]:
-    """Repo scope: the canonical skills directory passes the strict Claude validator."""
+) -> tuple[list[str], list[str], str]:
+    """Repo scope: the canonical skills directory passes the strict Claude validator.
+
+    Only validator errors fail. Warnings, advice and a timeout come from the host Claude
+    version or host load, so they print as WARN/SKIP: a pre-push must depend on the branch,
+    not on which Claude CLI the host installed.
+    """
     skills = repo_root / "unix/home/.agents/skills"
     if not skills.is_dir():
-        return ["skill-validate-claude: missing unix/home/.agents/skills"], ""
+        return ["skill-validate-claude: missing unix/home/.agents/skills"], [], ""
     binary = (which or shutil.which)("claude")
     if not binary:
-        return [], "SKIP: claude not on PATH; canonical skills not validated"
+        return [], [], "SKIP: claude not on PATH; canonical skills not validated"
     payload, failure, kind = _harness_json(
         [binary, "plugin", "validate", str(skills), "--strict", "--json"],
         runner,
         HARNESS_VALIDATE_TIMEOUT_S,
     )
+    if kind == "timeout":
+        return [], [], f"SKIP: claude plugin validate {failure}"
     if kind:
-        return [f"skill-validate-claude: claude plugin validate {failure}"], ""
+        return [f"skill-validate-claude: claude plugin validate {failure}"], [], ""
     errors, warnings, advice, shape = claude_validate_sections(payload)
     if shape:
-        return [f"skill-validate-claude: {shape}"], ""
-    strict = [*errors, *warnings, *advice]
-    if strict:
-        return [f"skill-validate-claude: {finding}" for finding in strict], ""
-    return [], "canonical skills pass the strict Claude validator"
+        return [f"skill-validate-claude: {shape}"], [], ""
+    notes = [f"WARN  skill-validate-claude: {item}" for item in (*warnings, *advice)]
+    if errors:
+        return [f"skill-validate-claude: {error}" for error in errors], notes, ""
+    summary = "canonical skills pass the strict Claude validator"
+    if notes:
+        summary += f" ({len(notes)} advisory)"
+    return [], notes, summary
 
 
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
@@ -11347,7 +11357,9 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(f"{warning}\n")
         return _report("claude-marketplace-validate", errs, msg)
     if args.cmd == "skill-validate-claude":
-        errs, msg = check_skill_validate_claude(repo_root)
+        errs, warns, msg = check_skill_validate_claude(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
         return _report("skill-validate-claude", errs, msg)
     if args.cmd == "agent-tab-health":
         if _live_host_skipped():

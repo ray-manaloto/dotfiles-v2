@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -561,3 +562,56 @@ def test_claude_check_rejects_malformed_manifest(
         which=lambda _: None,
     )
     assert "no Claude marketplaces declared" in errors[0]
+
+
+# --- skill validator ---
+
+
+class _Proc:
+    def __init__(self, stdout: str) -> None:
+        self.stdout = stdout
+        self.returncode = 0
+
+
+def _skills_repo(tmp_path: Path) -> Path:
+    (tmp_path / "unix/home/.agents/skills/demo").mkdir(parents=True)
+    return tmp_path
+
+
+def test_skill_validate_warnings_and_advice_are_advisory(tmp_path: Path) -> None:
+    payload = _claude(
+        manifest={"warnings": [{"path": "demo/SKILL.md", "message": "add a trigger"}]},
+        advice=[{"message": "consider a license"}],
+    )
+    errors, warnings, message = _doctor().check_skill_validate_claude(
+        _skills_repo(tmp_path),
+        which=lambda _: "/bin/claude",
+        runner=lambda *_a, **_k: _Proc(json.dumps(payload)),
+    )
+    assert errors == []
+    assert len(warnings) == 2 and all(w.startswith("WARN") for w in warnings)
+    assert "advisory" in message
+
+
+def test_skill_validate_timeout_is_a_visible_skip(tmp_path: Path) -> None:
+    def runner(*_args: Any, **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired("claude", 20)
+
+    errors, warnings, message = _doctor().check_skill_validate_claude(
+        _skills_repo(tmp_path), which=lambda _: "/bin/claude", runner=runner
+    )
+    assert (errors, warnings) == ([], [])
+    assert message.startswith("SKIP:")
+
+
+def test_skill_validate_errors_still_fail(tmp_path: Path) -> None:
+    payload = _claude(
+        success=False,
+        manifest={"errors": [{"path": "demo/SKILL.md", "message": "missing name"}]},
+    )
+    errors, _, _ = _doctor().check_skill_validate_claude(
+        _skills_repo(tmp_path),
+        which=lambda _: "/bin/claude",
+        runner=lambda *_a, **_k: _Proc(json.dumps(payload)),
+    )
+    assert errors == ["skill-validate-claude: demo/SKILL.md: missing name"]
