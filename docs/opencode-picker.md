@@ -74,10 +74,10 @@ command palette (`ctrl+p`).
 
 - `unix/home/.config/opencode/opencode.json`: `"./plugins/opencode-picker"`
   in `plugins` (the plugins directory is also auto-discovered).
-- `unix/home/.config/mise/config.toml` `[dotfiles]`: the two plugin files
-  (`package.json`, `tui.ts`) with `main_checkout = true`; the package itself
-  is imported by relative path through the deployed symlink realpath into
-  the sibling `opencode-utils` checkout.
+- `unix/home/.config/mise/config.toml` `[dotfiles]`: the plugin files
+  (`package.json`, `tui.ts`, `tui.test.ts`) with `main_checkout = true`; the
+  package itself is imported by relative path through the deployed symlink
+  realpath into the sibling `opencode-utils` checkout.
 - `unix/home/.config/mise/assets/mcp-policy.json`: `keep` decision for the
   local `./plugins/opencode-picker` plugin entry.
 
