@@ -11,7 +11,7 @@
 #USAGE flag "--fail-on <kind>" help="With --check: drift (default, any pin that would move) or gone (only a pin no longer installable from its index or snapshot)" {
 #USAGE   choices "drift" "gone"
 #USAGE }
-#USAGE flag "--max-snapshot-age <days>" help="With --check: also fail when APT::Snapshot is older than <days> days (frozen Ubuntu security fixes)"
+#USAGE flag "--max-snapshot-age <days>" help="With --check: also fail when APT::Snapshot is older than <days> days (frozen Ubuntu security fixes), unless the snapshot canary is failing (then it only warns)"
 #USAGE flag "--indexes <dir>" help="Read indexes from <dir>/{ubuntu,ubuntu-snapshot,llvm} (file: URIs) instead of the network; for tests"
 #USAGE flag "--file <path>" var=#true help="Filter to specific config.container*.toml path(s) (repeatable)"
 #USAGE flag "--package <name>" var=#true help="Filter to specific apt package name(s) (repeatable)"
