@@ -71,13 +71,16 @@ is not running counts as idle — positively stopped means no registration file
 exists, because `service status` prints `stopped` for a registered-but-unhealthy server too, and a
 live registered pid with no URL is unknown and refuses; the drain probe itself is bounded by a 5s
 budget, discovery included (plus the bounded TERM/KILL grace), and a timeout is an unknown state
-that refuses), re-checks immediately before the restart, confirms (unless `--yes`),
-restarts the background service with `fnox exec -- opencode service restart` (no `--standalone`),
-then polls `/api/info` for a new pid (discovery and each probe share the one remaining
-`OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s, deadline — spent once, with no second budget — and a
-probe that ignores SIGTERM at the deadline is SIGKILLed after a short grace)
-and checks that pid carries `MUSE_API_KEY` (presence via
-`ps eww`, never printed). A restart injects env-mode secrets only: `fnox exec` cannot deliver the
+that refuses), confirms (unless `--yes`), then under an atomic `restart.lock` mkdir in the state
+dir (held across the final drain re-check, the restart, verification and the ledger record; a
+live holder refuses exit 2 naming manual lock removal as recovery, a dead holder pid is
+reclaimed) recaptures the baseline pid and refuses if it changed during confirmation, re-checks
+the drain immediately before the restart, restarts the background service with
+`fnox exec -- opencode service restart` (no `--standalone`), then polls `/api/info` for a new
+pid (discovery and each probe share the one remaining `OPENCODE_PAID_VERIFY_TIMEOUT`, default
+60s, deadline — spent once, with no second budget — and a probe that ignores SIGTERM at the
+deadline is SIGKILLed after a short grace) and checks that pid carries `MUSE_API_KEY` (presence
+via `/proc/<pid>/environ` on Linux, else `ps eww` with the argv prefix stripped, never printed). A restart injects env-mode secrets only: `fnox exec` cannot deliver the
 proxy-rule provider keys, so those need the background service itself supervised under
 `fnox proxy run` (pitchfork/launchd). Every attempted restart appends one JSON object to
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
@@ -88,8 +91,9 @@ only warns. Probes are gated on `opencode service status` (the registered URL) b
 registered pid that no longer exists) counts as idle without an
 `api` probe, `--dry-run` exits before any probe, and cancelling the confirmation cannot autostart
 one. The pre-restart pid probe is likewise skipped when no service is registered, and a registered
-service whose pre-restart `/api/info` gives no pid refuses before any prompt or restart (an empty
-baseline is accepted only for a positively stopped service).
+service whose pre-restart `/api/info` gives no baseline pid — before the prompt or on the
+post-confirmation recapture — refuses before any restart (an empty baseline is accepted only
+for a positively stopped service).
 
 OpenCode's Meta provider (`providers.meta`) uses the native v2 provider shape
 (<https://opencode.ai/docs/providers#custom>): `package =

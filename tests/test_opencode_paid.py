@@ -6,8 +6,11 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = ROOT / "unix/home/.config/mise/tasks/opencode/paid"
@@ -56,7 +59,18 @@ case "$*" in
 		touch "${FIXTURE}/autostarted"
 		exit 1
 	else
-		printf '{"pid": %s}\\n' "${PID_BEFORE:-100}"
+		info_count_file="${FIXTURE}/info_count"
+		info_count=0
+		[[ -f ${info_count_file} ]] && info_count="$(cat "${info_count_file}")"
+		info_count=$((info_count + 1))
+		printf '%s\\n' "${info_count}" >"${info_count_file}"
+		if [[ ${INFO_BEFORE2_EMPTY:-0} == 1 && ${info_count} -ge 2 ]]; then
+			printf '{}\\n'
+		elif [[ ${PID_BEFORE2_SET:-0} == 1 && ${info_count} -ge 2 ]]; then
+			printf '{"pid": %s}\\n' "${PID_BEFORE2}"
+		else
+			printf '{"pid": %s}\\n' "${PID_BEFORE:-100}"
+		fi
 	fi
 	;;
 "service restart")
@@ -96,7 +110,11 @@ esac
 
 PS_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"${CALLS}/ps.calls"
-printf '%s\\n' "${PS_EWW:-}"
+if [[ $* == *"command="* ]]; then
+	printf '%s\\n' "${PS_COMMAND:-}"
+else
+	printf '%s\\n' "${PS_EWW:-}"
+fi
 """
 
 
@@ -106,8 +124,15 @@ def prepare(
     *,
     active: dict | None = None,
     pid_before: int = 100,
-    pid_after: str = "200",
+    # A pid that cannot exist, so the Linux /proc/<pid>/environ read in
+    # muse_key_for is absent and the stubbed ps fallback is what tests
+    # exercise (the real /proc path has its own test below).
+    pid_after: str = "987654",
     ps_eww: str = "",
+    ps_command: str = "",
+    pid_before2: str | None = None,
+    info_before2_empty: bool = False,
+    lock_holder_pid: int | None = None,
     fnox_check_rc: int = 0,
     server_down: bool = False,
     active_fail: bool = False,
@@ -152,15 +177,32 @@ def prepare(
     calls = tmp_path / "calls"
     calls.mkdir()
     if ledger_blocked:
-        blocked = home / ".local" / "state" / "dotfiles-v2" / "opencode-launch"
-        blocked.parent.mkdir(parents=True)
-        blocked.write_text("not a directory\n")
+        # The ledger path itself is a directory, so appending fails and the
+        # task warns; the state directory (and restart lock inside it) stays
+        # usable, which the lock acquisition relies on.
+        blocked = (
+            home
+            / ".local"
+            / "state"
+            / "dotfiles-v2"
+            / "opencode-launch"
+            / "launches.jsonl"
+        )
+        blocked.mkdir(parents=True)
+    if lock_holder_pid is not None:
+        lock_dir = restart_lock_path(home)
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "pid").write_text(f"{lock_holder_pid}\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CALLS", str(calls))
     monkeypatch.setenv("FIXTURE", str(fixture))
+    monkeypatch.setenv("PID_BEFORE2_SET", "1" if pid_before2 is not None else "0")
+    monkeypatch.setenv("PID_BEFORE2", pid_before2 or "")
+    monkeypatch.setenv("INFO_BEFORE2_EMPTY", "1" if info_before2_empty else "0")
     monkeypatch.setenv("PID_BEFORE", str(pid_before))
     monkeypatch.setenv("PID_AFTER", pid_after)
     monkeypatch.setenv("PS_EWW", ps_eww)
+    monkeypatch.setenv("PS_COMMAND", ps_command)
     monkeypatch.setenv("FNOX_CHECK_RC", str(fnox_check_rc))
     monkeypatch.setenv("SERVER_DOWN", "1" if server_down else "0")
     monkeypatch.setenv("ACTIVE_FAIL", "1" if active_fail else "0")
@@ -203,6 +245,12 @@ def prepare(
     return home, calls
 
 
+def restart_lock_path(home: Path) -> Path:
+    return (
+        home / ".local" / "state" / "dotfiles-v2" / "opencode-launch" / "restart.lock"
+    )
+
+
 def ledger_path(home: Path) -> Path:
     return (
         home / ".local" / "state" / "dotfiles-v2" / "opencode-launch" / "launches.jsonl"
@@ -227,7 +275,9 @@ def run_task(
 
 def test_restart_success_records_ledger(tmp_path, monkeypatch):
     home, calls = prepare(
-        tmp_path, monkeypatch, ps_eww="opencode 200 ... MUSE_API_KEY=not-a-real-secret"
+        tmp_path,
+        monkeypatch,
+        ps_eww="opencode 987654 ... MUSE_API_KEY=not-a-real-secret",
     )
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 0, proc.stderr
@@ -240,7 +290,10 @@ def test_restart_success_records_ledger(tmp_path, monkeypatch):
         f"exec -- {home}/.opencode/bin/opencode service restart"
     )
     assert "--standalone" not in "\n".join(fnox_calls)
-    assert (calls / "ps.calls").read_text().strip() == "eww -p 200"
+    assert (calls / "ps.calls").read_text().strip().splitlines() == [
+        "eww -p 987654",
+        "-ww -o command= -p 987654",
+    ]
     entry = last_ledger(home)
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", entry["ts"])
     assert entry == {
@@ -249,7 +302,7 @@ def test_restart_success_records_ledger(tmp_path, monkeypatch):
         "profile": "opencode-paid",
         "env_mode": "exec",
         "pid_before": "100",
-        "pid_after": "200",
+        "pid_after": "987654",
         "muse_key": True,
         "info_ok": True,
         "result": "ok",
@@ -351,7 +404,7 @@ def test_restart_failure_records_ledger(tmp_path, monkeypatch):
 
 
 def test_restart_without_muse_key_fails_and_records(tmp_path, monkeypatch):
-    home, _ = prepare(tmp_path, monkeypatch, ps_eww="opencode 200 ...")
+    home, _ = prepare(tmp_path, monkeypatch, ps_eww="opencode 987654 ...")
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 1
     assert "did not inherit MUSE_API_KEY" in proc.stderr
@@ -363,7 +416,9 @@ def test_restart_without_muse_key_fails_and_records(tmp_path, monkeypatch):
 
 def test_muse_suffix_variable_is_not_a_key(tmp_path, monkeypatch):
     home, _ = prepare(
-        tmp_path, monkeypatch, ps_eww="opencode 200 OLD_MUSE_API_KEY=not-a-real-secret"
+        tmp_path,
+        monkeypatch,
+        ps_eww="opencode 987654 OLD_MUSE_API_KEY=not-a-real-secret",
     )
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 1
@@ -607,7 +662,7 @@ def test_stopped_status_with_dead_registration_counts_idle(tmp_path, monkeypatch
     assert "service restart" in (calls / "opencode.calls").read_text()
     entry = last_ledger(home)
     assert entry["pid_before"] == ""
-    assert entry["pid_after"] == "200"
+    assert entry["pid_after"] == "987654"
     assert entry["result"] == "ok"
 
 
@@ -645,3 +700,136 @@ def test_late_pid_after_deadline_is_not_accepted(tmp_path, monkeypatch):
     entry = last_ledger(home)
     assert entry["result"] == "info-unavailable"
     assert entry["info_ok"] is False
+
+
+def test_pid_changed_during_confirmation_refuses(tmp_path, monkeypatch):
+    # OpenAI F1 on f55219a2 (comment 7600667847): the baseline captured
+    # before the prompt goes stale if another invocation replaces the
+    # daemon while the prompt is open; the replacement pid would then
+    # satisfy the new-pid check even though this invocation's restart
+    # changed nothing. The recaptured baseline must refuse (exit 2)
+    # before any restart is invoked. Stub: first /api/info 100, second 150.
+    home, calls = prepare(
+        tmp_path, monkeypatch, pid_before2="150", ps_eww="MUSE_API_KEY=x"
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "service pid changed during confirmation (100 -> 150)" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_recapture_empty_registered_refuses(tmp_path, monkeypatch):
+    # OpenAI F1: the recaptured baseline gets the same empty validation as
+    # the original: a registered service (status prints a URL) whose
+    # recapture yields no pid refuses exit 2 before restarting, instead
+    # of letting any later pid look "new". Stub: first info 100, second {}.
+    home, calls = prepare(
+        tmp_path, monkeypatch, info_before2_empty=True, ps_eww="MUSE_API_KEY=x"
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "no baseline pid" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_restart_lock_held_by_live_pid_refuses(tmp_path, monkeypatch):
+    # OpenAI F1 serialization: a second invocation must refuse quickly
+    # while another restart holds the lock, naming the lock path and
+    # holder pid, and must not steal the lock or invoke a restart.
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        lock_holder_pid=os.getpid(),
+        ps_eww="MUSE_API_KEY=x",
+    )
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert time.monotonic() - started < 10
+    assert proc.returncode == 2
+    assert "restart.lock" in proc.stderr
+    assert str(os.getpid()) in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+    assert (restart_lock_path(home) / "pid").read_text().strip() == str(os.getpid())
+
+
+def test_restart_lock_stale_is_reclaimed_and_cleaned(tmp_path, monkeypatch):
+    # A lock whose recorded holder pid is dead is reclaimed atomically;
+    # the restart proceeds and the lock is released on exit.
+    child = subprocess.Popen(["true"])
+    child.wait()
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        lock_holder_pid=child.pid,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    assert "service restart" in (calls / "opencode.calls").read_text()
+    assert last_ledger(home)["result"] == "ok"
+    assert not restart_lock_path(home).exists()
+
+
+def test_muse_key_argv_token_is_not_env(tmp_path, monkeypatch):
+    # OpenAI F2 low on f55219a2: `ps eww` appends the environment after
+    # argv with no delimiter, so a MUSE_API_KEY=... argv token alone must
+    # not count as the key being in the environment. The stub reports
+    # the same token as argv (ps -o command=) and in eww output; only the
+    # env suffix after argv may match, and there is none.
+    home, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        ps_eww="opencode serve MUSE_API_KEY=argv-fake",
+        ps_command="opencode serve MUSE_API_KEY=argv-fake",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 1
+    assert "did not inherit MUSE_API_KEY" in proc.stderr
+    assert "argv-fake" not in proc.stdout + proc.stderr
+    assert last_ledger(home)["result"] == "muse-key-missing"
+
+
+def test_muse_key_env_after_argv_token_matches(tmp_path, monkeypatch):
+    # Separation must not over-strip: a real env entry after an argv
+    # token still counts.
+    home, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        ps_eww="opencode serve MUSE_API_KEY=argv-fake MUSE_API_KEY=env-real",
+        ps_command="opencode serve MUSE_API_KEY=argv-fake",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    assert "argv-fake" not in proc.stdout + proc.stderr
+    assert "env-real" not in proc.stdout + proc.stderr
+    assert last_ledger(home)["result"] == "ok"
+
+
+def test_muse_key_from_proc_environ(tmp_path, monkeypatch):
+    # Linux preferred read: /proc/<pid>/environ exact entry. The ps stub
+    # reports nothing, so success can only come from the environ file.
+    # Skipped where /proc is absent (macOS), which uses the ps fallback
+    # covered above.
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        env={"MUSE_API_KEY": "proc-secret", "PATH": os.environ.get("PATH", "")},
+    )
+    try:
+        if not Path(f"/proc/{child.pid}/environ").exists():
+            pytest.skip("no /proc/<pid>/environ on this platform")
+        home, _ = prepare(
+            tmp_path,
+            monkeypatch,
+            pid_after=str(child.pid),
+            ps_eww="",
+        )
+        proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+        assert proc.returncode == 0, proc.stderr
+        assert "proc-secret" not in proc.stdout + proc.stderr
+        assert last_ledger(home)["result"] == "ok"
+    finally:
+        child.terminate()
+        child.wait(timeout=5)

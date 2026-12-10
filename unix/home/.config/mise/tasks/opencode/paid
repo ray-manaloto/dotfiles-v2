@@ -11,6 +11,7 @@ profile="${usage_profile:-opencode-paid}"
 opencode_bin="${HOME}/.opencode/bin/opencode"
 state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/opencode-launch"
 ledger="${state_dir}/launches.jsonl"
+restart_lock="${state_dir}/restart.lock"
 verify_timeout="${OPENCODE_PAID_VERIFY_TIMEOUT:-60}"
 fnox_cmd=(fnox --non-interactive -c "${cfg}" -P "${profile}" --no-defaults)
 
@@ -137,10 +138,31 @@ info_pid() {
 }
 
 # Presence of a non-empty MUSE_API_KEY in one process's environment, never printed.
+# Linux: /proc/<pid>/environ is authoritative (NUL-separated exact entries),
+# so an argv token cannot match. Elsewhere `ps eww` appends the environment
+# after argv with no delimiter (verified on macOS), so strip the argv prefix
+# reported by `ps -o command=` and match only the env suffix; when argv is
+# not found in the eww output (e.g. a stubbed ps), fall back to the whole
+# output. A present-but-unreadable /proc entry fails closed (no ps fallback).
 muse_key_for() {
-	local ps_out
+	local environ="/proc/$1/environ"
+	if [[ -f ${environ} ]]; then
+		local entry
+		while IFS= read -r entry || [[ -n ${entry:-} ]]; do
+			case "${entry}" in
+			MUSE_API_KEY=?*) return 0 ;;
+			esac
+		done < <(tr '\0' '\n' <"${environ}" 2>/dev/null)
+		return 1
+	fi
+	local ps_out cmd_out env_part
 	ps_out="$(ps eww -p "$1" 2>/dev/null || true)"
-	[[ ${ps_out} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]
+	cmd_out="$(ps -ww -o command= -p "$1" 2>/dev/null || true)"
+	env_part="${ps_out}"
+	if [[ -n ${cmd_out} && ${ps_out} == *"${cmd_out}"* ]]; then
+		env_part="${ps_out#*"${cmd_out}"}"
+	fi
+	[[ ${env_part} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]
 }
 
 # Refuse unless this positively confirms no running session. A server that
@@ -185,6 +207,104 @@ drain() {
 	if ((active > 0)); then
 		die "refusing to restart: ${active} active OpenCode session(s); wait for them to finish (opencode api get /api/session/active)" 2
 	fi
+}
+
+# An empty baseline is acceptable only for a confirmed stopped service.
+# When a service is registered but /api/info gave no pid, wait_for_new_pid
+# would accept any later pid as "new" — an unchanged daemon already
+# carrying the key would pass as a successful restart. An unproven
+# discovery (service_url rc 124: timeout, a live registered pid with no
+# URL, or an unreadable registration) is not a confirmed stop either, so
+# it refuses on the same path. Used for the pre-prompt baseline and the
+# post-confirmation recapture alike, so both get identical rules.
+require_baseline_or_stopped() {
+	local baseline="$1" registered=""
+	if [[ -z ${baseline} ]]; then
+		if ! registered="$(service_url "${verify_timeout}")" || [[ -n ${registered} ]]; then
+			die "refusing to restart: service is registered but /api/info gave no baseline pid; confirm it is stopped or answering /api/info first" 2
+		fi
+	fi
+}
+
+# Serialize concurrent --restart invocations across the final drain,
+# restart, verification and ledger record: without this, a second
+# invocation's restart can replace the daemon between this invocation's
+# baseline capture and its new-pid check (OpenAI F1 on f55219a2). The
+# lock is an atomic mkdir inside the state dir (bash 3.2 has no flock
+# dependency here) recording the holder pid; it is acquired only after
+# the confirmation prompt, so an operator deciding is never holding it.
+# A dead holder pid is reclaimed by atomically renaming the stale lock
+# aside (only the renamed copy whose recorded pid is still the dead one
+# we read is discarded); a live or unrecorded holder refuses exit 2.
+# Pid reuse by an unrelated process reads as live and refuses too —
+# fail closed; the die messages name the manual recovery (remove the
+# lock directory when no restart is running). The EXIT trap releases
+# the lock on every exit path; bash does not run EXIT traps in $(...)
+# subshells, so probes under the lock cannot release it early.
+restart_lock_owned=false
+release_restart_lock() {
+	local recorded=""
+	if [[ ${restart_lock_owned} == true ]]; then
+		restart_lock_owned=false
+		recorded="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
+		if [[ -z ${recorded} || ${recorded} == "$$" ]]; then
+			rm -f "${restart_lock}/pid" 2>/dev/null || true
+			rmdir "${restart_lock}" 2>/dev/null || true
+		fi
+	fi
+}
+trap release_restart_lock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+acquire_restart_lock() {
+	local holder="" moved_holder="" stale_dir="" attempt=0
+	mkdir -p "${state_dir}" 2>/dev/null ||
+		die "refusing to restart: cannot create state directory ${state_dir} for the restart lock ${restart_lock}; fix it or remove ${restart_lock} manually if no restart is running, then re-run" 2
+	while ((attempt < 3)); do
+		attempt=$((attempt + 1))
+		if mkdir "${restart_lock}" 2>/dev/null; then
+			restart_lock_owned=true
+			if ! printf '%s\n' "$$" >"${restart_lock}/pid"; then
+				release_restart_lock
+				die "refusing to restart: cannot record holder pid in restart lock ${restart_lock}; remove ${restart_lock} manually if no restart is running and re-run" 2
+			fi
+			return 0
+		fi
+		holder=""
+		[[ -f ${restart_lock}/pid ]] && holder="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
+		if [[ ${holder} =~ ^[0-9]+$ ]] && kill -0 "${holder}" 2>/dev/null; then
+			die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${holder}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
+		fi
+		if [[ ${holder} =~ ^[0-9]+$ ]]; then
+			# Dead holder: reclaim atomically. Rename-aside is atomic on
+			# one filesystem; verify the moved copy still records the
+			# dead pid we decided on before discarding it.
+			stale_dir="${restart_lock}.stale.$$.${attempt}"
+			if ! mv "${restart_lock}" "${stale_dir}" 2>/dev/null; then
+				continue
+			fi
+			moved_holder=""
+			[[ -f ${stale_dir}/pid ]] && moved_holder="$(cat "${stale_dir}/pid" 2>/dev/null || true)"
+			if [[ ${moved_holder} == "${holder}" ]]; then
+				rm -f "${stale_dir}/pid" 2>/dev/null || true
+				rmdir "${stale_dir}" 2>/dev/null || true
+				continue
+			fi
+			# A different (newer) lock than the dead one we read won the
+			# race between read and rename: put it back if the lock path
+			# is free, then refuse under its recorded holder.
+			if [[ ! -e ${restart_lock} && ! -L ${restart_lock} ]]; then
+				mv "${stale_dir}" "${restart_lock}" 2>/dev/null || true
+			fi
+			if [[ ${moved_holder} =~ ^[0-9]+$ ]] && kill -0 "${moved_holder}" 2>/dev/null; then
+				die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${moved_holder}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
+			fi
+			die "refusing to restart: restart lock ${restart_lock} changed while reclaiming a stale lock (recorded pid '${moved_holder:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
+		fi
+		die "refusing to restart: restart lock ${restart_lock} exists but records no live holder pid ('${holder:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
+	done
+	die "refusing to restart: could not acquire restart lock ${restart_lock} after reclaiming stale locks; wait for the other restart to finish, or remove ${restart_lock} manually if no restart is running, and re-run" 2
 }
 
 # Wait for /api/info to answer with a pid different from the pre-restart one.
@@ -241,18 +361,9 @@ fi
 drain
 
 before="$(info_pid "${verify_timeout}")"
-# An empty baseline is acceptable only for a confirmed stopped service. When
-# a service is registered but /api/info gave no pid, wait_for_new_pid would
-# accept any later pid as "new" — an unchanged daemon already carrying the
-# key would pass as a successful restart. Refuse before prompting or
-# restarting; an unproven discovery (service_url rc 124: timeout, a live
-# registered pid with no URL, or an unreadable registration) is not a
-# confirmed stop either, so it refuses on the same path.
-if [[ -z ${before} ]]; then
-	if ! registered="$(service_url "${verify_timeout}")" || [[ -n ${registered} ]]; then
-		die "refusing to restart: service is registered but /api/info gave no baseline pid; confirm it is stopped or answering /api/info first" 2
-	fi
-fi
+# Refuse before prompting or restarting when no baseline pid can be
+# proven (see require_baseline_or_stopped).
+require_baseline_or_stopped "${before}"
 if [[ ${usage_yes:-false} != true ]]; then
 	answer=""
 	read -r -p "Restarting the OpenCode service ends live sessions (pid ${before:-none}). Continue? [y/N] " answer || answer=""
@@ -260,6 +371,22 @@ if [[ ${usage_yes:-false} != true ]]; then
 	y | Y) ;;
 	*) die "restart cancelled" 1 ;;
 	esac
+fi
+
+# Serialize concurrent invocations, then recapture the baseline under the
+# lock (OpenAI F1 on f55219a2): the pre-prompt baseline is stale if another
+# invocation replaced the daemon while the prompt was open, and adopting
+# the replacement pid silently would let it satisfy the new-pid check
+# even if this invocation's restart changed nothing. Fail closed instead:
+# a changed (or newly unprovable) baseline refuses exit 2, records
+# nothing, and never invokes the restart; the operator re-runs to capture
+# a fresh baseline. The lock is held across the final drain, the restart,
+# verification and the ledger record below, released by the EXIT trap.
+acquire_restart_lock
+before2="$(info_pid "${verify_timeout}")"
+require_baseline_or_stopped "${before2}"
+if [[ ${before2} != "${before}" ]]; then
+	die "refusing to restart: service pid changed during confirmation (${before:-none} -> ${before2:-none}); re-run" 2
 fi
 
 # A session may start while the operator decides: re-check immediately before the restart.
