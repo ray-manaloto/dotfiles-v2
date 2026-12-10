@@ -2,6 +2,10 @@
 #MISE description="Local shipping gates invoked by shipkit pr ship"
 set -euo pipefail
 
+# Resolve mise before the PATH restore below: the restored PATH is the very hazard this pin
+# guards against for python3, and it may equally lack the mise binary directory.
+mise_bin="$(command -v mise || true)"
+
 if [[ -n ${DOTFILES_PR_SHIP_ORIGINAL_PATH:-} ]]; then
 	PATH=${DOTFILES_PR_SHIP_ORIGINAL_PATH}
 	export PATH
@@ -14,5 +18,5 @@ unset DOTFILES_DRAFT_PARENT DOTFILES_DRAFT_GIT DOTFILES_DRAFT_GH DOTFILES_DRAFT_
 root=${MISE_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 # local_gate_receipt imports tomllib (3.11+) and loads doctor_checks.py in-process; after the PATH
 # restore above, bare python3 can be macOS system 3.9.6. Pin mise-managed python (hk precedent:
-# project-harness-overrides step), never the restored PATH's python3.
-exec "$(mise -C "$HOME" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" run </dev/null
+# project-harness-overrides step) via the pre-restore mise binary, never the restored PATH.
+exec "$("${mise_bin:-mise}" -C "$HOME" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" run </dev/null

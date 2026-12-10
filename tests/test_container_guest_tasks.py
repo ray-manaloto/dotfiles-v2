@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -46,13 +49,13 @@ def _fake_docker(tmp_path: Path) -> Path:
         "for word in ${FAKE_FAIL:-}; do\n"
         '  [[ "$*" == *"${word}"* ]] && exit 3\n'
         "done\n"
-        '[[ "$*" == *"codex login --device-auth"* ]] && { echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; exit 0; }\n'
+        '[[ "$*" == *"codex login --device-auth"* ]] && { if [[ -n ${FAKE_SLEEP:-} ]]; then sleep "${FAKE_SLEEP}"; fi; echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; exit 0; }\n'
         '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
         '[[ "$*" == *"claude mcp get"* ]] && { if [[ ${FAKE_MCP_NOT_CONNECTED:-0} == 1 ]]; then echo "Status: ✘ Not Connected"; elif [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "Status: ! Needs authentication"; else echo "Status: ✔ Connected"; fi; exit 0; }\n'
         '[[ "$*" == *"claude mcp list"* ]] && { if [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - ! Needs authentication"; else echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - Connected"; fi; exit 0; }\n'
         '[[ "$*" == *"opencode mcp auth graphify"* ]] && { echo "graphify approved"; exit 0; }\n'
-        '[[ "$*" == *"opencode mcp list"* ]] && { if [[ ${FAKE_GRAPHIFY_NEEDS_AUTH:-0} == 1 ]]; then echo "graphify needs-auth"; else echo "graphify connected"; fi; exit 0; }\n'
+        '[[ "$*" == *"opencode mcp list"* ]] && { if [[ ${FAKE_GRAPHIFY_PREFIX_ONLY:-0} == 1 ]]; then echo "graphify2 connected"; echo "other https://graphify.example connected"; elif [[ ${FAKE_GRAPHIFY_NEEDS_AUTH:-0} == 1 ]]; then echo "graphify needs-auth"; else echo "graphify connected"; fi; exit 0; }\n'
         'exit "${FAKE_EXEC_RC:-0}"\n',
         encoding="utf-8",
     )
@@ -179,6 +182,8 @@ def test_guest_smoke_failure_reports_not_ready(tmp_path: Path) -> None:
         ({"host": "-oProxyCommand=x"}, "--host takes"),
         ({"harness": "claude,bogus"}, "--harness takes"),
         ({"harness": "claude\ntouch-pwned-marker"}, "--harness takes"),
+        ({"harness": "hermes"}, "guest-excluded"),
+        ({"harness": "claude,hermes"}, "guest-excluded"),
         ({"timeout": "0"}, "--timeout takes"),
         ({"timeout": "1x"}, "--timeout takes"),
         ({"timeout": "3601"}, "--timeout takes"),
@@ -338,6 +343,68 @@ def test_auth_graphify_needs_auth_row_fails(
     assert "PASS" not in res.stdout
 
 
+def test_auth_graphify_prefix_rows_do_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_GRAPHIFY_PREFIX_ONLY", "1")
+    res, _calls, _docker_calls = _run_auth(tmp_path, flow="opencode-graphify")
+    assert res.returncode == 1
+    assert "did not complete" in res.stdout
+    assert "PASS" not in res.stdout
+
+
+def test_auth_codex_targeted_sigint_exits_promptly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bindir = _fake_mise(tmp_path)
+    _fake_docker(tmp_path)
+    monkeypatch.setenv("FAKE_SLEEP", "30")
+    env = {
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_LOG": str(tmp_path / "calls.log"),
+        "FAKE_DOCKER_LOG": str(tmp_path / "docker.log"),
+        "FAKE_SLEEP": "30",
+        "usage_project": "ray-manaloto/knowledge-base-v2",
+        "usage_host": "pc",
+        "usage_flow": "codex",
+        "usage_no_open": "true",
+    }
+    proc = subprocess.Popen(
+        [SHELL, str(AUTH)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        time.sleep(1.5)
+        proc.send_signal(signal.SIGINT)
+        out, _ = proc.communicate(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 130, out
+
+
+def test_doctor_comment_stripper_cases() -> None:
+    spec = importlib.util.spec_from_file_location(
+        "guest_harness_tasks_check",
+        REPO / "tasks" / "py" / "guest_harness_tasks_check.py",
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    strip = mod.strip_trailing_comment
+    assert strip("true;# needle") == "true;"
+    assert strip("echo '# kept'") == "echo '# kept'"
+    assert strip("echo \\\\'# kept") == "echo \\\\'# kept"
+    assert strip("#USAGEFUL needle") == ""
+    assert strip('#USAGE --flag "x"') == '#USAGE --flag "x"'
+    assert strip("x // needle", slash=True) == "x"
+    assert strip('x "a // b"', slash=True) == 'x "a // b"'
+
+
 @pytest.mark.parametrize(
     ("flags", "message"),
     [
@@ -399,6 +466,14 @@ def test_zcode_login_project_miss_reports_missing(tmp_path: Path) -> None:
         (
             {"project": "ray-manaloto/knowledge-base-v2", "target": "mac"},
             "pc only",
+        ),
+        (
+            {
+                "project": "ray-manaloto/knowledge-base-v2",
+                "target": "pc",
+                "host": "-oProxyCommand=x",
+            },
+            "--host takes",
         ),
     ],
 )

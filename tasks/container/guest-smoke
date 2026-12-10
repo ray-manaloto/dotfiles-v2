@@ -10,8 +10,9 @@
 # caller's PATH and spends quota from the caller's logins, so a Mac-side run proves nothing about a
 # guest. This task runs the same task inside the guest (/workspace checkout, dev login shells), where
 # gh/claude/agy auth must come from the lease mounts and codex/zcode/opencode state from the guest's
-# own volumes. A harness whose binary is not installed in the guest (hermes today) fails with
-# env:smoke's binary-not-found reason, surfacing the gap instead of skipping it silently.
+# own volumes. hermes is explicitly guest-excluded (docs/project-containers.md): env:smoke reports
+# it SKIP_MISSING in a default run, and selecting it via --harness is refused below so an explicit
+# hermes acceptance can never read as a pass.
 # The guest recipe mirrors cpp:guest-accept's steps: validated flags only (values are spliced into
 # the in-guest shell line), one verdict line, exit 1 unless the smoke passes.
 set -euo pipefail
@@ -44,9 +45,13 @@ if [[ -n ${harness} ]]; then
 	IFS=',' read -r -a harness_items <<<"${harness}"
 	for item in "${harness_items[@]}"; do
 		case "${item}" in
-		claude | codex | agy | opencode | zcode | hermes) ;;
+		hermes)
+			echo "container:guest-smoke: hermes is explicitly guest-excluded (docs/project-containers.md); select claude,codex,agy,opencode,zcode" >&2
+			exit 64
+			;;
+		claude | codex | agy | opencode | zcode) ;;
 		*)
-			echo "container:guest-smoke: --harness takes claude,codex,agy,opencode,zcode,hermes (comma list), got '${item}'" >&2
+			echo "container:guest-smoke: --harness takes claude,codex,agy,opencode,zcode (comma list), got '${item}'" >&2
 			exit 64
 			;;
 		esac

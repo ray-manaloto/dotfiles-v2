@@ -12,6 +12,7 @@ instead of surfacing as a guest that silently stopped being smoke-tested.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -67,12 +68,16 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
     (
         "tasks/pr/ship-gates",
         True,
-        ('mise -C "$HOME" which python', "local_gate_receipt.py"),
+        ('which python)" -I -B "${root}/tasks/py/local_gate_receipt.py"',),
     ),
     (
         "hk.pkl",
         False,
-        ('mise -C "$HOME" which python', "local_gate_receipt.py"),
+        (
+            'which python)\\" -I -B tasks/py/local_gate_receipt.py suite',
+            'which python)\\" -I -B tasks/py/local_gate_receipt.py push',
+            'which python)\\" -I -B tasks/py/local_gate_receipt.py slot',
+        ),
     ),
     (
         "docs/project-containers.md",
@@ -92,9 +97,17 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
 )
 
 
-def strip_trailing_comment(line: str) -> str:
-    """Cut a shell trailing comment outside quotes (needles must be code, not comments)."""
-    if line.lstrip().startswith(("#USAGE", "#MISE")):
+DECLARATION = re.compile(r"^#(USAGE|MISE)([ \t]|$)")
+
+
+def strip_trailing_comment(line: str, *, slash: bool = False) -> str:
+    """Cut a trailing comment outside quotes (needles must be code, not comments).
+
+    Shell: `#` starts a comment at word start (line start or after whitespace or a separator
+    `;|&()<>`), and backslash escapes the next character outside single quotes. hk.pkl mode
+    (`slash=True`): `//` starts a comment anywhere outside quotes.
+    """
+    if DECLARATION.match(line):
         return line
     in_single = in_double = False
     i = 0
@@ -107,11 +120,15 @@ def strip_trailing_comment(line: str) -> str:
                 i += 1
             else:
                 in_double = ch != '"'
+        elif ch == "\\":
+            i += 1
         elif ch == "'":
             in_single = True
         elif ch == '"':
             in_double = True
-        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+        elif (slash and ch == "/" and line[i + 1 : i + 2] == "/") or (
+            ch == "#" and (i == 0 or line[i - 1] in " \t;|&()<>")
+        ):
             return line[:i].rstrip()
         i += 1
     return line
@@ -135,8 +152,13 @@ def main(argv: list[str]) -> int:
             raw = "\n".join(
                 strip_trailing_comment(line)
                 for line in raw.splitlines()
-                if not line.lstrip().startswith("#")
-                or line.lstrip().startswith(("#USAGE", "#MISE"))
+                if not line.lstrip().startswith("#") or DECLARATION.match(line)
+            )
+        elif rel == "hk.pkl":
+            raw = "\n".join(
+                strip_trailing_comment(line, slash=True)
+                for line in raw.splitlines()
+                if not line.lstrip().startswith("//")
             )
         text = raw
         for needle in needles:

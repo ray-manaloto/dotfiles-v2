@@ -787,6 +787,17 @@ def test_smoke_commands_match_contract(
         assert "--auto" in skill
 
 
+def test_agy_effort_omitted_only_for_low_tier_models() -> None:
+    low = runner.build_command(
+        EnvSmokeHarness.AGY, "/b", "gemini-4-neon-low", skill_check=False, timeout=60
+    )
+    assert "--effort" not in low
+    fallback = runner.build_command(
+        EnvSmokeHarness.AGY, "/b", "gpt-oss-120b-medium", skill_check=False, timeout=60
+    )
+    assert fallback[fallback.index("--effort") + 1] == "low"
+
+
 def _run_one(
     harness: EnvSmokeHarness,
     result: EnvSmokeCommandResult,

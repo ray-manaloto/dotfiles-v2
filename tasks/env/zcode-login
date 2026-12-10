@@ -15,6 +15,11 @@ force="${usage_force:-false}"
 no_open="${usage_no_open:-false}"
 project="${usage_project:-}"
 
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
+	echo "env:zcode-login: --host takes an SSH host alias" >&2
+	exit 64
+fi
+
 name="dotfiles-v2"
 if [[ -n ${project} ]]; then
 	# A project guest exists only on pc (D39), named proj-<repo> there; mac/vm keep the default guest.

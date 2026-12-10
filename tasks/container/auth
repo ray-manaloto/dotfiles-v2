@@ -134,10 +134,18 @@ codex_flow() {
 	pid=$!
 	active_pid="${pid}"
 	opened=0
-	while IFS= read -r line || [[ -n ${line} ]]; do
-		line="${line%$'\r'}"
-		printf '[%s] %s\n' "${flow}" "${line}"
-		open_first_url "${line}"
+	# Poll with a 1s read timeout: a trap aimed only at this shell stays deferred during one
+	# blocking read, but the bounded read lets cleanup/exit run promptly; EOF arrives when the
+	# docker exec writer ends, which the kill-0 check below turns into loop exit.
+	while true; do
+		line=""
+		if IFS= read -r -t 1 line; then
+			line="${line%$'\r'}"
+			printf '[%s] %s\n' "${flow}" "${line}"
+			open_first_url "${line}"
+			continue
+		fi
+		kill -0 "${pid}" 2>/dev/null || break
 	done <"${fifo}"
 	wait "${pid}" || rc=$?
 	active_pid=""
@@ -195,7 +203,9 @@ graphify_flow() {
 	local mcp_list=""
 	mcp_list="$(in_guest 'opencode mcp list' 2>/dev/null || true)"
 	local row=""
-	row="$(grep -Fi graphify <<<"${mcp_list}" || true)"
+	# Anchor to the single row whose first field is exactly graphify: a graphify2 or
+	# other-server row mentioning graphify must not satisfy the login.
+	row="$(grep -iE '^[[:space:]]*graphify([^[:alnum:]_-]|$)' <<<"${mcp_list}" | head -n 1 || true)"
 	if [[ ${rc} -eq 0 && -n ${row} ]] &&
 		grep -qiE '(^|[^[:alnum:]_])(connected|ok)([^[:alnum:]_]|$)|✓' <<<"${row}" &&
 		! grep -qiE 'needs[-_ ]auth|not[-_ ]connected|unauthenticated' <<<"${row}"; then
