@@ -12,7 +12,7 @@ monitoring; do not build a new cron or alerting script.
 | On-host alarm | monit checks the data volume every minute and runs `monit:alert` (macOS notification plus `monit-alert.json` for agents) | `config.macos.toml`: `[bootstrap.files."~/.config/monit/monitrc"]`, `[bootstrap.macos.launchd.agents.monit]`, `"brew:monit"` |
 | Writer record | `disk:log` appends free space and the processes that wrote most since the previous minute | `~/.local/state/dotfiles-v2/disk-watch/samples.jsonl` |
 | Snapshot | `disk:snapshot` records the biggest folders (`du -k`, allocated blocks), `ps` and big or deleted-but-open files | `~/.local/state/dotfiles-v2/disk-watch/snapshots/<time>/` |
-| Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` (repo task) |
+| Off-host alarm | Beszel hub Disk alert for the `Mac` system at 85% for 10 minutes | `mise run hub:alerts` in the `ray-manaloto/pc-hub` checkout (repo task) |
 | Doctor | `disk-host` in the global `mise -C ~ doctor project` runs `disk:check` (pass or fail only; `mise run disk:check` prints the details) | `config.toml` |
 | Guards | `gate:slot` (exit 73) and `roll:start --apply` refuse to start at the fail threshold | `docs/pr-shipping-protocol.md`, Shared gate slots |
 | Build guard | `mac_build_guard.py` wraps every Mac Docker Desktop image build: 40 GiB free to start, stopped under 25 GiB (exit 73) | `tasks/py/mac_build_guard.py`, `docs/shipping/lockstep-sync.md` |
@@ -72,7 +72,7 @@ with `mise run host:services --check` and `mise run disk:check`. After a monitrc
 
 ## Beszel (off-host second alarm)
 
-`mise run hub:alerts` reads the hub through the tailnet and shows the current Disk alert for the `Mac` system.
+`mise run hub:alerts` in the `ray-manaloto/pc-hub` checkout reads the hub through the tailnet and shows the current Disk alert for the `Mac` system.
 `--apply` upserts it at 85% for 10 minutes. The hub trusts Tailscale Serve's `Tailscale-User-Login` header, so no
 Beszel credential is involved, and a rerun converges. Beszel 0.21.2 keeps one Disk alert per system and user
 (unique index on user, system and name; declarative alerts are henrygd/beszel#2527), so the 95% line is monit's job.

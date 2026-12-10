@@ -85,8 +85,8 @@ enforced by an `hk` step or a `mise` doctor check.
   requests to `knowledge-base-lead-agy` via the global hybrid protocol; never
   mutate `knowledge-base-v2` directly from `dotfiles-v2`. For multi-harness
   async collaboration across `pc`, `mac`, `vm`, and Mac host, use the
-  `pc`-hosted `@vercel/board` (the only board host: `hub:up` runs it,
-  `hub:sync-clients` points every client at it). Keep canonical repo skills
+  `pc`-hosted `@vercel/board` (the only board host: `hub:up` in the
+  `ray-manaloto/pc-hub` checkout runs it, `hub:sync-clients` points every client at it). Keep canonical repo skills
   under `unix/home/.agents/skills/` (discovered natively by `agy`, `codex`,
   `opencode`, `zcode`, and Hermes `external_dirs`; no `~/.gemini/config/skills`
   or `~/.zcode/skills` mirrors) and the shared rules in

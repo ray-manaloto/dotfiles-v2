@@ -154,7 +154,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_remote_ssh_lint::test_repo_tasks_are_clean` | 0.06 | lint over `tasks/hub` and `tasks/pc` | migrate | hk `remote-ssh-lint` is now in `hooks["pre-push"]` (pushed-range files only). It still runs over the pushed range only, so this test remains the whole-tree run at push time |
 | `test_metadata_gate_lint::test_repo_workflows_and_review_code_are_clean` | 0.03 | lint over `.github/openai-review/*.py` and workflows | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only). The test also lints `.github/openai-review/test_*.py`, which the hk step excludes |
 | `test_py39_compat::test_real_targets_pass_and_globs_match_ruff_override` | 0.07 | the real targets pass, and the hk glob equals ruff `per-file-target-version` | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only) for the real-targets part. Teach `tasks/py/py39_compat.py` to compare its globs with `pyproject.toml` |
-| `test_py39_compat::test_pc_ollama_pin_matches_hub_up` | 0.00 | `config.pc.toml`, `mise.pc.lock` and `hub:up` agree on the ollama version | migrate | new `pin-parity` |
+| `test_py39_compat::test_pc_ollama_pin_matches_pc_lock` | 0.00 | `config.pc.toml` and `mise.pc.lock` agree on the ollama version (the hub-side pins moved to `ray-manaloto/pc-hub`) | migrate | new `pin-parity` |
 
 ## Findings
 
