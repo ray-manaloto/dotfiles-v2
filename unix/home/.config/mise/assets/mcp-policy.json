@@ -744,6 +744,14 @@
       "decision": "cli",
       "reason": "Data Agent Kit spawns 13+ stdio Node MCP proxy servers and a telemetry hook globally; enable only per-project when needed.",
       "replacement": "gcloud/bq CLIs or project-scoped opt-in"
+    },
+    {
+      "name": "./plugins/opencode-picker",
+      "kind": "plugin",
+      "harnesses": ["opencode"],
+      "decision": "keep",
+      "reason": "Local general picker TUI plugin (thin renderer over packages/opencode-picker); no MCP server or external package.",
+      "replacement": null
     }
   ]
 }
