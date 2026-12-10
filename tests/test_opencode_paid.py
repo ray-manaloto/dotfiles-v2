@@ -1217,3 +1217,66 @@ def test_group_interrupt_kills_subshell_probe(tmp_path, monkeypatch):
     assert proc.returncode == 130, err
     with pytest.raises(ProcessLookupError):
         os.kill(stub_pid, 0)
+
+
+def test_interrupt_ignores_foreign_pidfile(tmp_path, monkeypatch):
+    # Stage 1 round 19 F25: the bounded-child pidfile is per-invocation
+    # (bounded-child.$$.pid), never the shared per-user name. A stale
+    # shared file naming an unrelated process must not cause this
+    # run's interrupt handler to kill it, and this run's own pidfile
+    # is removed on exit.
+    _home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        active_hang=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="30",
+    )
+    innocent = subprocess.Popen(["sleep", "30"])
+    stub_pid = None
+    try:
+        state_dir = (
+            tmp_path / "home" / ".local" / "state" / "dotfiles-v2" / "opencode-launch"
+        )
+        state_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env.update({"usage_restart": "true", "usage_yes": "true"})
+        proc = subprocess.Popen(
+            ["bash", str(TASK)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            pid_file = tmp_path / "fixture" / "active_stub_pid"
+            deadline = time.monotonic() + 10
+            while not pid_file.exists():
+                assert time.monotonic() < deadline, "active stub never started"
+                if proc.poll() is not None:
+                    raise AssertionError(f"task exited early rc={proc.returncode}")
+                time.sleep(0.05)
+            stub_pid = int(pid_file.read_text().strip())
+            # Simulate a concurrent run B publishing to the shared
+            # per-user pidfile while A's probe is running: writing
+            # the innocent pid there is what B's publication would do.
+            (state_dir / "bounded-child.pid").write_text(f"{innocent.pid}\n")
+            os.killpg(proc.pid, signal.SIGINT)
+            _out, err = proc.communicate(timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        assert proc.returncode == 130, err
+        # poll() reaps zombies: innocent is this process's child, so
+        # kill(pid, 0) alone would not notice its death.
+        assert innocent.poll() is None  # still alive: foreign pidfile ignored
+        assert list(state_dir.glob("bounded-child.*.pid")) == []
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            innocent.kill()
+        innocent.wait(timeout=5)
+        if stub_pid is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(stub_pid, signal.SIGKILL)

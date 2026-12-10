@@ -119,9 +119,13 @@ kill_tree() {
 # It is also written to bounded_pidfile (F24): probes inside $(...)
 # subshells cannot publish the global to the main shell, and on a
 # group signal the subshell dies (caught traps reset there) and its
-# backgrounded probe is reparented — the file still names it.
+# backgrounded probe is reparented — the file still names it. The
+# file is per-invocation ($$ is the main shell's pid even inside
+# subshells): a shared per-user name would let one run's interrupt
+# kill another run's probe, and concurrent runs would delete each
+# other's publication (round 19 F25).
 bounded_child_pid=""
-bounded_pidfile="${state_dir}/bounded-child.pid"
+bounded_pidfile="${state_dir}/bounded-child.$$.pid"
 run_bounded() {
 	local budget="$1" out="$2"
 	shift 2
@@ -175,6 +179,7 @@ on_signal() {
 	trap - INT TERM
 	if [[ -f ${bounded_pidfile} ]]; then
 		recorded="$(cat "${bounded_pidfile}" 2>/dev/null || true)"
+		rm -f "${bounded_pidfile}" 2>/dev/null || true
 	fi
 	if [[ ${recorded} =~ ^[0-9]+$ && ${recorded} != "$$" ]]; then
 		kill_tree "${recorded}"
@@ -401,6 +406,9 @@ restart_lock_owned=false
 restart_reclaim_owned=false
 release_restart_lock() {
 	local recorded=""
+	# Per-invocation bounded-child pidfile (F25): never leave it for a
+	# future handler to misread as a live probe of this run.
+	rm -f "${bounded_pidfile}" 2>/dev/null || true
 	if [[ ${restart_reclaim_owned} == true ]]; then
 		restart_reclaim_owned=false
 		rmdir "${restart_reclaim_lock}" 2>/dev/null || true
@@ -526,6 +534,8 @@ if [[ ${usage_restart:-false} != true ]]; then
 		printf '\n'
 		exit 0
 	fi
+	# exec discards the EXIT trap: remove the per-run pidfile first.
+	rm -f "${bounded_pidfile}" 2>/dev/null || true
 	exec "${launch_cmd[@]}"
 fi
 
