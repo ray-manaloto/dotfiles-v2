@@ -78,6 +78,15 @@ proxy-rule provider keys, so those need the background service itself supervised
 `restart-failed`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
 only warns.
 
+OpenCode's Meta provider (`providers.meta`) uses the native v2 provider shape
+(<https://opencode.ai/docs/providers#custom>): `package =
+@opencode/ai/providers/openai-compatible/responses`, `env = ["MUSE_API_KEY"]`, and
+`settings.baseURL = "https://api.meta.ai/v1"` with `settings.apiKey = "{env:MUSE_API_KEY}"`.
+Each model (`muse-spark-1.3`, `muse-wonder-1.0`) declares native `capabilities` (input/output
+media, reasoning) and `settings` (`reasoningEffort`, `reasoningSummary`, `include`) instead of
+the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently drops under
+`providers`. The key value comes from OpenCode's environment (Doppler-managed), never from the file.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:

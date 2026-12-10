@@ -14,18 +14,18 @@ tailscale = "http:tailscale"
 
 # Keep the explicit backend in the tool key; lock checks match that identity.
 [tools."http:tailscale"]
-version = "1.106.3"
+version = "1.106.4"
 os = ["linux"]
 
 [tools."http:tailscale".platforms.linux-arm64]
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz"
-checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_arm64.tgz.sha256"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_arm64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 
 [tools."http:tailscale".platforms.linux-x64]
-url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz"
-checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.3_amd64.tgz.sha256"
+url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz"
+checksum_url = "https://pkgs.tailscale.com/release-candidate/tailscale_1.106.4_amd64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
 

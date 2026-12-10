@@ -1921,7 +1921,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "d33911e43fa82bfa37e043b13f3f3607c9407c62c5b73b549a7ac66f545d45e6"
+    "9967ad203653da717651c026a972e3e9ac1eee2fd25dafca8c8065a1faba1be5"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
@@ -5884,7 +5884,16 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         return None, override
     try:
         out = subprocess.run(
-            ["pkl", "eval", "-f", "json", str(repo_root / "hk.pkl")],
+            [
+                "pkl",
+                "eval",
+                "-f",
+                "json",
+                # hk:/ module URIs are served by the running hk (hk 2.16+).
+                "--external-module-reader",
+                "hk=hk read",
+                str(repo_root / "hk.pkl"),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -5979,7 +5988,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.15.0"
+GATE_INERT_BASELINE_HK = "2.16.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -6038,6 +6047,7 @@ _GATE_COMMON: dict[str, Any] = {
     "check_failed_files": False,
     "check_first": False,
     "batch": False,
+    "clean_git_env": False,
     "stomp": False,
     "interactive": False,
     "hide": False,
@@ -6163,15 +6173,24 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
             for m in re.findall(r"hk/releases/download/v([^/\s\"]+)/hk@", ln)
         }
     )
-    imported_version = (
-        imported[0] if len(imported) == 1 else (", ".join(imported) or None)
-    )
+    # `hk:/Builtins.pkl` is served by the running hk (`hk read`), so it tracks [tools].hk
+    # instead of pinning a package version in hk.pkl.
+    hk_scheme = any(re.search(r'import\s+"hk:/Builtins\.pkl"', ln) for ln in live_lines)
+    if hk_scheme and imported:
+        imported_version = f"{', '.join(imported)} and hk:/Builtins.pkl"
+    elif hk_scheme:
+        # hk:/ carries no version of its own; [tools].hk is checked below.
+        imported_version = GATE_INERT_BASELINE_HK
+    else:
+        imported_version = (
+            imported[0] if len(imported) == 1 else (", ".join(imported) or None)
+        )
     pin_error = ""
     if imported_version != GATE_INERT_BASELINE_HK:
         pin_error = (
-            f"ship-protocol: hk.pkl hk package import is {imported_version or 'missing'} but GATE_INERT_BASELINE was captured "
+            f"ship-protocol: hk.pkl hk import is {imported_version or 'missing'} but GATE_INERT_BASELINE was captured "
             f"from hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}` and keep the "
-            "hk.pkl package import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
+            "hk.pkl hk import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
         )
     elif pinned != GATE_INERT_BASELINE_HK:
         pin_error = (

@@ -38,7 +38,7 @@ enforced by an `hk` step or a `mise` doctor check.
   - Phase 1a (`root`) runs `container-prune-ubuntu` (removes stock `ubuntu`
     1000:1000) then `container,linux` (creates `dev` 1000:1000, installs pinned
     `apt` packages, creates directories and `/etc/profile.d/*` files). Phase 1b
-    (`dev`) installs locked `[tools]` (including container Tailscale `1.106.3`
+    (`dev`) installs locked `[tools]` (including container Tailscale `1.106.4`
     from the release-candidate channel via the `http:tailscale` alias) and runs
     `[tasks.bootstrap]` (`bootstrap:claude`,
     `bootstrap:opencode`).
