@@ -71,16 +71,14 @@ including parametrized cases, at the timing-run base commit above.
 | `tests/test_codex_bootstrap.py` | 10 | 0.96 | keep | |
 | `tests/test_deps_audit.py` | 3 | 0.62 | migrate | new doctor `deps-audit-offline` |
 | `tests/test_dotfiles_py.py` | 4 | 0.60 | done | hk `codegen-check` |
-| `unix/home/.config/mise/lib/herdr_roll/tests/test_engine.py` | 20 | 0.29 | keep | also run by doctor `herdr-roll` (see below) |
 | `tests/test_remote_ssh_lint.py` | 6 | 0.28 | migrate | hk `remote-ssh-lint` is now in `hooks["pre-push"]` (pushed-range files only) |
 | `tests/test_metadata_gate_lint.py` | 5 | 0.18 | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only) |
 | `tests/test_codex_trust.py` | 9 | 0.16 | keep | |
 | `tests/test_py39_compat.py` | 5 | 0.13 | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only), `py39-compat` glob parity, new `pin-parity` |
 | `tests/test_env_quota.py` | 6 | 0.13 | keep | |
 | `tests/test_openai_replay.py` | 21 | 0.05 | keep | |
-| `unix/home/.config/mise/lib/herdr_roll/tests/test_adapters.py` | 17 | 0.03 | keep | also run by doctor `herdr-roll` (see below) |
 | `tests/test_push_leak_scan.py` | 12 | 0.00 | keep | |
-| **Total** | **609** | **53.29** | 14 keep, 12 migrate, 1 done | |
+| **Total** | **572** | **53.29** | 14 keep, 12 migrate, 1 done | |
 
 Modules added after the timing run (2026-11-27, not in the totals above):
 
@@ -136,7 +134,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_gates::test_codex_marketplace_policy_is_consistent_and_rejects_claude` (first assert only) | 0.00 | the committed marketplace policy is consistent | done | doctor `codex-marketplaces` (this policy check runs before the live-host skip) |
 | `test_gates::test_real_managed_claude_settings_keep_connectors_off` | 0.00 | `settings-common.json` has `disableClaudeAiConnectors`, the apify deny and the `server-pdf` deny | migrate | the connector flag and the apify deny are already covered by `claude-ship-env` and `mcp-policy`. Add `serverCommand` denies (`@modelcontextprotocol/server-pdf`) to `mcp-policy` |
 | `test_gates::test_host_hygiene_shim_classification_and_ignored_tracked_configs` (lines 1450-1453 only) | 0.01 | `miserc.toml` keeps the opencode offline path | migrate | `config-hygiene` |
-| `test_gates::test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership` (lines 1512-1549 only) | 0.01 | shim-first PATH order in Dockerfile, container env, VM env and `env:doctor`; the `herdr-roll` doctor check depends on `py-deps-fresh` | migrate | new `guest-path-order` for PATH order; new `doctor-config` for the `depends` wiring |
+| `test_gates::test_guest_shim_first_path` | 0.01 | shim-first PATH order in Dockerfile, container env, VM env and `env:doctor` | migrate | new `guest-path-order` |
 | `test_gates::test_reviewer_plugins_lib_parses_on_python39` | 0.00 | `unix/home/.config/mise/lib/reviewer_plugins.py` parses as Python 3.9 | migrate | add the file to the hk `py39-compat` glob and to `pyproject.toml` `per-file-target-version`, and `py39-compat` is now in `hooks["pre-push"]` |
 | `test_wrappers_and_tasks::test_host_doctor_checks_skip_in_repo_scope_and_pre_push_sets_it` | 0.01 | `mise.toml` host-only doctor checks are wrapped by `host_check.sh`; the gh-doctor pre-push block sets `DOTFILES_DOCTOR_SCOPE=repo` | migrate | new `doctor-config` (lint of `[doctor.checks]` wiring) |
 | `test_wrappers_and_tasks::test_sync_gemini_and_6harness_parity_retire_legacy_mirrors` (lines 949-980 only) | 0.29 | the `[dotfiles]` gitconfig hook blocks parse with `git config` and end in the expected commands | migrate | `config-hygiene` |
@@ -184,11 +182,6 @@ come from a separate serial rerun of the single test, not from the run above.
      `pr:ship`, since `hk check --all` already covers it. The other option is to
      run `hk check --all --skip-step pytest` before `py:test`. Either change saves
      one full suite run, much more than the roughly 1 s that migration saves.
-   - **`herdr-roll` runs unit tests.** The doctor check `herdr-roll` runs
-     `unittest discover` over `herdr_roll/tests`, and pytest already collects
-     those tests through `testpaths`. A doctor check should check setup, not run
-     unit tests, so `herdr-roll` could keep only its executable-task and
-     `SKILL.md` checks.
 
 3. **Out of scope.** `.github/openai-review/test_*.py` is run by the hk step
    `openai-review-tests` (unittest), not by pytest, so it is not listed here.

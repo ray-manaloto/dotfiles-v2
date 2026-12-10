@@ -1,4 +1,4 @@
-"""Clean-room Herdr rolling-restart engine (`herdr_roll`)."""
+"""Herdr terminal graph and client core (the rolling-restart engine lives in `herdr-mods`)."""
 
 from __future__ import annotations
 

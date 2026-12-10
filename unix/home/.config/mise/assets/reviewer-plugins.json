@@ -99,15 +99,15 @@
       },
       "gcalendar": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gcalendar/gcalendar.zip?v=567152f029a3",
-        "sha256": "567152f029a306efada571ca4975581a9e2513934fc717ff3f5eb0d34315cab5"
+        "sha256": "d88b1dd27ede847152efd0bd36b624627821a7ca1e1ab38dd5dc7cb57b2320a2"
       },
       "gdocs": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gdocs/gdocs.zip?v=fc28982dd336",
-        "sha256": "fc28982dd3361c1bc8e41505417ee9b28087708b6b9b7b7c90eb1d1aeb6cee89"
+        "sha256": "fa449287c412c569b369f37b7c60eceadf9a71a4732799384d7acc32d14c1d3b"
       },
       "gdrive": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gdrive/gdrive.zip?v=23ba8906e988",
-        "sha256": "23ba8906e98801628f86f09c6a8fe01f911b56c27dc90e0623f8353cf4b1b878"
+        "sha256": "1df77f48ce7e86aed330312681993c679e525f0afcb4e9ad92db252939018a53"
       },
       "gemini-api": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=6527cb2c21d7",
@@ -115,7 +115,7 @@
       },
       "gmail": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=e0777bb3de1a",
-        "sha256": "e0777bb3de1a3824ef3631547a5f4f1591338fe78020f41dc1504c0235d0c668"
+        "sha256": "28ee4d4ac29757c9d12984d8b404887a3f2364a80cec0aa56c844bbbe1d4aad1"
       },
       "google-antigravity-sdk": {
         "archive": "https://www.gstatic.com/antigravity/plugins/google-antigravity-sdk/google-antigravity-sdk.zip?v=fe4811336cca",
@@ -128,11 +128,11 @@
       "graphify": "https://github.com/Graphify-Labs/graphify-antigravity",
       "gsheets": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gsheets/gsheets.zip?v=8ea9ad6da415",
-        "sha256": "8ea9ad6da415bd0fc96c76471e5e57013341b8a063a73eadcadf0fee41abfe04"
+        "sha256": "def1932e86153d17772c54d0656e1163599936f103cf43e3964a14dde8b9290a"
       },
       "gslides": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gslides/gslides.zip?v=ac4f5cd7b22e",
-        "sha256": "ac4f5cd7b22eb07c19d32ccde3e447f5bc25820e08b968735a037daf1789c143"
+        "sha256": "81e541b01626c3a5804cc525678fc133a4b299683668cdffe30838248889db4b"
       },
       "last30days-skill": "https://github.com/mvanhorn/last30days-skill",
       "skills": "https://github.com/ray-manaloto/skills"
