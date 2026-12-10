@@ -8479,6 +8479,696 @@ def check_plugin_load_health(
     )
 
 
+# --- harness validation: version-dependent loader validators against this host's state ---
+CODEX_DOCTOR_TIMEOUT_S = 100
+AGY_PLUGIN_LIST_TIMEOUT_S = 60
+HARNESS_VALIDATE_TIMEOUT_S = 20
+# Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
+# warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
+CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
+    {"network", "desktop", "title", "updates", "system", "git"}
+)
+# Non-ok Codex checks that are WARN, not failures, with the reason they cannot block.
+# mcp.config reports optional env vars of the policy-approved node_repl server, which exist only
+# inside a running Codex session, so a plain-shell `codex doctor` always sees them unset.
+CODEX_DOCTOR_ADVISORY_CHECKS = {
+    "mcp.config": "optional node_repl env vars are set only inside a Codex session",
+}
+# Third-party marketplace catalogs whose validator errors are upstream debt this repo cannot
+# fix: (reason, pattern every demoted error message must match). Only matching errors are
+# demoted, so a new manifest error from the same catalog still fails. An entry that demotes
+# nothing is reported stale once the validator comes back clean.
+MARKETPLACE_VALIDATION_UPSTREAM_DEBT: Mapping[str, tuple[str, str]] = {
+    "claude-community": (
+        "anthropics/claude-plugins-community lists plugins named claude-*, "
+        "which the validator reserves",
+        r"^plugins\[\d+\]\.name: Plugin name .*"
+        r"(?:is reserved|reads as one of Anthropic's own)",
+    ),
+}
+_CODEX_ROLLOUT_MISMATCH = re.compile("mismatch|missing|duplicate|malformed")
+_CODEX_ROLLOUT_CLEAN_VALUES = frozenset({"0", "skipped (scan cap reached)"})
+_CANARY_MARKER = "/tests/fixtures/doctor-canaries/"
+
+
+def _canary_facts(repo_root: Path, name: str) -> tuple[bool, Any]:
+    """(is_canary, recorded JSON) for a doctor-canary run.
+
+    The canary runner executes the registered check with a fixture tree as cwd and
+    DOTFILES_DOCTOR_CANARY=1. Live harness state is replaced by recorded JSON there so the
+    verdict logic still receives a known-bad input; the marker keeps a real host run from
+    ever reading it. A missing or malformed recording returns (True, None).
+    """
+    if os.environ.get("DOTFILES_DOCTOR_CANARY") != "1":
+        return False, None
+    if _CANARY_MARKER not in str(repo_root.resolve()) + "/":
+        return False, None
+    try:
+        return True, json.loads((repo_root / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fmt: skip
+        return True, None
+
+
+def _harness_show(value: Any, limit: int = 200) -> str:
+    """Harness-supplied text made safe to print: credentials redacted, then truncated."""
+    return _redact_url_credentials(" ".join(str(value).split()))[:limit]
+
+
+def _harness_json(
+    argv: Sequence[str], runner: Callable[..., Any], timeout: float
+) -> tuple[Any, str, str]:
+    """Run one read-only harness command and parse its JSON.
+
+    Returns (payload, failure, kind) with kind "timeout" or "error" when payload is None.
+    Raw output is never returned: it can carry credentials or private paths.
+    """
+    try:
+        proc = runner(
+            list(argv),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"timed out after {timeout:g}s (unverified)", "timeout"
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return None, f"could not run ({type(exc).__name__})", "error"
+    if not (proc.stdout or "").strip():
+        return None, f"printed no JSON (rc={proc.returncode})", "error"
+    try:
+        return json.loads(proc.stdout), "", ""
+    except ValueError:
+        return None, f"printed invalid JSON (rc={proc.returncode})", "error"
+
+
+def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
+    """Reason a non-ok Codex check is advisory, or "" when it blocks."""
+    name = str(check.get("id") or "")
+    category = str(check.get("category") or "")
+    if name in CODEX_DOCTOR_ADVISORY_CHECKS:
+        return CODEX_DOCTOR_ADVISORY_CHECKS[name]
+    if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
+        return f"advisory category {category}"
+    details = check.get("details")
+    if (
+        name == "state.rollout_db_parity"
+        and isinstance(details, dict)
+        and details.get("rollout DB scan cap reached") == "true"
+    ):
+        dirty = [
+            str(key)
+            for key, value in details.items()
+            if _CODEX_ROLLOUT_MISMATCH.search(str(key))
+            and str(value) not in _CODEX_ROLLOUT_CLEAN_VALUES
+        ]
+        if not dirty:
+            return "scan capped with no mismatch counters"
+    return ""
+
+
+def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
+    """(errors, warnings, ok message) for `codex doctor --json` under the category policy."""
+    if not isinstance(payload, dict):
+        return ["codex-doctor: expected a JSON object"], [], ""
+    if payload.get("schemaVersion") != 1:
+        return (
+            [
+                "codex-doctor: unsupported schemaVersion "
+                f"{_harness_show(payload.get('schemaVersion'), 40)!r} (expected 1)"
+            ],
+            [],
+            "",
+        )
+    overall = payload.get("overallStatus")
+    if overall not in {"ok", "warning", "error"}:
+        return (
+            [
+                f"codex-doctor: unrecognised overallStatus {_harness_show(overall, 40)!r}"
+            ],
+            [],
+            "",
+        )
+    checks = payload.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        return ["codex-doctor: checks is not a non-empty object"], [], ""
+    errors: list[str] = []
+    warnings: list[str] = []
+    saw_error = False
+    for key, check in checks.items():
+        if not isinstance(check, dict):
+            errors.append(f"codex-doctor: {key}: check is not an object")
+            continue
+        missing = [
+            field
+            for field in ("id", "category", "status", "summary")
+            if not isinstance(check.get(field), str) or not check.get(field)
+        ]
+        if missing:
+            errors.append(f"codex-doctor: {key}: check missing {', '.join(missing)}")
+            continue
+        if check["id"] != key:
+            errors.append(
+                f"codex-doctor: {key}: check id "
+                f"{_harness_show(check['id'], 80)!r} does not match its key"
+            )
+        status = check["status"]
+        if status == "ok":
+            continue
+        if status not in {"warning", "error"}:
+            errors.append(
+                f"codex-doctor: {key}: unrecognised status "
+                f"{_harness_show(status, 40)!r}"
+            )
+            continue
+        line = f"codex-doctor: {key}: {status} - {_harness_show(check['summary'])}"
+        if status == "error":
+            saw_error = True
+        reason = _codex_doctor_tolerated(check)
+        if reason:
+            warnings.append(f"WARN  {line} ({reason})")
+        else:
+            errors.append(line)
+    if overall == "error" and not saw_error:
+        # A recognized overall error that no check explains is still a failure:
+        # never report a self-contradicting doctor payload as clean. A tolerated
+        # error check explains it (WARN), so it is not re-failed here.
+        errors.append("codex-doctor: overallStatus is error but no check reports one")
+    if errors:
+        return errors, warnings, ""
+    tolerated = f"; {len(warnings)} tolerated" if warnings else ""
+    return [], warnings, f"{len(checks)} checks, no blocking findings{tolerated}"
+
+
+def check_codex_doctor(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: `codex doctor --json` has no blocking non-ok check under the category policy."""
+    canary, facts = _canary_facts(repo_root, "codex-doctor.json")
+    if canary:
+        if facts is None:
+            return (
+                ["codex-doctor: canary codex-doctor.json is missing or invalid"],
+                [],
+                "",
+            )
+        return codex_doctor_verdict(facts)
+    if _live_host_skipped():
+        return [], [], _skip_reason("live codex doctor not probed")
+    binary = (which or shutil.which)("codex")
+    if not binary:
+        return [], [], "SKIP: codex not on PATH"
+    payload, failure, kind = _harness_json(
+        [binary, "doctor", "--json"], runner, CODEX_DOCTOR_TIMEOUT_S
+    )
+    if kind == "timeout":
+        # A stalled network probe is unverified, never a blocking finding (G13-style WARN).
+        return [], [], f"SKIP: codex doctor {failure}"
+    if kind:
+        return [f"codex-doctor: codex doctor {failure}"], [], ""
+    return codex_doctor_verdict(payload)
+
+
+def agy_plugin_findings(plugin: str, payload: Any) -> tuple[list[str], list[str], str]:
+    """(errors, warnings, ok message) from `agy plugin validate --json`.
+
+    Errors fail (the loader skips those files); warnings are one WARN line per plugin.
+    """
+    label = f"agy-plugin-validate: {plugin}"
+    if not isinstance(payload, dict):
+        return [f"{label}: expected a JSON object"], [], ""
+    name = payload.get("name")
+    if not isinstance(name, str) or not name:
+        return [f"{label}: validation output has no plugin name"], [], ""
+    findings = payload.get("findings")
+    if not isinstance(findings, list):
+        return [f"{label}: findings is not a list"], [], ""
+    errors: list[str] = []
+    warnings: list[str] = []
+    for finding in findings:
+        if not isinstance(finding, dict) or not finding.get("message"):
+            return [f"{label}: finding has no message"], [], ""
+        severity = finding.get("severity")
+        file = _harness_show(finding.get("file") or "-", 80)
+        text = f"{file}: {_harness_show(finding['message'])}"
+        if severity == "error":
+            errors.append(f"{label}: {text}")
+        elif severity == "warning":
+            warnings.append(text)
+        elif severity != "note":
+            errors.append(
+                f"{label}: unrecognised severity "
+                f"{_harness_show(severity, 40)!r}: {text}"
+            )
+    lines = (
+        [f"WARN  {label}: {len(warnings)} warnings, first: {warnings[0]}"]
+        if warnings
+        else []
+    )
+    ok = f"{name}: clean" if not findings else f"{name}: {len(findings)} findings"
+    return errors, lines, ok
+
+
+def _harness_rows(rows: Any, key: str, base: Path) -> tuple[dict[str, Path], str]:
+    """(name -> path, shape failure) from a harness listing; a relative path joins base."""
+    if not isinstance(rows, list):
+        return {}, "unrecognised listing shape"
+    paths: dict[str, Path] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+            return {}, "unrecognised listing entry"
+        raw = row.get(key)
+        if isinstance(raw, str) and raw:
+            path = Path(raw)
+            paths[row["name"]] = path if path.is_absolute() else base / path
+    return paths, ""
+
+
+def _disabled_names(rows: Any) -> set[str]:
+    """Names a harness listing reports as explicitly disabled."""
+    if not isinstance(rows, list):
+        return set()
+    return {
+        row["name"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("name"), str)
+        and row.get("enabled") is False
+    }
+
+
+def check_agy_plugin_validate(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: every declared agy plugin validates with no error finding.
+
+    Warnings are WARN lines (upstream plugin content), errors fail (a loader will skip files).
+    """
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:  # fmt: skip
+        return (
+            [
+                "agy-plugin-validate: cannot read reviewer-plugins.json "
+                f"({type(exc).__name__})"
+            ],
+            [],
+            "",
+        )
+    if not isinstance(manifest, dict):
+        return ["agy-plugin-validate: reviewer-plugins.json is not an object"], [], ""
+    agy = manifest.get("agy")
+    if agy is not None and not isinstance(agy, dict):
+        return (
+            ["agy-plugin-validate: reviewer-plugins.json agy is not an object"],
+            [],
+            "",
+        )
+    plugins = agy.get("plugins") if isinstance(agy, dict) else None
+    if plugins is not None and not isinstance(plugins, dict):
+        return (
+            ["agy-plugin-validate: reviewer-plugins.json agy.plugins is not an object"],
+            [],
+            "",
+        )
+    declared = sorted(plugins or {})
+    if not declared:
+        return ["agy-plugin-validate: no agy plugins declared"], [], ""
+    canary, facts = _canary_facts(repo_root, "agy.json")
+    recorded: dict[str, Any] | None = None
+    if canary:
+        if not isinstance(facts, dict):
+            return (
+                ["agy-plugin-validate: canary agy.json is missing or invalid"],
+                [],
+                "",
+            )
+        rows = facts.get("list")
+        recorded = facts.get("validate")
+        if not isinstance(recorded, dict) or rows is None:
+            return (
+                ["agy-plugin-validate: canary agy.json needs list and validate"],
+                [],
+                "",
+            )
+        paths, shape = _harness_rows(rows, "path", repo_root)
+        if shape:
+            return [f"agy-plugin-validate: canary {shape}"], [], ""
+        disabled = _disabled_names(rows)
+        binary = ""
+    else:
+        if _live_host_skipped():
+            return [], [], _skip_reason("live agy plugins not validated")
+        binary = (which or shutil.which)("agy")
+        if not binary:
+            return [], [], "SKIP: agy not on PATH"
+        payload, failure, kind = _harness_json(
+            [binary, "plugin", "list", "--json"], runner, AGY_PLUGIN_LIST_TIMEOUT_S
+        )
+        if kind == "timeout":
+            return [], [], f"SKIP: agy plugin list {failure}"
+        if kind:
+            return [f"agy-plugin-validate: agy plugin list {failure}"], [], ""
+        paths, shape = _harness_rows(payload, "path", repo_root)
+        if shape:
+            return [f"agy-plugin-validate: {shape}"], [], ""
+        disabled = _disabled_names(payload)
+    errors: list[str] = []
+    warnings: list[str] = []
+    validated = 0
+    for name in declared:
+        path = paths.get(name)
+        if path is None:
+            errors.append(
+                f"agy-plugin-validate: declared plugin {name} is not installed"
+            )
+            continue
+        if name in disabled:
+            errors.append(f"agy-plugin-validate: declared plugin {name} is disabled")
+            continue
+        if not path.is_dir():
+            errors.append(
+                f"agy-plugin-validate: declared plugin {name} has no directory at its listed path"
+            )
+            continue
+        if recorded is not None:
+            if name not in recorded:
+                errors.append(
+                    f"agy-plugin-validate: canary has no recorded validation for {name}"
+                )
+                continue
+            out, failure, kind = recorded[name], "", ""
+        else:
+            out, failure, kind = _harness_json(
+                [binary, "plugin", "validate", str(path), "--strict", "--json"],
+                runner,
+                HARNESS_VALIDATE_TIMEOUT_S,
+            )
+        if kind:
+            errors.append(f"agy-plugin-validate: {name}: validate {failure}")
+            continue
+        errs, warns, _ = agy_plugin_findings(name, out)
+        errors.extend(errs)
+        warnings.extend(warns)
+        validated += 1
+    if errors:
+        return errors, warnings, ""
+    return (
+        [],
+        warnings,
+        f"{validated} declared agy plugins validated ({len(warnings)} warnings)",
+    )
+
+
+def claude_validate_sections(
+    payload: Any,
+) -> tuple[list[str], list[str], list[str], str]:
+    """(errors, warnings, advice, shape failure) from `claude plugin validate --json`."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("success"), bool):
+        return [], [], [], "unrecognised claude plugin validate payload"
+    errors: list[str] = []
+    warnings: list[str] = []
+    advice: list[str] = []
+    manifest = payload.get("manifest")
+    if manifest is not None:
+        if not isinstance(manifest, dict):
+            return [], [], [], "manifest is not an object"
+        for kind, sink in (("errors", errors), ("warnings", warnings)):
+            entries = manifest.get(kind)
+            if entries is None:
+                continue
+            if not isinstance(entries, list):
+                return [], [], [], f"manifest.{kind} is not a list"
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("message"):
+                    return [], [], [], f"manifest.{kind} entry has no message"
+                path = _harness_show(entry.get("path") or "-", 80)
+                sink.append(f"{path}: {_harness_show(entry['message'])}")
+    for entry in payload.get("advice") or []:
+        if isinstance(entry, dict) and entry.get("message"):
+            advice.append(_harness_show(entry["message"]))
+        else:
+            return [], [], [], "advice entry has no message"
+    directory = payload.get("directory")
+    findings = directory.get("findings") if isinstance(directory, dict) else None
+    if findings is not None:
+        if not isinstance(findings, list):
+            return [], [], [], "directory.findings is not a list"
+        for finding in findings:
+            if not isinstance(finding, dict) or not finding.get("message"):
+                return [], [], [], "directory finding has no message"
+            title = _harness_show(
+                finding.get("title") or finding.get("code") or "finding", 60
+            )
+            text = f"{title}: {_harness_show(finding['message'])}"
+            blocking = (
+                finding.get("blocking") is True or finding.get("severity") == "error"
+            )
+            (errors if blocking else warnings).append(text)
+    if payload["success"] is False and not (errors or warnings or advice):
+        # A failed validator that named nothing must never read as clean; when it did
+        # name warnings/advice, those stay advisory rather than becoming hard errors.
+        errors.append("validator reported failure with no parsed finding")
+    return errors, warnings, advice, ""
+
+
+def _marketplace_verdict(
+    name: str,
+    payload: Any,
+    *,
+    upstream_debt: Mapping[str, tuple[str, str]] = MARKETPLACE_VALIDATION_UPSTREAM_DEBT,
+) -> tuple[list[str], list[str], str]:
+    """(errors, warnings, ok message) for one marketplace, with recorded upstream debt.
+
+    Errors fail unless they match the recorded upstream-debt pattern; warnings and advice are
+    summarized into one WARN line so a chatty third-party catalog cannot flood doctor output.
+    """
+    label = f"claude-marketplace-validate: {name}"
+    errors, warnings, advice, shape = claude_validate_sections(payload)
+    if shape:
+        return [f"{label}: {shape}"], [], ""
+    notes: list[str] = []
+    debt = upstream_debt.get(name)
+    if debt:
+        reason, pattern = debt
+        matcher = re.compile(pattern)
+        demoted = [error for error in errors if matcher.search(error)]
+        errors = [error for error in errors if not matcher.search(error)]
+        if demoted:
+            notes.append(f"upstream debt ({reason}): {len(demoted)} errors")
+        elif not errors:
+            notes.append(
+                f"stale upstream-debt entry ({reason}): the validator is clean now"
+            )
+    if warnings:
+        notes.append(f"{len(warnings)} warnings, first: {warnings[0]}")
+    if advice:
+        notes.append(f"{len(advice)} advice, first: {advice[0]}")
+    capped = [f"{label}: {error}" for error in errors[:3]]
+    if len(errors) > 3:
+        capped.append(f"{label}: +{len(errors) - 3} more errors")
+    remark = "; ".join(notes)
+    return capped, [f"WARN  {label}: {remark}"] if remark else [], remark or "clean"
+
+
+def check_claude_marketplace_validate(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: every declared Claude marketplace's cached manifest validates.
+
+    Paths come from `claude plugin marketplace list --json` (installLocation), so a
+    directory-sourced marketplace is validated where it really lives.
+    """
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:  # fmt: skip
+        return (
+            [
+                "claude-marketplace-validate: cannot read reviewer-plugins.json "
+                f"({type(exc).__name__})"
+            ],
+            [],
+            "",
+        )
+    if not isinstance(manifest, dict):
+        return (
+            ["claude-marketplace-validate: reviewer-plugins.json is not an object"],
+            [],
+            "",
+        )
+    claude = manifest.get("claude")
+    if claude is not None and not isinstance(claude, dict):
+        return (
+            [
+                "claude-marketplace-validate: reviewer-plugins.json claude is not an object"
+            ],
+            [],
+            "",
+        )
+    marketplaces = claude.get("marketplaces") if isinstance(claude, dict) else None
+    if marketplaces is not None and not isinstance(marketplaces, dict):
+        return (
+            [
+                "claude-marketplace-validate: reviewer-plugins.json "
+                "claude.marketplaces is not an object"
+            ],
+            [],
+            "",
+        )
+    declared = sorted(marketplaces or {})
+    if not declared:
+        return ["claude-marketplace-validate: no Claude marketplaces declared"], [], ""
+    canary, facts = _canary_facts(repo_root, "claude.json")
+    recorded: dict[str, Any] | None = None
+    if canary:
+        if not isinstance(facts, dict):
+            return (
+                [
+                    "claude-marketplace-validate: canary claude.json is missing or invalid"
+                ],
+                [],
+                "",
+            )
+        rows = facts.get("marketplaces")
+        recorded = facts.get("validate")
+        if not isinstance(recorded, dict) or rows is None:
+            return (
+                [
+                    "claude-marketplace-validate: canary claude.json needs marketplaces and validate"
+                ],
+                [],
+                "",
+            )
+        locations, shape = _harness_rows(rows, "installLocation", repo_root)
+        if shape:
+            return [f"claude-marketplace-validate: canary {shape}"], [], ""
+        binary = ""
+    else:
+        if _live_host_skipped():
+            return [], [], _skip_reason("live Claude marketplaces not validated")
+        binary = (which or shutil.which)("claude")
+        if not binary:
+            return [], [], "SKIP: claude not on PATH"
+        payload, failure, kind = _harness_json(
+            [binary, "plugin", "marketplace", "list", "--json"],
+            runner,
+            AGY_PLUGIN_LIST_TIMEOUT_S,
+        )
+        if kind == "timeout":
+            return [], [], f"SKIP: claude plugin marketplace list {failure}"
+        if kind:
+            return (
+                [
+                    f"claude-marketplace-validate: claude plugin marketplace list {failure}"
+                ],
+                [],
+                "",
+            )
+        locations, shape = _harness_rows(payload, "installLocation", repo_root)
+        if shape:
+            return [f"claude-marketplace-validate: {shape}"], [], ""
+    errors: list[str] = []
+    warnings: list[str] = []
+    validated = 0
+    for name in declared:
+        path = locations.get(name)
+        if path is None:
+            errors.append(
+                f"claude-marketplace-validate: declared marketplace {name} is not configured"
+            )
+            continue
+        if not path.is_dir():
+            errors.append(
+                f"claude-marketplace-validate: {name}: install location is not a directory"
+            )
+            continue
+        if recorded is not None:
+            if name not in recorded:
+                errors.append(
+                    "claude-marketplace-validate: canary has no recorded "
+                    f"validation for {name}"
+                )
+                continue
+            out, failure, kind = recorded[name], "", ""
+        else:
+            out, failure, kind = _harness_json(
+                [binary, "plugin", "validate", str(path), "--strict", "--json"],
+                runner,
+                HARNESS_VALIDATE_TIMEOUT_S,
+            )
+        if kind:
+            errors.append(f"claude-marketplace-validate: {name}: validate {failure}")
+            continue
+        errs, warns, _ = _marketplace_verdict(name, out)
+        errors.extend(errs)
+        warnings.extend(warns)
+        validated += 1
+    if errors:
+        return errors, warnings, ""
+    return (
+        [],
+        warnings,
+        f"{validated} declared Claude marketplaces validated ({len(warnings)} warnings)",
+    )
+
+
+def check_skill_validate_claude(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Repo scope: the canonical skills directory passes the strict Claude validator.
+
+    Only validator errors fail. Warnings, advice and a timeout come from the host Claude
+    version or host load, so they print as WARN/SKIP: a pre-push must depend on the branch,
+    not on which Claude CLI the host installed.
+    """
+    skills = repo_root / "unix/home/.agents/skills"
+    if not skills.is_dir():
+        return ["skill-validate-claude: missing unix/home/.agents/skills"], [], ""
+    binary = (which or shutil.which)("claude")
+    if not binary:
+        return [], [], "SKIP: claude not on PATH; canonical skills not validated"
+    payload, failure, kind = _harness_json(
+        [binary, "plugin", "validate", str(skills), "--strict", "--json"],
+        runner,
+        HARNESS_VALIDATE_TIMEOUT_S,
+    )
+    if kind == "timeout":
+        return [], [], f"SKIP: claude plugin validate {failure}"
+    if kind:
+        return [f"skill-validate-claude: claude plugin validate {failure}"], [], ""
+    errors, warnings, advice, shape = claude_validate_sections(payload)
+    if shape:
+        return [f"skill-validate-claude: {shape}"], [], ""
+    notes = [f"WARN  skill-validate-claude: {item}" for item in (*warnings, *advice)]
+    if errors:
+        return [f"skill-validate-claude: {error}" for error in errors], notes, ""
+    summary = "canonical skills pass the strict Claude validator"
+    if notes:
+        summary += f" ({len(notes)} advisory)"
+    return [], notes, summary
+
+
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
 # worktree, and the pinned plan is injected into every prompt run from the main checkout. Same-day
 # PR cycles are normal here, so 2 days of silence means the task ended or was abandoned; it is
@@ -10302,6 +10992,9 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "mise-outdated-coverage",
     "agent-tabs-launched-right",
     "roster-state-drift",
+    "codex-doctor",
+    "agy-plugin-validate",
+    "claude-marketplace-validate",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -10399,6 +11092,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
+    sub.add_parser("codex-doctor")
+    sub.add_parser("agy-plugin-validate")
+    sub.add_parser("claude-marketplace-validate")
+    sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
@@ -10652,6 +11349,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "codex-marketplaces":
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
+    if args.cmd == "codex-doctor":
+        errs, warns, msg = check_codex_doctor(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("codex-doctor", errs, msg)
+    if args.cmd == "agy-plugin-validate":
+        errs, warns, msg = check_agy_plugin_validate(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("agy-plugin-validate", errs, msg)
+    if args.cmd == "claude-marketplace-validate":
+        errs, warns, msg = check_claude_marketplace_validate(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("claude-marketplace-validate", errs, msg)
+    if args.cmd == "skill-validate-claude":
+        errs, warns, msg = check_skill_validate_claude(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("skill-validate-claude", errs, msg)
     if args.cmd == "agent-tab-health":
         if _live_host_skipped():
             return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))
