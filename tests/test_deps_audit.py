@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -54,7 +53,7 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
     )
     (tmp_path / "hk.pkl").write_text(
         'amends "https://raw.githubusercontent.com/ray-manaloto/hk-config/v1.2.0/presets.pkl"\n'
-        'import "package://github.com/jdx/hk/releases/download/v2.13.0/hk@2.13.0#/Builtins.pkl"\n',
+        'import "hk:/Builtins.pkl"\n',
         encoding="utf-8",
     )
     (tmp_path / "pyproject.toml").write_text(
@@ -83,7 +82,8 @@ def test_deps_audit_offline_covers_cross_os_configs_and_detects_skew(
     assert "tailscale" in by_name
     assert by_name["tailscale"].os_scope == ["linux"]
     assert by_name["apt:zsh"].status == DepsAuditStatus.PINNED_HELD
-    assert by_name["jdx/hk-builtins"].status == DepsAuditStatus.OUTDATED
+    # hk.pkl loads hk: modules, so it carries no hk version to audit against [tools].hk.
+    assert "jdx/hk-builtins" not in by_name
     assert by_name["pydantic"].current_version == "2.14.4"
     assert by_name["ubuntu:26.10"].current_version == "sha256:cafebabe"
     assert "scratch" not in by_name
@@ -222,16 +222,14 @@ def test_mise_tool_audit_accepts_multiple_configured_versions(
     assert all(item.status == DepsAuditStatus.CURRENT for item in items)
 
 
-@pytest.mark.parametrize(
-    "source", [DepsAuditSourceKind.MISE_TOOL, DepsAuditSourceKind.HK_PRESET]
-)
+@pytest.mark.parametrize("source", [DepsAuditSourceKind.MISE_TOOL])
 def test_deps_audit_reports_missing_base_mise_config(
     tmp_path: Path, source: DepsAuditSourceKind
 ) -> None:
     mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
     mise_dir.mkdir(parents=True)
     (tmp_path / "hk.pkl").write_text(
-        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        'import "hk:/Builtins.pkl"\n',
         encoding="utf-8",
     )
 
@@ -247,9 +245,7 @@ def test_deps_audit_reports_missing_base_mise_config(
     )
 
 
-@pytest.mark.parametrize(
-    "source", [DepsAuditSourceKind.MISE_TOOL, DepsAuditSourceKind.HK_PRESET]
-)
+@pytest.mark.parametrize("source", [DepsAuditSourceKind.MISE_TOOL])
 def test_deps_audit_reports_malformed_tools_section(
     tmp_path: Path, source: DepsAuditSourceKind
 ) -> None:
@@ -257,7 +253,7 @@ def test_deps_audit_reports_malformed_tools_section(
     mise_dir.mkdir(parents=True)
     (mise_dir / "config.toml").write_text('tools = "not-a-table"\n', encoding="utf-8")
     (tmp_path / "hk.pkl").write_text(
-        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        'import "hk:/Builtins.pkl"\n',
         encoding="utf-8",
     )
 
@@ -271,9 +267,7 @@ def test_deps_audit_reports_malformed_tools_section(
     assert "expected [tools] to be a TOML table" in (response.items[0].note or "")
 
 
-@pytest.mark.parametrize(
-    "source", [DepsAuditSourceKind.MISE_TOOL, DepsAuditSourceKind.HK_PRESET]
-)
+@pytest.mark.parametrize("source", [DepsAuditSourceKind.MISE_TOOL])
 def test_deps_audit_catches_shared_config_validation_value_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -283,7 +277,7 @@ def test_deps_audit_catches_shared_config_validation_value_error(
     mise_dir.mkdir(parents=True)
     (mise_dir / "config.toml").write_text("", encoding="utf-8")
     (tmp_path / "hk.pkl").write_text(
-        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        'import "hk:/Builtins.pkl"\n',
         encoding="utf-8",
     )
 
@@ -299,42 +293,6 @@ def test_deps_audit_catches_shared_config_validation_value_error(
     assert response.items[0].source_kind == source
     assert response.items[0].status == DepsAuditStatus.ERROR
     assert "shared config shape validation failed" in (response.items[0].note or "")
-
-
-def test_deps_audit_reports_malformed_shared_fragment_as_hk_preset_error(
-    tmp_path: Path,
-) -> None:
-    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
-    fragments = mise_dir / "conf.d"
-    fragments.mkdir(parents=True)
-    (mise_dir / "config.toml").write_text('[tools]\nhk = "2.14.0"\n', encoding="utf-8")
-    (fragments / "broken.toml").write_text('[tools\nhk = "2.15.0"\n', encoding="utf-8")
-    (tmp_path / "hk.pkl").write_text(
-        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
-        encoding="utf-8",
-    )
-
-    with pytest.raises(tomllib.TOMLDecodeError, match=r"broken\.toml.*Expected"):
-        auditor.global_config(mise_dir)
-
-    response = audit_dependencies(
-        tmp_path,
-        offline=True,
-        sources={DepsAuditSourceKind.HK_PRESET},
-    )
-
-    assert response.rc == 1
-    assert response.summary.error == 1
-    assert len(response.items) == 1
-    assert response.items[0].source_kind == DepsAuditSourceKind.HK_PRESET
-    assert response.items[0].status == DepsAuditStatus.ERROR
-    item_note = response.items[0].note or ""
-    error_message = response.summary.errors[0].message or ""
-    assert "shared mise configuration" in item_note
-    assert "broken.toml" in item_note
-    assert "Expected ']'" in item_note
-    assert "broken.toml" in error_message
-    assert "Expected ']'" in error_message
 
 
 def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
@@ -376,7 +334,7 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     )
     (tmp_path / "hk.pkl").write_text(
         'amends "https://raw.githubusercontent.com/ray-manaloto/hk-config/v1.0.0/presets.pkl"\n'
-        'import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"\n',
+        'import "hk:/Builtins.pkl"\n',
         encoding="utf-8",
     )
     (tmp_path / "pyproject.toml").write_text(
@@ -479,7 +437,7 @@ def test_deps_audit_online_handles_unknowns_prereleases_pep440_tailscale_and_kb(
     by_name = {i.name: i for i in online.items}
     assert by_name["mise"].status == DepsAuditStatus.UNKNOWN
     assert by_name["ray-manaloto/hk-config"].status == DepsAuditStatus.UNKNOWN
-    assert by_name["jdx/hk-builtins"].status == DepsAuditStatus.UNKNOWN
+    assert "jdx/hk-builtins" not in by_name
     assert by_name["ghcr.io/jdx/mise:2026.11.14"].status == DepsAuditStatus.UNKNOWN
     assert by_name["python"].status == DepsAuditStatus.CURRENT
     assert by_name["dirty-equals"].status == DepsAuditStatus.CURRENT

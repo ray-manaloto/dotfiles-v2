@@ -5856,7 +5856,7 @@ def _hk_user_config_error(pkl: str, env: Mapping[str, str]) -> str:
         return ""
     try:
         out = subprocess.run(
-            [pkl, "eval", "-f", "json", str(path)],
+            [pkl, "eval", *PKL_HK_READER_ARGS, "-f", "json", str(path)],
             capture_output=True,
             text=True,
             check=False,
@@ -5920,7 +5920,14 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         return None, override
     try:
         out = subprocess.run(
-            ["pkl", "eval", "-f", "json", str(repo_root / "hk.pkl")],
+            [
+                "pkl",
+                "eval",
+                *PKL_HK_READER_ARGS,
+                "-f",
+                "json",
+                str(repo_root / "hk.pkl"),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -6014,8 +6021,13 @@ LEAK_GATE_ARGV = [
 
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
-# `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
+# `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR:
+# hk.pkl loads hk's schema through `hk:` modules, so the installed hk supplies the defaults the doctor evaluates.
 GATE_INERT_BASELINE_HK = "2.15.0"
+
+# Plain `pkl` can't resolve hk.pkl's `hk:` imports; these flags have it start `hk read` (the hk on PATH) as
+# the external module reader, so it reads the same modules hk itself would.
+PKL_HK_READER_ARGS = ("--external-module-reader", "hk=hk read")
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -6184,7 +6196,8 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
     """(pin_error, drift_hint): pin_error is non-empty when the pinned hk differs from the baseline."""
     pinned = _pinned_hk_version(repo_root)
     installed = _installed_hk_version()
-    # hk.pkl's Builtins.pkl import picks the Config.pkl whose defaults get evaluated, so it must agree too.
+    # hk.pkl's imports pick the Config.pkl whose defaults get evaluated. With `hk:` modules that is the
+    # installed hk, which [tools].hk pins; a package:// import would pin a release of its own instead.
     try:
         pkl_text = (repo_root / "hk.pkl").read_text(encoding="utf-8")
     except OSError:  # fmt: skip
@@ -6192,22 +6205,21 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
     live_lines = [
         ln for ln in pkl_text.splitlines() if not ln.lstrip().startswith("//")
     ]
-    imported = sorted(
+    packaged = sorted(
         {
             m
             for ln in live_lines
-            for m in re.findall(r"hk/releases/download/v([^/\s\"]+)/hk@", ln)
+            for m in re.findall(
+                r"github\.com/jdx/hk/releases/download/v([^/\s\"]+)/hk@", ln
+            )
         }
     )
-    imported_version = (
-        imported[0] if len(imported) == 1 else (", ".join(imported) or None)
-    )
     pin_error = ""
-    if imported_version != GATE_INERT_BASELINE_HK:
+    if packaged:
         pin_error = (
-            f"ship-protocol: hk.pkl hk package import is {imported_version or 'missing'} but GATE_INERT_BASELINE was captured "
-            f"from hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}` and keep the "
-            "hk.pkl package import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
+            f"ship-protocol: hk.pkl imports hk's schema from a package:// URL ({', '.join(packaged)}); "
+            'import "hk:/Builtins.pkl" so the installed hk, which [tools].hk and GATE_INERT_BASELINE_HK '
+            "track, supplies the evaluated defaults"
         )
     elif pinned != GATE_INERT_BASELINE_HK:
         pin_error = (
@@ -6244,6 +6256,9 @@ def regenerate_inert_baseline(
         )
     if not re.fullmatch(r"\d+\.\d+\.\d+", hk_version):
         raise RuntimeError(f"not a plain hk version: {hk_version!r}")
+    # This probe stays on a package:// URL on purpose: it evaluates the release named by `hk_version`
+    # (the pinned [tools].hk by default) even when a different hk is installed, as during an hk bump.
+    # hk.pkl itself uses `hk:` modules; the two agree once the pinned hk is installed.
     pkg = f"package://github.com/jdx/hk/releases/download/v{hk_version}/hk@{hk_version}"
     src = (
         f'amends "{pkg}#/Config.pkl"\n'

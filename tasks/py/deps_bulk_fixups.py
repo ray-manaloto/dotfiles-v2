@@ -19,7 +19,7 @@ REGISTRY_PATH = Path("unix/home/.config/mise/assets/deps-bulk-fixups.json")
 REGISTRY_SCHEMA_REFERENCE = "../../../../../schemas/deps_bulk_fixups.schema.json"
 _TAILSCALE_FLOOR = (1, 104, 4)
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
-_FIXUPS_REQUIRING_FILES = frozenset({"version_sync", "lockstep_note"})
+_FIXUPS_REQUIRING_FILES = frozenset({"version_sync"})
 _MISE_FLOOR_TARGETS = (
     Path("mise.toml"),
     Path("unix/home/.config/mise/config.toml"),
@@ -128,13 +128,13 @@ def apply(
         "mise_pypi_relock": _apply_mise_pypi_relock,
         "host_mise_floor_preflight": _apply_host_mise_preflight_note,
         "llvm_release_hashes": _apply_llvm_release_hashes,
-        "lockstep_note": _apply_lockstep_note,
+        "hk_baseline_preflight": _hk_baseline_note,
         "tailscale_asset_check": _tailscale_note,
     }
     handler = handlers.get(kind)
     if handler is None:
         raise RuntimeError(f"Unknown fixup kind for {name}: {kind!r}")
-    if kind in {"version_sync", "llvm_release_hashes", "lockstep_note"}:
+    if kind in {"version_sync", "llvm_release_hashes"}:
         return handler(repo_root, row, fixup, on_write=on_write)
     return handler(repo_root, row, fixup)
 
@@ -195,7 +195,7 @@ def before_apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
         return ["uv is available for isolated mise PyPI relocking."]
     if kind == "tailscale_asset_check":
         return _apply_tailscale_asset_check(repo_root, row, fixup)
-    if kind == "lockstep_note":
+    if kind == "hk_baseline_preflight":
         return _before_hk_apply(repo_root, row)
     return []
 
@@ -218,7 +218,7 @@ def _before_hk_apply(repo_root: Path, row: dict[str, Any]) -> list[str]:
         raise RuntimeError(
             f"hk {new} is blocked before mutation: committed GATE_INERT_BASELINE_HK is {baseline}. "
             "Coordinate the knowledge-base-v2 hk-pin-match check, regenerate its accepted baseline, "
-            "then update this repo's [tools].hk, hk.pkl Builtins import, and baseline together."
+            "then update this repo's [tools].hk and baseline together."
         )
     return [
         f"hk {new} matches the current inert baseline; coordinate the knowledge-base-v2 hk-pin-match check."
@@ -443,41 +443,13 @@ def _github_json(path: str) -> Any:
         raise PrerequisiteUnavailable("GitHub release metadata lookup failed") from exc
 
 
-def _apply_lockstep_note(
-    repo_root: Path,
-    row: dict[str, Any],
-    fixup: dict[str, Any],
-    *,
-    on_write=None,
+def _hk_baseline_note(
+    _repo_root: Path, row: dict[str, Any], _fixup: dict[str, Any]
 ) -> list[str]:
-    files = _required_files(fixup, "lockstep_note")
-    old = str(row.get("old") or "")
+    """hk.pkl loads `hk:` modules, so an hk bump edits no import; the preflight already checked the baseline."""
     new = str(row.get("new") or "")
-    if not old or not new:
-        raise RuntimeError("hk lockstep fixup requires old and new versions")
-    for target in files:
-        relative_path = str(target["path"])
-        path = _repo_file(repo_root, relative_path)
-        pattern = re.compile(str(target["pattern"]))
-        content = path.read_text(encoding="utf-8")
-        matches = list(pattern.finditer(content))
-        if len(matches) != 1:
-            raise RuntimeError(f"Expected one hk Builtins import in {relative_path}")
-        match = matches[0]
-        current = (match.group(2), match.group(4))
-        if current == (new, new):
-            continue
-        if current != (old, old):
-            raise RuntimeError(
-                f"Unexpected hk Builtins versions in {relative_path}: expected {old} or {new}"
-            )
-        updated = pattern.sub(
-            lambda found: f"{found.group(1)}{new}{found.group(3)}{new}{found.group(5)}",
-            content,
-        )
-        _write_text(repo_root, relative_path, updated, on_write)
     return [
-        f"Updated the Builtins import and coordinate hk {new} with knowledge-base-v2 hk-pin-match and its baseline."
+        f"hk {new}: hk.pkl's hk: imports follow the installed hk; coordinate knowledge-base-v2 hk-pin-match and its baseline."
     ]
 
 

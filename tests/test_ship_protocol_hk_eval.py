@@ -193,27 +193,35 @@ def test_regenerate_rejects_unknown_step_and_bad_version() -> None:
         mod.regenerate_inert_baseline('2.14.0"\n', "review-receipts")
 
 
-def test_hk_pkl_import_version_drift_is_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hk_pkl_package_import_is_rejected(tmp_path: Path) -> None:
+    """hk.pkl must load hk's schema through hk: modules, so the installed hk (pinned with the baseline) supplies it."""
     if shutil.which("pkl") is None:
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
     text = (ROOT / "hk.pkl").read_text()
-    drifted = text.replace(
-        f"v{mod.GATE_INERT_BASELINE_HK}/hk@{mod.GATE_INERT_BASELINE_HK}",
-        "v99.0.0/hk@99.0.0",
+    pinned = mod.GATE_INERT_BASELINE_HK
+    packaged = text.replace(
+        'import "hk:/Builtins.pkl"',
+        f'import "package://github.com/jdx/hk/releases/download/v{pinned}/hk@{pinned}#/Builtins.pkl"',
         1,
     )
-    assert drifted != text
+    assert packaged != text
     repo = tmp_path / "repo"
     repo.mkdir()
     for entry in ROOT.iterdir():
         if entry.name not in {"hk.pkl", ".git"}:
             (repo / entry.name).symlink_to(entry)
-    (repo / "hk.pkl").write_text(drifted)
+    (repo / "hk.pkl").write_text(packaged)
     errors, _ = mod.check_ship_protocol(repo)
-    assert any("hk package import is 99.0.0" in e for e in errors), errors
+    assert any(
+        f"imports hk's schema from a package:// URL ({pinned})" in e for e in errors
+    ), errors
+
+
+def test_hk_pkl_uses_hk_scheme_imports() -> None:
+    text = (ROOT / "hk.pkl").read_text()
+    assert 'import "hk:/Builtins.pkl"' in text
+    assert "package://github.com/jdx/hk/" not in text
 
 
 def _block(text: str, step: str) -> tuple[int, int]:
@@ -421,9 +429,8 @@ def _user_config(home: Path, body: str) -> Path:
     cfg = home / ".config" / "hk" / "config.pkl"
     cfg.parent.mkdir(parents=True)
     cfg.write_text(
-        'amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"\n'
-        + body
-        + "\n"
+        # The doctor's pkl starts `hk read`, so a user config can use hk: modules like hk.pkl does.
+        'amends "hk:/Config.pkl"\n' + body + "\n"
     )
     return cfg
 

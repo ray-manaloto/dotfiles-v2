@@ -27,7 +27,7 @@ Check every reported category:
 2. **All global & OS-specific `config*.toml` tools:** macOS, Linux, container, VM, `apt:*`, `brew:*`, `github:*`, `npm:*`, `aqua:*`, `packslip:*`. Verify registry short names (zero backend opt-outs) and `prerelease = true` on hyphenated npm versions.
 3. **`uv` / `pyproject.toml` & `uv.lock`:** inspect `[project].dependencies` and `[dependency-groups]` for security/compatibility bumps (`uv lock --upgrade-package ...` when upgrading).
 4. **OCI base digests:** `ubuntu:26.10` and `ghcr.io/jdx/mise` in Dockerfile (`docker buildx imagetools inspect` before bumping).
-5. **`hk.pkl`:** preset URL (`ray-manaloto/hk-config`) and `Builtins.pkl` `jdx/hk` tag match `[tools].hk`.
+5. **`hk.pkl`:** preset URL (`ray-manaloto/hk-config`). hk's own `Builtins.pkl` comes from `hk:/Builtins.pkl`, which the installed hk serves, so it carries no version to match `[tools].hk`.
 6. **Native harnesses:** `claude`, `codex`, `agy`, `opencode`, `hermes`, `zcode` (`npm:zcode-app-cli` validated via `zcode doctor --json` in isolated temp `HOME`).
 7. **apt pins and `APT::Snapshot`:** run `mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14`; bump with `mise run deps:apt-pin` (or let the `apt-bump` workflow open the per-group PR). The Ubuntu pins and `assets/container/apt-snapshot.conf` move together (never edit the snapshot ID by hand), and the image build proves the pins install from that snapshot. See `docs/deps/apt-pins.md` (apt pins).
 8. **`kb:outdated`:** check OpenWiki checkout pins in `knowledge-base-v2` (respect any documented write holds such as `tailscale`).
@@ -57,7 +57,7 @@ Check every reported category:
    `review-receipts`, `betterleaks-commits`, `private-paths-outgoing`), paste its `GATE_INERT_BASELINE = {...}` literal
    over the dict (an inlined argv is fine) and set `GATE_INERT_BASELINE_HK` in `tasks/py/doctor_checks.py`, then
    confirm with `python3 -I -B tasks/py/doctor_checks.py gate-baseline --check` (checks every step, fails if any
-   differs; `--step <name>` limits either mode to one step). Keep the `hk.pkl` `hk@` package import on the same version. Otherwise `mise doctor project` fails on `ship-protocol`.
+   differs; `--step <name>` limits either mode to one step). `hk.pkl` imports `hk:/Builtins.pkl`, which has no version to bump. Otherwise `mise doctor project` fails on `ship-protocol`.
 
 2. Run full verification gates:
 

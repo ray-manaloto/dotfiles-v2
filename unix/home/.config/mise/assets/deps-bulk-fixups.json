@@ -33,14 +33,8 @@
       "description": "Use the SHA-256 digests published in the exact LLVM GitHub release metadata for amd64, arm64, and source assets."
     },
     "hk": {
-      "kind": "lockstep_note",
-      "description": "Update the hk Builtins import and require the knowledge-base-v2 hk-pin-match and baseline to move in lockstep.",
-      "files": [
-        {
-          "path": "hk.pkl",
-          "pattern": "(?m)^(import \"package://github\\.com/jdx/hk/releases/download/v)([0-9]+\\.[0-9]+\\.[0-9]+)(/hk@)([0-9]+\\.[0-9]+\\.[0-9]+)(#/Builtins\\.pkl\")$"
-        }
-      ]
+      "kind": "hk_baseline_preflight",
+      "description": "Block an hk bump until GATE_INERT_BASELINE_HK names the selected version, and coordinate the knowledge-base-v2 hk-pin-match check. hk.pkl loads hk: modules, so it has no hk version to edit."
     },
     "tailscale": {
       "kind": "tailscale_asset_check",
