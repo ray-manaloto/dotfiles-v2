@@ -2,9 +2,9 @@
 # The optional pc apt cache (acu-trial on tcp:3142) for image builds and container resolves.
 #
 # The primary endpoint is the address the SSH alias resolves to. That name can be a MagicDNS
-# name another host does not resolve (the Mac today: `ssh -G pc` says `nzxth1desktop`, which
-# has no A record there, while the tailnet address answers), so the pc tailnet address is the
-# fallback and never the primary.
+# name another host does not resolve (the Mac today: `ssh -G pc` gives a name with no A record
+# there, while the tailnet address answers), so the pc tailnet address is the fallback and
+# never the primary.
 #
 # Only a cache whose /healthz answers is ever used: handing apt an unreachable proxy would
 # fail every fetch, while no cache leaves the pinned snapshot (and its fail-closed pre-flight)

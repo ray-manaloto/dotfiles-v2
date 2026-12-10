@@ -4,8 +4,8 @@
 # traffic caches cleanly without TLS MITM while preserving native apt signature verification.
 #
 # The pc cache is reachable at http://100.123.126.7:3142. Prefer that address: the `pc` SSH alias
-# resolves to a MagicDNS name (`nzxth1desktop`) that does not resolve from every host (the Mac
-# today). tasks/lib/apt-cache.sh probes the alias first and falls back to the address; an
+# resolves to a MagicDNS name that does not resolve from every host (the Mac today).
+# tasks/lib/apt-cache.sh probes the alias first and falls back to the address; an
 # unreachable cache is never used.
 
 [bootstrap.files."/etc/apt/apt.conf.d/39-apt-cache-proxy"]
