@@ -1,10 +1,10 @@
-// hk-config v1.3.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v2.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/presets.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/presets.pkl"
 
+import "hk:/Builtins.pkl"
 import
-  "https://raw.githubusercontent.com/ray-manaloto/hk-config/371dcb1d81ecf732f5868bd803c994ded5b93e6d/helpers.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
+  "https://raw.githubusercontent.com/ray-manaloto/hk-config/6abd3f86ae8edcf7c5c6c89067b38da53dbd281d/helpers.pkl"
 
 recheck_after_fix = true
 

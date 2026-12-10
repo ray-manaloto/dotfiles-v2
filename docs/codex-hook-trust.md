@@ -111,11 +111,13 @@ Run `mise run codex:hook-probe --live` explicitly to replay configured hooks.
 
 Repair and plugin-update JSON include `restart_tabs` when the restart task reports its results. An empty array means it found no candidates. A restart failure preserves the original mutation details, adds `ERR_RESTART_FAILED`, and sets `rc` to the command exit status.
 
-## Known blocker: hk 2.15.0
+## hk version lockstep
 
-The `hk-config` preset amends hk 2.14.0's `Config.pkl`, and the doctor keeps the
-hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version. Bumping hk
-needs a new `hk-config` release and SHA pin first.
+`hk-config` v2.0.0 uses `hk:/` module URIs and requires hk 2.16, and the doctor
+keeps the hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version.
+Bump hk, the `hk-config` SHA and the regenerated
+`GATE_INERT_BASELINE` together, and coordinate knowledge-base-v2's
+`hk-pin-match` check.
 
 ## Owner apply steps (live host)
 

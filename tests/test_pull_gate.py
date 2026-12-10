@@ -10,7 +10,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PULL_GATE = REPO_ROOT / "unix/home/.config/mise/assets/agentsview/pull-gate.sh"
 
-# AgentsView 0.50.0 internal/sshremote: probeScript, serveScript and installScript, sent as `sh -c '<script>'`.
+# AgentsView 0.51.0 internal/sshremote: probeScript, serveScript and installScript, sent as `sh -c '<script>'`.
 _AV_BIN = "$HOME/.cache/agentsview/bin"
 _AV_MISSING = 'echo "agentsview is no longer installed on the remote" >&2; exit 69'
 _AV_CASE = (
