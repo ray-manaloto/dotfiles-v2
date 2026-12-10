@@ -290,18 +290,19 @@ def _append_verdict_entry(
     if body:
         entry += f"{body}\n"
     path = reviews_dir / "savant-verdicts.md"
-    with path.open("a+", encoding="utf-8") as fh:
+    # Binary mode: text-mode seeks are cookie-based, and a byte seek to
+    # size-1 can land mid-multibyte-character (Stage 1 F10 on 06859f0b).
+    with path.open("a+b") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
             fh.seek(0, os.SEEK_END)
             size = fh.tell()
             if size > 0:
-                # Absolute seek only: append mode rejects end-relative seeks.
                 fh.seek(size - 1)
-                if fh.read(1) != "\n":
-                    fh.write("\n")
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
             fh.seek(0, os.SEEK_END)
-            fh.write(entry)
+            fh.write(entry.encode("utf-8"))
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
