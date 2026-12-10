@@ -99,11 +99,13 @@ confirmation prompt and the immediate re-drain minimize that window but cannot e
 the restart invocation follows the final drain with nothing intervening but the exit-code
 capture, and operators must not start new sessions during a restart. A restart injects env-mode secrets only: `fnox exec` cannot deliver the
 proxy-rule provider keys, so those need the background service itself supervised under
-`fnox proxy run` (pitchfork/launchd). Every attempted restart appends one JSON object to
+`fnox proxy run` (pitchfork/launchd). Every completed attempt at a restart appends one JSON object to
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
 `profile`, `env_mode`, `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
 `restart-failed`, `restart-timeout`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
-only warns. Probes are gated on `opencode service status` (the registered URL) because
+only warns, and an interrupt (SIGINT/SIGTERM) during the restart exits 130/143 without a ledger
+entry — the daemon may already be stopped or half-started then, and the next invocation
+recaptures its baseline under the lock. Probes are gated on `opencode service status` (the registered URL) because
 `opencode api` starts a stopped service: a positively stopped service (no registration, or a
 registered pid that no longer exists) counts as idle without an
 `api` probe, `--dry-run` exits before any probe, and cancelling the confirmation cannot autostart

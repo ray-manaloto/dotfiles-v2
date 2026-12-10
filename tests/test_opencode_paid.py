@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -75,6 +76,7 @@ case "$*" in
 	fi
 	;;
 "service restart")
+	if [[ ${DETACHED_GC:-0} == 1 ]]; then python3 -c 'import os,sys,time; os.setsid(); open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(30)' "${FIXTURE}/detached_gc_pid" & fi
 	if [[ ${RESTART_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/restart_stub_pid"; trap '' TERM; exec sleep 30; fi
 	if [[ ${RESTART_FAIL:-0} == 1 ]]; then exit 7; fi
 	touch "${FIXTURE}/restarted"
@@ -116,6 +118,13 @@ esac
 
 PS_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"${CALLS}/ps.calls"
+if [[ $* == *"pgid="* ]]; then
+	# kill_tree reads process-group ids; answer from the real ps (the
+	# task's pgid filter is meaningless against stub garbage, and the
+	# hang simulation below targets only the muse_key_for probes).
+	if [[ -x /bin/ps ]]; then exec /bin/ps "$@"; fi
+	exec /usr/bin/ps "$@"
+fi
 if [[ ${PS_HANG:-0} == 1 ]]; then exec sleep 30; fi
 if [[ $* == *"command="* ]]; then
 	printf '%s\\n' "${PS_COMMAND:-}"
@@ -152,6 +161,7 @@ def prepare(
     fnox_check_hang: bool = False,
     ps_hang: bool = False,
     fnox_spawn: bool = False,
+    detached_gc: bool = False,
     registered_fifo: bool = False,
     ledger_blocked: bool = False,
     info_hang: bool = False,
@@ -245,6 +255,7 @@ def prepare(
     monkeypatch.setenv("RESTART_HANG", "1" if restart_hang else "0")
     monkeypatch.setenv("FNOX_CHECK_HANG", "1" if fnox_check_hang else "0")
     monkeypatch.setenv("FNOX_SPAWN", "1" if fnox_spawn else "0")
+    monkeypatch.setenv("DETACHED_GC", "1" if detached_gc else "0")
     monkeypatch.setenv("INFO_HANG", "1" if info_hang else "0")
     monkeypatch.setenv("INFO_SLOW_ONCE", "1" if info_slow_once else "0")
     monkeypatch.setenv("INFO_FAIL", "1" if info_fail else "0")
@@ -953,7 +964,9 @@ def test_hanging_restart_times_out_records_and_releases_lock(tmp_path, monkeypat
         monkeypatch,
         restart_hang=True,
         ps_eww="MUSE_API_KEY=x",
-        verify_timeout="1",
+        # 2 (not 1) so the second invocation's 1s-class probes are not
+        # starved by parallel-suite load; bound is still ~2s + grace.
+        verify_timeout="2",
     )
     started = time.monotonic()
     proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
@@ -1123,3 +1136,36 @@ def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeyp
         os.kill(stub_pid, 0)
     assert not restart_lock_path(home).exists()
     assert not ledger_path(home).exists()
+
+
+def test_restart_timeout_spares_detached_grandchild(tmp_path, monkeypatch):
+    # Stage 1 round 17 F21: descendants in a different process group
+    # (a setsid-detached daemon such as Node detached:true) must
+    # survive the timeout tree-kill; same-group spawned children do
+    # not (see test_restart_timeout_kills_spawned_descendants).
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        restart_hang=True,
+        detached_gc=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="1",
+    )
+    gc_pid = None
+    try:
+        proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
+        assert proc.returncode == 124, proc.stderr
+        assert last_ledger(home)["result"] == "restart-timeout"
+        stub_pid = int((tmp_path / "fixture" / "restart_stub_pid").read_text().strip())
+        with pytest.raises(ProcessLookupError):
+            os.kill(stub_pid, 0)
+        gc_pid = int((tmp_path / "fixture" / "detached_gc_pid").read_text().strip())
+        os.kill(gc_pid, 0)  # must still be alive (any exception fails)
+    finally:
+        if gc_pid is None:
+            pid_file = tmp_path / "fixture" / "detached_gc_pid"
+            if pid_file.exists():
+                gc_pid = int(pid_file.read_text().strip())
+        if gc_pid is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(gc_pid, signal.SIGKILL)

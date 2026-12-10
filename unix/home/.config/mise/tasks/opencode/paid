@@ -42,14 +42,35 @@ descendant_pids() {
 # (verified live: the command pid differs from the fnox pid), and fnox
 # forwards TERM to that child — but a TERM-ignoring command would
 # survive a KILL of fnox alone (Stage 1 round 16 F18), so the timeout
-# and interrupt paths kill the tree, not just the direct child. A
-# daemon the command itself detached (reparented away) is not a
-# descendant and is deliberately not touched: for `service restart`
-# that detached daemon is the service, re-verified by pid under the
-# next lock acquisition.
+# and interrupt paths kill the tree, not just the direct child.
+# Descendants in a different process group are left alone: a daemon
+# the command started detached (setsid, e.g. Node detached:true) gets
+# its own group and must survive — for `service restart` that daemon
+# is the service, re-verified by pid under the next lock acquisition.
+# A same-group just-started daemon is indistinguishable from a
+# spawned command child and shares its fate (round 17 F21). pgrep
+# ships with procps on Linux (the same package as the `ps` this task
+# already depends on) and with macOS; warn rather than silently
+# degrade to direct-child-only when it is somehow absent (F22).
 kill_tree() {
-	local target="$1" desc d grace_deadline any_alive
+	local target="$1" desc d grace_deadline any_alive target_pgid d_pgid filtered=""
+	if ! command -v pgrep >/dev/null 2>&1; then
+		printf 'opencode:paid: warning: pgrep not found; bounded-child cleanup will only signal the direct child\n' >&2
+	fi
 	desc="$(descendant_pids "${target}")"
+	read -r target_pgid < <(ps -o pgid= -p "${target}" 2>/dev/null || true)
+	target_pgid="${target_pgid//[[:space:]]/}"
+	if [[ -n ${target_pgid} ]]; then
+		while read -r d; do
+			[[ -n ${d} ]] || continue
+			read -r d_pgid < <(ps -o pgid= -p "${d}" 2>/dev/null || true)
+			d_pgid="${d_pgid//[[:space:]]/}"
+			if [[ ${d_pgid} == "${target_pgid}" ]]; then
+				filtered+="${d}"$'\n'
+			fi
+		done <<<"${desc}"
+		desc="${filtered}"
+	fi
 	while read -r d; do
 		[[ -n ${d} ]] || continue
 		kill -TERM "${d}" 2>/dev/null || true
@@ -120,7 +141,16 @@ run_bounded() {
 # (whose completion bash waits for before running the trap) this trap
 # fires at once. Kill and reap the bounded child's whole tree first,
 # so the EXIT trap cannot release the restart lock while a restart or
-# probe the operator interrupted is still running underneath.
+# probe the operator interrupted is still running underneath. No
+# ledger entry is written for an interrupted restart (F20, documented
+# in docs/harness-config.md): the daemon may already be stopped or
+# half-started, and the next invocation recaptures its baseline.
+# Probes inside $(...) subshells (service_url/info_pid/drain) set
+# bounded_child_pid and inherit traps only within that subshell, so
+# an interrupt there leaves the bounded probe to finish on its own
+# (budget + grace) while this shell exits (F23, accepted nit): it
+# holds no lock state, and the lock is serialized by the next
+# invocation's baseline recapture.
 on_signal() {
 	local code="$1"
 	trap - INT TERM
