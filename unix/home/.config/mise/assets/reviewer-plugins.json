@@ -57,9 +57,9 @@
       "hyperresearch": "jordan-gibbs/hyperresearch",
       "last30days-skill": "mvanhorn/last30days-skill",
       "mattpocock": "mattpocock/skills",
-      "planning-with-files": "OthmanAdi/planning-with-files@98892be34823a1c7c83d8cd0e85cea062a6bcbed",
+      "planning-with-files": "OthmanAdi/planning-with-files@e400c9c974a2c955d3b50ec00e3b5025ecd670ec",
       "ray-manaloto-skills": "ray-manaloto/skills",
-      "repowise": "repowise-dev/repowise@fad3c231c2cf5a4cb503bf300b583defd0eccb7e",
+      "repowise": "repowise-dev/repowise@eb2593e3188b9db12e5f54ca4f27e8e60fca4231",
       "skillopt": "microsoft/SkillOpt",
       "tokeneconomizer": "microsoft/TokenEconomizer@7993da53b42288263e2837c96707a2fc30f90066"
     },
@@ -110,8 +110,8 @@
         "sha256": "1df77f48ce7e86aed330312681993c679e525f0afcb4e9ad92db252939018a53"
       },
       "gemini-api": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=6527cb2c21d7",
-        "sha256": "6527cb2c21d7f85a26922ef8076cf64470e8bb61f220a5e72a396d2c38c1e1a7"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gemini-api/gemini-api.zip?v=3f5ee5dcad40",
+        "sha256": "3f5ee5dcad40b67ba20d6c7ebdae518403fea53998fbe13f899733b67b498b96"
       },
       "gmail": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gmail/gmail.zip?v=e0777bb3de1a",
