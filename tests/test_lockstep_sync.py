@@ -2439,3 +2439,33 @@ def test_parity_timeout_falls_back_when_the_lib_cannot_load(tmp_path: Path) -> N
         assert mod.parity_timeout(REPO) >= 1500.0
     finally:
         sys.path.remove(str(LOCKSTEP.parent))
+
+
+def test_a_held_target_records_that_parity_was_skipped(lk: Env) -> None:
+    assert lk.run("hold", "--on").returncode == 0
+    proc = lk.run("run")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "sync:all: plugin parity skipped: ctr-pc, pc held" in proc.stdout
+    logs = list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/plugin-parity.log"))
+    assert logs and "skipped" in logs[0].read_text(encoding="utf-8")
+
+
+def test_summary_points_at_the_parity_log_only_for_a_parity_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_summary", LOCKSTEP)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(LOCKSTEP.parent))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(LOCKSTEP.parent))
+    (tmp_path / "plugin-parity.log").write_text("ok\n", encoding="utf-8")
+    base = {"targets": {}, "status": "failed", "sha": "a" * 40, "run_id": "r"}
+    mod.print_summary({**base, "error": "discovery failed: gh"}, tmp_path)
+    assert "full parity log" not in capsys.readouterr().out
+    mod.print_summary({**base, "error": "plugin parity drift: x"}, tmp_path)
+    assert "full parity log" in capsys.readouterr().out

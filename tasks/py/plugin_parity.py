@@ -86,7 +86,8 @@ def drift(manifest: dict, lib, inventories: list[dict]) -> list[str]:
         for target, harnesses in seen.items():
             have = plugin_versions(harnesses.get(hname, {}))
             host_have = plugin_versions(seen["host"].get(hname, {}))
-            installed = bool(harnesses.get(hname, {}).get("installed"))
+            # Only an explicit `installed: false` means absent; a harness entry without the key still lists plugins.
+            installed = harnesses.get(hname, {}).get("installed") is not False
             for pid in declared:
                 if not lib._applies(spec, pid, TARGET_HOSTS[target]):
                     continue

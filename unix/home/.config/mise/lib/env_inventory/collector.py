@@ -1131,12 +1131,23 @@ def _probe_harnesses(
             cx_label = " ".join(cx_cmd)
             cx_timeout = codex_remote_list_timeout() if mp_args else 15.0
             rc_cxp, out_cxp, err_cxp = run_target(cx_cmd, cx_timeout)
+            if (
+                rc_cxp != 0
+                and mp_args
+                and "authentication required" in f"{out_cxp}\n{err_cxp}"
+            ):
+                # Same rule as reviewer_plugins: a remote catalog that needs a ChatGPT sign-in has nothing
+                # installed from it on this target. That is the expected state, not a probe failure.
+                continue
             if rc_cxp != 0:
                 _record_probe_failure(errors, cx_label, rc_cxp, err_cxp or out_cxp)
                 continue
             cxp_parsed = _parse_json_output(out_cxp)
             if not isinstance(cxp_parsed, dict):
-                _record_probe_failure(errors, cx_label, rc_cxp, "expected JSON object")
+                # A zero exit with unreadable output is still a failed read, so never report it as rc=0.
+                _record_probe_failure(
+                    errors, cx_label, rc_cxp or 1, "expected JSON object"
+                )
                 continue
             cx_lists.append(cxp_parsed)
         cx_seen: set[str] = set()
@@ -1437,6 +1448,16 @@ def _collect_target_inventory_with_discovered(
 
             rc_home, out_home, _ = run_pc_host(["printenv", "HOME"], 10.0)
             target_home = out_home.strip() if rc_home == 0 and out_home.strip() else ""
+            if not target_home:
+                # Like the VM branch, fall back to the login user's usual home rather than probing
+                # paths under "/" (e.g. "/.agents/skills").
+                rc_id, out_id, err_id = run_pc_host(["id", "-un"], 10.0)
+                if rc_id == 0 and out_id.strip():
+                    target_home = f"/home/{out_id.strip()}"
+                else:
+                    _record_probe_failure(
+                        errors, "pc-host home lookup", rc_id or 1, err_id or out_id
+                    )
             if target_home:
                 extra_homes.append(target_home)
                 extra_users.append(Path(target_home).name)

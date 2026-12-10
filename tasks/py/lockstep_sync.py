@@ -1000,7 +1000,7 @@ def publish_receipt(receipt: dict) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def print_summary(receipt: dict, run_dir: Path | None) -> None:
+def print_summary(receipt: dict, run_dir: Path | None, parity_note: str = "") -> None:
     out = sys.stdout
     for name, res in receipt["targets"].items():
         out.write(f"=== sync:all [{name}] {res['status']} (rc={res.get('rc')}) ===\n")
@@ -1016,8 +1016,15 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
     )
     if receipt.get("error"):
         out.write(f"sync:all: ERROR {receipt['error']}\n")
-        if run_dir is not None and (run_dir / "plugin-parity.log").exists():
+        # Point at the parity log only when the error came from parity, not from discovery.
+        if (
+            "plugin parity" in receipt["error"]
+            and run_dir is not None
+            and (run_dir / "plugin-parity.log").exists()
+        ):
             out.write(f"sync:all: full parity log: {run_dir / 'plugin-parity.log'}\n")
+    if parity_note:
+        out.write(f"sync:all: {parity_note}\n")
     if receipt["status"] == "synced-unverified":
         out.write(
             f"sync:all: WARNING main moved to {receipt['synced_sha'][:12]} during the run; targets may run it "
@@ -1663,7 +1670,14 @@ def _cmd_run_locked(
             tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
             os.replace(tmp, dirty_path())
     parity_error = ""
-    if set(TARGETS) <= set(wanted) and all(
+    parity_note = ""
+    states = {r["status"] for r in ordered.values()}
+    if set(TARGETS) <= set(wanted) and "held" in states and states <= {"ok", "held"}:
+        # A held target was not synced, so it cannot be compared. Say so rather than skipping silently.
+        held_now = sorted(n for n, r in ordered.items() if r["status"] == "held")
+        parity_note = f"plugin parity skipped: {', '.join(held_now)} held, so not every target was compared"
+        (run_dir / "plugin-parity.log").write_text(parity_note + "\n", encoding="utf-8")
+    elif set(TARGETS) <= set(wanted) and all(
         r["status"] == "ok" for r in ordered.values()
     ):
         # Every target synced to the latest plugins; they must now agree with the Mac host.
@@ -1703,7 +1717,7 @@ def _cmd_run_locked(
         synced_sha=synced_sha,
     )
     publish_receipt(receipt)
-    print_summary(receipt, run_dir)
+    print_summary(receipt, run_dir, parity_note)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
     refresh_ready_receipts(root, ordered)
     return 1 if receipt["status"] == "failed" else 0

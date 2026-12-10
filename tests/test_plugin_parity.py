@@ -241,3 +241,14 @@ def test_inventory_budget_follows_the_codex_catalog_timeout(monkeypatch) -> None
     assert pp.inventory_timeout(lib) == 600.0
     monkeypatch.setenv("DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S", "900")
     assert pp.inventory_timeout(lib) == 1320.0  # the 900 s read plus the other probes
+
+
+def test_harness_without_an_installed_key_still_counts() -> None:
+    """Only an explicit `installed: false` means absent; a missing key must not hide listed plugins."""
+    for i in (fleet := _fleet()):
+        i["harnesses"]["agy"].pop("installed", None)
+    assert _drift(fleet) == []
+    for i in (gone := _fleet()):
+        if i["target"] == "pc":
+            i["harnesses"]["agy"]["installed"] = False
+    assert _drift(gone) == ["agy plugin egm on ctr-pc: agy not installed"]

@@ -39,6 +39,8 @@ blocks and never fails the land. `mise run sync:all` runs the same sync by hand 
   declared plugin missing on a target, an uninventoried target, or a version different from the Mac host's fails the receipt.
   The targets are the Mac host, the vm, both containers and the pc machine itself (`env:inventory --target pc-host`, over
   `ssh pc`; unreachable fails closed). A failure prints the error and the `plugin-parity.log` path in the sync summary.
+  When a held target keeps the run from being all `ok`, the summary and `plugin-parity.log` say parity was skipped.
+  A Codex remote catalog that needs a ChatGPT sign-in counts as nothing installed from it, not a probe error.
 - **Image builds:** on `main`, a container target runs `container:up` (a full image build) only when its image
   inputs changed since the recorded build (`build-ctr-<t>.json`); otherwise the log says `build skipped` and only
   `container:sync` runs. `docker/ubuntu/Dockerfile` phase 1b copies an explicit file list rather than the whole
