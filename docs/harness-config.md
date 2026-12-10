@@ -58,10 +58,14 @@ attempted provider's error, not proof that every provider is out of quota: check
 providers' cooldown causes before adding or rotating a key, and do not pin a provider to dodge it.
 The session's remembered provider is not config, and a restart clears it.
 
-OpenCode's Meta provider (`providers.meta`) is declared in `opencode.json` with the
-OpenAI-compatible base URL `https://api.meta.ai/v1` and the key reference
-`{env:MUSE_API_KEY}` (models `muse-spark-1.3`, `muse-wonder-1.0`); the key value comes from
-OpenCode's environment (Doppler-managed), never from the file.
+OpenCode's Meta provider (`providers.meta`) uses the native v2 provider shape
+(<https://opencode.ai/docs/providers#custom>): `package =
+@opencode/ai/providers/openai-compatible/responses`, `env = ["MUSE_API_KEY"]`, and
+`settings.baseURL = "https://api.meta.ai/v1"` with `settings.apiKey = "{env:MUSE_API_KEY}"`.
+Each model (`muse-spark-1.3`, `muse-wonder-1.0`) declares native `capabilities` (input/output
+media, reasoning) and `settings` (`reasoningEffort`, `reasoningSummary`, `include`) instead of
+the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently drops under
+`providers`. The key value comes from OpenCode's environment (Doppler-managed), never from the file.
 
 ## What the check accepts
 

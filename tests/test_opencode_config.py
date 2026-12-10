@@ -41,11 +41,25 @@ def test_websearch_carries_no_provider_key() -> None:
             assert value not in text, f"{name} value must not be committed"
 
 
-def test_meta_provider_is_openai_compatible_with_an_env_key_reference() -> None:
+def test_meta_provider_is_native_v2_with_an_env_key_reference() -> None:
+    # altitude-ok: opencode.json is the managed artifact under test; there is no code path to drive with a tmp fixture.
+    # Native v2 (opencode.ai/docs/providers#custom): `package`/`env`/`settings`/`capabilities`;
+    # the legacy `npm`/`options`/`reasoning`/`modalities` fields are silently dropped under `providers`.
     meta = _config()["providers"]["meta"]
-    assert meta["npm"] == "@ai-sdk/openai"
-    assert meta["options"]["baseURL"] == "https://api.meta.ai/v1"
-    assert meta["options"]["apiKey"] == "{env:MUSE_API_KEY}", (
+    assert meta["package"] == "@opencode/ai/providers/openai-compatible/responses"
+    assert meta["env"] == ["MUSE_API_KEY"]
+    assert meta["settings"]["baseURL"] == "https://api.meta.ai/v1"
+    assert meta["settings"]["apiKey"] == "{env:MUSE_API_KEY}", (
         "the key is referenced from the environment, never committed"
     )
+    assert "npm" not in meta and "options" not in meta
     assert set(meta["models"]) == {"muse-spark-1.3", "muse-wonder-1.0"}
+    for model in meta["models"].values():
+        assert "reasoning" not in model and "modalities" not in model
+        assert "options" not in model
+        capabilities = model["capabilities"]
+        assert capabilities["input"] == ["text", "image", "pdf", "video"]
+        assert capabilities["output"] == ["text"]
+        assert capabilities["reasoning"] == {"supported": True, "effort": ["high"]}
+        assert model["settings"]["reasoningEffort"] == "high"
+        assert model["limit"] == {"context": 1048576, "output": 131072}
