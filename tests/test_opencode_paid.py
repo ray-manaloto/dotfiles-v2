@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,9 +23,20 @@ case "$*" in
 "api get /api/session/active")
 	if [[ ${SERVER_DOWN:-0} == 1 || ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
 	if [[ ${ACTIVE_GARBAGE:-0} == 1 ]]; then printf 'not json\\n'; exit 0; fi
+	if [[ ${ACTIVE_NO_DATA:-0} == 1 ]]; then printf '{"sessions": []}\\n'; exit 0; fi
+	count_file="${FIXTURE}/active_count"
+	count=0
+	[[ -f ${count_file} ]] && count="$(cat "${count_file}")"
+	count=$((count + 1))
+	printf '%s\\n' "${count}" >"${count_file}"
+	if [[ ${ACTIVE_REBUSY:-0} == 1 && ${count} -gt 1 ]]; then
+		printf '{"data": {"ses_2": {"type": "running"}}}\\n'
+		exit 0
+	fi
 	cat "${FIXTURE}/active.json"
 	;;
 "api get /api/info")
+	if [[ ${INFO_HANG:-0} == 1 ]]; then exec sleep 30; fi
 	if [[ -f ${FIXTURE}/restarted ]]; then
 		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
 	elif [[ ${SERVER_DOWN:-0} == 1 ]]; then
@@ -86,11 +98,19 @@ def prepare(
     server_down: bool = False,
     active_fail: bool = False,
     active_garbage: bool = False,
+    active_no_data: bool = False,
+    active_rebusy: bool = False,
     restart_fail: bool = False,
+    ledger_blocked: bool = False,
+    info_hang: bool = False,
     verify_timeout: str = "2",
 ) -> tuple[Path, Path]:
-    home = Path(os.environ["HOME"])
-    (home / ".config" / "fnox").mkdir(parents=True, exist_ok=True)
+    # Keep the caller's real HOME out of it even if the suite's isolation changes.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+    (home / ".config" / "fnox").mkdir(parents=True)
     (home / ".config" / "fnox" / "opencode-paid.toml").write_text("# fixture\n")
     opencode = home / ".opencode" / "bin" / "opencode"
     opencode.parent.mkdir(parents=True)
@@ -107,6 +127,10 @@ def prepare(
     (fixture / "active.json").write_text(json.dumps({"data": active or {}}))
     calls = tmp_path / "calls"
     calls.mkdir()
+    if ledger_blocked:
+        blocked = home / ".local" / "state" / "dotfiles-v2" / "opencode-launch"
+        blocked.parent.mkdir(parents=True)
+        blocked.write_text("not a directory\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CALLS", str(calls))
     monkeypatch.setenv("FIXTURE", str(fixture))
@@ -117,7 +141,10 @@ def prepare(
     monkeypatch.setenv("SERVER_DOWN", "1" if server_down else "0")
     monkeypatch.setenv("ACTIVE_FAIL", "1" if active_fail else "0")
     monkeypatch.setenv("ACTIVE_GARBAGE", "1" if active_garbage else "0")
+    monkeypatch.setenv("ACTIVE_NO_DATA", "1" if active_no_data else "0")
+    monkeypatch.setenv("ACTIVE_REBUSY", "1" if active_rebusy else "0")
     monkeypatch.setenv("RESTART_FAIL", "1" if restart_fail else "0")
+    monkeypatch.setenv("INFO_HANG", "1" if info_hang else "0")
     monkeypatch.setenv("OPENCODE_PAID_VERIFY_TIMEOUT", verify_timeout)
     return home, calls
 
@@ -208,6 +235,23 @@ def test_malformed_active_sessions_refuses(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
+def test_missing_data_field_refuses(tmp_path, monkeypatch):
+    home, _ = prepare(tmp_path, monkeypatch, active_no_data=True)
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert not ledger_path(home).exists()
+
+
+def test_session_started_while_confirming_refuses(tmp_path, monkeypatch):
+    home, calls = prepare(tmp_path, monkeypatch, active_rebusy=True)
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 2
+    assert "refusing to restart: 1 active OpenCode session(s)" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
 def test_no_running_server_proceeds(tmp_path, monkeypatch):
     prepare(
         tmp_path, monkeypatch, server_down=True, ps_eww="MUSE_API_KEY=x", pid_before=0
@@ -258,13 +302,30 @@ def test_restart_without_muse_key_fails_and_records(tmp_path, monkeypatch):
     assert entry["result"] == "muse-key-missing"
 
 
+def test_muse_suffix_variable_is_not_a_key(tmp_path, monkeypatch):
+    home, _ = prepare(
+        tmp_path, monkeypatch, ps_eww="opencode 200 OLD_MUSE_API_KEY=not-a-real-secret"
+    )
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 1
+    assert "not-a-real-secret" not in proc.stdout + proc.stderr
+    assert last_ledger(home)["result"] == "muse-key-missing"
+
+
+def test_ledger_write_failure_is_a_warning(tmp_path, monkeypatch):
+    prepare(tmp_path, monkeypatch, ledger_blocked=True, ps_eww="MUSE_API_KEY=x")
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "warning: could not append to" in proc.stderr
+
+
 def test_unchanged_pid_times_out_and_records(tmp_path, monkeypatch):
     home, _ = prepare(
         tmp_path,
         monkeypatch,
         pid_after="100",
         ps_eww="MUSE_API_KEY=x",
-        verify_timeout="0",
+        verify_timeout="1",
     )
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 1
@@ -273,13 +334,22 @@ def test_unchanged_pid_times_out_and_records(tmp_path, monkeypatch):
 
 
 def test_unreachable_info_times_out_and_records(tmp_path, monkeypatch):
-    home, _ = prepare(tmp_path, monkeypatch, pid_after="", verify_timeout="0")
+    home, _ = prepare(tmp_path, monkeypatch, pid_after="", verify_timeout="1")
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 1
     assert "no answer from /api/info" in proc.stderr
     entry = last_ledger(home)
     assert entry["info_ok"] is False
     assert entry["result"] == "info-unavailable"
+
+
+def test_hung_info_probe_is_bounded(tmp_path, monkeypatch):
+    prepare(tmp_path, monkeypatch, info_hang=True, verify_timeout="1")
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"})
+    assert proc.returncode == 1
+    assert "no answer from /api/info" in proc.stderr
+    assert time.monotonic() - started < 20
 
 
 def test_restart_dry_run_prints_exec_without_standalone(tmp_path, monkeypatch):

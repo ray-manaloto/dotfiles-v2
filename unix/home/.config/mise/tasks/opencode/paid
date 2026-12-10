@@ -22,8 +22,24 @@ die() {
 [[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
 [[ ${verify_timeout} =~ ^[0-9]+$ ]] || die "OPENCODE_PAID_VERIFY_TIMEOUT must be a whole number of seconds (got '${verify_timeout}')" 2
 
+# Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive the budget.
 info_pid() {
-	"${opencode_bin}" api get /api/info 2>/dev/null | jq -r '.pid // empty' 2>/dev/null || true
+	local budget="$1" out rc=0 probe guard
+	out="$(mktemp)"
+	"${opencode_bin}" api get /api/info >"${out}" 2>/dev/null &
+	probe=$!
+	(
+		sleep "${budget}"
+		kill "${probe}" 2>/dev/null
+	) &
+	guard=$!
+	wait "${probe}" || rc=$?
+	kill "${guard}" 2>/dev/null || true
+	wait "${guard}" 2>/dev/null || true
+	if ((rc == 0)); then
+		jq -r '.pid // empty' "${out}" 2>/dev/null || true
+	fi
+	rm -f "${out}"
 }
 
 # Refuse unless this positively confirms no running session. A server that
@@ -32,9 +48,9 @@ info_pid() {
 active_sessions() {
 	local json count status
 	if json="$("${opencode_bin}" api get /api/session/active 2>/dev/null)"; then
-		# Count everything that is not explicitly idle: an unknown status is busy.
+		# Require the documented shape; count everything not explicitly idle as busy.
 		count="$(printf '%s' "${json}" |
-			jq -er '(.data // {}) | to_entries | map(select(.value.type != "idle")) | length' 2>/dev/null)" || return 1
+			jq -er 'if (.data | type) == "object" then (.data | to_entries | map(select(.value.type != "idle")) | length) else error("unexpected response") end' 2>/dev/null)" || return 1
 		[[ ${count} =~ ^[0-9]+$ ]] || return 1
 		printf '%s\n' "${count}"
 		return 0
@@ -46,11 +62,24 @@ active_sessions() {
 	printf '0\n'
 }
 
+# Refuse (exit 2) unless the drain check confirms no running session.
+drain() {
+	local active=""
+	if ! active="$(active_sessions)"; then
+		die "refusing to restart: cannot read active sessions from the OpenCode server; confirm it is idle or stop it first" 2
+	fi
+	if ((active > 0)); then
+		die "refusing to restart: ${active} active OpenCode session(s); wait for them to finish (opencode api get /api/session/active)" 2
+	fi
+}
+
 # Wait for /api/info to answer with a pid different from the pre-restart one.
 wait_for_new_pid() {
-	local deadline=$((SECONDS + verify_timeout)) pid
+	local deadline=$((SECONDS + verify_timeout)) pid remaining
 	while :; do
-		pid="$(info_pid)"
+		remaining=$((deadline - SECONDS))
+		((remaining > 0)) || remaining=0
+		pid="$(info_pid "${remaining}")"
 		if [[ -n ${pid} && ${pid} != "${before:-}" ]]; then
 			printf '%s\n' "${pid}"
 			return 0
@@ -76,13 +105,7 @@ if [[ ${usage_restart:-false} != true ]]; then
 fi
 
 # 2. Drain: refuse while the server reports running sessions; a restart ends them.
-active=""
-if ! active="$(active_sessions)"; then
-	die "refusing to restart: cannot read active sessions from the OpenCode server; confirm it is idle or stop it first" 2
-fi
-if ((active > 0)); then
-	die "refusing to restart: ${active} active OpenCode session(s); wait for them to finish (opencode api get /api/session/active)" 2
-fi
+drain
 
 # 3. Restart under `fnox exec` (env-only): the detached daemon must not inherit a proxy that dies
 # with this short-lived client. No --standalone: the service is the background server.
@@ -93,7 +116,7 @@ if [[ ${usage_dry_run:-false} == true ]]; then
 	exit 0
 fi
 
-before="$(info_pid)"
+before="$(info_pid "${verify_timeout}")"
 if [[ ${usage_yes:-false} != true ]]; then
 	answer=""
 	read -r -p "Restarting the OpenCode service ends live sessions (pid ${before:-none}). Continue? [y/N] " answer || answer=""
@@ -102,6 +125,9 @@ if [[ ${usage_yes:-false} != true ]]; then
 	*) die "restart cancelled" 1 ;;
 	esac
 fi
+
+# A session may start while the operator decides: re-check immediately before the restart.
+drain
 
 restart_rc=0
 "${restart_cmd[@]}" || restart_rc=$?
@@ -115,30 +141,32 @@ if ((restart_rc == 0)); then
 	if after="$(wait_for_new_pid)"; then
 		info_ok=true
 		ps_out="$(ps eww -p "${after}" 2>/dev/null || true)"
-		case "${ps_out}" in
-		*MUSE_API_KEY=*) muse_key=true ;;
-		esac
+		if [[ ${ps_out} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]; then
+			muse_key=true
+		fi
 	else
-		after="$(info_pid)"
+		after="$(info_pid "${verify_timeout}")"
 		[[ -n ${after} ]] && info_ok=true
 	fi
 fi
 
 record() {
 	local result="$1"
-	mkdir -p "${state_dir}"
-	jq -cn \
-		--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-		--arg action restart \
-		--arg profile "${profile}" \
-		--arg env_mode exec \
-		--arg before "${before:-}" \
-		--arg after "${after:-}" \
-		--argjson muse_key "${muse_key}" \
-		--argjson info_ok "${info_ok}" \
-		--arg result "${result}" \
-		'{ts: $ts, action: $action, profile: $profile, env_mode: $env_mode, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
-		>>"${ledger}"
+	if ! mkdir -p "${state_dir}" 2>/dev/null ||
+		! jq -cn \
+			--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+			--arg action restart \
+			--arg profile "${profile}" \
+			--arg env_mode exec \
+			--arg before "${before:-}" \
+			--arg after "${after:-}" \
+			--argjson muse_key "${muse_key}" \
+			--argjson info_ok "${info_ok}" \
+			--arg result "${result}" \
+			'{ts: $ts, action: $action, profile: $profile, env_mode: $env_mode, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
+			>>"${ledger}" 2>/dev/null; then
+		printf 'opencode:paid: warning: could not append to %s\n' "${ledger}" >&2
+	fi
 }
 
 # 5. Ledger: append-only JSONL, one object per attempted restart (timestamp, pid, profile,

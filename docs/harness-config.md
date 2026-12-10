@@ -65,16 +65,18 @@ paid `opencode-paid` fnox profile (`unix/home/.config/mise/tasks/opencode/paid`)
 `fnox check --all --strict` first and never prints values. Without `--restart` it execs
 `fnox ... proxy run -- opencode --standalone` for the foreground TUI. With `--restart` it drains
 fail-closed (refuses while the server reports running sessions, and when
-`opencode api get /api/session/active` cannot be read; only a server that is not running counts as
-idle), confirms (unless `--yes`), restarts the background service with
-`fnox exec -- opencode service restart` (no `--standalone`), then polls `/api/info` for a new pid
-(bounded by `OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s) and checks that pid carries `MUSE_API_KEY`
-(presence via `ps eww`, never printed). A restart injects env-mode secrets only: `fnox exec` cannot
-deliver the proxy-rule provider keys, so those need the background service itself supervised under
+`opencode api get /api/session/active` cannot be read or has an unexpected shape; only a server that
+is not running counts as idle), re-checks immediately before the restart, confirms (unless `--yes`),
+restarts the background service with `fnox exec -- opencode service restart` (no `--standalone`),
+then polls `/api/info` for a new pid (each probe bounded by the remaining
+`OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s) and checks that pid carries `MUSE_API_KEY` (presence via
+`ps eww`, never printed). A restart injects env-mode secrets only: `fnox exec` cannot deliver the
+proxy-rule provider keys, so those need the background service itself supervised under
 `fnox proxy run` (pitchfork/launchd). Every attempted restart appends one JSON object to
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
 `profile`, `env_mode`, `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
-`restart-failed`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`).
+`restart-failed`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
+only warns.
 
 ## What the check accepts
 
