@@ -1,0 +1,7 @@
+opencode/big-pickle
+opencode/deepseek-v4.1-flash-free
+opencode/muse-ember-1.1-free
+opencode/subq-savant-1.4-free
+anthropic/claude-sonnet-5
+openrouter/meta/muse-ember-1.1:free
+opencode/deepseek-v4.1-flash-free

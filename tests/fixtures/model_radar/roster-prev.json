@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-08T00:00:00Z",
+  "source": "merged",
+  "models": [
+    {
+      "id": "opencode/deepseek-v4.1-flash-free",
+      "provider": "opencode",
+      "ctx": 200000,
+      "out": 32000,
+      "max_variant": false,
+      "retention": "zero",
+      "released_at": "2026-10-17",
+      "status": "live",
+      "rank": 2,
+      "notes": "sources=cli+models-dev"
+    },
+    {
+      "id": "opencode/retired-model-free",
+      "provider": "opencode",
+      "ctx": 131072,
+      "out": 8192,
+      "max_variant": false,
+      "retention": "unknown",
+      "released_at": null,
+      "status": "live",
+      "rank": 3,
+      "notes": "sources=cli"
+    },
+    {
+      "id": "opencode/catalog-only-free",
+      "provider": "opencode",
+      "ctx": 1000000,
+      "out": 131072,
+      "max_variant": false,
+      "retention": "unknown",
+      "released_at": "2026-11-02",
+      "status": "new",
+      "rank": 0,
+      "notes": "sources=models-dev"
+    }
+  ]
+}

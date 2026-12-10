@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+#MISE description="Show what changed in the free-model roster: diff against the previous run, or everything since a date"
+#USAGE flag "--since <date>" help="Baseline: the last run on or before this YYYY-MM-DD date"
+#USAGE flag "--state-dir <path>" help="State directory (default: $XDG_STATE_HOME/model-radar)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "models:report: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=(report)
+[[ -n ${usage_since:-} ]] && args+=(--since "${usage_since}")
+[[ -n ${usage_state_dir:-} ]] && args+=(--state-dir "${usage_state_dir}")
+
+exec "${venv_py}" -I -B "${repo_root}/tasks/py/model_radar.py" "${args[@]}"

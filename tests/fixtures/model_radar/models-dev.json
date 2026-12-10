@@ -1,0 +1,49 @@
+{
+  "opencode": {
+    "id": "opencode",
+    "name": "OpenCode",
+    "models": {
+      "big-pickle": {
+        "name": "Big Pickle",
+        "release_date": "2025-10-17",
+        "limit": { "context": 200000, "output": 32000 },
+        "cost": { "input": 0, "output": 0 }
+      },
+      "deepseek-v4.1-flash-free": {
+        "name": "DeepSeek V4.1 Flash Free",
+        "release_date": "2026-10-17",
+        "limit": { "context": 200000, "output": 32000 },
+        "cost": { "input": 0, "output": 0 }
+      },
+      "muse-ember-1.1-free": {
+        "name": "Muse Ember 1.1 Free",
+        "release_date": "2026-12-08",
+        "limit": { "context": 1048576, "output": 270000 },
+        "cost": { "input": 0, "output": 0 }
+      },
+      "subq-savant-1.4-free": {
+        "name": "SubQ Savant 1.4 Free",
+        "release_date": "2026-12-04",
+        "limit": { "context": 4194304, "output": 4194304 },
+        "cost": { "input": 0, "output": 0 }
+      },
+      "catalog-only-free": {
+        "name": "Catalog Only Free",
+        "release_date": "2026-11-02",
+        "limit": { "context": 1000000, "output": 131072 },
+        "cost": { "input": 0, "output": 0 }
+      },
+      "catalog-no-date-free": {
+        "name": "Catalog No Date Free",
+        "limit": { "context": 262144, "output": 65536 },
+        "cost": { "input": 0, "output": 0 }
+      },
+      "paid-model": {
+        "name": "Paid Model",
+        "release_date": "2026-01-01",
+        "limit": { "context": 200000, "output": 64000 },
+        "cost": { "input": 3, "output": 15 }
+      }
+    }
+  }
+}

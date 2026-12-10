@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+#MISE description="Probe opencode/models.dev/announcement sources, rank the free models, and write the roster under XDG state"
+#USAGE flag "--json" help="Print the schema-validated roster JSON instead of the human table"
+#USAGE flag "--offline" help="Skip every network probe and read `opencode models` only"
+#USAGE flag "--state-dir <path>" help="State directory (default: $XDG_STATE_HOME/model-radar)"
+#USAGE flag "--models-dev-url <url>" help="models.dev catalog URL (default: https://models.dev/api.json)"
+#USAGE flag "--openrouter-url <url>" help="OpenRouter models API URL"
+#USAGE flag "--zen-url <url>" help="OpenCode Zen docs URL"
+#USAGE flag "--nvidia-url <url>" help="NVIDIA NIM catalog URL"
+#USAGE flag "--opencode-bin <path>" help="opencode executable (default: opencode)"
+#USAGE flag "--firecrawl-url <url>" help="Firecrawl base URL (default: $FIRECRAWL_API_URL or http://127.0.0.1:3002)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "models:scan: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=(scan)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+[[ ${usage_offline:-false} == "true" ]] && args+=(--offline)
+[[ -n ${usage_state_dir:-} ]] && args+=(--state-dir "${usage_state_dir}")
+[[ -n ${usage_models_dev_url:-} ]] && args+=(--models-dev-url "${usage_models_dev_url}")
+[[ -n ${usage_openrouter_url:-} ]] && args+=(--openrouter-url "${usage_openrouter_url}")
+[[ -n ${usage_zen_url:-} ]] && args+=(--zen-url "${usage_zen_url}")
+[[ -n ${usage_nvidia_url:-} ]] && args+=(--nvidia-url "${usage_nvidia_url}")
+[[ -n ${usage_opencode_bin:-} ]] && args+=(--opencode-bin "${usage_opencode_bin}")
+[[ -n ${usage_firecrawl_url:-} ]] && args+=(--firecrawl-url "${usage_firecrawl_url}")
+
+exec "${venv_py}" -I -B "${repo_root}/tasks/py/model_radar.py" "${args[@]}"

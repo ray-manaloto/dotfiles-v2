@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#MISE description="Print one free model id for a staffing role, read from the latest roster (never blocks)"
+#USAGE flag "--role <role>" required=#true help="Staffing role: builder, reviewer, research, gate or watcher"
+#USAGE flag "--family <f>" help="Only models whose id matches this family token"
+#USAGE flag "--exclude-family <f>" help="Skip this family; required for watcher (the watched agent's family)"
+#USAGE flag "--state-dir <path>" help="State directory (default: $XDG_STATE_HOME/model-radar)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+venv_py="${repo_root}/.venv/bin/python"
+if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
+	common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
+	if [[ -n ${common_dir} ]]; then
+		if [[ ${common_dir} == /* ]]; then
+			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		else
+			common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
+		fi
+		if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
+			venv_py="${common_root}/.venv/bin/python"
+		fi
+	fi
+fi
+
+if [[ ! -x ${venv_py} ]]; then
+	echo "models:pick: missing .venv/bin/python; run 'mise deps uv'" >&2
+	exit 1
+fi
+
+args=(pick --role "${usage_role:-}")
+[[ -n ${usage_family:-} ]] && args+=(--family "${usage_family}")
+[[ -n ${usage_exclude_family:-} ]] && args+=(--exclude-family "${usage_exclude_family}")
+[[ -n ${usage_state_dir:-} ]] && args+=(--state-dir "${usage_state_dir}")
+
+exec "${venv_py}" -I -B "${repo_root}/tasks/py/model_radar.py" "${args[@]}"

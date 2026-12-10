@@ -1,0 +1,8 @@
+{
+  "comment": "Checked-in facts the radar cannot prove from a probe. Families are matched by full roster id or by the normalized model key (provider prefix and -free/:free suffix stripped). Anything absent is [U].",
+  "max_variants": ["opencode/subq-savant-1.4-free"],
+  "retention": {
+    "opencode/deepseek-v4.1-flash-free": "zero"
+  },
+  "aa_scores": {}
+}
