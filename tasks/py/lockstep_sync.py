@@ -611,34 +611,24 @@ def image_matches(
             )
         if args.get("target") != expected_target:
             return False
-        ssh_config = probe(["ssh", "-G", "pc"])
-        hostname = re.search(r"^hostname (\S+)$", ssh_config or "", re.M)
-        # Same order as tasks/lib/apt-cache.sh: the resolved name, then the pc tailnet address.
-        # Only a healthy cache is expected, so container:up's build args match this record.
-        cache = None
-        for candidate in (
-            f"http://{hostname[1]}:3142" if hostname else None,
-            PC_APT_CACHE_FALLBACK,
-        ):
-            if candidate is None:
-                continue
-            if (
-                probe(
-                    [
-                        "curl",
-                        "-fsS",
-                        "--noproxy",
-                        "*",
-                        "--max-time",
-                        "2",
-                        candidate + "/healthz",
-                    ]
-                )
-                is not None
-            ):
-                cache = candidate
-                break
-        expected = {"build-arg:DOTFILES_APT_CACHE": cache} if cache is not None else {}
+        # tasks/lib/apt-cache.sh owns the endpoint: the SSH alias resolves on a host shell but
+        # not inside a Docker build network namespace, so only the tailnet address is expected.
+        available = probe(
+            [
+                "curl",
+                "-fsS",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "2",
+                PC_APT_CACHE_FALLBACK + "/healthz",
+            ]
+        )
+        expected = (
+            {"build-arg:DOTFILES_APT_CACHE": PC_APT_CACHE_FALLBACK}
+            if available is not None
+            else {}
+        )
         recipe = git(root, "show", f"{sha}:{dockerfile}")
         build_args = {k: v for k, v in args.items() if k.startswith("build-arg:")}
         # G26: container:up passes the recipe's own digest-pinned apt mirror, or `scratch` when the

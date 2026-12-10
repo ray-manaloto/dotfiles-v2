@@ -3,10 +3,10 @@
 # Rewrites HTTPS apt fetches through apt-cacher-ultra (`http://HTTPS///...`) so InRelease + .deb
 # traffic caches cleanly without TLS MITM while preserving native apt signature verification.
 #
-# The pc cache is reachable at http://100.123.126.7:3142. Prefer that address: the `pc` SSH alias
-# resolves to a MagicDNS name that does not resolve from every host (the Mac today).
-# tasks/lib/apt-cache.sh probes the alias first and falls back to the address; an
-# unreachable cache is never used.
+# The pc cache endpoint is http://100.123.126.7:3142 (the pc tailnet address). The `pc` SSH
+# alias's MagicDNS name is never used: it resolves on a host shell but not inside a Docker
+# build network namespace, so a healthy hostname probe still fails every fetch in the build.
+# tasks/lib/apt-cache.sh probes the address and never passes an unreachable cache.
 
 [bootstrap.files."/etc/apt/apt.conf.d/39-apt-cache-proxy"]
 content = """

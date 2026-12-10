@@ -94,10 +94,11 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   never moves it. `--check` judges Ubuntu pins against the snapshot that serves
   them and reports `unavailable` when a pinned version is not in it
   (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`
-  (`http://100.123.126.7:3142`, the pc cache: the `pc` alias's MagicDNS name does not
-  resolve from every host, so
-  [`tasks/lib/apt-cache.sh`](../../tasks/lib/apt-cache.sh) probes the alias and falls
-  back to that address, and never uses an unreachable cache),
+  (`http://100.123.126.7:3142`, the pc cache: its tailnet address, never the `pc` alias's
+  MagicDNS name, which resolves on a host shell but not inside a Docker build network
+  namespace;
+  [`tasks/lib/apt-cache.sh`](../../tasks/lib/apt-cache.sh) probes the address and never
+  passes an unreachable cache),
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.

@@ -83,7 +83,7 @@ tar_xattr_flags=()
 
 resolve_apt_cache_url() {
 	# The cache is optional and is never used unreachable (tasks/lib/apt-cache.sh probes /healthz).
-	pc_apt_cache_url "${host}"
+	pc_apt_cache_url
 }
 
 run_shipkit_in_container() {

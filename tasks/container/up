@@ -83,7 +83,7 @@ resolve_ref() {
 resolve_apt_cache_url() {
 	# The cache is optional. An unreachable one is never passed to the build
 	# (tasks/lib/apt-cache.sh probes /healthz and reports the endpoint it picks).
-	pc_apt_cache_url "${host}"
+	pc_apt_cache_url
 }
 
 mint_tailscale_authkey() {

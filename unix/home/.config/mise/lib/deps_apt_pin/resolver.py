@@ -9,7 +9,6 @@ import io
 import os
 import re
 import shlex
-import shutil
 import ssl
 import subprocess
 import sys
@@ -92,47 +91,25 @@ def parse_dockerfile_ubuntu_image(dockerfile: Path) -> str:
     return found[0]
 
 
-def probe_apt_cache_url(
-    host_alias: str = "pc",
-    *,
-    timeout_s: float = _HEALTHZ_TIMEOUT_S,
-) -> str | None:
-    """The healthy `acu-trial` apt cache URL: the resolved host first, else the pc tailnet address.
+def probe_apt_cache_url(*, timeout_s: float = _HEALTHZ_TIMEOUT_S) -> str | None:
+    """The healthy pc apt cache URL, else None.
 
-    The SSH alias can resolve to a MagicDNS name another host does not resolve (the Mac
-    today), while the tailnet address answers. Only a URL whose `/healthz` responds is
-    returned, never an unreachable cache. tasks/lib/apt-cache.sh owns the shell copy.
+    The endpoint is the pc tailnet address (tasks/lib/apt-cache.sh owns the shell copy): the
+    SSH alias's MagicDNS hostname resolves on a host shell but not inside a Docker build
+    network namespace, so a build never gets the hostname. Only a URL whose `/healthz`
+    responds is returned, never an unreachable cache.
     """
-    candidates: list[str] = []
-    if shutil.which("ssh"):
-        try:
-            out = subprocess.check_output(
-                ["ssh", "-G", host_alias],
-                text=True,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                timeout=3,
-            )
-        except OSError, subprocess.SubprocessError:
-            out = ""
-        for line in out.splitlines():
-            if line.startswith("hostname "):
-                candidates.append(f"http://{line.split(None, 1)[1].strip()}:3142")
-                break
-    candidates.append(_PC_APT_CACHE_FALLBACK)
-
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for url in candidates:
-        req = urllib.request.Request(
-            f"{url}/healthz",
-            headers={"User-Agent": "dotfiles-v2-deps-apt-pin/1.0"},
-        )
-        try:
-            with opener.open(req, timeout=timeout_s) as resp:
-                if 200 <= getattr(resp, "status", 200) < 400:
-                    return url
-        except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
-            continue
+    req = urllib.request.Request(
+        f"{_PC_APT_CACHE_FALLBACK}/healthz",
+        headers={"User-Agent": "dotfiles-v2-deps-apt-pin/1.0"},
+    )
+    try:
+        with opener.open(req, timeout=timeout_s) as resp:
+            if 200 <= getattr(resp, "status", 200) < 400:
+                return _PC_APT_CACHE_FALLBACK
+    except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
+        return None
     return None
 
 
