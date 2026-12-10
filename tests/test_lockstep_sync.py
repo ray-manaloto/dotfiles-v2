@@ -2420,3 +2420,22 @@ def test_refresh_ready_receipts_uses_main_checkout_for_mac_when_started_from_wor
         Path(launched[0][launched[0].index("--root") + 1]).resolve()
         == bare_wt.resolve()
     )
+
+
+def test_parity_timeout_falls_back_when_the_lib_cannot_load(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "lockstep_sync_parity_budget", LOCKSTEP
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(LOCKSTEP.parent))
+    try:
+        spec.loader.exec_module(mod)
+        assert (
+            mod.parity_timeout(tmp_path) == 1500.0
+        )  # no reviewer_plugins.py under tmp_path
+        assert mod.parity_timeout(REPO) >= 1500.0
+    finally:
+        sys.path.remove(str(LOCKSTEP.parent))

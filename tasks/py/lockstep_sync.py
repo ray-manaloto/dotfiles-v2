@@ -102,11 +102,21 @@ PARITY = HERE.parent / "plugin_parity.py"
 PARITY_SLACK_S = 300  # parity's own start-up and comparison
 
 
-def parity_timeout(root: Path) -> float:
-    """Two env:inventory collections at plugin_parity's per-collection budget, plus slack."""
-    from plugin_parity import inventory_timeout, load_lib
+PARITY_DEFAULT_TIMEOUT_S = 2 * 600 + PARITY_SLACK_S  # plugin_parity's default budget
 
-    return 2 * inventory_timeout(load_lib(root)) + PARITY_SLACK_S
+
+def parity_timeout(root: Path) -> float:
+    """Two env:inventory collections at plugin_parity's per-collection budget, plus slack.
+
+    A failure to size it falls back to the default budget, so the run still reaches its receipt;
+    parity itself then reports the unreadable input and fails closed.
+    """
+    try:
+        from plugin_parity import inventory_timeout, load_lib
+
+        return 2 * inventory_timeout(load_lib(root)) + PARITY_SLACK_S
+    except Exception:  # any failure here must not skip the receipt
+        return float(PARITY_DEFAULT_TIMEOUT_S)
 
 
 def die(msg: str, code: int = 1) -> NoReturn:
