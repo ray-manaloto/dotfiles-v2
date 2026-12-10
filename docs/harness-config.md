@@ -62,7 +62,8 @@ The session's remembered provider is not config, and a restart clears it.
 
 `mise run opencode:paid [--restart] [--yes] [--dry-run] [--profile <name>]` is the launch path for the
 paid `opencode-paid` fnox profile (`unix/home/.config/mise/tasks/opencode/paid`). It always runs
-`fnox check --all --strict` first and never prints values. Without `--restart` it execs
+`fnox check --all --strict` first (bounded by the same `OPENCODE_PAID_VERIFY_TIMEOUT` budget as
+below, a timeout exits 124) and never prints values. Without `--restart` it execs
 `fnox ... proxy run -- opencode --standalone` for the foreground TUI. With `--restart` it drains
 fail-closed (refuses while the server reports running sessions, and when
 `opencode api get /api/session/active` cannot be read or has an unexpected shape; only a server that
@@ -79,10 +80,13 @@ during confirmation, re-checks
 the drain immediately before the restart, restarts the background service with
 `fnox exec -- opencode service restart` (no `--standalone`), then polls `/api/info` for a new
 pid (discovery and each probe share the one remaining `OPENCODE_PAID_VERIFY_TIMEOUT`, default
-60s, deadline — spent once, with no second budget — and a probe that ignores SIGTERM at the
-deadline is SIGKILLed after a short grace; the restart command itself is bounded by the same
-budget (TERM, grace, KILL, reap) and a timeout records `restart-timeout` and exits 124 instead of
-holding the restart lock forever) and checks that pid carries `MUSE_API_KEY` (presence
+60s, deadline for this poll — spent once, with no second poll budget — and a probe that ignores
+SIGTERM at the deadline is SIGKILLed after a short grace; the restart command itself gets its
+own full `OPENCODE_PAID_VERIFY_TIMEOUT` budget before this poll starts (TERM the whole
+descendant tree — `fnox exec` spawns its command rather than exec-ing — grace, KILL, reap) and
+a timeout records `restart-timeout` and exits 124 instead of holding the restart lock forever,
+so the worst case is roughly one budget for the restart plus one for the poll, after the
+already-bounded check) and checks that pid carries `MUSE_API_KEY` (presence
 via `/proc/<pid>/environ` on Linux, else `ps eww` with the argv prefix stripped, never printed;
 when argv is empty or cannot be located in the `ps eww` output verification fails closed rather
 than scanning the whole output, which could match an argv token). The drain is best-effort,

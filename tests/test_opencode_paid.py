@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -97,6 +98,7 @@ check)
 exec)
 	shift 7
 	if [[ ${1:-} == -- ]]; then shift; fi
+	if [[ ${FNOX_SPAWN:-0} == 1 ]]; then "$@" & child=$!; printf '%s\\n' "${child}" >"${FIXTURE}/fnox_child_pid"; wait "${child}"; exit $?; fi
 	exec "$@"
 	;;
 proxy)
@@ -149,6 +151,7 @@ def prepare(
     restart_hang: bool = False,
     fnox_check_hang: bool = False,
     ps_hang: bool = False,
+    fnox_spawn: bool = False,
     registered_fifo: bool = False,
     ledger_blocked: bool = False,
     info_hang: bool = False,
@@ -241,6 +244,7 @@ def prepare(
     monkeypatch.setenv("PS_HANG", "1" if ps_hang else "0")
     monkeypatch.setenv("RESTART_HANG", "1" if restart_hang else "0")
     monkeypatch.setenv("FNOX_CHECK_HANG", "1" if fnox_check_hang else "0")
+    monkeypatch.setenv("FNOX_SPAWN", "1" if fnox_spawn else "0")
     monkeypatch.setenv("INFO_HANG", "1" if info_hang else "0")
     monkeypatch.setenv("INFO_SLOW_ONCE", "1" if info_slow_once else "0")
     monkeypatch.setenv("INFO_FAIL", "1" if info_fail else "0")
@@ -1051,3 +1055,71 @@ def test_eof_on_confirmation_prompt_cancels(tmp_path, monkeypatch):
     assert "service restart" not in (calls / "opencode.calls").read_text()
     assert not ledger_path(home).exists()
     assert not restart_lock_path(home).exists()
+
+
+def test_restart_timeout_kills_spawned_descendants(tmp_path, monkeypatch):
+    # Stage 1 round 16 F18: real `fnox exec` spawns its command as a
+    # child (verified live: sleep pid != fnox pid; fnox forwards TERM
+    # but a TERM-ignoring command survives a KILL of fnox alone). With
+    # a spawn-mode fnox stub and a TERM-ignoring restart stub, the
+    # timeout must kill the whole descendant tree, not just fnox.
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        restart_hang=True,
+        fnox_spawn=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="1",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
+    assert proc.returncode == 124, proc.stderr
+    assert last_ledger(home)["result"] == "restart-timeout"
+    for pid_file in ("restart_stub_pid", "fnox_child_pid"):
+        stub_pid = int((tmp_path / "fixture" / pid_file).read_text().strip())
+        with pytest.raises(ProcessLookupError):
+            os.kill(stub_pid, 0)
+    assert not restart_lock_path(home).exists()
+
+
+def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeypatch):
+    # Stage 1 round 16 F17: run_bounded backgrounds the restart, so the
+    # INT trap fires immediately instead of after a foreground child.
+    # The handler must TERM/KILL and reap the bounded child (TERM is
+    # ignored by this stub, so KILL after the grace) before the EXIT
+    # trap releases the lock; the child must not outlive the task.
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        restart_hang=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="30",
+    )
+    env = os.environ.copy()
+    env.update({"usage_restart": "true", "usage_yes": "true"})
+    proc = subprocess.Popen(
+        ["bash", str(TASK)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        pid_file = tmp_path / "fixture" / "restart_stub_pid"
+        deadline = time.monotonic() + 10
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "restart stub never started"
+            if proc.poll() is not None:
+                raise AssertionError(f"task exited early rc={proc.returncode}")
+            time.sleep(0.05)
+        stub_pid = int(pid_file.read_text().strip())
+        proc.send_signal(signal.SIGINT)
+        _out, err = proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert proc.returncode == 130, err
+    with pytest.raises(ProcessLookupError):
+        os.kill(stub_pid, 0)
+    assert not restart_lock_path(home).exists()
+    assert not ledger_path(home).exists()

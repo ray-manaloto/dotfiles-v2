@@ -26,6 +26,57 @@ die() {
 # Bash reads a leading-zero number as octal (08/09 are arithmetic errors); force decimal.
 verify_timeout=$((10#${verify_timeout}))
 
+# Print every descendant pid of $1, depth-first (pgrep -P recursion).
+descendant_pids() {
+	local kid
+	while read -r kid; do
+		[[ -n ${kid} ]] || continue
+		printf '%s\n' "${kid}"
+		descendant_pids "${kid}"
+	done < <(pgrep -P "$1" 2>/dev/null || true)
+}
+
+# SIGTERM a pid and its whole descendant tree, SIGKILL after a short
+# bounded grace (1s at SECONDS granularity) whatever is still alive.
+# Real `fnox exec` spawns its command as a child instead of exec-ing
+# (verified live: the command pid differs from the fnox pid), and fnox
+# forwards TERM to that child — but a TERM-ignoring command would
+# survive a KILL of fnox alone (Stage 1 round 16 F18), so the timeout
+# and interrupt paths kill the tree, not just the direct child. A
+# daemon the command itself detached (reparented away) is not a
+# descendant and is deliberately not touched: for `service restart`
+# that detached daemon is the service, re-verified by pid under the
+# next lock acquisition.
+kill_tree() {
+	local target="$1" desc d grace_deadline any_alive
+	desc="$(descendant_pids "${target}")"
+	while read -r d; do
+		[[ -n ${d} ]] || continue
+		kill -TERM "${d}" 2>/dev/null || true
+	done <<<"${desc}"
+	kill -TERM "${target}" 2>/dev/null || true
+	grace_deadline=$((SECONDS + 1))
+	while ((SECONDS < grace_deadline)); do
+		any_alive=false
+		if jobs -pr 2>/dev/null | grep -x "${target}" >/dev/null; then
+			any_alive=true
+		fi
+		while read -r d; do
+			[[ -n ${d} ]] || continue
+			if kill -0 "${d}" 2>/dev/null; then
+				any_alive=true
+			fi
+		done <<<"${desc}"
+		[[ ${any_alive} == true ]] || break
+		sleep 0.05
+	done
+	while read -r d; do
+		[[ -n ${d} ]] || continue
+		kill -KILL "${d}" 2>/dev/null || true
+	done <<<"${desc}"
+	kill -KILL "${target}" 2>/dev/null || true
+}
+
 # Run a command with a hard wall-clock bound: SIGTERM at the deadline, then
 # SIGKILL after a short bounded grace (1s at SECONDS granularity) if the
 # command ignores TERM, then reap it. Stdout goes to the given file, stderr
@@ -35,36 +86,53 @@ verify_timeout=$((10#${verify_timeout}))
 # are aligned to shell start, so a plain SECONDS+budget deadline can fire up
 # to 1s early; the +1 makes the real bound at least budget seconds (at most
 # budget+1) instead of starving a fast probe that straddles a tick.
+# The child pid is published in bounded_child_pid for the INT/TERM
+# handler below (F17): a signal during the bounded wait kills and
+# reaps the child before the EXIT trap releases the restart lock.
+bounded_child_pid=""
 run_bounded() {
 	local budget="$1" out="$2"
 	shift 2
-	local probe rc=0 deadline grace_deadline
+	local probe rc=0 deadline
 	run_bounded_timed_out=0
 	"$@" >"${out}" 2>/dev/null &
 	probe=$!
+	bounded_child_pid="${probe}"
 	deadline=$((SECONDS + budget + 1))
 	while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null; do
 		if ((SECONDS >= deadline)); then
 			run_bounded_timed_out=1
-			kill -TERM "${probe}" 2>/dev/null || true
-			grace_deadline=$((SECONDS + 1))
-			while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null &&
-				((SECONDS < grace_deadline)); do
-				sleep 0.05
-			done
-			if jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null; then
-				kill -KILL "${probe}" 2>/dev/null || true
-			fi
+			kill_tree "${probe}"
 			break
 		fi
 		sleep 0.05
 	done
 	wait "${probe}" || rc=$?
+	bounded_child_pid=""
 	if ((run_bounded_timed_out)); then
 		return 124
 	fi
 	return "${rc}"
 }
+
+# INT/TERM handler (F17): run_bounded backgrounds its child while the
+# shell sleeps in short polling steps, so unlike a foreground child
+# (whose completion bash waits for before running the trap) this trap
+# fires at once. Kill and reap the bounded child's whole tree first,
+# so the EXIT trap cannot release the restart lock while a restart or
+# probe the operator interrupted is still running underneath.
+on_signal() {
+	local code="$1"
+	trap - INT TERM
+	if [[ -n ${bounded_child_pid} ]]; then
+		kill_tree "${bounded_child_pid}"
+		wait "${bounded_child_pid}" 2>/dev/null || true
+		bounded_child_pid=""
+	fi
+	exit "${code}"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 
 # URL of the registered background service, or empty when it is positively
 # stopped. `opencode api` starts a service when none is healthy, so every
@@ -292,8 +360,8 @@ release_restart_lock() {
 	fi
 }
 trap release_restart_lock EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# INT/TERM are handled by on_signal above (registered with run_bounded),
+# which reaps any bounded child before this EXIT trap can release.
 
 acquire_restart_lock() {
 	local holder="" holder_now="" attempt=0
@@ -467,7 +535,8 @@ restart_rc=0
 # TERM/KILLed and reaped by run_bounded within budget + grace, recorded
 # as restart-timeout below, instead of holding the lock forever and
 # blocking every later restart. The timed-out child cannot outlive the
-# lock release: run_bounded reaps it before returning.
+# lock release: run_bounded kills its descendant tree (fnox spawns the
+# command instead of exec-ing; see kill_tree) and reaps it first.
 run_bounded "${verify_timeout}" "${restart_out}" "${restart_cmd[@]}" || restart_rc=$?
 rm -f "${restart_out}"
 
