@@ -17,11 +17,13 @@ set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
 case "$*" in
 "service status")
+	if [[ ${SERVICE_STATUS_HANG:-0} == 1 ]]; then exec sleep 30; fi
 	if [[ -f ${FIXTURE}/restarted ]]; then printf 'http://127.0.0.1:1\\n'; exit 0; fi
 	if [[ ${SERVER_DOWN:-0} == 1 ]]; then printf 'not running\\n'; exit 1; fi
 	printf 'http://127.0.0.1:1\\n'
 	;;
 "api get /api/session/active")
+	if [[ ${ACTIVE_HANG:-0} == 1 ]]; then exec sleep 30; fi
 	if [[ ${SERVER_DOWN:-0} == 1 && ! -f ${FIXTURE}/restarted ]]; then touch "${FIXTURE}/autostarted"; fi
 	if [[ ${SERVER_DOWN:-0} == 1 || ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
 	if [[ ${ACTIVE_GARBAGE:-0} == 1 ]]; then printf 'not json\\n'; exit 0; fi
@@ -38,6 +40,8 @@ case "$*" in
 	cat "${FIXTURE}/active.json"
 	;;
 "api get /api/info")
+	if [[ ${INFO_IGNORE_TERM:-0} == 1 ]]; then trap '' TERM; exec sleep 30; fi
+	if [[ ${INFO_FAIL:-0} == 1 ]]; then exit 1; fi
 	if [[ ${INFO_SLOW_ONCE:-0} == 1 && -f ${FIXTURE}/restarted && ! -f ${FIXTURE}/slow_once ]]; then
 		touch "${FIXTURE}/slow_once"
 		exec sleep 5
@@ -111,6 +115,10 @@ def prepare(
     ledger_blocked: bool = False,
     info_hang: bool = False,
     info_slow_once: bool = False,
+    info_fail: bool = False,
+    info_ignore_term: bool = False,
+    service_status_hang: bool = False,
+    active_hang: bool = False,
     verify_timeout: str = "2",
 ) -> tuple[Path, Path]:
     # Keep the caller's real HOME out of it even if the suite's isolation changes.
@@ -154,6 +162,10 @@ def prepare(
     monkeypatch.setenv("RESTART_FAIL", "1" if restart_fail else "0")
     monkeypatch.setenv("INFO_HANG", "1" if info_hang else "0")
     monkeypatch.setenv("INFO_SLOW_ONCE", "1" if info_slow_once else "0")
+    monkeypatch.setenv("INFO_FAIL", "1" if info_fail else "0")
+    monkeypatch.setenv("INFO_IGNORE_TERM", "1" if info_ignore_term else "0")
+    monkeypatch.setenv("SERVICE_STATUS_HANG", "1" if service_status_hang else "0")
+    monkeypatch.setenv("ACTIVE_HANG", "1" if active_hang else "0")
     monkeypatch.setenv("OPENCODE_PAID_VERIFY_TIMEOUT", verify_timeout)
     return home, calls
 
@@ -170,11 +182,13 @@ def last_ledger(home: Path) -> dict:
     return json.loads(lines[0])
 
 
-def run_task(usage: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_task(
+    usage: dict[str, str], *, timeout: float = 60
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update({f"usage_{key}": value for key, value in usage.items()})
     return subprocess.run(
-        ["bash", str(TASK)], capture_output=True, text=True, env=env, timeout=60
+        ["bash", str(TASK)], capture_output=True, text=True, env=env, timeout=timeout
     )
 
 
@@ -356,11 +370,16 @@ def test_unreachable_info_times_out_and_records(tmp_path, monkeypatch):
 
 
 def test_hung_info_probe_is_bounded(tmp_path, monkeypatch):
-    prepare(tmp_path, monkeypatch, info_hang=True, verify_timeout="1")
+    # The stub hangs every /api/info call, so the pre-restart baseline probe
+    # is the one that must give up: bounded by the 1s budget, then the F2
+    # baseline refusal fires before any restart is attempted.
+    home, calls = prepare(tmp_path, monkeypatch, info_hang=True, verify_timeout="1")
     started = time.monotonic()
     proc = run_task({"restart": "true", "yes": "true"})
-    assert proc.returncode == 1
-    assert "no answer from /api/info" in proc.stderr
+    assert proc.returncode == 2
+    assert "no baseline pid" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
     assert time.monotonic() - started < 20
 
 
@@ -436,4 +455,65 @@ def test_tui_dry_run_prints_proxy_run_with_standalone(tmp_path, monkeypatch):
     assert "--standalone" in proc.stdout
     assert "exec --" not in proc.stdout
     assert (calls / "fnox.calls").read_text().count("check --all --strict") == 1
+    assert not ledger_path(home).exists()
+
+
+def test_info_probe_ignoring_term_is_killed_within_budget(tmp_path, monkeypatch):
+    # OpenAI F1: after SIGTERM at the deadline the probe must be escalated to
+    # SIGKILL after a short grace, not waited on indefinitely. The stub
+    # ignores TERM (trap '' TERM, inherited across exec) and sleeps 30s; the
+    # bounded probe must still give up within budget + grace and, with the
+    # service registered but no baseline pid, refuse before any restart.
+    home, calls = prepare(
+        tmp_path, monkeypatch, info_ignore_term=True, verify_timeout="1"
+    )
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert time.monotonic() - started < 10
+    assert proc.returncode == 2
+    assert "no baseline pid" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_hanging_service_status_is_bounded(tmp_path, monkeypatch):
+    # OpenAI F1: discovery (`service status`) is inside the same deadline as
+    # the probe it gates, so a hanging status command cannot hang the drain
+    # forever; a discovery timeout is an unknown state and the drain refuses.
+    home, calls = prepare(
+        tmp_path, monkeypatch, service_status_hang=True, verify_timeout="1"
+    )
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=12)
+    assert time.monotonic() - started < 12
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_registered_service_without_baseline_pid_refuses(tmp_path, monkeypatch):
+    # OpenAI F2: a registered service whose /api/info fails leaves no baseline
+    # pid; any later pid would look "new", so refuse before prompting or
+    # restarting instead of recording an unchanged daemon as a restart.
+    home, calls = prepare(tmp_path, monkeypatch, info_fail=True)
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "no baseline pid" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_hanging_active_sessions_refuses_within_bound(tmp_path, monkeypatch):
+    # OpenAI F3: the /api/session/active call is time-bounded; a hanging
+    # daemon is an unknown drain state and must refuse (fail closed) within
+    # the bound instead of hanging the drain forever. The test itself is
+    # time-bounded via the subprocess timeout.
+    home, calls = prepare(tmp_path, monkeypatch, active_hang=True)
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=12)
+    assert time.monotonic() - started < 12
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
     assert not ledger_path(home).exists()

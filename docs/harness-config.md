@@ -66,10 +66,12 @@ paid `opencode-paid` fnox profile (`unix/home/.config/mise/tasks/opencode/paid`)
 `fnox ... proxy run -- opencode --standalone` for the foreground TUI. With `--restart` it drains
 fail-closed (refuses while the server reports running sessions, and when
 `opencode api get /api/session/active` cannot be read or has an unexpected shape; only a server that
-is not running counts as idle), re-checks immediately before the restart, confirms (unless `--yes`),
+is not running counts as idle; the drain probe itself is bounded to 5s, discovery included, and a
+timeout is an unknown state that refuses), re-checks immediately before the restart, confirms (unless `--yes`),
 restarts the background service with `fnox exec -- opencode service restart` (no `--standalone`),
-then polls `/api/info` for a new pid (each probe bounded by the remaining
-`OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s; the deadline is spent once, with no second budget)
+then polls `/api/info` for a new pid (discovery and each probe share the one remaining
+`OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s, deadline — spent once, with no second budget — and a
+probe that ignores SIGTERM at the deadline is SIGKILLed after a short grace)
 and checks that pid carries `MUSE_API_KEY` (presence via
 `ps eww`, never printed). A restart injects env-mode secrets only: `fnox exec` cannot deliver the
 proxy-rule provider keys, so those need the background service itself supervised under
@@ -80,7 +82,9 @@ proxy-rule provider keys, so those need the background service itself supervised
 only warns. Probes are gated on `opencode service status` (the registered URL) because
 `opencode api` starts a stopped service: a positively stopped service counts as idle without an
 `api` probe, `--dry-run` exits before any probe, and cancelling the confirmation cannot autostart
-one. The pre-restart pid probe is likewise skipped when no service is registered.
+one. The pre-restart pid probe is likewise skipped when no service is registered, and a registered
+service whose pre-restart `/api/info` gives no pid refuses before any prompt or restart (an empty
+baseline is accepted only for a positively stopped service).
 
 OpenCode's Meta provider (`providers.meta`) uses the native v2 provider shape
 (<https://opencode.ai/docs/providers#custom>): `package =

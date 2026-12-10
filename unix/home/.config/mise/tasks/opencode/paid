@@ -24,35 +24,86 @@ die() {
 # Bash reads a leading-zero number as octal (08/09 are arithmetic errors); force decimal.
 verify_timeout=$((10#${verify_timeout}))
 
-# URL of the registered background service, or empty when none is registered.
-# `opencode api` starts a service when none is healthy, so every probe below is
-# gated on this non-starting discovery first (status prints the registered URL;
-# a stopped service prints no URL, whatever message and exit code it uses).
-service_url() {
-	local status
-	status="$("${opencode_bin}" service status 2>/dev/null || true)"
-	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
-		printf '%s\n' "${BASH_REMATCH[0]}"
-	fi
-}
-
-# Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive the budget.
-# Never probes a stopped service: that would autostart it (see service_url).
-info_pid() {
-	local budget="$1" out rc=0 deadline probe
-	[[ -n $(service_url) ]] || return 0
-	out="$(mktemp)"
-	"${opencode_bin}" api get /api/info >"${out}" 2>/dev/null &
+# Run a command with a hard wall-clock bound: SIGTERM at the deadline, then
+# SIGKILL after a short bounded grace (1s at SECONDS granularity) if the
+# command ignores TERM, then reap it. Stdout goes to the given file, stderr
+# is discarded, and the command's exit status is returned (143/137 when the
+# bound fired), so a hung probe cannot outlive budget + grace. SECONDS ticks
+# are aligned to shell start, so a plain SECONDS+budget deadline can fire up
+# to 1s early; the +1 makes the real bound at least budget seconds (at most
+# budget+1) instead of starving a fast probe that straddles a tick.
+run_bounded() {
+	local budget="$1" out="$2"
+	shift 2
+	local probe rc=0 deadline grace_deadline
+	"$@" >"${out}" 2>/dev/null &
 	probe=$!
-	deadline=$((SECONDS + budget))
-	while jobs -pr | grep -x "${probe}" >/dev/null; do
+	deadline=$((SECONDS + budget + 1))
+	while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null; do
 		if ((SECONDS >= deadline)); then
-			kill "${probe}" 2>/dev/null || true
+			kill -TERM "${probe}" 2>/dev/null || true
+			grace_deadline=$((SECONDS + 1))
+			while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null &&
+				((SECONDS < grace_deadline)); do
+				sleep 0.05
+			done
+			if jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null; then
+				kill -KILL "${probe}" 2>/dev/null || true
+			fi
 			break
 		fi
 		sleep 0.05
 	done
 	wait "${probe}" || rc=$?
+	return "${rc}"
+}
+
+# URL of the registered background service, or empty when none is registered.
+# `opencode api` starts a service when none is healthy, so every probe below is
+# gated on this non-starting discovery first (status prints the registered URL;
+# a stopped service prints no URL, whatever message and exit code it uses).
+# Discovery is itself bounded by the caller's remaining budget; a timed-out
+# discovery returns 124 (distinct from a completed status that found no
+# service, which returns 0 with no URL) so fail-closed callers can tell
+# "unknown" from "positively stopped".
+service_url() {
+	local budget="${1:-${verify_timeout}}" out rc=0 status
+	out="$(mktemp)"
+	run_bounded "${budget}" "${out}" "${opencode_bin}" service status || rc=$?
+	status="$(cat "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	if ((rc == 143 || rc == 137)); then
+		return 124
+	fi
+	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
+		printf '%s\n' "${BASH_REMATCH[0]}"
+	fi
+}
+
+# Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive
+# the budget. One deadline covers discovery and the probe alike: whichever
+# looks up the service first spends from the same budget the probe gets.
+# Remaining budget is floored at 1s (for a positive budget) so a deadline
+# straddling a SECONDS tick cannot starve a fast probe entirely; total
+# overshoot stays within the run_bounded grace.
+# Never probes a stopped service: that would autostart it (see service_url).
+info_pid() {
+	local budget="$1" out rc=0 deadline remaining url
+	deadline=$((SECONDS + budget))
+	remaining=$((deadline - SECONDS))
+	if ((remaining < 1 && budget > 0)); then
+		remaining=1
+	fi
+	((remaining > 0)) || return 0
+	url="$(service_url "${remaining}")" || return 0
+	[[ -n ${url} ]] || return 0
+	remaining=$((deadline - SECONDS))
+	if ((remaining < 1 && budget > 0)); then
+		remaining=1
+	fi
+	((remaining > 0)) || return 0
+	out="$(mktemp)"
+	run_bounded "${remaining}" "${out}" "${opencode_bin}" api get /api/info || rc=$?
 	if ((rc == 0)); then
 		jq -r '.pid // empty' "${out}" 2>/dev/null || true
 	fi
@@ -70,19 +121,32 @@ muse_key_for() {
 # answers badly is not proof of idleness: only a positively stopped service
 # (no registered URL) counts as idle, and probing it with `api` would start it.
 active_sessions() {
-	local json count
-	[[ -n $(service_url) ]] || {
-		printf '0\n'; return 0
-	}
-	if json="$("${opencode_bin}" api get /api/session/active 2>/dev/null)"; then
-		# Require the documented shape; count everything not explicitly idle as busy.
-		count="$(printf '%s' "${json}" |
-			jq -er 'if (.data | type) == "object" then (.data | to_entries | map(select(.value.type != "idle")) | length) else error("unexpected response") end' 2>/dev/null)" || return 1
-		[[ ${count} =~ ^[0-9]+$ ]] || return 1
-		printf '%s\n' "${count}"
+	local budget=5 deadline remaining url out rc=0 json count
+	# Bound the whole drain probe (discovery + /api/session/active) to a small
+	# fixed 5s: a healthy local daemon answers in well under a second, so 5s
+	# is generous headroom, and spending the full (default 60s) post-restart
+	# verification budget here would only delay the fail-closed refusal. Any
+	# timeout is an unknown state: return non-zero so drain refuses.
+	deadline=$((SECONDS + budget))
+	remaining=$((deadline - SECONDS))
+	((remaining > 0)) || return 1
+	url="$(service_url "${remaining}")" || return 1
+	if [[ -z ${url} ]]; then
+		printf '0\n'
 		return 0
 	fi
-	return 1
+	remaining=$((deadline - SECONDS))
+	((remaining > 0)) || return 1
+	out="$(mktemp)"
+	run_bounded "${remaining}" "${out}" "${opencode_bin}" api get /api/session/active || rc=$?
+	json="$(cat "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	((rc == 0)) || return 1
+	# Require the documented shape; count everything not explicitly idle as busy.
+	count="$(printf '%s' "${json}" |
+		jq -er 'if (.data | type) == "object" then (.data | to_entries | map(select(.value.type != "idle")) | length) else error("unexpected response") end' 2>/dev/null)" || return 1
+	[[ ${count} =~ ^[0-9]+$ ]] || return 1
+	printf '%s\n' "${count}"
 }
 
 # Refuse (exit 2) unless the drain check confirms no running session.
@@ -148,6 +212,17 @@ fi
 drain
 
 before="$(info_pid "${verify_timeout}")"
+# An empty baseline is acceptable only for a confirmed stopped service. When
+# a service is registered but /api/info gave no pid, wait_for_new_pid would
+# accept any later pid as "new" — an unchanged daemon already carrying the
+# key would pass as a successful restart. Refuse before prompting or
+# restarting; a timed-out discovery (service_url rc 124) is not a confirmed
+# stop either, so it refuses on the same path.
+if [[ -z ${before} ]]; then
+	if ! registered="$(service_url "${verify_timeout}")" || [[ -n ${registered} ]]; then
+		die "refusing to restart: service is registered but /api/info gave no baseline pid; confirm it is stopped or answering /api/info first" 2
+	fi
+fi
 if [[ ${usage_yes:-false} != true ]]; then
 	answer=""
 	read -r -p "Restarting the OpenCode service ends live sessions (pid ${before:-none}). Continue? [y/N] " answer || answer=""
