@@ -504,38 +504,15 @@ def run_apt_pin(
 CANARY_LABEL = "ci-health-canary"
 CANARY_TITLE = "CI health: snapshot.ubuntu.com canary failing"
 CANARY_REPO = "ray-manaloto/dotfiles-v2"
+CANARY_WORKFLOW = "snapshot-canary.yml"
+CANARY_BRANCH = "main"
 
 
-def snapshot_canary_failure(
-    *, repo: str | None = None, timeout_s: float = 15.0
-) -> str | None:
-    """The open snapshot-canary tracking issue (`#N`) while the canary is failing, else None.
-
-    The snapshot-canary workflow keeps one rolling issue open (label and title as in
-    tasks/py/ci_snapshot_canary.py) while snapshot.ubuntu.com fails its probes. Any read
-    failure (no gh, no auth, no network) is None, so the age guard stays strict.
-    """
-    gh = shutil.which("gh")
-    if gh is None:
-        return None
-    target = repo or os.environ.get("GITHUB_REPOSITORY") or CANARY_REPO
+def _gh_json(gh: str, args: list[str], timeout_s: float) -> object | None:
+    """Parsed JSON of one `gh` call, or None when it cannot be read."""
     try:
         done = subprocess.run(
-            [
-                gh,
-                "issue",
-                "list",
-                "--repo",
-                target,
-                "--label",
-                CANARY_LABEL,
-                "--state",
-                "open",
-                "--json",
-                "number,title",
-                "--limit",
-                "10",
-            ],
+            [gh, *args],
             capture_output=True,
             text=True,
             check=False,
@@ -547,9 +524,47 @@ def snapshot_canary_failure(
     if done.returncode != 0:
         return None
     try:
-        issues = orjson.loads(done.stdout or "[]")
+        return orjson.loads(done.stdout or "null")
     except orjson.JSONDecodeError:
         return None
+
+
+def snapshot_canary_failure(
+    *, repo: str | None = None, timeout_s: float = 15.0
+) -> str | None:
+    """The snapshot-canary tracking issue (`#N`) only while the canary is failing, else None.
+
+    The snapshot-canary workflow keeps one rolling issue open (label and title as in
+    tasks/py/ci_snapshot_canary.py) while snapshot.ubuntu.com fails its probes, but it
+    stays open through the first healthy rounds, so an open issue alone is not proof:
+    the newest completed snapshot-canary run on the default branch is the canary's live
+    verdict. Exempt only on a failed latest run; a recovered canary (success), any other
+    conclusion, or an unreadable state (no gh, no auth, no network) is None, so the age
+    guard stays strict.
+    """
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    target = repo or os.environ.get("GITHUB_REPOSITORY") or CANARY_REPO
+    issues = _gh_json(
+        gh,
+        [
+            "issue",
+            "list",
+            "--repo",
+            target,
+            "--label",
+            CANARY_LABEL,
+            "--state",
+            "open",
+            "--json",
+            "number,title",
+            "--limit",
+            "10",
+        ],
+        timeout_s,
+    )
+    ref = None
     for issue in issues if isinstance(issues, list) else []:
         if not isinstance(issue, dict):
             continue
@@ -557,7 +572,33 @@ def snapshot_canary_failure(
         if str(issue.get("title", "")).startswith(CANARY_TITLE) and isinstance(
             number, int
         ):
-            return f"#{number}"
+            ref = f"#{number}"
+            break
+    if ref is None:
+        return None
+    runs = _gh_json(
+        gh,
+        [
+            "run",
+            "list",
+            "--repo",
+            target,
+            "--workflow",
+            CANARY_WORKFLOW,
+            "--branch",
+            CANARY_BRANCH,
+            "--limit",
+            "5",
+            "--json",
+            "status,conclusion",
+        ],
+        timeout_s,
+    )
+    for run in runs if isinstance(runs, list) else []:
+        if not isinstance(run, dict):
+            continue
+        if run.get("status") == "completed" and run.get("conclusion"):
+            return ref if run["conclusion"] == "failure" else None
     return None
 
 

@@ -692,18 +692,40 @@ def test_snapshot_canary_failure_reads_the_rolling_issue(
     gh = tmp_path / "gh"
     gh.write_text(
         '#!/bin/sh\ncase "$*" in\n'
-        '  *"issue list"*) printf \'%s\' "${CANARY_JSON:-[]}"; exit "${CANARY_RC:-0}" ;;\n'
-        "esac\nexit 1\n",
+        '  *"issue list"*) printf \'%s\' "${CANARY_ISSUES:-[]}" ;;\n'
+        '  *"run list"*) printf \'%s\' "${CANARY_RUNS:-[]}" ;;\n'
+        "  *) exit 1 ;;\n"
+        'esac\nexit "${CANARY_RC:-0}"\n',
         encoding="utf-8",
     )
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv(
-        "CANARY_JSON",
+        "CANARY_ISSUES",
         '[{"number": 724, "title": "CI health: snapshot.ubuntu.com canary failing (rolling tracking issue)"}]',
     )
+    failing = '[{"status": "completed", "conclusion": "failure"}]'
+    monkeypatch.setenv("CANARY_RUNS", failing)
     assert snapshot_canary_failure(repo="o/r") == "#724"
-    monkeypatch.setenv("CANARY_JSON", "[]")
+    # The issue stays open through the first healthy rounds: a recovered live canary
+    # must stop the exemption, and an in-flight run is skipped for the last verdict.
+    monkeypatch.setenv(
+        "CANARY_RUNS", '[{"status": "completed", "conclusion": "success"}]'
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv(
+        "CANARY_RUNS",
+        '[{"status": "in_progress", "conclusion": null}, ' + failing[1:],
+    )
+    assert snapshot_canary_failure(repo="o/r") == "#724"
+    monkeypatch.setenv("CANARY_RUNS", "[]")
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv(
+        "CANARY_RUNS", '[{"status": "completed", "conclusion": "cancelled"}]'
+    )
+    assert snapshot_canary_failure(repo="o/r") is None
+    monkeypatch.setenv("CANARY_ISSUES", "[]")
+    monkeypatch.setenv("CANARY_RUNS", failing)
     assert snapshot_canary_failure(repo="o/r") is None
     monkeypatch.setenv("CANARY_RC", "1")
     assert snapshot_canary_failure(repo="o/r") is None

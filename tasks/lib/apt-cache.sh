@@ -9,14 +9,16 @@
 # Only a cache whose /healthz answers is ever used: handing apt an unreachable proxy would
 # fail every fetch, while no cache leaves the pinned snapshot (and its fail-closed pre-flight)
 # in charge. The chosen endpoint is always reported.
-
-# The pc tailnet address. Keep it in sync with tasks/py/lockstep_sync.py and
+#
+# The pc tailnet address is kept in sync with tasks/py/lockstep_sync.py and
 # unix/home/.config/mise/lib/deps_apt_pin/resolver.py (the two Python readers).
-DOTFILES_PC_APT_CACHE_FALLBACK="http://100.123.126.7:3142"
 
-# pc_apt_cache_url: print the healthy cache URL (or nothing).
+# pc_apt_cache_url [host]: print the healthy cache URL for host (default: the pc tailnet
+# address), or nothing. An IPv6 literal is bracketed before the port ([2001:db8::1]:3142).
 pc_apt_cache_url() {
-	local url="${DOTFILES_PC_APT_CACHE_FALLBACK}"
+	local host="${1:-100.123.126.7}" url
+	case "${host}" in *:*) host="[${host}]" ;; esac
+	url="http://${host}:3142"
 	if curl -fsS --noproxy '*' --max-time 2 "${url}/healthz" >/dev/null 2>&1; then
 		printf 'apt cache: using %s (healthz ok)\n' "${url}" >&2
 		printf '%s\n' "${url}"
