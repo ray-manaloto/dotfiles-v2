@@ -1,0 +1,13 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Read-only GitHub API GET in dotfiles-v2: gh:read <endpoint> [--jq <expr>] [--template <expr>] under repos/ray-manaloto/dotfiles-v2/; pins --method GET and refuses every write flag with exit 2"
+#USAGE arg "<endpoint>" help="API endpoint under repos/ray-manaloto/dotfiles-v2/"
+#USAGE flag "--jq <expr>" help="jq filter expression"
+#USAGE flag "--template <expr>" help="Go template expression"
+set -euo pipefail
+
+# The sanctioned way for an agent to read review comments and other API state: raw `gh api` accepts write flags
+# that shell quoting smuggles past command-text permission globs. Run it as
+# `~/.local/bin/dotfiles-sanctioned gh:read <endpoint> ...`. Arguments are validated in Python after shell parsing.
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec python3 -I -B "${root}/tasks/py/gh_read.py" "$@"
