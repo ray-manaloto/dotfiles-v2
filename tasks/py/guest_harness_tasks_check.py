@@ -69,7 +69,7 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
         "tasks/pr/ship-gates",
         True,
         (
-            'which python)" -I -B "${root}/tasks/py/local_gate_receipt.py"',
+            '-C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py"',
             "mise not found before PATH restore",
         ),
     ),
@@ -153,7 +153,17 @@ def strip_block_comments(lines: list[str]) -> list[str]:
     """
     out: list[str] = []
     in_block = False
+    in_raw = False
     for line in lines:
+        if in_raw:
+            out.append(line)
+            if '"""#' in line:
+                in_raw = False
+            continue
+        if '#"""' in line:
+            in_raw = True
+            out.append(line)
+            continue
         buf: list[str] = []
         in_double = False
         i = 0

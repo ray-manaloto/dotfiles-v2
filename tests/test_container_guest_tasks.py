@@ -49,7 +49,7 @@ def _fake_docker(tmp_path: Path) -> Path:
         "for word in ${FAKE_FAIL:-}; do\n"
         '  [[ "$*" == *"${word}"* ]] && exit 3\n'
         "done\n"
-        '[[ "$*" == *"codex login --device-auth"* ]] && { if [[ -n ${FAKE_SLEEP:-} ]]; then sleep "${FAKE_SLEEP}"; fi; echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; exit 0; }\n'
+        '[[ "$*" == *"codex login --device-auth"* ]] && { if [[ ${FAKE_CHUNKED:-0} == 1 ]]; then printf "open https://chatgpt.com/device"; sleep "${FAKE_SLEEP:-2}"; printf "\\ncode ABCD-EFGH\\n"; elif [[ -n ${FAKE_SLEEP:-} ]]; then sleep "${FAKE_SLEEP}"; echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; else echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; fi; exit 0; }\n'
         '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
         '[[ "$*" == *"claude mcp get"* ]] && { if [[ ${FAKE_MCP_NOT_CONNECTED:-0} == 1 ]]; then echo "Status: ✘ Not Connected"; elif [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "Status: ! Needs authentication"; else echo "Status: ✔ Connected"; fi; exit 0; }\n'
@@ -353,6 +353,16 @@ def test_auth_graphify_prefix_rows_do_not_pass(
     assert "PASS" not in res.stdout
 
 
+def test_auth_codex_chunked_line_survives_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CHUNKED", "1")
+    monkeypatch.setenv("FAKE_SLEEP", "2")
+    res, _calls, _docker_calls = _run_auth(tmp_path, flow="codex", no_open="true")
+    assert res.returncode == 0, res.stderr
+    assert "[codex] open https://chatgpt.com/device\n" in res.stdout
+
+
 def test_auth_codex_targeted_sigint_exits_promptly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -410,6 +420,10 @@ def test_doctor_comment_stripper_cases() -> None:
     assert "needle" not in blocked and "multi" not in blocked
     kept = mod.strip_block_comments(['x "a /* kept */ b"'])[0]
     assert "kept" in kept
+    raw = mod.strip_block_comments(
+        ['x = #"""', "a /* needle kept */ b", '"""#', "y = 1"]
+    )
+    assert "needle" in raw[1] and raw[3] == "y = 1"
 
 
 @pytest.mark.parametrize(

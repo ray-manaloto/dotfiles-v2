@@ -5809,10 +5809,14 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
     )
     python_stub.chmod(0o755)
     mise_stub = fake_bin / "mise"
+    repo_root = str(Path(__file__).resolve().parents[1])
     mise_stub.write_text(
         f"#!{sys.executable}\n"
         "import sys\n"
-        "if 'which' in sys.argv and 'python' in sys.argv:\n"
+        "args = sys.argv[1:]\n"
+        f"root = {repo_root!r}\n"
+        "ok = any(args[i] == '-C' and args[i + 1] == root for i in range(len(args) - 1))\n"
+        "if ok and 'which' in args and 'python' in args:\n"
         f"    print({str(python_stub)!r})\n"
         "else:\n"
         "    raise SystemExit(1)\n",
