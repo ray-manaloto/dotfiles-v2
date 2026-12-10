@@ -145,7 +145,8 @@ muse_key_for() {
 
 # Refuse unless this positively confirms no running session. A server that
 # answers badly is not proof of idleness: only a positively stopped service
-# (no registered URL) counts as idle, and probing it with `api` would start it.
+# (see service_url: no registration, or a dead registered pid) counts as
+# idle, and probing it with `api` would start it.
 active_sessions() {
 	local budget=5 deadline remaining url out rc=0 json count
 	# Bound the whole drain probe (discovery + /api/session/active) to a small
