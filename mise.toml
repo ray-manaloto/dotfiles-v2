@@ -731,19 +731,6 @@ mise run doctor:bootstrap-skills
 '''
 hint = "Ensure pitchfork config, jdx tools, npm:@vercel/board, bootstrap:skills, and canonical ~/.agents/skills are configured cleanly. Details: `mise run doctor:explain vercel-board-config`."
 
-[doctor.checks.herdr-roll]
-description = "Clean-room herdr_roll engine tests and executable roll:* tasks pass validation"
-timeout = "60s"
-depends = "py-deps-fresh"
-run = '''
-for task in snapshot restart stop start verify self; do
-  test -x "unix/home/.config/mise/tasks/roll/$task"
-done
-test -f "unix/home/.agents/skills/herdr-roll/SKILL.md"
-.venv/bin/python -I -B -m unittest discover -s unix/home/.config/mise/lib/herdr_roll/tests -t unix/home/.config/mise/lib
-'''
-hint = "Ensure unix/home/.config/mise/tasks/roll/* are executable, .venv is synced via `mise deps uv`, and herdr_roll unit tests pass. Details: `mise run doctor:explain herdr-roll`."
-
 [doctor.checks.agy-learn-heal]
 description = "Self-healing agy-learn ledger and schemas pass read-only health check"
 timeout = "60s"

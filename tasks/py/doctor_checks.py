@@ -850,41 +850,6 @@ def check_host_option_a(
                         f"orphan-symlink: dangling symlink {entry} -> {raw_target}"
                     )
 
-    # roll-ownership
-    try:
-        tasks_raw = subprocess.check_output(
-            ["mise", "-C", str(home), "tasks", "--json"],
-            text=True,
-            timeout=10,
-        )
-        tasks_list = json.loads(tasks_raw)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
-        errors.append(f"roll-ownership: failed to run `mise -C ~ tasks --json`: {exc}")
-        tasks_list = []
-
-    task_sources = {
-        str(row.get("name")): str(row.get("source") or "")
-        for row in tasks_list
-        if isinstance(row, dict)
-    }
-    allowed_repo_prefixes = {
-        repo_root.resolve(strict=False).as_posix().rstrip("/") + "/",
-        _main_checkout_root(repo_root).resolve(strict=False).as_posix().rstrip("/")
-        + "/",
-    }
-    for sub in ("snapshot", "restart", "stop", "start", "verify", "self"):
-        tname = f"roll:{sub}"
-        src = task_sources.get(tname, "")
-        resolved_src = (
-            Path(src).expanduser().resolve(strict=False).as_posix() if src else ""
-        )
-        if "/unix/home/.config/mise/tasks/roll/" not in resolved_src or not any(
-            resolved_src.startswith(prefix) for prefix in allowed_repo_prefixes
-        ):
-            errors.append(
-                f"roll-ownership: global task `{tname}` source {src!r} does not resolve inside repo unix/home/.config/mise/tasks/roll/"
-            )
-
     # host-dotfiles-status (`mise dot status --json`)
     try:
         dot_raw = subprocess.check_output(
@@ -936,7 +901,7 @@ def check_host_option_a(
 
     return (
         errors,
-        "STRICT Option A host parity, roll-ownership, and dotfiles status verified",
+        "STRICT Option A host parity and dotfiles status verified",
     )
 
 
@@ -5446,7 +5411,6 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     repo_skills_dir = repo_root / "unix" / "home" / ".agents" / "skills"
     required_skills = (
         "agy-session-ops",
-        "herdr-roll",
         "mise-bootstrap-ops",
         "post-task-learn",
         "pwf-status",

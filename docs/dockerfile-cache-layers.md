@@ -17,7 +17,7 @@ Host load at build start was 19 to 30 under a gate slot. Bytes are the builder c
 |---|---|---|---|
 | Cold (fresh builder, `--no-cache`) | 1225 s | all: clangd extract 225 s, apt 32 s + 6 s, tools + bootstrap RUN 537 s, SBOM/provenance 61 s, image export 306 s | 4.40 GB |
 | Warm (identical rebuild) | 111 s | none (all `CACHED`, SBOM included); only the image export | 7.5 KB |
-| Task-only edit (comment appended to `tasks/roll/snapshot`) | 682 s | the `/tmp/phase1b` COPY and the one RUN (357 s), SBOM/provenance 37 s, export 236 s | 1.83 GB |
+| Task-only edit (comment appended to `tasks/herdr/tidy`) | 682 s | the `/tmp/phase1b` COPY and the one RUN (357 s), SBOM/provenance 37 s, export 236 s | 1.83 GB |
 
 Inside the 357 s RUN of the task-only edit, `mise install --locked` took 71 s (74 tools; it
 re-downloaded archives at network speed, so it is download-bound). The remaining 284 s is `mise run bootstrap`, which downloads
@@ -56,7 +56,7 @@ their `#MISE depends`, and the `lib/` and `assets/` files the bootstrap tasks an
 
 Measured on the Mac (`desktop-linux`, arm64, 79% used, 395 GiB free, same flags as
 `tasks/container/up`): build A with the narrowed COPY list took 595 s and added about 38 GiB
-of cache. Build B, after editing `tasks/roll/snapshot` and `lib/dotfiles_py/__init__.py`
+of cache. Build B, after editing `tasks/herdr/tidy` and `lib/dotfiles_py/__init__.py`
 (non-inputs), ran in 4 s with every layer `CACHED`, including the phase 1b RUN. Over the last 40
 first-parent merges the old inputs would have rebuilt on 33; the narrowed inputs on 15
 (`config.toml`, `mise.lock` and `config.container.toml` still change often and stay inputs).
