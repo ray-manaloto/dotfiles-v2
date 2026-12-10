@@ -2055,6 +2055,114 @@ def _step_fields(step: list[str]) -> dict[str, str]:
     return fields
 
 
+def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
+    """Verify the ephemeral Savant agent repo facts (D141); live listing is advisory.
+
+    Repo-file facts always run (CI and repo scope included): the `savant`
+    agent file exists with its subagent mode, in-file `#max` model pin and
+    edit/shell/subagent denies; the `opencode-savant-review` skill and
+    wrapper exist; config.toml carries both sync entries and no retired
+    herdr entry. The live `opencode models` listing is probed only outside
+    CI/repo scope and reported as a warning, never an error: retirement
+    must not block (D136/D141 fail-open) and skip classification is the
+    wrapper probe's job.
+    """
+    label = "savant-agent"
+    errors: list[str] = []
+    warnings: list[str] = []
+    agent_rel = "unix/home/.config/opencode/agents/savant.md"
+    agent_path = repo_root / agent_rel
+    if not agent_path.is_file():
+        errors.append(f"{label}: missing {agent_rel}")
+    else:
+        text = agent_path.read_text(encoding="utf-8")
+        for needle, why in (
+            ("mode: subagent", "mode must be subagent"),
+            (
+                "model: opencode/subq-savant-1.4-free#max",
+                "model must pin opencode/subq-savant-1.4-free#max in-file",
+            ),
+            (
+                '{ action: "edit", resource: "*", effect: "deny" }',
+                "edit must be denied",
+            ),
+            (
+                '{ action: "shell", resource: "*", effect: "deny" }',
+                "shell must be denied",
+            ),
+            (
+                '{ action: "subagent", resource: "*", effect: "deny" }',
+                "subagent must be denied",
+            ),
+        ):
+            if needle not in text:
+                errors.append(f"{label}: {agent_rel} {why} (missing {needle!r})")
+    for rel in (
+        "unix/home/.agents/skills/opencode-savant-review/SKILL.md",
+        "unix/home/.agents/skills/opencode-savant-review/scripts/run_savant.py",
+    ):
+        if not (repo_root / rel).is_file():
+            errors.append(f"{label}: missing {rel}")
+    cfg_rel = "unix/home/.config/mise/config.toml"
+    cfg_path = repo_root / cfg_rel
+    cfg_text = (
+        cfg_path.read_text(encoding="utf-8", errors="replace")
+        if cfg_path.is_file()
+        else ""
+    )
+    for entry in (
+        '"~/.config/opencode/agents/savant.md"',
+        '"~/.agents/skills/opencode-savant-review"',
+    ):
+        if entry not in cfg_text:
+            errors.append(f"{label}: {cfg_rel} missing sync entry {entry}")
+    if '"~/.agents/skills/herdr-opencode-savant"' in cfg_text:
+        errors.append(
+            f"{label}: {cfg_rel} still carries the retired herdr-opencode-savant entry"
+        )
+    if errors:
+        return errors, warnings, ""
+    if _live_host_skipped():
+        return (
+            errors,
+            warnings,
+            _skip_reason("repo facts verified; live model probe skipped"),
+        )
+    binary = shutil.which("opencode")
+    if binary is None:
+        warnings.append(f"{label}: opencode binary not found; live model probe skipped")
+        return (
+            errors,
+            warnings,
+            "repo facts verified; live model probe skipped (no binary)",
+        )
+    try:
+        proc = subprocess.run(
+            [binary, "models"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        warnings.append(f"{label}: live model probe failed ({exc})")
+        return errors, warnings, "repo facts verified; live model probe inconclusive"
+    if proc.returncode != 0:
+        warnings.append(
+            f"{label}: `opencode models` exited {proc.returncode}; live probe inconclusive"
+        )
+        return errors, warnings, "repo facts verified; live model probe inconclusive"
+    listed = [line.strip() for line in proc.stdout.splitlines()]
+    if "opencode/subq-savant-1.4-free" not in listed:
+        warnings.append(
+            f"{label}: opencode/subq-savant-1.4-free not listed "
+            "(retired? the wrapper skips fail-open)"
+        )
+        return errors, warnings, "repo facts verified; model not listed live (see WARN)"
+    return errors, warnings, "agent file and sync entries verified; model listed live"
+
+
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     """G26/D87: hermetic apt inputs pinned by digest, never an unpinned archive.
 
@@ -11106,6 +11214,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
+    sub.add_parser("savant-agent")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -11239,6 +11348,11 @@ def main(argv: list[str] | None = None) -> int:
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
         )
+    if args.cmd == "savant-agent":
+        savant_errors, savant_warnings, savant_msg = check_savant_agent(repo_root)
+        for warning in savant_warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report("savant-agent", savant_errors, savant_msg)
     if args.cmd == "ci-image-warnings":
         return _report(
             "ci-image-warnings",
