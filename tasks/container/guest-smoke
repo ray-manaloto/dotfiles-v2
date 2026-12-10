@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#MISE description="Run env:smoke inside a pc project guest (quota-gated per-harness prompts as dev); fails if any selected harness fails"
+#USAGE flag "--project <ray-manaloto/repo>" required=#true help="Project guest proj-<repo> on pc"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+#USAGE flag "--harness <names>" help="Comma list subset of claude,codex,agy,opencode,zcode,hermes (default all 6, as env:smoke)"
+#USAGE flag "--dry-run" help="Forward to env:smoke: zero-token quota/auth pre-flight only, never sends a prompt"
+#USAGE flag "--skill-check" help="Forward to env:smoke: agentsview-finding-history CLI-vs-MCP check instead of the OK prompt"
+#USAGE flag "--timeout <seconds>" default="120" help="Per-harness prompt timeout inside the guest"
+# env:smoke itself is local-only (unix/home/.config/mise/lib/env_smoke): it finds binaries on the
+# caller's PATH and spends quota from the caller's logins, so a Mac-side run proves nothing about a
+# guest. This task runs the same task inside the guest (/workspace checkout, dev login shells), where
+# gh/claude/agy auth must come from the lease mounts and codex/zcode/opencode state from the guest's
+# own volumes. A harness whose binary is not installed in the guest (hermes today) fails with
+# env:smoke's binary-not-found reason, surfacing the gap instead of skipping it silently.
+# The guest recipe mirrors cpp:guest-accept's steps: validated flags only (values are spliced into
+# the in-guest shell line), one verdict line, exit 1 unless the smoke passes.
+set -euo pipefail
+
+project="$(printf '%s' "${usage_project:?}" | tr '[:upper:]' '[:lower:]')"
+host="${usage_host:-pc}"
+harness="${usage_harness:-}"
+timeout="${usage_timeout:-120}"
+
+if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+	echo "container:guest-smoke: --project takes ray-manaloto/<repo>, got '${usage_project:?}'" >&2
+	exit 64
+fi
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
+	echo "container:guest-smoke: --host takes an SSH host alias" >&2
+	exit 64
+fi
+if [[ ! ${timeout} =~ ^[0-9]+$ || ${timeout} -eq 0 ]]; then
+	echo "container:guest-smoke: --timeout takes a positive number of seconds" >&2
+	exit 64
+fi
+if [[ -n ${harness} ]]; then
+	IFS=',' read -r -a harness_items <<<"${harness}"
+	for item in "${harness_items[@]}"; do
+		case "${item}" in
+		claude | codex | agy | opencode | zcode | hermes) ;;
+		*)
+			echo "container:guest-smoke: --harness takes claude,codex,agy,opencode,zcode,hermes (comma list), got '${item}'" >&2
+			exit 64
+			;;
+		esac
+	done
+fi
+
+guest="proj-${project#*/}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+smoke_cmd="mise -C /workspace run env:smoke --timeout ${timeout}"
+[[ -z ${harness} ]] || smoke_cmd+=" --harness ${harness}"
+[[ ${usage_dry_run:-false} != true ]] || smoke_cmd+=" --dry-run"
+[[ ${usage_skill_check:-false} != true ]] || smoke_cmd+=" --skill-check"
+
+printf '== container:guest-smoke smoke: %s (guest: %s, host: %s)\n' "${smoke_cmd}" "${guest}" "${host}" >&2
+printf 'guest workspace: ' >&2
+mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" \
+	'git -C /workspace rev-parse --short HEAD' </dev/null 2>/dev/null | tr -d '\r' | tail -n 1 >&2 || true
+
+rc=0
+mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" \
+	"${smoke_cmd}" </dev/null || rc=$?
+
+if ((rc == 0)); then
+	printf 'container:guest-smoke: PASS smoke\n'
+	printf 'container:guest-smoke: %s READY\n' "${guest}"
+else
+	printf 'container:guest-smoke: FAIL smoke (exit %d)\n' "${rc}"
+	printf 'container:guest-smoke: %s NOT READY (failed: smoke)\n' "${guest}"
+	exit 1
+fi

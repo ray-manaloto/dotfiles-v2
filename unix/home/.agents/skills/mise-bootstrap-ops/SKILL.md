@@ -160,3 +160,44 @@ metadata:
   `MISE_GLOBAL_CONFIG_FILE` and `MISE_TRUSTED_CONFIG_PATHS` at a temp dir and
   run `mise dot apply` from a neutral cwd (a repo's untrusted `mise.local.toml`
   otherwise fails the run), then inspect the merged file and its mode.
+
+## 9. Project-Guest Bring-Up: Builds, Floor Loop & Harness Auth
+
+- **One pc build at a time.** `container:up --target pc` orchestrates from the Mac but builds on
+  pc; prove the location before trusting a log tail — the pc Docker host shows the BuildKit
+  executor (`runc … buildkit`) and the new image timestamp, the Mac shows neither. Two parallel
+  `container:up` builds serialize on the `sharing=locked` apt cache mounts and halve each other's
+  egress: keep one job, queue the next recreate behind it. Done when exactly one BuildKit RUN
+  executor is alive on pc and the running build's log advances.
+- **The mise-floor loop (ctr-pc crash-loop signature):** red is `docker ps` showing
+  `Restarting (1)` with logs repeating `mise version X is required, but you are using Y`. The
+  loop is that pair plus `min_version` in the bind checkout's `config.toml`/`mise.toml` — every
+  element load-bearing: stale Dec-dated container, newer bind checkout, floor above the image's
+  mise. Fix in order, never by editing the floor down: `mise run pc:sync --sha <pin>` (host-verify
+  green), then recreate the one container (`mise run container:up --target pc --ref main`, single
+  job). Done when the container stays `Up`, `docker exec <guest> mise --version` meets the floor,
+  and `ready:table`'s ctr-pc cell is green. Hypotheses that fail differently: a broken bind
+  checkout fails at a different first error after recreate; a missing lease fails at the
+  agent-secrets stage — read the first new error before re-trying.
+- **Bring a project guest up in pin order:** `container:up --project … --ref main` (or
+  `container:sync --sha <pin>` in place), then `container:guest-smoke --dry-run`, then the
+  `container:auth` flows, then live `container:guest-smoke`, then `doctor:guest-mcp-auth` and
+  `ready:table`. Done when guest-smoke prints READY for the selected harnesses and
+  guest-mcp-auth passes for `proj-<repo>`. Pin every sync to a stated sha and re-ack the lead
+  before syncing past a merge you did not target; a guest left on an unnamed `main` tip proves
+  nothing about which config its harnesses were smoke-tested against.
+- **Auth matrix, automated first:** lease mounts cover `gh`/git, the Claude inference token, the
+  agy seed, and the leak-gate patterns (only when none/seed-changed; see `docs/secrets.md`).
+  Owner-browser once per guest, persisted on guest volumes: Claude Remote Control full login
+  (already-present check: `env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth status`),
+  Codex device-auth, ZCode OAuth (`env:zcode-login --project`), Claude MCP `coderabbit` +
+  `graphify`, OpenCode `graphify`. Relay each through `container:auth --flow …`; a flow that
+  started but never finished leaves a stub that `guest-mcp-auth` keeps red — that red is the
+  receipt, not noise. `hermes` has no guest install today (Mac-host git install); inside a guest
+  `env:smoke` reports binary-not-found — select the other five harnesses for acceptance and treat
+  the hermes FAIL as the tracked gap, never as a pass.
+- **Peer coordination for opencode sessions is native, not terminal:** message a live OpenCode
+  peer via `opencode api POST /api/session/<id>/prompt` (`delivery: queue` while it works), and
+  read its receipt the same way. Terminal sends (hc/herdr-app) stay for watched non-OpenCode
+  agents and shells. Dispatched ≠ received: hold recreates and syncs until the queued receipt
+  confirms no lock, no in-flight sync, and the target ref.

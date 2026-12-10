@@ -1,0 +1,314 @@
+"""container:guest-smoke, container:auth, and env:zcode-login --project behave and fail closed."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+GUEST_SMOKE = REPO / "tasks" / "container" / "guest-smoke"
+AUTH = REPO / "tasks" / "container" / "auth"
+ZCODE_LOGIN = REPO / "tasks" / "env" / "zcode-login"
+# macOS ships Bash 3.2, where an empty array under `set -u` is an unbound variable; run the stock one.
+SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+
+
+def _fake_mise(tmp_path: Path) -> Path:
+    """A mise stand-in that logs each call and fails the calls named in FAKE_FAIL."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    fake = bindir / "mise"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >>"${FAKE_LOG:?}"\n'
+        "for word in ${FAKE_FAIL:-}; do\n"
+        '  [[ "$*" == *"${word}"* ]] && exit 3\n'
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bindir
+
+
+def _fake_docker(tmp_path: Path) -> Path:
+    """A docker stand-in: guests always running, harness logins behave unless FAKE_FAIL matches."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    fake = bindir / "docker"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >>"${FAKE_DOCKER_LOG:?}"\n'
+        '[[ "$*" == *"container inspect"* ]] && { echo true; exit 0; }\n'
+        "for word in ${FAKE_FAIL:-}; do\n"
+        '  [[ "$*" == *"${word}"* ]] && exit 3\n'
+        "done\n"
+        '[[ "$*" == *"codex login --device-auth"* ]] && { echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; exit 0; }\n'
+        '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
+        '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
+        '[[ "$*" == *"claude mcp list"* ]] && { echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - Connected"; exit 0; }\n'
+        '[[ "$*" == *"opencode mcp auth graphify"* ]] && { echo "graphify approved"; exit 0; }\n'
+        '[[ "$*" == *"opencode mcp list"* ]] && { echo "graphify connected"; exit 0; }\n'
+        'exit "${FAKE_EXEC_RC:-0}"\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return bindir
+
+
+def _run_guest_smoke(
+    tmp_path: Path, *, fail: str = "", **flags: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    bindir = _fake_mise(tmp_path)
+    log = tmp_path / "calls.log"
+    env = {
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_LOG": str(log),
+        "FAKE_FAIL": fail,
+        "usage_project": "ray-manaloto/knowledge-base-v2",
+        "usage_host": "pc",
+    }
+    env.update({f"usage_{k}": v for k, v in flags.items()})
+    res = subprocess.run(
+        [SHELL, str(GUEST_SMOKE)], env=env, capture_output=True, text=True, check=False
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return res, calls
+
+
+def _run_auth(
+    tmp_path: Path, *, codex_rc: str = "0", **flags: str
+) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
+    bindir = _fake_mise(tmp_path)
+    _fake_docker(tmp_path)
+    log = tmp_path / "calls.log"
+    docker_log = tmp_path / "docker.log"
+    env = {
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_LOG": str(log),
+        "FAKE_DOCKER_LOG": str(docker_log),
+        "FAKE_CODEX_STATUS_RC": codex_rc,
+        # Never open a real browser from a unit test on macOS.
+        "usage_no_open": "true",
+        "usage_project": "ray-manaloto/knowledge-base-v2",
+        "usage_host": "pc",
+    }
+    env.update({f"usage_{k}": v for k, v in flags.items()})
+    res = subprocess.run(
+        [SHELL, str(AUTH)], env=env, capture_output=True, text=True, check=False
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    docker_calls = (
+        docker_log.read_text(encoding="utf-8").splitlines()
+        if docker_log.exists()
+        else []
+    )
+    return res, calls, docker_calls
+
+
+def _run_zcode_login(
+    tmp_path: Path, *, exec_rc: str = "0", **flags: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    _fake_docker(tmp_path)
+    docker_log = tmp_path / "docker.log"
+    env = {
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "FAKE_DOCKER_LOG": str(docker_log),
+        "FAKE_EXEC_RC": exec_rc,
+    }
+    env.update({f"usage_{k}": v for k, v in flags.items()})
+    res = subprocess.run(
+        [SHELL, str(ZCODE_LOGIN)], env=env, capture_output=True, text=True, check=False
+    )
+    docker_calls = (
+        docker_log.read_text(encoding="utf-8").splitlines()
+        if docker_log.exists()
+        else []
+    )
+    return res, docker_calls
+
+
+def test_guest_smoke_all_pass_reports_ready(tmp_path: Path) -> None:
+    res, calls = _run_guest_smoke(tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert "container:guest-smoke: PASS smoke" in res.stdout
+    assert "container:guest-smoke: proj-knowledge-base-v2 READY" in res.stdout
+    assert len(calls) == 2
+    assert "rev-parse --short HEAD" in calls[0]
+    assert calls[1].endswith("mise -C /workspace run env:smoke --timeout 120")
+    assert "--project ray-manaloto/knowledge-base-v2" in calls[1]
+
+
+def test_guest_smoke_forwards_selection_flags(tmp_path: Path) -> None:
+    res, calls = _run_guest_smoke(
+        tmp_path, harness="claude,codex", dry_run="true", timeout="30"
+    )
+    assert res.returncode == 0, res.stderr
+    assert calls[1].endswith(
+        "mise -C /workspace run env:smoke --timeout 30 --harness claude,codex --dry-run"
+    )
+
+
+def test_guest_smoke_failure_reports_not_ready(tmp_path: Path) -> None:
+    res, _calls = _run_guest_smoke(tmp_path, fail="env:smoke")
+    assert res.returncode == 1
+    assert "container:guest-smoke: FAIL smoke (exit 3)" in res.stdout
+    assert "proj-knowledge-base-v2 NOT READY (failed: smoke)" in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ({"project": "ray-manaloto/dotfiles-v2"}, "--project takes"),
+        ({"project": "someone-else/repo"}, "--project takes"),
+        ({"host": "-oProxyCommand=x"}, "--host takes"),
+        ({"harness": "claude,bogus"}, "--harness takes"),
+        ({"timeout": "0"}, "--timeout takes"),
+        ({"timeout": "1x"}, "--timeout takes"),
+    ],
+)
+def test_guest_smoke_bad_input_is_refused_before_any_call(
+    tmp_path: Path, flags: dict[str, str], message: str
+) -> None:
+    res, calls = _run_guest_smoke(tmp_path, **flags)
+    assert res.returncode == 64
+    assert message in res.stderr
+    assert calls == []
+
+
+def test_auth_codex_flow_prints_url_and_passes(tmp_path: Path) -> None:
+    res, _calls, docker_calls = _run_auth(tmp_path, flow="codex")
+    assert res.returncode == 0, res.stderr
+    assert "https://chatgpt.com/device" in res.stdout
+    assert "codex login saved" in res.stdout
+    device = next(i for i, c in enumerate(docker_calls) if "--device-auth" in c)
+    status = next(i for i, c in enumerate(docker_calls) if "codex login status" in c)
+    assert device < status
+    assert any("proj-knowledge-base-v2" in c for c in docker_calls)
+
+
+def test_auth_codex_status_miss_starts_no_flow(tmp_path: Path) -> None:
+    res, _calls, docker_calls = _run_auth(
+        tmp_path, flow="codex", status="true", codex_rc="1"
+    )
+    assert res.returncode == 1
+    assert "MISS" in res.stdout
+    assert not any("--device-auth" in c for c in docker_calls)
+
+
+def test_auth_codex_flow_fails_when_status_still_missing(tmp_path: Path) -> None:
+    res, _calls, _docker_calls = _run_auth(tmp_path, flow="codex", codex_rc="1")
+    assert res.returncode == 1
+    assert "codex login did not complete" in res.stdout
+
+
+def test_auth_zcode_flow_delegates_with_project(tmp_path: Path) -> None:
+    res, calls, _docker_calls = _run_auth(tmp_path, flow="zcode")
+    assert res.returncode == 0, res.stderr
+    assert (
+        "run env:zcode-login --project ray-manaloto/knowledge-base-v2 --target pc --host pc"
+        in calls[0]
+    )
+
+
+def test_auth_zcode_flow_forwards_status_force_no_open(tmp_path: Path) -> None:
+    res, calls, _docker_calls = _run_auth(
+        tmp_path, flow="zcode", status="true", force="true", no_open="true"
+    )
+    assert res.returncode == 0, res.stderr
+    assert "--status" in calls[0] and "--force" in calls[0] and "--no-open" in calls[0]
+
+
+def test_auth_claude_mcp_flow_logins_and_verifies(tmp_path: Path) -> None:
+    res, _calls, docker_calls = _run_auth(
+        tmp_path, flow="claude-mcp", server="plugin:coderabbit:coderabbit"
+    )
+    assert res.returncode == 0, res.stderr
+    assert any(
+        "claude mcp login plugin:coderabbit:coderabbit --no-browser" in c
+        for c in docker_calls
+    )
+    assert any("claude mcp list" in c for c in docker_calls)
+    assert "login stored" in res.stdout
+
+
+def test_auth_graphify_flow_logins_and_verifies(tmp_path: Path) -> None:
+    res, _calls, docker_calls = _run_auth(tmp_path, flow="opencode-graphify")
+    assert res.returncode == 0, res.stderr
+    assert any("opencode mcp auth graphify" in c for c in docker_calls)
+    assert "graphify login stored" in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ({"flow": "bogus"}, "--flow takes"),
+        ({"flow": "claude-mcp"}, "--server <name>"),
+        ({"flow": "claude-mcp", "server": "x; rm -rf /"}, "--server <name>"),
+        ({"flow": "codex", "server": "graphify"}, "--server applies only"),
+        (
+            {"flow": "claude-mcp", "server": "graphify", "status": "true"},
+            "--status applies",
+        ),
+        ({"flow": "codex", "project": "ray-manaloto/dotfiles-v2"}, "--project takes"),
+        ({"flow": "codex", "host": "-oProxyCommand=x"}, "--host takes"),
+    ],
+)
+def test_auth_bad_input_is_refused_before_any_call(
+    tmp_path: Path, flags: dict[str, str], message: str
+) -> None:
+    res, calls, docker_calls = _run_auth(tmp_path, **flags)
+    assert res.returncode == 64
+    assert message in res.stderr
+    assert calls == [] and docker_calls == []
+
+
+def test_zcode_login_project_status_checks_the_proj_guest(tmp_path: Path) -> None:
+    res, docker_calls = _run_zcode_login(
+        tmp_path,
+        project="ray-manaloto/knowledge-base-v2",
+        status="true",
+    )
+    assert res.returncode == 0, res.stderr
+    assert "OK" in res.stdout and "pc" in res.stdout
+    assert any(
+        "container inspect" in c and "proj-knowledge-base-v2" in c for c in docker_calls
+    )
+
+
+def test_zcode_login_project_miss_reports_missing(tmp_path: Path) -> None:
+    res, _docker_calls = _run_zcode_login(
+        tmp_path,
+        project="ray-manaloto/knowledge-base-v2",
+        status="true",
+        exec_rc="1",
+    )
+    assert res.returncode == 1
+    assert "MISS" in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        ({"project": "someone-else/repo", "status": "true"}, "--project takes"),
+        (
+            {"project": "ray-manaloto/knowledge-base-v2", "target": "mac"},
+            "pc only",
+        ),
+    ],
+)
+def test_zcode_login_bad_project_is_refused_before_any_call(
+    tmp_path: Path, flags: dict[str, str], message: str
+) -> None:
+    res, docker_calls = _run_zcode_login(tmp_path, **flags)
+    assert res.returncode == 64
+    assert message in res.stderr
+    assert docker_calls == []

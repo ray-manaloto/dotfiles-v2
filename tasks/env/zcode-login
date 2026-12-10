@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Sign ZCode in with Z.AI OAuth (persisted on per-environment volume/disk) across pc, mac, and vm"
 #USAGE flag "--target <target>" default="all" help="Environment to log in or check: pc, mac, vm, or all"
+#USAGE flag "--project <ray-manaloto/repo>" help="Project guest proj-<repo> on pc instead of the dotfiles-v2 container (implies --target pc; login persists on its proj-<repo>-zcode volume)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias (for target=pc)"
 #USAGE flag "--status" help="Check whether a ZCode OAuth login is stored without starting a login flow"
 #USAGE flag "--force" help="Force a fresh Z.AI OAuth login even if an active session is already stored"
@@ -12,8 +13,28 @@ host="${usage_host:-pc}"
 status_only="${usage_status:-false}"
 force="${usage_force:-false}"
 no_open="${usage_no_open:-false}"
+project="${usage_project:-}"
 
 name="dotfiles-v2"
+if [[ -n ${project} ]]; then
+	# A project guest exists only on pc (D39), named proj-<repo> there; mac/vm keep the default guest.
+	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+	if [[ ${project} == dotfiles-v2 ]]; then
+		name="dotfiles-v2"
+	elif [[ ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ ]]; then
+		name="proj-${project#*/}"
+	else
+		echo "env:zcode-login: --project takes ray-manaloto/<repo> (or dotfiles-v2), got '${usage_project}'" >&2
+		exit 64
+	fi
+	case "${target}" in
+	pc | all) target="pc" ;;
+	*)
+		echo "env:zcode-login: --project guests run on pc only (got --target ${target})" >&2
+		exit 64
+		;;
+	esac
+fi
 vm_name="dotfiles-v2-macos"
 fail_count=0
 active_pid=""

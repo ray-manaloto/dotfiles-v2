@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+#MISE description="Start one owner-browser login flow inside a pc project guest (codex device-auth, zcode OAuth, claude MCP, or opencode graphify) and verify the stored login"
+#USAGE flag "--project <ray-manaloto/repo>" required=#true help="Project guest proj-<repo> on pc"
+#USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux Docker SSH host alias"
+#USAGE flag "--flow <name>" required=#true help="Login flow: codex, zcode, claude-mcp, or opencode-graphify"
+#USAGE flag "--server <name>" help="MCP server for --flow claude-mcp (e.g. plugin:coderabbit:coderabbit)"
+#USAGE flag "--status" help="Report the stored login only; never starts a flow (codex and zcode flows)"
+#USAGE flag "--force" help="Forward to env:zcode-login: fresh Z.AI OAuth login even if one is stored"
+#USAGE flag "--no-open" help="Print authorization URLs without opening them in the local browser"
+# Automated guest logins ride the lease mounts (docs/secrets.md: gh, the Claude inference token, the
+# agy seed). Everything else is an owner OAuth login persisted on the guest's own volumes, and
+# credentials are never copied into a guest, so each remaining flow needs the owner's browser once
+# per guest. This task is that one human step, relayed: it starts the flow inside the guest, prints
+# (and on macOS opens) the authorization URL, and verifies the stored login when the flow ends.
+#   codex             `codex login --device-auth` polls after approval; no stdin relay needed.
+#   zcode             delegates to env:zcode-login --project (same fifo URL pattern, maintained there).
+#   claude-mcp        `claude mcp login <server> --no-browser` waits for the redirect URL on stdin:
+#                     run this task in a terminal, approve in the browser, paste the redirect URL back.
+#   opencode-graphify `opencode mcp auth graphify` runs in the guest; if its callback is a localhost
+#                     URL on pc, forward it (ssh -L) or approve through a device/code prompt if offered.
+# --status after a flow (or doctor:guest-mcp-auth for the MCP servers) is the receipt; a login that
+# only started and never finished leaves a stub and fails guest-mcp-auth.
+set -euo pipefail
+
+project="$(printf '%s' "${usage_project:?}" | tr '[:upper:]' '[:lower:]')"
+host="${usage_host:-pc}"
+flow="${usage_flow:?}"
+server="${usage_server:-}"
+status_only="${usage_status:-false}"
+force="${usage_force:-false}"
+no_open="${usage_no_open:-false}"
+
+if [[ ! ${project} =~ ^ray-manaloto/[a-z0-9][a-z0-9-]*$ || ${project} == ray-manaloto/dotfiles-v2 ]]; then
+	echo "container:auth: --project takes ray-manaloto/<repo>, got '${usage_project:?}'" >&2
+	exit 64
+fi
+if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
+	echo "container:auth: --host takes an SSH host alias" >&2
+	exit 64
+fi
+case "${flow}" in
+codex | zcode | claude-mcp | opencode-graphify) ;;
+*)
+	echo "container:auth: --flow takes codex, zcode, claude-mcp, or opencode-graphify, got '${flow}'" >&2
+	exit 64
+	;;
+esac
+if [[ ${flow} == claude-mcp ]]; then
+	if [[ -z ${server} || ! ${server} =~ ^[A-Za-z0-9][A-Za-z0-9:._-]*$ ]]; then
+		echo "container:auth: --flow claude-mcp needs --server <name> (letters, digits, :, ., _, -)" >&2
+		exit 64
+	fi
+elif [[ -n ${server} ]]; then
+	echo "container:auth: --server applies only to --flow claude-mcp" >&2
+	exit 64
+fi
+if [[ ${status_only} == true && (${flow} == claude-mcp || ${flow} == opencode-graphify) ]]; then
+	echo "container:auth: --status applies to --flow codex or zcode (MCP status: doctor:guest-mcp-auth)" >&2
+	exit 64
+fi
+
+guest="proj-${project#*/}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export DOCKER_HOST="ssh://${host}"
+
+guest_running() {
+	[[ "$(docker container inspect --format '{{.State.Running}}' "${guest}" 2>/dev/null || echo false)" == true ]]
+}
+
+in_guest() {
+	docker exec "${guest}" /bin/bash -lc "$1" </dev/null
+}
+
+open_first_url() {
+	local line="$1"
+	if [[ ${opened} -eq 0 && ${line} =~ (https://[^[:space:]]+) ]]; then
+		if [[ ${no_open} != true && "$(uname -s)" == Darwin ]] && command -v open >/dev/null 2>&1; then
+			open "${BASH_REMATCH[1]}" >/dev/null 2>&1 || true
+			printf '[%s] opened authorization URL in the browser; approve there to complete the login\n' "${flow}"
+		fi
+		opened=1
+	fi
+}
+
+codex_flow() {
+	if ! guest_running; then
+		printf 'FAIL  %s  guest is not running on %s\n' "${guest}" "${host}"
+		return 1
+	fi
+	if [[ ${status_only} == true ]]; then
+		if in_guest 'codex login status'; then
+			printf 'OK    %s  codex login stored\n' "${guest}"
+			return 0
+		fi
+		printf 'MISS  %s  no codex login stored (run with --flow codex)\n' "${guest}"
+		return 1
+	fi
+	printf 'AUTH  %s  starting codex device-auth in %s; approve at the printed URL/code...\n' "${flow}" "${guest}"
+	local tmpdir fifo line rc=0
+	tmpdir="$(mktemp -d)"
+	fifo="${tmpdir}/out.fifo"
+	mkfifo "${fifo}"
+	docker exec "${guest}" /bin/bash -lc 'codex login --device-auth </dev/null' </dev/null >"${fifo}" 2>&1 &
+	pid=$!
+	opened=0
+	while IFS= read -r line || [[ -n ${line} ]]; do
+		line="${line%$'\r'}"
+		printf '[%s] %s\n' "${flow}" "${line}"
+		open_first_url "${line}"
+	done <"${fifo}"
+	wait "${pid}" || rc=$?
+	rm -rf -- "${tmpdir}"
+	if [[ ${rc} -ne 0 ]] || ! in_guest 'codex login status >/dev/null 2>&1'; then
+		printf 'FAIL  %s  codex login did not complete (exit %d)\n' "${guest}" "${rc}"
+		return 1
+	fi
+	printf 'PASS  %s  codex login saved on the %s-codex volume\n' "${guest}" "${guest}"
+}
+
+zcode_flow() {
+	local args=(--project "${project}" --target pc --host "${host}")
+	[[ ${status_only} != true ]] || args+=(--status)
+	[[ ${force} != true ]] || args+=(--force)
+	[[ ${no_open} != true ]] || args+=(--no-open)
+	exec mise -C "${root}" run env:zcode-login "${args[@]}"
+}
+
+claude_mcp_flow() {
+	if ! guest_running; then
+		printf 'FAIL  %s  guest is not running on %s\n' "${guest}" "${host}"
+		return 1
+	fi
+	printf 'AUTH  %s  approve %s in the browser, then paste the redirect URL back at the prompt\n' "${flow}" "${server}"
+	local tty_args=(-i)
+	[[ ! -t 0 ]] || tty_args=(-it)
+	docker exec "${tty_args[@]}" "${guest}" /bin/bash -lc "claude mcp login ${server} --no-browser"
+	local mcp_list=""
+	mcp_list="$(in_guest 'claude mcp list' 2>/dev/null || true)"
+	if grep -Fq -- "${server}" <<<"${mcp_list}"; then
+		printf 'PASS  %s  %s login stored on the %s-claude volume\n' "${guest}" "${server}" "${guest}"
+		return 0
+	fi
+	printf 'FAIL  %s  %s is not connected yet (doctor:guest-mcp-auth is the receipt)\n' "${guest}" "${server}"
+	return 1
+}
+
+graphify_flow() {
+	if ! guest_running; then
+		printf 'FAIL  %s  guest is not running on %s\n' "${guest}" "${host}"
+		return 1
+	fi
+	printf 'AUTH  %s  approve graphify for opencode in %s (forward the pc callback if the URL is localhost)\n' "${flow}" "${guest}"
+	docker exec -i "${guest}" /bin/bash -lc 'opencode mcp auth graphify'
+	local mcp_list=""
+	mcp_list="$(in_guest 'opencode mcp list' 2>/dev/null || true)"
+	if grep -Fiq graphify <<<"${mcp_list}"; then
+		printf 'PASS  %s  graphify login stored for opencode\n' "${guest}"
+		return 0
+	fi
+	printf 'FAIL  %s  graphify is not listed for opencode yet\n' "${guest}"
+	return 1
+}
+
+case "${flow}" in
+codex) codex_flow ;;
+zcode) zcode_flow ;;
+claude-mcp) claude_mcp_flow ;;
+opencode-graphify) graphify_flow ;;
+esac
