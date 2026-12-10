@@ -81,6 +81,7 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
             "Harness acceptance for every project guest",
             "container:guest-smoke",
             "container:auth",
+            "hermes is explicitly guest-excluded",
         ),
     ),
     (

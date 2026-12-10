@@ -279,12 +279,12 @@ def build_command(
                 cmd += ["-s", "read-only"]
             return [*cmd, "--skip-git-repo-check", prompt]
         case EnvSmokeHarness.AGY:
+            # No --effort: agy rejects it for low-tier models (gemini-3.8-flash-low:
+            # "--effort is not supported"), and effort level is not what smoke verifies.
             cmd = [
                 binary,
                 "--model",
                 model,
-                "--effort",
-                "low",
                 "--output-format",
                 "stream-json" if skill_check else "json",
                 "--print-timeout",

@@ -210,9 +210,11 @@ Done when `container:guest-smoke` prints READY, `doctor:guest-mcp-auth` passes f
 guest's `ready:table` cells are green. Two known edges: the Claude Remote Control full login stays
 the human step in "First-run trust" above (`container:rc` prints it; `env -u CLAUDE_CODE_OAUTH_TOKEN
 ~/.local/bin/claude auth status` in the guest shows whether it already exists on the `-claude`
-volume), and `hermes` installs on the Mac host by a git method (`~/.local/share/hermes-cli.noindex`),
-so no hermes binary exists in a guest yet and `env:smoke` there reports it binary-not-found until a
-guest install exists — select `--harness claude,codex,agy,opencode,zcode` for acceptance until then.
+volume), and hermes is explicitly guest-excluded for now: it installs on the Mac host by a git method
+(`~/.local/share/hermes-cli.noindex`, `mise run hermes:install`), and no hermes binary, volume, or
+Nous login exists for a guest yet, so `env:smoke` there reports SKIP_MISSING (binary not found) — the
+`guest-harness-tasks` doctor check pins this exclusion sentence. Select
+`--harness claude,codex,agy,opencode,zcode` for acceptance until a guest install exists.
 <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 ## Shipping and landing from a container or VM (G32-0)

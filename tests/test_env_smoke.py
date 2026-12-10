@@ -693,12 +693,10 @@ def test_dry_run_sends_zero_prompts_and_fails_on_broken_probe() -> None:
         ),
         (
             EnvSmokeHarness.AGY,
-            "gemini-3.8-flash-low",
+            "gemini-4-neon-low",
             [
                 "--model",
-                "gemini-3.8-flash-low",
-                "--effort",
-                "low",
+                "gemini-4-neon-low",
                 "--output-format",
                 "json",
                 "--print-timeout",
