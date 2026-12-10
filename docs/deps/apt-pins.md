@@ -78,8 +78,10 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
   `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors, or an
-  extracted OCI mirror: its `ubuntu/<id>` tree must be reachable as both `<dir>/ubuntu`
-  and `<dir>/ubuntu-snapshot`, which `--check` reads for the snapshot view). For a
+  extracted OCI mirror: each architecture's `ubuntu/<id>` tree must be reachable as both
+  `<dir>/ubuntu` and `<dir>/ubuntu-snapshot`, which `--check` reads for the snapshot
+  view; the reader requires amd64 *and* arm64 indexes, so combine the two per-arch
+  layers). For a
   `file:` base it falls through the
   `Packages` names its `InRelease` lists (`.xz` first) to the first one the tree
   actually holds: the mirror keeps what the snapshot served (`Packages.gz`), not
@@ -198,14 +200,16 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
   after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
   `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
-  While the snapshot canary is failing (the rolling `ci-health-canary` issue
-  such as #724 is open and the newest `snapshot-canary` run on `main` failed,
-  read with `gh`), the `--max-snapshot-age` guard only warns and records the
-  exemption in the snapshot note: snapshot.ubuntu.com does not expire the pin,
-  the pin cannot move while the service is down, and the deadline is this
-  check, not the snapshot. The threshold itself does not change; a recovered
-  canary (the issue can stay open through the first healthy rounds), any other
-  conclusion, or an unreadable canary state keeps the failure (fail closed).
+  While the rolling `ci-health-canary` issue (such as #724) is open and the
+  newest completed scheduled `snapshot-canary` run on `main` concluded
+  `failure` with a failed `probe` job (read with `gh`), the
+  `--max-snapshot-age` guard only warns and records the exemption in the
+  snapshot note: snapshot.ubuntu.com does not expire the pin, the pin cannot
+  move while the service is down, and the deadline is this check, not the
+  snapshot. The threshold itself does not change. A recovered canary (the
+  issue can stay open through the first healthy rounds), a manual red-case
+  dispatch, an alert-only failure, any other conclusion, or an unreadable
+  canary state keeps the failure (fail closed).
 - **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
   (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
   and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an
