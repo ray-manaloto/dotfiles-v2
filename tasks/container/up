@@ -28,6 +28,8 @@ slug_repo="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
 # shellcheck source=tasks/lib/project-workspace.sh
 source "${root}/tasks/lib/project-workspace.sh"
+# shellcheck source=tasks/lib/apt-cache.sh
+source "${root}/tasks/lib/apt-cache.sh"
 tag="${usage_tag:-}"
 if [[ -z ${tag} ]]; then
 	tag="dotfiles-v2:dev"
@@ -79,16 +81,9 @@ resolve_ref() {
 }
 
 resolve_apt_cache_url() {
-	local pc_host
-	# The cache is optional. An unresolved SSH alias uses the normal apt repositories.
-	if ! pc_host="$(ssh -G "${host}" | awk '$1 == "hostname" && !found {print $2; found=1}')" || [[ -z ${pc_host} ]]; then
-		echo "container:up: could not resolve ${host} for optional apt cache; using upstream" >&2
-		return 0
-	fi
-	# Only a healthy cache is passed to the build.
-	if curl -fsS --noproxy '*' --max-time 2 "http://${pc_host}:3142/healthz" >/dev/null 2>&1; then
-		printf 'http://%s:3142' "${pc_host}"
-	fi
+	# The cache is optional. An unreachable one is never passed to the build
+	# (tasks/lib/apt-cache.sh probes /healthz and reports the endpoint it picks).
+	pc_apt_cache_url
 }
 
 mint_tailscale_authkey() {

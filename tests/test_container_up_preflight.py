@@ -377,6 +377,7 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
         "docker/ubuntu/apt-mirror-image.sh",
         "docker/ubuntu/guest-ports.jq",
         "docker/ubuntu/guest-ports.json",
+        "tasks/lib/apt-cache.sh",
         "tasks/lib/guest-run-flags.sh",
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",

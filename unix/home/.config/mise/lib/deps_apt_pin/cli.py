@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -354,11 +356,34 @@ def run_apt_pin(
         if max_snapshot_age is not None:
             stale = _stale_snapshot(outcome.snapshot, max_snapshot_age)
             if stale is not None:
-                outcome.errors.append(
-                    AptPinErrorEntry(
-                        code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=stale
+                message, exemptable = stale
+                canary = snapshot_canary_failure() if exemptable else None
+                if canary is None:
+                    outcome.errors.append(
+                        AptPinErrorEntry(
+                            code=AptPinErrorCode.ERR_SNAPSHOT_STALE, message=message
+                        )
                     )
-                )
+                else:
+                    # The snapshot does not expire and apt-bump cannot move it while the
+                    # service is down, so the deadline is our own check: warn, do not fail.
+                    note = (
+                        f"{message}; exempt while the snapshot canary ({canary}) is "
+                        "failing: the snapshot does not expire"
+                    )
+                    logger.warning(
+                        "apt_snapshot_age_exempt", canary=canary, detail=message
+                    )
+                    if outcome.snapshot is not None:
+                        outcome.snapshot = outcome.snapshot.model_copy(
+                            update={
+                                "note": (
+                                    f"{outcome.snapshot.note}; {note}"
+                                    if outcome.snapshot.note
+                                    else note
+                                )
+                            }
+                        )
         return _build_response(
             repo_root=resolved_root,
             base_image=base_image,
@@ -476,23 +501,185 @@ def run_apt_pin(
     )
 
 
-def _stale_snapshot(snapshot: AptPinSnapshot | None, max_days: int) -> str | None:
-    """A snapshot pin freezes Ubuntu security fixes; report a missing, unreadable or too-old one."""
+CANARY_LABEL = "ci-health-canary"
+CANARY_TITLE = "CI health: snapshot.ubuntu.com canary failing"
+CANARY_REPO = "ray-manaloto/dotfiles-v2"
+CANARY_WORKFLOW = "snapshot-canary.yml"
+CANARY_BRANCH = "main"
+# The canary runs every 15 minutes; 2 hours (8 missed rounds) means it stopped, so an old
+# verdict proves nothing about the service now.
+CANARY_MAX_AGE = timedelta(hours=2)
+
+
+def _recent(value: object, *, now: datetime | None = None) -> bool:
+    """True when an ISO-8601 timestamp is set, parseable, and at most CANARY_MAX_AGE old."""
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        return False
+    delta = (now or datetime.now(UTC)) - stamp
+    return timedelta(0) <= delta <= CANARY_MAX_AGE
+
+
+def _gh_json(gh: str, args: list[str], timeout_s: float) -> object | None:
+    """Parsed JSON of one `gh` call, or None when it cannot be read."""
+    try:
+        done = subprocess.run(
+            [gh, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout_s,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    if done.returncode != 0:
+        return None
+    try:
+        return orjson.loads(done.stdout or "null")
+    except orjson.JSONDecodeError:
+        return None
+
+
+def snapshot_canary_failure(
+    *, repo: str | None = None, timeout_s: float = 15.0
+) -> str | None:
+    """The snapshot-canary tracking issue (`#N`) only while the canary is failing, else None.
+
+    The snapshot-canary workflow keeps one rolling issue open (label and title as in
+    tasks/py/ci_snapshot_canary.py) while snapshot.ubuntu.com fails its probes, but it
+    stays open through the first healthy rounds, so an open issue alone is not proof:
+    the newest completed scheduled snapshot-canary run on the default branch is the
+    canary's live verdict, it must be at most CANARY_MAX_AGE old (the workflow runs every
+    15 minutes), and its probe jobs (not the alert job, which can fail on an issue update)
+    decide. Manual red-case dispatches are excluded by `--event schedule`. Exempt only on
+    a recent failed probe; a recovered canary, a stopped one, any other conclusion, or an
+    unreadable state (no gh, no auth, no network) is None, so the age guard stays strict.
+    """
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    target = repo or os.environ.get("GITHUB_REPOSITORY") or CANARY_REPO
+    issues = _gh_json(
+        gh,
+        [
+            "issue",
+            "list",
+            "--repo",
+            target,
+            "--label",
+            CANARY_LABEL,
+            "--state",
+            "open",
+            "--json",
+            "number,title",
+            "--limit",
+            "10",
+        ],
+        timeout_s,
+    )
+    ref = None
+    for issue in issues if isinstance(issues, list) else []:
+        if not isinstance(issue, dict):
+            continue
+        number = issue.get("number")
+        if str(issue.get("title", "")).startswith(CANARY_TITLE) and isinstance(
+            number, int
+        ):
+            ref = f"#{number}"
+            break
+    if ref is None:
+        return None
+    runs = _gh_json(
+        gh,
+        [
+            "run",
+            "list",
+            "--repo",
+            target,
+            "--workflow",
+            CANARY_WORKFLOW,
+            "--event",
+            "schedule",
+            "--branch",
+            CANARY_BRANCH,
+            "--limit",
+            "5",
+            "--json",
+            "databaseId,status,conclusion,updatedAt",
+        ],
+        timeout_s,
+    )
+    newest = None
+    for run in runs if isinstance(runs, list) else []:
+        if (
+            isinstance(run, dict)
+            and run.get("status") == "completed"
+            and run.get("conclusion")
+        ):
+            newest = run
+            break
+    if newest is None or newest["conclusion"] != "failure":
+        return None  # no verdict yet, recovered, or another conclusion: no exemption
+    if not _recent(newest.get("updatedAt")):
+        return None  # the canary stopped running: its old failure proves nothing now
+    view = _gh_json(
+        gh,
+        [
+            "run",
+            "view",
+            str(newest.get("databaseId")),
+            "--repo",
+            target,
+            "--json",
+            "jobs",
+        ],
+        timeout_s,
+    )
+    jobs = view.get("jobs") if isinstance(view, dict) else None
+    probes = {
+        str(job.get("conclusion"))
+        for job in (jobs if isinstance(jobs, list) else [])
+        if isinstance(job, dict) and str(job.get("name", "")).startswith("probe ")
+    }
+    if probes == {"success"}:
+        return None  # only the alert job failed: the service was reachable
+    return ref if "failure" in probes else None
+
+
+def _stale_snapshot(
+    snapshot: AptPinSnapshot | None, max_days: int
+) -> tuple[str, bool] | None:
+    """A snapshot pin problem, and whether a failing snapshot canary can exempt it.
+
+    A snapshot pin freezes Ubuntu security fixes, so an old one is an error; but while
+    snapshot.ubuntu.com itself is failing, the pin cannot move and the snapshot does not
+    expire, so only the age message is exemptable (a missing or malformed pin never is).
+    """
     if snapshot is None or snapshot.current is None:
-        return "APT::Snapshot is missing or unreadable, so its age cannot be judged"
+        return (
+            "APT::Snapshot is missing or unreadable, so its age cannot be judged",
+            False,
+        )
     try:
         stamp = datetime.strptime(snapshot.current, "%Y%m%dT%H%M%SZ").replace(
             tzinfo=UTC
         )
     except ValueError:
-        return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp"
+        return f"APT::Snapshot {snapshot.current} is not a valid UTC stamp", False
     elapsed = datetime.now(UTC) - stamp
     age = f"{elapsed.days} days {elapsed.seconds // 3600} hours"
     if elapsed <= timedelta(days=max_days):
         return None
     return (
         f"APT::Snapshot {snapshot.current} is {age} old (> {max_days}); "
-        "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it"
+        "Ubuntu security fixes are frozen until `mise run deps:apt-pin` moves it",
+        True,
     )
 
 
