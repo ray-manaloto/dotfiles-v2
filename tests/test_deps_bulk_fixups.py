@@ -557,6 +557,20 @@ def test_hk_fixup_updates_builtins_import_and_returns_lockstep_requirement(
     assert "knowledge-base-v2 hk-pin-match" in notes[0]
 
 
+def test_hk_fixup_leaves_hk_scheme_import_and_returns_lockstep_requirement(
+    tmp_path: Path,
+) -> None:
+    _registry(tmp_path)
+    path = tmp_path / "hk.pkl"
+    original = 'import "hk:/Builtins.pkl"\n'
+    path.write_text(original, encoding="utf-8")
+    notes = deps_bulk_fixups.apply(
+        tmp_path, {"name": "hk", "old": "2.16.0", "new": "2.17.0"}
+    )
+    assert path.read_text(encoding="utf-8") == original
+    assert "knowledge-base-v2 hk-pin-match" in notes[0]
+
+
 def test_unknown_dependency_has_no_fixup(tmp_path: Path) -> None:
     _registry(tmp_path)
     assert deps_bulk_fixups.apply(tmp_path, {"name": "unrelated-tool"}) == []

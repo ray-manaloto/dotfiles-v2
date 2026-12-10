@@ -201,8 +201,9 @@ def test_hk_pkl_import_version_drift_is_rejected(
     mod = load_module("doctor_checks")
     text = (ROOT / "hk.pkl").read_text()
     drifted = text.replace(
-        f"v{mod.GATE_INERT_BASELINE_HK}/hk@{mod.GATE_INERT_BASELINE_HK}",
-        "v99.0.0/hk@99.0.0",
+        'import "hk:/Builtins.pkl"',
+        'import "hk:/Builtins.pkl"\n'
+        'import "package://github.com/jdx/hk/releases/download/v99.0.0/hk@99.0.0#/Builtins.pkl"',
         1,
     )
     assert drifted != text
@@ -213,7 +214,7 @@ def test_hk_pkl_import_version_drift_is_rejected(
             (repo / entry.name).symlink_to(entry)
     (repo / "hk.pkl").write_text(drifted)
     errors, _ = mod.check_ship_protocol(repo)
-    assert any("hk package import is 99.0.0" in e for e in errors), errors
+    assert any("hk import is 99.0.0 and hk:/Builtins.pkl" in e for e in errors), errors
 
 
 def _block(text: str, step: str) -> tuple[int, int]:

@@ -455,11 +455,16 @@ def _apply_lockstep_note(
     new = str(row.get("new") or "")
     if not old or not new:
         raise RuntimeError("hk lockstep fixup requires old and new versions")
+    rewritten = False
     for target in files:
         relative_path = str(target["path"])
         path = _repo_file(repo_root, relative_path)
-        pattern = re.compile(str(target["pattern"]))
         content = path.read_text(encoding="utf-8")
+        # `hk:/Builtins.pkl` is served by the running hk, so the import carries no version
+        # to rewrite; the [tools].hk pin and GATE_INERT_BASELINE_HK move together instead.
+        if re.search(r'^import\s+"hk:/Builtins\.pkl"$', content, re.MULTILINE):
+            continue
+        pattern = re.compile(str(target["pattern"]))
         matches = list(pattern.finditer(content))
         if len(matches) != 1:
             raise RuntimeError(f"Expected one hk Builtins import in {relative_path}")
@@ -476,6 +481,11 @@ def _apply_lockstep_note(
             content,
         )
         _write_text(repo_root, relative_path, updated, on_write)
+        rewritten = True
+    if not rewritten:
+        return [
+            f"hk.pkl imports hk:/Builtins.pkl; bumped hk to {new} and coordinate knowledge-base-v2 hk-pin-match and its baseline."
+        ]
     return [
         f"Updated the Builtins import and coordinate hk {new} with knowledge-base-v2 hk-pin-match and its baseline."
     ]

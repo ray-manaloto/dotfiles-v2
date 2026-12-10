@@ -49,27 +49,27 @@ url = "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.0/ag
 url_api = "https://api.github.com/repos/vercel-labs/agent-browser/releases/assets/793079824"
 
 [[tools."aqua:anthropics/anthropic-cli"]]
-version = "2.17.0"
+version = "2.18.0"
 backend = "aqua:anthropics/anthropic-cli"
-specifiers = ["2.17.0"]
+specifiers = ["2.18.0"]
 
 [tools."aqua:anthropics/anthropic-cli"."platforms.linux-arm64"]
-checksum = "sha256:46af4d66cb2b9aaef32b23c17e393b6f85a8edb5d2590a08990e3cc384179116"
+checksum = "sha256:dcdbea77ed2406d87e38ecd0be5255e004b21243e1c5af29a7b8991d1aa7d3c6"
 checksum_source = "mise-versions"
-url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.17.0/ant_2.17.0_linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/846970473"
+url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.18.0/ant_2.18.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/856889514"
 
 [tools."aqua:anthropics/anthropic-cli"."platforms.linux-x64"]
-checksum = "sha256:10565b159bdca83e9d663faa1e4589255f311cfaf9afa2a4a98dd16c36d52e34"
+checksum = "sha256:2d09f9aceb5a223c853c66cb09497a83f3c3c77190d70bf33fa480362fe116c7"
 checksum_source = "mise-versions"
-url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.17.0/ant_2.17.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/846970518"
+url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.18.0/ant_2.18.0_linux_amd64.tar.gz"
+url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/856889516"
 
 [tools."aqua:anthropics/anthropic-cli"."platforms.macos-arm64"]
-checksum = "sha256:dcfdd72c299805df01365d1e19010722a48039370ff3c2f333026f9f98282a3c"
+checksum = "sha256:8a7edb3e4940b6a1846e2e042572d18b5201a3a1128d1dd09b989094d126988a"
 checksum_source = "mise-versions"
-url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.17.0/ant_2.17.0_macos_arm64.zip"
-url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/846970633"
+url = "https://github.com/anthropics/anthropic-cli/releases/download/v2.18.0/ant_2.18.0_macos_arm64.zip"
+url_api = "https://api.github.com/repos/anthropics/anthropic-cli/releases/assets/856889620"
 
 [[tools."aqua:docker/buildx"]]
 version = "0.39.1"
@@ -429,10 +429,10 @@ url_api = "https://api.github.com/repos/sharkdp/fd/releases/assets/719971048"
 provenance = "github-attestations"
 
 [[tools.firebase]]
-version = "15.38.1"
-aube = { path = "locks/firebase/15.38.1", digest = "sha256:5616e443447ca798be9dd5a22e9e4021f05b127b70bdb9b9f93712334221ffc4" }
+version = "15.39.0"
+aube = { path = "locks/firebase/15.39.0", digest = "sha256:20963f644e292396a2c5adfe9b8fb00b934bbedc0ce229ffe86243010db3b1b2" }
 backend = "npm:firebase-tools"
-specifiers = ["15.38.1"]
+specifiers = ["15.39.0"]
 
 [[tools.fnox]]
 version = "1.52.0"
@@ -567,45 +567,45 @@ url = "https://github.com/0xMassi/webclaw/releases/download/v0.7.7/webclaw-v0.7.
 url_api = "https://api.github.com/repos/0xMassi/webclaw/releases/assets/850449062"
 
 [[tools."github:DeusData/codebase-memory-mcp"]]
-version = "0.12.1"
+version = "0.13.0"
 backend = "github:DeusData/codebase-memory-mcp"
-specifiers = ["0.12.1"]
+specifiers = ["0.13.0"]
 
 [tools."github:DeusData/codebase-memory-mcp".options]
 asset_pattern = "codebase-memory-mcp-linux-arm64-portable.tar.gz"
 
 [tools."github:DeusData/codebase-memory-mcp"."platforms.linux-arm64"]
-checksum = "sha256:ed0f1f548cd79b121c401c2e9f7841c189a001af26d3768368088c24f6a53533"
-url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.12.1/codebase-memory-mcp-linux-arm64-portable.tar.gz"
-url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/648934891"
+checksum = "sha256:499af48ba7988bb32c5a416bb7eadf1d199224fa9f0f05133d83bb6da300e558"
+url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.13.0/codebase-memory-mcp-linux-arm64-portable.tar.gz"
+url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/857078957"
 provenance = "github-attestations"
 
 [[tools."github:DeusData/codebase-memory-mcp"]]
-version = "0.12.1"
+version = "0.13.0"
 backend = "github:DeusData/codebase-memory-mcp"
-specifiers = ["0.12.1"]
+specifiers = ["0.13.0"]
 
 [tools."github:DeusData/codebase-memory-mcp".options]
 asset_pattern = "codebase-memory-mcp-linux-amd64-portable.tar.gz"
 
 [tools."github:DeusData/codebase-memory-mcp"."platforms.linux-x64"]
-checksum = "sha256:8c3d0341064301e78ecc84cf7348d4e2c6562a0f57448243ea560aaa34de36c1"
-url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.12.1/codebase-memory-mcp-linux-amd64-portable.tar.gz"
-url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/648934878"
+checksum = "sha256:1d5faa15a19db9237fc5ccba5820f9c8c097b9e5001e28e99df7af98614c7681"
+url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.13.0/codebase-memory-mcp-linux-amd64-portable.tar.gz"
+url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/857078930"
 provenance = "github-attestations"
 
 [[tools."github:DeusData/codebase-memory-mcp"]]
-version = "0.12.1"
+version = "0.13.0"
 backend = "github:DeusData/codebase-memory-mcp"
-specifiers = ["0.12.1"]
+specifiers = ["0.13.0"]
 
 [tools."github:DeusData/codebase-memory-mcp".options]
 asset_pattern = "codebase-memory-mcp-darwin-arm64.tar.gz"
 
 [tools."github:DeusData/codebase-memory-mcp"."platforms.macos-arm64"]
-checksum = "sha256:9bfcbe38414b47969a3e1d1c1999f5357409387c86fa3d24221b5458267660d2"
-url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.12.1/codebase-memory-mcp-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/648934881"
+checksum = "sha256:c4ec889c02b6d002173090ac12edd4e4070186b09375650bdf42336be63093ba"
+url = "https://github.com/DeusData/codebase-memory-mcp/releases/download/v0.13.0/codebase-memory-mcp-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/DeusData/codebase-memory-mcp/releases/assets/857078948"
 provenance = "github-attestations"
 
 [[tools."github:Dicklesworthstone/destructive_command_guard"]]
@@ -932,25 +932,25 @@ url_api = "https://api.github.com/repos/hadolint/hadolint/releases/assets/845529
 provenance = "github-attestations"
 
 [[tools.hk]]
-version = "2.15.0"
+version = "2.16.0"
 backend = "packslip:github.com/jdx/hk"
-specifiers = ["2.15.0"]
+specifiers = ["2.16.0"]
 
 [tools.hk."platforms.linux-arm64"]
-checksum = "sha256:5f438dbaee53997ae8caa388efb01f1e45ff41325672d4b9f5a061dfb8d4ed7b"
-url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-aarch64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:9085cf9a8eaaf9b29044490c61f496042fda8d154520c738e169d98b1f04bdd1"
+url = "https://github.com/jdx/hk/releases/download/v2.16.0/hk-aarch64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
 [tools.hk."platforms.linux-x64"]
-checksum = "sha256:9fb1a9b2466442cce5b3c57db3550a4a248c0566f2ba7ca4a31aa39fb23e1f08"
-url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-x86_64-unknown-linux-gnu.tar.gz"
+checksum = "sha256:d6c0cc24138dadf16ac63f815316db3a7d596868f49b6ac11cde2f7c9add1a33"
+url = "https://github.com/jdx/hk/releases/download/v2.16.0/hk-x86_64-unknown-linux-gnu.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
 [tools.hk."platforms.macos-arm64"]
-checksum = "sha256:129615f1d6eaa9d181e0cd34f792b4993aa381523f7187096cc51d757d883e5e"
-url = "https://github.com/jdx/hk/releases/download/v2.15.0/hk-aarch64-apple-darwin.tar.gz"
+checksum = "sha256:490bf2fe9746f50843066825d7b3e0d0cd66b7d9f84d3bcba74fb3d66e271aaf"
+url = "https://github.com/jdx/hk/releases/download/v2.16.0/hk-aarch64-apple-darwin.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 repository_ids = { repository = "922514152" }
 
@@ -1156,10 +1156,10 @@ backend = "npm:@opencode/browse"
 specifiers = ["0.4.0"]
 
 [[tools."npm:@vercel/board"]]
-version = "0.71.2"
-aube = { path = "locks/npm-vercel-board/0.71.2", digest = "sha256:db3a1a5d82f67e94de85bb01b57b16fe562b916e7223435939c610f82bdb7785" }
+version = "0.73.0"
+aube = { path = "locks/npm-vercel-board/0.73.0", digest = "sha256:9c8599aa02440a1a636528de034e192da808beb5b17c479112feead583699abe" }
 backend = "npm:@vercel/board"
-specifiers = ["0.71.2"]
+specifiers = ["0.73.0"]
 
 [[tools."npm:apify-cli"]]
 version = "1.14.0"
@@ -1192,10 +1192,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.25.2"
-aube = { path = "locks/npm-renovate/45.25.2~aa673d8d", digest = "sha256:17fc42cbfe4eb57105b4e405f6585dec597d516bdcb0b108d6f6eb9190f2d164" }
+version = "45.25.3"
+aube = { path = "locks/npm-renovate/45.25.3~aa673d8d", digest = "sha256:a5cb59d7140e3c1f06cddb3828f0df451edb4e6b86510c86f7640a218ca2e0cf" }
 backend = "npm:renovate"
-specifiers = ["45.25.2"]
+specifiers = ["45.25.3"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
@@ -1483,27 +1483,27 @@ url = "https://github.com/astral-sh/python-build-standalone/releases/download/20
 provenance = "github-attestations"
 
 [[tools.rclone]]
-version = "1.76.0"
+version = "1.76.1"
 backend = "aqua:rclone/rclone"
-specifiers = ["1.76.0"]
+specifiers = ["1.76.1"]
 
 [tools.rclone."platforms.linux-arm64"]
-checksum = "sha256:ee169016675e23a69d77240565133ff7dbc9b33d16fa8f7053d4af39f1eaeb78"
+checksum = "sha256:3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698"
 checksum_source = "mise-versions"
-url = "https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-linux-arm64.zip"
-url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/717754279"
+url = "https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-arm64.zip"
+url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/857074334"
 
 [tools.rclone."platforms.linux-x64"]
-checksum = "sha256:b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7"
+checksum = "sha256:76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31"
 checksum_source = "mise-versions"
-url = "https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-linux-amd64.zip"
-url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/717751926"
+url = "https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip"
+url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/857070882"
 
 [tools.rclone."platforms.macos-arm64"]
-checksum = "sha256:e72dc90b70f4947a7b72b61bde4a4fbba5777b2874fb448951ffdde67ebd0ab7"
+checksum = "sha256:f8a11796fca19cf93e8f2ea9975c63ce976b48975af3f3ccf734441479eac292"
 checksum_source = "mise-versions"
-url = "https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-osx-arm64.zip"
-url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/717771561"
+url = "https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-osx-arm64.zip"
+url_api = "https://api.github.com/repos/rclone/rclone/releases/assets/857099121"
 
 [[tools.ripgrep]]
 version = "16.0.0"
@@ -1690,15 +1690,15 @@ url_api = "https://api.github.com/repos/anchore/syft/releases/assets/756262237"
 provenance = "cosign"
 
 [[tools.tart]]
-version = "2.42.0"
+version = "2.43.0"
 backend = "aqua:openai/tart"
-specifiers = ["2.42.0"]
+specifiers = ["2.43.0"]
 
 [tools.tart."platforms.macos-arm64"]
-checksum = "sha256:a95dda214b5f676298430d665a8174992e6b300dd20c653385b60481ae819ddf"
+checksum = "sha256:5816bc7d7c292bea1255a0f6a394d3765b07fe776ed899cf8e8de4459a2c1411"
 checksum_source = "mise-versions"
-url = "https://github.com/openai/tart/releases/download/2.42.0/tart.tar.gz"
-url_api = "https://api.github.com/repos/openai/tart/releases/assets/760300640"
+url = "https://github.com/openai/tart/releases/download/2.43.0/tart.tar.gz"
+url_api = "https://api.github.com/repos/openai/tart/releases/assets/857867308"
 
 [[tools.tombi]]
 version = "1.12.0"
