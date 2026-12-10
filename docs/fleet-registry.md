@@ -22,7 +22,8 @@ name, the shielding one wins. A declared container counts as present for drift w
 running or stopped.
 
 Fixed members of a stack are declared by exact name (each pc-hub container and volume, and the
-seven `dotfiles-v2-*` data volumes per host), so a missing one shows as drift. A declaration with
+seven `dotfiles-v2-*` data volumes per host), so a missing one shows as drift. The stack itself is
+built from `ray-manaloto/pc-hub`; the registry only describes what should exist on the hosts. A declaration with
 `"optional": true` (the pc hub's telemetry-profile containers and images) is never reported
 missing, because the hub's default mode runs without it, but it still shields from reclaim. Globs are for families whose membership varies (`pc-x86-*`, `gha-*`).
 

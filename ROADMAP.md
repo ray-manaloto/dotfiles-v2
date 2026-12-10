@@ -304,7 +304,7 @@
   - [ ] `stacked-pr-shipping`: stacked bases through `pr:ship` and `pr:finish`
     (after `shipkit-resolve`; both edit the PR tasks).
   - [ ] `test-diet`: drop unit tests that only re-prove a doctor or `hk` check
-    (keep the pc-hub OTel fixtures).
+    (the pc-hub OTel fixtures now live in `ray-manaloto/pc-hub`).
   - [ ] `pc-systemd-units`: `pc:apply-system` applies allowlisted systemd units.
   - [ ] `decisions-check-hardening`: validate decisions-log rows (after `#314`).
   - [ ] Decision rows in `#314`: at most 3 concurrent task agents; pc runner

@@ -65,7 +65,6 @@ including parametrized cases, at the timing-run base commit above.
 | `tests/test_plan_audit.py` | 14 | 2 | keep | `pwf:landed-audit` buckets, newest-PR/date/ambiguity guards, `--apply` touches merged-open only (stub PWF scripts, so it runs without planning-with-files), doctor `landed-plan-open-phases` warn/skip, failed-archive retry, level-3 `Carried forward:` parse |
 | `tests/test_pr_land_plan_close.py` | 8 | 2 | keep | fail-closed helper cases only (invalid PLAN_ID, no phases, symlinked progress/planning dir) with a dummy writer dir; the installed-writer contract, idempotence, carried-forward and stale-attestation repair are doctor `pwf-plan-close` |
 | `tests/test_pr_land.py` | 18 | 1.43 | keep | includes the `land-post` / `land-dotfiles` re-apply and fail-closed cases (fake `mise` shim, scratch HOME, real shipkit with a `gh` stub) |
-| `tests/test_pc_hub.py` | 25 | 1.24 | migrate | done: `pc-hub-config`; migrate: `pc-hub-config`, new `stdlib-only` |
 | `tests/test_host_staging_prune.py` | 6 | 1.23 | keep | |
 | `tests/test_env_inventory.py` | 10 | 1.22 | keep | |
 | `tests/test_pc_host.py` | 17 | 1.05 | migrate | `config-hygiene` (`config.pc.toml` content), new `pin-parity`, `reviewer-plugins` |
@@ -145,11 +144,6 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_env_stats_and_ui::test_bottom_locked_and_env_top_targets` (lines 41-58 only) | 0.53 | `bottom` pin, banned monitoring tools, `mise.lock` mode and platforms | migrate | lock mode and platforms are already covered by `mise-lock-integrity`. Add a banned-tools list to `config-hygiene`. Drop the version pin assert, since the lock already pins it |
 | `test_env_stats_and_ui::test_herdr_env_stats_mod_and_sync_tasks` (`mod.json` assertions) and `test_herdr_env_stats_mod_passes_herdr_check` | 1.67 | `mod.json` fields and `herdr-app check` on the committed mod | migrate | new `herdr-mods` (see finding 4 for where it runs) |
 | `test_api_runner::test_task_wrapper_routes_through_scoped_fnox_profile` (fnox half) | 0.00 | `fnox/api-credit.toml` has strict egress to `api.anthropic.com` | migrate | `config-hygiene` (its hk glob already includes `unix/home/.config/fnox/*.toml`) |
-| `test_pc_hub::test_validate_pc_hub_repo_passes_on_real_repo` | 0.00 | the real hub stack validates | done | doctor `pc-hub-config` (`hub:doctor --offline`) |
-| `test_pc_hub::test_pc_hub_cli_validate_and_build_status` (lines 297-301 only) | 0.02 † | `validate --repo REPO_ROOT` is ok (calls the same `validate_pc_hub_repo`) | done | doctor `pc-hub-config` |
-| `test_pc_hub::test_hub_tasks_dry_run_and_container_refusal` (`hub:doctor` part only) | 0.48 | `hub:doctor --offline --json` reports ok on the real repo | done | doctor `pc-hub-config` |
-| `test_pc_hub::test_agentsview_vector_recipe_is_complete` | 0.00 | `agentsview/semantic-search.toml` content | migrate | `pc-hub-config` (extend `validate_pc_hub_repo`) |
-| `test_pc_hub::test_remote_py_is_stdlib_only` | 0.01 | `unix/home/.config/mise/lib/pc_hub/remote.py` imports only the stdlib | migrate | new `stdlib-only` (also covers `unix/home/.gemini/config/hooks/*.py`, which AGENTS.md requires to be stdlib-only and nothing checks today) |
 | `test_pc_host::test_pc_overlay_and_zsh` (lines 77-92 only) | 0.44 † | committed `config.pc.toml`: `#:schema` first line, `settings.upgrade`, no `[env]`, and the `[dotfiles]` fnox entries | migrate | `config-hygiene` (its glob already covers `config*.toml`) |
 | `test_pc_host::test_omarchy_channel_pin_matches_up_and_doctor` | 0.00 | `pc:up` and `pc:doctor` use the same Omarchy channel | migrate | new `pin-parity` |
 | `test_pc_host::test_pc_reviewer_plugins_match_manifest` | 0.00 | the plugin list inlined in pc stack-doctor matches `reviewer-plugins.json` | migrate | `reviewer-plugins` repo scope (hk `reviewer-plugins-declared`) |
@@ -158,7 +152,7 @@ come from a separate serial rerun of the single test, not from the run above.
 | `test_remote_ssh_lint::test_repo_tasks_are_clean` | 0.06 | lint over `tasks/hub` and `tasks/pc` | migrate | hk `remote-ssh-lint` is now in `hooks["pre-push"]` (pushed-range files only). It still runs over the pushed range only, so this test remains the whole-tree run at push time |
 | `test_metadata_gate_lint::test_repo_workflows_and_review_code_are_clean` | 0.03 | lint over `.github/openai-review/*.py` and workflows | migrate | hk `metadata-gate-lint` is now in `hooks["pre-push"]` (pushed-range files only). The test also lints `.github/openai-review/test_*.py`, which the hk step excludes |
 | `test_py39_compat::test_real_targets_pass_and_globs_match_ruff_override` | 0.07 | the real targets pass, and the hk glob equals ruff `per-file-target-version` | migrate | hk `py39-compat` is now in `hooks["pre-push"]` (pushed-range files only) for the real-targets part. Teach `tasks/py/py39_compat.py` to compare its globs with `pyproject.toml` |
-| `test_py39_compat::test_pc_ollama_pin_matches_hub_up` | 0.00 | `config.pc.toml`, `mise.pc.lock` and `hub:up` agree on the ollama version | migrate | new `pin-parity` |
+| `test_py39_compat::test_pc_ollama_pin_matches_pc_lock` | 0.00 | `config.pc.toml` and `mise.pc.lock` agree on the ollama version (the hub-side pins moved to `ray-manaloto/pc-hub`) | migrate | new `pin-parity` |
 
 ## Findings
 
@@ -202,7 +196,7 @@ come from a separate serial rerun of the single test, not from the run above.
    | `pin-parity` | ollama, Omarchy channel, other cross-file pins | `tasks/py/doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step whose glob covers the pinned files |
    | `doctor-config` | `[doctor.checks]` wiring (`host_check.sh` wrapping, `depends`) and the gh-doctor pre-push block | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on `mise.toml` and `unix/home/.config/mise/config.toml` |
    | `guest-path-order` | shim-first PATH in Dockerfile, container env, VM env and `env:doctor` | `doctor_checks.py` subcommand, called from `[doctor.checks]` and from an hk step on those four files |
-   | `stdlib-only` | `unix/home/.config/mise/lib/pc_hub/remote.py` and `unix/home/.gemini/config/hooks/*.py` | hk step only (a file lint like `py39-compat`), and it must also be listed in `hooks["pre-push"]` |
+   | `stdlib-only` | `unix/home/.gemini/config/hooks/*.py` | hk step only (a file lint like `py39-compat`), and it must also be listed in `hooks["pre-push"]` |
    | `herdr-mods` | `mod.json` fields and `herdr-app check` on the committed mod | `doctor_checks.py` subcommand, `[doctor.checks]` only. The `mod.json` part runs everywhere. The `herdr-app check` part skips unless the host is macOS and `herdr-app` is on PATH, as `check_herdr_app_bundle` does. `[doctor.checks]` entries in `mise.toml` use only `description`, `run`, `hint`, `depends` and `timeout`, so the check skips inside the code, not through an OS key |
    | `deps-audit-offline` | `deps:audit --offline` exits 0 on the real repo | `[doctor.checks]` only, `run = "mise run deps:audit --offline"`. AGENTS.md requires `#USAGE` file tasks in `[doctor.checks]` to be called through `mise ... run` |
 

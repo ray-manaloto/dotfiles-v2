@@ -123,9 +123,9 @@ that require owner review.
   never automerge. `lockFileMaintenance` age is `null` in the preset.
 - `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
   runs the long embedding build, so a new release waits for the owner's go-ahead.
-- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`,
-  `tasks/hub/up` (`ollama_ver`) and `lib/pc_hub/config.py` (`OLLAMA_VERSION`), and
-  Renovate bumps only the first, so bump the other two on its branch.
+- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`
+  and `mise.pc.lock`. The pc Hub installer and service constants moved to
+  `ray-manaloto/pc-hub`, so dotfiles no longer carries the other two pins.
 - mise `pypi:*` tools get their own PR and never automerge while
   [renovatebot/renovate#47884](https://github.com/renovatebot/renovate/pull/47884) is
   open: Renovate runs `mise lock` without `uv`, so mise skips the tool's uv dependency
