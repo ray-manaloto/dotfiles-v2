@@ -31,7 +31,7 @@ case "$*" in
 	printf 'http://127.0.0.1:1\\n'
 	;;
 "api get /api/session/active")
-	if [[ ${ACTIVE_HANG:-0} == 1 ]]; then exec sleep 30; fi
+	if [[ ${ACTIVE_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/active_stub_pid"; exec sleep 30; fi
 	if [[ ${SERVER_DOWN:-0} == 1 && ! -f ${FIXTURE}/restarted ]]; then touch "${FIXTURE}/autostarted"; fi
 	if [[ ${SERVER_DOWN:-0} == 1 || ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
 	if [[ ${ACTIVE_GARBAGE:-0} == 1 ]]; then printf 'not json\\n'; exit 0; fi
@@ -1169,3 +1169,51 @@ def test_restart_timeout_spares_detached_grandchild(tmp_path, monkeypatch):
         if gc_pid is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(gc_pid, signal.SIGKILL)
+
+
+def test_group_interrupt_kills_subshell_probe(tmp_path, monkeypatch):
+    # Stage 1 round 18 F24: drain/info probes run inside $(...)
+    # subshells, which reset caught traps; on a group SIGINT (Ctrl-C)
+    # the subshell dies and its backgrounded probe (SIGINT ignored,
+    # deadline loop gone) would be orphaned unbounded. The bounded
+    # child pid is published to a file so the main shell's handler
+    # can kill the probe's tree even after reparenting.
+    _home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        active_hang=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="30",
+    )
+    env = os.environ.copy()
+    env.update({"usage_restart": "true", "usage_yes": "true"})
+    proc = subprocess.Popen(
+        ["bash", str(TASK)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    stub_pid = None
+    try:
+        pid_file = tmp_path / "fixture" / "active_stub_pid"
+        deadline = time.monotonic() + 10
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "active stub never started"
+            if proc.poll() is not None:
+                raise AssertionError(f"task exited early rc={proc.returncode}")
+            time.sleep(0.05)
+        stub_pid = int(pid_file.read_text().strip())
+        os.killpg(proc.pid, signal.SIGINT)
+        _out, err = proc.communicate(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        if stub_pid is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(stub_pid, signal.SIGKILL)
+    assert proc.returncode == 130, err
+    with pytest.raises(ProcessLookupError):
+        os.kill(stub_pid, 0)
