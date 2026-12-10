@@ -1,8 +1,9 @@
 // Thin OpenCode TUI plugin: registration, keybinds, and dialog rendering only.
-// All picker logic lives in the standalone @ray-manaloto/opencode-picker package
-// (packages/opencode-picker in this checkout; deployed here via dotfiles
-// symlinks, so the relative import resolves through the symlink realpath).
-// Extraction: publish the package and replace this import with the bare specifier.
+// All picker logic lives in the standalone @ray-manaloto/opencode-picker package,
+// extracted to ray-manaloto/opencode-utils (packages/opencode-picker). Deployed
+// here via dotfiles symlinks, so the relative import resolves through the
+// symlink realpath into the sibling opencode-utils checkout.
+// Once the package is published, replace this path import with the bare specifier.
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -27,7 +28,7 @@ import {
   type Provider,
   type Row,
   type RowComparator,
-} from "../../../../../../packages/opencode-picker/src/index.ts";
+} from "../../../../../../../opencode-utils/packages/opencode-picker/src/index.ts";
 
 type DialogOption = {
   readonly title: string;

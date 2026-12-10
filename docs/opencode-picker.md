@@ -2,20 +2,21 @@
 
 A general palette for OpenCode (models, sessions, files, and commands),
 built on the standalone
-[`@ray-manaloto/opencode-picker`](../packages/opencode-picker/README.md)
+[`@ray-manaloto/opencode-picker`](https://github.com/ray-manaloto/opencode-utils/tree/main/packages/opencode-picker)
 package. This repo carries only the thin TUI renderer; all picker logic
 (matcher, rankers, providers, reducer, keymap catalog, recents) lives in the
 package, which has zero dotfiles-specific imports.
 
-Extraction to `ray-manaloto/opencode-picker` is mechanical: copy
-`packages/opencode-picker` to a new repo, keep the thin plugin here, and
-point its import at the published package. No new repo is created by this
-change; the owner decides the name and visibility at extraction time.
+The package was extracted from this repo to `ray-manaloto/opencode-utils`
+(`packages/opencode-picker`, verified byte-identical). Until it is published
+to npm, the plugin imports it by path from the sibling `opencode-utils`
+checkout; once published, that import becomes the bare specifier
+`@ray-manaloto/opencode-picker`.
 
 ## Architecture
 
 ```text
-headless core (packages/opencode-picker/src/)
+headless core (opencode-utils packages/opencode-picker/src/)
   types · config · matcher (fuzzysort adapter)
   rankers (model/session/file/command) · sections · reducer · keymap · recents
         ▲                                   │
@@ -24,7 +25,8 @@ providers (models, sessions, files)         ▼
                          keymap.layer registration · dialog.select · search · focus-restore
 ```
 
-- **Headless core** — pure TypeScript in `packages/opencode-picker/src/`:
+- **Headless core** — pure TypeScript in `opencode-utils`
+  `packages/opencode-picker/src/`:
   provider interface (`items(query)`), `Matcher` adapter (fuzzysort 4.0.2
   default, subsequence fallback), domain rankers, sections
   (Suggested/Favorites/Recent/Free/provider), the list reducer, the keymap
@@ -55,7 +57,7 @@ providers (models, sessions, files)         ▼
 Navigation inside the dialog follows the built-in DialogSelect defaults:
 `up`/`ctrl+p`, `down`/`ctrl+n`, page up/down, home/end, `return` to confirm,
 `esc` to cancel. The full catalog (including navigation entries) is
-`DEFAULT_KEYMAP` in `packages/opencode-picker/src/keymap.ts`; opener
+`DEFAULT_KEYMAP` in the package's `src/keymap.ts` (opencode-utils); opener
 commands are also `palette: true`, so they are reachable from the built-in
 command palette (`ctrl+p`).
 
@@ -74,16 +76,19 @@ command palette (`ctrl+p`).
   in `plugins` (the plugins directory is also auto-discovered).
 - `unix/home/.config/mise/config.toml` `[dotfiles]`: the two plugin files
   (`package.json`, `tui.ts`) with `main_checkout = true`; the package itself
-  is imported by relative path through the deployed symlink realpath.
+  is imported by relative path through the deployed symlink realpath into
+  the sibling `opencode-utils` checkout.
 - `unix/home/.config/mise/assets/mcp-policy.json`: `keep` decision for the
   local `./plugins/opencode-picker` plugin entry.
 
 ## Tests
 
-Headless, no terminal: `node --test tests/` inside
-`packages/opencode-picker/` (matcher adapter, rankers with fixtures, reducer
+The picker suite (matcher adapter, rankers with fixtures, reducer
 transitions, recents atomicity, provider parsers with fake runners, and a
-plugin-load test importing the thin renderer with a fake host context).
+plugin-load test importing the thin renderer with a fake host context) moved
+with the package to `ray-manaloto/opencode-utils`; run it there with
+`mise run picker:test` (and `mise run picker:check` to type-check). This repo
+keeps no picker tests.
 
 ## Deferred / open questions
 
