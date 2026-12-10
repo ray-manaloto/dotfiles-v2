@@ -46,7 +46,7 @@ fzf = "0.75.0"
 # prints no `+browser` marker. `+browser` is required because opencode-utils capture_mode=browser
 # forces `--render always`, and without the feature single-URL render hard-errors while
 # crawl/batch silently degrade to HTTP-only. MANUAL BUMP: deps:audit (auditor.py) and Renovate
-# do not see `cargo:`/`http:` pins, so bump the tag by hand and relock all three locks.
+# do not see `cargo:` pins, so bump the tag by hand and relock all three locks.
 # No install_env RUSTFLAGS: the 2026-12-10 scratch smoke built and rendered without
 # `--cfg reqwest_unstable` (upstream CI/release set it; not needed at v0.7.7).
 # depends makes install ordering explicit: without it a cold install runs cargo
@@ -159,12 +159,13 @@ os = ["linux", "macos/arm64"]
 # Keep the explicit backend in the tool key; lock checks match that identity.
 # rename_exe = "chrome" is load-bearing: chromey PATH-searches `chrome`, never
 # `chrome-headless-shell`, so the renamed exe is what webclaw discovers in guests.
-# Manual bump: re-fetch CfT Stable from
-# https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json,
-# bump the version (URLs are {{ version }}-templated), and relock all three locks.
-# deps:audit/Renovate do not see `http:` pins.
+# Bump procedure: version_list_url resolves the CfT Stable channel only (not
+# Beta/Dev/Canary), so `mise outdated` signals when Stable moves past the pin;
+# bump the version by hand (URLs are {{ version }}-templated) and relock.
 [tools."http:chrome-headless-shell"]
 version = "159.0.8154.59"
+version_list_url = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json"
+version_json_path = ".channels.Stable.version"
 
 [tools."http:chrome-headless-shell".platforms.linux-x64]
 url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/linux64/chrome-headless-shell-linux64.zip"
