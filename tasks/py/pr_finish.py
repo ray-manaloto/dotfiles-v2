@@ -1012,12 +1012,11 @@ def finish(args) -> int:
     # soft_fail turns each refusal into a warning and the run carries on, so
     # one dry run can surface a learn, bot-comment and OpenAI refusal together
     # instead of one bot/OpenAI cycle at a time.
-    if errors and not proposals and len(args.plan_error_ref) == 0:
-        soft_fail(
-            args,
-            f"the plan logged {errors} error(s); a no_new_proposals review needs --plan-error-ref",
-        )
     try:
+        if errors and not proposals and len(args.plan_error_ref) == 0:
+            raise Fail(
+                f"the plan logged {errors} error(s); a no_new_proposals review needs --plan-error-ref"
+            )
         validate_learn_inputs(args, proposals, errors, plan_key)
     except Fail as exc:
         soft_fail(args, str(exc))

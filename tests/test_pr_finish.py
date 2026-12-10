@@ -1045,6 +1045,16 @@ def test_dry_run_collects_learn_bot_and_openai_refusals(tmp_path):
     assert not merged(f)
 
 
+def test_dry_run_reports_only_the_first_learn_refusal(tmp_path):
+    """Bot finding on #760: missing --plan-error-ref and a non-substantive
+    --reason are two learn problems; a dry run reports only the first."""
+    f = make_fx(tmp_path, plan_errors=True)
+    r = finish(f, "--no-new-proposals", "--reason", "x" * 45, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("WARNING (a real run would refuse)") == 1
+    assert "--plan-error-ref" in r.stdout and "substantive" not in r.stdout
+
+
 def test_clean_inputs_dry_run_has_no_learn_warnings(tmp_path):
     f = make_fx(tmp_path)
     r = finish(f, *NO_NEW, "--dry-run")
