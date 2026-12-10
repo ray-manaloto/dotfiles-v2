@@ -80,13 +80,25 @@ the drain immediately before the restart, restarts the background service with
 `fnox exec -- opencode service restart` (no `--standalone`), then polls `/api/info` for a new
 pid (discovery and each probe share the one remaining `OPENCODE_PAID_VERIFY_TIMEOUT`, default
 60s, deadline — spent once, with no second budget — and a probe that ignores SIGTERM at the
-deadline is SIGKILLed after a short grace) and checks that pid carries `MUSE_API_KEY` (presence
-via `/proc/<pid>/environ` on Linux, else `ps eww` with the argv prefix stripped, never printed). A restart injects env-mode secrets only: `fnox exec` cannot deliver the
+deadline is SIGKILLed after a short grace; the restart command itself is bounded by the same
+budget (TERM, grace, KILL, reap) and a timeout records `restart-timeout` and exits 124 instead of
+holding the restart lock forever) and checks that pid carries `MUSE_API_KEY` (presence
+via `/proc/<pid>/environ` on Linux, else `ps eww` with the argv prefix stripped, never printed;
+when argv is empty or cannot be located in the `ps eww` output verification fails closed rather
+than scanning the whole output, which could match an argv token). The drain is best-effort,
+not a guarantee: OpenCode has no server-side drain or pause-new-sessions operation (the
+documented API operation list keeps session creation available throughout and has no
+drain/quiesce operation — the only pause route pauses automations — and `opencode service`
+offers only start/restart/status/stop/get/set/unset), so a client that starts a session in the
+milliseconds between the final drain check and the daemon stop can still be interrupted. The
+confirmation prompt and the immediate re-drain minimize that window but cannot eliminate it,
+the restart invocation follows the final drain with nothing intervening but the exit-code
+capture, and operators must not start new sessions during a restart. A restart injects env-mode secrets only: `fnox exec` cannot deliver the
 proxy-rule provider keys, so those need the background service itself supervised under
 `fnox proxy run` (pitchfork/launchd). Every attempted restart appends one JSON object to
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
 `profile`, `env_mode`, `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
-`restart-failed`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
+`restart-failed`, `restart-timeout`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
 only warns. Probes are gated on `opencode service status` (the registered URL) because
 `opencode api` starts a stopped service: a positively stopped service (no registration, or a
 registered pid that no longer exists) counts as idle without an

@@ -74,6 +74,7 @@ case "$*" in
 	fi
 	;;
 "service restart")
+	if [[ ${RESTART_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/restart_stub_pid"; trap '' TERM; exec sleep 30; fi
 	if [[ ${RESTART_FAIL:-0} == 1 ]]; then exit 7; fi
 	touch "${FIXTURE}/restarted"
 	;;
@@ -89,7 +90,10 @@ set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/fnox.calls"
 sub="${7:-}"
 case "${sub}" in
-check) exit "${FNOX_CHECK_RC:-0}" ;;
+check)
+	if [[ ${FNOX_CHECK_HANG:-0} == 1 ]]; then exec sleep 30; fi
+	exit "${FNOX_CHECK_RC:-0}"
+	;;
 exec)
 	shift 7
 	if [[ ${1:-} == -- ]]; then shift; fi
@@ -110,6 +114,7 @@ esac
 
 PS_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"${CALLS}/ps.calls"
+if [[ ${PS_HANG:-0} == 1 ]]; then exec sleep 30; fi
 if [[ $* == *"command="* ]]; then
 	printf '%s\\n' "${PS_COMMAND:-}"
 else
@@ -129,7 +134,7 @@ def prepare(
     # exercise (the real /proc path has its own test below).
     pid_after: str = "987654",
     ps_eww: str = "",
-    ps_command: str = "",
+    ps_command: str | None = None,
     pid_before2: str | None = None,
     info_before2_empty: bool = False,
     lock_holder_pid: int | None = None,
@@ -141,6 +146,10 @@ def prepare(
     active_no_data: bool = False,
     active_rebusy: bool = False,
     restart_fail: bool = False,
+    restart_hang: bool = False,
+    fnox_check_hang: bool = False,
+    ps_hang: bool = False,
+    registered_fifo: bool = False,
     ledger_blocked: bool = False,
     info_hang: bool = False,
     info_slow_once: bool = False,
@@ -205,6 +214,21 @@ def prepare(
     monkeypatch.setenv("INFO_BEFORE2_EMPTY", "1" if info_before2_empty else "0")
     monkeypatch.setenv("PID_BEFORE", str(pid_before))
     monkeypatch.setenv("PID_AFTER", pid_after)
+    # Honest stub contract: real `ps eww` output starts with the argv that
+    # `ps -o command=` reports. Derive that argv from the fixture unless a
+    # test passes ps_command explicitly (e.g. an unidentifiable argv). The
+    # task fails closed when argv is absent from the eww output, so
+    # fixtures must not rely on a whole-output fallback.
+    if ps_command is None:
+        if ps_eww.startswith("MUSE_API_KEY="):
+            ps_eww = f"opencode serve {ps_eww}"
+            ps_command = "opencode serve"
+        elif " MUSE_API_KEY=" in ps_eww:
+            ps_command = ps_eww.split(" MUSE_API_KEY=", 1)[0]
+        elif ps_eww:
+            ps_command = ps_eww
+        else:
+            ps_command = ""
     monkeypatch.setenv("PS_EWW", ps_eww)
     monkeypatch.setenv("PS_COMMAND", ps_command)
     monkeypatch.setenv("FNOX_CHECK_RC", str(fnox_check_rc))
@@ -214,6 +238,9 @@ def prepare(
     monkeypatch.setenv("ACTIVE_NO_DATA", "1" if active_no_data else "0")
     monkeypatch.setenv("ACTIVE_REBUSY", "1" if active_rebusy else "0")
     monkeypatch.setenv("RESTART_FAIL", "1" if restart_fail else "0")
+    monkeypatch.setenv("PS_HANG", "1" if ps_hang else "0")
+    monkeypatch.setenv("RESTART_HANG", "1" if restart_hang else "0")
+    monkeypatch.setenv("FNOX_CHECK_HANG", "1" if fnox_check_hang else "0")
     monkeypatch.setenv("INFO_HANG", "1" if info_hang else "0")
     monkeypatch.setenv("INFO_SLOW_ONCE", "1" if info_slow_once else "0")
     monkeypatch.setenv("INFO_FAIL", "1" if info_fail else "0")
@@ -223,7 +250,10 @@ def prepare(
     # Registration fixture at the path the task resolves from XDG_STATE_HOME
     # (set above to home/.local/state): <state>/opencode/service.json.
     reg_dir = home / ".local" / "state" / "opencode"
-    if registered_corrupt:
+    if registered_fifo:
+        reg_dir.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(reg_dir / "service.json")
+    elif registered_corrupt:
         reg_dir.mkdir(parents=True, exist_ok=True)
         (reg_dir / "service.json").write_text("not json\n")
     elif registered_pid is not None:
@@ -268,12 +298,17 @@ def last_ledger(home: Path) -> dict:
 
 
 def run_task(
-    usage: dict[str, str], *, timeout: float = 60
+    usage: dict[str, str], *, timeout: float = 60, input: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update({f"usage_{key}": value for key, value in usage.items()})
     return subprocess.run(
-        ["bash", str(TASK)], capture_output=True, text=True, env=env, timeout=timeout
+        ["bash", str(TASK)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=timeout,
+        input=input,
     )
 
 
@@ -862,3 +897,157 @@ def test_muse_key_from_proc_environ(tmp_path, monkeypatch):
     finally:
         child.terminate()
         child.wait(timeout=5)
+
+
+def test_restart_invoked_immediately_after_final_drain(tmp_path, monkeypatch):
+    # OpenAI F1 on 278a4166 (TOCTOU drain->restart): OpenCode has no
+    # server-side drain/pause-new-sessions operation, so the window
+    # between the final drain check and the restart invocation must be
+    # structurally minimized: in the stub call log the restart is the
+    # very next opencode call after the final drain's
+    # /api/session/active probe, with no intervening probe.
+    _home, calls = prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x")
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    opencode_calls = (calls / "opencode.calls").read_text().splitlines()
+    assert opencode_calls.count("service restart") == 1
+    idx = opencode_calls.index("service restart")
+    assert idx > 0
+    assert opencode_calls[idx - 1] == "api get /api/session/active"
+
+
+def test_drain_best_effort_is_documented(tmp_path, monkeypatch):
+    # OpenAI F1: the drain is best-effort, not a guarantee. Both the task
+    # and the harness-config docs must say so (and that operators must
+    # not start sessions during a restart), and the old "positively
+    # confirms no running session" overclaim must be gone.
+    task_text = TASK.read_text()
+    docs_text = (ROOT / "docs" / "harness-config.md").read_text()
+
+    # Phrases may wrap across comment/prose lines; flatten before checking.
+    def flattened(text: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"\n# ?", "\n", text))
+
+    for text in (task_text, docs_text):
+        flat = flattened(text)
+        assert "best-effort" in flat
+        assert "must not start new sessions during a restart" in flat
+        assert "no server-side drain" in flat
+    assert "positively confirms no running session" not in task_text
+    assert "confirms no running session" not in task_text
+
+
+def test_hanging_restart_times_out_records_and_releases_lock(tmp_path, monkeypatch):
+    # OpenAI F2 on 278a4166: the restart itself was unbounded, so a hung
+    # fnox/opencode client held the restart lock forever and never
+    # reached verification or the ledger. The restart is now bounded by
+    # verify_timeout (TERM -> grace -> KILL -> reap); a timeout records
+    # restart-timeout, exits 124, the timed-out child is gone, and the
+    # lock is free for an immediate second invocation.
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        restart_hang=True,
+        ps_eww="MUSE_API_KEY=x",
+        verify_timeout="1",
+    )
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
+    elapsed = time.monotonic() - started
+    assert elapsed < 15
+    assert proc.returncode == 124, proc.stderr
+    assert "restart timed out" in proc.stderr
+    entry = last_ledger(home)
+    assert entry["result"] == "restart-timeout"
+    assert entry["muse_key"] is False
+    assert entry["info_ok"] is False
+    assert entry["pid_before"] == "100"
+    assert entry["pid_after"] == ""
+    # The TERM-ignoring child was KILLed and reaped before lock release.
+    stub_pid = int((tmp_path / "fixture" / "restart_stub_pid").read_text().strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(stub_pid, 0)
+    assert not restart_lock_path(home).exists()
+    # Lock released: an immediate second invocation can acquire it and
+    # complete a normal restart.
+    monkeypatch.setenv("RESTART_HANG", "0")
+    proc2 = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc2.returncode == 0, proc2.stderr
+    lines = ledger_path(home).read_text().splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[0])["result"] == "restart-timeout"
+    assert json.loads(lines[1])["result"] == "ok"
+
+
+def test_hanging_fnox_check_is_bounded(tmp_path, monkeypatch):
+    # Self-sweep same class as F2: the pre-flight `fnox check` was the
+    # other unbounded external command in the task. A hung check must
+    # fail within the verify budget instead of hanging forever.
+    home, calls = prepare(
+        tmp_path, monkeypatch, fnox_check_hang=True, verify_timeout="1"
+    )
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
+    assert time.monotonic() - started < 15
+    assert proc.returncode == 124, proc.stderr
+    assert "fnox check timed out" in proc.stderr
+    opencode_calls = calls / "opencode.calls"
+    assert not opencode_calls.exists() or opencode_calls.read_text() == ""
+    assert not ledger_path(home).exists()
+
+
+def test_muse_key_argv_token_unidentifiable_prefix_no_match(tmp_path, monkeypatch):
+    # OpenAI F3 on 278a4166: when the separately sampled argv string is
+    # absent from the `ps eww` output, the old whole-output fallback
+    # matched a MUSE_API_KEY appendage-like argv token as if it were
+    # environment. The argv is unidentifiable here, so verification must
+    # fail closed (muse-key-missing) — the old code recorded ok.
+    home, _ = prepare(
+        tmp_path,
+        monkeypatch,
+        ps_eww="opencode serve MUSE_API_KEY=argv-fake",
+        ps_command="unrelated argv prefix",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 1
+    assert "did not inherit MUSE_API_KEY" in proc.stderr
+    assert "argv-fake" not in proc.stdout + proc.stderr
+    assert last_ledger(home)["result"] == "muse-key-missing"
+
+
+def test_hanging_ps_fails_closed_within_bound(tmp_path, monkeypatch):
+    # Self-sweep: both ps probes in muse_key_for are bounded; a hung ps
+    # fails closed (muse-key-missing) within the bound, never hangs.
+    home, _ = prepare(tmp_path, monkeypatch, ps_hang=True, ps_eww="MUSE_API_KEY=x")
+    started = time.monotonic()
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
+    assert time.monotonic() - started < 15
+    assert proc.returncode == 1
+    assert "did not inherit MUSE_API_KEY" in proc.stderr
+    assert last_ledger(home)["result"] == "muse-key-missing"
+
+
+def test_fifo_registration_refuses_without_blocking(tmp_path, monkeypatch):
+    # Self-sweep: a non-regular registration file would block jq's open;
+    # it is treated as unknown (fail closed) instead.
+    home, calls = prepare(
+        tmp_path, monkeypatch, registered_stopped=True, registered_fifo=True
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    assert proc.returncode == 2
+    assert "cannot read active sessions" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_eof_on_confirmation_prompt_cancels(tmp_path, monkeypatch):
+    # Self-sweep: EOF on the confirmation read cancels (rc1) before any
+    # restart; the prompt runs before the lock is acquired, so nothing
+    # is held while waiting for an operator.
+    home, calls = prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x")
+    proc = run_task({"restart": "true"}, timeout=10, input="")
+    assert proc.returncode == 1
+    assert "restart cancelled" in proc.stderr
+    assert "service restart" not in (calls / "opencode.calls").read_text()
+    assert not ledger_path(home).exists()
+    assert not restart_lock_path(home).exists()
