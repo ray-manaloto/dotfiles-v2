@@ -463,7 +463,9 @@ def _apply_lockstep_note(
         content = path.read_text(encoding="utf-8")
         # `hk:/Builtins.pkl` is served by the running hk, so the import carries no version
         # to rewrite; the [tools].hk pin and GATE_INERT_BASELINE_HK move together instead.
-        if re.search(r'^import\s+"hk:/Builtins\.pkl"$', content, re.MULTILINE):
+        if re.search(
+            r'^import\s+"hk:/Builtins\.pkl"\s*(?://.*)?$', content, re.MULTILINE
+        ):
             hk_scheme = True
             continue
         pattern = re.compile(str(target["pattern"]))

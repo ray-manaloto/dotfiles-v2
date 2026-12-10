@@ -562,7 +562,7 @@ def test_hk_fixup_leaves_hk_scheme_import_and_returns_lockstep_requirement(
 ) -> None:
     _registry(tmp_path)
     path = tmp_path / "hk.pkl"
-    original = 'import "hk:/Builtins.pkl"\n'
+    original = 'import "hk:/Builtins.pkl" // lockstep import\n'
     path.write_text(original, encoding="utf-8")
     notes = deps_bulk_fixups.apply(
         tmp_path, {"name": "hk", "old": "2.16.0", "new": "2.17.0"}
