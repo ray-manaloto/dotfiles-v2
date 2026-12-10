@@ -17,7 +17,7 @@
 # address), or nothing. An IPv6 literal is bracketed before the port ([2001:db8::1]:3142).
 pc_apt_cache_url() {
 	local host="${1:-100.123.126.7}" url
-	case "${host}" in *:*) host="[${host}]" ;; esac
+	case "${host}" in '['*) ;; *:*) host="[${host}]" ;; esac
 	url="http://${host}:3142"
 	if curl -fsS --noproxy '*' --max-time 2 "${url}/healthz" >/dev/null 2>&1; then
 		printf 'apt cache: using %s (healthz ok)\n' "${url}" >&2

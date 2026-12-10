@@ -1075,8 +1075,6 @@ def test_signature_by_an_expired_key_is_refused(tmp_path: Path, keys: _Keys) -> 
 
 
 def test_snapshot_age_compares_the_full_elapsed_time(tmp_path: Path) -> None:
-    from datetime import timedelta
-
     from deps_apt_pin.cli import _stale_snapshot
     from dotfiles_py.generated.deps_apt_pin_schema import AptPinSnapshot
 

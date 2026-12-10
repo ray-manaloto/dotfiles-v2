@@ -51,3 +51,9 @@ def test_apt_cache_url_brackets_an_ipv6_literal(tmp_path: Path) -> None:
     assert done.stdout.strip() == "http://[2001:db8::1]:3142"
     assert "http://[2001:db8::1]:3142/healthz" in (tmp_path / "curl.log").read_text()
     assert "using http://[2001:db8::1]:3142" in done.stderr
+
+
+def test_apt_cache_url_keeps_an_already_bracketed_ipv6_literal(tmp_path: Path) -> None:
+    done = _run(tmp_path, healthy=True, host="[2001:db8::1]")
+    assert done.stdout.strip() == "http://[2001:db8::1]:3142"
+    assert "http://[2001:db8::1]:3142/healthz" in (tmp_path / "curl.log").read_text()

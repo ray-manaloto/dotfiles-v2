@@ -30,17 +30,49 @@ set -euo pipefail
 # and this runs inside the build, so a cache the task host reaches but the builder does not is
 # caught here (the health probe on the host cannot see the builder's network).
 probe_cache() {
-	local hp="${1#*://}" host port
+	local scheme="${1%%://*}" hp="${1#*://}" host port rest default_port probe_pid watcher_pid rc=0
+	case "${1}" in *://*) ;; *) return 1 ;; esac
 	hp="${hp%%/*}"
-	host="${hp%:*}"
-	port="${hp##*:}"
-	host="${host#[}"
-	host="${host%]}"
+	hp="${hp##*@}"
+	default_port=80
+	[ "${scheme}" = "https" ] && default_port=443
+	case "${hp}" in
+	'['*)
+		host="${hp%%]*}"
+		host="${host#[}"
+		rest="${hp#*]}"
+		case "${rest}" in
+		:*) port="${rest#:}" ;;
+		'') port="${default_port}" ;;
+		*) return 1 ;;
+		esac
+		;;
+	*:*)
+		host="${hp%:*}"
+		port="${hp##*:}"
+		;;
+	*)
+		host="${hp}"
+		port="${default_port}"
+		;;
+	esac
 	[[ -n ${host} && ${port} =~ ^[0-9]+$ ]] || return 1
 	if command -v timeout >/dev/null 2>&1; then
 		timeout 3 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
 	else
-		bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
+		# No timeout(1): bound the /dev/tcp connect with a watchdog that kills it after 3 s,
+		# so an unreachable cache cannot stall the build until the kernel gives up.
+		bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null &
+		probe_pid=$!
+		(
+			sleep 3
+			kill "${probe_pid}" 2>/dev/null
+		) &
+		watcher_pid=$!
+		wait "${probe_pid}" 2>/dev/null || rc=$?
+		kill "${watcher_pid}" 2>/dev/null || true
+		wait "${watcher_pid}" 2>/dev/null || true
+		return "${rc}"
 	fi
 }
 
