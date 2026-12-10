@@ -8781,6 +8781,12 @@ def check_agy_plugin_validate(
     if not isinstance(manifest, dict):
         return ["agy-plugin-validate: reviewer-plugins.json is not an object"], [], ""
     agy = manifest.get("agy")
+    if agy is not None and not isinstance(agy, dict):
+        return (
+            ["agy-plugin-validate: reviewer-plugins.json agy is not an object"],
+            [],
+            "",
+        )
     plugins = agy.get("plugins") if isinstance(agy, dict) else None
     if plugins is not None and not isinstance(plugins, dict):
         return (
@@ -8922,9 +8928,10 @@ def claude_validate_sections(
                 finding.get("blocking") is True or finding.get("severity") == "error"
             )
             (errors if blocking else warnings).append(text)
-    if payload["success"] is False and not (errors or warnings or advice):
-        # Never report a failed validator as clean just because it named nothing.
-        errors.append("validator reported failure with no parsed finding")
+    if payload["success"] is False and not errors:
+        # Never report a failed validator as passing just because it named no error:
+        # warnings or advice alone do not make a failed validation a success.
+        errors.append("validator reported failure with no parsed error")
     return errors, warnings, advice, ""
 
 
@@ -9000,6 +9007,14 @@ def check_claude_marketplace_validate(
             "",
         )
     claude = manifest.get("claude")
+    if claude is not None and not isinstance(claude, dict):
+        return (
+            [
+                "claude-marketplace-validate: reviewer-plugins.json claude is not an object"
+            ],
+            [],
+            "",
+        )
     marketplaces = claude.get("marketplaces") if isinstance(claude, dict) else None
     if marketplaces is not None and not isinstance(marketplaces, dict):
         return (
@@ -10959,6 +10974,9 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "mise-outdated-coverage",
     "agent-tabs-launched-right",
     "roster-state-drift",
+    "codex-doctor",
+    "agy-plugin-validate",
+    "claude-marketplace-validate",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5

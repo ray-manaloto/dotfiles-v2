@@ -312,7 +312,18 @@ def test_claude_failure_without_findings_is_not_clean() -> None:
     )
     assert shape == ""
     assert (warnings, advice) == ([], [])
-    assert errors == ["validator reported failure with no parsed finding"]
+    assert errors == ["validator reported failure with no parsed error"]
+
+
+def test_claude_failure_with_only_warnings_is_not_clean() -> None:
+    payload = _claude(
+        success=False,
+        manifest={"warnings": [{"path": "description", "message": "add one"}]},
+    )
+    errors, warnings, _, shape = _doctor().claude_validate_sections(payload)
+    assert shape == ""
+    assert warnings == ["description: add one"]
+    assert errors == ["validator reported failure with no parsed error"]
 
 
 def test_claude_malformed_payloads_fail() -> None:
@@ -346,9 +357,11 @@ def test_claude_malformed_payloads_fail() -> None:
 # --- marketplace verdict ---
 
 
-def _marketplace_payload(errors: int = 0, warnings: int = 0) -> dict[str, Any]:
+def _marketplace_payload(
+    errors: int = 0, warnings: int = 0, *, success: bool | None = None
+) -> dict[str, Any]:
     return _claude(
-        success=not (errors or warnings),
+        success=not (errors or warnings) if success is None else success,
         manifest={
             "errors": [
                 {"path": f"plugins[{i}].name", "message": f"error {i}"}
@@ -420,10 +433,22 @@ def test_marketplace_errors_fail_and_are_capped() -> None:
 
 def test_marketplace_warnings_are_one_summary_line() -> None:
     errors, warnings, _ = _doctor()._marketplace_verdict(
-        "third-party", _marketplace_payload(warnings=4), upstream_debt={}
+        "third-party",
+        _marketplace_payload(warnings=4, success=True),
+        upstream_debt={},
     )
     assert errors == []
     assert len(warnings) == 1 and "4 warnings" in warnings[0]
+
+
+def test_marketplace_failure_with_only_warnings_still_fails() -> None:
+    errors, warnings, _ = _doctor()._marketplace_verdict(
+        "third-party",
+        _marketplace_payload(warnings=2, success=False),
+        upstream_debt={},
+    )
+    assert any("validator reported failure" in error for error in errors)
+    assert len(warnings) == 1 and "2 warnings" in warnings[0]
 
 
 # --- recorded-fact helpers ---
@@ -502,11 +527,15 @@ def test_agy_check_rejects_malformed_manifest(tmp_path: Path, monkeypatch: Any) 
     errors, _, _ = doctor.check_agy_plugin_validate(
         _manifest_repo(tmp_path, {"agy": ["x"]}), which=lambda _: None
     )
-    assert "no agy plugins declared" in errors[0]
+    assert "agy is not an object" in errors[0]
     errors, _, _ = doctor.check_agy_plugin_validate(
         _manifest_repo(tmp_path, {"agy": {"plugins": []}}), which=lambda _: None
     )
     assert "agy.plugins is not an object" in errors[0]
+    errors, _, _ = doctor.check_agy_plugin_validate(
+        _manifest_repo(tmp_path, {"agy": {"plugins": {}}}), which=lambda _: None
+    )
+    assert "no agy plugins declared" in errors[0]
 
 
 def test_claude_check_rejects_malformed_manifest(
@@ -515,11 +544,20 @@ def test_claude_check_rejects_malformed_manifest(
     _no_live_env(monkeypatch)
     doctor = _doctor()
     errors, _, _ = doctor.check_claude_marketplace_validate(
+        _manifest_repo(tmp_path, ["not", "an", "object"]), which=lambda _: None
+    )
+    assert "not an object" in errors[0]
+    errors, _, _ = doctor.check_claude_marketplace_validate(
         _manifest_repo(tmp_path, {"claude": {"marketplaces": []}}),
         which=lambda _: None,
     )
     assert "claude.marketplaces is not an object" in errors[0]
     errors, _, _ = doctor.check_claude_marketplace_validate(
         _manifest_repo(tmp_path, {"claude": "x"}), which=lambda _: None
+    )
+    assert "claude is not an object" in errors[0]
+    errors, _, _ = doctor.check_claude_marketplace_validate(
+        _manifest_repo(tmp_path, {"claude": {"marketplaces": {}}}),
+        which=lambda _: None,
     )
     assert "no Claude marketplaces declared" in errors[0]
