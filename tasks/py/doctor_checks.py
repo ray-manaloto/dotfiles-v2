@@ -8615,6 +8615,7 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
         return ["codex-doctor: checks is not a non-empty object"], [], ""
     errors: list[str] = []
     warnings: list[str] = []
+    saw_error = False
     for key, check in checks.items():
         if not isinstance(check, dict):
             errors.append(f"codex-doctor: {key}: check is not an object")
@@ -8642,14 +8643,17 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             )
             continue
         line = f"codex-doctor: {key}: {status} - {_harness_show(check['summary'])}"
+        if status == "error":
+            saw_error = True
         reason = _codex_doctor_tolerated(check)
         if reason:
             warnings.append(f"WARN  {line} ({reason})")
         else:
             errors.append(line)
-    if overall == "error" and not errors:
+    if overall == "error" and not saw_error:
         # A recognized overall error that no check explains is still a failure:
-        # never report a self-contradicting doctor payload as clean.
+        # never report a self-contradicting doctor payload as clean. A tolerated
+        # error check explains it (WARN), so it is not re-failed here.
         errors.append("codex-doctor: overallStatus is error but no check reports one")
     if errors:
         return errors, warnings, ""
