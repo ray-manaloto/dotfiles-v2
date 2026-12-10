@@ -17,6 +17,6 @@ unset DOTFILES_DRAFT_PARENT DOTFILES_DRAFT_GIT DOTFILES_DRAFT_GH DOTFILES_DRAFT_
 
 root=${MISE_PROJECT_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
 # local_gate_receipt imports tomllib (3.11+) and loads doctor_checks.py in-process; after the PATH
-# restore above, bare python3 can be macOS system 3.9.6. Pin mise-managed python (hk precedent:
-# project-harness-overrides step) via the pre-restore mise binary, never the restored PATH.
-exec "$("${mise_bin:-mise}" -C "$HOME" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" run </dev/null
+# restore above, bare python3 can be macOS system 3.9.6. Pin mise-managed python via the
+# pre-restore mise binary resolved in this repo's context, never the restored PATH's python3.
+exec "$("${mise_bin:-mise}" -C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" run </dev/null

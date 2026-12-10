@@ -5808,6 +5808,17 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
         encoding="utf-8",
     )
     python_stub.chmod(0o755)
+    mise_stub = fake_bin / "mise"
+    mise_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if 'which' in sys.argv and 'python' in sys.argv:\n"
+        f"    print({str(python_stub)!r})\n"
+        "else:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    mise_stub.chmod(0o755)
     adapter_path = str(tmp_path / "adapter")
     env = os.environ.copy()
     env.update(
