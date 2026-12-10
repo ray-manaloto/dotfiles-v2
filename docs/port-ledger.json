@@ -832,8 +832,8 @@
       "id": "board-pc-only",
       "feature": "Board hosted only on pc (board-pc-only doctor check)",
       "source": {
-        "repo": "pc-hub",
-        "path": "docker/pc-hub + tasks/hub/up",
+        "repo": "other",
+        "path": "ray-manaloto/pc-hub docker/pc-hub + tasks/hub/up",
         "sha": null
       },
       "status": "ported",
