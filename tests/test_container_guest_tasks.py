@@ -23,7 +23,7 @@ def _fake_mise(tmp_path: Path) -> Path:
     fake = bindir / "mise"
     fake.write_text(
         "#!/usr/bin/env bash\n"
-        'printf "%s\\n" "$*" >>"${FAKE_LOG:?}"\n'
+        '{ for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"\n'
         "for word in ${FAKE_FAIL:-}; do\n"
         '  [[ "$*" == *"${word}"* ]] && exit 3\n'
         "done\n"
@@ -49,6 +49,7 @@ def _fake_docker(tmp_path: Path) -> Path:
         '[[ "$*" == *"codex login --device-auth"* ]] && { echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; exit 0; }\n'
         '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
+        '[[ "$*" == *"claude mcp get"* ]] && { if [[ ${FAKE_MCP_NOT_CONNECTED:-0} == 1 ]]; then echo "Status: ✘ Not Connected"; elif [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "Status: ! Needs authentication"; else echo "Status: ✔ Connected"; fi; exit 0; }\n'
         '[[ "$*" == *"claude mcp list"* ]] && { if [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - ! Needs authentication"; else echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - Connected"; fi; exit 0; }\n'
         '[[ "$*" == *"opencode mcp auth graphify"* ]] && { echo "graphify approved"; exit 0; }\n'
         '[[ "$*" == *"opencode mcp list"* ]] && { if [[ ${FAKE_GRAPHIFY_NEEDS_AUTH:-0} == 1 ]]; then echo "graphify needs-auth"; else echo "graphify connected"; fi; exit 0; }\n'
@@ -145,8 +146,11 @@ def test_guest_smoke_all_pass_reports_ready(tmp_path: Path) -> None:
     assert "container:guest-smoke: PASS smoke" in res.stdout
     assert "container:guest-smoke: proj-knowledge-base-v2 READY" in res.stdout
     assert len(calls) == 2
-    assert "rev-parse --short HEAD" in calls[0]
-    assert calls[1].endswith("mise -C /workspace run env:smoke --timeout 120")
+    assert "rev-parse" in calls[0]
+    # %q log: the whole in-guest command must arrive as ONE container:shell argument.
+    assert calls[1].endswith(
+        "mise\\ -C\\ /workspace\\ run\\ env:smoke\\ --timeout\\ 120"
+    )
     assert "--project ray-manaloto/knowledge-base-v2" in calls[1]
 
 
@@ -156,7 +160,7 @@ def test_guest_smoke_forwards_selection_flags(tmp_path: Path) -> None:
     )
     assert res.returncode == 0, res.stderr
     assert calls[1].endswith(
-        "mise -C /workspace run env:smoke --timeout 30 --harness claude,codex --dry-run"
+        "mise\\ -C\\ /workspace\\ run\\ env:smoke\\ --timeout\\ 30\\ --harness\\ claude\\,codex\\ --dry-run"
     )
 
 
@@ -178,6 +182,8 @@ def test_guest_smoke_failure_reports_not_ready(tmp_path: Path) -> None:
         ({"timeout": "0"}, "--timeout takes"),
         ({"timeout": "1x"}, "--timeout takes"),
         ({"timeout": "3601"}, "--timeout takes"),
+        ({"timeout": "08"}, "--timeout takes"),
+        ({"harness": "claude,"}, "--harness takes"),
         ({"timeout": "99999999999999999999999999"}, "--timeout takes"),
     ],
 )
@@ -267,7 +273,7 @@ def test_auth_claude_mcp_flow_logins_and_verifies(tmp_path: Path) -> None:
         and "CLAUDE_CODE_OAUTH_TOKEN" in c
         for c in docker_calls
     )
-    assert any("claude mcp list" in c for c in docker_calls)
+    assert any("claude mcp get" in c for c in docker_calls)
     assert "login stored" in res.stdout
 
 
@@ -304,8 +310,22 @@ def test_auth_claude_mcp_login_failure_still_verifies_and_fails(
     assert res.returncode == 1
     assert "did not complete (exit 3" in res.stdout
     login_at = next(i for i, c in enumerate(docker_calls) if "mcp login" in c)
-    list_at = next(i for i, c in enumerate(docker_calls) if "mcp list" in c)
-    assert login_at < list_at
+    get_at = next(i for i, c in enumerate(docker_calls) if "mcp get" in c)
+    assert login_at < get_at
+
+
+def test_auth_claude_mcp_not_connected_row_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_MCP_NOT_CONNECTED", "1")
+    res, _calls, _docker_calls = _run_auth(
+        tmp_path,
+        flow="claude-mcp",
+        server="plugin:coderabbit:coderabbit",
+    )
+    assert res.returncode == 1
+    assert "did not complete" in res.stdout
+    assert "PASS" not in res.stdout
 
 
 def test_auth_graphify_needs_auth_row_fails(

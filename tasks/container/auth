@@ -88,7 +88,9 @@ cleanup() {
 		active_tmpdir=""
 	fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 guest_running() {
 	[[ "$(docker container inspect --format '{{.State.Running}}' "${guest}" 2>/dev/null || echo false)" == true ]]
@@ -168,11 +170,13 @@ claude_mcp_flow() {
 	# lease token stripped, so the OAuth login lands on the -claude volume as a full login.
 	local rc=0
 	docker exec "${tty_args[@]}" "${guest}" /bin/bash -lc "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \${HOME}/.local/bin/claude mcp login '${server}' --no-browser" || rc=$?
-	local mcp_list=""
-	mcp_list="$(in_guest 'claude mcp list' 2>/dev/null || true)"
-	local row=""
-	row="$(grep -F -- "${server}" <<<"${mcp_list}" || true)"
-	if [[ ${rc} -eq 0 && ${row} == *"Connected"* && ${row} != *"Needs authentication"* ]]; then
+	# Verify exactly like reviewer_plugins.is_connected: `claude mcp get` Status must fullmatch
+	# (✔ )?Connected - a "Not Connected" row contains "Connected" but is not a login.
+	local status_line=""
+	status_line="$(in_guest "claude mcp get '${server}'" 2>/dev/null || true)"
+	local status=""
+	status="$(grep -E '^[[:space:]]*Status:' <<<"${status_line}" | head -n 1 | sed -E 's/^[[:space:]]*Status:[[:space:]]*//; s/[[:space:]]+$//; s/^✔[[:space:]]*//' || true)"
+	if [[ ${rc} -eq 0 && ${status} == Connected ]]; then
 		printf 'PASS  %s  %s login stored on the %s-claude volume\n' "${guest}" "${server}" "${guest}"
 		return 0
 	fi

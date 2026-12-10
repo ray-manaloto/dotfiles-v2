@@ -48,6 +48,7 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
             "run env:zcode-login",
             "claude mcp login",
             "opencode mcp auth graphify",
+            "trap 'cleanup; exit 130' INT",
             "codex) codex_flow ;;",
             "zcode) zcode_flow ;;",
             "claude-mcp) claude_mcp_flow ;;",
@@ -90,6 +91,31 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
 )
 
 
+def strip_trailing_comment(line: str) -> str:
+    """Cut a shell trailing comment outside quotes (needles must be code, not comments)."""
+    if line.lstrip().startswith(("#USAGE", "#MISE")):
+        return line
+    in_single = in_double = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_single:
+            in_single = ch != "'"
+        elif in_double:
+            if ch == "\\":
+                i += 1
+            else:
+                in_double = ch != '"'
+        elif ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip()
+        i += 1
+    return line
+
+
 def main(argv: list[str]) -> int:
     root = Path(argv[1]) if len(argv) > 1 else Path.cwd()
     errors: list[str] = []
@@ -106,7 +132,7 @@ def main(argv: list[str]) -> int:
         raw = path.read_text(encoding="utf-8", errors="replace")
         if rel.startswith("tasks/"):
             raw = "\n".join(
-                line
+                strip_trailing_comment(line)
                 for line in raw.splitlines()
                 if not line.lstrip().startswith("#")
                 or line.lstrip().startswith(("#USAGE", "#MISE"))

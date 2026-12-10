@@ -29,15 +29,15 @@ if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
 	echo "container:guest-smoke: --host takes an SSH host alias" >&2
 	exit 64
 fi
-if [[ ! ${timeout} =~ ^[0-9]+$ || ${#timeout} -gt 4 || ${timeout} -eq 0 || ${timeout} -gt 3600 ]]; then
+if [[ ! ${timeout} =~ ^[1-9][0-9]*$ || ${#timeout} -gt 4 || ${timeout} -gt 3600 ]]; then
 	echo "container:guest-smoke: --timeout takes a positive number of seconds (at most 3600)" >&2
 	exit 64
 fi
 harness_joined=""
 if [[ -n ${harness} ]]; then
 	case "${harness}" in
-	*$'\n'* | *$'\r'*)
-		echo "container:guest-smoke: --harness takes a comma list without newlines" >&2
+	*$'\n'* | *$'\r'* | *,)
+		echo "container:guest-smoke: --harness takes a comma list without newlines or a trailing comma" >&2
 		exit 64
 		;;
 	esac
