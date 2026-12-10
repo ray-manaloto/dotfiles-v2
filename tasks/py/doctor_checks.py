@@ -8647,6 +8647,10 @@ def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
             warnings.append(f"WARN  {line} ({reason})")
         else:
             errors.append(line)
+    if overall == "error" and not errors:
+        # A recognized overall error that no check explains is still a failure:
+        # never report a self-contradicting doctor payload as clean.
+        errors.append("codex-doctor: overallStatus is error but no check reports one")
     if errors:
         return errors, warnings, ""
     tolerated = f"; {len(warnings)} tolerated" if warnings else ""

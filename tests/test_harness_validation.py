@@ -78,6 +78,14 @@ def test_codex_doctor_advisory_category_warns() -> None:
     assert "terminal.title" in warnings[0] and "advisory category title" in warnings[0]
 
 
+def test_codex_doctor_overall_error_with_ok_checks_fails() -> None:
+    errors, warnings, message = _doctor().codex_doctor_verdict(
+        _codex(_codex_check("app_server.status"), overall="error")
+    )
+    assert (warnings, message) == ([], "")
+    assert errors == ["codex-doctor: overallStatus is error but no check reports one"]
+
+
 def test_codex_doctor_blocking_category_fails() -> None:
     errors, _, _ = _doctor().codex_doctor_verdict(
         _codex(
