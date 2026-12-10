@@ -293,6 +293,23 @@ def test_pass2_delivered_writes_artifacts_and_verdict_entry(
     assert "verdict: approve" in verdicts
 
 
+def test_pass2_appends_to_preexisting_verdicts_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Regression (live Pass 2 on dfc720cb): append-mode end-relative seek
+    # crashed the wrapper on an existing verdicts file; fresh-file tests missed it.
+    wrap = _load_wrapper()
+    wt = _worktree(tmp_path)
+    verdicts = wt / ".planning" / PLAN_ID / "reviews" / "savant-verdicts.md"
+    verdicts.write_text("## pass2 old 00000000 — delivered (exit 0)", encoding="utf-8")
+    _use_stub(monkeypatch, _write_stub(tmp_path, models="listed", run="approve"))
+    rc = wrap.main(_pass2_args(wt))
+    assert rc == 0
+    text = verdicts.read_text(encoding="utf-8")
+    assert "## pass2 old 00000000 — delivered (exit 0)\n## pass2 test-slug" in text
+    assert "verdict: approve" in text
+
+
 def test_pass2_retired_probe_skips_with_exit_3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

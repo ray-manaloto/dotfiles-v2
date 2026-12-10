@@ -294,8 +294,10 @@ def _append_verdict_entry(
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
             fh.seek(0, os.SEEK_END)
-            if fh.tell() > 0:
-                fh.seek(-1, os.SEEK_END)
+            size = fh.tell()
+            if size > 0:
+                # Absolute seek only: append mode rejects end-relative seeks.
+                fh.seek(size - 1)
                 if fh.read(1) != "\n":
                     fh.write("\n")
             fh.seek(0, os.SEEK_END)
