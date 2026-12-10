@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/repo_converge.schema.json",
+  "title": "RepoConvergeResponse",
+  "description": "One `repo:converge` run: per-entry drift/apply outcome for every desired-state entry (schemas/repo_settings.schema.json), safe writes only, dry-run unless --apply.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "timestamp",
+    "timestamp_unix_ns",
+    "mode",
+    "rulesets_planned",
+    "results",
+    "errors",
+    "returns"
+  ],
+  "properties": {
+    "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+    "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+    "mode": {
+      "type": "string",
+      "enum": ["dry-run", "apply"],
+      "description": "dry-run is the default; apply writes safe-class entries only."
+    },
+    "rulesets_planned": {
+      "type": "boolean",
+      "description": "True when --rulesets was passed: ruleset entries are listed as an explicit plan and still never written by this task."
+    },
+    "results": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/RepoConvergeResult" }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "common/envelope.schema.json#/$defs/ErrorEntry" }
+    },
+    "returns": {
+      "type": "array",
+      "items": { "$ref": "common/envelope.schema.json#/$defs/ReturnEntry" }
+    }
+  },
+  "$defs": {
+    "ResultStatus": {
+      "type": "string",
+      "enum": [
+        "in-sync",
+        "drift",
+        "applied",
+        "apply-failed",
+        "skipped-owner",
+        "skipped-ruleset",
+        "skipped-follow-up",
+        "skipped-visibility",
+        "skipped-org",
+        "error"
+      ]
+    },
+    "RepoConvergeResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "setting", "apply_class", "status", "desired", "current"],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repo key, or 'org' for org-level entries."
+        },
+        "setting": { "type": "string", "minLength": 1 },
+        "apply_class": { "type": "string", "enum": ["safe", "owner", "ruleset", "follow-up"] },
+        "status": { "$ref": "#/$defs/ResultStatus" },
+        "desired": { "description": "Desired value from repo-settings.json (any JSON value)." },
+        "current": {
+          "description": "Live value read via gh api, or null when not read (owner/ruleset/follow-up entries beyond repo-object fields)."
+        },
+        "message": {
+          "type": ["string", "null"],
+          "description": "Detail: drift summary, skip reason, or API error text."
+        }
+      }
+    }
+  }
+}

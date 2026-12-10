@@ -1,0 +1,12 @@
+#!/usr/bin/env -S usage exec bash
+# shellcheck shell=bash
+#MISE description="Converge GitHub repo/org settings to unix/home/.config/mise/assets/repo-settings.json via gh api (dry-run by default; --apply writes safe-class entries only, never rulesets/Actions pinning)"
+#USAGE flag "--apply" help="Write safe-class drift only (secret scanning, Dependabot security updates, delete-branch-on-merge, topics, ...)"
+#USAGE flag "--dry-run" help="Plan only (default); mutually exclusive with --apply"
+#USAGE flag "--repo <key>" var=#true help="Repo key filter: dotfiles-v2|knowledge-base-v2|shipkit|hk-config|renovate-config|toolchains|skills (repeatable, comma-separated ok)"
+#USAGE flag "--rulesets" help="Print the explicit ruleset plan (still never writes rulesets)"
+#USAGE flag "--json" help="Emit schema-valid JSON (schemas/repo_converge.schema.json)"
+#USAGE flag "--asset <path>" help="Path to repo-settings.json (default: the tracked asset)"
+set -euo pipefail
+root="${MISE_PROJECT_ROOT:-$(git rev-parse --show-toplevel)}"
+exec uv run --offline --locked --project "${root}" python -B "${root}/tasks/py/repo_converge.py" "$@"

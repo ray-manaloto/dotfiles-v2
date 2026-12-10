@@ -1,0 +1,153 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/repo_settings.schema.json",
+  "title": "RepoSettingsDocument",
+  "description": "Desired end-state GitHub repository + org settings for the ray-manaloto fleet, converged by `repo:converge`. Source: audit of github/docs (127 pages) at ~/dev/tmp/gh-repos-docs/audit.md; each entry cites audit or docs path:line in `source`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "owner", "repositories", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "GitHub org login owning every repository."
+    },
+    "repositories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/RepositoryEntry"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/SettingEntry"
+      }
+    }
+  },
+  "$defs": {
+    "RepositoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "name", "visibility", "profile"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "Short repo key used by --repo filter (e.g. shipkit)."
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^ray-manaloto/[a-z0-9][a-z0-9-]*$",
+          "description": "owner/repo full name; must be exactly ray-manaloto/<key> (single segment under the asset owner, consistent with key) \u2014 enforced fail-closed in load_asset."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "private"]
+        },
+        "profile": {
+          "type": "string",
+          "enum": ["A", "B", "C"],
+          "description": "Audit profile: A active agent-owned public, B published shared component, C private knowledge hub (audit.md:49-53)."
+        }
+      }
+    },
+    "SettingScope": {
+      "type": "string",
+      "enum": ["repo", "org", "owner"],
+      "description": "repo: per-repository API setting. org: org-level API setting. owner: owner/billing/UI decision, never written by the script."
+    },
+    "ApplyClass": {
+      "type": "string",
+      "enum": ["safe", "owner", "ruleset", "follow-up"],
+      "description": "safe: script may write with --apply. owner: report only (owner action). ruleset: report only; --rulesets prints a plan, never writes. follow-up: needs a file commit PR, not an API write."
+    },
+    "Risk": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    },
+    "AppliesTo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "visibility", "repo_keys"],
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/SettingScope"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["any", "public", "private"],
+          "description": "Entry applies only to repositories with this visibility; mismatches are reported skipped."
+        },
+        "repo_keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Empty = every repository matching visibility (or the org for org scope). Non-empty restricts to these repo keys."
+        }
+      }
+    },
+    "SettingEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "setting",
+        "api",
+        "value",
+        "scope_note",
+        "applies_to",
+        "risk",
+        "apply_class",
+        "source"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "description": "Stable entry id, unique per (id, repo_keys, profile) expansion."
+        },
+        "setting": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical setting name understood by repo_converge.py (e.g. secret_scanning_push_protection)."
+        },
+        "api": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Read/write REST path(s) verified in the audit (audit.md section 9 endpoint matrix)."
+        },
+        "value": {
+          "description": "Desired value. Type depends on setting: bool, string, object (status/merge-methods), or array (topics). Script compares live state against this."
+        },
+        "scope_note": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human note on scope/exceptions (e.g. allow_auto_merge policy exception)."
+        },
+        "applies_to": {
+          "$ref": "#/$defs/AppliesTo"
+        },
+        "risk": {
+          "$ref": "#/$defs/Risk"
+        },
+        "apply_class": {
+          "$ref": "#/$defs/ApplyClass"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "audit.md line(s) and/or github/docs path:line evidence."
+        }
+      }
+    }
+  }
+}
