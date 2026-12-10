@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Validate a plan file's PR checklist against templates/pr-checklist.md (exit 2 on missing items; --strict also fails pending); --write-pr-block emits the PR-body block (docs/pr-checklist.md)"
+#USAGE flag "--plan <path>" help="Plan file (.planning/<PLAN_ID>/task_plan.md)"
+#USAGE flag "--template <path>" help="Checklist template (default templates/pr-checklist.md)"
+#USAGE flag "--strict" help="Also fail on pending items"
+#USAGE flag "--write-pr-block" help="Emit the pr-checklist markdown block for a PR body"
+#USAGE flag "--json" help="Print the full report dict as JSON"
+set -euo pipefail
+
+# Thin facade: all logic is tasks/py/pr_checklist.py (docs/pr-checklist.md).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+args=(--plan "${usage_plan:?}")
+[[ -n ${usage_template:-} ]] && args+=(--template "${usage_template}")
+[[ ${usage_strict:-false} == "true" ]] && args+=(--strict)
+[[ ${usage_write_pr_block:-false} == "true" ]] && args+=(--write-pr-block)
+[[ ${usage_json:-false} == "true" ]] && args+=(--json)
+exec python3 -I -B "${here}/../py/pr_checklist.py" "${args[@]}"

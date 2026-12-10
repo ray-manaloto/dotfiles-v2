@@ -423,6 +423,27 @@ def test_legacy_independent_named_engine_receipt_can_promote_and_merge(repo):
     assert repo.gate("--merge-receipt", head).returncode == 0
 
 
+def _valid_checklist_plan(repo: Repo) -> None:
+    """Pin a complete strict checklist plan+template so the local gate's
+    PR-checklist enforcement (PLAN_ID from env) passes on this fixture."""
+    template = (ROOT / "templates/pr-checklist.md").read_text(encoding="utf-8")
+    (repo.work / "templates").mkdir(exist_ok=True)
+    (repo.work / "templates/pr-checklist.md").write_text(template, encoding="utf-8")
+    repo.git("add", "templates/pr-checklist.md")
+    repo.git("commit", "-q", "-m", "checklist template fixture")
+    body = "\n".join(
+        line.replace("status: pending", "status: n-a").replace(
+            "reason:", "reason: fixture plan"
+        )
+        if line.startswith("- [ ]")
+        else line
+        for line in template.splitlines()
+    )
+    plan_dir = repo.work / f".planning/{PLAN}"
+    plan_dir.mkdir(parents=True, exist_ok=True)
+    (plan_dir / "task_plan.md").write_text(f"# Plan\n\n{body}\n", encoding="utf-8")
+
+
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     repo: Repo, tmp_path: Path
 ) -> None:
@@ -469,6 +490,7 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
         "CI": "",
     }
     env.pop("HK")
+    _valid_checklist_plan(repo)
 
     def run(mode: str, refs: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(

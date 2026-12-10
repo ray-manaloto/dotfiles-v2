@@ -4019,8 +4019,14 @@ esac
     fake.chmod(0o755)
     env = {
         # Drop the caller's usage_* flags: under `mise run pr:ship` the outer run's --body-file and
-        # --title leak into this sandboxed pr:ship and change its verdicts.
-        **{k: v for k, v in os.environ.items() if not k.startswith("usage_")},
+        # --title leak into this sandboxed pr:ship and change its verdicts. PLAN_ID leaks the same
+        # way (the outer worktree's mise pin): a fixture repo has no plan pin and must not inherit it,
+        # or the local gate's strict PR-checklist refuses a repo that never pinned one.
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("usage_") and k != "PLAN_ID"
+        },
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "usage_skip_local_gates": "1",
         "usage_max_waits": "2",

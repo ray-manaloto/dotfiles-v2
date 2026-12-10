@@ -39,6 +39,14 @@ run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/r
 mise = true
 cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 
+# Worktree sentinel every 15 minutes: scans every linked worktree for PR-workflow violations and
+# natively messages the owning OpenCode session once per violation fingerprint (docs/worktree-sentinel.md).
+# Runs --notify with the shared XDG dedupe state, so repeated scans never re-message a session.
+[daemons.sentinel-scan]
+run = "test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || mise -C ~/dev/github/ray-manaloto/dotfiles-v2 run sentinel:scan --notify"
+mise = true
+cron = { schedule = "0 */15 * * * *", retrigger = "finish" }
+
 # Daily harness upgrade at 03:47 on the Mac host and the VM (pc uses the systemd timer in config.pc.toml): announces new
 # upstream releases as `dev.dotfiles-v2.release.detected` (Mac host only) and upgrades claude, codex, opencode and agy to latest.
 # See docs/harness-upgrades.md.

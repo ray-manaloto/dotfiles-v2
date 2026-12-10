@@ -29,6 +29,10 @@ See [pr:reship](shipping/reship.md#re-shipping-a-finished-head).
 
 See the [stacked pull request procedure](shipping/stacked-prs.md#stacked-pull-requests).
 
+## PR checklist and worktree sentinel
+
+See [the PR checklist](pr-checklist.md#pr-checklist) and [the worktree sentinel](worktree-sentinel.md#worktree-sentinel).
+
 ## Shared gate slots
 
 See [shared gate slots](shipping/gate-slots.md#shared-gate-slots).
