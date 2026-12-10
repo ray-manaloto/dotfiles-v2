@@ -6,9 +6,12 @@ learn proposal, record the review, run `pr:land`, then check the main checkout. 
 failing closed at each step and skipping the merge when the PR is already MERGED at the same sha.
 
 Everything that can be checked is checked BEFORE the merge: local `HEAD == --sha` and a clean tree,
-the PR head, the required checks and mergeability (a short bounded re-read while GitHub says
-UNKNOWN), the OpenAI review disposition for the exact sha, unaddressed bot comments, and the learn
-inputs. A retry after a partial run is safe: the merge is skipped when already merged and the
+the learn inputs (pure-local, so they surface before any network gate), the PR head, the required
+checks and mergeability (a short bounded re-read while GitHub says UNKNOWN), unaddressed bot
+comments, and the OpenAI review disposition for the exact sha. In `--dry-run` a learn, bot-comment
+or OpenAI refusal becomes a warning and the run carries on past it, so one dry run can surface all
+three kinds of blocker together instead of one at a time. A retry after a partial run
+is safe: the merge is skipped when already merged and the
 review is not recorded twice for the same `(plan_key, plan_sha256)`.
 
 The merge uses only the form the owner's auto-mode policy allows (never --admin, --auto,
@@ -1003,10 +1006,20 @@ def finish(args) -> int:
     plan_bytes = plan_file.read_bytes()
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
-    if errors and not proposals and len(args.plan_error_ref) == 0:
-        raise Fail(
-            f"the plan logged {errors} error(s); a no_new_proposals review needs --plan-error-ref"
-        )
+    # Learn-input validation is pure-local (plan text, flags, ledger reads):
+    # run it here, before any network gate, so a bad --reason/--plan-error-ref
+    # surfaces immediately instead of after a bot/OpenAI cycle. In --dry-run
+    # soft_fail turns each refusal into a warning and the run carries on, so
+    # one dry run can surface a learn, bot-comment and OpenAI refusal together
+    # instead of one bot/OpenAI cycle at a time.
+    try:
+        if errors and not proposals and len(args.plan_error_ref) == 0:
+            raise Fail(
+                f"the plan logged {errors} error(s); a no_new_proposals review needs --plan-error-ref"
+            )
+        validate_learn_inputs(args, proposals, errors, plan_key)
+    except Fail as exc:
+        soft_fail(args, str(exc))
     main_root = str(
         Path(
             run(
@@ -1076,7 +1089,6 @@ def finish(args) -> int:
             openai_note = (
                 f"OpenAI review {verdict['kind']} (dry-run): {verdict['detail']}."
             )
-    validate_learn_inputs(args, proposals, errors, plan_key)
 
     def step(argv: list, cwd: str | None = None, label: str = "") -> str:
         if args.dry_run:
