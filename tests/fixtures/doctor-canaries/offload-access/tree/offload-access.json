@@ -1,0 +1,14 @@
+[
+  { "target": "pc", "available": false, "reason": "ssh probe failed: Connection timed out" },
+  {
+    "target": "gha",
+    "available": false,
+    "reason": "not configured: COMPUTE_OFFLOAD_GHA_WORKFLOW unset"
+  },
+  {
+    "target": "colab",
+    "available": false,
+    "reason": "no local ADC; sign in via `mise run offload:gcp:auth` (owner step)"
+  },
+  { "target": "kaggle", "available": false, "reason": "not logged in locally" }
+]

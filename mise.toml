@@ -415,6 +415,12 @@ run = 'mise run -q api:spend --doctor || echo "WARNING api-spend: skipped (api:s
 timeout = "60s"
 hint = "Run `mise run api:spend` for each pool's spend and cap; `mise run api:stop --clear` lifts a stop."
 
+[doctor.checks.offload-access]
+description = "Warn-only, always passes (run `mise run doctor:explain offload-access` to see it): free-compute offload targets (pc, GHA, Colab, Kaggle) signed-in/CLI-present/reachable via short probes, [U] when unverifiable"
+run = "python3 -I -B tasks/py/compute_offload.py doctor"
+timeout = "60s"
+hint = "See docs/offload/offload-routing.md for the ladder and the human gates behind each rung (Colab sign-in, Kaggle login/phone verification, GCP credit claim); `mise run compute:offload` routes jobs. Details: `mise run doctor:explain offload-access`."
+
 [doctor.checks.mise-version-parity]
 description = "Pinned mise versions match across Dockerfile, tasks/vm/up, tasks/pc/up, env:doctor, CI workflows, AGENTS.md, and configs"
 timeout = "60s"

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#MISE description="Route a secret-scanned job to the first available free compute target (pc, GHA, Colab, Kaggle); dry-run unless --yes"
+#USAGE flag "--kind <kind>" required=#true help="Job kind recorded in the output header" {
+#USAGE   choices "tests" "build" "batch"
+#USAGE }
+#USAGE flag "--payload-cmd <cmd>" help="Shell command to run on the target (mutually exclusive with --payload-file)"
+#USAGE flag "--payload-file <path>" help="Script file to run on the target (mutually exclusive with --payload-cmd)"
+#USAGE flag "--out <path>" help="Local file for captured job output (default: timestamped file under the system temp dir)"
+#USAGE flag "--timeout-seconds <n>" help="Bounded job timeout in seconds, 1-3600 (default 600)"
+#USAGE flag "--yes" help="Actually execute remotely; without it this only evaluates the ladder (dry-run)"
+set -euo pipefail
+args=(run --kind "${usage_kind:?}")
+args+=(--timeout-seconds "${usage_timeout_seconds:-600}")
+[[ -n ${usage_payload_cmd:-} ]] && args+=(--payload-cmd "${usage_payload_cmd}")
+[[ -n ${usage_payload_file:-} ]] && args+=(--payload-file "${usage_payload_file}")
+[[ -n ${usage_out:-} ]] && args+=(--out "${usage_out}")
+[[ ${usage_yes:-false} == "true" ]] && args+=(--yes)
+exec python3 -I -B "${MISE_PROJECT_ROOT:?}/tasks/py/compute_offload.py" "${args[@]}"
