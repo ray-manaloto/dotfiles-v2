@@ -58,7 +58,7 @@ as empty.
 The pitchfork supervisor runs the `sync-watch` (5 minutes) and `sync-watch-fallback` (2 hours) crons that start the lock-step sync (see `docs/pr-shipping-protocol.md`), the daily `plugins-update`, `host-reclaim`, `drive-offload` and `harness-upgrade` crons (see `docs/harness-upgrades.md`)
 (`pc` runs `host-reclaim` and `drive-offload` from systemd user timers in `config.pc.toml` instead;
 see `docs/fleet-registry.md` and `docs/offload.md`). (Boards are hosted only on pc, as
-the `dev.mise.vercel-board` unit `hub:up` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
+the `dev.mise.vercel-board` unit `hub:up` in `ray-manaloto/pc-hub` installs; no board runs on the Mac host or the VM.) Before 2026-11-28 nothing started the supervisor after a reboot, so the
 cron only fired if a shell happened to have started it. It is now the
 `dev.mise.pitchfork-supervisor` LaunchAgent in `config.macos.toml`.
 
@@ -92,7 +92,7 @@ Two details matter:
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
 the per-machine values (`HUB_URL`, `KEY`, `TOKEN_FILE`, and `GPU_COLLECTOR`/`DOCKER_HOST` on the
 host or `ALL_PROXY` on the VM) live in the 0600 `~/.config/beszel/agent.env` that
-`mise run hub:agent-up --target mac|vm` writes. The agent sources that file and exits 0 while it is
+`mise run hub:agent-up --target mac|vm` in the `ray-manaloto/pc-hub` checkout writes. The agent sources that file and exits 0 while it is
 missing, so a fresh bootstrap leaves it stopped instead of retrying.
 
 The remaining hand-installed services (pc's four hub user units and the compose stacks) are being

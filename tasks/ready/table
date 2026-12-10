@@ -3,6 +3,7 @@
 #USAGE flag "--json" help="Emit the ReadyTableResponse JSON instead of the table"
 #USAGE flag "--targets <list>" help="Comma list of targets to probe (default: all; a partial run does not update the stored snapshot)"
 #USAGE flag "--refresh <target>" help="Run cpp:guest-accept for one proj-<repo> guest (it builds) and store its receipt, then stop"
+#USAGE flag "--refresh-if-changed <target>" help="Refresh the cpp:smoke receipt of mac, vm or ctr-pc only when its smoke inputs, caller scripts or age say it no longer covers the target (what sync:all runs)"
 #USAGE flag "--preset <name>" help="With --refresh: CMake configure preset (default: the first visible one in the guest's CMakePresets.json)"
 #USAGE flag "--shipkit <path>" help="With --refresh: shipkit checkout passed to cpp:guest-accept"
 #USAGE flag "--sync" help="With --refresh: let cpp:guest-accept sync the guest first (default: --no-sync)"
@@ -35,6 +36,7 @@ args=(table --root "${root}")
 [[ ${usage_sync:-false} == "true" ]] && args+=(--sync)
 [[ -n ${usage_targets:-} ]] && args+=(--targets "${usage_targets}")
 [[ -n ${usage_refresh:-} ]] && args+=(--refresh "${usage_refresh}")
+[[ -n ${usage_refresh_if_changed:-} ]] && args+=(--refresh-if-changed "${usage_refresh_if_changed}")
 [[ -n ${usage_preset:-} ]] && args+=(--preset "${usage_preset}")
 [[ -n ${usage_shipkit:-} ]] && args+=(--shipkit "${usage_shipkit}")
 exec "${venv_py}" -I -B "${root}/tasks/py/ready_table.py" "${args[@]}"

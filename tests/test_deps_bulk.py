@@ -648,7 +648,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
             return [], []
 
         def discard_then_sigterm(*_args, **_kwargs):
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
         monkeypatch.setattr(sidecars, "publish_sidecars", publish_with_drift)
         monkeypatch.setattr(sidecars, "discard_staged_sidecars", discard_then_sigterm)
@@ -660,7 +660,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
 
         def discard_staged(*_args, **_kwargs):
             if ordering == "publish-error-before-sigterm":
-                os.kill(os.getpid(), signal.SIGTERM)
+                signal.raise_signal(signal.SIGTERM)
 
         monkeypatch.setattr(sidecars, "publish_sidecars", publish_error_after_drift)
         monkeypatch.setattr(sidecars, "discard_staged_sidecars", discard_staged)
@@ -674,7 +674,7 @@ def test_cancelled_mise_publication_preserves_concurrent_lock_edit(
             if not interrupted:
                 interrupted = True
                 (config_dir / "mise.lock").write_bytes(concurrent_edit)
-                os.kill(os.getpid(), signal.SIGTERM)
+                signal.raise_signal(signal.SIGTERM)
 
         monkeypatch.setattr(bulk.mise_tools, "_atomic_write", write_edit_and_sigterm)
 
@@ -1150,7 +1150,7 @@ def test_sigterm_during_mise_sidecar_retirement_restores_only_absent_old_graph(
             (old_graph / "owner.txt").write_text("concurrent replacement\n")
         else:
             original_remove(directory_fd, name, expected_identity)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(sidecars, "_remove_tree_at", remove_then_signal)
     row = {
@@ -1203,8 +1203,6 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
     )
     originals = {
         "unix/home/.config/mise/config.pc.toml": 'ollama = "0.40.18"\n',
-        "tasks/hub/up": 'ollama_ver="0.40.18"\n',
-        "unix/home/.config/mise/lib/pc_hub/config.py": 'OLLAMA_VERSION = "0.40.18"\n',
     }
     files = {
         **originals,
@@ -1212,7 +1210,7 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
         "schemas/deps_bulk_fixups.schema.json": schema.read_text(encoding="utf-8"),
     }
     _git_repo(tmp_path, files)
-    raced_path = tmp_path / "tasks/hub/up"
+    raced_path = tmp_path / "unix/home/.config/mise/config.pc.toml"
     original_replace = bulk.fixups.os.replace
     signalled = False
 
@@ -1221,7 +1219,7 @@ def test_sigterm_during_mise_fixup_restores_each_written_file(tmp_path, monkeypa
         result = original_replace(source, destination)
         if Path(destination) == raced_path and not signalled:
             signalled = True
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
         return result
 
     monkeypatch.setattr(bulk.fixups.os, "replace", replace_then_signal)
@@ -2788,7 +2786,7 @@ def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
             (root / "gate-left-unowned.txt").write_text(
                 "preserve me\n", encoding="utf-8"
             )
-            os.kill(os.getpid(), signal.SIGTERM)
+            signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr(bulk.other_sources, "apply_group", apply_uv)
     monkeypatch.setattr(bulk, "gates", gate)
@@ -2812,3 +2810,245 @@ def test_execute_keeps_cancellation_primary_when_trial_rollback_fails(
     report = json.loads(summary_path.read_text(encoding="utf-8"))
     assert report["run_error"].startswith("dependency update cancelled by SIGTERM")
     assert "coordinator rollback failed" in report["run_error"]
+
+
+def _npm_sidecar_trial(tmp_path, monkeypatch, extra_files=None):
+    """Seed a repo whose lock names an old npm graph, plus a scratch new graph."""
+    repo = tmp_path / "repo"
+    config_relative = "unix/home/.config/mise"
+    config_dir = repo / config_relative
+    scratch = tmp_path / "scratch"
+    old_path = "locks/npm-tool/1.0.0"
+    new_path = "locks/npm-tool/1.1.0"
+
+    def write_graph(root, relative, version, graph_name):
+        directory = root / relative
+        directory.mkdir(parents=True)
+        (directory / "package.json").write_text(
+            json.dumps({"name": "mise-npm-install", "dependencies": {"tool": version}})
+            + "\n"
+        )
+        lock = (
+            "importers:\n"
+            "  .:\n"
+            "    dependencies:\n"
+            "      tool:\n"
+            f"        specifier: {version}\n"
+            f"        version: {version}\n\n"
+            "packages:\n"
+            f"  tool@{version}: {{resolution: {{integrity: sha512-{graph_name}}}}}\n\n"
+            "snapshots:\n"
+            f"  tool@{version}: {{}}\n"
+        )
+        (directory / "aube-lock.yaml").write_text(lock)
+        return "sha256:" + hashlib.sha256(lock.encode()).hexdigest()
+
+    def lock_for(version, path, digest):
+        return (
+            '[[tools."npm:tool"]]\n'
+            f'version = "{version}"\n'
+            f'aube = {{ path = "{path}", digest = "{digest}" }}\n'
+        )
+
+    old_lock = lock_for(
+        "1.0.0", old_path, write_graph(config_dir, old_path, "1.0.0", "old")
+    )
+    new_lock = lock_for(
+        "1.1.0", new_path, write_graph(scratch, new_path, "1.1.0", "new")
+    )
+    (config_dir / "mise.lock").write_text(old_lock)
+    (scratch / "mise.lock").write_text(new_lock)
+    _git_repo(
+        repo,
+        {
+            f"{config_relative}/mise.lock": old_lock,
+            **{
+                f"{config_relative}/{old_path}/{name}": (
+                    config_dir / old_path / name
+                ).read_text()
+                for name in ("package.json", "aube-lock.yaml")
+            },
+            **(extra_files or {}),
+        },
+    )
+    sidecars = load_module("deps_bulk_sidecars")
+    monkeypatch.setitem(sys.modules, "deps_bulk_sidecars", sidecars)
+    monkeypatch.setattr(bulk.fixups, "before_apply", lambda *_args: [])
+    monkeypatch.setattr(bulk.fixups, "apply", lambda *_args, **_kwargs: [])
+    return SimpleNamespace(
+        repo=repo,
+        config_relative=config_relative,
+        config_dir=config_dir,
+        scratch=scratch,
+        new_path=new_path,
+        old_lock=old_lock,
+        new_lock=new_lock,
+        new_files=[
+            f"{config_relative}/{new_path}/package.json",
+            f"{config_relative}/{new_path}/aube-lock.yaml",
+        ],
+        sidecars=sidecars,
+    )
+
+
+def _git_status(repo):
+    return subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+
+def test_unit_rollback_keeps_sidecar_published_by_an_earlier_unit(
+    tmp_path, monkeypatch
+):
+    """#631: a later failing unit must not discard a graph an accepted unit's lock uses."""
+    trial = _npm_sidecar_trial(tmp_path, monkeypatch, {"other.txt": "old\n"})
+    monkeypatch.setattr(bulk, "gates", lambda _root: None)
+    lock_relative = f"{trial.config_relative}/mise.lock"
+    published = {
+        "name": "tool",
+        "source": "fixture",
+        "location": lock_relative,
+        "owned_paths": [lock_relative, *trial.new_files],
+        "status": "selected",
+    }
+    failing = {
+        "name": "other",
+        "source": "fixture",
+        "location": "other.txt",
+        "status": "selected",
+    }
+
+    def apply(_root, row, *, on_write=None):
+        if row is failing:
+            (trial.repo / "other.txt").write_text("new\n")
+            raise RuntimeError("injected resolver failure")
+        owned = []
+        trial.sidecars.publish_sidecars(
+            trial.config_dir, trial.scratch, {"npm:tool"}, owned_directories=owned
+        )
+        row["_bulk_mutation_ledger"].record_sidecars(owned)
+        (trial.config_dir / "mise.lock").write_text(trial.new_lock)
+
+    bulk.apply_group(
+        trial.repo,
+        [published, failing],
+        {"fixture": SimpleNamespace(apply=apply)},
+        lambda: None,
+    )
+
+    assert published["status"] == "applied"
+    assert failing["status"] == "dropped"
+    assert "injected resolver failure" in failing["reason"]
+    assert (trial.config_dir / "mise.lock").read_text() == trial.new_lock
+    assert (trial.config_dir / trial.new_path / "aube-lock.yaml").is_file()
+    assert (trial.repo / "other.txt").read_text() == "old\n"
+
+
+def test_relock_rollback_restores_checkpointed_lock_and_new_sidecar(
+    tmp_path, monkeypatch
+):
+    """A relock that fails its gate rolls back cleanly instead of reporting drift."""
+    config_toml = "unix/home/.config/mise/config.toml"
+    old_config = '[tools]\n"npm:tool" = "1.0.0"\n'
+    new_config = '[tools]\n"npm:tool" = "1.1.0"\n'
+    trial = _npm_sidecar_trial(tmp_path, monkeypatch, {config_toml: old_config})
+    (trial.config_dir / "config.toml").write_text(old_config)
+    (trial.scratch / "config.toml").write_text(new_config)
+    gate_calls = []
+
+    def gate(_root):
+        gate_calls.append(True)
+        if len(gate_calls) == 1:
+            raise RuntimeError("injected verification failure")
+
+    def relock(root, rows):
+        before = bulk.mise_tools._managed_config_files(trial.config_dir)
+        after = dict(before)
+        after[Path("mise.lock")] = trial.new_lock.encode()
+        bulk.mise_tools._publish_lock_changes(
+            trial.config_dir,
+            trial.scratch,
+            before,
+            after,
+            {"npm:tool": "1.1.0"},
+            planned_scopes={""},
+            repo_root=root,
+            owned_paths=rows[0].setdefault("owned_paths", []),
+            mutation_ledger=rows[0].get("_bulk_mutation_ledger"),
+        )
+
+    monkeypatch.setattr(bulk, "gates", gate)
+    monkeypatch.setattr(bulk.mise_tools, "relock", relock)
+    row = {
+        "name": "npm:tool",
+        "source": "mise-tool",
+        "location": config_toml,
+        "environment": "",
+        "status": "selected",
+    }
+
+    def apply(_root, _row):
+        (trial.config_dir / "config.toml").write_text(new_config)
+
+    bulk.apply_group(
+        trial.repo,
+        [row],
+        {"mise-tool": SimpleNamespace(apply=apply)},
+        lambda: None,
+    )
+
+    assert row["status"] == "dropped"
+    assert "injected verification failure" in row["reason"]
+    assert (trial.config_dir / "mise.lock").read_text() == trial.old_lock
+    assert (trial.config_dir / "config.toml").read_text() == old_config
+    assert not (trial.config_dir / trial.new_path).exists()
+    assert _git_status(trial.repo) == []
+
+
+def test_preserved_lock_keeps_its_sidecar_and_reports_the_gate_failure(
+    tmp_path, monkeypatch
+):
+    """A lock edited during the gate is kept with its graph, and nothing masks why."""
+    trial = _npm_sidecar_trial(tmp_path, monkeypatch)
+    edited = trial.new_lock + "# edited during verification\n"
+
+    def gate(_root):
+        (trial.config_dir / "mise.lock").write_text(edited)
+        raise RuntimeError("injected verification failure")
+
+    monkeypatch.setattr(bulk, "gates", gate)
+    lock_relative = f"{trial.config_relative}/mise.lock"
+    row = {
+        "name": "tool",
+        "source": "fixture",
+        "location": lock_relative,
+        "owned_paths": [lock_relative, *trial.new_files],
+        "status": "selected",
+    }
+
+    def apply(_root, current_row, *, on_write=None):
+        owned = []
+        trial.sidecars.publish_sidecars(
+            trial.config_dir, trial.scratch, {"npm:tool"}, owned_directories=owned
+        )
+        current_row["_bulk_mutation_ledger"].record_sidecars(owned)
+        (trial.config_dir / "mise.lock").write_text(trial.new_lock)
+
+    with pytest.raises(RuntimeError, match="no longer match the trial state") as raised:
+        bulk.apply_group(
+            trial.repo,
+            [row],
+            {"fixture": SimpleNamespace(apply=apply)},
+            lambda: None,
+        )
+
+    notes = "\n".join(getattr(raised.value, "__notes__", ()))
+    assert lock_relative in str(raised.value)
+    assert "injected verification failure" in notes
+    assert all(path in notes for path in trial.new_files)
+    assert (trial.config_dir / "mise.lock").read_text() == edited
+    assert (trial.config_dir / trial.new_path / "aube-lock.yaml").is_file()

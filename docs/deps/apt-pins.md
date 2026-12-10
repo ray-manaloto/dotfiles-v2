@@ -77,7 +77,15 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `--max-snapshot-age` need the direct resolver (the age check needs `--check`). A group with any
   refusal changes nothing, and an unreadable source refuses only its own group.
   `--group llvm|ubuntu` limits a run to one group; `--indexes <dir>` reads
-  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors).
+  `<dir>/{ubuntu,ubuntu-snapshot,llvm}` instead of the network (test vectors, or an
+  extracted OCI mirror: each architecture's `ubuntu/<id>` tree must be reachable as both
+  `<dir>/ubuntu` and `<dir>/ubuntu-snapshot`, which `--check` reads for the snapshot
+  view; the reader requires amd64 *and* arm64 indexes, so combine the two per-arch
+  layers). For a
+  `file:` base it falls through the
+  `Packages` names its `InRelease` lists (`.xz` first) to the first one the tree
+  actually holds: the mirror keeps what the snapshot served (`Packages.gz`), not
+  every compression the `InRelease` names.
   `--resolver container` keeps the older path (`apt-cache policy` inside
   throwaway `-e container=docker` containers); it never moves the snapshot.
 - **`APT::Snapshot` is the single source of truth**: the snapshot ID lives only in
@@ -89,7 +97,13 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   read the new pins from. It never moves backwards, and a partial or llvm-only run
   never moves it. `--check` judges Ubuntu pins against the snapshot that serves
   them and reports `unavailable` when a pinned version is not in it
-  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`,
+  (`--fail-on gone` fails only on that). With `DOTFILES_APT_CACHE`
+  (`http://100.123.126.7:3142`, the pc cache: its tailnet address, never the `pc` alias's
+  MagicDNS name, which resolves on a host shell but not inside a Docker build network
+  namespace;
+  [`tasks/lib/apt-cache.sh`](../../tasks/lib/apt-cache.sh) probes the address and never
+  passes an unreachable cache; `apt-sources.sh` probes it again inside the build and
+  keeps the snapshot base when the builder cannot reach it),
   `config.ubuntu-cache.toml` remaps the snapshot hosts through
   `http://HTTPS///snapshot.ubuntu.com/...` (never the ID itself), and the image
   normalizes back to https at the end of the build.
@@ -103,7 +117,8 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   [`apt-sources.sh`](../../unix/home/.config/mise/assets/container/apt-sources.sh) then replaces
   `ubuntu.sources` with one stanza with `Snapshot: no`. Its base is
   `file:/mirror/ubuntu/<id>/` (mirror), else `http://HTTPS///snapshot.ubuntu.com/ubuntu/<id>/`
-  (`DOTFILES_APT_CACHE`, pc), else `https://snapshot.ubuntu.com/ubuntu/<id>/`. The script refuses
+  (`DOTFILES_APT_CACHE` set and reachable from the build, pc), else
+  `https://snapshot.ubuntu.com/ubuntu/<id>/`. The script refuses
   any other apt source, and fails unless `apt-get --print-uris update` lists only that base.
   Stock sources plus `APT::Snapshot` also fetched the live `archive.ubuntu.com` and
   `security.ubuntu.com` indexes on every update. Each phase ends with `apt-sources.sh --final`,
@@ -171,8 +186,9 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   `main/binary-<arch>/Packages` index, then one small pool `.deb` named by that
   index, with the same retry budget, and stops with
   `snapshot.ubuntu.com <id> unavailable (HTTP NNN); retry later`. It never changes
-  the pin or falls back to another mirror. It is skipped with `DOTFILES_APT_CACHE`,
-  because the cache may still serve the files. The retries also cover each `.deb`
+  the pin or falls back to another mirror. It is skipped when the cache base was
+  selected (`DOTFILES_APT_CACHE` set and reachable from the build), because the
+  cache may still serve the files. The retries also cover each `.deb`
   download, so a degradation that starts mid-install (502/503 on `pool/`) is retried
   per package. Each phase 1a package bootstrap then runs under
   [`apt-snapshot-guard.sh`](../../unix/home/.config/mise/assets/container/apt-snapshot-guard.sh),
@@ -187,6 +203,17 @@ Pins must stay exact — `"apt:<pkg>" = "<version>"` (or per-arch inline tables 
   fixes until the date moves. The warn-only `apt-snapshot-age` doctor check warns
   after 7 days, and `deps:apt-pin --check --max-snapshot-age <days>` (used by the
   `apt-bump` check job with `APT_SNAPSHOT_MAX_AGE_DAYS`, default 14) fails.
+  While the rolling `ci-health-canary` issue (such as #724) is open and the
+  newest completed scheduled `snapshot-canary` run on `main` is at most 2 hours
+  old (the workflow runs every 15 minutes) and concluded `failure` with a
+  failed `probe` job (read with `gh`), the
+  `--max-snapshot-age` guard only warns and records the exemption in the
+  snapshot note: snapshot.ubuntu.com does not expire the pin, the pin cannot
+  move while the service is down, and the deadline is this check, not the
+  snapshot. The threshold itself does not change. A recovered canary (the
+  issue can stay open through the first healthy rounds), a stopped canary
+  (stale run), a manual red-case dispatch, an alert-only failure, any other
+  conclusion, or an unreadable canary state keeps the failure (fail closed).
 - **`apt-bump` credentials**: the bump jobs run in the `apt-bump` environment
   (deployment branches: `main` only) and read the variable `APT_BUMP_CLIENT_ID`
   and the secret `APT_BUMP_PRIVATE_KEY`. A missing value fails the job with an
@@ -205,5 +232,5 @@ mise run deps:apt-pin --check              # exit non-zero on drift or non-exact
 mise run deps:apt-pin                      # update pins in place across amd64 & arm64
 mise run deps:apt-pin --group ubuntu      # one group; moves APT::Snapshot with the Ubuntu pins
 mise run deps:apt-pin --check --fail-on gone --max-snapshot-age 14  # what the daily workflow runs
-mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass pc:3142 cache
+mise run deps:apt-pin --resolver container --no-cache  # older container path, bypass the pc apt cache
 ```

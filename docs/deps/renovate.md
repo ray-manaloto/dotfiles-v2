@@ -27,8 +27,9 @@ re-add a rule the preset covers; change the preset instead.
    Dashboard (see Known behaviours), because required CI cannot catch what they
    break.
 3. **Renovate merges it.** `platformAutomerge: false` and `automergeType: "pr"`:
-   this repo has `allow_auto_merge=false` and no branch protection, so
-   GitHub-native auto-merge never fires. Renovate merges its own PR when every
+   GitHub-native auto-merge is available on this repo (`allow_auto_merge=true` since
+   2026-12-08, gated by the `main: required CI` ruleset), but Renovate does not use
+   it. Renovate merges its own PR when every
    status check on the branch is green (`ignoreTests` is unset, so a red or
    pending check blocks it). `lockFileMaintenance` runs weekly (`before 6am on monday`, Chicago time) and
    follows the same merge path.
@@ -122,9 +123,9 @@ that require owner review.
   never automerge. `lockFileMaintenance` age is `null` in the preset.
 - `github:kenn-io/agentsview` is held on the dashboard: the pc hub's AgentsView daemon
   runs the long embedding build, so a new release waits for the owner's go-ahead.
-- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`,
-  `tasks/hub/up` (`ollama_ver`) and `lib/pc_hub/config.py` (`OLLAMA_VERSION`), and
-  Renovate bumps only the first, so bump the other two on its branch.
+- `ollama` gets its own PR and never automerges: it is pinned in `config.pc.toml`
+  and `mise.pc.lock`. The pc Hub installer and service constants moved to
+  `ray-manaloto/pc-hub`, so dotfiles no longer carries the other two pins.
 - mise `pypi:*` tools get their own PR and never automerge while
   [renovatebot/renovate#47884](https://github.com/renovatebot/renovate/pull/47884) is
   open: Renovate runs `mise lock` without `uv`, so mise skips the tool's uv dependency

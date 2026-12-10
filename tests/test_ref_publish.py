@@ -524,6 +524,8 @@ def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
     run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
     assert rp.mint_token("lease-x", run=run) == "tok"
     assert run.calls[0][0] == "/trusted/bin/fnox"
+    assert "--no-daemon" in run.calls[0]
+    assert run.calls[0].index("--no-daemon") < run.calls[0].index("lease")
     env = run.envs[0]
     assert env is not None and env["PATH"] == "/trusted/bin:/usr/bin:/bin"
 

@@ -7,6 +7,8 @@ description: >-
   firecrawl/webclaw, last30days) with control arms and ends with a mandatory
   `Research checked:` line. Claude Code can run it as the `.claude/workflows/`
   Workflow scripts when authorized; every other harness follows the route table by hand.
+metadata:
+  upstream-kind: original
 ---
 
 # Research sweep

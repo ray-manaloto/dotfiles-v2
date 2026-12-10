@@ -797,27 +797,17 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
     )
     monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
     monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
-    tasks = [
-        {
-            "name": f"roll:{sub}",
-            "source": str(mise_dir / "tasks/roll" / sub),
-        }
-        for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
-    ]
     tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
     dotfiles_state = {"files": [], "edits": [], "orphaned": []}
     monkeypatch.setattr(
         doc_mod.subprocess,
         "check_output",
-        lambda cmd, **_kw: json.dumps(
-            tool_state if "ls" in cmd else tasks if "tasks" in cmd else dotfiles_state
-        ),
+        lambda cmd, **_kw: json.dumps(tool_state if "ls" in cmd else dotfiles_state),
     )
 
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
 
     assert not any("uv@0.9.22" in error for error in errors), errors
-    assert not any("roll-ownership" in error for error in errors), errors
 
     tool_state.clear()
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
@@ -1525,6 +1515,333 @@ def test_post_task_learn_single_trigger_and_worktree_rm(monkeypatch) -> None:
         )
 
 
+def test_post_task_learn_task_cmd_re_and_sanctioned_hooks(monkeypatch) -> None:
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parents[1]
+    hook_path = (
+        repo_root
+        / "unix"
+        / "home"
+        / ".gemini"
+        / "config"
+        / "hooks"
+        / "post-task-learn.py"
+    )
+    spec = importlib.util.spec_from_file_location("post_task_learn", hook_path)
+    assert spec is not None and spec.loader is not None
+    hook_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook_mod)
+
+    for cmd in (
+        "git merge origin/main",
+        "mise run ci",
+        "mise run check",
+        "mise run pins:apt-bump",
+        "mise run worktree:rm wt-slug",
+        "mise run kb:add topic",
+        "echo ok;ship.py commit",
+        "python3 scripts/ship.py cleanup --pr 1",
+        "python3 -I -B prototype/ship.py merge --pr 1",
+        "git -C /tmp/repo merge origin/main",
+        "git commit -n -m 'wip'",
+        "git merge -n origin/main",
+        'git commit -m "fix --help and --dry-run"',
+        "git commit -m --help",
+        "git worktree remove /tmp/wt",
+        'gh pr create --title "--help"',
+        "gh pr merge 661",
+        "repotools pr-create",
+        "pr-merge 661",
+        "hc send t4fn 'Wake doorbell: check'",
+        "if true; then dotfiles-sanctioned pr:ship; fi",
+        "cat <<$'EOF'\nhello\nEOF\ndotfiles-sanctioned pr:ship",
+        "cat <<$'#EOF'\nhello\n#EOF\ndotfiles-sanctioned pr:ship",
+        "bash -c $'git push'",
+        "printf '%s\\n' \"$(git commit -m wip)\"",
+        'printf "%s\\n" "$(git commit -m "wip")"',
+        'printf "%s\\n" "`git commit -m wip`"',
+        'echo ">"&dotfiles-sanctioned pr:ship',
+        r"echo \>&dotfiles-sanctioned pr:ship",
+        "git commit>/tmp/commit.log -m wip",
+        ">/tmp/log dotfiles-sanctioned pr:ship",
+        "(mise run worktree:new demo)",
+        'commands=("$(git commit -m wip)")',
+        'git commit -m "Document mise run worktree:rm old-wt usage"',
+        "git commit -F - <<'EOF'\nfix: don't break on apostrophe\nEOF",
+        "cat <<'EOF' > /tmp/out && dotfiles-sanctioned pr:ship\nhello\nEOF",
+        "cat <<'EOF'\nhello\nEOF\ndotfiles-sanctioned pr:ship",
+        "echo '<<EOF'\ndotfiles-sanctioned pr:ship",
+        "echo ok # <<EOF\ndotfiles-sanctioned pr:ship",
+        "cat <<<EOF\ndotfiles-sanctioned pr:ship",
+        "echo $((1 << b))\ndotfiles-sanctioned pr:ship",
+        "mise run gate:slot --label '--help' -- mise run " + "pr:ship",
+        "~/.local/bin/dotfiles-sanctioned pr:ship",
+        "~/.local/bin/dotfiles-sanctioned --slot pr:ship",
+        "MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship </dev/null",
+        "dotfiles-sanctioned pr:reship",
+        "dotfiles-sanctioned agents:launch slug",
+        "dotfiles-sanctioned proof:publish --worktree w --branch b-proof",
+        "dotfiles-sanctioned release:tag --repo shipkit --tag v0.1.0",
+        '~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "fix --dry-run and --help"',
+        '~/.local/bin/dotfiles-sanctioned --slot pr:ship --title ";"',
+        "echo ok;dotfiles-sanctioned pr:ship",
+        "bash -c 'dotfiles-sanctioned pr:ship'",
+        "bash -o pipefail -c 'git push'",
+        "bash -euo pipefail -c 'git push'",
+        "bash +o errexit -c 'git push'",
+        "bash -oc pipefail 'git push'",
+        "bash --rcfile /tmp/rc -c 'dotfiles-sanctioned pr:ship'",
+        "bash --norc -c 'git push'",
+        "sh -o errexit -c 'git merge origin/main'",
+        "python3 -Wignore scripts/ship.py cleanup --pr 1",
+        "mise run worktree:new slug",
+        "mise -C /tmp/repo run worktree:new slug",
+        "mise run -j 2 " + "pr:ship",
+        "mise run -C /tmp/repo " + "pr:ship",
+        "mise run lint ::: " + "pr:ship",
+        "mise run lint -- --dry-run ::: " + "pr:ship",
+        "mise run " + "pr:ship",
+        "mise run " + "pr:reship",
+        "mise run gate:slot -- mise run " + "pr:ship",
+        "# comment\ndotfiles-sanctioned pr:ship",
+        'dotfiles-sanctioned --slot pr:ship --reason "#660"',
+        "dotfiles-sanctioned pr:ship # --dry-run",
+    ):
+        assert hook_mod._has_task_cmd(cmd), f"expected _has_task_cmd match: {cmd}"
+
+    for cmd in (
+        "git merge-base origin/main HEAD",
+        "git merge-tree HEAD origin/main",
+        "echo ok # git merge origin/main",
+        "git merge --help",
+        "git --help merge",
+        "git help merge",
+        "git commit --dry-run -m wip",
+        "git add -n .",
+        "git push -n origin main",
+        "git worktree list",
+        "git worktree remove --help",
+        'echo "git commit -m hi"',
+        "gh pr create --help",
+        "gh pr view 661",
+        "repotools pr-create --help",
+        "pr-merge --dry-run",
+        "hc send --help",
+        "hc ls",
+        "python3 scripts/ship.py merge --help",
+        "python3 -c 'print(\"ship.py merge\")'",
+        "command -v dotfiles-sanctioned",
+        "mise run ci --help",
+        "mise run " + "pr:ship -- --help",
+        "mise run gate:slot --help -- mise run " + "pr:ship",
+        "mise run gate:slot --dry-run -- mise run " + "pr:ship",
+        "mise run gate:slot -n -- mise run " + "pr:ship",
+        "mise run gate:slot --status -- mise run " + "pr:ship",
+        "dotfiles-sanctioned pr:ship &>/dev/null --help",
+        "cat <<'EOF'\ndotfiles-sanctioned pr:ship\nEOF",
+        "cat <<-EOF\n\tdotfiles-sanctioned pr:ship\n\tEOF",
+        "cat <<-EOF\n  EOF\ndotfiles-sanctioned pr:ship\nEOF",
+        "cat <<\\EOF\ngit merge origin/main\nEOF",
+        "cat <<'EOF'\nhello\nEOF\r\ndotfiles-sanctioned pr:ship\nEOF\n",
+        "printf '%s\\n' '$(git commit -m wip)'",
+        'printf "%s\\n" "\\$(git commit -m wip)"',
+        "dotfiles-sanctioned pr:ship --title $(echo hi) --dry-run",
+        "dotfiles-sanctioned pr:reship slug --dry-run>/tmp/reship.log",
+        "bash -c 'commands=(mise run worktree:new demo)'",
+        "local -a cmds=(mise run worktree:new demo)",
+        "mise run worktree:rm -f --help",
+        "diff <(cat <<'A') <(cat <<'B')\ndotfiles-sanctioned pr:ship\nA\ngit push origin main\nB",
+        "bash -c \"cat <<'EOF'\ndotfiles-sanctioned pr:ship\nEOF\"",
+        "echo ok # note; dotfiles-sanctioned pr:ship",
+        "# dotfiles-sanctioned pr:ship\n",
+        "~/.local/bin/dotfiles-sanctioned pr:ship --help",
+        "~/.local/bin/dotfiles-sanctioned pr:ship -h",
+        "~/.local/bin/dotfiles-sanctioned pr:reship slug --dry-run",
+        '~/.local/bin/dotfiles-sanctioned pr:reship slug --title "a & b" --dry-run',
+        "dotfiles-sanctioned pr:reship slug --title ';' --dry-run",
+        'dotfiles-sanctioned pr:reship slug --title ";" --dry-run',
+        r"dotfiles-sanctioned pr:reship slug --title \; --dry-run",
+        'dotfiles-sanctioned pr:reship slug --title "" --dry-run',
+        "~/.local/bin/dotfiles-sanctioned agents:launch slug --dry-run",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --dry-run --pr 607",
+        "~/.local/bin/dotfiles-sanctioned pr:finish --pr 607",
+        "mise run pr:land --pr 607",
+        "mise run pr:ship-gates",
+        "MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null",
+        "mise run worktree:new-post",
+        "mise --help run " + "pr:ship",
+        "mise run --dry-run lint ::: " + "pr:ship",
+        "mise run lint -- " + "pr:ship",
+        "mise run lint ::: " + "pr:reship slug --dry-run",
+        "sh -c 'dotfiles-sanctioned pr:ship --help'",
+        "bash --norc 'git push'",
+        "bash -n -c 'git push'",
+        "bash -o noexec -c 'git push'",
+        "bash --help -c 'git push'",
+        "env --help git push",
+        "python3 -c'pass' scripts/ship.py merge",
+        "mise run " + "pr:ship --help",
+        "mise run " + "pr:reship slug --dry-run",
+        "mise run worktree:new slug --help",
+    ):
+        assert not hook_mod._has_task_cmd(cmd), f"unexpected _has_task_cmd match: {cmd}"
+
+    for var in ("AGY_DISABLE_AUTO_LEARN", "PLAN_ID", "PWF_PLAN_ROOT"):
+        monkeypatch.delenv(var, raising=False)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        monkeypatch.setenv("XDG_STATE_HOME", str(root / "xdg-state"))
+        ws = root / "repo"
+        ws.mkdir()
+
+        tr_ship = root / "ship.jsonl"
+        art_ship = root / "art_ship"
+        art_ship.mkdir()
+        tr_ship.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Ship PR</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": "~/.local/bin/dotfiles-sanctioned --slot pr:ship"
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_ship = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_ship),
+                "artifactDirectoryPath": str(art_ship),
+                "cwd": str(ws),
+            }
+        )
+        assert res_ship.get("decision") == "continue", res_ship
+
+        tr_ro = root / "ro.jsonl"
+        art_ro = root / "art_ro"
+        art_ro.mkdir()
+        tr_ro.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Check merge base</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": "git merge-base origin/main HEAD"
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_ro = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_ro),
+                "artifactDirectoryPath": str(art_ro),
+                "cwd": str(ws),
+            }
+        )
+        assert res_ro == {}, res_ro
+
+        reviews_path = Path(root / "xdg-state" / "agy-learn" / "reviews.jsonl")
+        reviews_path.parent.mkdir(parents=True, exist_ok=True)
+        reviews_path.write_text(
+            json.dumps(
+                {
+                    "review_id": "rev-old-wt",
+                    "plan_key": str(
+                        root
+                        / "repo-old-wt"
+                        / ".planning"
+                        / "2026-11-23-old-wt"
+                        / "task_plan.md"
+                    ),
+                    "plan_sha256": "deadbeef",
+                    "outcome": "no_new_proposals",
+                    "worktree_slug": "old-wt",
+                    "timestamp_unix_ns": 1000,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tr_quoted_wt = root / "quoted_wt.jsonl"
+        art_quoted_wt = root / "art_quoted_wt"
+        art_quoted_wt.mkdir()
+        tr_quoted_wt.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "content": "<USER_REQUEST>Commit doc update</USER_REQUEST>",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "tool_calls": [
+                                {
+                                    "name": "run_command",
+                                    "args": {
+                                        "CommandLine": 'git commit -m "Document mise run worktree:rm old-wt usage"'
+                                    },
+                                }
+                            ],
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res_quoted_wt = hook_mod._run_hook(
+            {
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "transcriptPath": str(tr_quoted_wt),
+                "artifactDirectoryPath": str(art_quoted_wt),
+                "cwd": str(ws),
+            }
+        )
+        assert res_quoted_wt.get("decision") == "continue", res_quoted_wt
+
+
 def _load_doctor_checks():
     import importlib.util
 
@@ -1833,12 +2150,8 @@ def test_strip_git_core_from_path_preserves_real_ordering(monkeypatch) -> None:
     assert seen_env["PATH"] == f"{shims}{os.pathsep}/opt/homebrew/bin"
 
 
-def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
-    monkeypatch,
-    tmp_path,
-) -> None:
-
-    repo_root, doc_mod = _load_doctor_checks()
+def test_guest_shim_first_path(tmp_path) -> None:
+    repo_root, _doc_mod = _load_doctor_checks()
 
     dockerfile = (repo_root / "docker" / "ubuntu" / "Dockerfile").read_text(
         encoding="utf-8"
@@ -1886,57 +2199,6 @@ def test_guest_shim_first_path_herdr_roll_dep_and_workspace_roll_ownership(
         'export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"'
         in env_doctor
     )
-
-    mise_toml = merged_config(project_config_paths(repo_root))
-    assert mise_toml["doctor"]["checks"]["herdr-roll"].get("depends") == "py-deps-fresh"
-
-    monkeypatch.delenv("CI", raising=False)
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        fake_repo = root / "workspace"
-        home = root / "home"
-        (fake_repo / "unix" / "home" / ".config" / "mise" / "tasks" / "roll").mkdir(
-            parents=True
-        )
-        (fake_repo / "unix" / "home" / ".config" / "mise" / "config.toml").write_text(
-            "[tools]\n", encoding="utf-8"
-        )
-        for sub in ("snapshot", "restart", "stop", "start", "verify", "self"):
-            (
-                fake_repo
-                / "unix"
-                / "home"
-                / ".config"
-                / "mise"
-                / "tasks"
-                / "roll"
-                / sub
-            ).write_text("#!/bin/sh\n", encoding="utf-8")
-        mise_link = home / ".config" / "mise"
-        mise_link.parent.mkdir(parents=True)
-        mise_link.symlink_to(fake_repo / "unix" / "home" / ".config" / "mise")
-        monkeypatch.setenv("HOME", str(home))
-
-        tasks_payload = [
-            {
-                "name": f"roll:{sub}",
-                "source": str(home / ".config" / "mise" / "tasks" / "roll" / sub),
-            }
-            for sub in ("snapshot", "restart", "stop", "start", "verify", "self")
-        ]
-
-        def fake_check_output(cmd, **kwargs):
-            if "ls" in cmd:
-                return "{}"
-            if "tasks" in cmd:
-                return json.dumps(tasks_payload)
-            if "dot" in cmd:
-                return "{}"
-            return ""
-
-        monkeypatch.setattr(doc_mod.subprocess, "check_output", fake_check_output)
-        errs, _ = doc_mod.check_host_option_a(fake_repo, strict_host=True)
-        assert not [e for e in errs if e.startswith("roll-ownership:")], errs
 
 
 def test_normalize_path_for_mise_doctor_shim_and_activated_modes(monkeypatch) -> None:
@@ -2884,6 +3146,166 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
     )
     assert not any("agy plugin" in error for error in errs)
     assert not any("Authenticate" in error for error in errs)
+
+
+@pytest.mark.parametrize(
+    ("spec", "rc", "out", "plugins_only", "needle"),
+    [
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode@1.1.1",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.0.0  graphify-opencode@1.0.0",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.0.0  graphify-opencode@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode  1.1.1  other-package@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify.opencode  1.1.1  graphify-opencode@9.9.9",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode",
+            0,
+            "graphify.opencode  1.2.3  graphify-opencode@1.2.3",
+            False,
+            None,
+        ),
+        (
+            "graphify-opencode",
+            0,
+            "graphify-opencode  1.2.3  other-package@1.2.3",
+            False,
+            "opencode plugin not loaded",
+        ),
+        ("@scope/pkg", 0, "pkg  2.0.0  @scope/pkg@2.0.0", False, None),
+        (
+            "graphify-opencode",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode-extra@1.1.1",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "WARN could not load graphify-opencode@1.1.1\nNo plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            0,
+            "graphify-opencode\n1.1.1 something-else",
+            False,
+            "opencode plugin not loaded",
+        ),
+        ("@scope/pkg@1.0.0", 0, "pkg  1.0.0  @scope/pkg@1.0.0", False, None),
+        (
+            "@scope/pkg@1.0.0",
+            0,
+            "No plugins found",
+            False,
+            "opencode plugin not loaded",
+        ),
+        (
+            "graphify-opencode@1.1.1",
+            1,
+            "boom",
+            False,
+            "DEGRADED: opencode plugin list unavailable",
+        ),
+        ("graphify-opencode@1.1.1", 0, "No plugins found", True, None),
+    ],
+)
+def test_reviewer_plugins_opencode_live_load_probe(
+    monkeypatch, tmp_path, spec, rc, out, plugins_only, needle
+) -> None:
+    """#718: on the full path the check asks opencode itself, not just the JSON."""
+    doc_mod = _load_task_module("doctor_checks")
+    lib = doc_mod._load_reviewer_plugins_lib(_reviewer_repo(tmp_path))
+    home = tmp_path / "home"
+    oc_dir = home / ".config" / "opencode"
+    oc_dir.mkdir(parents=True)
+    (oc_dir / "opencode.json").write_text(
+        json.dumps(
+            {
+                "plugins": [spec],
+                "mcp": {"servers": {"repowise": {"type": "local"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(
+        lib, "_bin", lambda name, _h: "opencode" if name == "opencode" else None
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(argv, timeout=180):
+        calls.append(argv)
+        return rc, out
+
+    monkeypatch.setattr(lib, "_run", fake_run)
+    monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
+    manifest = {
+        "opencode": {
+            "plugins": [spec],
+            "mcp_servers": ["repowise"],
+        }
+    }
+    errs = lib.check(manifest, home, plugins_only=plugins_only)
+    if needle is None:
+        assert errs == [], errs
+    else:
+        assert any(needle in e for e in errs), errs
+    if plugins_only:
+        assert calls == []
+    else:
+        assert calls == [["opencode", "plugin", "list"]]
 
 
 @pytest.mark.parametrize(

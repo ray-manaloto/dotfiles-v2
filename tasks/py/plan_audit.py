@@ -165,10 +165,10 @@ def branch_state(root: Path, branches: list) -> str:
 def open_phases(text: str) -> tuple:
     """(has_phases, [open phase numbers], has_carried_forward_on_an_open_phase)."""
     phases = plan_close.parse_phases(text)
-    if not phases or any(status is None for _, status, _ in phases):
+    if not phases or any(status is None for _, status, _, _ in phases):
         return False, [], False
     todo = [
-        (n, carried, status) for n, status, carried in phases if status != "complete"
+        (n, carried, status) for n, status, carried, _ in phases if status != "complete"
     ]
     # A phase that is blocked or deferred (neither pending nor in_progress) was left open on
     # purpose, so it counts as carried forward like an explicit `Carried forward:` line.

@@ -31,7 +31,7 @@ av_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/agentsv
 board_url="https://${ts_host}/api/board"
 board_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/board/agent-token"' 2>/dev/null || true)"
 if [[ -z ${board_token} ]]; then
-	echo "WARN  pc has no ~/.config/board/agent-token (run 'mise run hub:up' first); skipping board env" >&2
+	echo "WARN  pc has no ~/.config/board/agent-token (run hub:up from the ray-manaloto/pc-hub checkout first); skipping board env" >&2
 	include_board=false
 fi
 

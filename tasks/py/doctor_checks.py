@@ -850,41 +850,6 @@ def check_host_option_a(
                         f"orphan-symlink: dangling symlink {entry} -> {raw_target}"
                     )
 
-    # roll-ownership
-    try:
-        tasks_raw = subprocess.check_output(
-            ["mise", "-C", str(home), "tasks", "--json"],
-            text=True,
-            timeout=10,
-        )
-        tasks_list = json.loads(tasks_raw)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
-        errors.append(f"roll-ownership: failed to run `mise -C ~ tasks --json`: {exc}")
-        tasks_list = []
-
-    task_sources = {
-        str(row.get("name")): str(row.get("source") or "")
-        for row in tasks_list
-        if isinstance(row, dict)
-    }
-    allowed_repo_prefixes = {
-        repo_root.resolve(strict=False).as_posix().rstrip("/") + "/",
-        _main_checkout_root(repo_root).resolve(strict=False).as_posix().rstrip("/")
-        + "/",
-    }
-    for sub in ("snapshot", "restart", "stop", "start", "verify", "self"):
-        tname = f"roll:{sub}"
-        src = task_sources.get(tname, "")
-        resolved_src = (
-            Path(src).expanduser().resolve(strict=False).as_posix() if src else ""
-        )
-        if "/unix/home/.config/mise/tasks/roll/" not in resolved_src or not any(
-            resolved_src.startswith(prefix) for prefix in allowed_repo_prefixes
-        ):
-            errors.append(
-                f"roll-ownership: global task `{tname}` source {src!r} does not resolve inside repo unix/home/.config/mise/tasks/roll/"
-            )
-
     # host-dotfiles-status (`mise dot status --json`)
     try:
         dot_raw = subprocess.check_output(
@@ -936,7 +901,7 @@ def check_host_option_a(
 
     return (
         errors,
-        "STRICT Option A host parity, roll-ownership, and dotfiles status verified",
+        "STRICT Option A host parity and dotfiles status verified",
     )
 
 
@@ -1956,7 +1921,7 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "bb34edd9b193c9900ae4dee8c211c112ca0ba927b694e273a19d06c1e671ec43"
+    "9967ad203653da717651c026a972e3e9ac1eee2fd25dafca8c8065a1faba1be5"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
     "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
@@ -2405,20 +2370,141 @@ def _workflow_steps(lines: list[str]) -> list[str]:
     return steps
 
 
-def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
+_PHASE1B_DELEGATION = re.compile(r"\bmise\s[^&;|]*\brun\b[^&;|]*\bcontainer:phase1b\b")
+_ABSENT = object()
+
+
+def _task_uv_link_mode(task_text: str, inherited: str | None = None):
+    """Exported UV_LINK_MODE state in the container:phase1b task before its locked install.
+
+    Only exported assignments reach the retry wrapper and mise. `inherited` is the value the
+    Dockerfile RUN already exported into the task process (ENV, RUN `export`, or RUN env prefix):
+    a bare task assignment then overrides it (Bash keeps the export attribute), while without an
+    inherited export a bare assignment counts only once a later `export` appears. Command prefixes
+    (`UV_LINK_MODE=v some-command`) are scoped to their command and never enter persistent state;
+    the install line's own prefix overrides. Returns the exported value at the install, None after
+    an `unset`, or _ABSENT when nothing was ever exported (the inherited value then applies).
+    """
+    lines = [
+        line for line in task_text.splitlines() if not line.lstrip().startswith("#")
+    ]
+    install_at = next(
+        (i for i, line in enumerate(lines) if _LOCKED_INSTALL_RE.search(line)),
+        len(lines),
+    )
+    exported: str | None = inherited
+    is_exported = inherited is not None
+    unset_seen = False
+    pending: str | None = None
+    for line in lines[:install_at]:
+        stripped = line.strip()
+        if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
+            exported = None
+            is_exported = False
+            unset_seen = True
+            pending = None
+        elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;]+)", stripped):
+            exported = assign.group(1).strip("\"'")
+            is_exported = True
+            pending = exported
+        elif re.match(r"export\s+UV_LINK_MODE\s*$", stripped):
+            if pending is not None:
+                exported = pending
+                is_exported = True
+        elif assign := re.match(r"UV_LINK_MODE=([^\s;]+)\s*;?\s*$", stripped):
+            # Standalone assignment only: a prefix (`UV_LINK_MODE=v cmd`) is
+            # scoped to its command and must not become persistent state.
+            pending = assign.group(1).strip("\"'")
+            if is_exported:
+                exported = pending
+    if install_at < len(lines):
+        prefix = re.match(
+            r"UV_LINK_MODE=([^\s;]+)\s+(?:bash|mise)\b", lines[install_at].strip()
+        )
+        if prefix:
+            return prefix.group(1).strip("\"'")
+    if is_exported:
+        return exported
+    return None if unset_seen else _ABSENT
+
+
+def _run_exported_uv_link_mode(
+    head: str, anchor_start: int, env: str | None, env_exported: bool
+) -> str | None:
+    """UV_LINK_MODE value the RUN exports into the delegated mise process, or None.
+
+    Segment-aware (one Bash `-c` shell): assignments persist across `&&`/`;` segments only when
+    exported (ENV/ARG seed, `export`, or a bare assignment overriding an exported variable);
+    a prefix (`UV_LINK_MODE=v some-command`) is scoped to that segment's command. The trailing
+    VAR=value chain of the final segment is the env prefix of the delegating mise command itself.
+    """
+    value = env
+    exported = env_exported
+    # Drop the instruction keyword and --mount flags so the first segment
+    # starts at the first shell command.
+    pre_anchor = re.sub(
+        r"^\s*RUN(?:\s+--mount(?:=\S+|\s+\S+))*\s+", "", head[:anchor_start]
+    )
+    segments = re.split(r"&&|;", pre_anchor)
+    for segment in segments[:-1]:
+        stripped = segment.strip()
+        if re.match(r"unset\s+UV_LINK_MODE\b", stripped):
+            value, exported = None, False
+        elif assign := re.match(r"export\s+UV_LINK_MODE=([^\s;&|]+)", stripped):
+            value, exported = assign.group(1).strip("\"'"), True
+        elif exported and (
+            assign := re.match(r"UV_LINK_MODE=([^\s;&|]+)\s*$", stripped)
+        ):
+            value = assign.group(1).strip("\"'")
+    if segments:
+        chain = re.search(
+            r"(?:^|\s)((?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*[A-Za-z_][A-Za-z0-9_]*=\S+)\s*$",
+            segments[-1],
+        )
+        if chain:
+            for token in chain.group(1).split():
+                if token.startswith("UV_LINK_MODE="):
+                    value = token.split("=", 1)[1].strip("\"'")
+                    exported = True
+    return value if exported else None
+
+
+_LOCKED_INSTALL_RE = re.compile(r"\bmise\b[^|\n]*\binstall\b[^|\n]*--locked\b")
+
+
+def _task_has_locked_install(task_text: str) -> bool:
+    """True when the delegated task runs a recognizable locked mise install.
+
+    Uses the same recognizer as `_task_uv_link_mode` so the guard and the
+    environment scan can never disagree about where the install is.
+    """
+    for line in task_text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if _LOCKED_INSTALL_RE.search(line):
+            return True
+    return False
+
+
+def _uv_link_mode_errors(
+    dockerfile_text: str, phase1b_task_text: str | None = None
+) -> list[str]:
     """Problems with the effective UV_LINK_MODE at each mise install RUN that mounts the uv cache.
 
     Tracks the value through `ENV`/`ARG` (both `K=V` and `K V`), inherits it across `FROM <stage>`,
     then applies the RUN's own assignments before the install; the last assignment wins, so a later
-    override (or `unset`) invalidates `copy`.
+    override (or `unset`) invalidates `copy`. A RUN that delegates to the container:phase1b task
+    (#719) is judged on the exported value at its locked install, falling back to the value the
+    RUN exports into the delegating mise process when the task never assigns it.
     """
     lines = [
         line
         for line in dockerfile_text.splitlines()
         if not line.lstrip().startswith("#")
     ]
-    stage_env: dict[str, str | None] = {}
+    stage_env: dict[str, tuple[str | None, bool]] = {}
     env: str | None = None
+    env_exported = False
     stage: str | None = None
     found = False
     errors: list[str] = []
@@ -2427,29 +2513,63 @@ def _uv_link_mode_errors(dockerfile_text: str) -> list[str]:
         keyword = head.split(None, 1)[0].upper() if head else ""
         if keyword == "FROM":
             if stage is not None:
-                stage_env[stage] = env
+                stage_env[stage] = (env, env_exported)
             words = head.split()
-            env = stage_env.get(words[1] if len(words) > 1 else "")
+            env, env_exported = stage_env.get(
+                words[1] if len(words) > 1 else "", (None, False)
+            )
             stage = words[3] if len(words) > 3 and words[2].upper() == "AS" else None
         elif keyword in {"ENV", "ARG"}:
             for value in re.findall(r"\bUV_LINK_MODE(?:=|\s+)([^\s=]*)", head):
                 env = value.strip("\"'") or None
+                env_exported = env is not None
         elif keyword == "RUN" and "uv-cache" in head:
             match = _MISE_INSTALL.search(head)
-            if not match:
+            delegated = _PHASE1B_DELEGATION.search(head)
+            if not match and not delegated:
                 continue
             found = True
             effective = env
+            anchor = match or delegated
+            if anchor is None:  # pragma: no cover - guarded above
+                continue
             for verb, value in re.findall(
-                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?", head[: match.start()]
+                r"\b(unset\s+)?UV_LINK_MODE(?:=(\S+))?",
+                head[: anchor.start()],
             ):
                 if verb:
                     effective = None
                 elif value:
                     effective = value.strip("\"';")
+            suffix = ""
+            if delegated and not match:
+                suffix = " (via container:phase1b)"
+                if phase1b_task_text is None:
+                    errors.append(
+                        "the mise install RUN mounting the uv cache delegates to container:phase1b "
+                        "but unix/home/.config/mise/tasks/container/phase1b is missing"
+                    )
+                    continue
+                if not _task_has_locked_install(phase1b_task_text):
+                    errors.append(
+                        "the mise install RUN mounting the uv cache delegates to container:phase1b "
+                        "but the task has no locked mise install (`install --locked`)"
+                    )
+                    continue
+                # The exported value at the delegating invocation seeds the task
+                # scan; a bare task assignment overrides it (Bash semantics). When
+                # the task exports nothing itself, only that exported value counts
+                # -- never a loose RUN assignment scoped to an earlier command.
+                inherited = _run_exported_uv_link_mode(
+                    head, anchor.start(), env, env_exported
+                )
+                task_effective = _task_uv_link_mode(phase1b_task_text, inherited)
+                effective = (
+                    task_effective if task_effective is not _ABSENT else inherited
+                )
             if effective != "copy":
                 errors.append(
-                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}"
+                    f"the mise install RUN mounting the uv cache runs with UV_LINK_MODE={effective!r}{suffix}"
                 )
     if not found:
         errors.append("no mise install RUN mounting the uv cache was found")
@@ -2566,10 +2686,16 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
                     f"{label}: ci.yml runs `{command.strip()}`; every build needs its own explicit "
                     "`--output`/`--load`/`--push` (e.g. `--output type=cacheonly`)"
                 )
+    phase1b_task = repo_root / "unix/home/.config/mise/tasks/container/phase1b"
+    task_text = (
+        phase1b_task.read_text(encoding="utf-8") if phase1b_task.is_file() else None
+    )
     errors.extend(
         f"{label}: docker/ubuntu/Dockerfile: {problem} (the uv cache mount and the install target "
         "are different filesystems: `Failed to hardlink files`; it must be `copy`)"
-        for problem in _uv_link_mode_errors(dockerfile.read_text(encoding="utf-8"))
+        for problem in _uv_link_mode_errors(
+            dockerfile.read_text(encoding="utf-8"), task_text
+        )
     )
     return errors
 
@@ -3697,6 +3823,105 @@ def _check_guest_lease_wrappers(repo_root: Path, mise_dir: Path) -> list[str]:
     return errors
 
 
+def _leased_github_app_repos(agents: dict[str, Any]) -> tuple[list[str], list[str]]:
+    leases = agents.get("leases")
+    if not isinstance(leases, dict):
+        return (
+            [],
+            [
+                "config-hygiene: unix/home/.config/fnox/agents.toml missing [leases] table"
+            ],
+        )
+    repos: list[str] = []
+    errors: list[str] = []
+    for lease_name, lease in leases.items():
+        if not isinstance(lease, dict) or lease.get("type") != "github-app":
+            continue
+        raw_repos = lease.get("repositories")
+        if not isinstance(raw_repos, list) or not all(
+            isinstance(repo, str) and repo for repo in raw_repos
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/agents.toml "
+                f"[leases.{lease_name}].repositories must be a list of non-empty strings"
+            )
+            continue
+        repos.extend(raw_repos)
+    return repos, errors
+
+
+def _allowed_github_api_paths(
+    cfg: dict[str, Any], name: str
+) -> tuple[set[str], list[str]]:
+    proxy = cfg.get("proxy")
+    rules = proxy.get("rules") if isinstance(proxy, dict) else None
+    if not isinstance(rules, list):
+        return (
+            set(),
+            [
+                f"config-hygiene: unix/home/.config/fnox/land/{name} missing [[proxy.rules]] list"
+            ],
+        )
+    allowed: set[str] = set()
+    errors: list[str] = []
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict) or rule.get("domain") != "api.github.com":
+            continue
+        raw_paths = rule.get("paths")
+        if not isinstance(raw_paths, list) or not all(
+            isinstance(path, str) and path for path in raw_paths
+        ):
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} "
+                f"proxy.rules[{idx}].paths must be a list of non-empty strings"
+            )
+            continue
+        allowed.update(raw_paths)
+    return allowed, errors
+
+
+def _check_guest_land_paths(repo_root: Path) -> list[str]:
+    """Every leased repository in agents.toml must be allowed in guest landing proxy rules."""
+    fnox_dir = repo_root / "unix" / "home" / ".config" / "fnox"
+    agents_path = fnox_dir / "agents.toml"
+    if not agents_path.is_file():
+        return []
+    try:
+        agents = tomllib.loads(agents_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return [
+            f"config-hygiene: unix/home/.config/fnox/agents.toml cannot be read ({type(exc).__name__}); "
+            "guest land path checks did not run"
+        ]
+    repos, errors = _leased_github_app_repos(agents)
+    expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
+    for name in ("guest-linux.toml", "guest-vm.toml"):
+        land_path = fnox_dir / "land" / name
+        try:
+            cfg = tomllib.loads(land_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} cannot be read ({type(exc).__name__}); "
+                "guest land path checks did not run"
+            )
+            continue
+        daemon_cfg = cfg.get("daemon")
+        if not isinstance(daemon_cfg, dict) or daemon_cfg.get("enabled") is not False:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} must set [daemon] enabled = false "
+                "(rotating mounted lease must bypass fnox daemon cache)"
+            )
+        allowed, path_errors = _allowed_github_api_paths(cfg, name)
+        errors.extend(path_errors)
+        missing = sorted(expected - allowed)
+        if missing:
+            errors.append(
+                f"config-hygiene: unix/home/.config/fnox/land/{name} api.github.com proxy rule "
+                f"is missing paths {', '.join(missing)}"
+            )
+    return errors
+
+
 def _check_bootstrap_file_parents(
     repo_root: Path, config_paths: list[Path]
 ) -> list[str]:
@@ -3885,6 +4110,7 @@ def check_config_hygiene(repo_root: Path) -> list[str]:
     errors.extend(_check_dotfiles_parity(repo_root, mise_dir, malformed_configs))
     errors.extend(_check_bootstrap_file_parents(repo_root, config_paths))
     errors.extend(_check_guest_lease_wrappers(repo_root, mise_dir))
+    errors.extend(_check_guest_land_paths(repo_root))
 
     # 5. programs.json uses declarative binary flags
     programs_path = (
@@ -5185,7 +5411,6 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     repo_skills_dir = repo_root / "unix" / "home" / ".agents" / "skills"
     required_skills = (
         "agy-session-ops",
-        "herdr-roll",
         "mise-bootstrap-ops",
         "post-task-learn",
         "pwf-status",
@@ -5296,6 +5521,26 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
         errors,
         "6-harness skills parity verified across Codex, OpenCode, AGY, Claude, ZCode, and Hermes",
     )
+
+
+def check_agents_skills_upstream(
+    repo_root: Path,
+) -> tuple[list[str], list[str], str]:
+    """Canonical skills' upstream metadata matches the allowlist asset.
+
+    Mixed severity: missing/invalid metadata, unlisted non-original skills,
+    allowlist drift and marketplace copies are errors; a skill name that
+    collides with a known unrelated third-party skill is INFO only. The
+    audit module loads from this script's own directory, not the (possibly
+    canary-fixture) repo root, so the check runs identically either way.
+    """
+    path = Path(__file__).resolve().parent / "skills_audit.py"
+    spec = importlib.util.spec_from_file_location("skills_audit", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_repo(repo_root)
 
 
 def _load_reviewer_plugins_lib(repo_root: Path):
@@ -5639,7 +5884,16 @@ def _evaluated_pre_push_steps(repo_root: Path) -> tuple[dict[str, Any] | None, s
         return None, override
     try:
         out = subprocess.run(
-            ["pkl", "eval", "-f", "json", str(repo_root / "hk.pkl")],
+            [
+                "pkl",
+                "eval",
+                "-f",
+                "json",
+                # hk:/ module URIs are served by the running hk (hk 2.16+).
+                "--external-module-reader",
+                "hk=hk read",
+                str(repo_root / "hk.pkl"),
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -5734,7 +5988,7 @@ LEAK_GATE_ARGV = [
 
 # hk version whose evaluated Step defaults GATE_INERT_BASELINE was captured from. A bump of the pinned
 # `[tools].hk` must regenerate the dict (`doctor_checks.py gate-baseline`) and update this in the same PR.
-GATE_INERT_BASELINE_HK = "2.15.0"
+GATE_INERT_BASELINE_HK = "2.16.0"
 
 # Pkl of each gated step's required (non-default) fields, per step name, and the Pkl expression it extends
 # (a Builtins entry carries its own non-default fields). `gate-baseline` evaluates both against the pinned hk
@@ -5793,6 +6047,7 @@ _GATE_COMMON: dict[str, Any] = {
     "check_failed_files": False,
     "check_first": False,
     "batch": False,
+    "clean_git_env": False,
     "stomp": False,
     "interactive": False,
     "hide": False,
@@ -5918,15 +6173,24 @@ def _baseline_drift(repo_root: Path) -> tuple[str, str]:
             for m in re.findall(r"hk/releases/download/v([^/\s\"]+)/hk@", ln)
         }
     )
-    imported_version = (
-        imported[0] if len(imported) == 1 else (", ".join(imported) or None)
-    )
+    # `hk:/Builtins.pkl` is served by the running hk (`hk read`), so it tracks [tools].hk
+    # instead of pinning a package version in hk.pkl.
+    hk_scheme = any(re.search(r'import\s+"hk:/Builtins\.pkl"', ln) for ln in live_lines)
+    if hk_scheme and imported:
+        imported_version = f"{', '.join(imported)} and hk:/Builtins.pkl"
+    elif hk_scheme:
+        # hk:/ carries no version of its own; [tools].hk is checked below.
+        imported_version = GATE_INERT_BASELINE_HK
+    else:
+        imported_version = (
+            imported[0] if len(imported) == 1 else (", ".join(imported) or None)
+        )
     pin_error = ""
     if imported_version != GATE_INERT_BASELINE_HK:
         pin_error = (
-            f"ship-protocol: hk.pkl hk package import is {imported_version or 'missing'} but GATE_INERT_BASELINE was captured "
+            f"ship-protocol: hk.pkl hk import is {imported_version or 'missing'} but GATE_INERT_BASELINE was captured "
             f"from hk {GATE_INERT_BASELINE_HK}; regenerate it with `{GATE_BASELINE_REGEN_CMD}` and keep the "
-            "hk.pkl package import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
+            "hk.pkl hk import, [tools].hk and GATE_INERT_BASELINE_HK on one version"
         )
     elif pinned != GATE_INERT_BASELINE_HK:
         pin_error = (
@@ -8198,6 +8462,696 @@ def check_plugin_load_health(
     )
 
 
+# --- harness validation: version-dependent loader validators against this host's state ---
+CODEX_DOCTOR_TIMEOUT_S = 100
+AGY_PLUGIN_LIST_TIMEOUT_S = 60
+HARNESS_VALIDATE_TIMEOUT_S = 20
+# Codex doctor categories that are advisory by policy: network/desktop/title/updates/system/git
+# warnings cover offline guests, terminal cosmetics and update nags. Everything else blocks.
+CODEX_DOCTOR_ADVISORY_CATEGORIES = frozenset(
+    {"network", "desktop", "title", "updates", "system", "git"}
+)
+# Non-ok Codex checks that are WARN, not failures, with the reason they cannot block.
+# mcp.config reports optional env vars of the policy-approved node_repl server, which exist only
+# inside a running Codex session, so a plain-shell `codex doctor` always sees them unset.
+CODEX_DOCTOR_ADVISORY_CHECKS = {
+    "mcp.config": "optional node_repl env vars are set only inside a Codex session",
+}
+# Third-party marketplace catalogs whose validator errors are upstream debt this repo cannot
+# fix: (reason, pattern every demoted error message must match). Only matching errors are
+# demoted, so a new manifest error from the same catalog still fails. An entry that demotes
+# nothing is reported stale once the validator comes back clean.
+MARKETPLACE_VALIDATION_UPSTREAM_DEBT: Mapping[str, tuple[str, str]] = {
+    "claude-community": (
+        "anthropics/claude-plugins-community lists plugins named claude-*, "
+        "which the validator reserves",
+        r"^plugins\[\d+\]\.name: Plugin name .*"
+        r"(?:is reserved|reads as one of Anthropic's own)",
+    ),
+}
+_CODEX_ROLLOUT_MISMATCH = re.compile("mismatch|missing|duplicate|malformed")
+_CODEX_ROLLOUT_CLEAN_VALUES = frozenset({"0", "skipped (scan cap reached)"})
+_CANARY_MARKER = "/tests/fixtures/doctor-canaries/"
+
+
+def _canary_facts(repo_root: Path, name: str) -> tuple[bool, Any]:
+    """(is_canary, recorded JSON) for a doctor-canary run.
+
+    The canary runner executes the registered check with a fixture tree as cwd and
+    DOTFILES_DOCTOR_CANARY=1. Live harness state is replaced by recorded JSON there so the
+    verdict logic still receives a known-bad input; the marker keeps a real host run from
+    ever reading it. A missing or malformed recording returns (True, None).
+    """
+    if os.environ.get("DOTFILES_DOCTOR_CANARY") != "1":
+        return False, None
+    if _CANARY_MARKER not in str(repo_root.resolve()) + "/":
+        return False, None
+    try:
+        return True, json.loads((repo_root / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fmt: skip
+        return True, None
+
+
+def _harness_show(value: Any, limit: int = 200) -> str:
+    """Harness-supplied text made safe to print: credentials redacted, then truncated."""
+    return _redact_url_credentials(" ".join(str(value).split()))[:limit]
+
+
+def _harness_json(
+    argv: Sequence[str], runner: Callable[..., Any], timeout: float
+) -> tuple[Any, str, str]:
+    """Run one read-only harness command and parse its JSON.
+
+    Returns (payload, failure, kind) with kind "timeout" or "error" when payload is None.
+    Raw output is never returned: it can carry credentials or private paths.
+    """
+    try:
+        proc = runner(
+            list(argv),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"timed out after {timeout:g}s (unverified)", "timeout"
+    except (OSError, subprocess.SubprocessError) as exc:  # fmt: skip
+        return None, f"could not run ({type(exc).__name__})", "error"
+    if not (proc.stdout or "").strip():
+        return None, f"printed no JSON (rc={proc.returncode})", "error"
+    try:
+        return json.loads(proc.stdout), "", ""
+    except ValueError:
+        return None, f"printed invalid JSON (rc={proc.returncode})", "error"
+
+
+def _codex_doctor_tolerated(check: Mapping[str, Any]) -> str:
+    """Reason a non-ok Codex check is advisory, or "" when it blocks."""
+    name = str(check.get("id") or "")
+    category = str(check.get("category") or "")
+    if name in CODEX_DOCTOR_ADVISORY_CHECKS:
+        return CODEX_DOCTOR_ADVISORY_CHECKS[name]
+    if category in CODEX_DOCTOR_ADVISORY_CATEGORIES:
+        return f"advisory category {category}"
+    details = check.get("details")
+    if (
+        name == "state.rollout_db_parity"
+        and isinstance(details, dict)
+        and details.get("rollout DB scan cap reached") == "true"
+    ):
+        dirty = [
+            str(key)
+            for key, value in details.items()
+            if _CODEX_ROLLOUT_MISMATCH.search(str(key))
+            and str(value) not in _CODEX_ROLLOUT_CLEAN_VALUES
+        ]
+        if not dirty:
+            return "scan capped with no mismatch counters"
+    return ""
+
+
+def codex_doctor_verdict(payload: Any) -> tuple[list[str], list[str], str]:
+    """(errors, warnings, ok message) for `codex doctor --json` under the category policy."""
+    if not isinstance(payload, dict):
+        return ["codex-doctor: expected a JSON object"], [], ""
+    if payload.get("schemaVersion") != 1:
+        return (
+            [
+                "codex-doctor: unsupported schemaVersion "
+                f"{_harness_show(payload.get('schemaVersion'), 40)!r} (expected 1)"
+            ],
+            [],
+            "",
+        )
+    overall = payload.get("overallStatus")
+    if overall not in {"ok", "warning", "error"}:
+        return (
+            [
+                f"codex-doctor: unrecognised overallStatus {_harness_show(overall, 40)!r}"
+            ],
+            [],
+            "",
+        )
+    checks = payload.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        return ["codex-doctor: checks is not a non-empty object"], [], ""
+    errors: list[str] = []
+    warnings: list[str] = []
+    saw_error = False
+    for key, check in checks.items():
+        if not isinstance(check, dict):
+            errors.append(f"codex-doctor: {key}: check is not an object")
+            continue
+        missing = [
+            field
+            for field in ("id", "category", "status", "summary")
+            if not isinstance(check.get(field), str) or not check.get(field)
+        ]
+        if missing:
+            errors.append(f"codex-doctor: {key}: check missing {', '.join(missing)}")
+            continue
+        if check["id"] != key:
+            errors.append(
+                f"codex-doctor: {key}: check id "
+                f"{_harness_show(check['id'], 80)!r} does not match its key"
+            )
+        status = check["status"]
+        if status == "ok":
+            continue
+        if status not in {"warning", "error"}:
+            errors.append(
+                f"codex-doctor: {key}: unrecognised status "
+                f"{_harness_show(status, 40)!r}"
+            )
+            continue
+        line = f"codex-doctor: {key}: {status} - {_harness_show(check['summary'])}"
+        if status == "error":
+            saw_error = True
+        reason = _codex_doctor_tolerated(check)
+        if reason:
+            warnings.append(f"WARN  {line} ({reason})")
+        else:
+            errors.append(line)
+    if overall == "error" and not saw_error:
+        # A recognized overall error that no check explains is still a failure:
+        # never report a self-contradicting doctor payload as clean. A tolerated
+        # error check explains it (WARN), so it is not re-failed here.
+        errors.append("codex-doctor: overallStatus is error but no check reports one")
+    if errors:
+        return errors, warnings, ""
+    tolerated = f"; {len(warnings)} tolerated" if warnings else ""
+    return [], warnings, f"{len(checks)} checks, no blocking findings{tolerated}"
+
+
+def check_codex_doctor(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: `codex doctor --json` has no blocking non-ok check under the category policy."""
+    canary, facts = _canary_facts(repo_root, "codex-doctor.json")
+    if canary:
+        if facts is None:
+            return (
+                ["codex-doctor: canary codex-doctor.json is missing or invalid"],
+                [],
+                "",
+            )
+        return codex_doctor_verdict(facts)
+    if _live_host_skipped():
+        return [], [], _skip_reason("live codex doctor not probed")
+    binary = (which or shutil.which)("codex")
+    if not binary:
+        return [], [], "SKIP: codex not on PATH"
+    payload, failure, kind = _harness_json(
+        [binary, "doctor", "--json"], runner, CODEX_DOCTOR_TIMEOUT_S
+    )
+    if kind == "timeout":
+        # A stalled network probe is unverified, never a blocking finding (G13-style WARN).
+        return [], [], f"SKIP: codex doctor {failure}"
+    if kind:
+        return [f"codex-doctor: codex doctor {failure}"], [], ""
+    return codex_doctor_verdict(payload)
+
+
+def agy_plugin_findings(plugin: str, payload: Any) -> tuple[list[str], list[str], str]:
+    """(errors, warnings, ok message) from `agy plugin validate --json`.
+
+    Errors fail (the loader skips those files); warnings are one WARN line per plugin.
+    """
+    label = f"agy-plugin-validate: {plugin}"
+    if not isinstance(payload, dict):
+        return [f"{label}: expected a JSON object"], [], ""
+    name = payload.get("name")
+    if not isinstance(name, str) or not name:
+        return [f"{label}: validation output has no plugin name"], [], ""
+    findings = payload.get("findings")
+    if not isinstance(findings, list):
+        return [f"{label}: findings is not a list"], [], ""
+    errors: list[str] = []
+    warnings: list[str] = []
+    for finding in findings:
+        if not isinstance(finding, dict) or not finding.get("message"):
+            return [f"{label}: finding has no message"], [], ""
+        severity = finding.get("severity")
+        file = _harness_show(finding.get("file") or "-", 80)
+        text = f"{file}: {_harness_show(finding['message'])}"
+        if severity == "error":
+            errors.append(f"{label}: {text}")
+        elif severity == "warning":
+            warnings.append(text)
+        elif severity != "note":
+            errors.append(
+                f"{label}: unrecognised severity "
+                f"{_harness_show(severity, 40)!r}: {text}"
+            )
+    lines = (
+        [f"WARN  {label}: {len(warnings)} warnings, first: {warnings[0]}"]
+        if warnings
+        else []
+    )
+    ok = f"{name}: clean" if not findings else f"{name}: {len(findings)} findings"
+    return errors, lines, ok
+
+
+def _harness_rows(rows: Any, key: str, base: Path) -> tuple[dict[str, Path], str]:
+    """(name -> path, shape failure) from a harness listing; a relative path joins base."""
+    if not isinstance(rows, list):
+        return {}, "unrecognised listing shape"
+    paths: dict[str, Path] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+            return {}, "unrecognised listing entry"
+        raw = row.get(key)
+        if isinstance(raw, str) and raw:
+            path = Path(raw)
+            paths[row["name"]] = path if path.is_absolute() else base / path
+    return paths, ""
+
+
+def _disabled_names(rows: Any) -> set[str]:
+    """Names a harness listing reports as explicitly disabled."""
+    if not isinstance(rows, list):
+        return set()
+    return {
+        row["name"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("name"), str)
+        and row.get("enabled") is False
+    }
+
+
+def check_agy_plugin_validate(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: every declared agy plugin validates with no error finding.
+
+    Warnings are WARN lines (upstream plugin content), errors fail (a loader will skip files).
+    """
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:  # fmt: skip
+        return (
+            [
+                "agy-plugin-validate: cannot read reviewer-plugins.json "
+                f"({type(exc).__name__})"
+            ],
+            [],
+            "",
+        )
+    if not isinstance(manifest, dict):
+        return ["agy-plugin-validate: reviewer-plugins.json is not an object"], [], ""
+    agy = manifest.get("agy")
+    if agy is not None and not isinstance(agy, dict):
+        return (
+            ["agy-plugin-validate: reviewer-plugins.json agy is not an object"],
+            [],
+            "",
+        )
+    plugins = agy.get("plugins") if isinstance(agy, dict) else None
+    if plugins is not None and not isinstance(plugins, dict):
+        return (
+            ["agy-plugin-validate: reviewer-plugins.json agy.plugins is not an object"],
+            [],
+            "",
+        )
+    declared = sorted(plugins or {})
+    if not declared:
+        return ["agy-plugin-validate: no agy plugins declared"], [], ""
+    canary, facts = _canary_facts(repo_root, "agy.json")
+    recorded: dict[str, Any] | None = None
+    if canary:
+        if not isinstance(facts, dict):
+            return (
+                ["agy-plugin-validate: canary agy.json is missing or invalid"],
+                [],
+                "",
+            )
+        rows = facts.get("list")
+        recorded = facts.get("validate")
+        if not isinstance(recorded, dict) or rows is None:
+            return (
+                ["agy-plugin-validate: canary agy.json needs list and validate"],
+                [],
+                "",
+            )
+        paths, shape = _harness_rows(rows, "path", repo_root)
+        if shape:
+            return [f"agy-plugin-validate: canary {shape}"], [], ""
+        disabled = _disabled_names(rows)
+        binary = ""
+    else:
+        if _live_host_skipped():
+            return [], [], _skip_reason("live agy plugins not validated")
+        binary = (which or shutil.which)("agy")
+        if not binary:
+            return [], [], "SKIP: agy not on PATH"
+        payload, failure, kind = _harness_json(
+            [binary, "plugin", "list", "--json"], runner, AGY_PLUGIN_LIST_TIMEOUT_S
+        )
+        if kind == "timeout":
+            return [], [], f"SKIP: agy plugin list {failure}"
+        if kind:
+            return [f"agy-plugin-validate: agy plugin list {failure}"], [], ""
+        paths, shape = _harness_rows(payload, "path", repo_root)
+        if shape:
+            return [f"agy-plugin-validate: {shape}"], [], ""
+        disabled = _disabled_names(payload)
+    errors: list[str] = []
+    warnings: list[str] = []
+    validated = 0
+    for name in declared:
+        path = paths.get(name)
+        if path is None:
+            errors.append(
+                f"agy-plugin-validate: declared plugin {name} is not installed"
+            )
+            continue
+        if name in disabled:
+            errors.append(f"agy-plugin-validate: declared plugin {name} is disabled")
+            continue
+        if not path.is_dir():
+            errors.append(
+                f"agy-plugin-validate: declared plugin {name} has no directory at its listed path"
+            )
+            continue
+        if recorded is not None:
+            if name not in recorded:
+                errors.append(
+                    f"agy-plugin-validate: canary has no recorded validation for {name}"
+                )
+                continue
+            out, failure, kind = recorded[name], "", ""
+        else:
+            out, failure, kind = _harness_json(
+                [binary, "plugin", "validate", str(path), "--strict", "--json"],
+                runner,
+                HARNESS_VALIDATE_TIMEOUT_S,
+            )
+        if kind:
+            errors.append(f"agy-plugin-validate: {name}: validate {failure}")
+            continue
+        errs, warns, _ = agy_plugin_findings(name, out)
+        errors.extend(errs)
+        warnings.extend(warns)
+        validated += 1
+    if errors:
+        return errors, warnings, ""
+    return (
+        [],
+        warnings,
+        f"{validated} declared agy plugins validated ({len(warnings)} warnings)",
+    )
+
+
+def claude_validate_sections(
+    payload: Any,
+) -> tuple[list[str], list[str], list[str], str]:
+    """(errors, warnings, advice, shape failure) from `claude plugin validate --json`."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("success"), bool):
+        return [], [], [], "unrecognised claude plugin validate payload"
+    errors: list[str] = []
+    warnings: list[str] = []
+    advice: list[str] = []
+    manifest = payload.get("manifest")
+    if manifest is not None:
+        if not isinstance(manifest, dict):
+            return [], [], [], "manifest is not an object"
+        for kind, sink in (("errors", errors), ("warnings", warnings)):
+            entries = manifest.get(kind)
+            if entries is None:
+                continue
+            if not isinstance(entries, list):
+                return [], [], [], f"manifest.{kind} is not a list"
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("message"):
+                    return [], [], [], f"manifest.{kind} entry has no message"
+                path = _harness_show(entry.get("path") or "-", 80)
+                sink.append(f"{path}: {_harness_show(entry['message'])}")
+    for entry in payload.get("advice") or []:
+        if isinstance(entry, dict) and entry.get("message"):
+            advice.append(_harness_show(entry["message"]))
+        else:
+            return [], [], [], "advice entry has no message"
+    directory = payload.get("directory")
+    findings = directory.get("findings") if isinstance(directory, dict) else None
+    if findings is not None:
+        if not isinstance(findings, list):
+            return [], [], [], "directory.findings is not a list"
+        for finding in findings:
+            if not isinstance(finding, dict) or not finding.get("message"):
+                return [], [], [], "directory finding has no message"
+            title = _harness_show(
+                finding.get("title") or finding.get("code") or "finding", 60
+            )
+            text = f"{title}: {_harness_show(finding['message'])}"
+            blocking = (
+                finding.get("blocking") is True or finding.get("severity") == "error"
+            )
+            (errors if blocking else warnings).append(text)
+    if payload["success"] is False and not (errors or warnings or advice):
+        # A failed validator that named nothing must never read as clean; when it did
+        # name warnings/advice, those stay advisory rather than becoming hard errors.
+        errors.append("validator reported failure with no parsed finding")
+    return errors, warnings, advice, ""
+
+
+def _marketplace_verdict(
+    name: str,
+    payload: Any,
+    *,
+    upstream_debt: Mapping[str, tuple[str, str]] = MARKETPLACE_VALIDATION_UPSTREAM_DEBT,
+) -> tuple[list[str], list[str], str]:
+    """(errors, warnings, ok message) for one marketplace, with recorded upstream debt.
+
+    Errors fail unless they match the recorded upstream-debt pattern; warnings and advice are
+    summarized into one WARN line so a chatty third-party catalog cannot flood doctor output.
+    """
+    label = f"claude-marketplace-validate: {name}"
+    errors, warnings, advice, shape = claude_validate_sections(payload)
+    if shape:
+        return [f"{label}: {shape}"], [], ""
+    notes: list[str] = []
+    debt = upstream_debt.get(name)
+    if debt:
+        reason, pattern = debt
+        matcher = re.compile(pattern)
+        demoted = [error for error in errors if matcher.search(error)]
+        errors = [error for error in errors if not matcher.search(error)]
+        if demoted:
+            notes.append(f"upstream debt ({reason}): {len(demoted)} errors")
+        elif not errors:
+            notes.append(
+                f"stale upstream-debt entry ({reason}): the validator is clean now"
+            )
+    if warnings:
+        notes.append(f"{len(warnings)} warnings, first: {warnings[0]}")
+    if advice:
+        notes.append(f"{len(advice)} advice, first: {advice[0]}")
+    capped = [f"{label}: {error}" for error in errors[:3]]
+    if len(errors) > 3:
+        capped.append(f"{label}: +{len(errors) - 3} more errors")
+    remark = "; ".join(notes)
+    return capped, [f"WARN  {label}: {remark}"] if remark else [], remark or "clean"
+
+
+def check_claude_marketplace_validate(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Live: every declared Claude marketplace's cached manifest validates.
+
+    Paths come from `claude plugin marketplace list --json` (installLocation), so a
+    directory-sourced marketplace is validated where it really lives.
+    """
+    try:
+        manifest = json.loads(
+            (
+                repo_root / "unix/home/.config/mise/assets/reviewer-plugins.json"
+            ).read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError) as exc:  # fmt: skip
+        return (
+            [
+                "claude-marketplace-validate: cannot read reviewer-plugins.json "
+                f"({type(exc).__name__})"
+            ],
+            [],
+            "",
+        )
+    if not isinstance(manifest, dict):
+        return (
+            ["claude-marketplace-validate: reviewer-plugins.json is not an object"],
+            [],
+            "",
+        )
+    claude = manifest.get("claude")
+    if claude is not None and not isinstance(claude, dict):
+        return (
+            [
+                "claude-marketplace-validate: reviewer-plugins.json claude is not an object"
+            ],
+            [],
+            "",
+        )
+    marketplaces = claude.get("marketplaces") if isinstance(claude, dict) else None
+    if marketplaces is not None and not isinstance(marketplaces, dict):
+        return (
+            [
+                "claude-marketplace-validate: reviewer-plugins.json "
+                "claude.marketplaces is not an object"
+            ],
+            [],
+            "",
+        )
+    declared = sorted(marketplaces or {})
+    if not declared:
+        return ["claude-marketplace-validate: no Claude marketplaces declared"], [], ""
+    canary, facts = _canary_facts(repo_root, "claude.json")
+    recorded: dict[str, Any] | None = None
+    if canary:
+        if not isinstance(facts, dict):
+            return (
+                [
+                    "claude-marketplace-validate: canary claude.json is missing or invalid"
+                ],
+                [],
+                "",
+            )
+        rows = facts.get("marketplaces")
+        recorded = facts.get("validate")
+        if not isinstance(recorded, dict) or rows is None:
+            return (
+                [
+                    "claude-marketplace-validate: canary claude.json needs marketplaces and validate"
+                ],
+                [],
+                "",
+            )
+        locations, shape = _harness_rows(rows, "installLocation", repo_root)
+        if shape:
+            return [f"claude-marketplace-validate: canary {shape}"], [], ""
+        binary = ""
+    else:
+        if _live_host_skipped():
+            return [], [], _skip_reason("live Claude marketplaces not validated")
+        binary = (which or shutil.which)("claude")
+        if not binary:
+            return [], [], "SKIP: claude not on PATH"
+        payload, failure, kind = _harness_json(
+            [binary, "plugin", "marketplace", "list", "--json"],
+            runner,
+            AGY_PLUGIN_LIST_TIMEOUT_S,
+        )
+        if kind == "timeout":
+            return [], [], f"SKIP: claude plugin marketplace list {failure}"
+        if kind:
+            return (
+                [
+                    f"claude-marketplace-validate: claude plugin marketplace list {failure}"
+                ],
+                [],
+                "",
+            )
+        locations, shape = _harness_rows(payload, "installLocation", repo_root)
+        if shape:
+            return [f"claude-marketplace-validate: {shape}"], [], ""
+    errors: list[str] = []
+    warnings: list[str] = []
+    validated = 0
+    for name in declared:
+        path = locations.get(name)
+        if path is None:
+            errors.append(
+                f"claude-marketplace-validate: declared marketplace {name} is not configured"
+            )
+            continue
+        if not path.is_dir():
+            errors.append(
+                f"claude-marketplace-validate: {name}: install location is not a directory"
+            )
+            continue
+        if recorded is not None:
+            if name not in recorded:
+                errors.append(
+                    "claude-marketplace-validate: canary has no recorded "
+                    f"validation for {name}"
+                )
+                continue
+            out, failure, kind = recorded[name], "", ""
+        else:
+            out, failure, kind = _harness_json(
+                [binary, "plugin", "validate", str(path), "--strict", "--json"],
+                runner,
+                HARNESS_VALIDATE_TIMEOUT_S,
+            )
+        if kind:
+            errors.append(f"claude-marketplace-validate: {name}: validate {failure}")
+            continue
+        errs, warns, _ = _marketplace_verdict(name, out)
+        errors.extend(errs)
+        warnings.extend(warns)
+        validated += 1
+    if errors:
+        return errors, warnings, ""
+    return (
+        [],
+        warnings,
+        f"{validated} declared Claude marketplaces validated ({len(warnings)} warnings)",
+    )
+
+
+def check_skill_validate_claude(
+    repo_root: Path,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[list[str], list[str], str]:
+    """Repo scope: the canonical skills directory passes the strict Claude validator.
+
+    Only validator errors fail. Warnings, advice and a timeout come from the host Claude
+    version or host load, so they print as WARN/SKIP: a pre-push must depend on the branch,
+    not on which Claude CLI the host installed.
+    """
+    skills = repo_root / "unix/home/.agents/skills"
+    if not skills.is_dir():
+        return ["skill-validate-claude: missing unix/home/.agents/skills"], [], ""
+    binary = (which or shutil.which)("claude")
+    if not binary:
+        return [], [], "SKIP: claude not on PATH; canonical skills not validated"
+    payload, failure, kind = _harness_json(
+        [binary, "plugin", "validate", str(skills), "--strict", "--json"],
+        runner,
+        HARNESS_VALIDATE_TIMEOUT_S,
+    )
+    if kind == "timeout":
+        return [], [], f"SKIP: claude plugin validate {failure}"
+    if kind:
+        return [f"skill-validate-claude: claude plugin validate {failure}"], [], ""
+    errors, warnings, advice, shape = claude_validate_sections(payload)
+    if shape:
+        return [f"skill-validate-claude: {shape}"], [], ""
+    notes = [f"WARN  skill-validate-claude: {item}" for item in (*warnings, *advice)]
+    if errors:
+        return [f"skill-validate-claude: {error}" for error in errors], notes, ""
+    summary = "canonical skills pass the strict Claude validator"
+    if notes:
+        summary += f" ({len(notes)} advisory)"
+    return [], notes, summary
+
+
 # A pin in the main checkout has no legitimate long life: every plan lives in a `worktree:new`
 # worktree, and the pinned plan is injected into every prompt run from the main checkout. Same-day
 # PR cycles are normal here, so 2 days of silence means the task ended or was abandoned; it is
@@ -10021,6 +10975,9 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "mise-outdated-coverage",
     "agent-tabs-launched-right",
     "roster-state-drift",
+    "codex-doctor",
+    "agy-plugin-validate",
+    "claude-marketplace-validate",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5
@@ -10118,6 +11075,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("agents-config-links")
     sub.add_parser("codex-daemon-guest")
     sub.add_parser("codex-catalog-warmer")
+    sub.add_parser("codex-doctor")
+    sub.add_parser("agy-plugin-validate")
+    sub.add_parser("claude-marketplace-validate")
+    sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
@@ -10171,6 +11132,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rc = sub.add_parser("agy-rc-health")
     p_rc.add_argument("--strict-host", action="store_true")
     sub.add_parser("skills-6harness-parity")
+    sub.add_parser("agents-skills-upstream")
     sub.add_parser("cpp26-core")
     sub.add_parser("post-commit-advisory")
     sub.add_parser("plugin-load-health")
@@ -10370,6 +11332,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "codex-marketplaces":
         errs, msg = check_codex_marketplaces(repo_root)
         return _report("codex-marketplaces", errs, msg)
+    if args.cmd == "codex-doctor":
+        errs, warns, msg = check_codex_doctor(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("codex-doctor", errs, msg)
+    if args.cmd == "agy-plugin-validate":
+        errs, warns, msg = check_agy_plugin_validate(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("agy-plugin-validate", errs, msg)
+    if args.cmd == "claude-marketplace-validate":
+        errs, warns, msg = check_claude_marketplace_validate(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("claude-marketplace-validate", errs, msg)
+    if args.cmd == "skill-validate-claude":
+        errs, warns, msg = check_skill_validate_claude(repo_root)
+        for warning in warns:
+            sys.stdout.write(f"{warning}\n")
+        return _report("skill-validate-claude", errs, msg)
     if args.cmd == "agent-tab-health":
         if _live_host_skipped():
             return _report(args.cmd, [], _skip_reason("live agent tabs not probed"))
@@ -10521,6 +11503,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "skills-6harness-parity":
         errs, msg = check_skills_6harness_parity(repo_root)
         return _report("skills-6harness-parity", errs, msg)
+    if args.cmd == "agents-skills-upstream":
+        errs, infos, msg = check_agents_skills_upstream(repo_root)
+        for info in infos:
+            sys.stdout.write(f"{info}\n")
+        return _report("agents-skills-upstream", errs, msg)
     if args.cmd == "cpp26-core":
         return _report(
             "cpp26-core",

@@ -1,6 +1,8 @@
 ---
 name: gh-watch-run
 description: Watch one GitHub Actions workflow run to completion with `mise run gh:watch-run`, using GitHub event streams when the run belongs to an open pull request and polling otherwise. Reports exact job and step progress, elapsed times, and bounded log tails. Use to monitor, follow, babysit, diagnose, wait for, or report a long Actions run without launching repeated watchers.
+metadata:
+  upstream-kind: original
 ---
 
 # GH Watch Run

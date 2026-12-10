@@ -170,6 +170,33 @@ def _applies(spec: dict, name: str, host: dict[str, str]) -> bool:
     )
 
 
+def _oc_row_matches(name: str, toks: list[str]) -> bool:
+    """One `opencode plugin list` row (ID VERSION SOURCE) vs a declared spec.
+
+    The SOURCE column is authoritative for package identity: the ID column
+    is opencode's display id (e.g. ``graphify.opencode`` for the
+    ``graphify-opencode`` package) and must never satisfy a declaration on
+    its own, or a foreign source at the same version would pass.
+
+    - Pinned ``base@ver`` (an ``@`` after the first character, so a scoped
+      ``@scope/pkg@1.0.0`` splits at the last ``@``): the VERSION column
+      must equal ``ver`` AND SOURCE must be exactly ``base@ver`` or the
+      bare ``base`` (an unversioned source column, version carried by the
+      VERSION column). A stale cached row therefore cannot pass a pin.
+    - Unpinned ``base``: SOURCE must be ``base`` or ``base@<any version>``.
+
+    A row only counts as a listing row with >= 3 columns and a
+    version-like second column (digit-led or ``local``), which keeps
+    warning and header text from matching.
+    """
+    if len(toks) < 3 or not (toks[1][0].isdigit() or toks[1] == "local"):
+        return False
+    if "@" in name[1:]:
+        base, _, ver = name.rpartition("@")
+        return toks[1] == ver and toks[-1] in (name, base)
+    return toks[-1] == name or toks[-1].startswith(name + "@")
+
+
 def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     """Gate a marketplace when every declared plugin using it is gated out."""
     marketplaces = {}
@@ -972,7 +999,8 @@ def check(
         errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
         if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
-    if _bin("opencode", home) and "opencode" in manifest:
+    oc_bin = _bin("opencode", home)
+    if oc_bin and "opencode" in manifest:
         spec = manifest["opencode"]
         config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
         try:
@@ -1002,6 +1030,38 @@ def check(
                 if not isinstance(servers.get(name), dict)
                 or servers[name].get("disabled") is True
             ]
+            if not plugins_only:
+                # Live-load probe (#718): the JSON string above also passes when the
+                # declared npm package never installed or loaded, so the full
+                # (Mac-host) path asks opencode itself. A fresh standalone server
+                # omits npm plugins from its registry, hence plugins_only hosts
+                # and guests keep the declaration check only. A failed probe is
+                # advisory; a successful list missing a plugin is drift.
+                # Only probe plugins the declaration check just passed, so a
+                # missing-from-JSON plugin gets the one correct fix.
+                want = [
+                    name
+                    for name in spec.get("plugins", [])
+                    if _applies(spec, name, host) and name in plugins
+                ]
+                if want:
+                    rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
+                    if rc != 0:
+                        errors.append(
+                            f"{DEGRADED}opencode plugin list unavailable (rc={rc}); "
+                            f"not verified: {', '.join(want)}"
+                        )
+                    else:
+                        rows = [line.split() for line in out.splitlines()]
+                        for name in want:
+                            loaded = any(_oc_row_matches(name, toks) for toks in rows)
+                            if not loaded:
+                                errors.append(
+                                    f"opencode plugin not loaded: {name} (declared in "
+                                    "opencode.json but absent from `opencode plugin list`; "
+                                    "start opencode once so it installs the package, "
+                                    "then re-check)"
+                                )
     if plugins_only:
         return errors
     repowise = _bin("repowise", home)

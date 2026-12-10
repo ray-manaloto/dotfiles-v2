@@ -9,6 +9,8 @@ description: >-
   says "add a test", "test this config", "meta-test", "reduce tests" or
   "test diet", and when filling the Stage 1 `verification_altitude` line before
   pr:ship.
+metadata:
+  upstream-kind: original
 ---
 
 # Verification altitude

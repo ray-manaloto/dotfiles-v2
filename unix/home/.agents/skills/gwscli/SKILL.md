@@ -4,6 +4,8 @@ description: >-
   Use when interacting with Google Drive, Gmail, Docs, Sheets, Slides,
   Calendar, Chat, Tasks, or People from terminal agents via the official
   Google Workspace CLI (`gwscli`, GA Nov 24 2026) instead of REST or old `gws`.
+metadata:
+  upstream-kind: original
 ---
 
 # Official Google Workspace CLI (`gwscli`)
