@@ -85,10 +85,13 @@ command palette (`ctrl+p`).
 
 The picker suite (matcher adapter, rankers with fixtures, reducer
 transitions, recents atomicity, provider parsers with fake runners, and a
-plugin-load test importing the thin renderer with a fake host context) moved
-with the package to `ray-manaloto/opencode-utils`; run it there with
-`mise run picker:test` (and `mise run picker:check` to type-check). This repo
-keeps no picker tests.
+plugin-load test written for the dotfiles layout that self-skips in
+opencode-utils) moved with the package to `ray-manaloto/opencode-utils`; run
+it there with `mise run picker:test` (and `mise run picker:check` to
+type-check). This repo keeps the thin renderer's own headless load test at
+`unix/home/.config/opencode/plugins/opencode-picker/tui.test.ts` (hk step
+`opencode-picker-plugin`), which skips when the `opencode-utils` checkout is
+absent.
 
 ## Deferred / open questions
 

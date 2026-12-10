@@ -241,6 +241,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List(".github/openai-review/**")
     check = "python3 -I -B -m unittest discover -s .github/openai-review -p 'test_*.py'"
   }
+  // The thin picker plugin's headless load test sits outside pytest; run it here so pre-commit, pre-push and CI cover it.
+  // It skips itself when the sibling opencode-utils checkout (the picker library) is absent, as on guests and CI.
+  ["opencode-picker-plugin"] = new Step {
+    glob = List("unix/home/.config/opencode/plugins/opencode-picker/**")
+    check = "node --test unix/home/.config/opencode/plugins/opencode-picker/tui.test.ts </dev/null"
+  }
   ["schema-first-ast"] = new Step {
     glob = List("**/*.py")
     check = "python3 -I -B tasks/py/schema_first_ast.py {{ files }}"
@@ -970,6 +976,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["py39-compat"] = fastSteps["py39-compat"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
+  ["opencode-picker-plugin"] = fastSteps["opencode-picker-plugin"]
 }
 
 // Leaf keys: `name` for a Step, `group/sub-step` for each member of a Group.
