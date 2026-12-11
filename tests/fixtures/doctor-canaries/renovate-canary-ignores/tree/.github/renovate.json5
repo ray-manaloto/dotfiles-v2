@@ -1,0 +1,6 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended"],
+  // A pattern in a comment must not count: ignorePaths: ["tests/fixtures/doctor-canaries/**"]
+  ignorePaths: ["vendor/**"],
+}

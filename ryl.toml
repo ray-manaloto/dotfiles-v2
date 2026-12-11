@@ -5,7 +5,6 @@ indent-width = 2
 [lint.rules]
 anchors = "enable"
 block-scalar-chomping = "disable"
-comments = "enable"
 comments-indentation = "enable"
 document-end = "disable"
 document-start = "disable"
@@ -23,3 +22,10 @@ tags = "enable"
 trailing-spaces = "enable"
 truthy = "disable"
 unicode-line-breaks = "enable"
+
+# Renovate writes exactly one space before the version comment when it creates a new pin
+# (renovatebot/renovate#14093; existing spacing is preserved, two spaces or one). Relaxing this
+# rule is what konflux-ci, giantswarm, benbalter and luminartech do instead of post-processing
+# every Renovate branch; a missing starting space is still flagged.
+[lint.rules.comments]
+min-spaces-from-content = 1

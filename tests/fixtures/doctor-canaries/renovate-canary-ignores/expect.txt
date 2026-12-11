@@ -1,0 +1,1 @@
+renovate-canary-ignores: tests/fixtures/doctor-canaries/fake-check is not covered by ignorePaths

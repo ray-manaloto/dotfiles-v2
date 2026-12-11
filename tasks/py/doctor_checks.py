@@ -4154,6 +4154,83 @@ def check_packslip_mise_pin(
     return errors, warnings
 
 
+def _json5_without_comments(text: str) -> str:
+    """Drop // and /* */ comments while keeping string literals (renovate.json5 is JSON5)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _renovate_ignore_paths(text: str) -> list[str] | None:
+    """The strings of renovate.json5's ignorePaths array, or None when the key is absent."""
+    code = _json5_without_comments(text)
+    match = re.search(r"\bignorePaths\s*:\s*\[", code)
+    if match is None:
+        return None
+    end = code.find("]", match.end())
+    if end < 0:
+        return None
+    return re.findall(r"""["']([^"']+)["']""", code[match.end() : end])
+
+
+def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
+    """Renovate never manages a doctor canary.
+
+    Each tree under tests/fixtures/doctor-canaries/ is a known-bad repo that the canary runner
+    (hk step check-canaries) feeds to a check, so a dependency bot rewriting one would rewrite the
+    very fact the canary asserts. The shared Renovate preset deliberately disables
+    :ignoreModulesAndTests, and ignorePaths does not merge upstream, so .github/renovate.json5's
+    own ignorePaths list is the repo's whole policy and must cover every canary.
+    """
+    label = "renovate-canary-ignores"
+    renovate = repo_root / ".github" / "renovate.json5"
+    canaries = repo_root / "tests" / "fixtures" / "doctor-canaries"
+    if not renovate.is_file():
+        return [f"{label}: .github/renovate.json5 is missing"]
+    if not canaries.is_dir():
+        return [f"{label}: tests/fixtures/doctor-canaries is missing"]
+    patterns = _renovate_ignore_paths(renovate.read_text(encoding="utf-8"))
+    if patterns is None:
+        return [f"{label}: .github/renovate.json5 has no ignorePaths"]
+    errors: list[str] = []
+    for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
+        sample = f"tests/fixtures/doctor-canaries/{tree.name}/tree/example.yml"
+        if not any(fnmatch.fnmatchcase(sample, pattern) for pattern in patterns):
+            errors.append(
+                f"{label}: tests/fixtures/doctor-canaries/{tree.name} is not covered by ignorePaths"
+                f" ({', '.join(patterns) or 'empty'})"
+            )
+    return errors
+
+
 def check_mise_version_parity(repo_root: Path) -> list[str]:
     """Verify pinned mise versions match across Dockerfile, vm:up, pc:up, env:doctor, CI workflows, AGENTS.md, and configs."""
     errors: list[str] = []
@@ -11880,6 +11957,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("claude-marketplace-validate")
     sub.add_parser("skill-validate-claude")
     sub.add_parser("pc-updates-current")
+    sub.add_parser("renovate-canary-ignores")
     sub.add_parser("pc-cdi-userns-proc")
     sub.add_parser("ship-protocol")
     p_base = sub.add_parser(
@@ -12254,6 +12332,12 @@ def main(argv: list[str] | None = None) -> int:
             "pc-updates-current",
             check_pc_updates_current(repo_root),
             "update timers declared, runner Dockerfile tracked, no relevant update pending past one window plus grace",
+        )
+    if args.cmd == "renovate-canary-ignores":
+        return _report(
+            "renovate-canary-ignores",
+            check_renovate_canary_ignores(repo_root),
+            "every doctor canary is outside Renovate's reach",
         )
     if args.cmd == "codex-catalog-warmer":
         return _report(

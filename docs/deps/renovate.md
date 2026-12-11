@@ -104,6 +104,23 @@ that require owner review.
 
 ## Known behaviours
 
+- Doctor-canary trees are never managed: `ignorePaths` in `.github/renovate.json5` covers
+  `tests/fixtures/doctor-canaries/**`. Each canary tree is a known-bad repo fed to a check by the
+  `check-canaries` hk step, so a bot bump would rewrite the fact it asserts. The shared preset
+  deliberately disables `:ignoreModulesAndTests`, and `ignorePaths` does not merge upstream, so this
+  list is the repo's whole ignore policy; the `renovate-canary-ignores` doctor check fails when a
+  canary falls outside it.
+- `gha-runner.Dockerfile`'s FROM ARGs (`RUNNER_VERSION`, `MISE_VERSION`) are owned by the regex
+  managers, which move version and digest together (the Scrutiny manager's pattern); the built-in
+  dockerfile manager is disabled for that file so a regex bump cannot leave a stale digest behind.
+  `SCCACHE_VERSION` and `UV_VERSION` stay version-only (mise `install-into`, no image digest).
+- `ryl`'s comments rule runs with `min-spaces-from-content = 1`: Renovate writes exactly one space
+  before the version comment when it creates a new pin (renovatebot/renovate#14093; existing spacing
+  is preserved), and this is what konflux-ci, giantswarm, benbalter and luminartech relax instead of
+  post-processing every Renovate branch. A missing starting space is still flagged.
+- `renovate-config-validator --strict --no-global` runs in `hk check` (the CI `check --all`) on
+  `.github/renovate.json5` changes; it resolves the shared preset from GitHub, so it is not a
+  pre-push step.
 - The overnight schedule applies to branch updates. `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of
