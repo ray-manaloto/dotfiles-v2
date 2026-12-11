@@ -8,8 +8,9 @@ Usage:
 CONFIG_PATH defaults to ~/.config/opencode/opencode.json, falling back to
 ~/.config/opencode/opencode.jsonc when only that file exists.
 Exits 0 when the file is schema-valid (and the --expect entry exists), 1 when
-it is invalid or the entry is missing, 2 when a dependency is missing or the
-schema cannot be fetched.
+it is invalid or the entry is missing, and 2 for a usage error, a missing
+dependency, an unreadable or malformed config, or a schema that cannot be
+fetched.
 Requires the jsonschema and referencing packages in the running interpreter
 (e.g. a project venv, `uv add --dev jsonschema referencing`, or `pipx`).
 """
@@ -23,6 +24,22 @@ import urllib.request
 
 SCHEMA_URL = "https://opencode.ai/config.json"
 UA = {"User-Agent": "Mozilla/5.0"}
+CREDENTIAL_WORDS = ("key", "token", "secret", "auth", "password", "credential")
+
+
+def redact(value):
+    """Replace credential-bearing values at every nesting level."""
+    if isinstance(value, dict):
+        redacted = {}
+        for k, v in value.items():
+            if k.lower() == "headers" or any(w in k.lower() for w in CREDENTIAL_WORDS):
+                redacted[k] = "<redacted>"
+            else:
+                redacted[k] = redact(v)
+        return redacted
+    if isinstance(value, list):
+        return [redact(v) for v in value]
+    return value
 
 
 def fetch_json(url):
@@ -161,13 +178,7 @@ def main():
             )
             sys.exit(1)
         # Never echo credential-bearing values (apiKey, headers, tokens).
-        redacted = {
-            k: "<redacted>"
-            if any(s in k.lower() for s in ("key", "token", "secret", "auth"))
-            else v
-            for k, v in entry.items()
-        }
-        print(f"FOUND: {expect} -> {json.dumps(redacted)[:400]}")
+        print(f"FOUND: {expect} -> {json.dumps(redact(entry))[:400]}")
     sys.exit(0)
 
 
