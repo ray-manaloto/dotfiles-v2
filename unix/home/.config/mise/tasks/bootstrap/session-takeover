@@ -11,11 +11,11 @@ check_only="${usage_check:-false}"
 config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
 dst="${config_home}/opencode/plugins/session-takeover"
 
-# Checkout resolution: OPENCODE_UTILS_SRC wins, then the herdr-mods overrides
-# (both artifacts come from the same checkout), else the opencode-utils
-# sibling of this dotfiles checkout. Without the checkout the install is
-# skipped, never failed.
-src_override="${OPENCODE_UTILS_SRC:-${HERDR_MODS_SRC:-${HERDR_USAGE_LIMITS_SRC:-}}}"
+# Checkout resolution: OPENCODE_UTILS_SRC wins, then HERDR_MODS_SRC (both
+# artifacts come from the same checkout), else the opencode-utils sibling of
+# this dotfiles checkout. Without the checkout the install is skipped, never
+# failed.
+src_override="${OPENCODE_UTILS_SRC:-${HERDR_MODS_SRC:-}}"
 if [[ -n ${src_override} ]]; then
 	src_root="${src_override}"
 else

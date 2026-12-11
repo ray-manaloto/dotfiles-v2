@@ -22,10 +22,14 @@ env_stats_dst="${mods_dir}/env-stats"
 controls_dst="${mods_dir}/env-board-controls"
 disk_dst="${mods_dir}/disk-stats"
 
-# Checkout resolution: HERDR_MODS_SRC (or the legacy HERDR_USAGE_LIMITS_SRC
-# alias) wins, else the opencode-utils sibling of this dotfiles checkout.
-# Without the checkout (guests, CI) the owned-mod sync is skipped, never failed.
-src_override="${HERDR_MODS_SRC:-${HERDR_USAGE_LIMITS_SRC:-}}"
+# Checkout resolution: HERDR_MODS_SRC wins, else the opencode-utils sibling
+# of this dotfiles checkout. Without the checkout (guests, CI) the owned-mod
+# sync is skipped, never failed. HERDR_USAGE_LIMITS_SRC is retired with the
+# upstream clone-rsync (it named a nozikov clone, not this checkout).
+if [[ -n ${HERDR_USAGE_LIMITS_SRC:-} && -z ${HERDR_MODS_SRC:-} ]]; then
+	echo "bootstrap:herdr-mods: HERDR_USAGE_LIMITS_SRC is retired (the upstream clone-rsync is gone); set HERDR_MODS_SRC to the opencode-utils checkout - using the default sibling path" >&2
+fi
+src_override="${HERDR_MODS_SRC:-}"
 if [[ -n ${src_override} ]]; then
 	src_root="${src_override}"
 else
