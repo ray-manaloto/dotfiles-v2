@@ -29,7 +29,10 @@ src_override="${HERDR_MODS_SRC:-${HERDR_USAGE_LIMITS_SRC:-}}"
 if [[ -n ${src_override} ]]; then
 	src_root="${src_override}"
 else
-	repo_root="$(cd "$(dirname "$0")/../../../../../.." && pwd -P)"
+	# Resolve the physical task dir first: bash's `cd -L` walks `..` lexically,
+	# so a symlinked ~/.config/mise (Option A) would land outside the checkout.
+	script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+	repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_mods="${src_root}/tools/herdr-mods/mods"
@@ -52,8 +55,12 @@ kit_pairs="lib-kit.js:kit.js ui-kit.js:ui-kit.js"
 if [[ ${check_only} == "true" ]]; then
 	for name in ${owned_mods}; do
 		if [[ ! -f "${mods_dir}/${name}/main.js" ]]; then
-			echo "bootstrap:herdr-mods: missing ${mods_dir}/${name}" >&2
-			exit 1
+			# Without the checkout, sync would skip these mods too: nothing to verify.
+			if [[ ${have_source} == "true" ]]; then
+				echo "bootstrap:herdr-mods: missing ${mods_dir}/${name}" >&2
+				exit 1
+			fi
+			echo "bootstrap:herdr-mods: ${mods_dir}/${name} not deployed and no checkout to deploy from; skipping"
 		fi
 	done
 	if [[ ! -d ${env_stats_dst} || ! -f "${env_stats_dst}/main.js" ]]; then
@@ -76,10 +83,10 @@ if [[ ${check_only} == "true" ]]; then
 	if [[ ${have_source} == "true" && -n $(command -v rsync) ]]; then
 		drift=0
 		for name in ${owned_mods}; do
-			# Directory mtimes change when files are copied; only file drift counts.
-			# lib/{kit,ui-kit}.js are overwritten from the canonical kit after rsync,
-			# so they are compared against kit below instead of the mod source.
-			changes="$(rsync -an --delete --itemize-changes "${rsync_excludes[@]}" --exclude='lib/kit.js' --exclude='lib/ui-kit.js' "${src_mods}/${name}/" "${mods_dir}/${name}/" | grep -v '^\.d' || true)"
+			# -rn (no -t) so mtime-only changes are not drift; --checksum compares
+			# content. lib/{kit,ui-kit}.js are overwritten from the canonical kit
+			# after rsync, so they are compared against kit below instead.
+			changes="$(rsync -rn --checksum --delete --itemize-changes "${rsync_excludes[@]}" --exclude='lib/kit.js' --exclude='lib/ui-kit.js' "${src_mods}/${name}/" "${mods_dir}/${name}/" | grep -Ev '^\.d|^[.>]f\.\.[tT]\.* ' || true)"
 			if [[ -n ${changes} ]]; then
 				echo "bootstrap:herdr-mods: ${name} differs from ${src_mods}/${name}" >&2
 				echo "${changes}" >&2
@@ -96,7 +103,7 @@ if [[ ${check_only} == "true" ]]; then
 	fi
 	if command -v herdr-app >/dev/null 2>&1; then
 		for name in ${owned_mods}; do
-			herdr-app check "${mods_dir}/${name}"
+			[[ -d "${mods_dir}/${name}" ]] && herdr-app check "${mods_dir}/${name}"
 		done
 		herdr-app check "${env_stats_dst}"
 		herdr-app check "${controls_dst}"
@@ -173,9 +180,10 @@ fi
 
 if command -v herdr-app >/dev/null 2>&1; then
 	for name in ${owned_mods}; do
-		[[ -d "${mods_dir}/${name}" ]] && herdr-app check "${mods_dir}/${name}"
+		if [[ -d "${mods_dir}/${name}" ]]; then herdr-app check "${mods_dir}/${name}"; fi
 	done
-	[[ -d ${disk_dst} ]] && herdr-app check "${disk_dst}"
-	[[ -d ${env_stats_dst} ]] && herdr-app check "${env_stats_dst}"
-	[[ -d ${controls_dst} ]] && herdr-app check "${controls_dst}"
+	if [[ -d ${disk_dst} ]]; then herdr-app check "${disk_dst}"; fi
+	if [[ -d ${env_stats_dst} ]]; then herdr-app check "${env_stats_dst}"; fi
+	if [[ -d ${controls_dst} ]]; then herdr-app check "${controls_dst}"; fi
 fi
+exit 0

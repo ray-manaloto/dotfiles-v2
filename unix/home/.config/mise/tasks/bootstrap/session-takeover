@@ -19,7 +19,10 @@ src_override="${OPENCODE_UTILS_SRC:-${HERDR_MODS_SRC:-${HERDR_USAGE_LIMITS_SRC:-
 if [[ -n ${src_override} ]]; then
 	src_root="${src_override}"
 else
-	repo_root="$(cd "$(dirname "$0")/../../../../../.." && pwd -P)"
+	# Resolve the physical task dir first: bash's `cd -L` walks `..` lexically,
+	# so a symlinked ~/.config/mise (Option A) would land outside the checkout.
+	script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+	repo_root="$(cd "${script_dir}/../../../../../.." && pwd -P)"
 	src_root="$(dirname "${repo_root}")/opencode-utils"
 fi
 src_dir="${src_root}/packages/typescript/src/plugin/session-takeover"
@@ -50,6 +53,13 @@ if [[ ${check_only} == "true" ]]; then
 			base="$(basename "${src_file}")"
 			if ! cmp -s "${src_file}" "${dst}/${base}"; then
 				echo "bootstrap:session-takeover: ${dst}/${base} differs from ${src_file}" >&2
+				drift=1
+			fi
+		done
+		for dst_file in "${dst}"/*.ts; do
+			[[ -f ${dst_file} ]] || continue
+			if [[ ! -f "${src_dir}/$(basename "${dst_file}")" ]]; then
+				echo "bootstrap:session-takeover: ${dst_file} is not in ${src_dir} (sync would prune it)" >&2
 				drift=1
 			fi
 		done

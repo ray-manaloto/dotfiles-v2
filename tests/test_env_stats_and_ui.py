@@ -1115,37 +1115,11 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     assert '"env:top"' in main_js
     assert "WebView" not in main_js
 
-    # Test bootstrap:herdr-mods offline using HERDR_USAGE_LIMITS_SRC fixture.
     fake_home = tmp_path / "home"
     herdr_home = fake_home / ".config" / "herdr-app"
-    (herdr_home / "layouts").mkdir(parents=True)
     (herdr_home / "mods" / "env-stats").mkdir(parents=True)
-    shutil.copy2(mod_dir / "mod.json", herdr_home / "mods" / "env-stats" / "mod.json")
-    shutil.copy2(mod_dir / "main.js", herdr_home / "mods" / "env-stats" / "main.js")
-    shutil.copytree(
-        mod_dir.parent / "env-board-controls",
-        herdr_home / "mods" / "env-board-controls",
-    )
-    shutil.copytree(
-        mod_dir.parent / "disk-stats",
-        herdr_home / "mods" / "disk-stats",
-    )
-    (herdr_home / "layouts" / "main.json").write_text(
-        json.dumps(
-            {
-                "id": "root",
-                "type": "column",
-                "children": [
-                    {
-                        "id": "status",
-                        "type": "block",
-                        "size": {"px": 28},
-                        "content": {"mod": "workspace-status"},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
+    (herdr_home / "mods" / "env-stats" / "main.js").write_text(
+        "// local mod\n", encoding="utf-8"
     )
 
     bin_stub = tmp_path / "bin"

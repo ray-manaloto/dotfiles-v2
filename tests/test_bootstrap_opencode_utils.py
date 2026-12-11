@@ -4,6 +4,7 @@ artifacts as managed copies: sync, honest read-only --check, and skip-without-ch
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -176,6 +177,11 @@ def test_herdr_mods_check_is_read_only_and_honest(tmp_path: Path) -> None:
     ok = _run(HERDR_MODS_TASK, check_env)
     assert ok.returncode == 0, ok.stderr
 
+    # mtime-only changes are not drift: the comparison is checksum-based.
+    touched = herdr_home / "mods" / "pr-flow" / "main.js"
+    touched.touch()
+    assert _run(HERDR_MODS_TASK, check_env).returncode == 0
+
     drifted = herdr_home / "mods" / "usage-limits" / "main.js"
     drifted.write_text("// drift\n", encoding="utf-8")
     bad = _run(HERDR_MODS_TASK, check_env)
@@ -189,18 +195,46 @@ def test_herdr_mods_check_is_read_only_and_honest(tmp_path: Path) -> None:
     assert "missing" in missing.stderr
 
 
+def test_herdr_mods_default_checkout_resolves_through_symlinked_config(
+    tmp_path: Path,
+) -> None:
+    # The Option A deploy links ~/.config/mise into the checkout; walking `..`
+    # lexically from that symlink would land outside the repo and silently skip.
+    fake_repo = tmp_path / "dotfiles-v2"
+    task_dir = fake_repo / "unix" / "home" / ".config" / "mise" / "tasks" / "bootstrap"
+    task_dir.mkdir(parents=True)
+    shutil.copy2(HERDR_MODS_TASK, task_dir / "herdr-mods")
+    src = tmp_path / "opencode-utils"
+    for name in OWNED_MODS:
+        _write_owned_mod(src, name)
+    _write_kit(src)
+    home = tmp_path / "home"
+    link = home / ".config" / "mise"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(fake_repo / "unix" / "home" / ".config" / "mise")
+    herdr_home = home / ".config" / "herdr-app"
+
+    res = _run(link / "tasks" / "bootstrap" / "herdr-mods", _probe_env(tmp_path, home))
+    assert res.returncode == 0, res.stderr
+    for name in OWNED_MODS:
+        assert (herdr_home / "mods" / name / "main.js").is_file()
+
+
 def test_herdr_mods_bootstrap_skips_without_checkout(tmp_path: Path) -> None:
     home = tmp_path / "home"
     herdr_home = home / ".config" / "herdr-app"
     _write_local_mods(herdr_home)
-    res = _run(
-        HERDR_MODS_TASK,
-        _probe_env(tmp_path, home, HERDR_MODS_SRC=str(tmp_path / "absent")),
-    )
+    env = _probe_env(tmp_path, home, HERDR_MODS_SRC=str(tmp_path / "absent"))
+    res = _run(HERDR_MODS_TASK, env)
     assert res.returncode == 0
     assert "skipping owned-mod sync" in res.stderr
     for name in OWNED_MODS:
         assert not (herdr_home / "mods" / name).exists()
+
+    # --check agrees with the sync contract: missing owned mods are skipped too.
+    check = _run(HERDR_MODS_TASK, {**env, "usage_check": "true"})
+    assert check.returncode == 0, check.stderr
+    assert "no checkout to deploy from" in check.stdout
 
 
 def _write_session_takeover_src(root: Path) -> Path:
@@ -234,6 +268,16 @@ def test_session_takeover_bootstrap_installs_plugin_ts_set(tmp_path: Path) -> No
     bad = _run(SESSION_TAKEOVER_TASK, check_env)
     assert bad.returncode != 0
     assert "census.ts differs" in bad.stderr
+
+    shutil.copy2(
+        src / "packages/typescript/src/plugin/session-takeover/census.ts",
+        dst / "census.ts",
+    )
+    (dst / "stale.ts").write_text("// pruned by sync\n", encoding="utf-8")
+    stale = _run(SESSION_TAKEOVER_TASK, check_env)
+    assert stale.returncode != 0
+    assert "sync would prune it" in stale.stderr
+    assert (dst / "stale.ts").is_file()
 
 
 def test_session_takeover_bootstrap_skips_without_checkout_and_warns_agentsview(
