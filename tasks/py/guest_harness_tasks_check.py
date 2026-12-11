@@ -62,7 +62,7 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
         (
             '"--project <ray-manaloto/repo>"',
             'name="proj-${project#*/}"',
-            "guests run on pc only",
+            'target="pc" ;;',
         ),
     ),
     (
@@ -70,7 +70,7 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
         True,
         (
             '-C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py"',
-            "mise not found before PATH restore",
+            "[[ -z ${mise_bin} ]]",
         ),
     ),
     (
@@ -224,6 +224,13 @@ def main(argv: list[str]) -> int:
                 strip_trailing_comment(line)
                 for line in raw.splitlines()
                 if not line.lstrip().startswith("#") or DECLARATION.match(line)
+            )
+            # Echoed/inert text is not wiring: a quoted `echo "run env:zcode-login"` must not
+            # satisfy a delegation needle.
+            raw = "\n".join(
+                line
+                for line in raw.splitlines()
+                if not line.lstrip().startswith(("echo ", "printf "))
             )
         elif rel == "hk.pkl":
             raw = "\n".join(

@@ -97,14 +97,19 @@ def _run_auth(
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
-        "FAKE_LOG": str(log),
-        "FAKE_DOCKER_LOG": str(docker_log),
-        "FAKE_CODEX_STATUS_RC": codex_rc,
         "usage_project": "ray-manaloto/knowledge-base-v2",
         "usage_host": "pc",
     }
-    # Tests inject FAKE_* controls via monkeypatch.setenv.
+    # Tests inject FAKE_* controls via monkeypatch.setenv; the helper's own values stay
+    # authoritative so an inherited variable can never redirect logs or override codex_rc.
     env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
+    env.update(
+        {
+            "FAKE_LOG": str(log),
+            "FAKE_DOCKER_LOG": str(docker_log),
+            "FAKE_CODEX_STATUS_RC": codex_rc,
+        }
+    )
     env.update({f"usage_{k}": v for k, v in flags.items()})
     res = subprocess.run(
         [SHELL, str(AUTH)], env=env, capture_output=True, text=True, check=False
