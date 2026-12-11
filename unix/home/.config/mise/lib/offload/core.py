@@ -220,16 +220,6 @@ def load_policy(path: Path | None = None) -> OffloadPolicy:
         _validate_rel_subpath(
             rule.remote_prefix, field=f"{target} rule {rule.id}: remote_prefix"
         )
-        if (
-            rule.host is OffloadHost.PC
-            and rule.mode is OffloadMode.OFFLOAD
-            and rule.encryption is OffloadEncryption.NONE
-        ):
-            # pc deletes only verified, encrypted archives: a plaintext offload has no
-            # remote checksum to trust before the local copy goes away.
-            raise ValueError(
-                f"{target} rule {rule.id}: pc offload requires age encryption"
-            )
         if any(not g.strip() for g in rule.include_globs):
             raise ValueError(
                 f"{target} rule {rule.id}: include_globs cannot contain blank patterns"

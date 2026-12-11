@@ -54,7 +54,7 @@ overlapping runs.
 
 ## Accepted Risks (D28)
 
-- A Mac `offload` delete relies on one verified Google Drive copy; no second copy on `pc` is required.
+- A Mac or `pc` `offload` delete relies on one verified Google Drive copy; no second copy is required.
   The Drive copy then depends on the Google account and, for `.age` archives, on the age key.
 - The age private key is backed up in Doppler and the macOS Keychain only. There is no offline-backup
   gate, so losing both makes every `.age` archive unrecoverable.

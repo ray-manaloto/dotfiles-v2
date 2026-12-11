@@ -405,14 +405,8 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     assert "docs/offload.md" in capsys.readouterr().err
 
 
-def test_pc_offload_mode_requires_age_encryption(tmp_path: Path) -> None:
-    # pc may delete after a verified upload, but only an encrypted archive whose
-    # remote checksum can be trusted.
-    policy_path = _make_policy_file(
-        tmp_path, host="pc", mode="offload", encryption="none"
-    )
-    with pytest.raises(ValueError, match="pc offload requires age encryption"):
-        core.load_policy(policy_path)
+def test_pc_rules_accept_offload_and_copy(tmp_path: Path) -> None:
+    # D145: pc follows the same three-stage rule as the Mac; both modes stay valid.
     core.load_policy(_make_policy_file(tmp_path, host="pc", mode="offload"))
     core.load_policy(_make_policy_file(tmp_path, host="pc", mode="copy"))
 
