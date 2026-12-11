@@ -14,10 +14,17 @@ bin="$(agentsview_bin)" || {
 }
 installed="$("${bin}" --version 2>/dev/null | head -1)"
 echo "installed: ${installed}"
-status_out="$("${bin}" daemon status 2>&1 || true)"
+status_rc=0
+status_out="$("${bin}" daemon status 2>&1)" || status_rc=$?
 pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
 running="$(sed -n 's/^ *version: *//p' <<<"${status_out}" | head -1)"
 if [[ -z ${pid} ]]; then
+	if ((status_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${status_out}"; then
+		# A failed inspection is not an absent daemon: never report success or restart blindly.
+		echo "agentsview:upgrade: cannot inspect the daemon (status ${status_rc}):" >&2
+		printf '%s\n' "${status_out}" >&2
+		exit 1
+	fi
 	# The pc hub owns the only server; a Mac must never start one (agentsview-pc-only).
 	echo "no local daemon is running; nothing to restart"
 	exit 0

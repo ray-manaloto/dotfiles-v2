@@ -47,21 +47,36 @@ mirror_candidates() {
 
 archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
 restart="false"
+restore_daemon() {
+	[[ ${restart} == "true" ]] || return 0
+	if [[ -n "$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)" ]]; then
+		return 0
+	fi
+	if "${bin}" daemon start; then
+		echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+	else
+		echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
+	fi
+	return 0
+}
+# Recovery is registered before the stop: `daemon stop` can stop the process and still
+# return an error (managed Caddy cleanup), and an EXIT trap must exist for that case.
+trap restore_daemon EXIT
 if [[ ${apply} == "true" ]]; then
 	pid="$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
 	if [[ -n ${pid} ]]; then
 		echo "stopping the daemon that owns the archive (pid ${pid})"
-		"${bin}" daemon stop
 		restart="true"
+		if ! "${bin}" daemon stop; then
+			remaining="$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+			if [[ -n ${remaining} ]]; then
+				echo "agentsview:maintenance: the daemon (pid ${remaining}) survived a failed stop; not pruning" >&2
+				exit 1
+			fi
+			echo "daemon stop reported an error but the daemon is gone; continuing" >&2
+		fi
 	fi
 fi
-restore_daemon() {
-	if [[ ${restart} == "true" ]]; then
-		"${bin}" daemon start
-		echo "daemon restarted: $("${bin}" daemon status 2>&1 | sed -n 's/^ *version: *//p' | head -1 || true)"
-	fi
-}
-trap restore_daemon EXIT
 
 # A plain CLI read auto-starts a persistent daemon unless this is set (docs/agentsview-hub.md),
 # which would defeat the stop above and race the restart in the trap.

@@ -20,6 +20,7 @@ FAKE_AGENTSVIEW = """#!/usr/bin/env bash
 state="${FAKE_STATE:?}"
 if [[ "$*" == *"--version"* ]]; then echo "agentsview v${FAKE_INSTALLED_VERSION:-0.51.0} (fake)"; exit 0; fi
 if [[ "$*" == *"daemon status"* ]]; then
+  if [[ ${FAKE_STATUS_FAIL:-0} == 1 ]]; then echo "boom: cannot read runtime records" >&2; exit 1; fi
   if [[ -s ${state} ]]; then
     read -r running_version <"${state}"
     echo "agentsview running at http://127.0.0.1:8082"
@@ -31,7 +32,10 @@ if [[ "$*" == *"daemon status"* ]]; then
   exit 0
 fi
 if [[ "$*" == *"daemon restart"* || "$*" == *"daemon start"* ]]; then echo "0.51.0" >"${state}"; exit 0; fi
-if [[ "$*" == *"daemon stop"* ]]; then : >"${state}"; exit 0; fi
+if [[ "$*" == *"daemon stop"* ]]; then
+  if [[ ${FAKE_STOP_FAIL:-0} == 1 ]]; then [[ ${FAKE_STOP_KEEP:-0} == 1 ]] || : >"${state}"; exit 1; fi
+  : >"${state}"; exit 0
+fi
 exit 0
 """
 
@@ -268,3 +272,36 @@ def test_status_fallback_uses_the_pin_not_the_newest_install(tmp_path: Path) -> 
     proc = _run(STATUS, env)
     assert proc.returncode == 0, proc.stderr
     assert f"binary:  {installs}/0.50.0/agentsview" in proc.stdout
+
+
+def test_upgrade_reports_a_status_inspection_error(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env["FAKE_STATUS_FAIL"] = "1"
+    proc = _run(UPGRADE, env, apply="true")
+    assert proc.returncode == 1
+    assert "cannot inspect the daemon" in proc.stderr
+    assert not any("daemon restart" in call for call in _calls(env))
+
+
+def test_maintenance_recovers_after_a_partial_stop_failure(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    env["FAKE_STOP_FAIL"] = "1"  # the stop empties the state, then reports an error
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == 0, proc.stderr
+    calls = _calls(env)
+    assert any("daemon stop" in call for call in calls)
+    assert any("daemon start" in call for call in calls)
+
+
+def test_maintenance_aborts_when_a_failed_stop_leaves_the_daemon(
+    tmp_path: Path,
+) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    env["FAKE_STOP_FAIL"] = "1"
+    env["FAKE_STOP_KEEP"] = "1"
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == 1
+    assert "survived a failed stop" in proc.stderr
+    assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
