@@ -115,13 +115,25 @@ def main():
         sys.exit(2)
 
     def retrieve(uri):
+        try:
+            contents = fetch_json(uri)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            print(f"error: could not fetch {uri}: {exc}")
+            sys.exit(2)
         return Resource.from_contents(
-            fetch_json(uri), default_specification=referencing.jsonschema.DRAFT202012
+            contents, default_specification=referencing.jsonschema.DRAFT202012
         )
 
     validator = Draft202012Validator(schema, registry=Registry(retrieve=retrieve))
-    with open(config_path) as f:
-        cfg = parse_jsonc(f.read())
+    try:
+        with open(config_path) as f:
+            cfg = parse_jsonc(f.read())
+    except OSError as exc:
+        print(f"error: cannot read {config_path}: {exc}")
+        sys.exit(2)
+    except ValueError as exc:
+        print(f"error: {config_path} is not valid JSON/JSONC: {exc}")
+        sys.exit(2)
 
     errors = sorted(validator.iter_errors(cfg), key=lambda e: list(e.absolute_path))
     if errors:
