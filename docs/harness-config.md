@@ -191,8 +191,9 @@ OpenAI-compatible gateway: `package = @opencode/ai/providers/openai-compatible/r
 `env = ["EXPERIENTIAL_API_KEY"]`, and `settings.baseURL = "https://api.experientiallabs.ai/v1"`
 with `settings.apiKey = "{env:EXPERIENTIAL_API_KEY}"`. Its `gpt-6.3-astra:free` model is the
 gateway's free-tier suffix of the `gpt-6.3-astra` slug, with the catalog limits (1,050,000
-context, 128,000 output), tools, text/image/pdf input and reasoning. `fnox` exports the key to
-exec children in both the default and `opencode-paid` scopes, like `MUSE_API_KEY`.
+context, 128,000 output), tools, text/image/pdf input and reasoning. The key stays proxy-only
+like `NVIDIA_API_KEY`: a `[proxy]` rule injects the authorization header for
+`api.experientiallabs.ai`, so it is never exported into every fnox exec child.
 
 ## What the check accepts
 
