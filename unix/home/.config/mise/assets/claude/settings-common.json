@@ -440,6 +440,7 @@
   },
   "autoCompactEnabled": true,
   "fastMode": false,
+  "idleCompaction": false,
   "skipAutoPermissionPrompt": true,
   "skipDangerousModePermissionPrompt": true,
   "skipWorkflowUsageWarning": true,
