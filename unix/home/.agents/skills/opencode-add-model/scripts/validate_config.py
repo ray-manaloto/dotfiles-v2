@@ -7,14 +7,18 @@ Usage:
 
 CONFIG_PATH defaults to ~/.config/opencode/opencode.json, falling back to
 ~/.config/opencode/opencode.jsonc when only that file exists.
-Exits 0 when the file is schema-valid (and the --expect entry exists), 1 otherwise.
-Requires: python3 -m pip install --user jsonschema referencing
+Exits 0 when the file is schema-valid (and the --expect entry exists), 1 when
+it is invalid or the entry is missing, 2 when a dependency is missing or the
+schema cannot be fetched.
+Requires the jsonschema and referencing packages in the running interpreter
+(e.g. a project venv, `uv add --dev jsonschema referencing`, or `pipx`).
 """
 
 # ruff: noqa: T201 -- this standalone validator prints its verdict and schema errors.
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 SCHEMA_URL = "https://opencode.ai/config.json"
@@ -72,11 +76,15 @@ def parse_jsonc(text):
 
 def main():
     argv = sys.argv[1:]
-    expect = argv[argv.index("--expect") + 1] if "--expect" in argv else None
+    expect = None
     positional = []
     i = 0
     while i < len(argv):
         if argv[i] == "--expect":
+            if i + 1 >= len(argv):
+                print("error: --expect requires a provider/model value")
+                sys.exit(2)
+            expect = argv[i + 1]
             i += 2
             continue
         positional.append(argv[i])
@@ -95,11 +103,16 @@ def main():
         from referencing import Registry, Resource
     except ImportError:
         print(
-            "missing dependency — run: python3 -m pip install --user jsonschema referencing"
+            "missing dependency — install jsonschema and referencing into this interpreter "
+            "(e.g. a project venv, `uv add --dev jsonschema referencing`, or `pipx`)"
         )
         sys.exit(2)
 
-    schema = fetch_json(SCHEMA_URL)
+    try:
+        schema = fetch_json(SCHEMA_URL)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"error: could not fetch {SCHEMA_URL}: {exc}")
+        sys.exit(2)
 
     def retrieve(uri):
         return Resource.from_contents(
