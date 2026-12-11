@@ -24,8 +24,10 @@ def _hook_command(path: Path, event: str) -> str:
     return str(data["hooks"][event][0]["hooks"][0]["command"])
 
 
-def _run(command: str, home: Path, bash_cmd: str) -> subprocess.CompletedProcess[str]:
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": bash_cmd}})
+def _run(
+    command: str, home: Path, bash_cmd: str, tool: str = "Bash"
+) -> subprocess.CompletedProcess[str]:
+    payload = json.dumps({"tool_name": tool, "tool_input": {"command": bash_cmd}})
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
     return subprocess.run(
         ["/bin/sh", "-c", command],
@@ -344,3 +346,38 @@ def test_agy_guard_recovery_path(
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["decision"] == decision, out
+
+
+CLAUDE_DCG = ASSETS / "claude/dcg-hooks.json"
+
+
+def test_claude_dcg_matcher_covers_monitor() -> None:
+    """Monitor runs shell commands too, so the Claude Code dcg group must match it.
+
+    A plain `Bash` matcher still runs on Monitor commands (Claude Code v2.1.314+), but only
+    a matcher that names Monitor hands the hook the Monitor call's own input.
+    """
+    group = json.loads(CLAUDE_DCG.read_text())["hooks"]["PreToolUse"][0]
+    assert "dcg" in group["hooks"][0]["command"]
+    tools = set(group["matcher"].split("|"))
+    assert {"Bash", "Monitor"} <= tools, group["matcher"]
+
+
+def test_claude_dcg_delegates_monitor_payload(tmp_path: Path) -> None:
+    _fake_dcg(tmp_path, 'case "$1" in --version) exit 0;; esac\necho delegated:"$*"\n')
+    proc = _run(
+        _hook_command(CLAUDE_DCG, "PreToolUse"), tmp_path, "tail -f x", "Monitor"
+    )
+    assert proc.returncode == 0
+    assert proc.stdout.startswith("delegated:--agent claude-code")
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expected"),
+    [("tail -f x", 2), ("mise install", 0), ("mise install; rm -rf x", 2)],
+)
+def test_claude_dcg_monitor_fails_closed_without_dcg(
+    tmp_path: Path, cmd: str, expected: int
+) -> None:
+    proc = _run(_hook_command(CLAUDE_DCG, "PreToolUse"), tmp_path, cmd, "Monitor")
+    assert proc.returncode == expected, proc.stderr
