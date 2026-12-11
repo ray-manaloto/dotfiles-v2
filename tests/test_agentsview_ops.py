@@ -18,7 +18,7 @@ SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
 FAKE_AGENTSVIEW = """#!/usr/bin/env bash
 { for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"
 state="${FAKE_STATE:?}"
-if [[ "$*" == *"--version"* ]]; then echo "agentsview v0.51.0 (fake)"; exit 0; fi
+if [[ "$*" == *"--version"* ]]; then echo "agentsview v${FAKE_INSTALLED_VERSION:-0.51.0} (fake)"; exit 0; fi
 if [[ "$*" == *"daemon status"* ]]; then
   if [[ -s ${state} ]]; then
     read -r running_version <"${state}"
@@ -37,9 +37,11 @@ exit 0
 
 FAKE_MISE = """#!/usr/bin/env bash
 { printf "NO_DAEMON=%s" "${AGENTSVIEW_NO_DAEMON:-0}"; for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"
-if [[ "$*" == *"which --tool github:kenn-io/agentsview agentsview"* ]]; then printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0; fi
-if [[ "$*" == *"which agentsview"* ]]; then printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0; fi
-if [[ "$*" == *"current github:kenn-io/agentsview"* ]]; then echo "0.51.0"; exit 0; fi
+if [[ "$*" == *"which"* ]]; then
+  [[ ${FAKE_WHICH_FAIL:-0} == 1 ]] && exit 1
+  printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0
+fi
+if [[ "$*" == *"current github:kenn-io/agentsview"* ]]; then echo "${FAKE_PIN:-0.51.0}"; exit 0; fi
 exit 0
 """
 
@@ -230,3 +232,39 @@ def test_maintenance_mirrors_apply_without_gio_fails_closed(tmp_path: Path) -> N
     assert proc.returncode == 1
     assert "gio is unavailable" in proc.stderr
     assert mirror.is_dir()
+
+
+def test_upgrade_does_not_treat_a_prerelease_as_the_final_release(
+    tmp_path: Path,
+) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0-rc1\n", encoding="utf-8")
+    proc = _run(UPGRADE, env)
+    assert proc.returncode == 1
+    assert "out of sync" in proc.stderr
+
+
+def test_upgrade_does_not_treat_two_unparsable_versions_as_equal(
+    tmp_path: Path,
+) -> None:
+    env = _env(tmp_path)
+    env["FAKE_INSTALLED_VERSION"] = "unknown"
+    Path(env["FAKE_STATE"]).write_text("unknown\n", encoding="utf-8")
+    proc = _run(UPGRADE, env)
+    assert proc.returncode == 1
+    assert "out of sync" in proc.stderr
+
+
+def test_status_fallback_uses_the_pin_not_the_newest_install(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    installs = Path(env["MISE_DATA_DIR"]) / "installs/github-kenn-io-agentsview"
+    for version in ("0.50.0", "0.51.0"):
+        path = installs / version / "agentsview"
+        path.parent.mkdir(parents=True)
+        path.write_text(FAKE_AGENTSVIEW, encoding="utf-8")
+        path.chmod(0o755)
+    env["FAKE_WHICH_FAIL"] = "1"
+    env["FAKE_PIN"] = "0.50.0"
+    proc = _run(STATUS, env)
+    assert proc.returncode == 0, proc.stderr
+    assert f"binary:  {installs}/0.50.0/agentsview" in proc.stdout

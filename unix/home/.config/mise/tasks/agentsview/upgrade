@@ -23,7 +23,9 @@ if [[ -z ${pid} ]]; then
 	exit 0
 fi
 echo "running:   ${running:-unknown} (pid ${pid})"
-if [[ "$(agentsview_version_key "${installed}")" == "$(agentsview_version_key "${running}")" ]]; then
+installed_key="$(agentsview_version_key "${installed}")"
+running_key="$(agentsview_version_key "${running}")"
+if [[ -n ${installed_key} && ${installed_key} == "${running_key}" ]]; then
 	echo "in sync: the daemon runs the installed version"
 	exit 0
 fi
@@ -36,7 +38,8 @@ fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
 	sleep 1
 	running="$(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
-	if [[ "$(agentsview_version_key "${running}")" == "$(agentsview_version_key "${installed}")" ]]; then
+	running_key="$(agentsview_version_key "${running}")"
+	if [[ -n ${installed_key} && ${installed_key} == "${running_key}" ]]; then
 		echo "restarted: the daemon now reports ${running}"
 		exit 0
 	fi
