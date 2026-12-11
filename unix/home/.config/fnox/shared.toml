@@ -173,7 +173,6 @@ rules = [
   { secret = "SCRAPECREATORS_API_KEY", domain = "api.scrapecreators.com", header = "x-api-key" },
   { secret = "OPENCODE_API_KEY", domain = "opencode.ai", header = "authorization" },
   { secret = "NVIDIA_API_KEY", domain = "integrate.api.nvidia.com", header = "authorization" },
-  { secret = "EXPERIENTIAL_API_KEY", domain = "api.experientiallabs.ai", header = "authorization" },
   { secret = "GEMINI_API_KEY", domain = "generativelanguage.googleapis.com", header = "x-goog-api-key" },
   { secret = "GEMINI_API_KEY", domain = "generativelanguage.googleapis.com", header = "authorization" },
   { secret = "GEMINI_API_KEY", domain = "generativelanguage.googleapis.com", query = "key" },

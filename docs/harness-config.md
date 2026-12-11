@@ -193,7 +193,9 @@ with `settings.apiKey = "{env:EXPERIENTIAL_API_KEY}"`. Its `gpt-6.3-astra:free` 
 gateway's free-tier suffix of the `gpt-6.3-astra` slug, with the catalog limits (1,050,000
 context, 128,000 output), tools, text/image/pdf input and reasoning. The key stays proxy-only
 like `NVIDIA_API_KEY`: a `[proxy]` rule injects the authorization header for
-`api.experientiallabs.ai`, so it is never exported into every fnox exec child.
+`api.experientiallabs.ai`, so it is never exported into every fnox exec child. The
+`env`/`apiKey` reference is OpenCode's provider contract, not an fnox injection promise: fnox
+keeps the secret at `env = false`, and the proxy rule supplies the header at request time.
 
 ## What the check accepts
 

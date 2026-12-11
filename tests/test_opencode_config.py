@@ -78,8 +78,17 @@ def test_experiential_provider_is_native_v2_with_an_env_key_reference() -> None:
     )
     assert "npm" not in experiential and "options" not in experiential
     model = experiential["models"]["gpt-6.3-astra:free"]
+    assert "reasoning" not in model and "modalities" not in model
+    assert "options" not in model
+    capabilities = model["capabilities"]
+    assert capabilities["input"] == ["text", "image", "pdf"]
+    assert capabilities["output"] == ["text"]
+    assert capabilities["reasoning"] == {"supported": True}, (
+        "no invented effort level: the gateway advertises reasoning support only"
+    )
+    assert "reasoningEffort" not in model.get("settings", {})
     assert model["limit"] == {"context": 1050000, "output": 128000}
-    assert model["capabilities"]["tools"] is True
+    assert capabilities["tools"] is True
     assert (
         "id" not in model and "contextWindow" not in model and "maxTokens" not in model
     )
