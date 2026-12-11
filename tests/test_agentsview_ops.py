@@ -305,3 +305,12 @@ def test_maintenance_aborts_when_a_failed_stop_leaves_the_daemon(
     assert proc.returncode == 1
     assert "survived a failed stop" in proc.stderr
     assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
+
+
+def test_maintenance_fails_closed_on_a_status_inspection_error(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    env["FAKE_STATUS_FAIL"] = "1"
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == 1
+    assert "cannot inspect the daemon" in proc.stderr
+    assert not any("maintenance:agentsview-retention" in call for call in _calls(env))

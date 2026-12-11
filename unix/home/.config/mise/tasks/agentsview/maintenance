@@ -62,8 +62,16 @@ restore_daemon() {
 # Recovery is registered before the stop: `daemon stop` can stop the process and still
 # return an error (managed Caddy cleanup), and an EXIT trap must exist for that case.
 trap restore_daemon EXIT
+status_rc=0
+status_out="$("${bin}" daemon status 2>&1)" || status_rc=$?
+pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
+if [[ -z ${pid} ]] && ((status_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${status_out}"; then
+	# A failed inspection is not an absent daemon: never prune against a possibly live archive.
+	echo "agentsview:maintenance: cannot inspect the daemon (status ${status_rc}); not pruning" >&2
+	printf '%s\n' "${status_out}" >&2
+	exit 1
+fi
 if [[ ${apply} == "true" ]]; then
-	pid="$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
 	if [[ -n ${pid} ]]; then
 		echo "stopping the daemon that owns the archive (pid ${pid})"
 		restart="true"
