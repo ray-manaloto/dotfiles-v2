@@ -600,6 +600,13 @@ for key in ("disable_tools", "auto_install_disable_tools"):
     vals = set(settings.get(key, []))
     missing = required - vals
     assert not missing, f"{key} missing: {sorted(missing)}"
+pc_cfg = mise_dir / "config.pc.toml"
+if pc_cfg.is_file():
+    import tomllib
+    pc_settings = tomllib.loads(pc_cfg.read_text()).get("settings", {})
+    pc_vals = set(pc_settings.get("disable_tools", []))
+    missing_pc = set(settings.get("disable_tools", [])) - pc_vals
+    assert not missing_pc, f"config.pc.toml disable_tools missing: {sorted(missing_pc)}"
 PY
 '''
 hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml. Details: `mise run doctor:explain native-harnesses`."

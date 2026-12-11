@@ -744,6 +744,8 @@ auto_install_disable_tools = [
   "npm:opencode-ai",
   "opencode",
 ]
+# The pc host repeats this list (plus webclaw) in config.pc.toml; keep both in step
+# (doctor check native-harnesses asserts the pc copy is a superset of this one).
 disable_tools = [
   "agy",
   "antigravity-cli",
