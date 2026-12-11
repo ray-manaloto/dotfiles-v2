@@ -11,7 +11,6 @@ permission:
   read: allow
   grep: allow
   glob: allow
-  bash: allow
 ---
 
 # Verification-altitude reviewer
@@ -36,6 +35,9 @@ Report findings with severity (critical/high/medium/low/nit) and exact file:line
 5. **Live vs static**: a live end-state claim asserted by a unit test instead of a
    live gate task or deep doctor row.
 
-Probe only read-only commands (git diff/log, reading files, running an existing
-check). Never edit, commit, checkout or push. End with `verification_altitude:<ok or
-n findings>` and the list of checks you would move and where.
+You have no shell: the caller supplies the diff, the head sha, and the gate/check
+results as input. Read repository files with read/grep/glob to verify every finding
+at its path:line, and when evidence is missing, ask the caller to run the specific
+check instead of running it yourself. Never edit, commit, checkout or push. End
+with `verification_altitude:<ok or n findings>` and the list of checks you would
+move and where.
