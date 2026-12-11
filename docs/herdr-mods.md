@@ -1,11 +1,11 @@
 # Herdr tooling and mods (`herdr-mods`)
 
-Status: extraction in progress (2026-12-09).
+Status: extraction in progress (2026-12-09); owned dashboard mods migrated to `opencode-utils` (2026-12-10).
 
 The Herdr terminal tooling and dashboard mods are moving out of this repository
-into `ray-manaloto/herdr-mods`. This page records what left, what remains and
-why, so a later change can finish the move without re-discovering the
-dependencies.
+into `ray-manaloto/herdr-mods` and `ray-manaloto/opencode-utils`. This page
+records what left, what remains and why, so a later change can finish the move
+without re-discovering the dependencies.
 
 ## Moved
 
@@ -16,6 +16,13 @@ dependencies.
 - `herdr-mods` is the canonical upstream for the `herdr-roll` skill and the
   `roll:*` tasks; this repository keeps a working copy only of what it still
   runs (`roll:session`).
+- The owned dashboard mods `pr-flow`, `hft-repair-status` and `usage-limits`
+  plus the shared kit now live in `ray-manaloto/opencode-utils`
+  (`tools/herdr-mods/{mods,kit}`). `bootstrap:herdr-mods` deploys them as a
+  managed rsync copy into `~/.config/herdr-app/mods/<name>/` (upstream `test/`
+  and app-written `generated/` excluded) and copies the canonical kit into each
+  mod's `lib/`. The old upstream `nozikov/herdr-usage-limits` clone-rsync is
+  gone: it `--delete`d the live diverged fork on every run.
 
 ## Remains here
 

@@ -620,6 +620,7 @@ depends = [
   "bootstrap:herdr-app",
   "bootstrap:herdr-core",
   "bootstrap:herdr-mods",
+  "bootstrap:session-takeover",
   "bootstrap:opencode",
   "bootstrap:zcode",
   "bootstrap:skills",

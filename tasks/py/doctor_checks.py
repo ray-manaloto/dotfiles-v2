@@ -1682,7 +1682,7 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
             target = data[0]
             if not isinstance(target, str):
                 raise TypeError("python.json[0] is not a path string")
-        except OSError, ValueError, IndexError, TypeError:
+        except (OSError, ValueError, IndexError, TypeError):
             stale.append((receipt, "<unreadable>"))
             continue
         path = Path(target)
