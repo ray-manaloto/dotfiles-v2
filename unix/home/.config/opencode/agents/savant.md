@@ -1,5 +1,5 @@
 ---
-description: Read-only advisory reviewer on SubQ Savant 1.4 Free (max effort), ephemeral per-pass replacement for the D136 standing tab. Pass 1: EGM adversarial review of a PR plan. Pass 2: severity-ranked code review of a privacy-scanned patch. Never edits.
+description: "Read-only advisory reviewer on SubQ Savant 1.4 Free (max effort), ephemeral per-pass replacement for the D136 standing tab. Pass 1: EGM adversarial review of a PR plan. Pass 2: severity-ranked code review of a privacy-scanned patch. Never edits."
 mode: subagent
 model: opencode/subq-savant-1.4-free#max
 permissions:

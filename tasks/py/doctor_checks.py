@@ -2071,104 +2071,245 @@ def _mise_sync_targets(config: dict[str, Any]) -> set[str]:
     return targets
 
 
-def _flow_mapping_fields(entry: str) -> dict[str, str]:
-    """Parse one YAML flow mapping (`{ action: "edit", ... }`) into stripped fields."""
-    body = entry.strip()
-    if body.startswith("{"):
-        body = body[1:]
-    if body.endswith("}"):
-        body = body[:-1]
-    fields: dict[str, str] = {}
-    for part in body.split(","):
-        key, sep, value = part.partition(":")
-        if sep:
-            fields[key.strip()] = value.strip().strip("'\"")
-    return fields
+class _StrictFrontmatterError(ValueError):
+    """A frontmatter construct the strict fallback parser does not understand."""
 
 
-def _yaml_block_scalar_header(value: str) -> bool:
-    """True when a YAML value starts a block scalar (`|`/`>` with indicators)."""
-    token = value.split("#", 1)[0].strip()
-    return re.fullmatch(r"[|>][0-9+-]{0,2}", token) is not None
+def _savant_fence_body(text: str) -> tuple[str | None, str | None]:
+    """Return the frontmatter body between the leading `---` fences.
 
-
-def _permission_triple(entry: str) -> tuple[str, str, str]:
-    """Parse one flow-mapping permission entry into (action, resource, effect)."""
-    fields = _flow_mapping_fields(entry)
-    return (
-        fields.get("action", ""),
-        fields.get("resource", ""),
-        fields.get("effect", ""),
-    )
-
-
-def _savant_frontmatter(text: str) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
-    """Parse savant.md frontmatter structurally: top-level scalars and permission triples.
-
-    Only lines between the leading `---` fences count, and only true top-level
-    entries are read: a line is top-level when its indentation equals the
-    fence's base indentation and it does not continue a block scalar
-    (`key: |` / `key: >`) or a nested mapping/list. Without that, a multiline
-    description containing `mode: subagent` or a model pin would satisfy a
-    check OpenCode never receives (PR #761 F1). Blank lines never end a block
-    scalar, and comment (`#`) lines are ignored. Each top-level `key: value`
-    splits at its first `:`; list entries under a top-level `permissions` key
-    are parsed into `(action, resource, effect)` triples.
+    Exactly one of (body, error) is None. The closing fence is the first
+    `---` line at the opening fence's base indentation; the body keeps the
+    original indentation after the base indent is removed, so the YAML parser
+    sees what the file declares.
     """
-    scalars: dict[str, str] = {}
-    permissions: list[tuple[str, str, str]] = []
     lines = text.splitlines()
     start = next((i for i, line in enumerate(lines) if line.strip()), None)
     if start is None or lines[start].strip() != "---":
-        return scalars, permissions
+        return None, "frontmatter must start with a `---` fence"
     base = len(lines[start]) - len(lines[start].lstrip(" \t"))
-    in_permissions = False
-    permissions_indent: int | None = None
-    block_scalar = False
+    body: list[str] = []
     for line in lines[start + 1 :]:
+        indent = len(line) - len(line.lstrip(" \t"))
+        if line.strip() and indent <= base and line.strip() == "---":
+            return "\n".join(body), None
+        body.append(line[base:] if line.startswith(" " * base) else line)
+    return None, "frontmatter is not closed by a `---` fence"
+
+
+def _yaml_frontmatter_mapping(yaml: Any, body: str) -> Any:
+    """Parse frontmatter YAML, rejecting duplicate mapping keys.
+
+    PyYAML keeps the last duplicate key by default, which would let a
+    discarded `permissions` list still count denies (PR #761 F3), so the
+    loader raises on any repeated key.
+    """
+
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader: Any, node: Any, deep: bool = False) -> Any:
+        seen: list[Any] = []
+        for key_node, _value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if any(key == prior for prior in seen):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            seen.append(key)
+        return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+    _UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+    )
+    loader = _UniqueKeyLoader(body)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
+def _strict_scalar(value: str) -> str:
+    """Return one plain or simply quoted scalar; reject anything ambiguous."""
+    value = value.strip()
+    if not value:
+        raise _StrictFrontmatterError("empty value")
+    if value[0] in "\"'":
+        quote = value[0]
+        if len(value) < 2 or value[-1] != quote:
+            raise _StrictFrontmatterError(f"unterminated quoted value {value!r}")
+        inner = value[1:-1]
+        if quote in inner or "\\" in inner:
+            raise _StrictFrontmatterError(
+                f"escapes or embedded quotes are unsupported in {value!r}"
+            )
+        return inner
+    if any(ch in value for ch in "\"'"):
+        raise _StrictFrontmatterError(f"embedded quote in plain value {value!r}")
+    if value[0] in "[{&*!|>%@`" or value[0] == "#":
+        raise _StrictFrontmatterError(f"unsupported YAML indicator in {value!r}")
+    if " #" in value or ": " in value:
+        raise _StrictFrontmatterError(f"ambiguous plain value {value!r}")
+    return value
+
+
+def _strict_flow_mapping(entry: str) -> dict[str, str]:
+    """Parse a flat `{ key: value, ... }` flow mapping, rejecting ambiguity."""
+    body = entry.strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        raise _StrictFrontmatterError(f"expected a flow mapping, got {entry!r}")
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    for ch in body[1:-1]:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            elif ch == ",":
+                raise _StrictFrontmatterError(
+                    "comma inside a quoted value is unsupported"
+                )
+            buf.append(ch)
+        elif ch in "\"'":
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            parts.append("".join(buf))
+            buf = []
+        elif ch in "{}[]":
+            raise _StrictFrontmatterError("nested flow collections are unsupported")
+        else:
+            buf.append(ch)
+    if quote is not None:
+        raise _StrictFrontmatterError("unterminated quote in a flow mapping")
+    parts.append("".join(buf))
+    fields: dict[str, str] = {}
+    for part in parts:
+        key, sep, value = part.partition(":")
+        if not sep:
+            raise _StrictFrontmatterError(f"expected key: value, got {part!r}")
+        key = key.strip()
+        if key in fields:
+            raise _StrictFrontmatterError(f"duplicate field {key!r}")
+        fields[key] = _strict_scalar(value)
+    return fields
+
+
+def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
+    """Parse only the simple frontmatter subset; reject everything else.
+
+    Fallback for interpreters without PyYAML: top-level plain or simply
+    quoted scalars plus a `permissions:` list of flat flow mappings. Block
+    scalars, nested collections, duplicate keys, tabs, anchors/tags and
+    quoted commas raise _StrictFrontmatterError instead of being interpreted
+    best-effort (PR #761 F2/F3).
+    """
+    mapping: dict[str, Any] = {}
+    in_permissions = False
+    for number, line in enumerate(body.splitlines(), start=1):
         content = line.strip()
-        if block_scalar:
-            if not content:
-                continue
-            if len(line) - len(line.lstrip(" \t")) > base:
-                continue  # block-scalar continuation, never a top-level entry
-            block_scalar = False
         if not content or content.startswith("#"):
             continue
         indent = len(line) - len(line.lstrip(" \t"))
-        if indent > base:
-            # Nested mapping/list content. Only direct entries of the
-            # top-level permissions list count; a `permissions:` mapping is
-            # not the list OpenCode reads.
-            if in_permissions and content.startswith("- "):
-                if permissions_indent is None:
-                    permissions_indent = indent
-                if indent == permissions_indent:
-                    permissions.append(_permission_triple(content[2:]))
-            elif in_permissions and permissions_indent is None:
-                in_permissions = False
+        if "\t" in line[:indent]:
+            raise _StrictFrontmatterError(f"line {number}: tab indentation")
+        if indent:
+            if not (in_permissions and content.startswith("- ")):
+                raise _StrictFrontmatterError(
+                    f"line {number}: nested structure is unsupported"
+                )
+            mapping["permissions"].append(_strict_flow_mapping(content[2:]))
             continue
-        if content == "---":
-            break
         if content.startswith("- "):
-            # Same-indent sequence form: `permissions:` then `- {...}`.
-            if in_permissions and permissions_indent in (None, indent):
-                permissions_indent = indent
-                permissions.append(_permission_triple(content[2:]))
+            if not in_permissions:
+                raise _StrictFrontmatterError(
+                    f"line {number}: top-level sequence is unsupported"
+                )
+            mapping["permissions"].append(_strict_flow_mapping(content[2:]))
             continue
         key, sep, value = content.partition(":")
         if not sep:
-            in_permissions = False
-            continue
+            raise _StrictFrontmatterError(f"line {number}: expected key: value")
         key = key.strip()
-        value = value.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+            raise _StrictFrontmatterError(f"line {number}: unsupported key {key!r}")
+        if key in mapping:
+            raise _StrictFrontmatterError(f"line {number}: duplicate key {key!r}")
         in_permissions = key == "permissions"
-        permissions_indent = None
-        if in_permissions:
-            continue
-        scalars[key] = value
-        block_scalar = _yaml_block_scalar_header(value)
-    return scalars, permissions
+        mapping[key] = [] if in_permissions else _strict_scalar(value)
+    return mapping
+
+
+def _savant_frontmatter(text: str) -> tuple[dict[str, Any], list[str]]:
+    """Parse the fenced savant.md frontmatter into its top-level mapping.
+
+    PyYAML (`yaml.safe_load` semantics, a declared dependency) parses the
+    real YAML when importable, with duplicate keys rejected (PR #761 F3).
+    Without PyYAML, `_strict_frontmatter_mapping` accepts only the simple
+    subset it fully understands and rejects everything else with a named
+    error, never a best-effort interpretation (PR #761 F2). Returns the
+    mapping (empty on error) and error strings.
+    """
+    body, fence_error = _savant_fence_body(text)
+    if fence_error is not None:
+        return {}, [fence_error]
+    assert body is not None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            return _strict_frontmatter_mapping(body), []
+        except _StrictFrontmatterError as exc:
+            return {}, [
+                f"frontmatter construct needs PyYAML ({exc}); "
+                "the strict fallback parsed nothing"
+            ]
+    try:
+        data = _yaml_frontmatter_mapping(yaml, body)
+    except yaml.YAMLError as exc:
+        return {}, [f"frontmatter is not valid YAML ({exc})"]
+    if data is None:
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, [f"frontmatter must be a mapping (got {type(data).__name__})"]
+    return data, []
+
+
+def _savant_permission_rules(
+    mapping: Mapping[str, Any],
+) -> tuple[list[tuple[str, str, str]], str | None]:
+    """Validate the parsed permissions list into (action, resource, effect) rules."""
+    raw = mapping.get("permissions")
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list):
+        return [], f"permissions must be a list (got {type(raw).__name__})"
+    rules: list[tuple[str, str, str]] = []
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            return [], (
+                f"permissions[{index}] must be a mapping (got {type(entry).__name__})"
+            )
+        action = entry.get("action")
+        resource = entry.get("resource")
+        effect = entry.get("effect")
+        if not (
+            isinstance(action, str)
+            and action
+            and isinstance(resource, str)
+            and resource
+            and isinstance(effect, str)
+            and effect
+        ):
+            return [], (
+                f"permissions[{index}] needs non-empty string action, "
+                "resource and effect"
+            )
+        rules.append((action, resource, effect))
+    return rules, None
 
 
 def _savant_resource_matches(pattern: str, resource: str) -> bool:
@@ -2194,31 +2335,29 @@ def _savant_effective_broad_effect(
 ) -> str | None:
     """Effective effect for a protected action over the whole resource space.
 
-    OpenCode V2 applies the last matching rule, resource-specific ones
-    included, so a broad (`*`/`**`) deny is only effective when no later rule
-    reopens part of the space. Probe the broad space and every specific
-    resource named for the action: a later specific allow reopens its
-    resources, and a later specific deny cannot re-close the rest after a
-    broad allow (PR #761 F2). Returns None when no rule matches the action.
+    A catch-all (`*`/`**`) rule is required first: without one, resource-
+    specific rules leave the rest of the space unconstrained, so a single
+    specific deny must never read as a broad deny (PR #761 F1). OpenCode V2
+    then applies the last matching rule, resource-specific ones included, so
+    no later rule may reopen any resource named for the action: a later
+    specific allow reopens its resources, and a later specific deny cannot
+    re-close the rest after a broad allow (PR #761 F2). Returns None when the
+    action has no catch-all rule.
     """
-    probes = ["*"]
-    probes += sorted(
+    broad = _savant_effective_permission(rules, action, "*")
+    if broad != "deny":
+        return broad
+    for resource in sorted(
         {
-            resource
-            for rule_action, resource, _ in rules
-            if rule_action == action and resource not in ("*", "**")
+            rule_resource
+            for rule_action, rule_resource, _ in rules
+            if rule_action == action and rule_resource not in ("*", "**")
         }
-    )
-    effects = [
-        effect
-        for probe in probes
-        if (effect := _savant_effective_permission(rules, action, probe)) is not None
-    ]
-    if not effects:
-        return None
-    if all(effect == "deny" for effect in effects):
-        return "deny"
-    return next(effect for effect in effects if effect != "deny")
+    ):
+        effect = _savant_effective_permission(rules, action, resource)
+        if effect != "deny":
+            return effect
+    return "deny"
 
 
 def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
@@ -2244,34 +2383,41 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
         errors.append(f"{label}: missing {agent_rel}")
     else:
         text = agent_path.read_text(encoding="utf-8")
-        # Structural frontmatter parse (PR #761 bot F1, issue #767 item 3,
-        # PR #761 F1): only true top-level entries count. A pin or deny quoted
-        # in the body, a comment, a pin quoted in the description, a
-        # block-scalar continuation line, or a longer model suffix must not
+        # Frontmatter is parsed as YAML (PyYAML when importable, a strict
+        # rejecting fallback otherwise), so only real top-level keys count: a
+        # pin or deny quoted in the body, a comment, a pin inside the
+        # description, a block scalar or a longer model suffix must not
         # satisfy the check. The model pin is matched exactly:
         # `opencode/subq-savant-1.4-free#max` is the full in-file variant id
-        # (run_savant.py MODEL_VARIANT), so an extra suffix is a different
-        # pin. Permissions must leave an effective broad deny per action
-        # under last-match-wins (PR #761 F2), not merely contain a deny.
-        scalars, parsed_perms = _savant_frontmatter(text)
-        if scalars.get("mode") != "subagent":
-            errors.append(
-                f"{label}: {agent_rel} mode must be subagent "
-                f"(got {scalars.get('mode')!r})"
-            )
-        if scalars.get("model") != "opencode/subq-savant-1.4-free#max":
-            errors.append(
-                f"{label}: {agent_rel} model must pin "
-                "opencode/subq-savant-1.4-free#max in-file "
-                f"(got {scalars.get('model')!r})"
-            )
-        for action in ("edit", "shell", "subagent"):
-            effective = _savant_effective_broad_effect(parsed_perms, action)
-            if effective != "deny":
+        # (run_savant.py MODEL_VARIANT). Permissions must leave a catch-all
+        # deny per action under last-match-wins (PR #761 F1/F2), not merely
+        # contain a deny anywhere.
+        mapping, fm_errors = _savant_frontmatter(text)
+        errors.extend(f"{label}: {agent_rel} {err}" for err in fm_errors)
+        rules, rules_error = _savant_permission_rules(mapping)
+        if rules_error is not None:
+            errors.append(f"{label}: {agent_rel} {rules_error}")
+        if not fm_errors:
+            if mapping.get("mode") != "subagent":
                 errors.append(
-                    f"{label}: {agent_rel} lacks an effective broad {action} "
-                    f"deny in frontmatter permissions (effective: {effective!r})"
+                    f"{label}: {agent_rel} mode must be subagent "
+                    f"(got {mapping.get('mode')!r})"
                 )
+            if mapping.get("model") != "opencode/subq-savant-1.4-free#max":
+                errors.append(
+                    f"{label}: {agent_rel} model must pin "
+                    "opencode/subq-savant-1.4-free#max in-file "
+                    f"(got {mapping.get('model')!r})"
+                )
+            if rules_error is None:
+                for action in ("edit", "shell", "subagent"):
+                    effective = _savant_effective_broad_effect(rules, action)
+                    if effective != "deny":
+                        errors.append(
+                            f"{label}: {agent_rel} lacks an effective broad "
+                            f"{action} deny in frontmatter permissions "
+                            f"(effective: {effective!r})"
+                        )
     for rel in (
         "unix/home/.agents/skills/opencode-savant-review/SKILL.md",
         "unix/home/.agents/skills/opencode-savant-review/scripts/run_savant.py",

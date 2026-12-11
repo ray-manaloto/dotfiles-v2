@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -735,9 +736,17 @@ def test_savant_agent_malformed_config_toml_is_an_error_not_a_crash(
 
 
 def _savant_agent_errors(
-    tmp_path: Path, monkeypatch: Any, agent_text: str
+    tmp_path: Path,
+    monkeypatch: Any,
+    agent_text: str,
+    *,
+    yaml_importable: bool = True,
 ) -> list[str]:
     monkeypatch.setenv("CI", "1")  # skip live probes; repo facts only
+    if not yaml_importable:
+        # Equivalent to PyYAML missing from the interpreter: `import yaml`
+        # raises ImportError when sys.modules holds None.
+        monkeypatch.setitem(sys.modules, "yaml", None)
     repo = _savant_repo(tmp_path, _SAVANT_SYNC_CFG)
     (repo / "unix/home/.config/opencode/agents/savant.md").write_text(
         agent_text, encoding="utf-8"
@@ -1049,3 +1058,106 @@ def test_savant_agent_non_list_resolved_permissions_is_a_schema_error(
         ),
     )
     assert any("permissions" in error and "not a list" in error for error in errors)
+
+
+def test_savant_agent_single_resource_deny_is_not_a_broad_deny(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # F1: a resource-specific deny without a catch-all must not pass.
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  - { action: "edit", resource: "docs/**", effect: "deny" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "broad edit deny" in errors[0]
+    assert "effective: None" in errors[0]
+
+
+def test_savant_agent_quoted_comma_resource_is_not_a_broad_deny(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # F2: "*,backup" is a narrow glob, never the catch-all "*".
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  - { action: "edit", resource: "*,backup", effect: "deny" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "broad edit deny" in errors[0]
+
+
+def test_savant_frontmatter_preserves_quoted_comma_resource() -> None:
+    # F2: the parser must keep the whole quoted resource, not truncate at ",".
+    mod = _doctor()
+    agent = _SAVANT_AGENT.replace('resource: "*"', 'resource: "*,backup"', 1)
+    mapping, fm_errors = mod._savant_frontmatter(agent)
+    assert fm_errors == []
+    rules, perm_error = mod._savant_permission_rules(mapping)
+    assert perm_error is None
+    assert ("edit", "*,backup", "deny") in rules
+
+
+def test_savant_agent_duplicate_permissions_key_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # F3: a repeated top-level permissions key must be rejected, not merged.
+    agent = _SAVANT_AGENT.replace(
+        "permissions:\n",
+        "permissions:\n"
+        '  - { action: "question", resource: "*", effect: "deny" }\n'
+        "permissions:\n",
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "duplicate key" in errors[0]
+
+
+def test_savant_agent_strict_fallback_parses_simple_frontmatter(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Without PyYAML the strict fallback still reads the simple subset.
+    errors = _savant_agent_errors(
+        tmp_path, monkeypatch, _SAVANT_AGENT, yaml_importable=False
+    )
+    assert errors == []
+
+
+def test_savant_agent_strict_fallback_rejects_block_scalar(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace(
+        "mode: subagent\n", "description: |\n  text\nmode: subagent\n"
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
+    assert len(errors) == 1
+    assert "strict fallback" in errors[0]
+
+
+def test_savant_agent_strict_fallback_rejects_quoted_comma(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace('resource: "*"', 'resource: "*,backup"', 1)
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
+    assert len(errors) == 1
+    assert "strict fallback" in errors[0]
+
+
+def test_savant_agent_strict_fallback_rejects_duplicate_keys(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace(
+        "mode: subagent\n", "mode: subagent\nmode: subagent\n"
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
+    assert len(errors) == 1
+    assert "duplicate key" in errors[0]
+
+
+def test_savant_agent_strict_fallback_rejects_nested_mapping(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace("mode: subagent\n", "metadata:\n  mode: subagent\n")
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
+    assert len(errors) == 1
+    assert "strict fallback" in errors[0]
