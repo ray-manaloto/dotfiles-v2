@@ -140,12 +140,16 @@ def main():
         print(f"INVALID: {len(errors)} schema error(s) in {config_path}")
         for e in errors[:20]:
             msg = "/".join(map(str, e.absolute_path))
-            print(f" - /{msg} -> {e.message[:200]}")
+            # Never echo the instance: error messages can embed a literal secret.
+            expected = json.dumps(e.validator_value)[:80] if e.validator_value else ""
+            detail = f" (expected {expected})" if expected else ""
+            print(f" - /{msg} -> {e.validator} failed{detail}")
         sys.exit(1)
     print(f"VALID: {config_path} conforms to {SCHEMA_URL}")
 
     if expect:
         provider, _, model = expect.partition("/")
+        model = model.split("#")[0]  # a selector variant is not part of the model ID
         entry = cfg.get("providers", {}).get(provider, {}).get("models", {}).get(model)
         if entry is None:
             entry = (
@@ -156,7 +160,14 @@ def main():
                 f"MISSING: no model entry for '{expect}' under providers (or deprecated provider)"
             )
             sys.exit(1)
-        print(f"FOUND: {expect} -> {json.dumps(entry)[:400]}")
+        # Never echo credential-bearing values (apiKey, headers, tokens).
+        redacted = {
+            k: "<redacted>"
+            if any(s in k.lower() for s in ("key", "token", "secret", "auth"))
+            else v
+            for k, v in entry.items()
+        }
+        print(f"FOUND: {expect} -> {json.dumps(redacted)[:400]}")
     sys.exit(0)
 
 

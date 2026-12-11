@@ -1,4 +1,4 @@
-"""The managed OpenCode config declares web search and the Meta provider without carrying key material."""
+"""The managed OpenCode config declares web search and the Meta and Experiential providers without carrying key material."""
 
 from __future__ import annotations
 

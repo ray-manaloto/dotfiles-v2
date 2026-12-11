@@ -101,9 +101,9 @@ python3 <skill>/scripts/validate_config.py ~/.config/opencode/opencode.jsonc --e
 # selectability first (from a dir where the provider config is visible):
 opencode --standalone models | grep '<provider>/'
 # live test, env-injected (only if the key is in this shell's env):
-opencode --standalone run --auto --model nvidia/moonshotai/kimi-k3.1-pro "Reply with exactly the word: OK"
+opencode --standalone run --archived --auto --model nvidia/moonshotai/kimi-k3.1-pro "Reply with exactly the word: OK"
 # live test, proxy-only (never gate on shell env):
-fnox --non-interactive proxy run -- opencode --standalone run --auto --model experiential/gpt-6.3-astra:free "Reply with exactly the word: OK"
+fnox --non-interactive proxy run -- opencode --standalone run --archived --auto --model experiential/gpt-6.3-astra:free "Reply with exactly the word: OK"
 # config auto-reloads on save; watch for warnings:
 tail -n 200 ~/.local/share/opencode/log/opencode.log | grep -i -E "warn|unsupported|deprecated"
 ```
