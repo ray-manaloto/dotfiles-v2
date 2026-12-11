@@ -13,7 +13,7 @@ chrome-headless-shell = "http:chrome-headless-shell"
 firebase = "npm:firebase-tools"
 
 [tools]
-"aqua:anthropics/anthropic-cli" = "2.18.0"
+"aqua:anthropics/anthropic-cli" = "2.19.0"
 "aqua:docker/buildx" = { version = "0.39.1", os = [
   "macos",
 ], postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' } }
@@ -32,10 +32,10 @@ cloud-sql-proxy = "2.28.2"
 cmake = "4.5.1"
 communique = { version = "1.11.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 delta = "0.23.0"
-docker-cli = { version = "29.10.1", os = ["macos"] }
+docker-cli = { version = "29.10.2", os = ["macos"] }
 docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
-doctl = "2.16.0"
+doctl = "2.17.0"
 editorconfig-checker = "4.0.2"
 fd = "10.5.2"
 firebase = "15.39.0"
@@ -77,7 +77,7 @@ fzf = "0.75.0"
 "github:openai/openai-cli" = { version = "1.63.1", bin = "openai", platforms = { macos-arm64 = { asset_pattern = "openai_*_macos_arm64.zip" }, linux-arm64 = { asset_pattern = "openai_*_linux_arm64.tar.gz" }, linux-x64 = { asset_pattern = "openai_*_linux_amd64.tar.gz" } } }
 "github:ray-manaloto/shipkit" = { version = "0.1.7", minimum_release_age = "0s" }
 ghalint = "1.6.0"
-github-cli = "2.106.1"
+github-cli = "2.107.0"
 hadolint = "2.16.1"
 hk = { version = "2.16.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
@@ -127,12 +127,12 @@ pinact = "5.0.2"
 ] }
 pitchfork = { version = "2.38.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.1"
-pnpm = { version = "12.28.0", os = ["macos"] }
+pnpm = { version = "12.29.0", os = ["macos"] }
 prettier = "3.10.2"
 python = "3.15.3"
 rclone = "1.76.1"
 ripgrep = "16.0.0"
-ruff = "0.17.6"
+ruff = "0.17.7"
 rumdl = "0.4.1"
 # mise sets RUSTUP_TOOLCHAIN from this pin, overriding a project's rust-toolchain.toml
 # host-wide (project [tools] rust still wins); profile minimal = rustc+rust-std+cargo.
@@ -144,10 +144,10 @@ starship = "1.28.0"
 syft = "1.57.2"
 tart = { version = "2.43.0", os = ["macos"] }
 tombi = "1.12.0"
-ty = "1.3.0"
+ty = "1.4.0"
 typos = "1.53.0"
 usage = { version = "7.6.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
-uv = "0.13.13"
+uv = "0.13.14"
 yt-dlp = "2026.12.06"
 zizmor = "1.33.1"
 zoxide = "0.11.0"
