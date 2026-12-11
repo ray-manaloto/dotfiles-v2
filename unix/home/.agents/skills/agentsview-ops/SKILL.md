@@ -25,8 +25,11 @@ is restarted, so a lockstep install of a new binary changes nothing until
 
 ## Rules
 
-- Run daemon and archive commands **on pc**, where the hub runs them. On a Mac
-  the tasks report the absence of a daemon and do nothing.
+- Run daemon commands **on pc**, where the hub daemon runs. The tasks never
+  start a daemon: on a Mac they report that none runs and stop there.
+  `agentsview:maintenance` still acts on the archive of whichever machine runs
+  it (that is the existing retention task's scope); only the daemon stop and
+  restart are pc-side.
 - Never point `session` commands at the local archive through the wrapper; the
   tasks resolve the real mise-installed binary themselves.
 - `maintenance:agentsview-retention` never touches `remote-mirrors`; only the

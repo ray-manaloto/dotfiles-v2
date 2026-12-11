@@ -13,6 +13,12 @@ source "${script_dir}/../../lib/agentsview-bin.sh"
 
 days="${usage_days:-90}"
 mirror_days="${usage_mirror_days:-30}"
+for pair in "days:${days}" "mirror-days:${mirror_days}"; do
+	[[ ${pair#*:} =~ ^[1-9][0-9]*$ ]] || {
+		echo "agentsview:maintenance: --${pair%%:*} must be a positive integer, got '${pair#*:}'" >&2
+		exit 2
+	}
+done
 apply="false"
 if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
 	apply="true"
@@ -23,14 +29,20 @@ bin="$(agentsview_bin)" || {
 }
 
 mirror_candidates() {
-	local dir newest
+	local dir tmp
+	tmp="$(mktemp)"
 	for dir in "${HOME}/.agentsview/remote-mirrors"/*/; do
 		[[ -d ${dir} ]] || continue
-		newest="$(find "${dir}" -type f -newermt "-${mirror_days} days" 2>/dev/null | head -1 || true)"
-		if [[ -z ${newest} ]]; then
+		# A failed scan must never make a live mirror look stale.
+		if ! find "${dir}" -type f -newermt "-${mirror_days} days" >"${tmp}" 2>/dev/null; then
+			echo "mirrors: cannot scan ${dir}; leaving it" >&2
+			continue
+		fi
+		if [[ ! -s ${tmp} ]]; then
 			printf '%s\n' "${dir%/}"
 		fi
 	done
+	rm -f "${tmp}"
 }
 
 archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
@@ -51,23 +63,30 @@ restore_daemon() {
 }
 trap restore_daemon EXIT
 
+# A plain CLI read auto-starts a persistent daemon unless this is set (docs/agentsview-hub.md),
+# which would defeat the stop above and race the restart in the trap.
 if [[ ${apply} == "true" ]]; then
-	mise run maintenance:agentsview-retention --days "${days}" --apply
+	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --apply
 else
-	mise run maintenance:agentsview-retention --days "${days}" --dry-run
+	AGENTSVIEW_NO_DAEMON=1 mise run maintenance:agentsview-retention --days "${days}" --dry-run
 fi
 
+mirror_failed="false"
 if [[ ${usage_mirrors:-false} == "true" ]]; then
 	candidates="$(mirror_candidates)"
 	if [[ -z ${candidates} ]]; then
 		echo "mirrors: no remote-mirror copy is stale (older than ${mirror_days} days)"
 	else
 		while IFS= read -r dir; do
-			if [[ ${apply} == "true" ]] && command -v gio >/dev/null 2>&1; then
+			if [[ ${apply} != "true" ]]; then
+				echo "mirrors: would move ${dir} to the Trash"
+			elif command -v gio >/dev/null 2>&1; then
 				gio trash "${dir}"
 				echo "mirrors: moved ${dir} to the Trash"
 			else
-				echo "mirrors: would move ${dir} to the Trash"
+				# Soft delete only: never fall back to an unlink.
+				echo "mirrors: gio is unavailable, so ${dir} was not deleted" >&2
+				mirror_failed="true"
 			fi
 		done <<<"${candidates}"
 	fi
@@ -77,3 +96,4 @@ if [[ ${apply} == "true" ]]; then
 	archive_after="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
 	echo "archive: ${archive_before:-?} -> ${archive_after:-?}"
 fi
+[[ ${mirror_failed} == "false" ]] || exit 1

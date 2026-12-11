@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 STATUS = REPO / "unix/home/.config/mise/tasks/agentsview/status"
@@ -33,7 +36,7 @@ exit 0
 """
 
 FAKE_MISE = """#!/usr/bin/env bash
-{ for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"
+{ printf "NO_DAEMON=%s" "${AGENTSVIEW_NO_DAEMON:-0}"; for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"
 if [[ "$*" == *"which --tool github:kenn-io/agentsview agentsview"* ]]; then printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0; fi
 if [[ "$*" == *"which agentsview"* ]]; then printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0; fi
 if [[ "$*" == *"current github:kenn-io/agentsview"* ]]; then echo "0.51.0"; exit 0; fi
@@ -165,4 +168,65 @@ def test_maintenance_prunes_a_stale_mirror_only_with_the_flag(tmp_path: Path) ->
     assert preview.returncode == 0, preview.stderr
     assert "would move" in preview.stdout
     assert "mac-dead" in preview.stdout
+    assert mirror.is_dir()
+
+
+def test_upgrade_check_wins_over_apply(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.50.0\n", encoding="utf-8")
+    proc = _run(UPGRADE, env, check="true", apply="true")
+    assert proc.returncode == 1
+    assert not any("daemon restart" in call for call in _calls(env))
+
+
+def test_maintenance_sets_no_daemon_for_the_retention_run(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    proc = _run(MAINTENANCE, env)
+    assert proc.returncode == 0, proc.stderr
+    retention = next(c for c in _calls(env) if "maintenance:agentsview-retention" in c)
+    assert retention.startswith("NO_DAEMON=1")
+
+
+def test_maintenance_rejects_a_bad_mirror_days(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    proc = _run(MAINTENANCE, env, mirror_days="soon")
+    assert proc.returncode == 2
+    assert "--mirror-days must be a positive integer" in proc.stderr
+
+
+def test_maintenance_mirrors_apply_uses_gio(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
+    mirror.mkdir(parents=True)
+    old = mirror / "sessions.db"
+    old.write_text("x", encoding="utf-8")
+    stale = 40 * 24 * 3600
+    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
+    fake_gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
+    fake_gio.write_text(
+        '#!/usr/bin/env bash\nprintf " %q" "$@" >>"${FAKE_LOG:?}"\nprintf "\\n" >>"${FAKE_LOG:?}"\n',
+        encoding="utf-8",
+    )
+    fake_gio.chmod(0o755)
+    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    assert proc.returncode == 0, proc.stderr
+    assert any("trash" in call and "mac-dead" in call for call in _calls(env))
+    assert "moved" in proc.stdout
+
+
+def test_maintenance_mirrors_apply_without_gio_fails_closed(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
+    mirror.mkdir(parents=True)
+    old = mirror / "sessions.db"
+    old.write_text("x", encoding="utf-8")
+    stale = 40 * 24 * 3600
+    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
+    if shutil.which("gio", path=env["PATH"]):
+        pytest.skip(
+            "gio is installed here; the missing-gio branch needs a host without it"
+        )
+    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    assert proc.returncode == 1
+    assert "gio is unavailable" in proc.stderr
     assert mirror.is_dir()
