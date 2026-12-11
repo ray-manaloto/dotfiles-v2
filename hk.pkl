@@ -333,6 +333,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
   }
+  // D141: ephemeral savant agent file, skill, wrapper and sync entries stay aligned.
+  ["savant-agent"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/opencode/agents/savant.md",
+        "unix/home/.agents/skills/opencode-savant-review/**",
+        "unix/home/.config/mise/config.toml",
+        "tasks/py/doctor_checks.py",
+        "tests/test_opencode_savant_review.py",
+        "tests/fixtures/doctor-canaries/savant-agent/**",
+      )
+    check = "python3 -I -B tasks/py/doctor_checks.py savant-agent"
+  }
   // D103: agent docs never key a rule to the environment an agent runs in (host, guest, container, VM).
   ["env-policy-language"] = new Step {
     glob =
@@ -971,6 +984,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["env-policy-language"] = fastSteps["env-policy-language"]
   ["skills-upstream-audit"] = fastSteps["skills-upstream-audit"]
   ["apt-mirror-pin"] = fastSteps["apt-mirror-pin"]
+  ["savant-agent"] = fastSteps["savant-agent"]
   ["mise-version-parity"] = fastSteps["mise-version-parity"]
   ["remote-ssh-lint"] = fastSteps["remote-ssh-lint"]
   ["local-python-lint"] = fastSteps["local-python-lint"]
