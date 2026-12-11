@@ -284,11 +284,14 @@ def test_session_takeover_bootstrap_skips_without_checkout_and_warns_agentsview(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
-    res = _run(
-        SESSION_TAKEOVER_TASK,
-        _probe_env(tmp_path, home, OPENCODE_UTILS_SRC=str(tmp_path / "absent")),
-    )
+    env = _probe_env(tmp_path, home, OPENCODE_UTILS_SRC=str(tmp_path / "absent"))
+    res = _run(SESSION_TAKEOVER_TASK, env)
     assert res.returncode == 0
     assert "skipping plugin install" in res.stderr
     assert "agentsview not on PATH" in res.stderr
     assert not (home / ".config" / "opencode" / "plugins" / "session-takeover").exists()
+
+    # --check agrees with the sync contract: nothing deployed, no checkout, no failure.
+    check = _run(SESSION_TAKEOVER_TASK, {**env, "usage_check": "true"})
+    assert check.returncode == 0, check.stderr
+    assert "no checkout to deploy from" in check.stdout

@@ -43,8 +43,12 @@ fi
 
 if [[ ${check_only} == "true" ]]; then
 	if [[ ! -f "${dst}/index.ts" ]]; then
-		echo "bootstrap:session-takeover: missing ${dst}/index.ts" >&2
-		exit 1
+		# Without the checkout, sync would skip the install too: nothing to verify.
+		if [[ ${have_source} == "true" ]]; then
+			echo "bootstrap:session-takeover: missing ${dst}/index.ts" >&2
+			exit 1
+		fi
+		echo "bootstrap:session-takeover: ${dst}/index.ts not deployed and no checkout to deploy from; skipping"
 	fi
 	if [[ ${have_source} == "true" ]]; then
 		drift=0
