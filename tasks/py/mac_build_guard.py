@@ -147,6 +147,18 @@ def stop_group(proc: subprocess.Popen, grace: float) -> None:
     proc.wait()
 
 
+def start_problem(free: int | None, start_gib: float) -> str | None:
+    """Why a build must not start (fail-closed), or None when it may."""
+    if free is None:
+        return "cannot read free space on the Mac data volume; refusing to start the build (fail-closed)"
+    if free < start_gib * GIB:
+        return (
+            f"only {gib(free)} free on the Mac data volume, below the {start_gib:g} GiB needed to start an image "
+            "build; the build was not started. Free space first (`mise run host:reclaim`, docs/disk-watch.md)."
+        )
+    return None
+
+
 def run(
     argv: Sequence[str],
     *,
@@ -159,20 +171,10 @@ def run(
     restore_signals: bool = True,
 ) -> int:
     free = reader()
-    if free is None:
-        say(
-            "cannot read free space on the Mac data volume; refusing to start the build (fail-closed)"
-        )
+    problem = start_problem(free, start_gib)
+    if problem:
+        say(problem)
         return EX_DISK
-    if free < start_gib * GIB:
-        say(
-            f"only {gib(free)} free on the Mac data volume, below the {start_gib:g} GiB needed to start an image "
-            "build; the build was not started. Free space first (`mise run host:reclaim`, docs/disk-watch.md)."
-        )
-        return EX_DISK
-    say(
-        f"{gib(free)} free (start floor {start_gib:g} GiB, abort under {abort_gib:g} GiB); starting the build"
-    )
     # The build runs in its own process group so an abort can stop all of it. A watcher in that group
     # SIGKILLs the group once the guard is gone (killed by a step timeout, OOM or a crash), so a build can
     # never outlive its disk guard. `exec` keeps the build in the foreground: a non-interactive shell's
@@ -191,6 +193,20 @@ def run(
         say(
             f"docker-build lock unavailable ({lock_problem}); starting the build without it"
         )
+    # The lock wait can last up to lock_wait seconds, so the reading above may be stale:
+    # free space is checked again right before the build is spawned (same fail-closed exit 73).
+    free = reader()
+    problem = start_problem(free, start_gib)
+    if problem:
+        say(f"{problem} (rechecked after the docker-build lock wait)")
+        if lock_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
+        return EX_DISK
+    assert free is not None  # start_problem returned None: the reading is usable
+    say(
+        f"{gib(free)} free (start floor {start_gib:g} GiB, abort under {abort_gib:g} GiB); starting the build"
+    )
 
     class Stop(Exception):
         pass

@@ -54,6 +54,29 @@ def test_stale_receipts_scan(tmp_path: Path) -> None:
     assert dict(stale)[unreadable] == "<unreadable>"
 
 
+def test_receipt_scan_treats_any_non_list_shape_as_unreadable(tmp_path: Path) -> None:
+    """A stale receipt holding valid JSON that is not a nonempty list (e.g. `{}` or `[]`) is
+    unreadable, never a crash: every shape is reported against its own path and the scan goes on."""
+    installs = tmp_path / "installs"
+    shapes = [
+        ("1.0~uv~object", "{}"),
+        ("1.1~uv~empty", "[]"),
+        ("1.2~uv~scalar", "123"),
+        ("1.3~uv~string", '"not-a-path-list"'),
+        ("1.4~uv~dict0", '{"0": "x"}'),
+    ]
+    receipts = []
+    for version, payload in shapes:
+        receipt = installs / "pipx-cpplint" / version / ".mise-uv" / "python.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(payload, encoding="utf-8")
+        receipts.append(receipt)
+
+    stale = DOC.stale_python_receipts(installs)
+
+    assert dict(stale) == {receipt: "<unreadable>" for receipt in receipts}
+
+
 def test_receipt_repairs_groups_variants_by_tool_and_version(tmp_path: Path) -> None:
     installs = tmp_path / "installs"
     stale = [

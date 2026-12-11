@@ -926,6 +926,97 @@ def test_cap_apply_runs_under_the_build_lock(registry, monkeypatch, tmp_path) ->
         os.fstat(fd)  # the lock fd is closed once the action ends
 
 
+def _cap(registry, host: FleetHost, runner):
+    return reclaim._cap_action(
+        registry,
+        core.Target(host, [], local=True),
+        runner,
+        scheduled=False,
+        disk=None,
+        enforce_cap=False,
+    )
+
+
+def test_cap_lock_requirement_follows_the_build_host(registry, monkeypatch) -> None:
+    """Only the Mac/VM build sites hold the docker-build lock; pc builds share none."""
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    runner = FakeRunner(mac_docker_table())
+    for host, needs_lock in (
+        (FleetHost.PC, False),
+        (FleetHost.MAC, True),
+        (FleetHost.VM, True),
+    ):
+        cap = _cap(registry, host, runner)
+        assert bool(cap.lock) is needs_lock, host
+
+
+def test_pc_interactive_cap_runs_without_the_mac_build_lock(registry) -> None:
+    """No pc build site holds the Mac's docker-build lock, so a busy lock must not skip pc's cap."""
+    runner = FakeRunner({"": (0, "", "")})
+    cap = _cap(registry, FleetHost.PC, runner)
+    (done,) = reclaim.apply_actions(
+        [cap], runner, build_lock=lambda: (None, "docker-build lock is busy (test)")
+    )
+    assert done.status is ReclaimStatus.APPLIED
+    assert any("--max-used-space" in c for c in runner.calls)
+
+
+def test_mac_cap_still_skips_while_a_build_holds_the_lock(registry) -> None:
+    runner = FakeRunner({"": (0, "", "")})
+    cap = _cap(registry, FleetHost.MAC, runner)
+    (done,) = reclaim.apply_actions(
+        [cap], runner, build_lock=lambda: (None, "docker-build lock is busy (test)")
+    )
+    assert done.status is ReclaimStatus.SKIPPED
+    assert "lock is busy" in (done.note or "")
+    assert runner.calls == []
+
+
+def test_cap_decision_skips_when_disk_fell_below_warn_after_the_prune(
+    registry,
+) -> None:
+    """The decision is re-runnable: the age prune can free enough disk that the cap is moot."""
+    r = registry.retention
+    reading = core._reading
+    hot = reading("/x", 1000, 850, 150, r)  # 85% used
+    cool = reading("/x", 1000, 800, 200, r)  # 80% used
+    over_cap = (r.build_cache_max_used_gb + 10) * 1024**3
+    assert reclaim.cap_skip_reason(r, hot, over_cap) is None
+    reason = reclaim.cap_skip_reason(r, cool, over_cap)
+    assert reason and f"waits for disk >= {r.disk_warn_percent}%" in reason
+    assert "under the 80 GiB cap" in (
+        reclaim.cap_skip_reason(r, hot, r.build_cache_max_used_gb * 1024**3) or ""
+    )
+    assert "disk use unknown" in (reclaim.cap_skip_reason(r, None, over_cap) or "")
+    assert "cache size unknown" in (reclaim.cap_skip_reason(r, hot, None) or "")
+
+
+def test_scheduled_cap_rechecks_disk_after_the_age_prune(
+    registry, monkeypatch, tmp_path
+) -> None:
+    """The cap decision runs at apply time, after the earlier actions and under the lock."""
+    _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
+    fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    runner = FakeRunner({"": (0, "", "")})
+    calls: list[str] = []
+
+    def gate(_action) -> str | None:
+        calls.append("gate")
+        os.fstat(fd)  # raises if the lock is not held while the decision runs
+        return "size cap waits for disk >= 85% (now 80%)"
+
+    done = reclaim.apply_actions(
+        actions, runner, build_lock=lambda: (fd, ""), cap_gate=gate
+    )
+    cap = next(a for a in done if "--max-used-space" in a.argv)
+    assert cap.status is ReclaimStatus.SKIPPED and "waits for disk" in (cap.note or "")
+    assert calls == ["gate"]
+    assert any("until=168h" in c for c in runner.calls)  # the age prune ran first
+    assert not any("--max-used-space" in c for c in runner.calls)
+    with pytest.raises(OSError):
+        os.fstat(fd)  # the skipped cap still releases the lock
+
+
 def test_enforce_cap_needs_scheduled(capsys) -> None:
     assert cli.reclaim_main(["--enforce-cap"]) == 2
     assert "--enforce-cap needs --scheduled" in capsys.readouterr().err

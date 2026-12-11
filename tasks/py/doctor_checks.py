@@ -1663,6 +1663,8 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
             continue
         try:
             data = json.loads(receipt.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not data:
+                raise ValueError("python.json is not a nonempty list")
             target = data[0]
             if not isinstance(target, str):
                 raise TypeError("python.json[0] is not a path string")

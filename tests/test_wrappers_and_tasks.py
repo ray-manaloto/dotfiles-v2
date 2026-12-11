@@ -1227,3 +1227,25 @@ def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
     assert "SKIP: maintenance:daily --scheduled" in proc.stdout
     assert "!= configured" in proc.stdout
     assert not log.exists()
+
+
+@pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
+def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
+    tmp_path: Path, flag: str
+) -> None:
+    """--dry-run is explicit: with --scheduled or --apply it still previews both leaves."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    proc = _run_daily(
+        bin_stub,
+        home,
+        {
+            flag: "true",
+            "usage_dry_run": "true",
+            "DOTFILES_MAINTENANCE_HOUR": str(_current_hour()),
+        },
+    )
+    assert "!= configured" not in proc.stdout, proc.stdout
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run host:prune" in lines
+    assert "run maintenance:agentsview-retention" in lines
+    assert not any("--apply" in line for line in lines), lines

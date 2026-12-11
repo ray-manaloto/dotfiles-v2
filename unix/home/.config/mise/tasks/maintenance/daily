@@ -40,8 +40,13 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 fi
 
 mode=()
-# --scheduled is an applying run (it is the schedule's entry point), exactly like --apply.
-if [[ ${usage_apply:-false} == "true" || ${usage_scheduled:-false} == "true" ]]; then
+# --dry-run is explicit and wins over the applying defaults: with --scheduled or --apply it
+# still previews both leaves. host:prune previews by default (it only has --apply), and
+# maintenance:agentsview-retention defaults to --dry-run, so no leaf flag is needed here.
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	mode=()
+elif [[ ${usage_apply:-false} == "true" || ${usage_scheduled:-false} == "true" ]]; then
+	# --scheduled is an applying run (it is the schedule's entry point), exactly like --apply.
 	mode=(--apply)
 fi
 rc=0

@@ -13,7 +13,11 @@ import cyclopts
 import orjson
 
 from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
-from dotfiles_py.generated.fleet_registry_schema import FleetHost, FleetRegistry
+from dotfiles_py.generated.fleet_registry_schema import (
+    FleetHost,
+    FleetRegistry,
+    FleetRetention,
+)
 from dotfiles_py.generated.fleet_status_schema import (
     FleetDiskLevel,
     FleetDrift,
@@ -379,6 +383,28 @@ def status(
 # ---------------------------------------------------------------- host:reclaim
 
 
+def _scheduled_cap_gate(
+    target: core.Target,
+    runner: core.Runner,
+    retention: FleetRetention,
+    usage: Callable | None,
+) -> Callable[[reclaim.ReclaimAction], str | None]:
+    """Re-decide the scheduled BuildKit cap right before it runs: the earlier prunes may have
+    freed enough disk (or the cache may have shrunk) that the cap is no longer warranted."""
+    kw = {"usage": usage} if usage else {}
+
+    def gate(_action: reclaim.ReclaimAction) -> str | None:
+        try:
+            disk = core.read_disk(target, runner, retention, **kw)
+        except RuntimeError:
+            return "size cap skipped: disk use unknown"
+        return reclaim.cap_skip_reason(
+            retention, disk, reclaim.build_cache_bytes(target, runner)
+        )
+
+    return gate
+
+
 def run_local_leaf(
     registry: FleetRegistry,
     target: core.Target,
@@ -421,7 +447,12 @@ def run_local_leaf(
         def free() -> int:
             return core.read_disk(target, runner, registry.retention, **kw).free_bytes
 
-        actions = reclaim.apply_actions(actions, runner, free=free)
+        cap_gate = (
+            _scheduled_cap_gate(target, runner, registry.retention, usage)
+            if scheduled and enforce_cap
+            else None
+        )
+        actions = reclaim.apply_actions(actions, runner, free=free, cap_gate=cap_gate)
         try:
             after = core.read_disk(target, runner, registry.retention, **kw)
         except RuntimeError as exc:
