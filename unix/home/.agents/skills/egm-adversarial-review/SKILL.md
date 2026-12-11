@@ -1,6 +1,6 @@
 ---
 name: egm-adversarial-review
-description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, Antigravity, and OpenCode (D136) with mandatory harness_rev fingerprinting and multi-source research gates.
+description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, Antigravity, and OpenCode (D141) with mandatory harness_rev fingerprinting and multi-source research gates.
 metadata:
   upstream-kind: wrapper
   upstream: google/elephant-goldfish-model
@@ -53,9 +53,9 @@ After syncing the managed dotfiles, launch `mise run codex:egm-deep` when the ow
 
 Invoke read-only subagents (`egm-design`, `egm-inventive-catalyst`, `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out`, `egm-comprehension`, `egm-structural`, `egm-style`) with `Model: "pro"` for architecture/TRIZ/readiness, `"flash"` for structural/comprehension, and `"flash_lite"` for style passes. Keep `~/.gemini/config/plugins/egm/skills/egm-review/SKILL.md` under AGY's 24 KB skill cutoff (`agy-skill-cutoff.py`).
 
-### OpenCode (`2.4.5+`, temporary `D136`)
+### OpenCode (`2.4.5+`, temporary `D141`)
 
-Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Run via the standing read-only `review-savant` session (`opencode mini --model opencode/subq-savant-1.4-free#max --agent plan`) managed by `herdr-opencode-savant`. Before dispatching, inspect the target plan locally for secrets, private hostnames, or local home-directory paths (fail open if unsafe to redact); afterwards, verify both clean `git status --short` and unchanged `git rev-parse HEAD` / `git show-ref` in `<repo-root>` and `../<worktree-dir>` (`plan` allows shell inspection).
+Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Run via the ephemeral read-only `savant` subagent (`model: opencode/subq-savant-1.4-free#max` pinned in `~/.config/opencode/agents/savant.md`) through `opencode-savant-review`; shell is denied there, so shell-based research routes are the lead's job and Savant marks claims needing them `[U]`. Before dispatching, inspect the target plan locally for secrets, private hostnames, or local home-directory paths (fail open if unsafe to redact); afterwards, verify both clean `git status --short` and unchanged `git rev-parse HEAD` / `git show-ref` in `<repo-root>` and `../<worktree-dir>`.
 
 ## 3. Research & Verification Stack
 
