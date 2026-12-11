@@ -6,6 +6,7 @@ import importlib.util
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -71,13 +72,13 @@ def _run_guest_smoke(
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
-        "FAKE_LOG": str(log),
-        "FAKE_FAIL": fail,
         "usage_project": "ray-manaloto/knowledge-base-v2",
         "usage_host": "pc",
     }
-    # Tests inject FAKE_* controls via monkeypatch.setenv.
+    # Tests inject FAKE_* controls via monkeypatch.setenv; the helper's own values are
+    # authoritative so an inherited variable cannot redirect the log or force a failure.
     env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
+    env.update({"FAKE_LOG": str(log), "FAKE_FAIL": fail})
     env.update({f"usage_{k}": v for k, v in flags.items()})
     res = subprocess.run(
         [SHELL, str(GUEST_SMOKE)], env=env, capture_output=True, text=True, check=False
@@ -204,6 +205,19 @@ def test_guest_smoke_quota_skip_stays_acceptable(
     res, _calls = _run_guest_smoke(tmp_path)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "proj-knowledge-base-v2 READY" in res.stdout
+
+
+def test_guest_smoke_helper_controls_beat_inherited_fakes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An inherited FAKE_LOG/FAKE_FAIL must not redirect the fake or force a failure.
+    hijack = tmp_path / "hijack.log"
+    monkeypatch.setenv("FAKE_LOG", str(hijack))
+    monkeypatch.setenv("FAKE_FAIL", "env:smoke")
+    res, calls = _run_guest_smoke(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls, "the fake mise log was redirected by the inherited FAKE_LOG"
+    assert not hijack.exists(), "the inherited FAKE_LOG was used"
 
 
 def test_guest_smoke_missing_line_is_incomplete(
@@ -443,6 +457,32 @@ def test_auth_codex_targeted_sigint_exits_promptly(
         if proc.poll() is None:
             proc.kill()
     assert proc.returncode == 130, out
+
+
+def test_doctor_flag_needles_match_usage_lines_only(tmp_path: Path) -> None:
+    # A flag removed from #USAGE must fail even if the spelling survives in an error string.
+    task = tmp_path / "tasks" / "container"
+    task.mkdir(parents=True)
+    text = (REPO / "tasks" / "container" / "guest-smoke").read_text()
+    broken = text.replace(
+        '#USAGE flag "--dry-run"',
+        '# flag "--dry-run" is documented here in prose only',
+    )
+    assert broken != text and '"--dry-run"' in broken  # still mentioned outside #USAGE
+    (task / "guest-smoke").write_text(broken)
+    (task / "guest-smoke").chmod(0o755)
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "tasks" / "py" / "guest_harness_tasks_check.py"),
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1
+    assert "missing '\"--dry-run\"'" in res.stderr
 
 
 def test_doctor_comment_stripper_cases() -> None:

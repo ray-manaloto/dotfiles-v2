@@ -239,8 +239,14 @@ def main(argv: list[str]) -> int:
                 if not line.lstrip().startswith("//")
             )
         text = raw
+        # Flag declarations are pinned against #USAGE/#MISE lines only: a flag removed
+        # from #USAGE must fail even when its spelling survives in an error/help string.
+        usage_text = "\n".join(
+            line for line in raw.splitlines() if line.startswith(("#USAGE", "#MISE"))
+        )
         for needle in needles:
-            if needle not in text:
+            haystack = usage_text if needle.startswith('"--') else text
+            if needle not in haystack:
                 errors.append(f"guest-harness-tasks: {rel}: missing {needle!r}")
     for error in errors:
         sys.stderr.write(error + "\n")
