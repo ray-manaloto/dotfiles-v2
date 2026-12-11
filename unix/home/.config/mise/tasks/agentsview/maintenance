@@ -76,9 +76,12 @@ if [[ ${apply} == "true" ]]; then
 		echo "stopping the daemon that owns the archive (pid ${pid})"
 		restart="true"
 		if ! "${bin}" daemon stop; then
-			remaining="$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
-			if [[ -n ${remaining} ]]; then
-				echo "agentsview:maintenance: the daemon (pid ${remaining}) survived a failed stop; not pruning" >&2
+			remaining_rc=0
+			remaining_out="$("${bin}" daemon status 2>&1)" || remaining_rc=$?
+			remaining="$(sed -n 's/^ *pid: *//p' <<<"${remaining_out}" | head -1)"
+			if [[ -n ${remaining} ]] || { ((remaining_rc != 0)) && ! grep -qiE 'no agentsview daemon|not running' <<<"${remaining_out}"; }; then
+				echo "agentsview:maintenance: the daemon state is unverified after a failed stop; not pruning" >&2
+				printf '%s\n' "${remaining_out}" >&2
 				exit 1
 			fi
 			echo "daemon stop reported an error but the daemon is gone; continuing" >&2

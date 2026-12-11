@@ -21,6 +21,7 @@ state="${FAKE_STATE:?}"
 if [[ "$*" == *"--version"* ]]; then echo "agentsview v${FAKE_INSTALLED_VERSION:-0.51.0} (fake)"; exit 0; fi
 if [[ "$*" == *"daemon status"* ]]; then
   if [[ ${FAKE_STATUS_FAIL:-0} == 1 ]]; then echo "boom: cannot read runtime records" >&2; exit 1; fi
+  if [[ ${FAKE_STATUS_FAIL_AFTER_STOP:-0} == 1 && ! -s ${state} && -e ${state}.stopped ]]; then echo "boom: runtime records unreadable" >&2; exit 1; fi
   if [[ -s ${state} ]]; then
     read -r running_version <"${state}"
     echo "agentsview running at http://127.0.0.1:8082"
@@ -33,7 +34,7 @@ if [[ "$*" == *"daemon status"* ]]; then
 fi
 if [[ "$*" == *"daemon restart"* || "$*" == *"daemon start"* ]]; then echo "0.51.0" >"${state}"; exit 0; fi
 if [[ "$*" == *"daemon stop"* ]]; then
-  if [[ ${FAKE_STOP_FAIL:-0} == 1 ]]; then [[ ${FAKE_STOP_KEEP:-0} == 1 ]] || : >"${state}"; exit 1; fi
+  if [[ ${FAKE_STOP_FAIL:-0} == 1 ]]; then [[ ${FAKE_STOP_KEEP:-0} == 1 ]] || { : >"${state}"; : >"${state}.stopped"; }; exit 1; fi
   : >"${state}"; exit 0
 fi
 exit 0
@@ -303,7 +304,7 @@ def test_maintenance_aborts_when_a_failed_stop_leaves_the_daemon(
     env["FAKE_STOP_KEEP"] = "1"
     proc = _run(MAINTENANCE, env, apply="true")
     assert proc.returncode == 1
-    assert "survived a failed stop" in proc.stderr
+    assert "unverified after a failed stop" in proc.stderr
     assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
 
 
@@ -313,4 +314,15 @@ def test_maintenance_fails_closed_on_a_status_inspection_error(tmp_path: Path) -
     proc = _run(MAINTENANCE, env, apply="true")
     assert proc.returncode == 1
     assert "cannot inspect the daemon" in proc.stderr
+    assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
+
+
+def test_maintenance_aborts_when_the_post_stop_check_fails(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    env["FAKE_STOP_FAIL"] = "1"
+    env["FAKE_STATUS_FAIL_AFTER_STOP"] = "1"
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == 1
+    assert "unverified after a failed stop" in proc.stderr
     assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
