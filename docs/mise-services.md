@@ -116,6 +116,23 @@ Log, lock, backoff and launchd output: `~/.local/state/dotfiles-v2/codex-catalog
 declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h; warn-only; names the backoff and its failure count). Apply with
 `mise run host:services` on the Mac and `vm:up` in the VM.
 
+## Codex hook monitor (Mac host and VM)
+
+`dev.mise.codex-hook-monitor` is declared in `config.macos.toml` and runs the `[dotfiles]`-managed
+`~/.local/bin/codex-hook-monitor` wrapper every 15 minutes. The watchdog stays on Apple's
+`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the wrapper exports a
+mise-shims-first PATH. It exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
+Retire the old hand-written `com.rmanaloto.codex-hook-monitor` plist only after a live hook test.
+
+## OpenWiki ingestion (Mac host and VM)
+
+`dev.mise.openwiki-ingestion` runs `~/.local/bin/openwiki-ingest` daily at 02:00. The wrapper cds
+into the demo checkout (whose `mise.toml` supplies `OPENWIKI_PROVIDER`/`OPENWIKI_MODEL_ID`) and runs
+`mise exec -- openwiki ingest all --scheduled --print`, so openwiki and node come from mise instead
+of the node path `openwiki setup` bakes into its plist. It exits 0 where the demo checkout is absent,
+and the declaration sets no `working_directory` (launchd cannot spawn a job whose directory is
+missing). Retire the old `com.openwiki.ingestion` plist after one real ingest run.
+
 ## Weekly GitHub Actions audit
 
 Pitchfork refreshes the read-only snapshot every Monday at 06:11 using the
