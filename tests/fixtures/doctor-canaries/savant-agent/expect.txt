@@ -1,0 +1,1 @@
+savant-agent: unix/home/.config/opencode/agents/savant.md model must pin opencode/subq-savant-1.4-free#max in-file

@@ -366,6 +366,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py apt-mirror-pin"
 hint = "After moving APT::Snapshot, run the apt-mirror workflow and `mise run deps:apt-mirror pin --digest <sha256:...>`; keep the /mirror bind mount and apt-sources.sh on every apt RUN. Details: `mise run doctor:explain apt-mirror-pin`."
 
+[doctor.checks.savant-agent]
+description = "Ephemeral Savant agent (D141): agents/savant.md present with subagent mode, in-file subq-savant #max pin and a permission list exactly equal to the expected contract (catch-all deny per protected action); opencode-savant-review skill+wrapper present; config.toml sync entries present; live model listing and daemon-resolved permissions probed outside CI/repo scope as warnings only"
+timeout = "60s"
+run = "python3 -I -B tasks/py/doctor_checks.py savant-agent"
+hint = "Restore the savant agent file (mode: subagent, model: opencode/subq-savant-1.4-free#max, permissions exactly the _SAVANT_EXPECTED_PERMISSIONS contract in tasks/py/doctor_checks.py: edit/shell/subagent catch-all deny, no protected allow), the opencode-savant-review skill and wrapper, and both config.toml sync entries. Details: `mise run doctor:explain savant-agent`."
+
 [doctor.checks.git-index-locks]
 description = "hk.pkl keeps GIT_OPTIONAL_LOCKS=0 for steps, and no worktree has a stale index.lock"
 timeout = "60s"

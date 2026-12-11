@@ -6822,7 +6822,7 @@ def test_apt_mirror_pin_guards_hermetic_apt(tmp_path: Path) -> None:
         "changed (normalized sha256" in e
         for e in errors_for(wf, mise_pin, "version: latest\n")
     )
-    # D141: a Renovate action bump (new SHA and version comment) is masked too; a different action
+    # D144: a Renovate action bump (new SHA and version comment) is masked too; a different action
     # or a moving ref is not.
     co = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1\n"
     assert co in live[wf]

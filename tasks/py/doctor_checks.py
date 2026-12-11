@@ -1997,7 +1997,7 @@ def _run_instructions(body: str) -> list[str]:
 
 # Renovate-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
-# and an action's commit SHA with its version comment (D141). Every other byte stays pinned.
+# and an action's commit SHA with its version comment (D144). Every other byte stays pinned.
 # Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
 # runs no postUpgradeTasks).
 _DIGEST_MASKS = (
@@ -2006,7 +2006,7 @@ _DIGEST_MASKS = (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
     ),
-    # A Renovate action bump (D141): the commit SHA and its version comment change, while the action
+    # A Renovate action bump (D144): the commit SHA and its version comment change, while the action
     # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
     (
         re.compile(
@@ -2078,6 +2078,574 @@ def _step_fields(step: list[str]) -> dict[str, str]:
         if m and m.group(1) not in fields:
             fields[m.group(1)] = m.group(2).strip()
     return fields
+
+
+def _mise_sync_targets(config: dict[str, Any]) -> set[str]:
+    """Target paths `mise dotfiles apply` syncs: `[dotfiles]` keys plus `[dotfile_groups.*.entries]` keys."""
+    targets: set[str] = set()
+    dotfiles = config.get("dotfiles")
+    if isinstance(dotfiles, dict):
+        targets.update(dotfiles)
+    groups = config.get("dotfile_groups")
+    if isinstance(groups, dict):
+        for group in groups.values():
+            if isinstance(group, dict):
+                entries = group.get("entries")
+                if isinstance(entries, dict):
+                    targets.update(entries)
+    return targets
+
+
+class _StrictFrontmatterError(ValueError):
+    """A frontmatter construct the strict fallback parser does not understand."""
+
+
+def _savant_fence_body(text: str) -> tuple[str | None, str | None]:
+    """Return the frontmatter body between the leading `---` fences.
+
+    Exactly one of (body, error) is None. The closing fence is the first
+    `---` line at the opening fence's base indentation; the body keeps the
+    original indentation after the base indent is removed, so the YAML parser
+    sees what the file declares.
+    """
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if start is None or lines[start].strip() != "---":
+        return None, "frontmatter must start with a `---` fence"
+    base = len(lines[start]) - len(lines[start].lstrip(" \t"))
+    body: list[str] = []
+    for line in lines[start + 1 :]:
+        indent = len(line) - len(line.lstrip(" \t"))
+        if line.strip() and indent <= base and line.strip() == "---":
+            return "\n".join(body), None
+        body.append(line[base:] if line.startswith(" " * base) else line)
+    return None, "frontmatter is not closed by a `---` fence"
+
+
+def _yaml_frontmatter_mapping(yaml: Any, body: str) -> Any:
+    """Parse frontmatter YAML, rejecting duplicate mapping keys.
+
+    PyYAML keeps the last duplicate key by default, which would let a
+    discarded `permissions` list still count denies (PR #761 F3), so the
+    loader raises on any repeated key.
+    """
+
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader: Any, node: Any, deep: bool = False) -> Any:
+        seen: list[Any] = []
+        for key_node, _value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if any(key == prior for prior in seen):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            seen.append(key)
+        return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+    _UniqueKeyLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+    )
+    loader = _UniqueKeyLoader(body)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
+def _strict_scalar(value: str) -> str:
+    """Return one plain or simply quoted scalar; reject anything ambiguous."""
+    value = value.strip()
+    if not value:
+        raise _StrictFrontmatterError("empty value")
+    if value[0] in "\"'":
+        quote = value[0]
+        if len(value) < 2 or value[-1] != quote:
+            raise _StrictFrontmatterError(f"unterminated quoted value {value!r}")
+        inner = value[1:-1]
+        if quote in inner or "\\" in inner:
+            raise _StrictFrontmatterError(
+                f"escapes or embedded quotes are unsupported in {value!r}"
+            )
+        return inner
+    if any(ch in value for ch in "\"'"):
+        raise _StrictFrontmatterError(f"embedded quote in plain value {value!r}")
+    if value[0] in "[{&*!|>%@`" or value[0] == "#":
+        raise _StrictFrontmatterError(f"unsupported YAML indicator in {value!r}")
+    if " #" in value or ": " in value:
+        raise _StrictFrontmatterError(f"ambiguous plain value {value!r}")
+    return value
+
+
+def _strict_flow_mapping(entry: str) -> dict[str, str]:
+    """Parse a flat `{ key: value, ... }` flow mapping, rejecting ambiguity."""
+    body = entry.strip()
+    if not (body.startswith("{") and body.endswith("}")):
+        raise _StrictFrontmatterError(f"expected a flow mapping, got {entry!r}")
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    for ch in body[1:-1]:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            elif ch == ",":
+                raise _StrictFrontmatterError(
+                    "comma inside a quoted value is unsupported"
+                )
+            buf.append(ch)
+        elif ch in "\"'":
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            parts.append("".join(buf))
+            buf = []
+        elif ch in "{}[]":
+            raise _StrictFrontmatterError("nested flow collections are unsupported")
+        else:
+            buf.append(ch)
+    if quote is not None:
+        raise _StrictFrontmatterError("unterminated quote in a flow mapping")
+    parts.append("".join(buf))
+    fields: dict[str, str] = {}
+    for part in parts:
+        key, sep, value = part.partition(":")
+        if not sep:
+            raise _StrictFrontmatterError(f"expected key: value, got {part!r}")
+        key = key.strip()
+        if key in fields:
+            raise _StrictFrontmatterError(f"duplicate field {key!r}")
+        fields[key] = _strict_scalar(value)
+    return fields
+
+
+def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
+    """Parse only the simple frontmatter subset; reject everything else.
+
+    Fallback for interpreters without PyYAML: top-level plain or simply
+    quoted scalars plus a `permissions:` list of flat flow mappings. Block
+    scalars, nested collections, duplicate keys, tabs, anchors/tags and
+    quoted commas raise _StrictFrontmatterError instead of being interpreted
+    best-effort (PR #761 F2/F3).
+    """
+    mapping: dict[str, Any] = {}
+    in_permissions = False
+    sequence_indent: int | None = None
+    for number, line in enumerate(body.splitlines(), start=1):
+        content = line.strip()
+        if not content or content.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if "\t" in line[:indent]:
+            raise _StrictFrontmatterError(f"line {number}: tab indentation")
+        if content.startswith("- "):
+            if not in_permissions:
+                raise _StrictFrontmatterError(
+                    f"line {number}: sequence outside permissions is unsupported"
+                )
+            if sequence_indent is None:
+                sequence_indent = indent
+            elif indent != sequence_indent:
+                # 17d164e9 F2: sibling items share one indentation level.
+                raise _StrictFrontmatterError(
+                    f"line {number}: inconsistent permissions indentation "
+                    f"({indent} != {sequence_indent})"
+                )
+            mapping["permissions"].append(_strict_flow_mapping(content[2:]))
+            continue
+        if indent:
+            raise _StrictFrontmatterError(
+                f"line {number}: nested structure is unsupported"
+            )
+        key, sep, value = content.partition(":")
+        if not sep:
+            raise _StrictFrontmatterError(f"line {number}: expected key: value")
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+            raise _StrictFrontmatterError(f"line {number}: unsupported key {key!r}")
+        if key in mapping:
+            raise _StrictFrontmatterError(f"line {number}: duplicate key {key!r}")
+        in_permissions = key == "permissions"
+        sequence_indent = None
+        if in_permissions:
+            if value.strip():
+                raise _StrictFrontmatterError(
+                    f"line {number}: inline permissions value is unsupported"
+                )
+            mapping[key] = []
+        else:
+            mapping[key] = _strict_scalar(value)
+    return mapping
+
+
+def _savant_frontmatter(text: str) -> tuple[dict[str, Any], list[str]]:
+    """Parse the fenced savant.md frontmatter into its top-level mapping.
+
+    PyYAML (`yaml.safe_load` semantics, a declared dependency) parses the
+    real YAML when importable, with duplicate keys rejected (PR #761 F3).
+    Without PyYAML, `_strict_frontmatter_mapping` accepts only the simple
+    subset it fully understands and rejects everything else with a named
+    error, never a best-effort interpretation (PR #761 F2). Returns the
+    mapping (empty on error) and error strings.
+    """
+    body, fence_error = _savant_fence_body(text)
+    if fence_error is not None:
+        return {}, [fence_error]
+    assert body is not None
+    try:
+        import yaml
+    except ImportError:
+        try:
+            return _strict_frontmatter_mapping(body), []
+        except _StrictFrontmatterError as exc:
+            return {}, [
+                f"frontmatter construct needs PyYAML ({exc}); "
+                "the strict fallback parsed nothing"
+            ]
+    try:
+        data = _yaml_frontmatter_mapping(yaml, body)
+    except yaml.YAMLError as exc:
+        return {}, [f"frontmatter is not valid YAML ({exc})"]
+    if data is None:
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, [f"frontmatter must be a mapping (got {type(data).__name__})"]
+    return data, []
+
+
+def _savant_permission_rules(
+    mapping: Mapping[str, Any],
+) -> tuple[list[tuple[str, str, str]], str | None]:
+    """Validate the parsed permissions list into (action, resource, effect) rules."""
+    raw = mapping.get("permissions")
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list):
+        return [], f"permissions must be a list (got {type(raw).__name__})"
+    rules: list[tuple[str, str, str]] = []
+    for index, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            return [], (
+                f"permissions[{index}] must be a mapping (got {type(entry).__name__})"
+            )
+        action = entry.get("action")
+        resource = entry.get("resource")
+        effect = entry.get("effect")
+        if not (
+            isinstance(action, str)
+            and action
+            and isinstance(resource, str)
+            and resource
+            and isinstance(effect, str)
+            and effect
+        ):
+            return [], (
+                f"permissions[{index}] needs non-empty string action, "
+                "resource and effect"
+            )
+        rules.append((action, resource, effect))
+    return rules, None
+
+
+_SAVANT_PROTECTED_ACTIONS = ("edit", "shell", "subagent")
+
+# Exact permission contract for savant.md (D141 read-only advisory agent): the
+# intentional, effective set in file order. Order is semantic because OpenCode
+# applies the last matching rule, so the check compares this list exactly; any
+# change to savant.md permissions must update this constant in the same PR
+# (deliberate and reviewable, no silent reopen possible).
+_SAVANT_EXPECTED_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
+    ("edit", "*", "deny"),
+    ("subagent", "*", "deny"),
+    ("question", "*", "deny"),
+    ("shell", "*", "deny"),
+    ("read", "*", "allow"),
+    ("grep", "*", "allow"),
+    ("glob", "*", "allow"),
+    ("webfetch", "*", "allow"),
+    ("websearch", "*", "allow"),
+    ("skill", "*", "allow"),
+    ("external_directory", "~/.agents/**", "allow"),
+)
+
+
+def _savant_contract_violations(
+    expected: Sequence[tuple[str, str, str]] = _SAVANT_EXPECTED_PERMISSIONS,
+) -> list[str]:
+    """Self-check the expected contract: one catch-all deny last, no protected allow.
+
+    A plain list scan, no glob math: the safety property of the contract stays
+    verifiable even though the check no longer re-derives wildcard semantics
+    (the overlapping-glob case cannot hide because the list is exact).
+    """
+    violations: list[str] = []
+    for action in _SAVANT_PROTECTED_ACTIONS:
+        rules = [
+            (resource, effect)
+            for rule_action, resource, effect in expected
+            if rule_action == action
+        ]
+        if any(effect == "allow" for _, effect in rules):
+            violations.append(
+                f"{action}: the contract must not allow a protected action"
+            )
+        catch_all = [
+            (index, effect)
+            for index, (resource, effect) in enumerate(rules)
+            if resource in ("*", "**")
+        ]
+        if len(catch_all) != 1:
+            violations.append(
+                f"{action}: expected exactly one catch-all rule, found {len(catch_all)}"
+            )
+            continue
+        index, effect = catch_all[0]
+        if effect != "deny":
+            violations.append(f"{action}: the catch-all rule must deny, not {effect!r}")
+        elif index != len(rules) - 1:
+            violations.append(
+                f"{action}: the catch-all deny must be the last rule for the action"
+            )
+    return violations
+
+
+def _savant_permission_drift(
+    rules: Sequence[tuple[str, str, str]],
+    expected: Sequence[tuple[str, str, str]] = _SAVANT_EXPECTED_PERMISSIONS,
+) -> list[str]:
+    """Named diff lines between parsed permission rules and the exact contract."""
+    lines: list[str] = []
+    matcher = difflib.SequenceMatcher(a=list(expected), b=list(rules), autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "delete":
+            lines.append(f"missing permission rule(s): {list(expected[i1:i2])}")
+        elif tag == "insert":
+            lines.append(f"unexpected permission rule(s): {list(rules[j1:j2])}")
+        else:
+            lines.append(
+                f"changed permission rule(s): expected {list(expected[i1:i2])}, "
+                f"got {list(rules[j1:j2])}"
+            )
+    return lines
+
+
+def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
+    """Verify the ephemeral Savant agent repo facts (D141); live probes are advisory.
+
+    Repo-file facts always run (CI and repo scope included): the `savant`
+    agent file exists with its subagent mode, in-file `#max` model pin and
+    its permission list exactly equal to `_SAVANT_EXPECTED_PERMISSIONS`
+    (whose self-check requires a catch-all deny per protected action); the
+    `opencode-savant-review` skill and wrapper exist; config.toml carries
+    both sync entries and no retired herdr entry. The live `opencode models`
+    listing is probed only outside CI/repo scope and reported as a warning,
+    never an error: retirement must not block (D136/D141 fail-open) and skip
+    classification is the wrapper probe's job. When the daemon resolves a
+    synced `savant` agent, its resolved permission list is compared to the
+    same contract and any drift is a warning, never an error (the committed
+    file is the hard gate); absence from the daemon warns only.
+    """
+    label = "savant-agent"
+    errors: list[str] = []
+    warnings: list[str] = []
+    agent_rel = "unix/home/.config/opencode/agents/savant.md"
+    agent_path = repo_root / agent_rel
+    if not agent_path.is_file():
+        errors.append(f"{label}: missing {agent_rel}")
+    else:
+        text = agent_path.read_text(encoding="utf-8")
+        # Frontmatter is parsed as YAML (PyYAML when importable, a strict
+        # rejecting fallback otherwise), then the permission list is compared
+        # to the exact contract: order included, because last-match-wins makes
+        # it semantic, so an overlapping-glob reopen cannot hide (PR #761 F1).
+        # The contract itself is scanned for a catch-all deny per protected
+        # action. A pin or deny quoted in the body, a comment, a pin inside the
+        # description or a longer model suffix still cannot satisfy a check.
+        mapping, fm_errors = _savant_frontmatter(text)
+        errors.extend(f"{label}: {agent_rel} {err}" for err in fm_errors)
+        rules, rules_error = _savant_permission_rules(mapping)
+        if rules_error is not None:
+            errors.append(f"{label}: {agent_rel} {rules_error}")
+        for violation in _savant_contract_violations():
+            errors.append(
+                f"{label}: internal permission contract is unsafe ({violation})"
+            )
+        if not fm_errors:
+            if mapping.get("mode") != "subagent":
+                errors.append(
+                    f"{label}: {agent_rel} mode must be subagent "
+                    f"(got {mapping.get('mode')!r})"
+                )
+            if mapping.get("model") != "opencode/subq-savant-1.4-free#max":
+                errors.append(
+                    f"{label}: {agent_rel} model must pin "
+                    "opencode/subq-savant-1.4-free#max in-file "
+                    f"(got {mapping.get('model')!r})"
+                )
+            if rules_error is None:
+                for line in _savant_permission_drift(rules):
+                    errors.append(f"{label}: {agent_rel} {line}")
+    for rel in (
+        "unix/home/.agents/skills/opencode-savant-review/SKILL.md",
+        "unix/home/.agents/skills/opencode-savant-review/scripts/run_savant.py",
+    ):
+        if not (repo_root / rel).is_file():
+            errors.append(f"{label}: missing {rel}")
+    cfg_rel = "unix/home/.config/mise/config.toml"
+    cfg_path = repo_root / cfg_rel
+    # Parse the sync tables instead of substring-searching the file: a
+    # commented-out entry or a path under an unrelated table ([tools],
+    # [env]) must not satisfy the check (PR #761 bot F1). `mise dotfiles
+    # apply` reads target paths as keys of [dotfiles] and of
+    # [dotfile_groups.<group>.entries]; a malformed file fails closed.
+    sync_targets: set[str] | None = None
+    if not cfg_path.is_file():
+        errors.append(f"{label}: missing {cfg_rel}")
+    else:
+        try:
+            cfg_data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            errors.append(f"{label}: {cfg_rel} unreadable or invalid TOML ({exc})")
+        else:
+            sync_targets = _mise_sync_targets(cfg_data)
+    if sync_targets is not None:
+        for entry in (
+            "~/.config/opencode/agents/savant.md",
+            "~/.agents/skills/opencode-savant-review",
+        ):
+            if entry not in sync_targets:
+                errors.append(
+                    f"{label}: {cfg_rel} missing sync entry {entry!r} as a "
+                    "[dotfiles] or [dotfile_groups.*.entries] key"
+                )
+        if "~/.agents/skills/herdr-opencode-savant" in sync_targets:
+            errors.append(
+                f"{label}: {cfg_rel} still carries the retired herdr-opencode-savant entry"
+            )
+    if errors:
+        return errors, warnings, ""
+    if _live_host_skipped():
+        return (
+            errors,
+            warnings,
+            _skip_reason("repo facts verified; live model probe skipped"),
+        )
+    binary = shutil.which("opencode")
+    if binary is None:
+        warnings.append(f"{label}: opencode binary not found; live model probe skipped")
+        return (
+            errors,
+            warnings,
+            "repo facts verified; live model probe skipped (no binary)",
+        )
+    # Shared 45s deadline for both live probes: the mise task timeout is
+    # 60s, so two independent 30s timeouts could overrun it (PR #761 F2).
+    live_deadline = time.monotonic() + 45
+    msg = "agent file and sync entries verified"
+    # A failed model listing is advisory only (retirement must not block and
+    # the wrapper owns skip classification), so never return here: the
+    # permission probe below is what catches an OpenCode schema change and
+    # must still run when the listing fails or times out (PR #761 F3).
+    try:
+        proc = subprocess.run(
+            [binary, "models"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=max(1.0, live_deadline - time.monotonic()),
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        warnings.append(f"{label}: live model probe failed ({exc})")
+        msg = "repo facts verified; live model probe inconclusive"
+    else:
+        if proc.returncode != 0:
+            warnings.append(
+                f"{label}: `opencode models` exited {proc.returncode}; "
+                "live probe inconclusive"
+            )
+            msg = "repo facts verified; live model probe inconclusive"
+        else:
+            listed = [line.strip() for line in proc.stdout.splitlines()]
+            if "opencode/subq-savant-1.4-free" not in listed:
+                warnings.append(
+                    f"{label}: opencode/subq-savant-1.4-free not listed "
+                    "(retired? the wrapper skips fail-open)"
+                )
+                msg = "repo facts verified; model not listed live (see WARN)"
+            else:
+                msg = "agent file and sync entries verified; model listed live"
+    # Permission-resolution probe (live only, advisory): when the daemon can
+    # resolve the synced `savant` agent, its resolved permission list is
+    # compared to the exact contract and any drift is warned, so an OpenCode
+    # schema change that silently drops the block is visible without failing
+    # the check. Absence from the daemon list (not yet synced, stale daemon)
+    # warns only.
+    try:
+        dbg = subprocess.run(
+            [binary, "debug", "agents"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            timeout=max(1.0, live_deadline - time.monotonic()),
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+        warnings.append(f"{label}: `opencode debug agents` failed ({exc})")
+        return errors, warnings, msg
+    if dbg.returncode != 0:
+        warnings.append(
+            f"{label}: `opencode debug agents` exited {dbg.returncode}; "
+            "permission resolution unprobed"
+        )
+        return errors, warnings, msg
+    try:
+        agents = json.loads(dbg.stdout)
+    except json.JSONDecodeError:
+        warnings.append(f"{label}: `opencode debug agents` output unparsable")
+        return errors, warnings, msg
+    savant = None
+    if isinstance(agents, list):
+        for agent in agents:
+            if isinstance(agent, dict) and (
+                agent.get("name") == "savant" or agent.get("id") == "savant"
+            ):
+                savant = agent
+                break
+    if savant is None:
+        warnings.append(
+            f"{label}: savant not visible to `opencode debug agents` "
+            "(not synced yet or daemon stale); permission resolution unprobed"
+        )
+        return errors, warnings, msg
+    # Exact-contract probe (live only, advisory): compare the daemon-resolved
+    # permission list to the same contract the repo check enforces. Drift is a
+    # warning, never an error: the daemon may be stale or normalize shapes,
+    # and the committed file check is the hard gate. No early return past it.
+    resolved = savant.get("permissions")
+    if isinstance(resolved, list) and all(isinstance(perm, dict) for perm in resolved):
+        resolved_rules = [
+            (
+                str(perm.get("action")),
+                str(perm.get("resource")),
+                str(perm.get("effect")),
+            )
+            for perm in resolved
+        ]
+        for line in _savant_permission_drift(resolved_rules):
+            warnings.append(f"{label}: daemon-resolved savant agent {line} (advisory)")
+    else:
+        warnings.append(
+            f"{label}: daemon-resolved savant permissions not comparable "
+            f"({type(resolved).__name__}); contract unprobed"
+        )
+    return errors, warnings, msg
 
 
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
@@ -11131,6 +11699,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
+    sub.add_parser("savant-agent")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -11264,6 +11833,11 @@ def main(argv: list[str] | None = None) -> int:
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
         )
+    if args.cmd == "savant-agent":
+        savant_errors, savant_warnings, savant_msg = check_savant_agent(repo_root)
+        for warning in savant_warnings:
+            sys.stdout.write(f"WARN  {warning}\n")
+        return _report("savant-agent", savant_errors, savant_msg)
     if args.cmd == "ci-image-warnings":
         return _report(
             "ci-image-warnings",
