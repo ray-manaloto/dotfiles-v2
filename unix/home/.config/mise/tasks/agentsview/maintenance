@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+#MISE description="Daemon-aware AgentsView maintenance: 90-day archive prune + compact, optional stale remote-mirror prune"
+#USAGE flag "--days <days>" default="90" help="Retention cutoff for sessions"
+#USAGE flag "--mirrors" help="Also soft-delete remote-mirror host copies with no file newer than --mirror-days"
+#USAGE flag "--mirror-days <days>" default="30" help="Age that makes a remote-mirror copy stale"
+#USAGE flag "--dry-run" help="Preview the prune, the compaction and the mirror candidates (default)"
+#USAGE flag "--apply" help="Stop the owning daemon, prune, restart it"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=unix/home/.config/mise/lib/agentsview-bin.sh
+source "${script_dir}/../../lib/agentsview-bin.sh"
+
+days="${usage_days:-90}"
+mirror_days="${usage_mirror_days:-30}"
+apply="false"
+if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
+	apply="true"
+fi
+bin="$(agentsview_bin)" || {
+	echo "agentsview: not installed"
+	exit 0
+}
+
+mirror_candidates() {
+	local dir newest
+	for dir in "${HOME}/.agentsview/remote-mirrors"/*/; do
+		[[ -d ${dir} ]] || continue
+		newest="$(find "${dir}" -type f -newermt "-${mirror_days} days" 2>/dev/null | head -1 || true)"
+		if [[ -z ${newest} ]]; then
+			printf '%s\n' "${dir%/}"
+		fi
+	done
+}
+
+archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
+restart="false"
+if [[ ${apply} == "true" ]]; then
+	pid="$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+	if [[ -n ${pid} ]]; then
+		echo "stopping the daemon that owns the archive (pid ${pid})"
+		"${bin}" daemon stop
+		restart="true"
+	fi
+fi
+restore_daemon() {
+	if [[ ${restart} == "true" ]]; then
+		"${bin}" daemon start
+		echo "daemon restarted: $("${bin}" daemon status 2>&1 | sed -n 's/^ *version: *//p' | head -1 || true)"
+	fi
+}
+trap restore_daemon EXIT
+
+if [[ ${apply} == "true" ]]; then
+	mise run maintenance:agentsview-retention --days "${days}" --apply
+else
+	mise run maintenance:agentsview-retention --days "${days}" --dry-run
+fi
+
+if [[ ${usage_mirrors:-false} == "true" ]]; then
+	candidates="$(mirror_candidates)"
+	if [[ -z ${candidates} ]]; then
+		echo "mirrors: no remote-mirror copy is stale (older than ${mirror_days} days)"
+	else
+		while IFS= read -r dir; do
+			if [[ ${apply} == "true" ]] && command -v gio >/dev/null 2>&1; then
+				gio trash "${dir}"
+				echo "mirrors: moved ${dir} to the Trash"
+			else
+				echo "mirrors: would move ${dir} to the Trash"
+			fi
+		done <<<"${candidates}"
+	fi
+fi
+
+if [[ ${apply} == "true" ]]; then
+	archive_after="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
+	echo "archive: ${archive_before:-?} -> ${archive_after:-?}"
+fi

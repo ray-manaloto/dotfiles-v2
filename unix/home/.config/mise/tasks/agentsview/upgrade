@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#MISE description="Restart a running local AgentsView daemon onto the mise-installed version and verify parity (never starts one)"
+#USAGE flag "--check" help="Report parity only (default; exits 1 when out of sync)"
+#USAGE flag "--apply" help="Restart the daemon and verify it reports the installed version"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=unix/home/.config/mise/lib/agentsview-bin.sh
+source "${script_dir}/../../lib/agentsview-bin.sh"
+
+bin="$(agentsview_bin)" || {
+	echo "agentsview: not installed"
+	exit 0
+}
+installed="$("${bin}" --version 2>/dev/null | head -1)"
+echo "installed: ${installed}"
+status_out="$("${bin}" daemon status 2>&1 || true)"
+pid="$(sed -n 's/^ *pid: *//p' <<<"${status_out}" | head -1)"
+running="$(sed -n 's/^ *version: *//p' <<<"${status_out}" | head -1)"
+if [[ -z ${pid} ]]; then
+	# The pc hub owns the only server; a Mac must never start one (agentsview-pc-only).
+	echo "no local daemon is running; nothing to restart"
+	exit 0
+fi
+echo "running:   ${running:-unknown} (pid ${pid})"
+if [[ "$(agentsview_version_key "${installed}")" == "$(agentsview_version_key "${running}")" ]]; then
+	echo "in sync: the daemon runs the installed version"
+	exit 0
+fi
+if [[ ${usage_apply:-false} != "true" ]]; then
+	echo "out of sync: the daemon runs an older process than the installed binary; re-run with --apply" >&2
+	exit 1
+fi
+"${bin}" daemon restart
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	sleep 1
+	running="$(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+	if [[ "$(agentsview_version_key "${running}")" == "$(agentsview_version_key "${installed}")" ]]; then
+		echo "restarted: the daemon now reports ${running}"
+		exit 0
+	fi
+done
+echo "restart did not converge: the daemon still reports '${running:-unknown}'" >&2
+exit 1

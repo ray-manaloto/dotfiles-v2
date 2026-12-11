@@ -1,0 +1,168 @@
+"""agentsview:status/upgrade/maintenance -- daemon coordination, dry-run default, parity verify."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+STATUS = REPO / "unix/home/.config/mise/tasks/agentsview/status"
+UPGRADE = REPO / "unix/home/.config/mise/tasks/agentsview/upgrade"
+MAINTENANCE = REPO / "unix/home/.config/mise/tasks/agentsview/maintenance"
+SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+
+FAKE_AGENTSVIEW = """#!/usr/bin/env bash
+{ for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"
+state="${FAKE_STATE:?}"
+if [[ "$*" == *"--version"* ]]; then echo "agentsview v0.51.0 (fake)"; exit 0; fi
+if [[ "$*" == *"daemon status"* ]]; then
+  if [[ -s ${state} ]]; then
+    read -r running_version <"${state}"
+    echo "agentsview running at http://127.0.0.1:8082"
+    echo "  pid:     1234"
+    echo "  version: v${running_version}"
+  else
+    echo "No agentsview daemon is running."
+  fi
+  exit 0
+fi
+if [[ "$*" == *"daemon restart"* || "$*" == *"daemon start"* ]]; then echo "0.51.0" >"${state}"; exit 0; fi
+if [[ "$*" == *"daemon stop"* ]]; then : >"${state}"; exit 0; fi
+exit 0
+"""
+
+FAKE_MISE = """#!/usr/bin/env bash
+{ for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"
+if [[ "$*" == *"which --tool github:kenn-io/agentsview agentsview"* ]]; then printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0; fi
+if [[ "$*" == *"which agentsview"* ]]; then printf '%s\\n' "${FAKE_AGENTSVIEW:?}"; exit 0; fi
+if [[ "$*" == *"current github:kenn-io/agentsview"* ]]; then echo "0.51.0"; exit 0; fi
+exit 0
+"""
+
+
+def _env(tmp_path: Path) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("agentsview", FAKE_AGENTSVIEW), ("mise", FAKE_MISE)):
+        path = bin_dir / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(home),
+        "FAKE_LOG": str(tmp_path / "calls.log"),
+        "FAKE_STATE": str(tmp_path / "daemon.state"),
+        "FAKE_AGENTSVIEW": str(bin_dir / "agentsview"),
+        "MISE_DATA_DIR": str(home / ".local/share/mise"),
+        "NO_PROXY": os.environ.get("NO_PROXY", ""),
+    }
+
+
+def _run(
+    task: Path, env: dict[str, str], **usage: str
+) -> subprocess.CompletedProcess[str]:
+    # mise parses the #USAGE spec and passes flags as usage_* env vars; mirror that here.
+    run_env = dict(env, **{f"usage_{key}": value for key, value in usage.items()})
+    return subprocess.run(
+        [SHELL, str(task)],
+        env=run_env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def _calls(env: dict[str, str]) -> list[str]:
+    log = Path(env["FAKE_LOG"])
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_status_prints_version_daemon_and_disk(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    proc = _run(STATUS, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "agentsview v0.51.0 (fake)" in proc.stdout
+    assert "pin:     0.51.0" in proc.stdout
+    assert "version: v0.51.0" in proc.stdout
+    assert any("daemon status" in call for call in _calls(env))
+
+
+def test_upgrade_check_reports_drift_without_restart(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.50.0\n", encoding="utf-8")
+    proc = _run(UPGRADE, env)
+    assert proc.returncode == 1
+    assert "out of sync" in proc.stderr
+    assert not any("daemon restart" in call for call in _calls(env))
+
+
+def test_upgrade_apply_restarts_and_verifies(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.50.0\n", encoding="utf-8")
+    proc = _run(UPGRADE, env, apply="true")
+    assert proc.returncode == 0, proc.stderr
+    assert "restarted: the daemon now reports v0.51.0" in proc.stdout
+    assert any("daemon restart" in call for call in _calls(env))
+
+
+def test_upgrade_without_daemon_never_starts_one(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    proc = _run(UPGRADE, env, apply="true")
+    assert proc.returncode == 0, proc.stderr
+    assert "nothing to restart" in proc.stdout
+    assert not any(
+        "daemon start" in call or "daemon restart" in call for call in _calls(env)
+    )
+
+
+def test_maintenance_defaults_to_dry_run(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    proc = _run(MAINTENANCE, env)
+    assert proc.returncode == 0, proc.stderr
+    calls = _calls(env)
+    assert any(
+        "run maintenance:agentsview-retention --days 90 --dry-run" in c for c in calls
+    )
+    assert not any("daemon stop" in c for c in calls)
+
+
+def test_maintenance_apply_stops_then_restarts_the_daemon(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == 0, proc.stderr
+    calls = _calls(env)
+    stop = next(i for i, c in enumerate(calls) if "daemon stop" in c)
+    prune = next(
+        i
+        for i, c in enumerate(calls)
+        if "maintenance:agentsview-retention --days 90 --apply" in c
+    )
+    start = next(i for i, c in enumerate(calls) if "daemon start" in c)
+    assert stop < prune < start, calls
+
+
+def test_maintenance_prunes_a_stale_mirror_only_with_the_flag(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
+    mirror.mkdir(parents=True)
+    old = mirror / "sessions.db"
+    old.write_text("x", encoding="utf-8")
+    stale = 40 * 24 * 3600
+    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
+
+    without = _run(MAINTENANCE, env)
+    assert without.returncode == 0, without.stderr
+    assert "mac-dead" not in without.stdout
+
+    preview = _run(MAINTENANCE, env, mirrors="true")
+    assert preview.returncode == 0, preview.stderr
+    assert "would move" in preview.stdout
+    assert "mac-dead" in preview.stdout
+    assert mirror.is_dir()
