@@ -2407,9 +2407,19 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     # Same last-match-wins evaluator as the repo check: a later broad allow
     # overrides an earlier narrow deny and a later resource-specific allow
     # reopens part of a broad deny (Stage 1 F9 on d57bcb04, PR #761 F2).
+    raw_perms = savant.get("permissions")
+    if raw_perms is None:
+        raw_perms = []
+    if not isinstance(raw_perms, list):
+        # F5: a truthy non-iterable value must report schema drift, not raise.
+        errors.append(
+            f"{label}: daemon-resolved savant agent permissions is not a list "
+            f"(got {type(raw_perms).__name__})"
+        )
+        raw_perms = []
     perms = [
         (str(perm.get("action")), str(perm.get("resource")), str(perm.get("effect")))
-        for perm in (savant.get("permissions") or [])
+        for perm in raw_perms
         if isinstance(perm, dict)
     ]
     for action in ("edit", "shell", "subagent"):

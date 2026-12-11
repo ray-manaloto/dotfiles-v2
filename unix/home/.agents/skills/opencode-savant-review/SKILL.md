@@ -32,13 +32,16 @@ python3 ~/.agents/skills/opencode-savant-review/scripts/run_savant.py probe
 python3 ~/.agents/skills/opencode-savant-review/scripts/run_savant.py pass1 \
   --plan .planning/<PLAN_ID>/task_plan.md --slug <slug>
 
-# Pass 2 (caller first: full BASE/HEAD SHAs, save + privacy-scan the exact patch)
-git -C <wt> diff "$BASE_SHA...$HEAD_SHA" > <wt>/.planning/<PLAN_ID>/reviews/pass2.patch
-betterleaks stdin --config .betterleaks.toml --no-banner < <wt>/.planning/<PLAN_ID>/reviews/pass2.patch
-mise -C <wt> run privacy:scan --outgoing
-python3 ~/.agents/skills/opencode-savant-review/scripts/run_savant.py pass2 \
-  --patch .planning/<PLAN_ID>/reviews/pass2.patch \
-  --base "$BASE_SHA" --head "$HEAD_SHA" --slug <slug>
+# Pass 2 (cd to the worktree: patch, config and wrapper paths are worktree-relative;
+# full BASE/HEAD SHAs. Dispatch only after both scans pass and manual inspection
+# clears the exact saved patch; otherwise log a skip and continue locally)
+cd <wt>
+git diff "$BASE_SHA...$HEAD_SHA" > .planning/<PLAN_ID>/reviews/pass2.patch
+betterleaks stdin --config .betterleaks.toml --no-banner < .planning/<PLAN_ID>/reviews/pass2.patch &&
+  mise run privacy:scan --outgoing &&
+  python3 ~/.agents/skills/opencode-savant-review/scripts/run_savant.py pass2 \
+    --patch .planning/<PLAN_ID>/reviews/pass2.patch \
+    --base "$BASE_SHA" --head "$HEAD_SHA" --slug <slug>
 ```
 
 The wrapper spawns `opencode --standalone run --archived --agent savant --format json <prompt>` with a 900s timeout (never `--auto`), writes `reviews/pass{1,2}.jsonl|.err|.exit`, extracts the text parts, classifies (delivered / skip-retired / skip-429 / skip-timeout / skip-error / skip-unable), appends the verdict entry, and prints one JSON payload. Wrapper exit codes: `0` delivered, `3` retired, `4` rate-limited, `5` timeout, `6` error/unable — callers treat `3`/`4`/`5`/`6` identically: log one skip line, proceed. The wrapper is synchronous; for parallel-at-ship use the caller launches it through its own background mechanism. Reserve bare `/review` for human-supervised interactive sessions (its `$ARGUMENTS` interpolation drops the guardrails automated Pass 2 relies on).

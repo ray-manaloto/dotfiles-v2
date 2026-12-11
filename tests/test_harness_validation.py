@@ -1033,3 +1033,19 @@ def test_savant_agent_models_failure_with_clean_agent_is_advisory(
     assert errors == []
     assert any("opencode models" in warning for warning in warnings)
     assert ["models"] in calls and ["debug", "agents"] in calls
+
+
+def test_savant_agent_non_list_resolved_permissions_is_a_schema_error(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # F5: a truthy non-iterable permissions value must report schema drift,
+    # not raise TypeError out of the check.
+    errors, _, _ = _savant_live(
+        tmp_path,
+        monkeypatch,
+        models=_savant_probe("opencode/subq-savant-1.4-free\n"),
+        debug_agents=_savant_probe(
+            json.dumps([{"name": "savant", "permissions": True}])
+        ),
+    )
+    assert any("permissions" in error and "not a list" in error for error in errors)
