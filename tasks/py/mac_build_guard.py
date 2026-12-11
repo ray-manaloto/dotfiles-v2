@@ -11,13 +11,15 @@
 
 Free space comes from `gate_slot.disk_reading()` (#463's mac-disk-guard reader: `statvfs` of the
 `/System/Volumes/Data` volume on macOS, `f_bavail` bytes). Exit status: the build's own on success or
-build failure, 73 when the guard refused or aborted, 64 on usage errors.
+build failure, 73 when the guard refused or aborted, 75 when the docker-build lock stayed busy (a
+cache prune was running; nothing started), 64 on usage errors.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import importlib.util
 import math
 import os
@@ -33,12 +35,52 @@ from typing import Any, NoReturn
 GIB = 1 << 30
 EX_DISK = 73  # gate_slot's EX_DISK_FULL
 EX_USAGE = 64
+EX_TEMPFAIL = 75  # the docker-build lock stayed busy: retry, nothing was started
 START_GIB = 40.0
 ABORT_GIB = 25.0
 INTERVAL_S = 10.0
 GRACE_S = 20.0
+# A build holds the docker-build lock so a host:reclaim cap prune (fleet/reclaim.py) skips instead
+# of evicting warm layers under it. Waiting is bounded: a build is never blocked forever.
+LOCK_WAIT_S = 300.0
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 HERE = Path(__file__).resolve()
+
+
+def _build_lock_path() -> Path:
+    """The docker-build lock file: same convention as flock_exec.lock_path."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "dotfiles-v2" / "docker-build.lock"
+
+
+def acquire_build_lock(wait: float) -> tuple[int | None, str]:
+    """Take a shared docker-build lock, waiting up to *wait* seconds.
+
+    Returns ``(fd, "")`` on success and ``(None, reason)`` otherwise. The lock is shared, so
+    concurrent builds never wait for each other; the exclusive holder is the size-cap prune in
+    fleet/reclaim.py. The fd stays open for the life of the build; the kernel releases it when
+    this process ends.
+    """
+    path = _build_lock_path()
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        return None, f"cannot open {path}: {exc}"
+    deadline = time.monotonic() + max(wait, 0.0)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None, f"busy after {wait:g}s (a cache prune holds it)"
+            time.sleep(min(0.2, max(deadline - time.monotonic(), 0.0)))
+        except OSError as exc:
+            os.close(fd)
+            return None, f"cannot lock {path}: {exc}"
+        else:
+            return fd, ""
 
 
 @cache
@@ -105,6 +147,18 @@ def stop_group(proc: subprocess.Popen, grace: float) -> None:
     proc.wait()
 
 
+def start_problem(free: int | None, start_gib: float) -> str | None:
+    """Why a build must not start (fail-closed), or None when it may."""
+    if free is None:
+        return "cannot read free space on the Mac data volume; refusing to start the build (fail-closed)"
+    if free < start_gib * GIB:
+        return (
+            f"only {gib(free)} free on the Mac data volume, below the {start_gib:g} GiB needed to start an image "
+            "build; the build was not started. Free space first (`mise run host:reclaim`, docs/disk-watch.md)."
+        )
+    return None
+
+
 def run(
     argv: Sequence[str],
     *,
@@ -112,29 +166,55 @@ def run(
     abort_gib: float = ABORT_GIB,
     interval: float = INTERVAL_S,
     grace: float = GRACE_S,
+    lock_wait: float = LOCK_WAIT_S,
     reader: Callable[[], int | None] = free_bytes,
     restore_signals: bool = True,
 ) -> int:
     free = reader()
-    if free is None:
-        say(
-            "cannot read free space on the Mac data volume; refusing to start the build (fail-closed)"
-        )
+    problem = start_problem(free, start_gib)
+    if problem:
+        say(problem)
         return EX_DISK
-    if free < start_gib * GIB:
-        say(
-            f"only {gib(free)} free on the Mac data volume, below the {start_gib:g} GiB needed to start an image "
-            "build; the build was not started. Free space first (`mise run host:reclaim`, docs/disk-watch.md)."
-        )
-        return EX_DISK
-    say(
-        f"{gib(free)} free (start floor {start_gib:g} GiB, abort under {abort_gib:g} GiB); starting the build"
-    )
     # The build runs in its own process group so an abort can stop all of it. A watcher in that group
     # SIGKILLs the group once the guard is gone (killed by a step timeout, OOM or a crash), so a build can
     # never outlive its disk guard. `exec` keeps the build in the foreground: a non-interactive shell's
     # async jobs ignore SIGINT, which must still reach buildx so it cancels its solve.
     keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
+    # Held for the whole build: the scheduled BuildKit cap prune in fleet/reclaim.py takes the
+    # same lock exclusively and skips while any build runs.
+    try:
+        lock_fd, lock_problem = acquire_build_lock(lock_wait)
+    except KeyboardInterrupt:
+        # Nothing is spawned yet, so there is no group to tear down; exit like the mid-build case.
+        say("interrupted while waiting for the docker-build lock; nothing was started")
+        return 128 + signal.SIGINT
+    if lock_fd is None:
+        if lock_problem.startswith("busy"):
+            say(
+                f"docker-build lock {lock_problem}; not starting the build while a cache prune "
+                "can evict the layers it needs (retry shortly)"
+            )
+            return EX_TEMPFAIL
+        # Not busy: the lock itself is unusable (state dir unwritable, unsupported filesystem).
+        # The cap prune opens the same path and fails the same way, so no prune can evict this
+        # build's cache; only a busy lock (a prune actually running) refuses with exit 75.
+        say(
+            f"docker-build lock unavailable ({lock_problem}); starting the build without it"
+        )
+    # The lock wait can last up to lock_wait seconds, so the reading above may be stale:
+    # free space is checked again right before the build is spawned (same fail-closed exit 73).
+    free = reader()
+    problem = start_problem(free, start_gib)
+    if problem:
+        say(f"{problem} (rechecked after the docker-build lock wait)")
+        if lock_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
+        return EX_DISK
+    assert free is not None  # start_problem returned None: the reading is usable
+    say(
+        f"{gib(free)} free (start floor {start_gib:g} GiB, abort under {abort_gib:g} GiB); starting the build"
+    )
 
     class Stop(Exception):
         pass
@@ -204,6 +284,9 @@ def run(
         return 128 + stop.args[0]
     finally:
         defer[0] = True
+        if lock_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
         if not stopped:
             stopped.append(0)
         old_mask = None

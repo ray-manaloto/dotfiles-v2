@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib.util
 import os
 import platform
@@ -11,7 +12,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -96,6 +97,39 @@ def _load_guard():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_build_lock_is_shared_and_released(tmp_path: Path, monkeypatch) -> None:
+    """Builds hold a shared docker-build lock, so only the exclusive cap prune excludes them."""
+    mod = _load_guard()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    lock_path = tmp_path / "state" / "dotfiles-v2" / "docker-build.lock"
+    first, reason = mod.acquire_build_lock(0)
+    assert first is not None and reason == ""
+    try:
+        assert lock_path.is_file()
+        # A second build takes the lock too: builds never wait for each other.
+        second, reason = mod.acquire_build_lock(0)
+        assert second is not None and reason == ""
+        os.close(second)
+        # The size-cap prune asks for the exclusive lock and is refused while a build holds it.
+        probe = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+    finally:
+        os.close(first)
+    # An exclusive probe proves every shared holder is gone (a shared re-acquire would not).
+    probe = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(probe)
+    released, reason = mod.acquire_build_lock(0)
+    assert released is not None and reason == ""
+    os.close(released)
 
 
 @pytest.mark.parametrize("free_gib", ["39", "39.9"])
@@ -536,7 +570,7 @@ def test_imported_main_and_run_restore_mask_and_drop_cleanup_signal(
         "    return orig_sleep(secs)\n"
         "def reader():\n"
         "    calls[0] += 1\n"
-        "    if calls[0] == 2:\n"
+        "    if calls[0] == 3:  # reads 1-2 are the pre-spawn start checks; 3 is the first in-build poll\n"
         "        os.kill(os.getpid(), signal.SIGTERM)\n"
         "    return 100 * mod.GIB\n"
         "mod.time.sleep = sleep_hook\n"
@@ -573,3 +607,102 @@ def test_imported_main_and_run_restore_mask_and_drop_cleanup_signal(
     assert res.returncode == 0, (
         f"rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}"
     )
+
+
+def test_build_refuses_when_the_cap_prune_holds_the_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The exclusive cap prune wins: the build waits briefly, then starts nothing (exit 75)."""
+    mod = _load_guard()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    lock_path = tmp_path / "state" / "dotfiles-v2" / "docker-build.lock"
+    lock_path.parent.mkdir(parents=True)
+    holder = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        assert mod.run(["true"], reader=lambda: 100 * mod.GIB, lock_wait=0.2) == 75
+    finally:
+        os.close(holder)
+    assert mod.run(["true"], reader=lambda: 100 * mod.GIB, lock_wait=0.2) == 0
+
+
+def _reader_dropping_free_gib(
+    mod, stub: Path, after_first_read: str | None
+) -> tuple[Callable[[], int | None], list[int | None]]:
+    """Reads the real free-GiB stub, then changes it before the next read."""
+    reads: list[int | None] = []
+
+    def reader() -> int | None:
+        value = mod.free_bytes()
+        reads.append(value)
+        if len(reads) == 1:
+            if after_first_read is None:
+                stub.unlink()
+            else:
+                _write_free_gib(stub, after_first_read)
+        return value
+
+    return reader, reads
+
+
+def test_refuses_when_free_space_drops_while_waiting_for_the_build_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The pre-wait reading can be stale: free space is rechecked after the lock wait."""
+    mod = _load_guard()
+    monkeypatch.setenv("DOTFILES_GATE_TEST_HOOKS", "1")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    stub = tmp_path / "free-gib"
+    _write_free_gib(stub, "100")
+    monkeypatch.setenv("DOTFILES_MAC_BUILD_FREE_GIB_FILE", str(stub))
+    marker = tmp_path / "started"
+    reader, reads = _reader_dropping_free_gib(mod, stub, "30")
+
+    assert mod.run(["touch", str(marker)], reader=reader, lock_wait=0.2) == 73
+    assert len(reads) == 2 and reads[1] == 30 * mod.GIB
+    assert not marker.exists()
+    # The lock fd taken for the build is closed before the refusal returns.
+    probe = os.open(
+        tmp_path / "state" / "dotfiles-v2" / "docker-build.lock",
+        os.O_RDWR | os.O_CREAT,
+        0o600,
+    )
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(probe)
+
+
+def test_refuses_when_free_space_becomes_unreadable_while_waiting(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    mod = _load_guard()
+    monkeypatch.setenv("DOTFILES_GATE_TEST_HOOKS", "1")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    stub = tmp_path / "free-gib"
+    _write_free_gib(stub, "100")
+    monkeypatch.setenv("DOTFILES_MAC_BUILD_FREE_GIB_FILE", str(stub))
+    marker = tmp_path / "started"
+    reader, reads = _reader_dropping_free_gib(mod, stub, None)
+
+    assert mod.run(["touch", str(marker)], reader=reader, lock_wait=0.2) == 73
+    assert len(reads) == 2 and reads[1] is None
+    assert not marker.exists()
+    assert "fail-closed" in capsys.readouterr().err
+
+
+def test_interrupt_during_the_lock_wait_exits_like_a_signal(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    mod = _load_guard()
+    marker = tmp_path / "started"
+
+    def interrupted(_wait: float):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod, "acquire_build_lock", interrupted)
+    assert mod.run(["touch", str(marker)], reader=lambda: 100 * mod.GIB) == (
+        128 + signal.SIGINT
+    )
+    assert not marker.exists()
+    assert "nothing was started" in capsys.readouterr().err

@@ -74,7 +74,7 @@ are candidates only in the `exited`, `dead` or `created` state with a real name 
 - **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed. A container that never started has no exit time, so it is never selected; remove it by hand. A container removed while the plan is being built is simply dropped from it. <!-- env-policy: ok reclaim acts per resource kind, a mechanism -->
 - **Dangling images:** `docker rmi <ID>...` removes untagged images older than 24h that no container uses. There is no daemon-wide `docker image prune`. Docker refuses to remove a dangling image that is still the parent of a tagged one; that action then shows as failed, and the rest of the run continues.
 - **Unused images:** `docker rmi <full image ID>` removes an image only when no container uses it, none of its references is declared persistent or protected, and every reference is older than `image_unused_days`. Removal goes by ID, never by `repo:tag`, so a tag that moves to a fresh build between planning and apply never takes the new image with it. Without `-f`, Docker refuses an ID still referenced by more than one repository.
-- **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window.
+- **BuildKit cache:** `docker buildx prune` runs twice with `--filter type!=exec.cachemount`, so the apt and downloads-cas cache mounts always survive. The first run applies `--filter until=<build_cache_keep_hours>h`. The second applies the size cap `--max-used-space <build_cache_max_used_gb>gb`. The cap is a hard bound: when the cache is still over it, BuildKit removes the least recently used records, which can include records younger than the age window. It runs on an interactive `--apply`, and on a scheduled run only with `--enforce-cap`, only at or above `disk_warn_percent`, and only when `docker buildx du` reports the cache over the cap (both re-checked right before the scheduled cap runs, after the earlier prunes). The cap takes the `docker-build` lock wherever a build site holds it (the Mac and VM Docker Desktop builds go through `mac_build_guard`), and a busy lock skips it until the next run; the report names the reason. No pc build site holds that lock (pc builds run from another HOME or inside dev containers), so the cap there runs without it.
 - **Volumes:** removed only with `--include-volumes`, and only when unused and undeclared. There is no age test, which is why this needs the explicit flag.
 - **Tart:** `tart prune --entries caches --older-than <tart_cache_older_than_days>`. Local VMs (`--entries vms`) are never pruned.
 - **mise:** `mise cache prune -v`. A failure keeps the first real error line as the note and the stderr tail
@@ -93,8 +93,14 @@ which for mise is always its `Run with --verbose` footer, so the 04:41 `mise cac
 
 `host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner <!-- env-policy: ok reclaim acts on the local machine's caches, a mechanism -->
 decisions, 2026-12-01): BuildKit records past the age bound, Tart caches and the mise, uv and npm
-caches. The BuildKit size cap runs only on an interactive `--apply`, because it can take recently
-used layers that the next large image build needs. It removes no
+caches. The BuildKit size cap runs on an interactive `--apply`, because it can take recently
+used layers that the next large image build needs; a scheduled run enforces it only with
+`--enforce-cap` (the Mac/VM schedule passes it), only when the data volume is at or above
+`disk_warn_percent`, and only when the cache is over the cap (both re-checked right before the cap
+runs, after the earlier prunes), under the `docker-build` lock that
+Mac build sites hold through `mac_build_guard`, so a running build makes it skip instead of evicting
+warm layers. The pc timer does not pass the flag: pc builds run from another HOME or inside dev
+containers and share no lock with pc's reclaim. It removes no
 container, image or volume of any kind, dangling images included. Its report lists the removal
 candidates an interactive `host:reclaim --apply` would take; for the full inventory and drift, run
 `fleet:status`. It exits 0 inside a dev container or on a machine that is not a fleet host (see
@@ -107,6 +113,19 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 |---|---|---|
 | Mac host and VM | `unix/home/.config/pitchfork/config.toml` (`[daemons.host-reclaim]`, cron) | Daily at 04:41 |
 | pc | `unix/home/.config/mise/config.pc.toml` (`host-reclaim` and `host-reclaim-timer`, installed as `~/.config/systemd/user/dev.mise.host-reclaim.service` and `dev.mise.host-reclaim-timer.timer` by `pc:apply-system`) | 30 min after boot, then daily |
+
+### Maintenance umbrella
+
+`maintenance:daily` runs `host:prune --apply` and `maintenance:agentsview-retention --apply`
+(90-day agentsview retention, then `db compact`) on the fleet host. The Mac/VM pitchfork cron
+and the pc systemd timer both fire **hourly**, and the task gates on the local hour in
+`DOTFILES_MAINTENANCE_HOUR` (`config.toml` `[env]`, default `4` = 04:00 local), because a cron
+expression cannot read a config key. One key therefore controls every host. `host:prune` fails
+closed when the native prune probe is blocked (a stale uv receipt), so the schedule surfaces the
+break instead of skipping it; `mise run host:prune --allow-prune-skip` restores the old exit 0 for
+provisioning paths (`vm:up`, `vm:sync`). The agentsview leaf runs only the real binary (never the
+`session` hub wrapper), never touches `remote-mirrors`, and skips when the daemon is incompatible
+or the archive needs the writable daemon upgrade.
 
 **Activation.** The routine landing sync does not install these. After this lands, the pitchfork
 daemon is picked up by `host:services` on the Mac and the VM, and the pc units need

@@ -395,7 +395,9 @@ on_unit_active_sec = "10min"
 unit = "agents-secrets"
 
 # Daily disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md). pc has
-# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes.
+# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes. The
+# size cap stays off here (no --enforce-cap): pc builds run from another HOME or inside dev containers
+# and share no docker-build lock with this timer's reclaim, so the cap could evict warm layers mid-build.
 [bootstrap.linux.systemd.units.host-reclaim]
 description = "Reclaim disk with built-in prune tools (host:reclaim --scheduled)"
 type = "oneshot"
@@ -410,6 +412,23 @@ description = "Run host:reclaim once a day"
 on_boot_sec = "30min"
 on_unit_active_sec = "1d"
 unit = "host-reclaim"
+
+# Daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
+# plus agentsview retention. The timer fires hourly and the task gates on the hour, so one config key
+# controls the Mac pitchfork cron and this timer alike.
+[bootstrap.linux.systemd.units.maintenance-daily]
+description = "Daily maintenance umbrella (maintenance:daily --scheduled)"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run maintenance:daily --scheduled"
+working_directory = "~"
+environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.maintenance-daily-timer]
+description = "Trigger the maintenance umbrella hourly (it runs at DOTFILES_MAINTENANCE_HOUR, default 04:00)"
+on_calendar = "*-*-* *:00:00"
+unit = "maintenance-daily"
 
 # Automatic pc updates (D121-D125, docs/pc-machine-bootstrap.md "pc updates"). pc has no pitchfork supervisor, so
 # systemd user timers run the three steps: an hourly relevance detector, a nightly-window runner (02:00-05:30; it

@@ -41,7 +41,7 @@ ZCODE_LOG_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\.log$")
 
 CLAUDE_SMOKE_MODEL = "haiku"
 CODEX_SMOKE_MODEL = "gpt-6-luna"
-AGY_SMOKE_MODEL = "gemini-3.8-flash-low"
+AGY_SMOKE_MODEL = "gemini-4-neon-low"
 AGY_FALLBACK_MODEL = "gpt-oss-120b-medium"
 OPENCODE_SMOKE_MODEL = "opencode/deepseek-v4.1-flash-free"
 ZCODE_SMOKE_MODEL = "account:zai-start-plan/GLM-5.3-Flash"

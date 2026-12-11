@@ -273,6 +273,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py host-hygiene"
 hint = "Run `mise run host:prune --apply` and `mise run bootstrap:skills` to clear stale host residue. Details: `mise run doctor:explain host-hygiene`."
 
+[doctor.checks.mise-prune-health]
+description = "mise prune is unblocked (no stale uv receipts) and the prunable backlog stays bounded; live host only"
+timeout = "120s"
+run = "python3 -I -B tasks/py/doctor_checks.py mise-prune-health"
+hint = "Repair each named receipt with `mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`; preview the backlog with `mise run host:prune`. Details: `mise run doctor:explain mise-prune-health`."
+
 [doctor.checks.disk-pressure]
 description = "This host's data volume is under the fleet registry thresholds (warn at 85%, fail at 95%); live host only"
 run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check disk"
@@ -341,6 +347,12 @@ description = "Every guest GitHub App lease in unix/home/.config/fnox/agents.tom
 timeout = "60s"
 run = "python3 -I -B tasks/py/guest_lease_permissions.py static"
 hint = "Give every [leases.gh-*.permissions] table the same keys and values, including issues = \"read\" (D46/D103 parity). The App and its installation must grant a permission before a lease can request it."
+
+[doctor.checks.guest-harness-tasks]
+description = "Project-guest harness tasks stay wired: container:guest-smoke, container:auth, and env:zcode-login --project exist, declare their flags, delegate as documented, and docs/project-containers.md plus the mise-bootstrap-ops runbook still name them"
+timeout = "60s"
+run = "python3 -I -B tasks/py/guest_harness_tasks_check.py"
+hint = "Restore the missing task, flag, delegation, or doc section named on stderr. Behaviour is unit-tested in tests/test_container_guest_tasks.py; this check pins only the standing wiring. Details: `mise run doctor:explain guest-harness-tasks`."
 
 [doctor.checks.env-policy-language]
 description = "Agent docs state each rule once for every environment: no policy keyed to host, guest, container or VM (D103)"

@@ -43,6 +43,7 @@ def test_list_advisories_matches_the_ordered_registry() -> None:
         "codex-doctor",
         "agy-plugin-validate",
         "claude-marketplace-validate",
+        "mise-prune-health",
     ]
 
 

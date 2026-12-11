@@ -13,10 +13,19 @@ cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
 
 # Daily disk reclaim at 04:41 with built-in prune tools, per the fleet registry (docs/fleet-registry.md).
 # `--scheduled` applies on this host only, never removes volumes, and skips inside dev containers.
+# `--enforce-cap` lets the BuildKit size cap run when disk use is at or above the warn threshold.
 [daemons.host-reclaim]
-run = "mise -C ~ run host:reclaim --scheduled"
+run = "mise -C ~ run host:reclaim --scheduled --enforce-cap"
 mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
+
+# Hourly trigger for the daily maintenance umbrella at DOTFILES_MAINTENANCE_HOUR (default 4, so
+# 04:00 local): host:prune --apply plus agentsview retention. A pitchfork cron cannot read a config
+# key, so the task itself gates on the hour. pc has the same shape in config.pc.toml.
+[daemons.maintenance-daily]
+run = "mise -C ~ run maintenance:daily --scheduled"
+mise = true
+cron = { schedule = "0 0 * * * *", retrigger = "finish" }
 
 # Daily cold-data offload to Google Drive at 05:11 (6-field cron, docs/offload.md).
 # `--scheduled` runs on Mac/pc fleet hosts only, skips dev containers/VM and unprovisioned creds, and verifies checksums before any delete.

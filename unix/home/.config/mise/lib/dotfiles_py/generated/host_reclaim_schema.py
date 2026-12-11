@@ -66,6 +66,10 @@ class ReclaimAction(BaseModel):
     """
     Change in the data volume's free space across this action, in bytes (negative when something else wrote meanwhile); null when not applied or not measurable.
     """
+    lock: StrictStr | None = None
+    """
+    Named inter-process lock this action must hold exclusively while it runs (docker-build is shared with the Mac/VM build sites); null when the action needs no shared lock.
+    """
 
 
 class HostReclaimTargetReport(BaseModel):

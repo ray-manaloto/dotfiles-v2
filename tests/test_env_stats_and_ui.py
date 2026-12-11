@@ -1173,7 +1173,11 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
     # Test host:prune cleans dangling symlinks in ~/.config/herdr-app/mods/ without deleting real mods
     dangling_mod = herdr_home / "mods" / "stale-mod"
     dangling_mod.symlink_to(tmp_path / "does-not-exist")
-    _make_stub(bin_stub, "mise", 'if [ "$1" = "doctor" ]; then echo "{}"; fi\nexit 0\n')
+    _make_stub(
+        bin_stub,
+        "mise",
+        'if [ "$1" = "doctor" ]; then echo "{}"; fi\ncase "$*" in *"ls --prunable --json"*) echo "{}";; esac\nexit 0\n',
+    )
     prune_res = subprocess.run(
         ["bash", str(MISE_TASKS_DIR / "host" / "prune")],
         env={
