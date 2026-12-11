@@ -360,6 +360,11 @@ sync_project() {
 	bootstrap_in_flight=false
 	bootstrap_pending=false
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
+	# Deliver the pc Hub client env (agentsview, board) to this project guest too;
+	# best effort like the /project refresh below.
+	if ! mise -C "${root}" run -q hub:sync-clients --target project --project "${usage_project}" --host "${host}" </dev/null; then
+		echo "WARN  container:sync: hub:sync-clients --target project failed; run it by hand" >&2
+	fi
 	# Best effort and last: /project stays a plain checkout the agents own, so a stale one is only
 	# fast-forwarded when that cannot lose work; every skip prints its reason (docs/project-containers.md).
 	# The script travels as a -c argument, not stdin, so no git child can consume it.
