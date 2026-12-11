@@ -453,7 +453,7 @@ def mise_lock_envs(cfg_dir: Path) -> list[str]:
         env = config.name[len("config.") : -len(".toml")]
         try:
             tools = tomllib.loads(config.read_text(encoding="utf-8")).get("tools")
-        except (OSError, tomllib.TOMLDecodeError):
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             tools = {}
         if tools:
             envs.add(env)

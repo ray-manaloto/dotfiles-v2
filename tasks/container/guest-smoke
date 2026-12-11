@@ -79,14 +79,53 @@ mise -C "${root}" run container:shell --target pc --host "${host}" --project "${
 	'git -C /workspace rev-parse --short HEAD' </dev/null 2>/dev/null | tr -d '\r' | tail -n 1 >&2 || true
 
 rc=0
-mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" \
-	"${smoke_cmd}" </dev/null || rc=$?
+out="$(mise -C "${root}" run container:shell --target pc --host "${host}" --project "${project}" \
+	"${smoke_cmd}" </dev/null 2>&1)" || rc=$?
+printf '%s\n' "${out}"
 
-if ((rc == 0)); then
+# A zero exit is not acceptance: env:smoke exits 0 for SKIP_MISSING and rate-limit skips, so a
+# selected harness that never completed a prompt must not read READY. SKIP_QUOTA stays acceptable
+# (quota gating is unchanged) and a harness with no reported line counts as incomplete.
+# Plain strings, not associative arrays: the task must run on bash 3.2 too.
+selected_csv=",${harness_joined},"
+reported=","
+incomplete=""
+while IFS= read -r line; do
+	if [[ ${line} =~ ^[[:space:]]*\[([A-Z_]+)\][[:space:]]+([a-z]+) ]]; then
+		status="${BASH_REMATCH[1]}"
+		item="${BASH_REMATCH[2]}"
+		case "${selected_csv}" in
+		*",${item},"*)
+			reported+="${item},"
+			case "${status}" in
+			OK | SKIP_QUOTA) ;;
+			*) incomplete+="${item}:${status} " ;;
+			esac
+			;;
+		esac
+	fi
+done <<<"${out}"
+IFS=',' read -r -a selected <<<"${harness_joined}"
+for item in "${selected[@]}"; do
+	case "${reported}" in
+	*",${item},"*) ;;
+	*) incomplete+="${item}:MISSING " ;;
+	esac
+done
+
+if [[ ${usage_dry_run:-false} == true ]]; then
+	if ((rc == 0)) && [[ -z ${incomplete} ]]; then
+		printf 'container:guest-smoke: PASS preflight (%s)\n' "${guest}"
+		exit 0
+	fi
+	printf 'container:guest-smoke: FAIL preflight (exit %d; %s)\n' "${rc}" "${incomplete:-no detail}"
+	exit 1
+fi
+if ((rc == 0)) && [[ -z ${incomplete} ]]; then
 	printf 'container:guest-smoke: PASS smoke\n'
 	printf 'container:guest-smoke: %s READY\n' "${guest}"
 else
-	printf 'container:guest-smoke: FAIL smoke (exit %d)\n' "${rc}"
+	printf 'container:guest-smoke: FAIL smoke (exit %d; incomplete: %s)\n' "${rc}" "${incomplete:-none}"
 	printf 'container:guest-smoke: %s NOT READY (failed: smoke)\n' "${guest}"
 	exit 1
 fi

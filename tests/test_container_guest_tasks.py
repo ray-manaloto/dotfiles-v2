@@ -30,6 +30,10 @@ def _fake_mise(tmp_path: Path) -> Path:
         "for word in ${FAKE_FAIL:-}; do\n"
         '  [[ "$*" == *"${word}"* ]] && exit 3\n'
         "done\n"
+        'if [[ "$*" == *"env:smoke"* ]]; then\n'
+        '  if [[ -n ${FAKE_SMOKE_OUT:-} ]]; then printf "%b" "${FAKE_SMOKE_OUT}"; else printf "  [OK] claude\\n  [OK] codex\\n  [OK] agy\\n  [OK] opencode\\n  [OK] zcode\\n"; fi\n'
+        '  exit "${FAKE_SMOKE_RC:-0}"\n'
+        "fi\n"
         "exit 0\n",
         encoding="utf-8",
     )
@@ -76,6 +80,8 @@ def _run_guest_smoke(
         "usage_project": "ray-manaloto/knowledge-base-v2",
         "usage_host": "pc",
     }
+    # Tests inject FAKE_* controls via monkeypatch.setenv.
+    env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
     env.update({f"usage_{k}": v for k, v in flags.items()})
     res = subprocess.run(
         [SHELL, str(GUEST_SMOKE)], env=env, capture_output=True, text=True, check=False
@@ -175,8 +181,49 @@ def test_guest_smoke_forwards_selection_flags(tmp_path: Path) -> None:
 def test_guest_smoke_failure_reports_not_ready(tmp_path: Path) -> None:
     res, _calls = _run_guest_smoke(tmp_path, fail="env:smoke")
     assert res.returncode == 1
-    assert "container:guest-smoke: FAIL smoke (exit 3)" in res.stdout
+    assert "container:guest-smoke: FAIL smoke (exit 3;" in res.stdout
     assert "proj-knowledge-base-v2 NOT READY (failed: smoke)" in res.stdout
+
+
+def test_guest_smoke_skip_missing_is_not_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(
+        "FAKE_SMOKE_OUT",
+        "  [OK] claude\n  [SKIP_MISSING] codex\n  [OK] agy\n  [OK] opencode\n  [OK] zcode\n",
+    )
+    res, _calls = _run_guest_smoke(tmp_path)
+    assert res.returncode == 1
+    assert "codex:SKIP_MISSING" in res.stdout
+    assert "PASS smoke" not in res.stdout
+
+
+def test_guest_smoke_quota_skip_stays_acceptable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(
+        "FAKE_SMOKE_OUT",
+        "  [OK] claude\n  [OK] codex\n  [OK] agy\n  [OK] opencode\n  [SKIP_QUOTA] zcode\n",
+    )
+    res, _calls = _run_guest_smoke(tmp_path)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "proj-knowledge-base-v2 READY" in res.stdout
+
+
+def test_guest_smoke_missing_line_is_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_SMOKE_OUT", "  [OK] claude\n")
+    res, _calls = _run_guest_smoke(tmp_path)
+    assert res.returncode == 1
+    assert "codex:MISSING" in res.stdout
+
+
+def test_guest_smoke_dry_run_reports_preflight_only(tmp_path: Path) -> None:
+    res, _calls = _run_guest_smoke(tmp_path, dry_run="true")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "PASS preflight" in res.stdout
+    assert "READY" not in res.stdout
 
 
 @pytest.mark.parametrize(

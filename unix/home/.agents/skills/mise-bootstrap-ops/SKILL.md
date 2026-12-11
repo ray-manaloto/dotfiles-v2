@@ -190,12 +190,15 @@ metadata:
   nothing about which config its harnesses were smoke-tested against.
 - **Auth matrix, automated first:** lease mounts cover `gh`/git, the Claude inference token, the
   agy seed, and the leak-gate patterns (only when none/seed-changed; see `docs/secrets.md`).
-  Owner-browser once per guest, persisted on guest volumes: Claude Remote Control full login
+  Owner-browser once per guest, persisted on guest volumes: Codex device-auth, ZCode OAuth
+  (`env:zcode-login --project`), Claude MCP `coderabbit` + `graphify`, OpenCode `graphify`.
+  Relay those four through `container:auth --flow …`; each flow verifies its own stored login.
+  The Claude Remote Control full login is a separate human step printed by `container:rc`
   (already-present check: `env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth status`),
-  Codex device-auth, ZCode OAuth (`env:zcode-login --project`), Claude MCP `coderabbit` +
-  `graphify`, OpenCode `graphify`. Relay each through `container:auth --flow …`; a flow that
-  started but never finished leaves a stub that `guest-mcp-auth` keeps red — that red is the
-  receipt, not noise. hermes is explicitly guest-excluded today (Mac-host git install only; no
+  not a `container:auth` flow. `guest-mcp-auth` is the receipt only for the Claude MCP servers
+  (its probe reads Claude `mcpOAuth` entries); a flow that started but never finished leaves a
+  stub it keeps red — that red is the receipt, not noise. Codex, ZCode and OpenCode receipts
+  are each flow's own verification, with live `container:guest-smoke` as the separate safeguard. hermes is explicitly guest-excluded today (Mac-host git install only; no
   guest volume, bootstrap registration, or Nous login yet — the `guest-harness-tasks` doctor check
   pins the exclusion in docs): inside a guest `env:smoke` reports SKIP_MISSING, select the other
   five harnesses for acceptance, and treat hermes as excluded-by-design, never as a pass.
