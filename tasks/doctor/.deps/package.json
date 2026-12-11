@@ -3,7 +3,7 @@
   "name": "research-workflow-doctor",
   "private": true,
   "dependencies": {
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "run": "2.1.14"
   }
 }
