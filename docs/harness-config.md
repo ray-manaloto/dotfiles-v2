@@ -94,7 +94,10 @@ anomalyco/opencode #65544, #54267) running under `fnox proxy run` so proxy-rule 
 the daemon, listening on `127.0.0.1:49375` with a `ready_http` check on `/api/info` and
 `boot_start = true`. The daemon creates the shared client password in the 0600
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/server-password` file
-(`OPENCODE_PASSWORD` is read by `opencode serve` and by `opencode --server` clients). The pitchfork
+(`OPENCODE_PASSWORD` is read by `opencode serve` and by `opencode --server` clients).
+`unix/home/.config/pitchfork/opencode-password.sh` validates it before the daemon reads it
+(a regular file, never a symlink, owned by the daemon user, mode 0600; anything else refuses
+to start) and creates it atomically when missing. The pitchfork
 supervisor runs at login on the Mac host and VM (`docs/mise-services.md`); pc has none, so the
 CLI-managed background service stays the restart path there.
 

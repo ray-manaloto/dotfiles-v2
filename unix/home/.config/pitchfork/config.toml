@@ -53,26 +53,20 @@ cron = { schedule = "0 47 3 * * *", retrigger = "finish" }
 # replace a `serve --service` that an external supervisor owns (anomalyco/opencode
 # #65544, #54267). `mise run opencode:paid --restart` drains and restarts it; clients
 # connect with `opencode --server http://127.0.0.1:49375` (keep the port in sync with
-# the task). The password file is shared with those clients (0600, never committed).
+# the task). The password file is shared with those clients (0600, never committed);
+# opencode-password.sh validates it (regular file, not a symlink, owned by this user,
+# mode 0600) before the daemon reads it, and creates it atomically when missing.
 [daemons.opencode]
 run = '''
 export PATH="$HOME/.opencode/bin:$HOME/.local/share/mise/shims:$PATH"
 pw="$HOME/.local/state/dotfiles-v2/opencode-launch/server-password"
-if [ ! -s "$pw" ]; then
-  mkdir -p "$(dirname "$pw")"
-  tmp="$pw.$$"
-  (umask 077; openssl rand -base64 32 >"$tmp" && mv -f "$tmp" "$pw") 2>/dev/null || rm -f "$tmp"
-fi
-if [ ! -s "$pw" ]; then
-  echo "opencode daemon: cannot create or read $pw; refusing to start without a client password" >&2
+helper="${XDG_CONFIG_HOME:-$HOME/.config}/pitchfork/opencode-password.sh"
+if [ ! -r "$helper" ]; then
+  echo "opencode daemon: missing $helper; refusing to start without a validated client password" >&2
   exit 1
 fi
-OPENCODE_PASSWORD="$(cat "$pw")" || exit 1
-if [ -z "$OPENCODE_PASSWORD" ]; then
-  echo "opencode daemon: $pw is unreadable or empty; refusing to start" >&2
-  exit 1
-fi
-export OPENCODE_PASSWORD
+. "$helper" || exit 1
+opencode_daemon_password "$pw" || exit 1
 exec fnox --non-interactive -c "$HOME/.config/fnox/opencode-paid.toml" -P opencode-paid --no-defaults proxy run -- opencode serve --hostname 127.0.0.1 --port 49375
 '''
 boot_start = true
