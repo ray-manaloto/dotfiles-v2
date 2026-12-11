@@ -4193,32 +4193,41 @@ def _renovate_ignore_paths(text: str) -> list[str] | None:
     """The strings of renovate.json5's top-level ignorePaths array, or None when absent.
 
     Renovate honours only the repo-scoped key, and JSON5 keeps the last duplicate, so the last
-    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read.
+    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read. Both the
+    bare and the quoted key spelling are valid JSON5.
     """
     code = _json5_without_comments(text)
-    key = re.compile(r"ignorePaths\s*:\s*\[")
+    bare_key = re.compile(r"ignorePaths\s*:\s*\[")
+    after_key = re.compile(r"\s*:\s*\[")
     depth = 0
-    in_str = False
-    esc = False
     starts: list[int] = []
     i = 0
     while i < len(code):
         ch = code[i]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch in "{[":
+        if ch in "\"'":
+            end = i + 1
+            while end < len(code):
+                if code[end] == "\\":
+                    end += 2
+                    continue
+                if code[end] == ch:
+                    break
+                end += 1
+            token = code[i + 1 : end]
+            match = after_key.match(code, end + 1) if token == "ignorePaths" else None
+            if depth == 1 and match is not None:
+                starts.append(match.end())
+                depth += 1
+                i = match.end()
+                continue
+            i = end + 1
+            continue
+        if ch in "{[":
             depth += 1
         elif ch in "}]":
             depth -= 1
         elif depth == 1 and code.startswith("ignorePaths", i):
-            match = key.match(code, i)
+            match = bare_key.match(code, i)
             if match is not None:
                 starts.append(match.end())
                 depth += 1
