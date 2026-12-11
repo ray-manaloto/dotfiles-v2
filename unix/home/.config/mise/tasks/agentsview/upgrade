@@ -38,7 +38,7 @@ if [[ -n ${installed_key} && ${installed_key} == "${running_key}" ]]; then
 fi
 # An explicit preview wins over --apply, like maintenance:agentsview-retention.
 if [[ ${usage_check:-false} == "true" || ${usage_apply:-false} != "true" ]]; then
-	echo "out of sync: the daemon runs an older process than the installed binary; re-run with --apply" >&2
+	echo "out of sync: the daemon runs a different version than the installed binary; re-run with --apply" >&2
 	exit 1
 fi
 "${bin}" daemon restart

@@ -32,7 +32,10 @@ if [[ "$*" == *"daemon status"* ]]; then
   fi
   exit 0
 fi
-if [[ "$*" == *"daemon restart"* || "$*" == *"daemon start"* ]]; then echo "0.51.0" >"${state}"; exit 0; fi
+if [[ "$*" == *"daemon restart"* || "$*" == *"daemon start"* ]]; then
+  if [[ ${FAKE_START_FAIL:-0} == 1 ]]; then exit 1; fi
+  echo "${FAKE_INSTALLED_VERSION:-0.51.0}" >"${state}"; exit 0
+fi
 if [[ "$*" == *"daemon stop"* ]]; then
   if [[ ${FAKE_STOP_FAIL:-0} == 1 ]]; then [[ ${FAKE_STOP_KEEP:-0} == 1 ]] || { : >"${state}"; : >"${state}.stopped"; }; exit 1; fi
   : >"${state}"; exit 0
@@ -326,3 +329,13 @@ def test_maintenance_aborts_when_the_post_stop_check_fails(tmp_path: Path) -> No
     assert proc.returncode == 1
     assert "unverified after a failed stop" in proc.stderr
     assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
+
+
+def test_maintenance_exits_nonzero_when_the_restart_fails(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0\n", encoding="utf-8")
+    env["FAKE_STOP_FAIL"] = "1"  # partial stop: state emptied, error returned
+    env["FAKE_START_FAIL"] = "1"
+    proc = _run(MAINTENANCE, env, apply="true")
+    assert proc.returncode == 1
+    assert "could not restart the daemon" in proc.stderr

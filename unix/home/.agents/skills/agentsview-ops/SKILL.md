@@ -17,7 +17,7 @@ is restarted, so a lockstep install of a new binary changes nothing until
 | Task | What it does |
 | --- | --- |
 | `mise run agentsview:status` | Read-only: binary path, installed version, config pin, local daemon version/pid, archive/mirror/Trash sizes, disk. |
-| `mise run agentsview:upgrade` | Parity check only: exits 1 when the daemon runs an older version than the installed binary. |
+| `mise run agentsview:upgrade` | Parity check only: exits 1 when the daemon runs a different version than the installed binary. |
 | `mise run agentsview:upgrade --apply` | Restarts a **running** local daemon and verifies it reports the installed version. Never starts a daemon when none runs (that would violate the pc-only rule on a Mac). |
 | `mise run agentsview:maintenance` | Dry run of the 90-day archive prune + compact (delegates to `maintenance:agentsview-retention`). |
 | `mise run agentsview:maintenance --apply` | Stops the daemon that owns the archive, prunes, compacts, restarts it, and reports the archive size before/after. |

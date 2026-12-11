@@ -48,16 +48,17 @@ mirror_candidates() {
 archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
 restart="false"
 restore_daemon() {
-	[[ ${restart} == "true" ]] || return 0
-	if [[ -n "$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)" ]]; then
-		return 0
+	local status=$?
+	if [[ ${restart} == "true" ]] && [[ -z "$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)" ]]; then
+		if "${bin}" daemon start; then
+			echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+		else
+			# A failed restart must not be masked by the status the body had before the trap.
+			echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
+			exit 1
+		fi
 	fi
-	if "${bin}" daemon start; then
-		echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
-	else
-		echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
-	fi
-	return 0
+	exit "${status}"
 }
 # Recovery is registered before the stop: `daemon stop` can stop the process and still
 # return an error (managed Caddy cleanup), and an EXIT trap must exist for that case.
