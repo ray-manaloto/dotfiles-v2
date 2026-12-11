@@ -6,6 +6,7 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="SSH alias of the remote Linux host"
 #USAGE flag "--apply" help="Run the planned prune commands (default: dry-run preview)"
 #USAGE flag "--scheduled" help="Scheduled run: apply on this host only, never volumes; a dev container skips with exit 0"
+#USAGE flag "--enforce-cap" help="With --scheduled: enforce the BuildKit size cap when disk >= warn and cache > cap (default off)"
 #USAGE flag "--include-volumes" help="Also remove unused volumes the registry does not declare (never with --scheduled)"
 #USAGE flag "--json" help="Emit schema-validated HostReclaimResponse JSON (one target; not with --target all)"
 #USAGE flag "--registry <path>" help="Registry file (default: ~/.config/mise/assets/fleet-registry.json)"
@@ -100,6 +101,7 @@ fi
 args=(--target "${usage_target:-host}" --host "${usage_host:-pc}")
 [[ ${usage_apply:-false} == "true" ]] && args+=(--apply)
 [[ ${usage_scheduled:-false} == "true" ]] && args+=(--scheduled)
+[[ ${usage_enforce_cap:-false} == "true" ]] && args+=(--enforce-cap)
 [[ ${usage_include_volumes:-false} == "true" ]] && args+=(--include-volumes)
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ -n ${usage_registry:-} ]] && args+=(--registry "${usage_registry}")

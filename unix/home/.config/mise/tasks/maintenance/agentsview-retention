@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+#MISE description="Prune agentsview sessions older than N days and compact the database (never remote-mirrors)"
+#USAGE flag "--days <days>" default="90" help="Retention cutoff: sessions ended before today minus this many days"
+#USAGE flag "--dry-run" help="Preview the prune and the compaction (default)"
+#USAGE flag "--apply" help="Run `session prune --yes` and `db compact --yes`"
+set -euo pipefail
+
+days="${usage_days:-90}"
+if [[ ! ${days} =~ ^[1-9][0-9]*$ ]]; then
+	echo "maintenance:agentsview-retention: --days must be a positive integer, got '${days}'" >&2
+	exit 2
+fi
+
+# Retention is local maintenance, so run the real binary, never the ~/.local/bin wrapper: that
+# wrapper routes `session` commands to the configured pc hub server. The resolution mirrors it.
+data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
+agentsview_bin=""
+if command -v mise >/dev/null 2>&1; then
+	agentsview_bin="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
+	if [[ -z ${agentsview_bin} || ${agentsview_bin} == */command-wrappers/* || ${agentsview_bin} == */.local/bin/* || ! -x ${agentsview_bin} ]]; then
+		candidate="$(mise which agentsview 2>/dev/null || true)"
+		if [[ -n ${candidate} && ${candidate} != */command-wrappers/* && ${candidate} != */.local/bin/* && -x ${candidate} ]]; then
+			agentsview_bin="${candidate}"
+		else
+			agentsview_bin=""
+		fi
+	fi
+fi
+if [[ -z ${agentsview_bin} || ! -x ${agentsview_bin} ]]; then
+	agentsview_bin="$(
+		for match in "${data_dir}/installs/github-kenn-io-agentsview"/*/agentsview; do
+			[[ -x ${match} ]] && printf '%s\n' "${match}"
+		done | sort -V | tail -n 1 || true
+	)"
+fi
+if [[ -z ${agentsview_bin} || ! -x ${agentsview_bin} ]]; then
+	echo "SKIP: agentsview-retention (agentsview is not installed)"
+	exit 0
+fi
+echo "agentsview: $("${agentsview_bin}" --version 2>/dev/null | head -1 || true)"
+# A daemon built from another release takes the write barrier with an incompatible schema;
+# skip until it is restarted (a rollout step on each host, never something this task does).
+daemon_status="$("${agentsview_bin}" daemon status 2>&1 || true)"
+if grep -qi "incompatible" <<<"${daemon_status}"; then
+	echo "SKIP: agentsview-retention (daemon incompatible with the CLI; restart it first): ${daemon_status}"
+	exit 0
+fi
+
+if date -v-"${days}"d +%Y-%m-%d >/dev/null 2>&1; then
+	cutoff="$(date -v-"${days}"d +%Y-%m-%d)"
+else
+	cutoff="$(date -d "${days} days ago" +%Y-%m-%d)"
+fi
+echo "cutoff: sessions ended before ${cutoff} (${days}-day retention)"
+# Only the session archive is touched. remote-mirrors is the per-host source mirror managed by
+# `agentsview source sync`; it reconciles to the remote manifest and is never named or pruned here.
+prune=("${agentsview_bin}" session prune --before "${cutoff}")
+compact=("${agentsview_bin}" db compact)
+if [[ ${usage_apply:-false} == "true" ]]; then
+	prune+=(--yes)
+	compact+=(--yes)
+else
+	prune+=(--dry-run)
+	compact+=(--dry-run)
+fi
+
+# An archive written by an older agentsview needs a writable daemon upgrade before it can be
+# compacted; that is a host rollout step (restart the daemon), not a maintenance failure.
+run_archive_cmd() {
+	local out
+	if out="$("$@" 2>&1)"; then
+		printf '%s\n' "${out}"
+		return 0
+	fi
+	printf '%s\n' "${out}"
+	if grep -qiE "needs resync|must be upgraded|restart the daemon" <<<"${out}"; then
+		echo "SKIP: $2 $3 needs the writable daemon archive upgrade; restart the daemon and re-run"
+		return 0
+	fi
+	return 1
+}
+
+run_archive_cmd "${prune[@]}" && run_archive_cmd "${compact[@]}"

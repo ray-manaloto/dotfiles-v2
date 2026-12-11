@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import namedtuple
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -837,6 +838,108 @@ def test_scheduled_build_cache_keeps_the_age_bound_only(registry, monkeypatch) -
     runner = FakeRunner({"": (0, "", "")})
     reclaim.apply_actions(actions, runner)
     assert not any("--max-used-space" in c for c in runner.calls)
+
+
+def _scheduled_cache_plan(
+    registry,
+    monkeypatch,
+    *,
+    disk_percent: int = 85,
+    du: tuple[int, str, str] = (0, "Total: 100GB\n", ""),
+    enforce_cap: bool = True,
+):
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    runner = FakeRunner(mac_docker_table(**{"buildx du": du}))
+    disk = core.read_disk(
+        target,
+        FakeRunner({}),
+        registry.retention,
+        usage=lambda _p: Usage(100, disk_percent, 100 - disk_percent),
+    )
+    actions = reclaim.plan(
+        registry,
+        target,
+        runner,
+        NOW,
+        scheduled=True,
+        disk=disk,
+        enforce_cap=enforce_cap,
+    )
+    cap = by_source(actions, ReclaimSource.DOCKER_BUILD_CACHE)[1]
+    return cap, actions, runner
+
+
+def test_cap_enforced_on_schedule_only_at_warn_with_cache_over_cap(
+    registry, monkeypatch
+) -> None:
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch)
+    assert cap.status is ReclaimStatus.PLANNED
+    assert cap.argv[-2:] == ["--max-used-space", "80gb"]
+    assert "over the 80 GiB cap" in (cap.note or "")
+
+
+def test_cap_waits_below_warn_under_cap_and_when_du_is_unknown(
+    registry, monkeypatch
+) -> None:
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch, disk_percent=84)
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "waits for disk >= 85%" in (cap.note or "")
+    cap, _, _ = _scheduled_cache_plan(
+        registry, monkeypatch, du=(0, "Total: 50GB\n", "")
+    )
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "under the 80 GiB cap" in (cap.note or "")
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch, du=(1, "", "boom"))
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "cache size unknown" in (cap.note or "")
+
+
+def test_cap_flag_off_on_schedule_is_the_2026_12_01_contract(
+    registry, monkeypatch
+) -> None:
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch, enforce_cap=False)
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "--enforce-cap" in (cap.note or "")
+
+
+def test_cap_apply_skips_when_the_build_lock_is_busy(registry, monkeypatch) -> None:
+    _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
+    runner = FakeRunner({"": (0, "", "")})
+    done = reclaim.apply_actions(actions, runner, build_lock=lambda: None)
+    cap = next(a for a in done if "--max-used-space" in a.argv)
+    assert cap.status is ReclaimStatus.SKIPPED and "lock is busy" in (cap.note or "")
+    assert not any("--max-used-space" in c for c in runner.calls)
+
+
+def test_cap_apply_runs_under_the_build_lock(registry, monkeypatch, tmp_path) -> None:
+    _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
+    fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    runner = FakeRunner({"": (0, "", "")})
+    done = reclaim.apply_actions(actions, runner, build_lock=lambda: fd)
+    cap = next(a for a in done if "--max-used-space" in a.argv)
+    assert cap.status is ReclaimStatus.APPLIED
+    assert any("--max-used-space" in c for c in runner.calls)
+    with pytest.raises(OSError):
+        os.fstat(fd)  # the lock fd is closed once the action ends
+
+
+def test_enforce_cap_needs_scheduled(capsys) -> None:
+    assert cli.reclaim_main(["--enforce-cap"]) == 2
+    assert "--enforce-cap needs --scheduled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("122.8GB", 122_800_000_000),
+        ("1.5GiB", 1_610_612_736),
+        ("512kB", 512_000),
+        ("junk", None),
+    ],
+)
+def test_parse_du_size(raw, expected) -> None:
+    assert reclaim._parse_du_size(raw) == expected
 
 
 def test_container_gone_between_listing_and_inspect_keeps_the_plan(

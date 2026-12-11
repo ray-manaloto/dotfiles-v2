@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#MISE description="Daily maintenance umbrella: prune stale mise tools and apply agentsview retention"
+#USAGE flag "--dry-run" help="Preview both leaves (default)"
+#USAGE flag "--apply" help="Apply both leaves"
+#USAGE flag "--scheduled" help="Scheduled run: only in the configured local hour (DOTFILES_MAINTENANCE_HOUR, default 4) and on a fleet host"
+set -euo pipefail
+
+if [[ ${usage_scheduled:-false} == "true" ]]; then
+	# Same fleet-host identity rule as host:reclaim: a dev container or a non-fleet macOS guest skips.
+	fleet_host=false
+	case "$(uname -s)" in
+	Darwin)
+		vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
+		if [[ ${vmm} != "1" ]] || [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+			fleet_host=true
+		fi
+		;;
+	Linux)
+		if [[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then
+			fleet_host=true
+		fi
+		;;
+	esac
+	if [[ ${fleet_host} != "true" ]]; then
+		echo "SKIP: maintenance:daily --scheduled (not a fleet host)"
+		exit 0
+	fi
+	# The Mac pitchfork cron and the pc systemd timer both fire hourly: the configured local
+	# hour (a dotfiles config key) decides when the work actually runs.
+	want="${DOTFILES_MAINTENANCE_HOUR:-4}"
+	if [[ ! ${want} =~ ^[0-9]{1,2}$ ]] || ((10#${want} > 23)); then
+		echo "maintenance:daily: invalid DOTFILES_MAINTENANCE_HOUR='${want}' (want 0-23)" >&2
+		exit 2
+	fi
+	now=$((10#$(date +%H)))
+	if ((now != 10#${want})); then
+		echo "SKIP: maintenance:daily --scheduled (hour ${now} != configured ${want}; DOTFILES_MAINTENANCE_HOUR)"
+		exit 0
+	fi
+fi
+
+mode=()
+[[ ${usage_apply:-false} == "true" ]] && mode=(--apply)
+rc=0
+# Both leaves run and the exit aggregates: one broken leaf never hides the other's work.
+mise run host:prune ${mode[@]+"${mode[@]}"} || rc=1
+mise run maintenance:agentsview-retention ${mode[@]+"${mode[@]}"} || rc=1
+exit "${rc}"

@@ -98,6 +98,21 @@ def _load_guard():
     return mod
 
 
+def test_build_lock_is_exclusive_and_released(tmp_path: Path, monkeypatch) -> None:
+    """A build holds docker-build so the scheduled cap prune skips; the kernel releases it on close."""
+    mod = _load_guard()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    first = mod.acquire_build_lock(0)
+    assert first is not None
+    assert (tmp_path / "state" / "dotfiles-v2" / "docker-build.lock").is_file()
+    # A second open file description conflicts even inside one process.
+    assert mod.acquire_build_lock(0) is None
+    os.close(first)
+    second = mod.acquire_build_lock(0)
+    assert second is not None
+    os.close(second)
+
+
 @pytest.mark.parametrize("free_gib", ["39", "39.9"])
 def test_refuses_to_start_under_40_gib(tmp_path: Path, free_gib: str) -> None:
     marker = tmp_path / "started"

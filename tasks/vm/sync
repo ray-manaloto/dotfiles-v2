@@ -127,7 +127,7 @@ export MISE_YES=1
   --config-dir unix/home/.config/mise \
   --only dotfiles,tools,task \
   --force-dotfiles --yes
-/usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply
+/usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply --allow-prune-skip
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout and the managed config dir for agy and Codex (harness-trust).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null

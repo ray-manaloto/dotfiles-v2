@@ -272,7 +272,11 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     keep_file.write_text("#compdef mise\n", encoding="utf-8")
 
     fnox_log = tmp_path / "fnox.log"
-    _make_stub(bin_stub, "mise", 'if [ "$1" = "registry" ]; then exit 0; fi; exit 0')
+    _make_stub(
+        bin_stub,
+        "mise",
+        'if [ "$1" = "registry" ]; then exit 0; fi; case "$*" in *"ls --prunable --json"*) echo "{}";; esac; exit 0',
+    )
     _make_stub(
         bin_stub,
         "fnox",
@@ -435,7 +439,11 @@ def test_host_prune_removes_dangling_unix_home_symlinks_in_local_bin(
     dangling_custom = local_bin / "custom-missing"
     dangling_custom.symlink_to(tmp_path / "other" / "bin" / "custom-missing")
 
-    _make_stub(bin_stub, "mise", 'if [ "$1" = "registry" ]; then exit 0; fi; exit 0')
+    _make_stub(
+        bin_stub,
+        "mise",
+        'if [ "$1" = "registry" ]; then exit 0; fi; case "$*" in *"ls --prunable --json"*) echo "{}";; esac; exit 0',
+    )
     prune_task = MISE_TASKS_DIR / "host" / "prune"
     env = {
         "HOME": str(fake_home),

@@ -387,6 +387,7 @@ def run_local_leaf(
     apply: bool,
     include_volumes: bool,
     scheduled: bool = False,
+    enforce_cap: bool = False,
     usage: Callable | None = None,
 ) -> tuple[HostReclaimTargetReport, list[FleetErrorEntry]]:
     errors: list[FleetErrorEntry] = []
@@ -406,6 +407,8 @@ def run_local_leaf(
             core.utcnow(),
             include_volumes=include_volumes,
             scheduled=scheduled,
+            disk=before,
+            enforce_cap=enforce_cap,
         )
     except RuntimeError as exc:
         errors.append(
@@ -510,6 +513,7 @@ def collect_reclaim(
     apply: bool,
     include_volumes: bool,
     scheduled: bool = False,
+    enforce_cap: bool = False,
     ssh_host: str = "pc",
     usage: Callable | None = None,
 ) -> HostReclaimResponse:
@@ -530,6 +534,7 @@ def collect_reclaim(
                 apply=apply,
                 include_volumes=include_volumes,
                 scheduled=scheduled,
+                enforce_cap=enforce_cap,
                 usage=usage,
             )
             return [report], errors
@@ -621,6 +626,7 @@ def reclaim_cmd(
     host: str = "pc",
     apply: bool = False,
     scheduled: bool = False,
+    enforce_cap: bool = False,
     include_volumes: bool = False,
     json_out: Annotated[bool, cyclopts.Parameter(name="--json", negative="")] = False,
     registry: Path | None = None,
@@ -632,6 +638,11 @@ def reclaim_cmd(
         level=logging.WARNING,
         file_level=logging.INFO,
     )
+    if enforce_cap and not scheduled:
+        sys.stderr.write(
+            "host:reclaim: --enforce-cap needs --scheduled (an interactive --apply already enforces the cap)\n"
+        )
+        return 2
     if scheduled and include_volumes:
         sys.stderr.write(
             "host:reclaim: --scheduled never removes volumes; drop --include-volumes\n"
@@ -689,6 +700,7 @@ def reclaim_cmd(
         apply=apply or scheduled,
         include_volumes=include_volumes,
         scheduled=scheduled,
+        enforce_cap=enforce_cap,
         ssh_host=host,
     )
     get_logger("fleet.reclaim").info("host_reclaim", response=resp)

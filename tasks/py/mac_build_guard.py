@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import importlib.util
 import math
 import os
@@ -37,8 +38,41 @@ START_GIB = 40.0
 ABORT_GIB = 25.0
 INTERVAL_S = 10.0
 GRACE_S = 20.0
+# A build holds the docker-build lock so a host:reclaim cap prune (fleet/reclaim.py) skips instead
+# of evicting warm layers under it. Waiting is bounded: a build is never blocked forever.
+LOCK_WAIT_S = 300.0
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 HERE = Path(__file__).resolve()
+
+
+def _build_lock_path() -> Path:
+    """The docker-build lock file: same convention as flock_exec.lock_path."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "dotfiles-v2" / "docker-build.lock"
+
+
+def acquire_build_lock(wait: float) -> int | None:
+    """Take the docker-build lock, waiting up to *wait* seconds; None when still busy.
+
+    The fd stays open for the life of the build; the kernel releases it when this process ends.
+    """
+    path = _build_lock_path()
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return None
+    deadline = time.monotonic() + max(wait, 0.0)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return None
+            time.sleep(min(0.2, max(deadline - time.monotonic(), 0.0)))
+        else:
+            return fd
 
 
 @cache
@@ -112,6 +146,7 @@ def run(
     abort_gib: float = ABORT_GIB,
     interval: float = INTERVAL_S,
     grace: float = GRACE_S,
+    lock_wait: float = LOCK_WAIT_S,
     reader: Callable[[], int | None] = free_bytes,
     restore_signals: bool = True,
 ) -> int:
@@ -135,6 +170,14 @@ def run(
     # never outlive its disk guard. `exec` keeps the build in the foreground: a non-interactive shell's
     # async jobs ignore SIGINT, which must still reach buildx so it cancels its solve.
     keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
+    # Held for the whole build: the scheduled BuildKit cap prune in fleet/reclaim.py takes the same
+    # lock non-blocking and skips while a build runs.
+    lock_fd = acquire_build_lock(lock_wait)
+    if lock_fd is None:
+        say(
+            f"docker-build lock is busy after {lock_wait:g}s; starting the build anyway "
+            "(the lock only orders cache pruning)"
+        )
 
     class Stop(Exception):
         pass
@@ -204,6 +247,9 @@ def run(
         return 128 + stop.args[0]
     finally:
         defer[0] = True
+        if lock_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(lock_fd)
         if not stopped:
             stopped.append(0)
         old_mask = None

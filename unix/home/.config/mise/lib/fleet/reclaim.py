@@ -10,8 +10,10 @@ Policy (from the registry `retention` block):
   that may also take younger records (least recently used first), never the
   `exec.cachemount` records (apt, downloads-cas): `docker buildx prune --builder <target>`;
 - scheduled runs (`--scheduled`) reclaim caches only: every container and image rule above
-  is report-only there, and BuildKit keeps the age bound but skips the size cap (owner
-  decisions, 2026-12-01);
+  is report-only there, and BuildKit keeps the age bound and skips the size cap unless
+  `--enforce-cap` is passed (owner decisions, 2026-12-01); with `--enforce-cap` the cap runs
+  only when the data volume is at or above `disk_warn_percent` and the cache is over the cap,
+  under the `docker-build` lock shared with build sites (busy: skipped, retried next run);
 - unused undeclared volumes: reported, removed only with `--include-volumes` (never scheduled);
 - Tart OCI/IPSW caches: `tart prune --entries caches` (never `--entries vms`, so no local VM is pruned);
 - `mise cache prune -v`, `uv cache prune` (`UV_LOCK_TIMEOUT=300`,
@@ -23,6 +25,7 @@ its output (`output_tail`) with the first real error line as the note, not the t
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from collections.abc import Callable, Sequence
@@ -30,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 
 import orjson
 
+import flock_exec
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
     FleetKind,
@@ -60,6 +64,10 @@ from fleet.core import (
 )
 
 BUILD_CACHE_KEEP_TYPE = "type!=exec.cachemount"
+# Shared with build sites: mac_build_guard wraps every Mac Docker Desktop build and holds this lock
+# for the whole build, and the scheduled cap prune takes it non-blocking so it never evicts warm
+# layers under a build. Same lock path convention as flock_exec.lock_path.
+BUILD_LOCK = "docker-build"
 # uv's own default lock wait (5 minutes). 60 s skipped the 2026-12-02 run while an agent held the cache.
 UV_LOCK_TIMEOUT_S = "300"
 TAIL_LINES = 20
@@ -323,8 +331,126 @@ def _docker_actions(
     return actions
 
 
+SIZE_UNITS = {"": 0, "k": 1, "K": 1, "m": 2, "M": 2, "g": 3, "G": 3, "t": 4, "T": 4}
+SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([kKmMgGtT]?)(i?B)")
+
+
+def _parse_du_size(raw: str) -> int | None:
+    """Bytes from a Docker human size (`122.8GB`, `512kB`, `1.5GiB`); None when unparsable."""
+    match = SIZE_RE.fullmatch(raw.strip())
+    if not match:
+        return None
+    value = float(match[1])
+    base = 1024 if match[3] == "iB" else 1000
+    return int(value * base ** SIZE_UNITS[match[2]])
+
+
+def _build_cache_bytes(target: Target, runner: Runner) -> int | None:
+    """Total BuildKit cache size from `docker buildx du`'s `Total:` line; None when unknown."""
+    rc, out, _ = runner(
+        [*target.docker(), "buildx", "du", "--builder", target.builder()], 120.0
+    )
+    if rc != 0:
+        return None
+    for line in reversed(out.splitlines()):
+        text = line.strip()
+        if text.startswith("Total:"):
+            return _parse_du_size(text.split(":", 1)[1])
+    return None
+
+
+def _cap_action(
+    registry: FleetRegistry,
+    target: Target,
+    runner: Runner,
+    *,
+    scheduled: bool,
+    disk,
+    enforce_cap: bool,
+) -> ReclaimAction:
+    """The `build_cache_max_used_gb` cap: always interactive; on a schedule only with
+    --enforce-cap, only at or above `disk_warn_percent` disk use, and only when the cache
+    is actually over the cap (a `docker buildx du` probe, skipped when it cannot read)."""
+    r = registry.retention
+    argv = [
+        *target.docker(),
+        "buildx",
+        "prune",
+        "--builder",
+        target.builder(),
+        "--force",
+        "--filter",
+        BUILD_CACHE_KEEP_TYPE,
+        "--max-used-space",
+        f"{r.build_cache_max_used_gb}gb",
+    ]
+    if not scheduled:
+        return _action(
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note="size cap; least recently used first, may take records younger than the age bound; cache mounts are kept",
+        )
+    if not enforce_cap:
+        return _action(
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note=(
+                "size cap runs only on an interactive `host:reclaim --apply`; a scheduled run "
+                "enforces it only with --enforce-cap (owner decision, 2026-12-01)"
+            ),
+            skip=True,
+        )
+    if disk is None:
+        return _action(
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note="size cap skipped: disk use unknown",
+            skip=True,
+        )
+    if disk.used_percent < r.disk_warn_percent:
+        return _action(
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note=f"size cap waits for disk >= {r.disk_warn_percent}% (now {disk.used_percent}%)",
+            skip=True,
+        )
+    cache_bytes = _build_cache_bytes(target, runner)
+    if cache_bytes is None:
+        return _action(
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note="size cap skipped: `docker buildx du` gave no total (cache size unknown)",
+            skip=True,
+        )
+    cap_bytes = r.build_cache_max_used_gb * 1024**3
+    if cache_bytes <= cap_bytes:
+        return _action(
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note=(
+                f"size cap: cache {cache_bytes / 1024**3:.1f} GiB is under the "
+                f"{r.build_cache_max_used_gb} GiB cap"
+            ),
+            skip=True,
+        )
+    return _action(
+        ReclaimSource.DOCKER_BUILD_CACHE,
+        argv,
+        note=(
+            f"size cap: {cache_bytes / 1024**3:.1f} GiB over the {r.build_cache_max_used_gb} GiB cap "
+            f"at {disk.used_percent}% disk; runs under the {BUILD_LOCK} lock"
+        ),
+    )
+
+
 def _build_cache_actions(
-    registry: FleetRegistry, target: Target, *, scheduled: bool
+    registry: FleetRegistry,
+    target: Target,
+    runner: Runner,
+    *,
+    scheduled: bool,
+    disk=None,
+    enforce_cap: bool = False,
 ) -> list[ReclaimAction]:
     r = registry.retention
     docker = target.docker()
@@ -348,27 +474,13 @@ def _build_cache_actions(
         )
     )
     actions.append(
-        _action(
-            ReclaimSource.DOCKER_BUILD_CACHE,
-            [
-                *docker,
-                "buildx",
-                "prune",
-                "--builder",
-                target.builder(),
-                "--force",
-                "--filter",
-                BUILD_CACHE_KEEP_TYPE,
-                "--max-used-space",
-                f"{r.build_cache_max_used_gb}gb",
-            ],
-            note=(
-                "size cap runs only on an interactive `host:reclaim --apply`; scheduled runs keep "
-                "the age bound only (owner decision, 2026-12-01)"
-                if scheduled
-                else "size cap; least recently used first, may take records younger than the age bound; cache mounts are kept"
-            ),
-            skip=scheduled,
+        _cap_action(
+            registry,
+            target,
+            runner,
+            scheduled=scheduled,
+            disk=disk,
+            enforce_cap=enforce_cap,
         )
     )
     return actions
@@ -423,6 +535,8 @@ def plan(
     *,
     include_volumes: bool = False,
     scheduled: bool = False,
+    disk=None,
+    enforce_cap: bool = False,
 ) -> list[ReclaimAction]:
     """Actions for the local target.
 
@@ -477,7 +591,16 @@ def plan(
                     skip=True,
                 )
             )
-        actions.extend(_build_cache_actions(registry, target, scheduled=scheduled))
+        actions.extend(
+            _build_cache_actions(
+                registry,
+                target,
+                runner,
+                scheduled=scheduled,
+                disk=disk,
+                enforce_cap=enforce_cap,
+            )
+        )
     elif expects_docker(registry, target.host):
         raise RuntimeError(
             f"docker is not reachable on {target.host.value}, which the registry declares Docker workloads for"
@@ -673,17 +796,33 @@ def _measure(free: Callable[[], int | None] | None) -> int | None:
         return None
 
 
+def _is_cap(action: ReclaimAction) -> bool:
+    return (
+        action.source is ReclaimSource.DOCKER_BUILD_CACHE
+        and "--max-used-space" in action.argv
+    )
+
+
+def _cap_lock_fd() -> int | None:
+    """Non-blocking fd on the `docker-build` lock, or None while a build holds it."""
+    fd = flock_exec.acquire(BUILD_LOCK, 0)
+    return None if fd < 0 else fd
+
+
 def apply_actions(
     actions: Sequence[ReclaimAction],
     runner: Runner,
     now: datetime | None = None,
     *,
     free: Callable[[], int | None] | None = None,
+    build_lock: Callable[[], int | None] | None = None,
 ) -> list[ReclaimAction]:
     """Run every planned action in order; a failure is recorded and the rest still run.
 
     *free* returns the data volume's free bytes; when given, each action that runs records the change
-    across it as `freed_bytes`.
+    across it as `freed_bytes`. The size-cap action runs only while it can take the `docker-build`
+    lock (*build_lock* returns the fd, or None when a build holds it): a busy lock skips it, it is
+    never a failure, and the next run retries.
     """
     now = now or datetime.now(UTC)
     done: list[ReclaimAction] = []
@@ -693,9 +832,26 @@ def apply_actions(
         if action.status is not ReclaimStatus.PLANNED:
             done.append(action)
             continue
-        before = _measure(free)
-        rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
-        after = _measure(free)
+        lock_fd = None
+        if _is_cap(action):
+            lock_fd = (build_lock or _cap_lock_fd)()
+            if lock_fd is None:
+                done.append(
+                    action.model_copy(
+                        update={
+                            "status": ReclaimStatus.SKIPPED,
+                            "note": f"{BUILD_LOCK} lock is busy (a build is running); the cap prune is retried on the next run",
+                        }
+                    )
+                )
+                continue
+        try:
+            before = _measure(free)
+            rc, out, err = runner(action.argv, APPLY_TIMEOUT_S)
+            after = _measure(free)
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
         freed = after - before if before is not None and after is not None else None
         if rc == 0:
             done.append(
