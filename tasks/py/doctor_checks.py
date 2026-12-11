@@ -2239,7 +2239,14 @@ def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
         if key in mapping:
             raise _StrictFrontmatterError(f"line {number}: duplicate key {key!r}")
         in_permissions = key == "permissions"
-        mapping[key] = [] if in_permissions else _strict_scalar(value)
+        if in_permissions:
+            if value.strip():
+                raise _StrictFrontmatterError(
+                    f"line {number}: inline permissions value is unsupported"
+                )
+            mapping[key] = []
+        else:
+            mapping[key] = _strict_scalar(value)
     return mapping
 
 

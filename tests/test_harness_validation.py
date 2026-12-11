@@ -1161,3 +1161,17 @@ def test_savant_agent_strict_fallback_rejects_nested_mapping(
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
     assert len(errors) == 1
     assert "strict fallback" in errors[0]
+
+
+def test_savant_agent_strict_fallback_rejects_inline_permissions(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # An inline permissions value followed by list items is not valid YAML; the
+    # fallback must reject it instead of dropping the inline value.
+    agent = _SAVANT_AGENT.replace(
+        "permissions:\n",
+        'permissions: [{ action: "edit", resource: "*", effect: "deny" }]\n',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
+    assert len(errors) == 1
+    assert "strict fallback" in errors[0]
