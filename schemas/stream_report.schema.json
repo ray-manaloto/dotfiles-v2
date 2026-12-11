@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/stream_report.schema.json",
+  "title": "StreamReport",
+  "description": "Output of tasks/py/stream_report.py (`mise run stream:report --json`): per-stage land metrics over a trailing window, validated against this schema before printing.",
+  "$ref": "#/$defs/StreamReport",
+  "$defs": {
+    "StreamReportWindow": {
+      "type": "object",
+      "description": "The trailing analysis window: --days whole days ending at report time.",
+      "additionalProperties": false,
+      "required": ["days", "start_ts", "end_ts", "start_unix_ns", "end_unix_ns"],
+      "properties": {
+        "days": { "type": "integer", "minimum": 1 },
+        "start_ts": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "end_ts": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "start_unix_ns": { "type": "integer", "minimum": 0 },
+        "end_unix_ns": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "StreamStageReport": {
+      "type": "object",
+      "description": "One stage's queueing metrics. rho/wait/service/WIP are null when coverage is below 90% (see coverage_ok and the report notes) or when no samples exist.",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "starts",
+        "ends",
+        "paired",
+        "open",
+        "orphan_ends",
+        "skewed",
+        "overlaps",
+        "rho",
+        "wait_p50_s",
+        "wait_p95_s",
+        "service_p50_s",
+        "service_p95_s",
+        "wip_mean",
+        "coverage",
+        "coverage_ok",
+        "aggregate_wait_s"
+      ],
+      "properties": {
+        "stage": { "type": "string", "minLength": 1 },
+        "starts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Stage starts in the window, including members of skewed pairs."
+        },
+        "ends": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Stage ends in the window that closed a start or were orphaned."
+        },
+        "paired": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Valid start/end pairs (non-negative duration) used for service stats."
+        },
+        "open": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Starts with no matching end in the window (in flight or interrupted)."
+        },
+        "orphan_ends": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Ends with no earlier open start for their subject."
+        },
+        "skewed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Events or pairs excluded for clock skew: future timestamps and negative durations."
+        },
+        "overlaps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pairs whose start precedes the previous pair's end (concurrent service); their wait is 0."
+        },
+        "rho": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "Utilisation: total service time / window seconds. Above 1.0 means overlapping (parallel) service."
+        },
+        "wait_p50_s": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "Median inter-service gap in seconds: max(0, start - previous stage end); first pair excluded."
+        },
+        "wait_p95_s": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "95th percentile of the same wait samples."
+        },
+        "service_p50_s": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "Median paired service duration (end - start) in seconds."
+        },
+        "service_p95_s": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "95th percentile paired service duration in seconds."
+        },
+        "wip_mean": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "Time-weighted mean in-flight items (Little's law L = lambda*W), open starts held to the window end."
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "paired / (paired + open + orphan_ends + skewed-pair operations observed)."
+        },
+        "coverage_ok": {
+          "type": "boolean",
+          "description": "True when coverage >= 0.90 and metrics are reportable."
+        },
+        "aggregate_wait_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Sum of wait samples; the bottleneck-attribution key."
+        }
+      }
+    },
+    "StreamBottleneckEntry": {
+      "type": "object",
+      "description": "One stage in the top-3 aggregate-wait attribution.",
+      "additionalProperties": false,
+      "required": ["stage", "aggregate_wait_s"],
+      "properties": {
+        "stage": { "type": "string", "minLength": 1 },
+        "aggregate_wait_s": { "type": "number", "minimum": 0 }
+      }
+    },
+    "StreamReportAnomalies": {
+      "type": "object",
+      "description": "Log-integrity counters gathered while reading: nothing here enters the metrics.",
+      "additionalProperties": false,
+      "required": [
+        "files_read",
+        "events_read",
+        "invalid_lines",
+        "invalid_events",
+        "out_of_order",
+        "seq_gaps",
+        "future_events",
+        "negative_durations",
+        "duration_mismatches"
+      ],
+      "properties": {
+        "files_read": { "type": "integer", "minimum": 0 },
+        "events_read": { "type": "integer", "minimum": 0 },
+        "invalid_lines": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Lines that are not JSON objects."
+        },
+        "invalid_events": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "JSON objects the event schema rejects."
+        },
+        "out_of_order": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Adjacent (by seq, per file) events whose ts decreases."
+        },
+        "seq_gaps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Missing seq numbers within a file's observed range."
+        },
+        "future_events": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Events timestamped after the window end (clock skew); excluded from pairing."
+        },
+        "negative_durations": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Pairs whose end precedes their start; excluded from service stats."
+        },
+        "duration_mismatches": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Paired ends whose duration_s disagrees with the ts delta by more than 1s."
+        }
+      }
+    },
+    "StreamReport": {
+      "type": "object",
+      "description": "Full stream:report output. Timestamps are the recorder's local clock; for land operations GitHub's timestamps remain authoritative (see docs/stream-metrics.md).",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "generated_at",
+        "window",
+        "stages",
+        "bottleneck",
+        "anomalies",
+        "notes"
+      ],
+      "properties": {
+        "schema_version": { "const": 1 },
+        "generated_at": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "window": { "$ref": "#/$defs/StreamReportWindow" },
+        "stages": { "type": "array", "items": { "$ref": "#/$defs/StreamStageReport" } },
+        "bottleneck": { "type": "array", "items": { "$ref": "#/$defs/StreamBottleneckEntry" } },
+        "anomalies": { "$ref": "#/$defs/StreamReportAnomalies" },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

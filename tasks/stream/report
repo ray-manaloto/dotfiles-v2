@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Report land-stage stream metrics (rho, p50/p95 wait and service, WIP, coverage) from the event logs"
+#USAGE flag "--days <count>" default="14" help="Trailing window in whole days"
+#USAGE flag "--state-dir <dir>" help="State root override (default: XDG_STATE_HOME or ~/.local/state); tests use a scratch dir"
+#USAGE flag "--json" help="Print the schema-validated report as JSON instead of tables"
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+python_bin="python3"
+if [[ -x ${root}/.venv/bin/python ]]; then
+	python_bin="${root}/.venv/bin/python"
+elif common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null)" && [[ -n ${common_dir} ]]; then
+	if [[ ${common_dir} != /* ]]; then common_dir="${root}/${common_dir}"; fi
+	if [[ -x ${common_dir}/../.venv/bin/python ]]; then
+		python_bin="${common_dir}/../.venv/bin/python"
+	fi
+fi
+args=(--days "${usage_days:-14}")
+if [[ -n ${usage_state_dir:-} ]]; then args+=(--state-dir "${usage_state_dir}"); fi
+if [[ ${usage_json:-false} == "true" ]]; then args+=(--json); fi
+exec "${python_bin}" -I -B "${root}/tasks/py/stream_report.py" "${args[@]}"

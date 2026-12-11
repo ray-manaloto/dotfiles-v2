@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -287,6 +288,65 @@ def mark_shipped_argv(proposal_id: str, merge_sha: str, pr: int) -> list:
         "--notes",
         f"shipped by PR #{pr} (pr:finish)",
     ]
+
+
+# ---------------------------------------------------------------- stream metrics (advisory)
+
+_STREAM_RECORD = None
+
+
+def _load_stream_record():
+    """Load the sibling `stream_record.py` by path; this script runs isolated (`-I`).
+
+    The module is loaded (and cached) before `pr:land` removes the worktree, so the
+    matching `land.end` emission afterwards still resolves the same append function.
+    """
+    global _STREAM_RECORD
+    if _STREAM_RECORD is not None:
+        return _STREAM_RECORD
+    path = Path(__file__).resolve().with_name("stream_record.py")
+    spec = importlib.util.spec_from_file_location("stream_record", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load stream recorder {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _STREAM_RECORD = module
+    return module
+
+
+def emit_stream_event(
+    event: str,
+    pr: int,
+    sha: str,
+    *,
+    duration_s: float | None = None,
+    dry_run: bool = False,
+) -> bool:
+    """Record one land boundary through `stream_record.append_event`; warn only.
+
+    Metrics are advisory: any failure (missing module, unwritable log, schema drift)
+    is reported and swallowed so it can never fail or delay the land itself. A failed
+    or interrupted land leaves its `land.start` unpaired on purpose — the report
+    counts it as open. In dry-run nothing is written.
+    """
+    if dry_run:
+        say(f"would record stream event {event} for PR #{pr} (dry-run)")
+        return True
+    try:
+        _load_stream_record().append_event(
+            event,
+            stage="land",
+            subject={"pr": pr, "sha": sha},
+            source="task",
+            duration_s=duration_s,
+        )
+    except Exception as exc:  # a metrics failure must never fail the land
+        say(
+            f"WARNING: stream metrics emission failed for {event} "
+            f"(continuing): {type(exc).__name__}: {exc}"
+        )
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- repo, PR and local preflight
@@ -1101,6 +1161,11 @@ def finish(args) -> int:
         say("running: " + label if label else "running: " + " ".join(argv[:5]))
         return run(argv, cwd=cwd)
 
+    # Stream metrics: the land interval covers the merge + learn + pr:land section.
+    # Emitted before the merge block so an already-merged retry records it too; a
+    # failure inside raises before land.end, leaving an honest open start.
+    land_started_at = time.monotonic()
+    emit_stream_event("land.start", args.pr, args.sha, dry_run=args.dry_run)
     if not merged:
         if args.base != "main":
             # REST exposes native stack membership and the current target in one read.
@@ -1212,9 +1277,23 @@ def finish(args) -> int:
                 label=f"learn:mark {pid} shipped",
             )
     if args.base != "main":
+        emit_stream_event(
+            "land.end",
+            args.pr,
+            args.sha,
+            duration_s=time.monotonic() - land_started_at,
+            dry_run=args.dry_run,
+        )
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
     step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+    emit_stream_event(
+        "land.end",
+        args.pr,
+        args.sha,
+        duration_s=time.monotonic() - land_started_at,
+        dry_run=args.dry_run,
+    )
 
     # The worktree is gone after a real land; read everything from the main checkout.
     if args.dry_run:
