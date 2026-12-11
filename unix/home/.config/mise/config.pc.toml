@@ -4,6 +4,37 @@
 upgrade.auto_prune = true
 upgrade.prune_after = "24h"
 
+# Owner ruling 2026-12-11: webclaw is for environments that need the dotfiles-v2
+# toolchain (guests/containers, macOS host/VM), never the pc host. Array settings
+# override instead of merging, so this repeats the global disable_tools list from
+# config.toml and adds webclaw; keep it in step when that list changes.
+disable_tools = [
+  "agy",
+  "antigravity-cli",
+  "aqua:anomalyco/opencode",
+  "aqua:anthropics/claude-code",
+  "aqua:jdx/mise",
+  "aqua:openai/codex",
+  "aqua:sst/opencode",
+  "claude",
+  "claude-code",
+  "codex",
+  "github:anomalyco/opencode",
+  "github:anthropics/claude-code",
+  "github:jdx/mise",
+  "github:openai/codex",
+  "github:sst/opencode",
+  "mise",
+  "npm:@anthropic-ai/claude-code",
+  "npm:@openai/codex",
+  "npm:@opencode-ai/cli",
+  "npm:@opencode/cli",
+  "npm:antigravity-cli",
+  "npm:opencode-ai",
+  "opencode",
+  "cargo:https://github.com/0xMassi/webclaw",
+]
+
 # Declared so `mise prune` and upgrade.auto_prune keep it while the hub service is stopped (#117).
 # the pc-hub repo's hub:up runs the ollama-hub unit from this version's install path; keep the two in step.
 [tools]
