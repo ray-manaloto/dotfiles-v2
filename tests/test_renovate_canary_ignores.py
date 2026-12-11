@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from tasks_py_loader import load_module
 
@@ -73,3 +75,28 @@ def test_renovate_ignore_paths_accepts_a_quoted_key() -> None:
 def test_renovate_ignore_paths_handles_a_bracket_in_a_string() -> None:
     text = '{\n  ignorePaths: ["a]b/**"],\n  other: ["x"],\n}\n'
     assert doctor._renovate_ignore_paths(text) == ["a]b/**"]
+
+
+def _canary_repo(tmp_path: Path, text: str, canary_files: list[str]) -> Path:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/renovate.json5").write_text(text, encoding="utf-8")
+    for rel in canary_files:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    return tmp_path
+
+
+def test_check_errors_when_a_canary_has_no_tree_files(tmp_path: Path) -> None:
+    root = _canary_repo(
+        tmp_path, '{ ignorePaths: ["tests/fixtures/doctor-canaries/**"] }', []
+    )
+    (root / "tests/fixtures/doctor-canaries/empty").mkdir(parents=True)
+    assert doctor.check_renovate_canary_ignores(root) == [
+        "renovate-canary-ignores: tests/fixtures/doctor-canaries/empty/tree has no files"
+    ]
+
+
+def test_renovate_ignore_paths_needs_an_identifier_boundary() -> None:
+    # `fooignorePaths` is a different key; Renovate does not read it.
+    assert doctor._renovate_ignore_paths('{ fooignorePaths: ["x/**"] }') is None

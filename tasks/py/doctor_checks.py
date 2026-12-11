@@ -4226,7 +4226,11 @@ def _renovate_ignore_paths(text: str) -> list[str] | None:
             depth += 1
         elif ch in "}]":
             depth -= 1
-        elif depth == 1 and code.startswith("ignorePaths", i):
+        elif (
+            depth == 1
+            and code.startswith("ignorePaths", i)
+            and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_-"))
+        ):
             match = bare_key.match(code, i)
             if match is not None:
                 starts.append(match.end())
@@ -4312,6 +4316,12 @@ def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
         return [f"{label}: .github/renovate.json5 has no ignorePaths"]
     errors: list[str] = []
     for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
+        if not any(p.is_file() for p in (tree / "tree").rglob("*")):
+            # A missing or misnamed tree/ would otherwise pass silently.
+            errors.append(
+                f"{label}: tests/fixtures/doctor-canaries/{tree.name}/tree has no files"
+            )
+            continue
         # Every committed file must be ignored, not one representative sample: a pattern like
         # .../canary/**/*.yml would otherwise leave the tree's non-YAML files managed.
         for path in sorted(p for p in (tree / "tree").rglob("*") if p.is_file()):

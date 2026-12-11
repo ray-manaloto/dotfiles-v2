@@ -172,8 +172,9 @@ jobs:
       - name: Run hk check suite
         # private-paths scans for the machine's own $HOME and $USER paths.
         # On the runner those patterns describe the runner account.
-        # GITHUB_TOKEN authenticates the pinact and renovate-config-validator steps
-        # (anonymous calls share 60 requests/hour on a hosted runner IP).
+        # GITHUB_TOKEN is exported to the whole hk suite (steps share this run's env):
+        # pinact and renovate-config-validator use it, and anonymous calls share
+        # 60 requests/hour on a hosted runner IP.
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
