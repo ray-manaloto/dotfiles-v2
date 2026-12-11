@@ -102,6 +102,32 @@ Never approve all items on the Dependency Dashboard. Use `deps:bulk` to make a
 single reviewed batch, and keep dashboard approval for the specific held items
 that require owner review.
 
+### When Renovate stays red
+
+Renovate stays first (owner, Dec 6). Fall back to one `deps:bulk` batch when
+updates are stuck behind a red Renovate PR, rather than fixing or rebasing the
+PRs one by one:
+
+1. **Trigger:** a Renovate PR from an overnight batch is still red more than a
+   day after it opened, or the same updates keep failing across two overnight
+   batches. A single flaky check that passes on rerun is not a trigger.
+2. **Find the breaker.** Name the package (or group) whose change turns CI red
+   and the cause. Fix the cause in Renovate's config when it is a config gap
+   (for example a `v` prefix rule missing for a packslip tool), so the next
+   batch doesn't repeat it.
+3. **Plan the batch.** Run `mise run deps:bulk -- --exclude <breaker>` (a dry
+   run by default) and read the plan. Leave majors and held packages out
+   unless the owner names them.
+4. **Apply once.** `mise run deps:bulk -- --apply --exclude <breaker>` makes one
+   worktree for everything else, shipped as one PR through `pr:ship`. Close the
+   Renovate PRs that batch supersedes once it merges; Renovate reopens anything
+   still outstanding on its next run.
+5. **Keep the breaker visible.** It stays a Renovate PR (or a held item) with a
+   short note on what blocks it, so it isn't lost.
+
+If `deps:bulk --apply` itself fails, stop and report the failure; don't start a
+second batch on top of a `pending-commit` worktree (see above).
+
 ## Known behaviours
 
 - The overnight schedule applies to branch updates. `minimumReleaseAge` is the settling guard. Merging is not time-limited
