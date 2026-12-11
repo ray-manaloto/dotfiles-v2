@@ -269,23 +269,15 @@ def prepare(
         pw.parent.mkdir(parents=True, exist_ok=True)
         pw.write_text("fixture" + "-password\n")
     # Deliberately not the host PATH: the real pitchfork (and its live global
-    # config) must never leak into these tests. Only the stubs plus the dirs of
-    # the interpreters the task needs (python3 for flock_exec, jq) and the
-    # system tools.
-    needed = {Path(sys.executable).parent}
+    # config) must never leak into these tests. Only the stubs plus the tools
+    # the task needs are reachable, and each needed tool is linked individually
+    # into bin_dir: adding its whole directory could expose a real pitchfork
+    # that shares it (e.g. /opt/homebrew/bin on macOS).
+    (bin_dir / "python3").symlink_to(sys.executable)
     jq = shutil.which("jq")
     if jq:
-        needed.add(Path(jq).parent)
-    path = os.pathsep.join(
-        [
-            str(bin_dir),
-            *(str(p) for p in needed),
-            "/usr/bin",
-            "/bin",
-            "/usr/sbin",
-            "/sbin",
-        ]
-    )
+        (bin_dir / "jq").symlink_to(jq)
+    path = os.pathsep.join([str(bin_dir), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
     monkeypatch.setenv("PATH", path)
     monkeypatch.setenv("CALLS", str(calls))
     monkeypatch.setenv("FIXTURE", str(fixture))
@@ -397,6 +389,19 @@ def run_task(
         timeout=timeout,
         input=input,
     )
+
+
+def assert_gone(pid: int, timeout: float = 5.0) -> None:
+    """The process is gone within timeout (a killed child can linger as a zombie
+    until its reparented reap; a surviving process still fails)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"pid {pid} still exists after {timeout}s")
 
 
 def hold_lock(home: Path, tmp_path: Path) -> tuple[subprocess.Popen, Path]:
@@ -1173,8 +1178,7 @@ def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeyp
             proc.kill()
             proc.wait(timeout=5)
     assert proc.returncode == 130, err
-    with pytest.raises(ProcessLookupError):
-        os.kill(stub_pid, 0)
+    assert_gone(stub_pid)
     assert not ledger_path(home).exists()
 
 
