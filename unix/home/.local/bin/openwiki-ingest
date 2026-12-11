@@ -1,0 +1,7 @@
+#!/bin/sh
+# OpenWiki ingestion wrapper (dotfiles-v2), run by dev.mise.openwiki-ingestion.
+# Resolve openwiki and node through mise instead of the node path `openwiki setup`
+# bakes into its plist (it breaks on every upgrade). launchd keeps the job's demo
+# WorkingDirectory, so that project's mise.toml supplies OPENWIKI_PROVIDER/MODEL_ID.
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+exec mise exec -- openwiki ingest all --scheduled --print

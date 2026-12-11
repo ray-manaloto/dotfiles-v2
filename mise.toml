@@ -8,6 +8,10 @@ min_version = "2026.12.6"
 
 [env]
 PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "6" }
+# Per-project only, never global config.toml: UV_PYTHON outranks a project's .python-version
+# (uv changelog 0.6.0), so a global value would override ty's 3.13 and hermes' 3.14 pins.
+# Trial = this repo first; global preference/downloads disable waits for the trial.
+UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
 
 [vars]
 private_home = "{{ env.HOME }}"
