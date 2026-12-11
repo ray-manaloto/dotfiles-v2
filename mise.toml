@@ -131,6 +131,13 @@ run = "python3 -I -B tasks/py/dcg_repro.py"
 description = "Validate docs/decisions/decisions-log.md and owner-directives.md (unique D-ids, required fields, valid amends and supersedes)"
 run = "python3 -I -B tasks/py/decisions_log_check.py"
 
+# The one repo validity gate (Ray, 2026-12-07: same gate everywhere). CI, pr:ship-gates and deps:bulk run these
+# two commands in this order; tests/test_validate_gate.py keeps them in step. The scope goes on the doctor command
+# only: inherited by hk's pytest step it flips host-scope tests (#332, tests/conftest.py).
+[tasks.validate]
+description = "Repo validity gate: hk check --all, then mise doctor project with live-host checks skipped"
+run = ["hk check --all", "DOTFILES_DOCTOR_SCOPE=repo mise doctor project"]
+
 [doctor.checks.agent-send]
 description = "Herdr file-reference delivery accepts agent tabs and refuses shell tabs"
 timeout = "30s"
