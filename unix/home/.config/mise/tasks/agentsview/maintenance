@@ -44,8 +44,13 @@ prune_mirrors() {
 		if [[ ${apply} != "true" ]]; then
 			echo "mirrors: would move ${dir%/} to the Trash"
 		elif command -v gio >/dev/null 2>&1; then
-			gio trash "${dir%/}"
-			echo "mirrors: moved ${dir%/} to the Trash"
+			# The caller uses `prune_mirrors || ...`, which suspends errexit here.
+			if gio trash "${dir%/}"; then
+				echo "mirrors: moved ${dir%/} to the Trash"
+			else
+				echo "mirrors: could not move ${dir%/} to the Trash" >&2
+				rc=1
+			fi
 		else
 			# Soft delete only: never fall back to an unlink.
 			echo "mirrors: gio is unavailable, so ${dir%/} was not deleted" >&2

@@ -371,3 +371,20 @@ def test_maintenance_trashes_a_mirror_whose_name_has_a_newline(tmp_path: Path) -
     assert proc.returncode == 0, proc.stderr
     recorded = Path(env["FAKE_LOG"] + ".gio").read_bytes().split(b"\0")
     assert str(mirror).encode() in recorded, recorded
+
+
+def test_maintenance_reports_a_failed_gio_trash(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac-dead"
+    mirror.mkdir(parents=True)
+    old = mirror / "sessions.db"
+    old.write_text("x", encoding="utf-8")
+    stale = 40 * 24 * 3600
+    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
+    fake_gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
+    fake_gio.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    fake_gio.chmod(0o755)
+    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    assert proc.returncode == 1
+    assert "could not move" in proc.stderr
+    assert "moved" not in proc.stdout
