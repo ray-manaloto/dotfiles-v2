@@ -27,9 +27,7 @@ def _fake_mise(tmp_path: Path) -> Path:
     fake.write_text(
         "#!/usr/bin/env bash\n"
         '{ for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"\n'
-        "for word in ${FAKE_FAIL:-}; do\n"
-        '  [[ "$*" == *"${word}"* ]] && exit 3\n'
-        "done\n"
+        '[[ -z ${FAKE_FAIL:-} || "$*" != *"${FAKE_FAIL}"* ]] || exit 3\n'
         'if [[ "$*" == *"env:smoke"* ]]; then\n'
         '  if [[ -n ${FAKE_SMOKE_OUT:-} ]]; then printf "%b" "${FAKE_SMOKE_OUT}"; else printf "  [OK] claude\\n  [OK] codex\\n  [OK] agy\\n  [OK] opencode\\n  [OK] zcode\\n"; fi\n'
         '  exit "${FAKE_SMOKE_RC:-0}"\n'
@@ -50,9 +48,7 @@ def _fake_docker(tmp_path: Path) -> Path:
         "#!/usr/bin/env bash\n"
         '{ printf "DOCKER_HOST=%s" "${DOCKER_HOST:-}"; for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; printf "%s\\n" "$*"; } >>"${FAKE_DOCKER_LOG:?}"\n'
         '[[ "$*" == *"container inspect"* ]] && { if [[ ${FAKE_RUNNING:-true} == false ]]; then echo false; else echo true; fi; exit 0; }\n'
-        "for word in ${FAKE_FAIL:-}; do\n"
-        '  [[ "$*" == *"${word}"* ]] && exit 3\n'
-        "done\n"
+        '[[ -z ${FAKE_FAIL:-} || "$*" != *"${FAKE_FAIL}"* ]] || exit 3\n'
         '[[ "$*" == *"codex login --device-auth"* ]] && { if [[ ${FAKE_CHUNKED:-0} == 1 ]]; then printf "open https://chatgpt.com/device"; sleep "${FAKE_SLEEP:-2}"; printf "\\ncode ABCD-EFGH\\n"; elif [[ -n ${FAKE_SLEEP:-} ]]; then sleep "${FAKE_SLEEP}"; echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; else echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; fi; exit 0; }\n'
         '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
