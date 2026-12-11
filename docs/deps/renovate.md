@@ -110,17 +110,20 @@ that require owner review.
   deliberately disables `:ignoreModulesAndTests`, and `ignorePaths` does not merge upstream, so this
   list is the repo's whole ignore policy; the `renovate-canary-ignores` doctor check fails when a
   canary falls outside it.
-- `gha-runner.Dockerfile`'s FROM ARGs (`RUNNER_VERSION`, `MISE_VERSION`) are owned by the regex
-  managers, which move version and digest together (the Scrutiny manager's pattern); the built-in
-  dockerfile manager is disabled for that file so a regex bump cannot leave a stale digest behind.
-  `SCCACHE_VERSION` and `UV_VERSION` stay version-only (mise `install-into`, no image digest).
+- `gha-runner.Dockerfile` FROM ARGs have one owner each: `RUNNER_VERSION` is the regex manager
+  (docker datasource `ghcr.io/actions/actions-runner`; its optional digest group is skipped by
+  `deps:bulk` when absent), and the dockerfile manager's dep for that image is disabled; `MISE_VERSION`
+  stays with the built-in dockerfile manager, whose `jdxcode/mise` package name keeps it in the
+  preset's mise group. `SCCACHE_VERSION` and `UV_VERSION` stay version-only regex (mise
+  `install-into`, no image digest).
 - `ryl`'s comments rule runs with `min-spaces-from-content = 1`: Renovate writes exactly one space
   before the version comment when it creates a new pin (renovatebot/renovate#14093; existing spacing
   is preserved), and this is what konflux-ci, giantswarm, benbalter and luminartech relax instead of
   post-processing every Renovate branch. A missing starting space is still flagged.
-- `renovate-config-validator --strict --no-global` runs in `hk check` (the CI `check --all`) on
-  `.github/renovate.json5` changes; it resolves the shared preset from GitHub, so it is not a
-  pre-push step.
+- `renovate-config-validator --strict --no-global` runs in `hk check` for `.github/renovate.json5`. It
+  resolves the shared preset from GitHub (the CI hk step passes `GITHUB_TOKEN`, which also serves
+  the pinact step), and because CI runs `hk check --all` it runs on every CI run, not only when the
+  config changes; it is excluded from pre-push.
 - The overnight schedule applies to branch updates. `minimumReleaseAge` is the settling guard. Merging is not time-limited
   (`automergeSchedule` defaults to any time).
 - The `hk-config` commit pins in `hk.pkl` follow `main` of

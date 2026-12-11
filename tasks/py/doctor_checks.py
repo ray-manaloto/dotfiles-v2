@@ -4201,6 +4201,27 @@ def _renovate_ignore_paths(text: str) -> list[str] | None:
     return re.findall(r"""["']([^"']+)["']""", code[match.end() : end])
 
 
+def _renovate_glob_match(path: str, pattern: str) -> bool:
+    """Match a repo-relative path against a Renovate (minimatch) glob.
+
+    `*` matches within one path segment only; `**` matches zero or more whole segments.
+    """
+    segments = path.split("/")
+    parts = pattern.split("/")
+
+    def match(pi: int, si: int) -> bool:
+        while pi < len(parts):
+            if parts[pi] == "**":
+                return any(match(pi + 1, k) for k in range(si, len(segments) + 1))
+            if si >= len(segments) or not fnmatch.fnmatchcase(segments[si], parts[pi]):
+                return False
+            pi += 1
+            si += 1
+        return si == len(segments)
+
+    return match(0, 0)
+
+
 def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
     """Renovate never manages a doctor canary.
 
@@ -4223,7 +4244,7 @@ def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
     errors: list[str] = []
     for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
         sample = f"tests/fixtures/doctor-canaries/{tree.name}/tree/example.yml"
-        if not any(fnmatch.fnmatchcase(sample, pattern) for pattern in patterns):
+        if not any(_renovate_glob_match(sample, pattern) for pattern in patterns):
             errors.append(
                 f"{label}: tests/fixtures/doctor-canaries/{tree.name} is not covered by ignorePaths"
                 f" ({', '.join(patterns) or 'empty'})"

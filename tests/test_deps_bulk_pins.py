@@ -857,3 +857,22 @@ def test_apply_rewrites_only_matching_scopes_and_preserves_other_pins(
     )
     assert unrelated.read_text() == 'PACKSLIP_VER="v1.2.3"\n'
     assert keep.read_text() == 'PACKSLIP_VER="v9.9.9"\n'
+
+
+def test_replacements_skip_optional_group_that_did_not_match() -> None:
+    match = pins.pattern(
+        r"ARG TOOL=(?<currentValue>\d+\.\d+\.\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+    ).search("ARG TOOL=1.2.3")
+    assert match is not None
+    site = {
+        "match": match,
+        "name": "tool",
+        "repo": "ghcr.io/example/tool",
+        "location": "Dockerfile",
+        "kind": "docker",
+    }
+    # A non-participating optional group has span (-1, -1): no phantom digest edit, and no
+    # splice at the end of the file when the row is applied.
+    assert list(pins.replacements(site, "1.2.4", {})) == [
+        (*match.span("currentValue"), "1.2.4")
+    ]
