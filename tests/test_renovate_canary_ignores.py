@@ -51,3 +51,19 @@ def test_renovate_ignores_matches_plain_substring_like_renovate() -> None:
 
 def test_renovate_ignore_paths_none_when_absent() -> None:
     assert doctor._renovate_ignore_paths("{ extends: [] }") is None
+
+
+def test_renovate_ignore_paths_reads_only_the_top_level_key() -> None:
+    text = '{\n  ignorePaths: ["vendor/**"],\n  packageRules: [{ ignorePaths: ["nested/**"] }],\n}\n'
+    assert doctor._renovate_ignore_paths(text) == ["vendor/**"]
+
+
+def test_renovate_ignore_paths_keeps_the_last_duplicate() -> None:
+    # JSON5 keeps the last duplicate key, so the check must read that one.
+    text = '{\n  ignorePaths: ["first/**"],\n  ignorePaths: ["last/**"],\n}\n'
+    assert doctor._renovate_ignore_paths(text) == ["last/**"]
+
+
+def test_renovate_ignore_paths_handles_a_bracket_in_a_string() -> None:
+    text = '{\n  ignorePaths: ["a]b/**"],\n  other: ["x"],\n}\n'
+    assert doctor._renovate_ignore_paths(text) == ["a]b/**"]

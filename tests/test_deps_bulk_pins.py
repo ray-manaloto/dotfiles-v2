@@ -872,7 +872,8 @@ def test_replacements_skip_optional_group_that_did_not_match() -> None:
         "kind": "docker",
     }
     # A non-participating optional group has span (-1, -1): no phantom digest edit, and no
-    # splice at the end of the file when the row is applied.
-    assert list(pins.replacements(site, "1.2.4", {})) == [
+    # splice at the end of the file when the row is applied. The digest metadata is present,
+    # so only the span guard can keep the digest edit out.
+    assert list(pins.replacements(site, "1.2.4", {"digest": DIGEST})) == [
         (*match.span("currentValue"), "1.2.4")
     ]

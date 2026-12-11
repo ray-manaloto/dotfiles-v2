@@ -31,9 +31,13 @@
   // Never manage a doctor canary: each tree under tests/fixtures/doctor-canaries/ is a known-bad repo
   // that the canary runner feeds to a check (hk step check-canaries), so a bot bump would rewrite the
   // very fact the canary asserts. The shared preset deliberately disables :ignoreModulesAndTests, and
-  // ignorePaths does not merge upstream, so this list is the repo's whole ignore policy; doctor check
-  // renovate-canary-ignores fails if a canary tree falls outside it.
-  ignorePaths: ["tests/fixtures/doctor-canaries/**"],
+  // ignorePaths does not merge upstream, so this list replaces both the preset's and Renovate's own
+  // defaults (repeated here): doctor check renovate-canary-ignores fails if a canary tree falls outside it.
+  ignorePaths: [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "tests/fixtures/doctor-canaries/**",
+  ],
   customManagers: [
     {
       customType: "regex",

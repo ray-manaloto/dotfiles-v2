@@ -2152,10 +2152,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "9967ad203653da717651c026a972e3e9ac1eee2fd25dafca8c8065a1faba1be5"
+    "277493d7b112f472d9d56cef2177bba79063e9b40c4ee083512801012b6ee57c"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "1b10cd00a3f80a2cb371c778e750539db487ef720c56804358f398db1ff78efc"
+    "0250ab3fa4983acbfd266299fc10d8a99b2ee15c34a25a20fbb00ca4fb2a022e"
 )
 
 
@@ -4190,15 +4190,67 @@ def _json5_without_comments(text: str) -> str:
 
 
 def _renovate_ignore_paths(text: str) -> list[str] | None:
-    """The strings of renovate.json5's ignorePaths array, or None when the key is absent."""
+    """The strings of renovate.json5's top-level ignorePaths array, or None when absent.
+
+    Renovate honours only the repo-scoped key, and JSON5 keeps the last duplicate, so the last
+    depth-1 occurrence wins; a packageRule-scoped or commented key must not be read.
+    """
     code = _json5_without_comments(text)
-    match = re.search(r"\bignorePaths\s*:\s*\[", code)
-    if match is None:
+    key = re.compile(r"ignorePaths\s*:\s*\[")
+    depth = 0
+    in_str = False
+    esc = False
+    starts: list[int] = []
+    i = 0
+    while i < len(code):
+        ch = code[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif depth == 1 and code.startswith("ignorePaths", i):
+            match = key.match(code, i)
+            if match is not None:
+                starts.append(match.end())
+                depth += 1
+                i = match.end()
+                continue
+        i += 1
+    if not starts:
         return None
-    end = code.find("]", match.end())
-    if end < 0:
-        return None
-    return re.findall(r"""["']([^"']+)["']""", code[match.end() : end])
+    start = starts[-1]
+    depth = 1
+    in_str = False
+    esc = False
+    end = start
+    while end < len(code):
+        ch = code[end]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                break
+        end += 1
+    return re.findall(r"""["']([^"']+)["']""", code[start:end])
 
 
 def _renovate_glob_match(path: str, pattern: str) -> bool:
@@ -4251,12 +4303,15 @@ def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
         return [f"{label}: .github/renovate.json5 has no ignorePaths"]
     errors: list[str] = []
     for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
-        sample = f"tests/fixtures/doctor-canaries/{tree.name}/tree/example.yml"
-        if not _renovate_ignores(sample, patterns):
-            errors.append(
-                f"{label}: tests/fixtures/doctor-canaries/{tree.name} is not covered by ignorePaths"
-                f" ({', '.join(patterns) or 'empty'})"
-            )
+        # Every committed file must be ignored, not one representative sample: a pattern like
+        # .../canary/**/*.yml would otherwise leave the tree's non-YAML files managed.
+        for path in sorted(p for p in (tree / "tree").rglob("*") if p.is_file()):
+            rel = path.relative_to(repo_root).as_posix()
+            if not _renovate_ignores(rel, patterns):
+                errors.append(
+                    f"{label}: {rel} is not covered by ignorePaths"
+                    f" ({', '.join(patterns) or 'empty'})"
+                )
     return errors
 
 

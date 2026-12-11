@@ -29,3 +29,8 @@ unicode-line-breaks = "enable"
 # every Renovate branch; a missing starting space is still flagged.
 [lint.rules.comments]
 min-spaces-from-content = 1
+
+# The formatter must agree with the comments rule above: its default enforces exactly two
+# spaces, so a one-space Renovate pin would pass `ryl check` and fail `ryl format --check`.
+[format]
+comment-spacing = 1
