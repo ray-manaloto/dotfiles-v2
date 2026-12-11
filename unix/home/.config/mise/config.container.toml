@@ -338,13 +338,14 @@ group = "root"
 mode = "0644"
 
 # The cargo source build (webclaw) and rustc default to the linker names `cc`/`c++`,
-# but the sanctioned compiler set ships only versioned names (gcc-16/g++-16; never
-# apt:gcc/apt:g++, see config.container-cpp.toml). These wrappers provide the
-# unversioned names from gcc-16. Phase 1a writes them before the Phase 1b install.
+# but the sanctioned compiler set ships only versioned/explicit names (gcc-16/g++-16,
+# LLVM 23 clang/clang++; never apt:gcc/apt:g++, see config.container-cpp.toml). These
+# wrappers provide the unversioned names from LLVM 23, which owns the unversioned
+# compiler names in guests. Phase 1a writes them before the Phase 1b install.
 [bootstrap.files."/usr/local/bin/cc"]
 content = """
 #!/bin/sh
-exec /usr/bin/gcc-16 "$@"
+exec /usr/lib/llvm-23/bin/clang "$@"
 """
 group = "root"
 mode = "0755"
@@ -353,7 +354,7 @@ owner = "root"
 [bootstrap.files."/usr/local/bin/c++"]
 content = """
 #!/bin/sh
-exec /usr/bin/g++-16 "$@"
+exec /usr/lib/llvm-23/bin/clang++ "$@"
 """
 group = "root"
 mode = "0755"
