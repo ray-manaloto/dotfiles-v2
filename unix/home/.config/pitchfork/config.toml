@@ -63,6 +63,10 @@ if [ ! -s "$pw" ]; then
   tmp="$pw.$$"
   (umask 077; openssl rand -base64 32 >"$tmp" && mv -f "$tmp" "$pw") 2>/dev/null || rm -f "$tmp"
 fi
+if [ ! -s "$pw" ]; then
+  echo "opencode daemon: cannot create or read $pw; refusing to start without a client password" >&2
+  exit 1
+fi
 export OPENCODE_PASSWORD="$(cat "$pw")"
 exec fnox --non-interactive -c "$HOME/.config/fnox/opencode-paid.toml" -P opencode-paid --no-defaults proxy run -- opencode serve --hostname 127.0.0.1 --port 49375
 '''

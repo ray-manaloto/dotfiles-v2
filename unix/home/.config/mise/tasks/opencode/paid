@@ -96,27 +96,34 @@ info_at() {
 # The supervised server's pid, or empty when it is down or its password is unavailable.
 sup_pid() {
 	sup_password || return 0
-	info_at "${server_url}"
+	info_at "${server_url}" "${1:-${verify_timeout}}"
 }
 
-# Is the supervised daemon configured and its supervisor running? Both probes are
-# read-only: `pitchfork status` only reads configuration, and `supervisor status`
-# reports up/down without starting anything (verified against an isolated
-# PITCHFORK_STATE_DIR, where it printed down and started nothing).
+# Who owns the restart? 0 = the supervised daemon (pitchfork has it and its
+# supervisor runs), 1 = the CLI-managed service, 2 = cannot tell (refuse). Only
+# "pitchfork absent", "daemon not configured" or "supervisor not running" mean
+# managed: no supervised daemon can outlive its supervisor, so that is safe. A
+# probe timeout is unknown and refuses instead of starting a second server.
 supervised() {
-	local out rc=0
+	local out rc=0 state sup_rc=0
 	command -v pitchfork >/dev/null 2>&1 || return 1
-	bounded_quiet 5 pitchfork status opencode || return 1
 	out="$(mktemp)"
-	bounded 5 "${out}" pitchfork supervisor status --json || rc=$?
-	if ((rc != 0)); then
-		rm -f "${out}"
-		return 1
-	fi
-	rc=0
-	jq -e '.status == "up"' "${out}" >/dev/null 2>&1 || rc=1
+	bounded 5 "${out}" pitchfork status opencode || rc=$?
 	rm -f "${out}"
-	return "${rc}"
+	if ((rc == 124)); then
+		return 2
+	fi
+	((rc == 0)) || return 1
+	out="$(mktemp)"
+	bounded 5 "${out}" pitchfork supervisor status --json || sup_rc=$?
+	if ((sup_rc == 124)); then
+		rm -f "${out}"
+		return 2
+	fi
+	state="$(jq -r '.status // empty' "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	[[ ${state} == up ]] || return 1
+	return 0
 }
 
 # Refuse unless the supervisor reports the daemon provably not running. Used when
@@ -266,10 +273,11 @@ drain_url() {
 }
 
 # Drain the CLI-managed service: unknown discovery refuses, a stopped service is
-# idle by definition (no server can hold sessions).
+# idle by definition (no server can hold sessions). A fixed 5s discovery budget,
+# matching the 5s probe, keeps the whole drain small.
 drain_managed() {
 	local url
-	url="$(managed_url "${verify_timeout}")" || die "refusing to restart: cannot read active sessions from the OpenCode server (its state is unprovable); confirm it is idle or stop it first" 2
+	url="$(managed_url 5)" || die "refusing to restart: cannot read active sessions from the OpenCode server (its state is unprovable); confirm it is idle or stop it first" 2
 	[[ -n ${url} ]] || return 0
 	drain_url "${url}"
 }
@@ -277,7 +285,7 @@ drain_managed() {
 # Drain the supervised server: no pid refuses unless the supervisor says stopped.
 drain_supervised() {
 	local pid
-	pid="$(sup_pid)"
+	pid="$(sup_pid 5)"
 	if [[ -z ${pid} ]]; then
 		require_sup_stopped
 		return 0
@@ -438,9 +446,12 @@ if [[ -z ${mode} ]]; then
 	# (Mac host and VM); pc has no supervisor, so the CLI-managed background
 	# service stays the path there.
 	mode="managed"
-	if supervised; then
-		mode="supervised"
+	sup_state=0
+	supervised || sup_state=$?
+	if ((sup_state == 2)); then
+		die "refusing to restart: cannot read the pitchfork supervisor state within 5s; retry" 2
 	fi
+	((sup_state == 0)) && mode="supervised"
 fi
 
 restart_cmd=("${fnox_cmd[@]}" exec -- "${opencode_bin}" service restart)
@@ -519,10 +530,6 @@ if [[ ${mode} == supervised ]]; then
 		die "refusing to restart: server pid changed during confirmation (${before:-none} -> ${before2:-none}); re-run" 2
 	fi
 	managed2="$(managed_url "${verify_timeout}")" || die "refusing to restart: cannot prove the state of the CLI-managed service; confirm it is stopped or idle first" 2
-	# A session may start while the operator decides: re-check immediately
-	# before the restart (best-effort; see active_sessions).
-	drain_supervised
-	[[ -n ${managed2} ]] && drain_url "${managed2}"
 else
 	before2="$(managed_pid)"
 	require_baseline_or_stopped "${before2}"
@@ -539,9 +546,12 @@ muse_key=false
 restart_rc=0
 restart_out="$(mktemp)"
 if [[ ${mode} == supervised ]]; then
-	# Migration: the CLI-managed service was drained and confirmed; stop it so
-	# two servers never compete for the same clients and ports.
+	# Migration: the CLI-managed service was drained before the prompt; drain it
+	# once more and stop it BEFORE the supervised server's final drain, so the
+	# last thing before `pitchfork restart` is that drain (two servers must
+	# never compete for the same clients and ports).
 	if [[ -n ${managed2} ]]; then
+		drain_url "${managed2}"
 		stop_rc=0
 		restart_bounded "${verify_timeout}" "${restart_out}" "${fnox_cmd[@]}" exec -- "${opencode_bin}" service stop || stop_rc=$?
 		if ((stop_rc != 0)); then
@@ -551,6 +561,7 @@ if [[ ${mode} == supervised ]]; then
 		fi
 		printf 'opencode:paid: stopped the CLI-managed service (now supervised by pitchfork)\n'
 	fi
+	drain_supervised
 	restart_bounded "${verify_timeout}" "${restart_out}" pitchfork restart opencode || restart_rc=$?
 else
 	restart_bounded "${verify_timeout}" "${restart_out}" "${restart_cmd[@]}" || restart_rc=$?

@@ -87,8 +87,8 @@ fail-closed (refuses while either server reports running sessions, and when
 is not running counts as idle — positively stopped means no registration file
 (`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`) or a registered pid that no longer
 exists, because `service status` prints `stopped` for a registered-but-unhealthy server too, and a
-live registered pid with no URL is unknown and refuses; the drain probe itself is bounded by a 5s
-budget per server, discovery included (plus the bounded TERM/KILL grace), and a timeout is an
+live registered pid with no URL is unknown and refuses; the drain itself is bounded
+(5s discovery plus a 5s probe per server, plus the bounded TERM/KILL grace), and a timeout is an
 unknown state that refuses), confirms (unless `--yes`), then under a kernel `flock`
 (`flock_exec.py`; held across the final drain re-check, the restart, verification and the ledger
 record, and released by the kernel on any exit, so a dead holder can never leave a stale lock;
@@ -123,7 +123,8 @@ offers only start/restart/status/stop/get/set/unset), so a client that starts a 
 milliseconds between the final drain check and the daemon stop can still be interrupted. The
 confirmation prompt and the immediate re-drain minimize that window but cannot eliminate it,
 the restart invocation follows the final drain with nothing intervening but the exit-code
-capture, and operators must not start new sessions during a restart. Every completed attempt at a restart appends one JSON object to
+capture (on the supervised path the still-running CLI-managed service is stopped before that
+final drain), and operators must not start new sessions during a restart. Every completed attempt at a restart appends one JSON object to
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
 `profile`, `env_mode` (`exec` for the background service, `proxy` for the supervised daemon),
 `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,

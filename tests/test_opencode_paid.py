@@ -22,6 +22,7 @@ FLOCK_EXEC = ROOT / "unix/home/.config/mise/lib/flock_exec.py"
 OPENCODE_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
+printf '%s\\n' "$*" >>"${CALLS}/order"
 if [[ ${1:-} == --server ]]; then
 	printf 'password=%s\\n' "${OPENCODE_PASSWORD:+set}" >>"${CALLS}/opencode.password"
 	shift 2
@@ -136,6 +137,7 @@ fi
 PITCHFORK_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/pitchfork.calls"
+printf '%s\\n' "$*" >>"${CALLS}/order"
 case "$*" in
 "status opencode")
 	exit "${PITCHFORK_CONFIGURED_RC:-0}"
@@ -1148,7 +1150,7 @@ def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeyp
     )
     try:
         pid_file = tmp_path / "fixture" / "restart_stub_pid"
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while not pid_file.exists():
             assert time.monotonic() < deadline, "restart stub never started"
             if proc.poll() is not None:
@@ -1156,7 +1158,7 @@ def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeyp
             time.sleep(0.05)
         stub_pid = int(pid_file.read_text().strip())
         os.killpg(proc.pid, signal.SIGINT)
-        _out, err = proc.communicate(timeout=15)
+        _out, err = proc.communicate(timeout=30)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1201,9 +1203,11 @@ def test_restart_timeout_spares_detached_grandchild(tmp_path, monkeypatch):
 
 def test_group_interrupt_kills_subshell_probe(tmp_path, monkeypatch):
     # Drain/info probes run inside $(...) subshells under a group SIGINT
-    # (Ctrl-C). With `timeout` as the foreground probe, the signal reaches the
-    # probe directly (no backgrounded child with INT ignored), so the hanging
-    # stub dies with the group instead of being orphaned.
+    # (Ctrl-C). Each probe is wrapped in `timeout`, which enforces its own
+    # deadline, so even where the signal cannot reach the probe's process group
+    # (GNU timeout setpgid's itself) the orphaned probe dies within its 5s bound:
+    # the portable guarantee is boundedness, not instant death. The stub is
+    # asserted gone after the task exits, not before its budget.
     _home, _calls = prepare(
         tmp_path,
         monkeypatch,
@@ -1317,7 +1321,8 @@ def test_supervised_migrates_running_managed_service(tmp_path, monkeypatch):
     assert proc.returncode == 0, proc.stderr
     opencode_calls = (calls / "opencode.calls").read_text().splitlines()
     assert "service stop" in opencode_calls
-    assert opencode_calls.index("service stop") < len(opencode_calls)
+    order = (calls / "order").read_text().splitlines()
+    assert order.index("service stop") < order.index("restart opencode")
     assert (tmp_path / "fixture" / "service_stopped").exists()
     assert "restart opencode" in (calls / "pitchfork.calls").read_text()
     assert "stopped the CLI-managed service" in proc.stdout
