@@ -31,7 +31,7 @@
       "exclude_globs": ["*.part", "*.tmp"],
       "min_age_days": 14,
       "remote_prefix": "pc/backups",
-      "mode": "copy",
+      "mode": "offload",
       "encryption": "age"
     }
   ]

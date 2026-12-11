@@ -16,7 +16,8 @@ the Mac host and `pc` to Google Drive (`My Drive/Offload/`) using pinned `rclone
     `*.tar.zst.age`, `*.bundle`, `*.tar.gz`, `*.zip`), uploads to `Offload/mac/backups/`, `age`
     encrypted by default (`mode: "offload"`, `min_age_days: 14`).
   - `pc-backups` (`pc`): watches `~/backups`, uploads to `Offload/pc/backups/`, `age` encrypted
-    by default (`mode: "copy"` only — never deletes local files on `pc`).
+    by default, and deletes a local file only after its remote checksum is verified
+    (`mode: "offload"`, same three-stage rule as the Mac; owner-approved 2026-12-11).
 - **Limits:** `max_transfer = "700G"` (`--cutoff-mode=soft`), `tps_limit = 10`,
   `drive_chunk_size = "64M"`, `quota_warn_percent = 80`, `quota_fail_percent = 92`.
   The first archive of a run is always attempted even if it alone exceeds `max_transfer` (soft cutoff: an
