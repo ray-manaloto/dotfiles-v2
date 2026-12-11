@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install or sync nozikov/herdr-usage-limits, main-stats Herdr layout, and validate env-stats + usage-limits mods (macOS host only)"
+#MISE description="Sync the opencode-utils-owned Herdr mods (pr-flow, hft-repair-status, usage-limits + kit), main-stats layout, and validate the dotfiles-owned mods (macOS host only)"
 #USAGE flag "--check" help="Verify Herdr mods and main-stats layout without modifying files"
 set -euo pipefail
 
@@ -9,24 +9,53 @@ fi
 
 check_only="${usage_check:-false}"
 herdr_home="${HERDR_APP_HOME:-${HOME}/.config/herdr-app}"
-cache_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/dotfiles-v2/herdr-usage-limits.noindex"
-src_override="${HERDR_USAGE_LIMITS_SRC:-}"
-repo_url="https://github.com/nozikov/herdr-usage-limits.git"
-
 mods_dir="${herdr_home}/mods"
-ul_dst="${mods_dir}/usage-limits"
-env_stats_dst="${mods_dir}/env-stats"
-controls_dst="${mods_dir}/env-board-controls"
-disk_dst="${mods_dir}/disk-stats"
 layouts_dir="${herdr_home}/layouts"
 main_layout="${layouts_dir}/main.json"
 stats_layout="${layouts_dir}/main-stats.json"
 
+# pr-flow, hft-repair-status, usage-limits and the kit are owned by
+# ray-manaloto/opencode-utils (tools/herdr-mods); env-stats,
+# env-board-controls and disk-stats stay dotfiles-owned.
+owned_mods="pr-flow hft-repair-status usage-limits"
+env_stats_dst="${mods_dir}/env-stats"
+controls_dst="${mods_dir}/env-board-controls"
+disk_dst="${mods_dir}/disk-stats"
+
+# Checkout resolution: HERDR_MODS_SRC (or the legacy HERDR_USAGE_LIMITS_SRC
+# alias) wins, else the opencode-utils sibling of this dotfiles checkout.
+# Without the checkout (guests, CI) the owned-mod sync is skipped, never failed.
+src_override="${HERDR_MODS_SRC:-${HERDR_USAGE_LIMITS_SRC:-}}"
+if [[ -n ${src_override} ]]; then
+	src_root="${src_override}"
+else
+	repo_root="$(cd "$(dirname "$0")/../../../../../.." && pwd -P)"
+	src_root="$(dirname "${repo_root}")/opencode-utils"
+fi
+src_mods="${src_root}/tools/herdr-mods/mods"
+src_kit="${src_root}/tools/herdr-mods/kit"
+have_source="false"
+if [[ -d ${src_mods} && -d ${src_kit} ]]; then
+	have_source="true"
+elif [[ -n ${src_override} ]]; then
+	echo "bootstrap:herdr-mods: ${src_override} is not an opencode-utils checkout (no tools/herdr-mods); skipping owned-mod sync" >&2
+else
+	echo "bootstrap:herdr-mods: no opencode-utils checkout at ${src_root}; skipping owned-mod sync" >&2
+fi
+
+# Managed copy set: upstream test/ and the Herdr-written generated/ surfaces
+# stay out (generated/ is preserved by --delete and refreshed by the app).
+rsync_excludes=(--exclude='test' --exclude='generated' --exclude='__pycache__' --exclude='.DS_Store')
+
+kit_pairs="lib-kit.js:kit.js ui-kit.js:ui-kit.js"
+
 if [[ ${check_only} == "true" ]]; then
-	if [[ ! -d ${ul_dst} || ! -f "${ul_dst}/main.js" ]]; then
-		echo "bootstrap:herdr-mods: missing ${ul_dst}" >&2
-		exit 1
-	fi
+	for name in ${owned_mods}; do
+		if [[ ! -f "${mods_dir}/${name}/main.js" ]]; then
+			echo "bootstrap:herdr-mods: missing ${mods_dir}/${name}" >&2
+			exit 1
+		fi
+	done
 	if [[ ! -d ${env_stats_dst} || ! -f "${env_stats_dst}/main.js" ]]; then
 		echo "bootstrap:herdr-mods: missing ${env_stats_dst}" >&2
 		exit 1
@@ -41,8 +70,34 @@ if [[ ${check_only} == "true" ]]; then
 			exit 1
 		fi
 	done
+	if [[ ${have_source} == "true" && -z $(command -v rsync) ]]; then
+		echo "bootstrap:herdr-mods: rsync not found; skipping source drift comparison" >&2
+	fi
+	if [[ ${have_source} == "true" && -n $(command -v rsync) ]]; then
+		drift=0
+		for name in ${owned_mods}; do
+			# Directory mtimes change when files are copied; only file drift counts.
+			# lib/{kit,ui-kit}.js are overwritten from the canonical kit after rsync,
+			# so they are compared against kit below instead of the mod source.
+			changes="$(rsync -an --delete --itemize-changes "${rsync_excludes[@]}" --exclude='lib/kit.js' --exclude='lib/ui-kit.js' "${src_mods}/${name}/" "${mods_dir}/${name}/" | grep -v '^\.d' || true)"
+			if [[ -n ${changes} ]]; then
+				echo "bootstrap:herdr-mods: ${name} differs from ${src_mods}/${name}" >&2
+				echo "${changes}" >&2
+				drift=1
+			fi
+			for pair in ${kit_pairs}; do
+				if ! cmp -s "${src_kit}/${pair%%:*}" "${mods_dir}/${name}/lib/${pair##*:}"; then
+					echo "bootstrap:herdr-mods: ${name}/lib/${pair##*:} differs from kit ${pair%%:*}" >&2
+					drift=1
+				fi
+			done
+		done
+		[[ ${drift} == 0 ]] || exit 1
+	fi
 	if command -v herdr-app >/dev/null 2>&1; then
-		herdr-app check "${ul_dst}"
+		for name in ${owned_mods}; do
+			herdr-app check "${mods_dir}/${name}"
+		done
 		herdr-app check "${env_stats_dst}"
 		herdr-app check "${controls_dst}"
 		herdr-app check "${disk_dst}"
@@ -50,34 +105,18 @@ if [[ ${check_only} == "true" ]]; then
 	exit 0
 fi
 
-src_root=""
-if [[ -n ${src_override} && -d "${src_override}/mods/usage-limits" ]]; then
-	src_root="${src_override}"
-elif [[ ${MISE_OFFLINE:-0} == "1" || ${MISE_OFFLINE:-false} == "true" ]]; then
-	if [[ -d "${cache_dir}/mods/usage-limits" ]]; then
-		src_root="${cache_dir}"
+if [[ ${have_source} == "true" ]]; then
+	if ! command -v rsync >/dev/null 2>&1; then
+		echo "bootstrap:herdr-mods: rsync is required to sync the owned mods" >&2
+		exit 1
 	fi
-else
-	mkdir -p "$(dirname "${cache_dir}")"
-	if [[ -d "${cache_dir}/.git" ]]; then
-		git -C "${cache_dir}" pull --ff-only --quiet || true
-	else
-		git clone --depth 1 --quiet "${repo_url}" "${cache_dir}"
-	fi
-	if [[ -d "${cache_dir}/mods/usage-limits" ]]; then
-		src_root="${cache_dir}"
-	fi
-fi
-
-if [[ -n ${src_root} ]]; then
-	mkdir -p "${ul_dst}"
-	if command -v rsync >/dev/null 2>&1; then
-		rsync -a --delete --exclude='.git' --exclude='.DS_Store' --exclude='test' --exclude='node_modules' \
-			"${src_root}/mods/usage-limits/" "${ul_dst}/"
-	else
-		rm -rf "${ul_dst}"
-		cp -R "${src_root}/mods/usage-limits" "${ul_dst}"
-	fi
+	for name in ${owned_mods}; do
+		mkdir -p "${mods_dir}/${name}/lib"
+		rsync -a --delete "${rsync_excludes[@]}" "${src_mods}/${name}/" "${mods_dir}/${name}/"
+		for pair in ${kit_pairs}; do
+			cp "${src_kit}/${pair%%:*}" "${mods_dir}/${name}/lib/${pair##*:}"
+		done
+	done
 fi
 
 if [[ -f ${main_layout} ]]; then
@@ -133,8 +172,10 @@ PY
 fi
 
 if command -v herdr-app >/dev/null 2>&1; then
+	for name in ${owned_mods}; do
+		[[ -d "${mods_dir}/${name}" ]] && herdr-app check "${mods_dir}/${name}"
+	done
 	[[ -d ${disk_dst} ]] && herdr-app check "${disk_dst}"
-	[[ -d ${ul_dst} ]] && herdr-app check "${ul_dst}"
 	[[ -d ${env_stats_dst} ]] && herdr-app check "${env_stats_dst}"
 	[[ -d ${controls_dst} ]] && herdr-app check "${controls_dst}"
 fi

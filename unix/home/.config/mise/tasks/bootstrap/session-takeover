@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#MISE description="Install the opencode-utils-owned session-takeover OpenCode plugin into ~/.config/opencode/plugins (macOS host only; skips without the checkout)"
+#USAGE flag "--check" help="Verify the deployed session-takeover plugin without modifying files"
+set -euo pipefail
+
+if [[ -n ${CI:-} || ${container:-} == "docker" || "$(uname -s)" != "Darwin" || -r "${HOME}/.config/dotfiles-v2/vm-env.sh" || ${MISE_ENV:-} == *vm* ]]; then
+	exit 0
+fi
+
+check_only="${usage_check:-false}"
+config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
+dst="${config_home}/opencode/plugins/session-takeover"
+
+# Checkout resolution: OPENCODE_UTILS_SRC wins, then the herdr-mods overrides
+# (both artifacts come from the same checkout), else the opencode-utils
+# sibling of this dotfiles checkout. Without the checkout the install is
+# skipped, never failed.
+src_override="${OPENCODE_UTILS_SRC:-${HERDR_MODS_SRC:-${HERDR_USAGE_LIMITS_SRC:-}}}"
+if [[ -n ${src_override} ]]; then
+	src_root="${src_override}"
+else
+	repo_root="$(cd "$(dirname "$0")/../../../../../.." && pwd -P)"
+	src_root="$(dirname "${repo_root}")/opencode-utils"
+fi
+src_dir="${src_root}/packages/typescript/src/plugin/session-takeover"
+have_source="false"
+if [[ -d ${src_dir} ]]; then
+	have_source="true"
+elif [[ -n ${src_override} ]]; then
+	echo "bootstrap:session-takeover: ${src_override} is not an opencode-utils checkout (no packages/typescript/src/plugin/session-takeover); skipping plugin install" >&2
+else
+	echo "bootstrap:session-takeover: no opencode-utils checkout at ${src_root}; skipping plugin install" >&2
+fi
+
+# The plugin spawns `agentsview` (Bun.spawn argv) for its takeover tools, so a
+# host without it deploys fine but the tools fail at call time: warn, never fail.
+if ! command -v agentsview >/dev/null 2>&1; then
+	echo "WARN: agentsview not on PATH; session-takeover takeover_enumerate/takeover_census will fail until it is installed" >&2
+fi
+
+if [[ ${check_only} == "true" ]]; then
+	if [[ ! -f "${dst}/index.ts" ]]; then
+		echo "bootstrap:session-takeover: missing ${dst}/index.ts" >&2
+		exit 1
+	fi
+	if [[ ${have_source} == "true" ]]; then
+		drift=0
+		for src_file in "${src_dir}"/*.ts; do
+			[[ -f ${src_file} ]] || continue
+			base="$(basename "${src_file}")"
+			if ! cmp -s "${src_file}" "${dst}/${base}"; then
+				echo "bootstrap:session-takeover: ${dst}/${base} differs from ${src_file}" >&2
+				drift=1
+			fi
+		done
+		[[ ${drift} == 0 ]] || exit 1
+	fi
+	exit 0
+fi
+
+if [[ ${have_source} == "true" ]]; then
+	mkdir -p "${dst}"
+	for src_file in "${src_dir}"/*.ts; do
+		[[ -f ${src_file} ]] || continue
+		base="$(basename "${src_file}")"
+		if ! cmp -s "${src_file}" "${dst}/${base}"; then
+			cp "${src_file}" "${dst}/${base}"
+		fi
+	done
+	# Prune siblings the source no longer ships (the managed *.ts set only).
+	for dst_file in "${dst}"/*.ts; do
+		[[ -f ${dst_file} ]] || continue
+		base="$(basename "${dst_file}")"
+		if [[ ! -f "${src_dir}/${base}" ]]; then
+			rm -f "${dst_file}"
+		fi
+	done
+fi

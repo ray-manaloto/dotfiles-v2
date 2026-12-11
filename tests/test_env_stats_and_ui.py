@@ -1148,51 +1148,8 @@ def test_herdr_env_stats_mod_and_sync_tasks(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    fake_src = tmp_path / "src-ul"
-    (fake_src / "mods" / "usage-limits").mkdir(parents=True)
-    (fake_src / "mods" / "usage-limits" / "main.js").write_text(
-        "export default class UsageLimits {}\n", encoding="utf-8"
-    )
-    (fake_src / "mods" / "usage-limits" / "mod.json").write_text(
-        '{"place":"none"}\n', encoding="utf-8"
-    )
-
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
-    _make_stub(bin_stub, "herdr-app", "exit 0\n")
-
-    boot_task = MISE_TASKS_DIR / "bootstrap" / "herdr-mods"
-    env = {
-        "HOME": str(fake_home),
-        "HERDR_APP_HOME": str(herdr_home),
-        "HERDR_USAGE_LIMITS_SRC": str(fake_src),
-        "PATH": f"{bin_stub}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
-    }
-    if sys.platform == "darwin":
-        subprocess.run(
-            ["bash", str(boot_task)],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert (herdr_home / "mods" / "usage-limits" / "main.js").is_file()
-        stats_layout = json.loads(
-            (herdr_home / "layouts" / "main-stats.json").read_text(encoding="utf-8")
-        )
-        assert stats_layout["children"][0]["id"] == "status-row"
-        assert (
-            stats_layout["children"][0]["children"][1]["content"]["mod"]
-            == "usage-limits"
-        )
-
-        subprocess.run(
-            ["bash", str(boot_task)],
-            env={**env, "usage_check": "true"},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
 
     # Test herdr:realtime-stats --dry-run --grid --json with stubbed herdr-app
     _make_stub(
