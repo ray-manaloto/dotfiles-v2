@@ -27,6 +27,7 @@ that can drift from it.
 | Logic in our own code (parsing, branching, retries, decisions, CLI behaviour) | unit test | `tests/test_<area>.py` |
 | Logic inside a doctor check with real branching | unit test of that logic, plus the check's canary | both |
 | A flaky test of real logic | fix the test | the same test |
+| Live end-state behaviour that needs a real environment (a harness answers, a login is stored) | live gate task or deep/advisory doctor row, never pre-commit | e.g. `container:guest-smoke`, `doctor:guest-mcp-auth` |
 
 Done when each new claim has exactly one home from the table.
 
@@ -73,3 +74,39 @@ check or hk step. When the test exercises logic and merely reads a real file for
 input, add `# altitude-ok: <reason>` on the function or the two lines above it.
 
 Done when no `WARN` remains unresolved or each carries an `altitude-ok` reason.
+
+## 6. Never drop Tier A
+
+A small never-drop set holds the tests whose subject is our own logic or a security
+invariant, not repo state. Per project, Tier A is declared in its reduction plan; in
+knowledge-base-v2 it is `test_source_refresh.py`, `test_triage.py`,
+`HooklessGitEnvTest` and `test_review.py::ReviewTests`. Reduction stages may trim,
+split or parametrize them, never delete their assertions.
+
+## 7. The uniform policy (every project)
+
+This skill is the one policy for every repo in the fleet, not a dotfiles-v2 local
+habit. A project adopts it by consuming the dotfiles-v2 environment; its own docs
+point here instead of restating the rules.
+
+- Severity is a ledger fact, never description prose: a new check starts `warn`
+  with an expiry, then flips to `fail` (D138 `doctor-severity.json` where the
+  project has a ledger). Gates block only `fail` at ledger `fail`; `error`
+  retries once then goes advisory; `blocked` reports the root cause once.
+- Suppress nothing silently. A suppression carries a reason, a D-id and an
+  expiry, and the gate prints it every run.
+- Consumers read `mise doctor project --json`, never the human text.
+
+## 8. Enforcement: checks and the reviewer agent
+
+Two enforcers ride this policy in OpenCode sessions:
+
+- Machine: `check-canaries` and `test-altitude` hk steps (pre-commit / check),
+  plus every project doctor row.
+- Agent: the `verification-altitude-reviewer` reviewer at Stage 1 review. It
+  flags a diff that adds a unit test for a static repo fact, that deletes
+  outside a staged reduction series, or that touches Tier A; the Stage 1
+  checklist item "verification altitude line filled" is its gate.
+
+Done when a review's findings either cite a check/test home per §1 or an
+`altitude-ok` reason, and no guarded violation is left unaddressed.
