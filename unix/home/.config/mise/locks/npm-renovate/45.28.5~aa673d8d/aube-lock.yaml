@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       renovate:
-        specifier: 45.25.3
-        version: 45.25.3(supports-color@7.2.0)(typanion@3.14.0)
+        specifier: 45.28.5
+        version: 45.28.5(supports-color@7.2.0)(typanion@3.14.0)
 
 packages:
 
@@ -97,8 +97,8 @@ packages:
     resolution: {integrity: sha512-40hWux8Niu9zgmHhj5t9q7cYaOPDhQq5Dbmvcz2qTLsqvCv9ckIP33Iu0Kt03tiGxVULf1hYCSQ64Y+CQbap6A==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/middleware-sdk-s3@3.972.94':
-    resolution: {integrity: sha512-gkzeashbCxqLOi5fG+666vKGcr+GbLGMgj+gQuD0MyD560D6aPM58kclBbfh7K2Er9RIXM3LowPFh3qSuaWvFg==}
+  '@aws-sdk/middleware-sdk-s3@3.972.95':
+    resolution: {integrity: sha512-i4UnQrMlqcYDgor/Rl0g795ONG2IbPRjH2b1g0Rr7p5WBQJ9n2tbcCRGNRk9fNqVmjk8t0uA+qW5drOP+WpNJA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/nested-clients@3.998.7':
@@ -249,8 +249,8 @@ packages:
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
 
-  '@opentelemetry/instrumentation-bunyan@0.70.0':
-    resolution: {integrity: sha512-XYpD+dZDkngbafvrRSqE9bpHakviFJFEXFJ67cpfZvo9iAHqEvEa0/fKo/3yf5NR4vYL1dEtjnu6qvHb9aIwug==}
+  '@opentelemetry/instrumentation-bunyan@0.71.1':
+    resolution: {integrity: sha512-R40XyKSeW562hTUb2n9BgOVNuq6yJYEThQZJf822UifHLteuVdHEaqVVPHNr5DRNBDk6UOfS70+BE+vL7vdJFg==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
@@ -261,17 +261,11 @@ packages:
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
 
-  '@opentelemetry/instrumentation-redis@0.73.0':
-    resolution: {integrity: sha512-MX6cqpL/v3FXGtC4llzWRmn2aCeMUmD6I9Uk+FxFUZn+FxFXliYl6LX85kLCmcSivmoYiYV5HvMKUanGQngqBA==}
+  '@opentelemetry/instrumentation-redis@0.74.1':
+    resolution: {integrity: sha512-TRNcnRcyRGqaLqCXi1r4d0vXqqylmOvhOJBmEmDMz+gvq2GViRF2iyVc0QkuHNUeVzNmDZboU61XKReZ6NSdxw==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
-
-  '@opentelemetry/instrumentation@0.301.2':
-    resolution: {integrity: sha512-14ZUepvK+YiMfhy3Hugh4UuY5THEfVOcsY0+L+DertoVmdh4MTR5H0JvD1IT2jGLKPZiIg+apDCM2CTuGh6UzQ==}
-    engines: {node: '>=22.15.0'}
-    peerDependencies:
-      '@opentelemetry/api': '>=1.10.0 <1.11.0'
 
   '@opentelemetry/instrumentation@0.302.0':
     resolution: {integrity: sha512-O0pLYfhVeFakXHMOmaoATv1y6DYAh/mblWbhlJVx4F2rqmBgYJp/cmzi7jaWp3i+2WSLfEJmY4cN0OL9lmSCBw==}
@@ -301,20 +295,20 @@ packages:
     resolution: {integrity: sha512-LwhsURMcyCigjnQHni9RAt0ezrVRxcb6kIE2UTbVI1cxxteeH8mTpPV7xBOVEG2GEm1GniEPLeVkXFHgiIw3xg==}
     engines: {node: '>=22.15.0'}
 
-  '@opentelemetry/resource-detector-aws@3.1.0':
-    resolution: {integrity: sha512-O9vEieI1x6dR6L78aDe+MyAKc4j3e/9Zgu39mPj095sqXISUB+1gV/sv+67mEdSoqCudFcHcq9PE5YUsnW13cw==}
+  '@opentelemetry/resource-detector-aws@3.2.1':
+    resolution: {integrity: sha512-Cg7nNbIWXzMUq6ueo+QVAiAHczH/DS7wVXhkEiOLqi+lXxP/ra3bylazp5zzjjN902B9pMkQA9dorUYV4WXrTA==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
 
-  '@opentelemetry/resource-detector-azure@0.33.0':
-    resolution: {integrity: sha512-ylq/tK3UQrYpeZ2d/YtY8g4W9LTN7QijaS4gZvxrzz/xp4BEVH5uIjv5s3pb1TWGwtlLVReNoHxydZQ7H7M5HQ==}
+  '@opentelemetry/resource-detector-azure@0.34.1':
+    resolution: {integrity: sha512-AJ4aB5gkj8INx8DJl8GFNcr674dd35WRSdcyfjOom6okWAAvEd4YAl5pWXi5Avz1cOoqPvqwOS+N3To/xyjuAg==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
 
-  '@opentelemetry/resource-detector-gcp@0.60.0':
-    resolution: {integrity: sha512-FckpZeVV4gu+yCfbvvgOlB935UMlyrhkJkvnY1OCUan31AUMlSyd3gDJ+YHfhaclu7EVWvuwpy4gjVMCFvX9eA==}
+  '@opentelemetry/resource-detector-gcp@0.61.1':
+    resolution: {integrity: sha512-XgDlXhnGpf11MvaF5SzUIoui6t5JY/5zEvhmTs/t9CrWofEmbw/dZ+Y96l4d+13BQefAOCkU7ivpmqE4FgF5NA==}
     engines: {node: '>=22.15.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.10.0
@@ -601,8 +595,8 @@ packages:
   '@types/ms@2.1.0':
     resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
 
-  '@types/node@26.6.11':
-    resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
+  '@types/node@26.6.12':
+    resolution: {integrity: sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==}
 
   '@types/parse-path@7.1.0':
     resolution: {integrity: sha512-EULJ8LApcVEPbrfND0cRQqutIOdiIgJ1Mgrhpy755r14xMohPTEpkV/k28SJvuOs9bHRFW8x+KeDAEPiGQPB9Q==}
@@ -854,8 +848,8 @@ packages:
     resolution: {integrity: sha512-/fmHcoczPy5cMcmJ6ex7J7LAwb545V1dNmRrdDGP3hwStg/06IYP56YgBySCSdWGDz2PJYQyDukaR8b8R5o2HA==}
     engines: {node: '>=18.0'}
 
-  cronstrue@3.54.0:
-    resolution: {integrity: sha512-BhNXZRUJkvB9enrQJRWn9oDY/eTuCz+/aDAs5YU5oUVJWuCbTfdBRFzMOClDtzcWkhqOJmB4bpnBjcuxj+gvVw==}
+  cronstrue@3.59.0:
+    resolution: {integrity: sha512-Cs8K2fvcuNuibTHOwsbuJ3hns1qjlWJTdKUC1HNPq7pqS9I7/qia9z4YFiR8AKz4MFBs7o+64QFHCIieNuYjbg==}
     hasBin: true
 
   cross-spawn@7.1.2:
@@ -968,8 +962,8 @@ packages:
   eckey-utils@0.7.14:
     resolution: {integrity: sha512-s/mENS+mMnJjDSydy0muBQQHMTWJ1nPe8EiphANZrf+lv/1u35aP9WvWHTWqCBJ21blNIurGF7UoLjtaOpoCFw==}
 
-  editorconfig@4.0.2:
-    resolution: {integrity: sha512-DQhNzU2bwfZDFbPkIOjAlbm1q+NbllxScTpnqaqWfO++ymUDoV2DEB1IZJVXR07/4VBnFLO77uGy+qTNA549yQ==}
+  editorconfig@4.0.3:
+    resolution: {integrity: sha512-tfCs+oT3eHITRgHQ7FpwZQxUMGgE8lTmfqx7S6DZv6wfINqpKICYz26OTV9igP2zypumJk6JcobNWMq7ODb/oA==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1025,8 +1019,8 @@ packages:
     resolution: {integrity: sha512-HWcBoN6NileqtSydK2FqHbS/LoDd2pqrnQHLyJzBj4kOp/ky2MWMN694xOfkK8/SnUsW2DH7EfyVlydKCsm1Zw==}
     engines: {node: '>= 0.4'}
 
-  es-toolkit@1.53.2:
-    resolution: {integrity: sha512-iUqZ+NlwH4jUgRmXZUxFBsV/9762TQEa1O4IXLFBmDEjVHScBytKuseX23I0+v9ShZ5MYxEx6WKNzm6IPnex8g==}
+  es-toolkit@1.54.0:
+    resolution: {integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==}
 
   es6-error@4.1.1:
     resolution: {integrity: sha512-Um/+FxMr9CISWh0bi5Zv0iOD+4cFh5qLeks1qhAopKVAJw3drgKbKySikp7wGhDL0HPeaja0P5ULZrxLkniUVg==}
@@ -1718,8 +1712,8 @@ packages:
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     hasBin: true
 
-  node-html-parser@9.0.7:
-    resolution: {integrity: sha512-0Io6nKYNN2e+QSoJFxU991Z8kX4H2Ogy3l14Ow0XxR2Wonk9l5qBonx1dYO97UyVfYJ1U9H0WHZOIZW6q5KPrA==}
+  node-html-parser@9.0.10:
+    resolution: {integrity: sha512-P/vamr83CSnn/TpFppqFK2G8pvFvPYQS+eROmXNPtZdi4LV8Ey9la+DsnQCfM//nIXnP9aw9DXHkPqauWjqgUA==}
 
   nopt@10.0.1:
     resolution: {integrity: sha512-df3sBr/6ax9hSGuC3CspvLlbnX8cP5L5nZwXF8cGN8l0zSWR6BvzmQ6jPUKjvo6+/xdpkNvEcucBNUdBeeV13g==}
@@ -1868,8 +1862,8 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
-  prettier@3.10.1:
-    resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
+  prettier@3.10.2:
+    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -1937,8 +1931,8 @@ packages:
   remark@15.0.1:
     resolution: {integrity: sha512-Eht5w30ruCXgFmxVUSlNWQ9iiimq07URKeFS3hNc8cUWy1llX4KDWfyEDZRycMc+znsN9Ux5/tJ/BFdgdOwA3A==}
 
-  renovate@45.25.3:
-    resolution: {integrity: sha512-Kt7+Ozy39K2ohPzvw1RJzpEKiuv9tbZR7Y4etcc1Vgb8KXbZfomBkdt6pDKTYKdwYyE2vUx2wciZab9xXQ6GHg==}
+  renovate@45.28.5:
+    resolution: {integrity: sha512-/ZRKAz0dOa9+oV6D10eACOQVs1530zqbbbE+Ws9SCufIP4Tft/or00DT5dYgXbZxVus2NpoUpymMGET8TphAhw==}
     engines: {node: ^24.22.3 || ^26.13.1, pnpm: ^11.0.0}
     hasBin: true
 
@@ -2129,8 +2123,8 @@ packages:
     resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
-  tar@8.1.0:
-    resolution: {integrity: sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw==}
+  tar@8.1.2:
+    resolution: {integrity: sha512-yzdgDKPqRFlEYBtTJVP91hT2zyTwadRzAALlGccmGhNYucV2iJyShQLTdSAh/YY9efLmjNjkktsvAwhVg6Sifw==}
     engines: {node: '>=22'}
 
   tinyglobby@0.2.17:
@@ -2243,6 +2237,10 @@ packages:
   validate-npm-package-name@7.0.2:
     resolution: {integrity: sha512-hVDIBwsRruT73PbK7uP5ebUt+ezEtCmzZz3F59BSr2F6OVFnJ/6h8liuvdLrQ88Xmnk6/+xGGuq+pG9WwTuy3A==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  verkit@0.5.0:
+    resolution: {integrity: sha512-u4J1hr6Y+C/hit34GwL3eIcUf3wngT8TlYUjK7tk0jxydKLAq3sYvifjdTDA6U3KCKRcQCQDGf/srjxfZF3l7g==}
+    engines: {node: '>=18.12.0'}
 
   vfile-message@4.0.4:
     resolution: {integrity: sha512-66ycRswIkNmHH9PHku7ADtv5RVwgIrOcuv3J8Svz6h4qgGRrKVa+9/neuKyJZUXyOpYwLTvS+whZ4R2urHHgQg==}
@@ -2425,7 +2423,7 @@ snapshots:
       '@aws-sdk/checksums': 3.1002.9
       '@aws-sdk/core': 3.981.4
       '@aws-sdk/credential-provider-node': 3.972.102
-      '@aws-sdk/middleware-sdk-s3': 3.972.94
+      '@aws-sdk/middleware-sdk-s3': 3.972.95
       '@aws-sdk/signature-v4-multi-region': 3.996.53
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
@@ -2574,7 +2572,7 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/middleware-sdk-s3@3.972.94':
+  '@aws-sdk/middleware-sdk-s3@3.972.95':
     dependencies:
       '@aws-sdk/core': 3.981.4
       '@aws-sdk/signature-v4-multi-region': 3.996.53
@@ -2742,10 +2740,10 @@ snapshots:
       '@opentelemetry/otlp-transformer': 0.302.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace': 3.1.2(@opentelemetry/api@1.10.0)
 
-  '@opentelemetry/instrumentation-bunyan@0.70.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
+  '@opentelemetry/instrumentation-bunyan@0.71.1(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
-      '@opentelemetry/instrumentation': 0.301.2(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
+      '@opentelemetry/instrumentation': 0.302.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
       '@opentelemetry/semantic-conventions': 1.45.0
     transitivePeerDependencies:
       - supports-color
@@ -2761,20 +2759,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@opentelemetry/instrumentation-redis@0.73.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
+  '@opentelemetry/instrumentation-redis@0.74.1(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
-      '@opentelemetry/instrumentation': 0.301.2(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
+      '@opentelemetry/instrumentation': 0.302.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
       '@opentelemetry/redis-common': 0.39.0
       '@opentelemetry/semantic-conventions': 1.45.0
-    transitivePeerDependencies:
-      - supports-color
-
-  '@opentelemetry/instrumentation@0.301.2(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
-    dependencies:
-      '@opentelemetry/api': 1.10.0
-      import-in-the-middle: 3.7.1
-      require-in-the-middle: 8.0.1(supports-color@7.2.0)
     transitivePeerDependencies:
       - supports-color
 
@@ -2812,21 +2802,21 @@ snapshots:
 
   '@opentelemetry/redis-common@0.39.0': {}
 
-  '@opentelemetry/resource-detector-aws@3.1.0(@opentelemetry/api@1.10.0)':
+  '@opentelemetry/resource-detector-aws@3.2.1(@opentelemetry/api@1.10.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/core': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/resources': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/semantic-conventions': 1.45.0
 
-  '@opentelemetry/resource-detector-azure@0.33.0(@opentelemetry/api@1.10.0)':
+  '@opentelemetry/resource-detector-azure@0.34.1(@opentelemetry/api@1.10.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/core': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/resources': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/semantic-conventions': 1.45.0
 
-  '@opentelemetry/resource-detector-gcp@0.60.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
+  '@opentelemetry/resource-detector-gcp@0.61.1(@opentelemetry/api@1.10.0)(supports-color@7.2.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/core': 3.1.2(@opentelemetry/api@1.10.0)
@@ -3101,7 +3091,7 @@ snapshots:
     dependencies:
       '@types/http-cache-semantics': 4.2.0
       '@types/keyv': 3.1.4
-      '@types/node': 26.6.11
+      '@types/node': 26.6.12
       '@types/responselike': 1.0.3
 
   '@types/debug@4.1.13':
@@ -3114,7 +3104,7 @@ snapshots:
 
   '@types/keyv@3.1.4':
     dependencies:
-      '@types/node': 26.6.11
+      '@types/node': 26.6.12
 
   '@types/mdast@4.0.4':
     dependencies:
@@ -3124,7 +3114,7 @@ snapshots:
 
   '@types/ms@2.1.0': {}
 
-  '@types/node@26.6.11':
+  '@types/node@26.6.12':
     dependencies:
       undici-types: 8.9.0
 
@@ -3134,7 +3124,7 @@ snapshots:
 
   '@types/responselike@1.0.3':
     dependencies:
-      '@types/node': 26.6.11
+      '@types/node': 26.6.12
 
   '@types/semver@7.8.0': {}
 
@@ -3158,7 +3148,7 @@ snapshots:
       cross-spawn: 7.1.2
       diff: 5.2.2
       dotenv: 16.6.1
-      es-toolkit: 1.53.2
+      es-toolkit: 1.54.0
       fast-glob: 3.3.3
       got: 11.8.6
       hpagent: 1.2.0
@@ -3393,7 +3383,7 @@ snapshots:
 
   croner@11.0.1: {}
 
-  cronstrue@3.54.0: {}
+  cronstrue@3.59.0: {}
 
   cross-spawn@7.1.2:
     dependencies:
@@ -3506,12 +3496,12 @@ snapshots:
   eckey-utils@0.7.14:
     optional: true
 
-  editorconfig@4.0.2:
+  editorconfig@4.0.3:
     dependencies:
       '@one-ini/wasm': 0.2.3
       commander: 15.1.0
       minimatch: 11.0.10
-      semver: 7.8.6
+      verkit: 0.5.0
 
   email-addresses@5.0.0: {}
 
@@ -3550,7 +3540,7 @@ snapshots:
     dependencies:
       es-errors: 1.3.0
 
-  es-toolkit@1.53.2: {}
+  es-toolkit@1.54.0: {}
 
   es6-error@4.1.1: {}
 
@@ -4467,13 +4457,13 @@ snapshots:
       nopt: 10.0.1
       proc-log: 7.0.0
       semver: 7.8.6
-      tar: 8.1.0
+      tar: 8.1.2
       tinyglobby: 0.2.17
       undici: 8.14.1
       which: 7.0.0
     optional: true
 
-  node-html-parser@9.0.7:
+  node-html-parser@9.0.10:
     dependencies:
       css-select: 5.2.2
       entities: 8.1.0
@@ -4598,7 +4588,7 @@ snapshots:
   picomatch@4.0.7:
     optional: true
 
-  prettier@3.10.1: {}
+  prettier@3.10.2: {}
 
   pretty-ms@9.3.1:
     dependencies:
@@ -4618,7 +4608,7 @@ snapshots:
       '@protobufjs/path': 1.1.2
       '@protobufjs/pool': 1.1.0
       '@protobufjs/utf8': 1.1.2
-      '@types/node': 26.6.11
+      '@types/node': 26.6.12
       long: 5.3.2
 
   protobufjs@8.8.1:
@@ -4701,7 +4691,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  renovate@45.25.3(supports-color@7.2.0)(typanion@3.14.0):
+  renovate@45.28.5(supports-color@7.2.0)(typanion@3.14.0):
     dependencies:
       '@aws-sdk/client-codecommit': 3.1176.0
       '@aws-sdk/client-ec2': 3.1176.0
@@ -4720,13 +4710,13 @@ snapshots:
       '@opentelemetry/exporter-trace-otlp-http': 0.302.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/exporter-trace-otlp-proto': 0.302.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/instrumentation': 0.302.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
-      '@opentelemetry/instrumentation-bunyan': 0.70.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
+      '@opentelemetry/instrumentation-bunyan': 0.71.1(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
       '@opentelemetry/instrumentation-http': 0.302.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
-      '@opentelemetry/instrumentation-redis': 0.73.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
+      '@opentelemetry/instrumentation-redis': 0.74.1(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
       '@opentelemetry/otlp-transformer': 0.302.0(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resource-detector-aws': 3.1.0(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resource-detector-azure': 0.33.0(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resource-detector-gcp': 0.60.0(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
+      '@opentelemetry/resource-detector-aws': 3.2.1(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resource-detector-azure': 0.34.1(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resource-detector-gcp': 0.61.1(@opentelemetry/api@1.10.0)(supports-color@7.2.0)
       '@opentelemetry/resource-detector-github': 0.34.1(@opentelemetry/api@1.10.0)
       '@opentelemetry/resources': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace': 3.1.2(@opentelemetry/api@1.10.0)
@@ -4757,12 +4747,12 @@ snapshots:
       commander: 15.1.0
       common-tags: 1.8.2
       croner: 11.0.1
-      cronstrue: 3.54.0
+      cronstrue: 3.59.0
       deepmerge: 4.3.1
       dequal: 2.0.3
       detect-indent: 7.0.2
       diff: 9.0.0
-      editorconfig: 4.0.2
+      editorconfig: 4.0.3
       email-addresses: 5.0.0
       emoji-regex: 11.0.0
       emojibase: 17.0.0
@@ -4794,13 +4784,13 @@ snapshots:
       moo: 0.5.3
       ms: 2.1.3
       neotraverse: 1.0.2
-      node-html-parser: 9.0.7
+      node-html-parser: 9.0.10
       p-all: 5.0.1
       p-map: 7.1.1
       p-queue: 10.0.0
       p-throttle: 8.1.1
       parse-link-header: 2.0.0
-      prettier: 3.10.1
+      prettier: 3.10.2
       protobufjs: 8.8.1
       punycode: 2.3.1
       remark: 15.0.1(supports-color@7.2.0)
@@ -4816,7 +4806,7 @@ snapshots:
       slugify: 1.6.9
       source-map-support: 0.5.21
       strip-json-comments: 5.1.0
-      tar: 8.1.0
+      tar: 8.1.2
       toml-eslint-parser: 1.0.3
       upath: 3.0.8
       url-join: 6.0.0
@@ -5023,7 +5013,7 @@ snapshots:
       minizlib: 3.1.0
       yallist: 5.0.0
 
-  tar@8.1.0: {}
+  tar@8.1.2: {}
 
   tinyglobby@0.2.17:
     dependencies:
@@ -5129,6 +5119,8 @@ snapshots:
       builtins: 5.1.0
 
   validate-npm-package-name@7.0.2: {}
+
+  verkit@0.5.0: {}
 
   vfile-message@4.0.4:
     dependencies:

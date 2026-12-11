@@ -1165,16 +1165,16 @@ backend = "npm:@opencode/browse"
 specifiers = ["0.4.0"]
 
 [[tools."npm:@vercel/board"]]
-version = "0.73.0"
-aube = { path = "locks/npm-vercel-board/0.73.0", digest = "sha256:9c8599aa02440a1a636528de034e192da808beb5b17c479112feead583699abe" }
+version = "0.75.0"
+aube = { path = "locks/npm-vercel-board/0.75.0", digest = "sha256:aae9e400c829308569ce788f8169bc8e4fa42ec321c13d993a74f3c947ab7258" }
 backend = "npm:@vercel/board"
-specifiers = ["0.73.0"]
+specifiers = ["0.75.0"]
 
 [[tools."npm:apify-cli"]]
-version = "1.14.0"
-aube = { path = "locks/npm-apify-cli/1.14.0", digest = "sha256:972a0b5af1009e22ff163d32a6d078579367ba9a0caf88c552e1d9b92a07c4ea" }
+version = "1.15.0"
+aube = { path = "locks/npm-apify-cli/1.15.0", digest = "sha256:bbc2261d371853e8486ba636acb83b4c6ecff50dbf8ff432e2f090ec89c921a1" }
 backend = "npm:apify-cli"
-specifiers = ["1.14.0"]
+specifiers = ["1.15.0"]
 
 [[tools."npm:ctx7"]]
 version = "0.13.3"
@@ -1201,10 +1201,10 @@ allow_builds = '["better-sqlite3"]'
 repository = "github.com/langchain-ai/openwiki"
 
 [[tools."npm:renovate"]]
-version = "45.25.3"
-aube = { path = "locks/npm-renovate/45.25.3~aa673d8d", digest = "sha256:a5cb59d7140e3c1f06cddb3828f0df451edb4e6b86510c86f7640a218ca2e0cf" }
+version = "45.28.5"
+aube = { path = "locks/npm-renovate/45.28.5~aa673d8d", digest = "sha256:20948b8b1ce7896311e578711fe90a696a2b82d7fb197f53100d24ba4f3fbe64" }
 backend = "npm:renovate"
-specifiers = ["45.25.3"]
+specifiers = ["45.28.5"]
 
 [tools."npm:renovate".options]
 trust_policy_excludes = '["@yarnpkg/libzip@3.2.2"]'
@@ -1561,26 +1561,26 @@ url_api = "https://api.github.com/repos/astral-sh/ruff/releases/assets/861229879
 provenance = "github-attestations"
 
 [[tools.rumdl]]
-version = "0.4.1"
+version = "v0.4.2"
 backend = "aqua:rvben/rumdl"
-specifiers = ["0.4.1"]
+specifiers = ["v0.4.2"]
 
 [tools.rumdl."platforms.linux-arm64"]
-checksum = "sha256:b73b253c8a190ad997891d5984e62723daac0f7fbf21aead6d99ee17ba239947"
-url = "https://github.com/rvben/rumdl/releases/download/v0.4.1/rumdl-v0.4.1-aarch64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/852474618"
+checksum = "sha256:3e5ba8a7dca71787cb3e1154e13957bc115f07e2254c7b1f755ac0bf37216291"
+url = "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/864681910"
 provenance = "github-attestations"
 
 [tools.rumdl."platforms.linux-x64"]
-checksum = "sha256:0cdea597f8cf360dca0ff7fb63976d6d96cc4b072c732c7947cd2c5d8f631ce7"
-url = "https://github.com/rvben/rumdl/releases/download/v0.4.1/rumdl-v0.4.1-x86_64-unknown-linux-gnu.tar.gz"
-url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/852474614"
+checksum = "sha256:7aca5b15811abc34ce1a235d73b0936900a37dd09b639604f874f7d350610a92"
+url = "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/864681790"
 provenance = "github-attestations"
 
 [tools.rumdl."platforms.macos-arm64"]
-checksum = "sha256:fde2dc181670bf091d2f197317aa8414c423fdbc93427c3add91466413472e5f"
-url = "https://github.com/rvben/rumdl/releases/download/v0.4.1/rumdl-v0.4.1-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/852474622"
+checksum = "sha256:955132f6a20e44fcfb1bac4b1ae53996e463b00679ee27fb752f4f70c70531b6"
+url = "https://github.com/rvben/rumdl/releases/download/v0.4.2/rumdl-v0.4.2-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/rvben/rumdl/releases/assets/864681794"
 provenance = "github-attestations"
 
 [[tools.rust]]

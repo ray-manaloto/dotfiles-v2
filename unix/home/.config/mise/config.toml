@@ -90,14 +90,14 @@ mold = { version = "3.0.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.0"
 "npm:@opencode/browse" = { version = "0.4.0", minimum_release_age = "0s" }
-"npm:@vercel/board" = { version = "0.73.0", minimum_release_age = "0s" }
-"npm:apify-cli" = "1.14.0"
+"npm:@vercel/board" = { version = "0.75.0", minimum_release_age = "0s" }
+"npm:apify-cli" = "1.15.0"
 "npm:ctx7" = { version = "0.13.3", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.30.0", minimum_release_age = "0s" }
 "npm:openwiki" = { version = "0.9.0", allow_builds = [
   "better-sqlite3",
 ], minimum_release_age = "0s" }
-"npm:renovate" = { version = "45.25.3", trust_policy_excludes = [
+"npm:renovate" = { version = "45.28.5", trust_policy_excludes = [
   "@yarnpkg/libzip@3.2.2",
 ] }
 "npm:skills" = { version = "1.10.1", minimum_release_age = "0s" }
@@ -133,7 +133,7 @@ python = "3.15.3"
 rclone = "1.76.1"
 ripgrep = "16.0.0"
 ruff = "0.17.7"
-rumdl = "0.4.1"
+rumdl = "v0.4.2"
 # mise sets RUSTUP_TOOLCHAIN from this pin, overriding a project's rust-toolchain.toml
 # host-wide (project [tools] rust still wins); profile minimal = rustc+rust-std+cargo.
 rust = { version = "1.100.1", profile = "minimal" }
