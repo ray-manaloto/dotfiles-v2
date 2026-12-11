@@ -26,6 +26,10 @@ printf '%s\\n' "$*" >>"${CALLS}/order"
 if [[ ${1:-} == --server ]]; then
 	printf 'password=%s\\n' "${OPENCODE_PASSWORD:+set}" >>"${CALLS}/opencode.password"
 	shift 2
+	if [[ ${REQUIRE_SERVER_PASSWORD:-0} == 1 && -z ${OPENCODE_PASSWORD:-} ]]; then
+		printf 'unauthorized\\n' >&2
+		exit 1
+	fi
 fi
 case "$*" in
 "service status")
@@ -149,6 +153,10 @@ case "$*" in
 	printf '{"status": "%s"}\\n' "${PITCHFORK_SUPERVISOR:-up}"
 	;;
 "restart opencode")
+	if [[ ${PITCHFORK_CREATES_PASSWORD:-0} == 1 ]]; then
+		mkdir -p "$HOME/.local/state/dotfiles-v2/opencode-launch"
+		printf 'late-password\n' >"$HOME/.local/state/dotfiles-v2/opencode-launch/server-password"
+	fi
 	if [[ ${PITCHFORK_RESTART_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/pitchfork_stub_pid"; trap '' TERM; exec sleep 30; fi
 	if [[ ${PITCHFORK_RESTART_RC:-0} != 0 ]]; then exit "${PITCHFORK_RESTART_RC}"; fi
 	touch "${FIXTURE}/restarted"
@@ -322,6 +330,7 @@ def prepare(
     monkeypatch.setenv("STATUS_DELAY", "1" if status_delay else "0")
     monkeypatch.setenv("REGISTERED_STOPPED", "1" if registered_stopped else "0")
     monkeypatch.setenv("PITCHFORK_SUPERVISOR", pitchfork_supervisor)
+    monkeypatch.setenv("REQUIRE_SERVER_PASSWORD", "1" if supervised else "0")
     monkeypatch.setenv("PITCHFORK_STATUS", pitchfork_status)
     monkeypatch.setenv("PITCHFORK_RESTART_HANG", "1" if pitchfork_restart_hang else "0")
     monkeypatch.setenv("PITCHFORK_RESTART_RC", str(pitchfork_restart_rc))
@@ -1388,3 +1397,24 @@ def test_supervised_restart_failure_records(tmp_path, monkeypatch):
     proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
     assert proc.returncode == 3
     assert last_ledger(home)["result"] == "restart-failed"
+
+
+def test_supervised_first_start_reads_password_created_by_daemon(tmp_path, monkeypatch):
+    # The daemon was stopped and no password file existed: the restarted daemon
+    # creates it, and the task must re-read it before verifying. Otherwise every
+    # /api/info probe would be unauthorized and a good restart would record
+    # info-unavailable (the server stub enforces the password here).
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        password_file=False,
+        server_down=True,
+        pitchfork_status="stopped",
+        registered_stopped=True,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    monkeypatch.setenv("PITCHFORK_CREATES_PASSWORD", "1")
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert last_ledger(home)["result"] == "ok"

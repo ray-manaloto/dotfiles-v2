@@ -101,9 +101,10 @@ sup_pid() {
 
 # Who owns the restart? 0 = the supervised daemon (pitchfork has it and its
 # supervisor runs), 1 = the CLI-managed service, 2 = cannot tell (refuse). Only
-# "pitchfork absent", "daemon not configured" or "supervisor not running" mean
-# managed: no supervised daemon can outlive its supervisor, so that is safe. A
-# probe timeout is unknown and refuses instead of starting a second server.
+# "pitchfork absent", "daemon not configured" (rc 1) or "supervisor not running"
+# mean managed: no supervised daemon can outlive its supervisor, so that is safe.
+# Any other probe error or timeout is unknown and refuses instead of starting a
+# second server.
 supervised() {
 	local out rc=0 state sup_rc=0
 	command -v pitchfork >/dev/null 2>&1 || return 1
@@ -113,17 +114,25 @@ supervised() {
 	if ((rc == 124)); then
 		return 2
 	fi
-	((rc == 0)) || return 1
+	if ((rc != 0)); then
+		# rc 1 is the CLI's "daemon not found in configuration"; anything else
+		# means the supervised state is unknown, not absent.
+		((rc == 1)) && return 1
+		return 2
+	fi
 	out="$(mktemp)"
 	bounded 5 "${out}" pitchfork supervisor status --json || sup_rc=$?
-	if ((sup_rc == 124)); then
+	if ((sup_rc != 0)); then
 		rm -f "${out}"
 		return 2
 	fi
 	state="$(jq -r '.status // empty' "${out}" 2>/dev/null || true)"
 	rm -f "${out}"
-	[[ ${state} == up ]] || return 1
-	return 0
+	case "${state}" in
+	up) return 0 ;;
+	down) return 1 ;;
+	*) return 2 ;;
+	esac
 }
 
 # Refuse unless the supervisor reports the daemon provably not running. Used when
@@ -554,6 +563,11 @@ if [[ ${mode} == supervised ]]; then
 		drain_url "${managed2}"
 		stop_rc=0
 		restart_bounded "${verify_timeout}" "${restart_out}" "${fnox_cmd[@]}" exec -- "${opencode_bin}" service stop || stop_rc=$?
+		if ((stop_rc == 124)); then
+			rm -f "${restart_out}"
+			record restart-timeout
+			die "stopping the CLI-managed OpenCode service timed out after ${verify_timeout}s" 124
+		fi
 		if ((stop_rc != 0)); then
 			rm -f "${restart_out}"
 			record restart-failed
@@ -577,6 +591,10 @@ if [[ ${mode} != supervised ]]; then
 	# A discovery timeout is unknown, not stopped: leave the URL empty so the
 	# verification below records info-unavailable instead of a false success.
 	url="$(managed_url "${verify_timeout}")" || url=""
+else
+	# The restarted daemon may have just created the password file: re-read it
+	# so the verification probes can authenticate.
+	sup_password || true
 fi
 if ((restart_rc == 0)) && [[ -n ${url} ]]; then
 	wait_rc=0

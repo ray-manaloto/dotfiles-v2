@@ -131,7 +131,9 @@ final drain), and operators must not start new sessions during a restart. Every 
 `restart-failed`, `restart-timeout`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
 only warns, and an interrupt (SIGINT/SIGTERM) during the restart exits 130/143 without a ledger
 entry — the daemon may already be stopped or half-started then, and the next invocation
-recaptures its baseline under the lock. Probes are gated on `opencode service status` (the registered URL) because
+recaptures its baseline under the lock; the interrupt is handled once the running probe finishes
+or its bound expires (at most one probe budget: `timeout` isolates itself in its own process
+group, so a terminal Ctrl-C may not reach it), never unbounded. Probes are gated on `opencode service status` (the registered URL) because
 `opencode api` starts a stopped service: a positively stopped service (no registration, or a
 registered pid that no longer exists) counts as idle without an
 `api` probe, `--dry-run` exits before any probe, and cancelling the confirmation cannot autostart
