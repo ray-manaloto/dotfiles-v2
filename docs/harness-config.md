@@ -186,6 +186,14 @@ media, reasoning) and `settings` (`reasoningEffort`, `reasoningSummary`, `includ
 the legacy `npm`/`options`/`reasoning`/`modalities` fields, which v2 silently drops under
 `providers`. The key value comes from OpenCode's environment (Doppler-managed), never from the file.
 
+The Experiential Labs provider (`providers.experiential`) uses the same native v2 shape for its
+OpenAI-compatible gateway: `package = @opencode/ai/providers/openai-compatible/responses`,
+`env = ["EXPERIENTIAL_API_KEY"]`, and `settings.baseURL = "https://api.experientiallabs.ai/v1"`
+with `settings.apiKey = "{env:EXPERIENTIAL_API_KEY}"`. Its `gpt-6.3-astra:free` model is the
+gateway's free-tier suffix of the `gpt-6.3-astra` slug, with the catalog limits (1,050,000
+context, 128,000 output), tools, text/image/pdf input and reasoning. `fnox` exports the key to
+exec children in both the default and `opencode-paid` scopes, like `MUSE_API_KEY`.
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:

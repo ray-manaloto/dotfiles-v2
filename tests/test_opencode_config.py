@@ -63,3 +63,23 @@ def test_meta_provider_is_native_v2_with_an_env_key_reference() -> None:
         assert capabilities["reasoning"] == {"supported": True, "effort": ["high"]}
         assert model["settings"]["reasoningEffort"] == "high"
         assert model["limit"] == {"context": 1048576, "output": 131072}
+
+
+def test_experiential_provider_is_native_v2_with_an_env_key_reference() -> None:
+    # altitude-ok: opencode.json is the managed artifact under test; there is no code path to drive with a tmp fixture.
+    experiential = _config()["providers"]["experiential"]
+    assert (
+        experiential["package"] == "@opencode/ai/providers/openai-compatible/responses"
+    )
+    assert experiential["env"] == ["EXPERIENTIAL_API_KEY"]
+    assert experiential["settings"]["baseURL"] == "https://api.experientiallabs.ai/v1"
+    assert experiential["settings"]["apiKey"] == "{env:EXPERIENTIAL_API_KEY}", (
+        "the key is referenced from the environment, never committed"
+    )
+    assert "npm" not in experiential and "options" not in experiential
+    model = experiential["models"]["gpt-6.3-astra:free"]
+    assert model["limit"] == {"context": 1050000, "output": 128000}
+    assert model["capabilities"]["tools"] is True
+    assert (
+        "id" not in model and "contextWindow" not in model and "maxTokens" not in model
+    )

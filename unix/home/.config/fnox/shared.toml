@@ -23,6 +23,9 @@ EXA_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "EXA_API_KEY
 APIFY_TOKEN = { provider = "doppler_dotfiles_dev_personal", value = "APIFY_TOKEN", env = false, if_missing = "warn" }
 OPENROUTER_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "OPENROUTER_API_KEY", env = "exec", if_missing = "warn" }
 APINEX_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "APINEX_API_KEY", env = false, if_missing = "warn" }
+# Experiential Labs gateway (OpenAI-compatible, https://api.experientiallabs.ai/v1); the
+# OpenCode provider references `{env:EXPERIENTIAL_API_KEY}`, so it is injected into fnox exec
+# children rather than kept proxy-only, like MUSE_API_KEY.
 EXPERIENTIAL_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "EXPERIENTIAL_API_KEY", env = "exec", if_missing = "warn" }
 RESPAN_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "RESPAN_API_KEY", env = false, if_missing = "warn" }
 
@@ -121,7 +124,7 @@ inherits = ["doppler-auth"]
 [profiles.opencode-paid.secrets]
 OPENROUTER_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "OPENROUTER_API_KEY", env = false, if_missing = "warn" }
 APINEX_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "APINEX_API_KEY", env = false, if_missing = "warn" }
-EXPERIENTIAL_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "EXPERIENTIAL_API_KEY", env = false, if_missing = "warn" }
+EXPERIENTIAL_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "EXPERIENTIAL_API_KEY", env = "exec", if_missing = "warn" }
 RESPAN_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "RESPAN_API_KEY", env = false, if_missing = "warn" }
 OPENCODE_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "OPENCODE_API_KEY", env = false, if_missing = "warn" }
 NVIDIA_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "NVIDIA_API_KEY", env = false, if_missing = "warn" }
