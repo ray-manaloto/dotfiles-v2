@@ -11,7 +11,8 @@ mise owns the interpreter; uv resolves projects and virtualenvs. The integration
 `unix/home/.config/mise/config.toml`. `UV_PYTHON` is equivalent to `--python`, and uv documents
 that it takes priority over `.python-version` files ("could be considered breaking", uv 0.6.0
 changelog); a global value would silently override the pins of projects such as ty (3.13) and
-hermes (3.14).
+hermes (3.14). The root `mise.toml` wraps the value in `{% if tools.python is defined %}` because
+CI loads no global python tool, and uv treats an empty `UV_PYTHON` as unset.
 
 ## Planned after the trial
 
