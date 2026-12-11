@@ -76,7 +76,10 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py315"
+# 3.13 is the oldest interpreter that runs unpinned repo Python (gate lane, #759): the
+# formatter must not adopt 3.14-only syntax like PEP 758 `except A, B:`, and the linter
+# rejects it here. Files that run on older interpreters carry per-file pins below.
+target-version = "py313"
 src = ["unix/home/.config/mise/lib"]
 # Run by /usr/bin/python3 (3.9 on macOS) or as stdlib lint steps: keep ruff from emitting newer syntax
 # (#112; the hooks dir also has its own ruff.toml; skill scripts run there too, #90). hk step py39-compat compiles them under 3.9.

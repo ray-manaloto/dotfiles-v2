@@ -159,12 +159,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except ScopeError as exc:
         error = CodingError(code=CommonErrorCode.ERR_INVALID_INPUT, message=str(exc))
-    except ValidationError, OSError, subprocess.TimeoutExpired:
+    except (ValidationError, OSError, subprocess.TimeoutExpired):
         error = CodingError(
             code=CommonErrorCode.ERR_INVALID_INPUT,
             message="Could not validate coding arguments, files, or local configuration.",
         )
-    except TimeoutError, MaxTurnsExceeded:
+    except (TimeoutError, MaxTurnsExceeded):
         error = CodingError(
             code=CommonErrorCode.ERR_TIMEOUT,
             message="The coding run exceeded its wall-clock or turn cap.",

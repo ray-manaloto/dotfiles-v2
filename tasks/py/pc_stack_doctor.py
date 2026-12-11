@@ -917,7 +917,7 @@ def _process_identity(pid: str) -> tuple[str, int, float] | None:
             if line.startswith("btime ")
         )
         ticks = int(stat.rpartition(")")[2].split()[19])
-    except OSError, ValueError, StopIteration, IndexError:
+    except (OSError, ValueError, StopIteration, IndexError):
         return None
     return boot_id, ticks, btime + ticks / CLOCK_TICKS
 

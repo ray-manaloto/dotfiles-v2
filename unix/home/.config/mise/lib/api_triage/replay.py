@@ -209,7 +209,7 @@ def summarize(findings_path: Path) -> int:
             raise ValueError
         if type(omitted) is not int or omitted < 0:
             raise ValueError
-    except OSError, ValueError, AttributeError:
+    except (OSError, ValueError, AttributeError):
         say("api:triage: findings file is unreadable", err=True)
         return 2
     say(

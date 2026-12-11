@@ -1535,7 +1535,7 @@ def _format_json_with_oxfmt(
         )
         if proc.returncode == 0 and proc.stdout:
             return proc.stdout if proc.stdout.endswith(b"\n") else proc.stdout + b"\n"
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return raw_bytes
     return raw_bytes
 

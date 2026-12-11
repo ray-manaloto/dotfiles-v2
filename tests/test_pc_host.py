@@ -751,7 +751,7 @@ def test_doctor_scrutiny_must_answer_on_the_tailnet_address(
     class Response:
         status = 200
 
-        def __enter__(self) -> Response:
+        def __enter__(self) -> "Response":
             return self
 
         def __exit__(self, *_: object) -> None:

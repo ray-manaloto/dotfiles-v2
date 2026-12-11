@@ -67,7 +67,7 @@ def _real_tool_dirs(
                 if tool in ("shipkit", "betterleaks")
                 else REPO_ROOT,
             ).stdout.strip()
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             continue
         if found and Path(found).is_file():
             parent = str(Path(found).parent)

@@ -57,7 +57,7 @@ def _group_alive(pgid: int, settle: float = 5.0) -> bool:
     while True:
         try:
             os.killpg(pgid, 0)
-        except ProcessLookupError, PermissionError:
+        except (ProcessLookupError, PermissionError):
             return False
         if time.monotonic() > deadline:
             return True

@@ -605,7 +605,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "python3 -I -B tasks/py/isolated_import_lint.py"
   }
-  // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py315 elsewhere (#112). Keep the glob in
+  // /usr/bin/python3 is 3.9.6 on macOS and runs these; ruff targets py313 elsewhere (#112). Keep the glob in
   // step with pyproject.toml per-file-target-version.
   ["py39-compat"] = new Step {
     glob =
@@ -634,6 +634,12 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
+  }
+  // PEP 758: `except A, B:` parses only on Python >= 3.14 while lanes run 3.9-3.13 (#759), and the
+  // formatter re-writes the parens away for any file whose ruff target is >= py314. Keep tuples parenthesized.
+  ["pep758"] = new Step {
+    glob = List("**/*.py")
+    check = "python3 -I -B tasks/py/pep758_guard.py {{ files }}"
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
@@ -992,6 +998,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["metadata-gate-lint"] = fastSteps["metadata-gate-lint"]
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
+  ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["openai-review-tests"] = fastSteps["openai-review-tests"]
 }

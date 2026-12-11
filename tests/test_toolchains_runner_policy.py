@@ -55,7 +55,7 @@ def _bash(minimum_major: int) -> str | None:
             version = subprocess.run(
                 [candidate, "--version"], check=True, text=True, capture_output=True
             ).stdout.splitlines()[0]
-        except OSError, subprocess.CalledProcessError, IndexError:
+        except (OSError, subprocess.CalledProcessError, IndexError):
             continue
         major = version.split("version ", 1)[-1].split(".", 1)[0]
         if major.isdigit() and int(major) >= minimum_major:

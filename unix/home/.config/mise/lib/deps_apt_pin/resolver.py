@@ -108,7 +108,7 @@ def probe_apt_cache_url(*, timeout_s: float = _HEALTHZ_TIMEOUT_S) -> str | None:
         with opener.open(req, timeout=timeout_s) as resp:
             if 200 <= getattr(resp, "status", 200) < 400:
                 return _PC_APT_CACHE_FALLBACK
-    except OSError, ValueError, urllib.error.URLError, http.client.HTTPException:
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
         return None
     return None
 

@@ -536,7 +536,7 @@ def _gh_json(gh: str, args: list[str], timeout_s: float) -> object | None:
             stdin=subprocess.DEVNULL,
             timeout=timeout_s,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None

@@ -1132,7 +1132,7 @@ def prune_obsolete_sidecars(
                     RuntimeWarning,
                     stacklevel=2,
                 )
-        except InterruptedError, KeyboardInterrupt:
+        except (InterruptedError, KeyboardInterrupt):
             raise
         except OSError as exc:
             warnings.warn(

@@ -86,7 +86,7 @@ def iso_time(value: object) -> str | None:
                 parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         else:
             return None
-    except AttributeError, OSError, OverflowError, TypeError, ValueError:
+    except (AttributeError, OSError, OverflowError, TypeError, ValueError):
         return None
     return parsed.isoformat() if parsed.tzinfo is not None else None
 
@@ -881,7 +881,7 @@ def hermes_free_model(home: Path | None = None) -> tuple[str, str]:
     cache = (home or Path.home()) / ".hermes" / "cache" / "nous_recommended_cache.json"
     try:
         data = json.loads(cache.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return HERMES_FALLBACK_MODEL, "fallback (cache unreadable)"
     candidates: list[Any] = [data]
     if isinstance(data, dict):

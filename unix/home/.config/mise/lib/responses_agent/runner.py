@@ -122,7 +122,7 @@ def proxy_client(env: Mapping[str, str]) -> httpx2.AsyncClient:
         ):
             raise ValueError
         verify = ssl.create_default_context(cafile=ca)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         raise CredentialError(
             "Missing or invalid coding fnox proxy or TLS CA."
         ) from None
@@ -159,7 +159,7 @@ def make_tool[Args: BaseModel](
             return f"Refused: {error}"
         except TimeoutError:
             return "Refused: lint exceeded its time limit."
-        except OSError, UnicodeError:
+        except (OSError, UnicodeError):
             return "Refused: file or command failed the local tool policy."
 
     return FunctionTool(name, description, args_model.model_json_schema(), invoke)

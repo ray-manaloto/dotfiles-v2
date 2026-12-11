@@ -854,7 +854,7 @@ def iso_to_ns(stamp: str) -> int | None:
     """An ISO-8601 instant (gh's `committedDate`) as unix nanoseconds, or None when unparsable."""
     try:
         moment = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
-    except ValueError, AttributeError:
+    except (ValueError, AttributeError):
         return None
     if moment.tzinfo is None:
         return None
