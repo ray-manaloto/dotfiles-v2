@@ -335,6 +335,7 @@ exclude = ["*"]
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
+"~/.config/pitchfork/opencode-password.sh" = { main_checkout = true }
 "~/.config/starship.toml" = { main_checkout = true }
 "~/.config/zsh/.zshenv" = { source = "~/.zshenv", main_checkout = true, depends = [
   "~/.zshenv",

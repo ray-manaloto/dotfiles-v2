@@ -1,4 +1,4 @@
-"""Drive the opencode:paid task with stub fnox/opencode/ps: never restarts a real server."""
+"""Drive the opencode:paid task with stub fnox/opencode/ps/pitchfork: never restarts a real server."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,10 +17,20 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = ROOT / "unix/home/.config/mise/tasks/opencode/paid"
+FLOCK_EXEC = ROOT / "unix/home/.config/mise/lib/flock_exec.py"
 
 OPENCODE_STUB = """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >>"${CALLS}/opencode.calls"
+printf '%s\\n' "$*" >>"${CALLS}/order"
+if [[ ${1:-} == --server ]]; then
+	printf 'password=%s\\n' "${OPENCODE_PASSWORD:+set}" >>"${CALLS}/opencode.password"
+	shift 2
+	if [[ ${REQUIRE_SERVER_PASSWORD:-0} == 1 && -z ${OPENCODE_PASSWORD:-} ]]; then
+		printf 'unauthorized\\n' >&2
+		exit 1
+	fi
+fi
 case "$*" in
 "service status")
 	if [[ ${SERVICE_STATUS_HANG:-0} == 1 ]]; then exec sleep 30; fi
@@ -32,7 +43,6 @@ case "$*" in
 	;;
 "api get /api/session/active")
 	if [[ ${ACTIVE_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/active_stub_pid"; exec sleep 30; fi
-	if [[ ${SERVER_DOWN:-0} == 1 && ! -f ${FIXTURE}/restarted ]]; then touch "${FIXTURE}/autostarted"; fi
 	if [[ ${SERVER_DOWN:-0} == 1 || ${ACTIVE_FAIL:-0} == 1 ]]; then exit 1; fi
 	if [[ ${ACTIVE_GARBAGE:-0} == 1 ]]; then printf 'not json\\n'; exit 0; fi
 	if [[ ${ACTIVE_NO_DATA:-0} == 1 ]]; then printf '{"sessions": []}\\n'; exit 0; fi
@@ -58,7 +68,6 @@ case "$*" in
 	if [[ -f ${FIXTURE}/restarted ]]; then
 		if [[ -n ${PID_AFTER:-} ]]; then printf '{"pid": %s}\\n' "${PID_AFTER}"; else printf '{}\\n'; fi
 	elif [[ ${SERVER_DOWN:-0} == 1 ]]; then
-		touch "${FIXTURE}/autostarted"
 		exit 1
 	else
 		info_count_file="${FIXTURE}/info_count"
@@ -80,6 +89,9 @@ case "$*" in
 	if [[ ${RESTART_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/restart_stub_pid"; trap '' TERM; exec sleep 30; fi
 	if [[ ${RESTART_FAIL:-0} == 1 ]]; then exit 7; fi
 	touch "${FIXTURE}/restarted"
+	;;
+"service stop")
+	touch "${FIXTURE}/service_stopped"
 	;;
 *)
 	printf 'unexpected opencode args: %s\\n' "$*" >&2
@@ -118,19 +130,42 @@ esac
 
 PS_STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"${CALLS}/ps.calls"
-if [[ $* == *"pgid="* ]]; then
-	# kill_tree reads process-group ids; answer from the real ps (the
-	# task's pgid filter is meaningless against stub garbage, and the
-	# hang simulation below targets only the muse_key_for probes).
-	if [[ -x /bin/ps ]]; then exec /bin/ps "$@"; fi
-	exec /usr/bin/ps "$@"
-fi
 if [[ ${PS_HANG:-0} == 1 ]]; then exec sleep 30; fi
 if [[ $* == *"command="* ]]; then
 	printf '%s\\n' "${PS_COMMAND:-}"
 else
 	printf '%s\\n' "${PS_EWW:-}"
 fi
+"""
+
+PITCHFORK_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >>"${CALLS}/pitchfork.calls"
+printf '%s\\n' "$*" >>"${CALLS}/order"
+case "$*" in
+"status opencode")
+	exit "${PITCHFORK_CONFIGURED_RC:-0}"
+	;;
+"status opencode --json")
+	printf '{"name": "opencode", "status": "%s"}\\n' "${PITCHFORK_STATUS:-running}"
+	;;
+"supervisor status --json")
+	printf '{"status": "%s"}\\n' "${PITCHFORK_SUPERVISOR:-up}"
+	;;
+"restart opencode")
+	if [[ ${PITCHFORK_CREATES_PASSWORD:-0} == 1 ]]; then
+		mkdir -p "$HOME/.local/state/dotfiles-v2/opencode-launch"
+		printf 'late-password\n' >"$HOME/.local/state/dotfiles-v2/opencode-launch/server-password"
+	fi
+	if [[ ${PITCHFORK_RESTART_HANG:-0} == 1 ]]; then printf '%s\\n' "$$" >"${FIXTURE}/pitchfork_stub_pid"; trap '' TERM; exec sleep 30; fi
+	if [[ ${PITCHFORK_RESTART_RC:-0} != 0 ]]; then exit "${PITCHFORK_RESTART_RC}"; fi
+	touch "${FIXTURE}/restarted"
+	;;
+*)
+	printf 'unexpected pitchfork args: %s\\n' "$*" >&2
+	exit 1
+	;;
+esac
 """
 
 
@@ -148,8 +183,6 @@ def prepare(
     ps_command: str | None = None,
     pid_before2: str | None = None,
     info_before2_empty: bool = False,
-    lock_holder_pid: int | None = None,
-    lock_reclaim_held: bool = False,
     fnox_check_rc: int = 0,
     server_down: bool = False,
     active_fail: bool = False,
@@ -176,7 +209,17 @@ def prepare(
     service_status_term_exit0: bool = False,
     active_hang: bool = False,
     verify_timeout: str = "2",
+    # Supervision fixtures: a pitchfork stub is only on PATH when supervised (or
+    # explicitly requested), so the host's real pitchfork never leaks in.
+    supervised: bool = False,
+    pitchfork_supervisor: str = "up",
+    pitchfork_status: str = "running",
+    pitchfork_restart_hang: bool = False,
+    pitchfork_restart_rc: int = 0,
+    password_file: bool | None = None,
 ) -> tuple[Path, Path]:
+    if password_file is None:
+        password_file = supervised
     # Keep the caller's real HOME out of it even if the suite's isolation changes.
     home = tmp_path / "home"
     home.mkdir()
@@ -190,7 +233,10 @@ def prepare(
     opencode.chmod(0o755)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("fnox", FNOX_STUB), ("ps", PS_STUB)):
+    stubs = [("fnox", FNOX_STUB), ("ps", PS_STUB)]
+    if supervised:
+        stubs.append(("pitchfork", PITCHFORK_STUB))
+    for name, body in stubs:
         stub = bin_dir / name
         stub.write_text(body)
         stub.chmod(0o755)
@@ -201,8 +247,7 @@ def prepare(
     calls.mkdir()
     if ledger_blocked:
         # The ledger path itself is a directory, so appending fails and the
-        # task warns; the state directory (and restart lock inside it) stays
-        # usable, which the lock acquisition relies on.
+        # task warns; the state directory (and the lock inside it) stays usable.
         blocked = (
             home
             / ".local"
@@ -212,14 +257,28 @@ def prepare(
             / "launches.jsonl"
         )
         blocked.mkdir(parents=True)
-    if lock_holder_pid is not None:
-        lock_dir = restart_lock_path(home)
-        lock_dir.mkdir(parents=True)
-        (lock_dir / "pid").write_text(f"{lock_holder_pid}\n")
-    if lock_reclaim_held:
-        reclaim_dir = restart_lock_path(home).parent / "restart.lock.reclaim"
-        reclaim_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    if password_file:
+        pw = (
+            home
+            / ".local"
+            / "state"
+            / "dotfiles-v2"
+            / "opencode-launch"
+            / "server-password"
+        )
+        pw.parent.mkdir(parents=True, exist_ok=True)
+        pw.write_text("fixture" + "-password\n")
+    # Deliberately not the host PATH: the real pitchfork (and its live global
+    # config) must never leak into these tests. Only the stubs plus the tools
+    # the task needs are reachable, and each needed tool is linked individually
+    # into bin_dir: adding its whole directory could expose a real pitchfork
+    # that shares it (e.g. /opt/homebrew/bin on macOS).
+    (bin_dir / "python3").symlink_to(sys.executable)
+    jq = shutil.which("jq")
+    if jq:
+        (bin_dir / "jq").symlink_to(jq)
+    path = os.pathsep.join([str(bin_dir), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+    monkeypatch.setenv("PATH", path)
     monkeypatch.setenv("CALLS", str(calls))
     monkeypatch.setenv("FIXTURE", str(fixture))
     monkeypatch.setenv("PID_BEFORE2_SET", "1" if pid_before2 is not None else "0")
@@ -262,6 +321,11 @@ def prepare(
     monkeypatch.setenv("INFO_IGNORE_TERM", "1" if info_ignore_term else "0")
     monkeypatch.setenv("STATUS_DELAY", "1" if status_delay else "0")
     monkeypatch.setenv("REGISTERED_STOPPED", "1" if registered_stopped else "0")
+    monkeypatch.setenv("PITCHFORK_SUPERVISOR", pitchfork_supervisor)
+    monkeypatch.setenv("REQUIRE_SERVER_PASSWORD", "1" if supervised else "0")
+    monkeypatch.setenv("PITCHFORK_STATUS", pitchfork_status)
+    monkeypatch.setenv("PITCHFORK_RESTART_HANG", "1" if pitchfork_restart_hang else "0")
+    monkeypatch.setenv("PITCHFORK_RESTART_RC", str(pitchfork_restart_rc))
     # Registration fixture at the path the task resolves from XDG_STATE_HOME
     # (set above to home/.local/state): <state>/opencode/service.json.
     reg_dir = home / ".local" / "state" / "opencode"
@@ -294,16 +358,16 @@ def prepare(
     return home, calls
 
 
-def restart_lock_path(home: Path) -> Path:
-    return (
-        home / ".local" / "state" / "dotfiles-v2" / "opencode-launch" / "restart.lock"
-    )
+def state_dir(home: Path) -> Path:
+    return home / ".local" / "state" / "dotfiles-v2" / "opencode-launch"
+
+
+def lock_path(home: Path) -> Path:
+    return home / ".local" / "state" / "dotfiles-v2" / "opencode-paid-restart.lock"
 
 
 def ledger_path(home: Path) -> Path:
-    return (
-        home / ".local" / "state" / "dotfiles-v2" / "opencode-launch" / "launches.jsonl"
-    )
+    return state_dir(home) / "launches.jsonl"
 
 
 def last_ledger(home: Path) -> dict:
@@ -325,6 +389,40 @@ def run_task(
         timeout=timeout,
         input=input,
     )
+
+
+def assert_gone(pid: int, timeout: float = 5.0) -> None:
+    """The process is gone within timeout (a killed child can linger as a zombie
+    until its reparented reap; a surviving process still fails)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"pid {pid} still exists after {timeout}s")
+
+
+def hold_lock(home: Path, tmp_path: Path) -> tuple[subprocess.Popen, Path]:
+    """Hold the kernel flock in another process until returned handle is killed."""
+    holder = tmp_path / "holder.py"
+    holder.write_text(
+        "import fcntl, os, sys, time\n"
+        "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "open(sys.argv[2], 'w').write('locked')\n"
+        "time.sleep(120)\n"
+    )
+    ready = tmp_path / "holder-ready"
+    path = lock_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen([sys.executable, str(holder), str(path), str(ready)])
+    deadline = time.monotonic() + 10
+    while not ready.exists():
+        assert time.monotonic() < deadline, "lock holder never started"
+        time.sleep(0.05)
+    return proc, path
 
 
 def test_restart_success_records_ledger(tmp_path, monkeypatch):
@@ -450,7 +548,7 @@ def test_restart_failure_records_ledger(tmp_path, monkeypatch):
     home, _ = prepare(tmp_path, monkeypatch, restart_fail=True)
     proc = run_task({"restart": "true", "yes": "true"})
     assert proc.returncode == 7
-    assert "opencode service restart failed (exit 7)" in proc.stderr
+    assert "OpenCode restart failed (exit 7)" in proc.stderr
     entry = last_ledger(home)
     assert entry["result"] == "restart-failed"
     assert entry["muse_key"] is False
@@ -513,7 +611,7 @@ def test_unreachable_info_times_out_and_records(tmp_path, monkeypatch):
 
 def test_hung_info_probe_is_bounded(tmp_path, monkeypatch):
     # The stub hangs every /api/info call, so the pre-restart baseline probe
-    # is the one that must give up: bounded by the 1s budget, then the F2
+    # is the one that must give up: bounded by the 1s budget, then the
     # baseline refusal fires before any restart is attempted.
     home, calls = prepare(tmp_path, monkeypatch, info_hang=True, verify_timeout="1")
     started = time.monotonic()
@@ -601,11 +699,11 @@ def test_tui_dry_run_prints_proxy_run_with_standalone(tmp_path, monkeypatch):
 
 
 def test_info_probe_ignoring_term_is_killed_within_budget(tmp_path, monkeypatch):
-    # OpenAI F1: after SIGTERM at the deadline the probe must be escalated to
-    # SIGKILL after a short grace, not waited on indefinitely. The stub
-    # ignores TERM (trap '' TERM, inherited across exec) and sleeps 30s; the
-    # bounded probe must still give up within budget + grace and, with the
-    # service registered but no baseline pid, refuse before any restart.
+    # After SIGTERM at the deadline the probe must be escalated to SIGKILL after
+    # a short grace, not waited on indefinitely. The stub ignores TERM (trap ''
+    # TERM, inherited across exec) and sleeps 30s; the bounded probe must still
+    # give up within budget + grace and, with the service registered but no
+    # baseline pid, refuse before any restart.
     home, calls = prepare(
         tmp_path, monkeypatch, info_ignore_term=True, verify_timeout="1"
     )
@@ -619,9 +717,9 @@ def test_info_probe_ignoring_term_is_killed_within_budget(tmp_path, monkeypatch)
 
 
 def test_hanging_service_status_is_bounded(tmp_path, monkeypatch):
-    # OpenAI F1: discovery (`service status`) is inside the same deadline as
-    # the probe it gates, so a hanging status command cannot hang the drain
-    # forever; a discovery timeout is an unknown state and the drain refuses.
+    # Discovery (`service status`) is bounded too, so a hanging status command
+    # cannot hang the drain forever; a discovery timeout is an unknown state
+    # and the drain refuses.
     home, calls = prepare(
         tmp_path, monkeypatch, service_status_hang=True, verify_timeout="1"
     )
@@ -635,10 +733,9 @@ def test_hanging_service_status_is_bounded(tmp_path, monkeypatch):
 
 
 def test_service_status_term_exit_is_still_a_timeout(tmp_path, monkeypatch):
-    # Stage 1 round 10 F12: a status command that hangs, catches the SIGTERM
-    # run_bounded sends at the deadline and exits 0 within the grace must
-    # still be reported as a timed-out discovery (unknown state), not read
-    # as a positively stopped service that lets the drain pass with 0.
+    # A status command that hangs, catches the SIGTERM sent at the deadline and
+    # exits 0 within the grace must still be reported as a timed-out discovery
+    # (unknown state), not read as a positively stopped service.
     home, calls = prepare(
         tmp_path, monkeypatch, service_status_term_exit0=True, verify_timeout="1"
     )
@@ -652,9 +749,9 @@ def test_service_status_term_exit_is_still_a_timeout(tmp_path, monkeypatch):
 
 
 def test_registered_service_without_baseline_pid_refuses(tmp_path, monkeypatch):
-    # OpenAI F2: a registered service whose /api/info fails leaves no baseline
-    # pid; any later pid would look "new", so refuse before prompting or
-    # restarting instead of recording an unchanged daemon as a restart.
+    # A registered service whose /api/info fails leaves no baseline pid; any
+    # later pid would look "new", so refuse before prompting or restarting
+    # instead of recording an unchanged daemon as a restart.
     home, calls = prepare(tmp_path, monkeypatch, info_fail=True)
     proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
     assert proc.returncode == 2
@@ -664,10 +761,9 @@ def test_registered_service_without_baseline_pid_refuses(tmp_path, monkeypatch):
 
 
 def test_hanging_active_sessions_refuses_within_bound(tmp_path, monkeypatch):
-    # OpenAI F3: the /api/session/active call is time-bounded; a hanging
-    # daemon is an unknown drain state and must refuse (fail closed) within
-    # the bound instead of hanging the drain forever. The test itself is
-    # time-bounded via the subprocess timeout.
+    # The /api/session/active call is time-bounded; a hanging daemon is an
+    # unknown drain state and must refuse (fail closed) within the bound
+    # instead of hanging the drain forever.
     home, calls = prepare(tmp_path, monkeypatch, active_hang=True)
     started = time.monotonic()
     proc = run_task({"restart": "true", "yes": "true"}, timeout=12)
@@ -679,11 +775,9 @@ def test_hanging_active_sessions_refuses_within_bound(tmp_path, monkeypatch):
 
 
 def test_stopped_status_with_live_registration_refuses(tmp_path, monkeypatch):
-    # CodeRabbit Major 4878713686: upstream `service status` prints
-    # "stopped" both for "no registration" and for a registered server
-    # whose health probe fails (Service.discover returns undefined unless
-    # the registered service is ready). The stub prints stopped+exit 1
-    # while service.json registers a live pid (this test process): the
+    # `service status` prints "stopped" both for "no registration" and for a
+    # registered server whose health probe fails. The stub prints stopped+exit
+    # 1 while service.json registers a live pid (this test process): the
     # no-URL result is NOT proof of idleness and the drain must refuse.
     home, calls = prepare(
         tmp_path,
@@ -699,9 +793,9 @@ def test_stopped_status_with_live_registration_refuses(tmp_path, monkeypatch):
 
 
 def test_stopped_status_with_dead_registration_counts_idle(tmp_path, monkeypatch):
-    # Positive stopped proof preserved: status prints stopped+exit 1 and
-    # service.json registers a pid that no longer exists. No server can
-    # hold sessions, so the restart proceeds (and revives the service).
+    # Positive stopped proof: status prints stopped+exit 1 and service.json
+    # registers a pid that no longer exists. No server can hold sessions, so
+    # the restart proceeds (and revives the service).
     child = subprocess.Popen(["true"])
     child.wait()
     home, calls = prepare(
@@ -721,9 +815,9 @@ def test_stopped_status_with_dead_registration_counts_idle(tmp_path, monkeypatch
 
 
 def test_corrupt_registration_refuses(tmp_path, monkeypatch):
-    # A registration file exists but yields no pid: stopped cannot be
-    # proven (upstream read() also maps corrupt -> no info -> "stopped"),
-    # so the drain refuses instead of treating no-URL as idle.
+    # A registration file exists but yields no pid: stopped cannot be proven
+    # (upstream read() also maps corrupt -> no info -> "stopped"), so the
+    # drain refuses instead of treating no-URL as idle.
     home, calls = prepare(
         tmp_path, monkeypatch, registered_stopped=True, registered_corrupt=True
     )
@@ -735,12 +829,10 @@ def test_corrupt_registration_refuses(tmp_path, monkeypatch):
 
 
 def test_late_pid_after_deadline_is_not_accepted(tmp_path, monkeypatch):
-    # CodeRabbit Minor 4878713664: a new pid first observed after the
-    # verification deadline must not be accepted as a successful restart.
-    # Here post-restart discovery takes a real 1s (status stub sleeps 1),
-    # so with a 1s budget the fast info answer carrying the new pid lands
-    # at/after the wait deadline; the wait must time out as
-    # info-unavailable even though a pid was eventually seen.
+    # A new pid first observed after the verification deadline must not be
+    # accepted as a successful restart. Post-restart discovery takes a real 1s
+    # (status stub sleeps 1), so with a 1s budget the fast info answer
+    # carrying the new pid lands at/after the wait deadline.
     home, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -757,12 +849,11 @@ def test_late_pid_after_deadline_is_not_accepted(tmp_path, monkeypatch):
 
 
 def test_pid_changed_during_confirmation_refuses(tmp_path, monkeypatch):
-    # OpenAI F1 on f55219a2 (comment 7600667847): the baseline captured
-    # before the prompt goes stale if another invocation replaces the
-    # daemon while the prompt is open; the replacement pid would then
-    # satisfy the new-pid check even though this invocation's restart
-    # changed nothing. The recaptured baseline must refuse (exit 2)
-    # before any restart is invoked. Stub: first /api/info 100, second 150.
+    # The baseline captured before the prompt goes stale if another invocation
+    # replaces the daemon while the prompt is open; the replacement pid would
+    # then satisfy the new-pid check even though this invocation's restart
+    # changed nothing. The recaptured baseline must refuse (exit 2) before any
+    # restart is invoked. Stub: first /api/info 100, second 150.
     home, calls = prepare(
         tmp_path, monkeypatch, pid_before2="150", ps_eww="MUSE_API_KEY=x"
     )
@@ -774,10 +865,9 @@ def test_pid_changed_during_confirmation_refuses(tmp_path, monkeypatch):
 
 
 def test_recapture_empty_registered_refuses(tmp_path, monkeypatch):
-    # OpenAI F1: the recaptured baseline gets the same empty validation as
-    # the original: a registered service (status prints a URL) whose
-    # recapture yields no pid refuses exit 2 before restarting, instead
-    # of letting any later pid look "new". Stub: first info 100, second {}.
+    # The recaptured baseline gets the same empty validation as the original:
+    # a registered service whose recapture yields no pid refuses exit 2
+    # before restarting. Stub: first info 100, second {}.
     home, calls = prepare(
         tmp_path, monkeypatch, info_before2_empty=True, ps_eww="MUSE_API_KEY=x"
     )
@@ -788,76 +878,44 @@ def test_recapture_empty_registered_refuses(tmp_path, monkeypatch):
     assert not ledger_path(home).exists()
 
 
-def test_restart_lock_held_by_live_pid_refuses(tmp_path, monkeypatch):
-    # OpenAI F1 serialization: a second invocation must refuse quickly
-    # while another restart holds the lock, naming the lock path and
-    # holder pid, and must not steal the lock or invoke a restart.
-    home, calls = prepare(
-        tmp_path,
-        monkeypatch,
-        lock_holder_pid=os.getpid(),
-        ps_eww="MUSE_API_KEY=x",
-    )
-    started = time.monotonic()
-    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
-    assert time.monotonic() - started < 10
-    assert proc.returncode == 2
-    assert "restart.lock" in proc.stderr
-    assert str(os.getpid()) in proc.stderr
-    assert "service restart" not in (calls / "opencode.calls").read_text()
-    assert not ledger_path(home).exists()
-    assert (restart_lock_path(home) / "pid").read_text().strip() == str(os.getpid())
+def test_restart_lock_held_refuses(tmp_path, monkeypatch):
+    # A second invocation must refuse quickly while another restart holds the
+    # kernel lock, naming the lock, and must not steal it or invoke a restart.
+    home, calls = prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x")
+    holder, _path = hold_lock(home, tmp_path)
+    try:
+        started = time.monotonic()
+        proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
+        assert time.monotonic() - started < 10
+        assert proc.returncode == 2
+        assert "opencode-paid-restart.lock" in proc.stderr
+        assert "service restart" not in (calls / "opencode.calls").read_text()
+        assert not ledger_path(home).exists()
+    finally:
+        holder.kill()
+        holder.wait(timeout=5)
 
 
-def test_restart_lock_stale_is_reclaimed_and_cleaned(tmp_path, monkeypatch):
-    # A lock whose recorded holder pid is dead is reclaimed atomically;
-    # the restart proceeds and the lock is released on exit.
-    child = subprocess.Popen(["true"])
-    child.wait()
-    home, calls = prepare(
-        tmp_path,
-        monkeypatch,
-        lock_holder_pid=child.pid,
-        ps_eww="MUSE_API_KEY=x",
-    )
+def test_restart_lock_is_released_on_exit(tmp_path, monkeypatch):
+    # The kernel releases the flock when the holder dies: after a normal run
+    # the lock is free, and a stale lock file with a dead recorded pid cannot
+    # block the next run (no reclaim guard is needed at all).
+    home, _calls = prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x")
+    path = lock_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("999999999\n")
     proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
     assert proc.returncode == 0, proc.stderr
-    assert "service restart" in (calls / "opencode.calls").read_text()
-    assert last_ledger(home)["result"] == "ok"
-    assert not restart_lock_path(home).exists()
-    assert not (restart_lock_path(home).parent / "restart.lock.reclaim").exists()
-
-
-def test_restart_lock_reclaim_held_refuses_without_touching_lock(tmp_path, monkeypatch):
-    # Stage 1 round 14 F16: stale reclaim must be serialized by its own
-    # atomic guard. With the guard held elsewhere, this invocation
-    # refuses (exit 2) instead of renaming the lock path aside — the
-    # rename could move a live lock a racing reclaimer just took. The
-    # dead lock and the guard are left exactly as placed.
-    child = subprocess.Popen(["true"])
-    child.wait()
-    home, calls = prepare(
-        tmp_path,
-        monkeypatch,
-        lock_holder_pid=child.pid,
-        lock_reclaim_held=True,
-        ps_eww="MUSE_API_KEY=x",
-    )
-    proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
-    assert proc.returncode == 2
-    assert "restart.lock" in proc.stderr
-    assert "service restart" not in (calls / "opencode.calls").read_text()
-    assert not ledger_path(home).exists()
-    assert (restart_lock_path(home) / "pid").read_text().strip() == str(child.pid)
-    assert (restart_lock_path(home).parent / "restart.lock.reclaim").exists()
+    holder, _ = hold_lock(home, tmp_path)
+    holder.kill()
+    holder.wait(timeout=5)
 
 
 def test_muse_key_argv_token_is_not_env(tmp_path, monkeypatch):
-    # OpenAI F2 low on f55219a2: `ps eww` appends the environment after
-    # argv with no delimiter, so a MUSE_API_KEY=... argv token alone must
-    # not count as the key being in the environment. The stub reports
-    # the same token as argv (ps -o command=) and in eww output; only the
-    # env suffix after argv may match, and there is none.
+    # `ps eww` appends the environment after argv with no delimiter, so a
+    # MUSE_API_KEY=... argv token alone must not count as the key being in the
+    # environment. The stub reports the same token as argv (ps -o command=)
+    # and in eww output; only the env suffix after argv may match.
     home, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -872,8 +930,8 @@ def test_muse_key_argv_token_is_not_env(tmp_path, monkeypatch):
 
 
 def test_muse_key_env_after_argv_token_matches(tmp_path, monkeypatch):
-    # Separation must not over-strip: a real env entry after an argv
-    # token still counts.
+    # Separation must not over-strip: a real env entry after an argv token
+    # still counts.
     home, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -890,8 +948,7 @@ def test_muse_key_env_after_argv_token_matches(tmp_path, monkeypatch):
 def test_muse_key_from_proc_environ(tmp_path, monkeypatch):
     # Linux preferred read: /proc/<pid>/environ exact entry. The ps stub
     # reports nothing, so success can only come from the environ file.
-    # Skipped where /proc is absent (macOS), which uses the ps fallback
-    # covered above.
+    # Skipped where /proc is absent (macOS), which uses the ps fallback.
     child = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)"],
         env={"MUSE_API_KEY": "proc-secret", "PATH": os.environ.get("PATH", "")},
@@ -915,12 +972,10 @@ def test_muse_key_from_proc_environ(tmp_path, monkeypatch):
 
 
 def test_restart_invoked_immediately_after_final_drain(tmp_path, monkeypatch):
-    # OpenAI F1 on 278a4166 (TOCTOU drain->restart): OpenCode has no
-    # server-side drain/pause-new-sessions operation, so the window
-    # between the final drain check and the restart invocation must be
-    # structurally minimized: in the stub call log the restart is the
-    # very next opencode call after the final drain's
-    # /api/session/active probe, with no intervening probe.
+    # OpenCode has no server-side drain/pause-new-sessions operation, so the
+    # window between the final drain check and the restart invocation must be
+    # structurally minimized: the restart is the very next opencode call after
+    # the final drain's /api/session/active probe, with no intervening probe.
     _home, calls = prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x")
     proc = run_task({"restart": "true", "yes": "true"}, timeout=10)
     assert proc.returncode == 0, proc.stderr
@@ -928,14 +983,13 @@ def test_restart_invoked_immediately_after_final_drain(tmp_path, monkeypatch):
     assert opencode_calls.count("service restart") == 1
     idx = opencode_calls.index("service restart")
     assert idx > 0
-    assert opencode_calls[idx - 1] == "api get /api/session/active"
+    assert opencode_calls[idx - 1].endswith("api get /api/session/active")
 
 
 def test_drain_best_effort_is_documented(tmp_path, monkeypatch):
-    # OpenAI F1: the drain is best-effort, not a guarantee. Both the task
-    # and the harness-config docs must say so (and that operators must
-    # not start sessions during a restart), and the old "positively
-    # confirms no running session" overclaim must be gone.
+    # The drain is best-effort, not a guarantee. Both the task and the
+    # harness-config docs must say so (and that operators must not start
+    # sessions during a restart), and the old overclaim must be gone.
     task_text = TASK.read_text()
     docs_text = (ROOT / "docs" / "harness-config.md").read_text()
 
@@ -953,19 +1007,14 @@ def test_drain_best_effort_is_documented(tmp_path, monkeypatch):
 
 
 def test_hanging_restart_times_out_records_and_releases_lock(tmp_path, monkeypatch):
-    # OpenAI F2 on 278a4166: the restart itself was unbounded, so a hung
-    # fnox/opencode client held the restart lock forever and never
-    # reached verification or the ledger. The restart is now bounded by
-    # verify_timeout (TERM -> grace -> KILL -> reap); a timeout records
-    # restart-timeout, exits 124, the timed-out child is gone, and the
-    # lock is free for an immediate second invocation.
+    # The restart is bounded (TERM -> grace -> KILL -> reap); a timeout records
+    # restart-timeout, exits 124, the timed-out child is gone, and the lock is
+    # free for an immediate second invocation.
     home, _calls = prepare(
         tmp_path,
         monkeypatch,
         restart_hang=True,
         ps_eww="MUSE_API_KEY=x",
-        # 2 (not 1) so the second invocation's 1s-class probes are not
-        # starved by parallel-suite load; bound is still ~2s + grace.
         verify_timeout="2",
     )
     started = time.monotonic()
@@ -984,7 +1033,6 @@ def test_hanging_restart_times_out_records_and_releases_lock(tmp_path, monkeypat
     stub_pid = int((tmp_path / "fixture" / "restart_stub_pid").read_text().strip())
     with pytest.raises(ProcessLookupError):
         os.kill(stub_pid, 0)
-    assert not restart_lock_path(home).exists()
     # Lock released: an immediate second invocation can acquire it and
     # complete a normal restart.
     monkeypatch.setenv("RESTART_HANG", "0")
@@ -997,9 +1045,8 @@ def test_hanging_restart_times_out_records_and_releases_lock(tmp_path, monkeypat
 
 
 def test_hanging_fnox_check_is_bounded(tmp_path, monkeypatch):
-    # Self-sweep same class as F2: the pre-flight `fnox check` was the
-    # other unbounded external command in the task. A hung check must
-    # fail within the verify budget instead of hanging forever.
+    # The pre-flight `fnox check` is bounded too: a hung check must fail
+    # within the verify budget instead of hanging forever.
     home, calls = prepare(
         tmp_path, monkeypatch, fnox_check_hang=True, verify_timeout="1"
     )
@@ -1014,11 +1061,10 @@ def test_hanging_fnox_check_is_bounded(tmp_path, monkeypatch):
 
 
 def test_muse_key_argv_token_unidentifiable_prefix_no_match(tmp_path, monkeypatch):
-    # OpenAI F3 on 278a4166: when the separately sampled argv string is
-    # absent from the `ps eww` output, the old whole-output fallback
-    # matched a MUSE_API_KEY appendage-like argv token as if it were
-    # environment. The argv is unidentifiable here, so verification must
-    # fail closed (muse-key-missing) — the old code recorded ok.
+    # When the separately sampled argv string is absent from the `ps eww`
+    # output, a whole-output fallback would match a MUSE_API_KEY
+    # appendage-like argv token as if it were environment. The argv is
+    # unidentifiable here, so verification must fail closed.
     home, _ = prepare(
         tmp_path,
         monkeypatch,
@@ -1033,8 +1079,8 @@ def test_muse_key_argv_token_unidentifiable_prefix_no_match(tmp_path, monkeypatc
 
 
 def test_hanging_ps_fails_closed_within_bound(tmp_path, monkeypatch):
-    # Self-sweep: both ps probes in muse_key_for are bounded; a hung ps
-    # fails closed (muse-key-missing) within the bound, never hangs.
+    # Both ps probes in muse_key_for are bounded; a hung ps fails closed
+    # (muse-key-missing) within the bound, never hangs.
     home, _ = prepare(tmp_path, monkeypatch, ps_hang=True, ps_eww="MUSE_API_KEY=x")
     started = time.monotonic()
     proc = run_task({"restart": "true", "yes": "true"}, timeout=15)
@@ -1045,8 +1091,8 @@ def test_hanging_ps_fails_closed_within_bound(tmp_path, monkeypatch):
 
 
 def test_fifo_registration_refuses_without_blocking(tmp_path, monkeypatch):
-    # Self-sweep: a non-regular registration file would block jq's open;
-    # it is treated as unknown (fail closed) instead.
+    # A non-regular registration file would block jq's open; it is treated as
+    # unknown (fail closed) instead.
     home, calls = prepare(
         tmp_path, monkeypatch, registered_stopped=True, registered_fifo=True
     )
@@ -1058,24 +1104,23 @@ def test_fifo_registration_refuses_without_blocking(tmp_path, monkeypatch):
 
 
 def test_eof_on_confirmation_prompt_cancels(tmp_path, monkeypatch):
-    # Self-sweep: EOF on the confirmation read cancels (rc1) before any
-    # restart; the prompt runs before the lock is acquired, so nothing
-    # is held while waiting for an operator.
+    # EOF on the confirmation read cancels (rc1) before any restart; the
+    # prompt runs before the lock is acquired, so nothing is held while
+    # waiting for an operator.
     home, calls = prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x")
     proc = run_task({"restart": "true"}, timeout=10, input="")
     assert proc.returncode == 1
     assert "restart cancelled" in proc.stderr
     assert "service restart" not in (calls / "opencode.calls").read_text()
     assert not ledger_path(home).exists()
-    assert not restart_lock_path(home).exists()
+    assert not lock_path(home).exists()
 
 
 def test_restart_timeout_kills_spawned_descendants(tmp_path, monkeypatch):
-    # Stage 1 round 16 F18: real `fnox exec` spawns its command as a
-    # child (verified live: sleep pid != fnox pid; fnox forwards TERM
-    # but a TERM-ignoring command survives a KILL of fnox alone). With
-    # a spawn-mode fnox stub and a TERM-ignoring restart stub, the
-    # timeout must kill the whole descendant tree, not just fnox.
+    # Real `fnox exec` spawns its command as a child (fnox forwards TERM but a
+    # TERM-ignoring command survives a KILL of fnox alone). With a spawn-mode
+    # fnox stub and a TERM-ignoring restart stub, the timeout must kill the
+    # whole process group, not just fnox.
     home, _calls = prepare(
         tmp_path,
         monkeypatch,
@@ -1091,15 +1136,15 @@ def test_restart_timeout_kills_spawned_descendants(tmp_path, monkeypatch):
         stub_pid = int((tmp_path / "fixture" / pid_file).read_text().strip())
         with pytest.raises(ProcessLookupError):
             os.kill(stub_pid, 0)
-    assert not restart_lock_path(home).exists()
 
 
 def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeypatch):
-    # Stage 1 round 16 F17: run_bounded backgrounds the restart, so the
-    # INT trap fires immediately instead of after a foreground child.
-    # The handler must TERM/KILL and reap the bounded child (TERM is
-    # ignored by this stub, so KILL after the grace) before the EXIT
-    # trap releases the lock; the child must not outlive the task.
+    # The restart runs as a background job, so the INT trap fires immediately
+    # instead of after a foreground child. The handler must TERM/KILL and reap
+    # the restart's process group (TERM is ignored by this stub, so KILL after
+    # the grace) before the lock is released; the child must not outlive the task.
+    # The interrupt is a terminal-style group SIGINT (Ctrl-C): flock_exec forwards
+    # the signal it receives to the task holding the lock.
     home, _calls = prepare(
         tmp_path,
         monkeypatch,
@@ -1115,34 +1160,32 @@ def test_interrupt_kills_bounded_restart_before_releasing_lock(tmp_path, monkeyp
         stderr=subprocess.PIPE,
         text=True,
         env=env,
+        start_new_session=True,
     )
     try:
         pid_file = tmp_path / "fixture" / "restart_stub_pid"
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while not pid_file.exists():
             assert time.monotonic() < deadline, "restart stub never started"
             if proc.poll() is not None:
                 raise AssertionError(f"task exited early rc={proc.returncode}")
             time.sleep(0.05)
         stub_pid = int(pid_file.read_text().strip())
-        proc.send_signal(signal.SIGINT)
-        _out, err = proc.communicate(timeout=15)
+        os.killpg(proc.pid, signal.SIGINT)
+        _out, err = proc.communicate(timeout=30)
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
     assert proc.returncode == 130, err
-    with pytest.raises(ProcessLookupError):
-        os.kill(stub_pid, 0)
-    assert not restart_lock_path(home).exists()
+    assert_gone(stub_pid)
     assert not ledger_path(home).exists()
 
 
 def test_restart_timeout_spares_detached_grandchild(tmp_path, monkeypatch):
-    # Stage 1 round 17 F21: descendants in a different process group
-    # (a setsid-detached daemon such as Node detached:true) must
-    # survive the timeout tree-kill; same-group spawned children do
-    # not (see test_restart_timeout_kills_spawned_descendants).
+    # Descendants in a different process group (a setsid-detached daemon such
+    # as Node detached:true) must survive the timeout's group kill; same-group
+    # spawned children do not (see test_restart_timeout_kills_spawned_descendants).
     home, _calls = prepare(
         tmp_path,
         monkeypatch,
@@ -1172,12 +1215,12 @@ def test_restart_timeout_spares_detached_grandchild(tmp_path, monkeypatch):
 
 
 def test_group_interrupt_kills_subshell_probe(tmp_path, monkeypatch):
-    # Stage 1 round 18 F24: drain/info probes run inside $(...)
-    # subshells, which reset caught traps; on a group SIGINT (Ctrl-C)
-    # the subshell dies and its backgrounded probe (SIGINT ignored,
-    # deadline loop gone) would be orphaned unbounded. The bounded
-    # child pid is published to a file so the main shell's handler
-    # can kill the probe's tree even after reparenting.
+    # Drain/info probes run inside $(...) subshells under a group SIGINT
+    # (Ctrl-C). Each probe is wrapped in `timeout`, which enforces its own
+    # deadline, so even where the signal cannot reach the probe's process group
+    # (GNU timeout setpgid's itself) the orphaned probe dies within its 5s bound:
+    # the portable guarantee is boundedness, not instant death. The stub is
+    # asserted gone after the task exits, not before its budget.
     _home, _calls = prepare(
         tmp_path,
         monkeypatch,
@@ -1219,64 +1262,163 @@ def test_group_interrupt_kills_subshell_probe(tmp_path, monkeypatch):
         os.kill(stub_pid, 0)
 
 
-def test_interrupt_ignores_foreign_pidfile(tmp_path, monkeypatch):
-    # Stage 1 round 19 F25: the bounded-child pidfile is per-invocation
-    # (bounded-child.$$.pid), never the shared per-user name. A stale
-    # shared file naming an unrelated process must not cause this
-    # run's interrupt handler to kill it, and this run's own pidfile
-    # is removed on exit.
-    _home, _calls = prepare(
+# ---------------------------------------------------------------------------
+# Supervised mode: the pitchfork daemon owns the server (config.toml)
+# ---------------------------------------------------------------------------
+
+
+def test_supervised_dry_run_prints_pitchfork_restart(tmp_path, monkeypatch):
+    _home, calls = prepare(tmp_path, monkeypatch, supervised=True)
+    proc = run_task({"restart": "true", "dry_run": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "pitchfork restart opencode" in proc.stdout
+    assert "service restart" not in proc.stdout
+    opencode_calls = calls / "opencode.calls"
+    assert not opencode_calls.exists() or opencode_calls.read_text() == ""
+
+
+def test_supervised_restart_success(tmp_path, monkeypatch):
+    home, calls = prepare(
         tmp_path,
         monkeypatch,
-        active_hang=True,
-        ps_eww="MUSE_API_KEY=x",
-        verify_timeout="30",
+        supervised=True,
+        registered_stopped=True,
+        ps_eww="MUSE_API_KEY=proxy-placeholder",
     )
-    innocent = subprocess.Popen(["sleep", "30"])
-    stub_pid = None
-    try:
-        state_dir = (
-            tmp_path / "home" / ".local" / "state" / "dotfiles-v2" / "opencode-launch"
-        )
-        state_dir.mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
-        env.update({"usage_restart": "true", "usage_yes": "true"})
-        proc = subprocess.Popen(
-            ["bash", str(TASK)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            start_new_session=True,
-        )
-        try:
-            pid_file = tmp_path / "fixture" / "active_stub_pid"
-            deadline = time.monotonic() + 10
-            while not pid_file.exists():
-                assert time.monotonic() < deadline, "active stub never started"
-                if proc.poll() is not None:
-                    raise AssertionError(f"task exited early rc={proc.returncode}")
-                time.sleep(0.05)
-            stub_pid = int(pid_file.read_text().strip())
-            # Simulate a concurrent run B publishing to the shared
-            # per-user pidfile while A's probe is running: writing
-            # the innocent pid there is what B's publication would do.
-            (state_dir / "bounded-child.pid").write_text(f"{innocent.pid}\n")
-            os.killpg(proc.pid, signal.SIGINT)
-            _out, err = proc.communicate(timeout=15)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
-        assert proc.returncode == 130, err
-        # poll() reaps zombies: innocent is this process's child, so
-        # kill(pid, 0) alone would not notice its death.
-        assert innocent.poll() is None  # still alive: foreign pidfile ignored
-        assert list(state_dir.glob("bounded-child.*.pid")) == []
-    finally:
-        with contextlib.suppress(ProcessLookupError):
-            innocent.kill()
-        innocent.wait(timeout=5)
-        if stub_pid is not None:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(stub_pid, signal.SIGKILL)
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
+    assert proc.returncode == 0, proc.stderr
+    opencode_calls = (calls / "opencode.calls").read_text()
+    # Every server probe went through --server against the supervised URL.
+    assert "--server http://127.0.0.1:49375 api get /api/info" in opencode_calls
+    assert "restart opencode" in (calls / "pitchfork.calls").read_text()
+    assert "service restart" not in opencode_calls
+    # The client password came from the 0600 password file, never printed.
+    assert "password=set" in (calls / "opencode.password").read_text()
+    assert "fixture-password" not in proc.stdout + proc.stderr
+    entry = last_ledger(home)
+    assert entry["env_mode"] == "proxy"
+    assert entry["result"] == "ok"
+    assert entry["muse_key"] is True
+
+
+def test_supervised_tui_connects_to_server(tmp_path, monkeypatch):
+    _home, calls = prepare(tmp_path, monkeypatch, supervised=True)
+    proc = run_task({"dry_run": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "--server http://127.0.0.1:49375" in proc.stdout
+    assert "proxy run" not in proc.stdout
+    assert "password=set" in (calls / "opencode.password").read_text()
+
+
+def test_supervised_tui_without_password_falls_back_to_standalone(
+    tmp_path, monkeypatch
+):
+    _home, _calls = prepare(tmp_path, monkeypatch, supervised=True, password_file=False)
+    proc = run_task({"dry_run": "true"})
+    assert proc.returncode == 0, proc.stderr
+    assert "proxy run --" in proc.stdout
+    assert "--standalone" in proc.stdout
+
+
+def test_supervised_migrates_running_managed_service(tmp_path, monkeypatch):
+    # The CLI-managed service is still running when the supervised daemon takes
+    # over: it is drained and stopped before the pitchfork restart, never left
+    # to compete for the same clients.
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
+    assert proc.returncode == 0, proc.stderr
+    opencode_calls = (calls / "opencode.calls").read_text().splitlines()
+    assert "service stop" in opencode_calls
+    order = (calls / "order").read_text().splitlines()
+    assert order.index("service stop") < order.index("restart opencode")
+    assert (tmp_path / "fixture" / "service_stopped").exists()
+    assert "restart opencode" in (calls / "pitchfork.calls").read_text()
+    assert "stopped the CLI-managed service" in proc.stdout
+    assert last_ledger(home)["result"] == "ok"
+
+
+def test_supervised_running_without_password_refuses(tmp_path, monkeypatch):
+    # The daemon is up but its password file is gone: /api/info is unreadable,
+    # and a running daemon is not a stopped one - fail closed.
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        password_file=False,
+        registered_stopped=True,
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
+    assert proc.returncode == 2
+    assert "supervised server is 'running' but /api/info gave no pid" in proc.stderr
+    assert "restart opencode" not in (calls / "pitchfork.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_supervised_running_session_refuses(tmp_path, monkeypatch):
+    home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        registered_stopped=True,
+        active={"ses_1": {"type": "running"}},
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
+    assert proc.returncode == 2
+    assert "refusing to restart: 1 active OpenCode session(s)" in proc.stderr
+    assert "restart opencode" not in (calls / "pitchfork.calls").read_text()
+    assert not ledger_path(home).exists()
+
+
+def test_supervised_stopped_daemon_proceeds_without_baseline(tmp_path, monkeypatch):
+    _home, calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        server_down=True,
+        pitchfork_status="stopped",
+        registered_stopped=True,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
+    assert proc.returncode == 0, proc.stderr
+    assert "restart opencode" in (calls / "pitchfork.calls").read_text()
+
+
+def test_supervised_restart_failure_records(tmp_path, monkeypatch):
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        registered_stopped=True,
+        pitchfork_restart_rc=3,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=20)
+    assert proc.returncode == 3
+    assert last_ledger(home)["result"] == "restart-failed"
+
+
+def test_supervised_first_start_reads_password_created_by_daemon(tmp_path, monkeypatch):
+    # The daemon was stopped and no password file existed: the restarted daemon
+    # creates it, and the task must re-read it before verifying. Otherwise every
+    # /api/info probe would be unauthorized and a good restart would record
+    # info-unavailable (the server stub enforces the password here).
+    home, _calls = prepare(
+        tmp_path,
+        monkeypatch,
+        supervised=True,
+        password_file=False,
+        server_down=True,
+        pitchfork_status="stopped",
+        registered_stopped=True,
+        ps_eww="MUSE_API_KEY=x",
+    )
+    monkeypatch.setenv("PITCHFORK_CREATES_PASSWORD", "1")
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert last_ledger(home)["result"] == "ok"
