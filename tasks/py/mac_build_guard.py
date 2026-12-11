@@ -182,7 +182,12 @@ def run(
     keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
     # Held for the whole build: the scheduled BuildKit cap prune in fleet/reclaim.py takes the
     # same lock exclusively and skips while any build runs.
-    lock_fd, lock_problem = acquire_build_lock(lock_wait)
+    try:
+        lock_fd, lock_problem = acquire_build_lock(lock_wait)
+    except KeyboardInterrupt:
+        # Nothing is spawned yet, so there is no group to tear down; exit like the mid-build case.
+        say("interrupted while waiting for the docker-build lock; nothing was started")
+        return 128 + signal.SIGINT
     if lock_fd is None:
         if lock_problem.startswith("busy"):
             say(
@@ -190,6 +195,9 @@ def run(
                 "can evict the layers it needs (retry shortly)"
             )
             return EX_TEMPFAIL
+        # Not busy: the lock itself is unusable (state dir unwritable, unsupported filesystem).
+        # The cap prune opens the same path and fails the same way, so no prune can evict this
+        # build's cache; only a busy lock (a prune actually running) refuses with exit 75.
         say(
             f"docker-build lock unavailable ({lock_problem}); starting the build without it"
         )

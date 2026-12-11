@@ -48,6 +48,7 @@ def test_stale_receipts_scan(tmp_path: Path) -> None:
 
     stale = DOC.stale_python_receipts(installs)
 
+    assert len(stale) == 3  # the alias receipt is reported once, not repeated
     receipts = {path for path, _target in stale}
     assert receipts == {missing, old_layout, unreadable}
     assert good not in receipts
@@ -161,6 +162,22 @@ def test_health_rejects_invalid_prunable_output() -> None:
         stale=[], prunable=(0, json.dumps([1, 2]), "")
     )
     assert errors and "expected a mapping of tool to rows" in errors[0]
+
+
+def test_health_names_unrepairable_receipts_even_when_others_are_repairable(
+    tmp_path: Path,
+) -> None:
+    """A Python-tool receipt gets no repair group, but must never vanish when another receipt does."""
+    installs = tmp_path / "installs"
+    repairable = _receipt(installs, "pipx-cpplint", "2.0.2~uv~aa", "/gone")
+    python_receipt = _receipt(installs, "python", "3.15.3~uv~bb", "/gone")
+    errors, _warnings, _msg = DOC.mise_prune_health(
+        stale=[(repairable, "/gone"), (python_receipt, "/gone")],
+        prunable=(1, "", "mise ERROR cannot safely prune: x\n"),
+    )
+    text = "\n".join(errors)
+    assert "pipx:cpplint@2.0.2" in text
+    assert str(python_receipt) in text
 
 
 def test_health_reports_stale_python_receipt_without_a_repair_group(

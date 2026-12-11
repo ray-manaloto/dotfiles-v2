@@ -121,6 +121,12 @@ def test_build_lock_is_shared_and_released(tmp_path: Path, monkeypatch) -> None:
             os.close(probe)
     finally:
         os.close(first)
+    # An exclusive probe proves every shared holder is gone (a shared re-acquire would not).
+    probe = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(probe)
     released, reason = mod.acquire_build_lock(0)
     assert released is not None and reason == ""
     os.close(released)
@@ -683,3 +689,20 @@ def test_refuses_when_free_space_becomes_unreadable_while_waiting(
     assert len(reads) == 2 and reads[1] is None
     assert not marker.exists()
     assert "fail-closed" in capsys.readouterr().err
+
+
+def test_interrupt_during_the_lock_wait_exits_like_a_signal(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    mod = _load_guard()
+    marker = tmp_path / "started"
+
+    def interrupted(_wait: float):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod, "acquire_build_lock", interrupted)
+    assert mod.run(["touch", str(marker)], reader=lambda: 100 * mod.GIB) == (
+        128 + signal.SIGINT
+    )
+    assert not marker.exists()
+    assert "nothing was started" in capsys.readouterr().err

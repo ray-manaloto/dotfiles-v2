@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections import namedtuple
@@ -917,13 +918,17 @@ def test_cap_apply_skips_when_the_build_lock_is_busy(registry, monkeypatch) -> N
 def test_cap_apply_runs_under_the_build_lock(registry, monkeypatch, tmp_path) -> None:
     _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
     fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    runner = FakeRunner({"": (0, "", "")})
-    done = reclaim.apply_actions(actions, runner, build_lock=lambda: (fd, ""))
-    cap = next(a for a in done if "--max-used-space" in a.argv)
-    assert cap.status is ReclaimStatus.APPLIED
-    assert any("--max-used-space" in c for c in runner.calls)
-    with pytest.raises(OSError):
-        os.fstat(fd)  # the lock fd is closed once the action ends
+    try:
+        runner = FakeRunner({"": (0, "", "")})
+        done = reclaim.apply_actions(actions, runner, build_lock=lambda: (fd, ""))
+        cap = next(a for a in done if "--max-used-space" in a.argv)
+        assert cap.status is ReclaimStatus.APPLIED
+        assert any("--max-used-space" in c for c in runner.calls)
+        with pytest.raises(OSError):
+            os.fstat(fd)  # the lock fd is closed once the action ends
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def _cap(registry, host: FleetHost, runner):
@@ -997,24 +1002,30 @@ def test_scheduled_cap_rechecks_disk_after_the_age_prune(
     """The cap decision runs at apply time, after the earlier actions and under the lock."""
     _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
     fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    runner = FakeRunner({"": (0, "", "")})
-    calls: list[str] = []
+    try:
+        runner = FakeRunner({"": (0, "", "")})
+        calls: list[str] = []
 
-    def gate(_action) -> str | None:
-        calls.append("gate")
-        os.fstat(fd)  # raises if the lock is not held while the decision runs
-        return "size cap waits for disk >= 85% (now 80%)"
+        def gate(_action) -> str | None:
+            calls.append("gate")
+            os.fstat(fd)  # raises if the lock is not held while the decision runs
+            return "size cap waits for disk >= 85% (now 80%)"
 
-    done = reclaim.apply_actions(
-        actions, runner, build_lock=lambda: (fd, ""), cap_gate=gate
-    )
-    cap = next(a for a in done if "--max-used-space" in a.argv)
-    assert cap.status is ReclaimStatus.SKIPPED and "waits for disk" in (cap.note or "")
-    assert calls == ["gate"]
-    assert any("until=168h" in c for c in runner.calls)  # the age prune ran first
-    assert not any("--max-used-space" in c for c in runner.calls)
-    with pytest.raises(OSError):
-        os.fstat(fd)  # the skipped cap still releases the lock
+        done = reclaim.apply_actions(
+            actions, runner, build_lock=lambda: (fd, ""), cap_gate=gate
+        )
+        cap = next(a for a in done if "--max-used-space" in a.argv)
+        assert cap.status is ReclaimStatus.SKIPPED and "waits for disk" in (
+            cap.note or ""
+        )
+        assert calls == ["gate"]
+        assert any("until=168h" in c for c in runner.calls)  # the age prune ran first
+        assert not any("--max-used-space" in c for c in runner.calls)
+        with pytest.raises(OSError):
+            os.fstat(fd)  # the skipped cap still releases the lock
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
 
 def test_enforce_cap_needs_scheduled(capsys) -> None:

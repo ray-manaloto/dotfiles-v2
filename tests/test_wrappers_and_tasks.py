@@ -1183,14 +1183,18 @@ def _daily_env(tmp_path: Path) -> tuple[Path, Path, Path]:
 def _run_daily(
     bin_stub: Path, home: Path, extra_env: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_stub}:/usr/bin:/bin",
+        "usage_scheduled": "true",
+    }
+    if "TZ" in os.environ:
+        # _current_hour() reads the hour in the test process's timezone; the task must see the same.
+        env["TZ"] = os.environ["TZ"]
+    env.update(extra_env)
     return subprocess.run(
         ["bash", str(MISE_TASKS_DIR / "maintenance" / "daily")],
-        env={
-            "HOME": str(home),
-            "PATH": f"{bin_stub}:/usr/bin:/bin",
-            "usage_scheduled": "true",
-            **extra_env,
-        },
+        env=env,
         capture_output=True,
         text=True,
         check=False,

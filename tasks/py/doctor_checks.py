@@ -1677,15 +1677,23 @@ def stale_python_receipts(installs_dir: Path) -> list[tuple[Path, str]]:
     return stale
 
 
+def receipt_repair(receipt: Path) -> tuple[str, str] | None:
+    """(tool, version) to reinstall for one stale receipt, or None for a receipt under mise's own Python.
+
+    installs/python* is mise's own interpreter: reinstalling it is not the documented repair, so
+    such a receipt is reported by path instead of being folded into a repair group.
+    """
+    tool = receipt.parents[2].name
+    if tool == "python" or tool.startswith("python-"):
+        return None
+    return (tool.replace("-", ":", 1), receipt.parents[1].name.split("~uv~")[0])
+
+
 def receipt_repairs(stale: Sequence[tuple[Path, str]]) -> list[tuple[str, str]]:
     """Unique (tool, version) pairs behind stale receipts, from installs/<tool>/<version>/.mise-uv/."""
-    pairs: set[tuple[str, str]] = set()
-    for receipt, _target in stale:
-        tool = receipt.parents[2].name
-        if tool == "python" or tool.startswith("python-"):
-            continue
-        pairs.add((tool.replace("-", ":", 1), receipt.parents[1].name.split("~uv~")[0]))
-    return sorted(pairs)
+    return sorted(
+        {pair for receipt, _target in stale if (pair := receipt_repair(receipt))}
+    )
 
 
 def mise_prune_error(stderr: str) -> str | None:
@@ -1742,6 +1750,11 @@ def mise_prune_health(
     errors: list[str] = []
     warnings: list[str] = []
     repairs = receipt_repairs(stale)
+    # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
+    # every prune, so it is reported by path even when other receipts have a repair.
+    unrepairable = sorted(
+        str(receipt) for receipt, _target in stale if receipt_repair(receipt) is None
+    )
     if repairs:
         errors.append(
             f"mise-prune-health: {len(stale)} stale uv receipt(s) point at unknown Python installs and block `mise prune`:"
@@ -1751,13 +1764,11 @@ def mise_prune_health(
                 f"mise-prune-health:   {tool}@{version}: mise uninstall --all --yes {tool}@{version} "
                 f"&& mise install {tool}@{version}"
             )
-    elif stale:
-        # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
-        # every prune, so it is reported on its own instead of relying on mise's error text.
-        named = ", ".join(str(receipt) for receipt, _target in stale[:3])
-        more = " ..." if len(stale) > 3 else ""
+    if unrepairable:
+        named = ", ".join(unrepairable[:3])
+        more = " ..." if len(unrepairable) > 3 else ""
         errors.append(
-            f"mise-prune-health: {len(stale)} stale uv receipt(s) point at unknown Python installs and block "
+            f"mise-prune-health: {len(unrepairable)} stale uv receipt(s) point at unknown Python installs and block "
             f"`mise prune`: {named}{more}; repair the owning tool with `mise uninstall --all --yes <tool>@<version>` "
             "then `mise install <tool>@<version>`"
         )
