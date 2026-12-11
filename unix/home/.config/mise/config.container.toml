@@ -356,6 +356,22 @@ content = """
 #!/bin/sh
 exec /usr/lib/llvm-23/bin/clang++ "$@"
 """
+
+# Same problem for the `cmake` binary the btls-sys build script spawns: during the
+# Phase 1b locked install the cmake tool is installed (depends), but its
+# /opt/mise/shims entry does not exist until after the install run, so the spawn
+# fails ENOENT. This wrapper (Phase 1a) resolves the installed tool binary
+# directly; interactive shells still prefer the shim, which precedes
+# /usr/local/bin on the final image PATH.
+[bootstrap.files."/usr/local/bin/cmake"]
+content = """
+#!/bin/sh
+for d in /opt/mise/installs/cmake/latest/*/bin/cmake /opt/mise/installs/cmake/*/cmake-*/bin/cmake; do
+  if [ -x "$d" ]; then exec "$d" "$@"; fi
+done
+echo "cmake wrapper: no mise cmake tool installed under /opt/mise/installs/cmake" >&2
+exit 127
+"""
 group = "root"
 mode = "0755"
 owner = "root"
