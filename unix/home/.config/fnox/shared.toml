@@ -114,7 +114,7 @@ SERPER_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "SERPER_A
 SERP_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "SERP_API_KEY", env = false, if_missing = "warn" }
 SCRAPECREATORS_API_KEY = { provider = "doppler_dotfiles_dev_personal", value = "SCRAPECREATORS_API_KEY", env = false, if_missing = "warn" }
 
-# Paid OpenCode model keys (use with `opencode-paid` -> `-c ~/.config/fnox/opencode-paid.toml -P opencode-paid --no-defaults proxy run`).
+# Paid OpenCode model keys (use with `mise run opencode:paid` -> `-c ~/.config/fnox/opencode-paid.toml -P opencode-paid --no-defaults proxy run`).
 [profiles.opencode-paid]
 inherits = ["doppler-auth"]
 
