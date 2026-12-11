@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/freshness_config.schema.json",
+  "title": "FreshnessConfigModels",
+  "$ref": "#/$defs/FreshnessConfig",
+  "description": "Schema-first policy thresholds and allowlist for the freshness gate (`mise run doctor` check `freshness`, `deps:audit` plugin kinds).",
+  "$defs": {
+    "FreshnessPolicy": {
+      "type": "object",
+      "description": "Configurable thresholds. Age counts from when the newer upstream version appeared, never from install time.",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "warn_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "WARN once an item is this many days behind a newer upstream release.",
+          "default": 3
+        },
+        "fail_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "FAIL once an item is this many days behind a newer upstream release.",
+          "default": 14
+        },
+        "marketplace_warn_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "WARN when a Claude marketplace clone has not refreshed for this many days (claude plugin update compares against that stale clone).",
+          "default": 7
+        },
+        "marketplace_fail_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 14
+        },
+        "allowlist_max_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90,
+          "description": "Longest allowed span between an allowlist entry's added and expires dates.",
+          "default": 90
+        },
+        "cache_ttl_hours": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Host scope reuses upstream lookups for this many hours.",
+          "default": 6
+        }
+      }
+    },
+    "FreshnessAllowlistEntry": {
+      "type": "object",
+      "description": "A time-boxed exception. It needs an upstream URL (the evidence) and an expiry at most allowlist_max_days after it was added; an expired entry FAILs.",
+      "additionalProperties": false,
+      "required": ["id", "upstream_url", "added", "expires", "reason"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Audited item key, `<source_kind>:<name>` (for example `claude-plugin:egm@egm`)."
+        },
+        "upstream_url": {
+          "type": "string",
+          "pattern": "^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?/[^\\s?#@]+$",
+          "description": "Upstream issue or release that justifies holding back."
+        },
+        "added": {
+          "type": "string",
+          "format": "date"
+        },
+        "expires": {
+          "type": "string",
+          "format": "date"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "FreshnessConfig": {
+      "type": "object",
+      "description": "Top-level shape of `unix/home/.config/mise/assets/freshness.json`.",
+      "additionalProperties": false,
+      "required": ["policy", "allowlist"],
+      "properties": {
+        "$schema": {
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/FreshnessPolicy"
+        },
+        "allowlist": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FreshnessAllowlistEntry"
+          },
+          "default": []
+        }
+      }
+    }
+  }
+}

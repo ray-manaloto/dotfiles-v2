@@ -1424,6 +1424,64 @@ def _audit_kb_workspace(kb_root: Path | None, *, offline: bool) -> list[AuditIte
     return items
 
 
+FRESHNESS_HOST_KINDS = (
+    DepsAuditSourceKind.CLAUDE_PLUGIN,
+    DepsAuditSourceKind.CLAUDE_PLUGIN_PROJECT,
+    DepsAuditSourceKind.MARKETPLACE_AGE,
+    DepsAuditSourceKind.CODEX_MARKETPLACE,
+    DepsAuditSourceKind.CODEX_PLUGIN,
+    DepsAuditSourceKind.AGY_PLUGIN,
+    DepsAuditSourceKind.SKILL_LOCK,
+)
+
+
+def _freshness_probes(
+    repo_root: Path, *, offline: bool, home: Path | None, scope: str
+) -> list[tuple[DepsAuditSourceKind, Callable[[], list[AuditItem]]]]:
+    """Plugin/skill freshness probes sharing one Ctx and one on-disk lookup cache."""
+    from deps_audit import freshness
+    from deps_audit import freshness_sources as fs
+
+    K = DepsAuditSourceKind
+    if scope == "repo":
+        # A deleted or unreadable config must FAIL here, never vanish from the gate.
+        return [(K.FRESHNESS_ALLOWLIST, lambda: freshness.repo_scope_items(repo_root))]
+    if not (repo_root / freshness.CONFIG_RELPATH).is_file():
+        # Host scope must not go green without its policy file.
+        return [(K.FRESHNESS_ALLOWLIST, lambda: freshness.repo_scope_items(repo_root))]
+    state: dict[str, Any] = {}
+
+    def ctx() -> Any:
+        if "ctx" not in state:
+            state["ctx"], state["cache"] = freshness.build_ctx(
+                repo_root, offline=offline, home=home
+            )
+        return state["ctx"]
+
+    def wrap(fn: Callable[[Any], list[AuditItem]]) -> Callable[[], list[AuditItem]]:
+        def run() -> list[AuditItem]:
+            try:
+                return fn(ctx())
+            finally:
+                if "cache" in state:
+                    state["cache"].flush()
+                    if state["ctx"].seen is not None:
+                        state["ctx"].seen.flush()
+
+        return run
+
+    return [
+        (K.FRESHNESS_ALLOWLIST, lambda: freshness.repo_scope_items(repo_root)),
+        (K.CLAUDE_PLUGIN, wrap(fs.audit_claude_plugins)),
+        (K.CLAUDE_PLUGIN_PROJECT, wrap(fs.audit_claude_project_scope)),
+        (K.MARKETPLACE_AGE, wrap(fs.audit_marketplace_age)),
+        (K.CODEX_MARKETPLACE, wrap(fs.audit_codex_marketplaces)),
+        (K.CODEX_PLUGIN, wrap(fs.audit_codex_plugins)),
+        (K.AGY_PLUGIN, wrap(fs.audit_agy_plugins)),
+        (K.SKILL_LOCK, wrap(fs.audit_skill_lock)),
+    ]
+
+
 def audit_dependencies(
     repo_root: Path,
     *,
@@ -1431,11 +1489,14 @@ def audit_dependencies(
     sources: set[DepsAuditSourceKind] | None = None,
     fail_on_outdated: bool = False,
     kb_root: Path | None = None,
+    home: Path | None = None,
+    freshness_scope: str = "host",
     uv_package_names: set[str] | None = None,
 ) -> DepsAuditResponse:
     """Run a schema-first cross-OS audit across tools, OCI images, Python deps, hk, harnesses, and kb."""
     resolved_root = repo_root.resolve()
-    active_sources = sources or set(DepsAuditSourceKind)
+    # Networked plugin/skill freshness probes run only when asked for (--freshness-scope/--source).
+    active_sources = sources or (set(DepsAuditSourceKind) - set(FRESHNESS_HOST_KINDS))
     items: list[AuditItem] = []
     errors: list[DepsAuditErrorEntry] = []
 
@@ -1471,6 +1532,11 @@ def audit_dependencies(
             lambda: _audit_kb_workspace(kb_root, offline=offline),
         ),
     ]
+    probes.extend(
+        _freshness_probes(
+            resolved_root, offline=offline, home=home, scope=freshness_scope
+        )
+    )
     for kind, fn in probes:
         if kind not in active_sources:
             continue

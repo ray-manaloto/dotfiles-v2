@@ -76,10 +76,15 @@ harness cannot be reused for the other. `--approve` requires `--plugin` and is r
 On the Mac host, the pitchfork daemon `plugins-update` runs
 `mise run plugins:update --apply --scheduled` once a day and logs to
 `~/.local/state/plugins-update/plugins-update.log.jsonl`. On exit 3 or exit 1 it
-raises a macOS notification (exit 3 then returns 0). The warn-only doctor check
-`plugin-drift` reports trailing plugins using a 6-hour GitHub cache under
-`~/.cache/dotfiles-v2/`, bounds each tool call to 15 seconds, and never fails
-the doctor.
+raises a macOS notification (exit 3 then returns 0).
+The doctor check `freshness` supersedes the old `plugin-drift` check. Its `--scope repo`
+(offline: config schema and allowlist expiry, used by CI and pre-push) may FAIL; its
+`--scope host` (networked, lookups cached 6 hours) FAILs at 14 days or more behind a newer
+upstream release, WARNs at 3 days or more, WARNs on a major bump or a failed route, and
+FAILs on any project-scope plugin or a marketplace not refreshed for 14 days. Every finding
+prints its fix command. Thresholds and the allowlist live in
+`unix/home/.config/mise/assets/freshness.json`. The hk post-commit and post-merge hooks run
+the host scope warn-only; a failing check never blocks a commit, though the host probes (git ls-remote, skills, Codex and agy CLIs) are not cached and can add up to the 170 s audit timeout on a bad network.
 
 ## Residual risk
 
@@ -88,3 +93,24 @@ clone HEAD, so a clone that changes between the gate and the install could run h
 before the mismatch is detected and the plugin is disabled. The gate narrows this by
 snapshotting the clone right before the install, but it cannot be closed without an
 install-from-staged-directory command.
+
+Known limits of the `freshness` gate: `codex plugin list --json` does not expose the
+configuration layer, so a Codex plugin enabled only through a project `.codex/config.toml`
+is not detected (the Claude project/local scope check is complete). A version's age comes from
+the newest commit touching its manifest (or the first time this host saw the newer version), so
+a metadata-only manifest edit can make an old release look newer; the gate never goes green on
+an unknown age. WARNs are advisory: `mise doctor project` hides passing-check output, so read
+them with `mise run doctor:explain freshness` or in the post-commit and post-merge hook output.
+
+Accepted gaps, each tracked for a later slug (`cache-gc`, `schedule`) or a Codex CLI change:
+
+- After a partial `skills check` failure (non-zero exit with some update lines), first-seen clocks of
+  skills from sources the check never reached are reset, so their age restarts.
+- A non-GitHub Codex marketplace has no upstream date, so its age clock restarts on every new
+  upstream commit and an actively developed upstream can stay WARN-only.
+- First-seen entries for Codex marketplace SHAs grow with each upstream commit seen; pruning belongs
+  to `cache-gc`.
+- Pre-push validates the policy asset in the checkout, not the blob of every outgoing ref; pushing a
+  branch other than the checked-out one can bypass the expiry check until the next doctor run.
+- Version comparison is numeric-first; two prerelease tags of the same release (`1.2.3-rc.1` against
+  `1.2.3-rc.2`) are not ordered and compare as equal.

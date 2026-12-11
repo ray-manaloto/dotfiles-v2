@@ -1,4 +1,4 @@
-"""Stdlib-only lookups shared by `plugins:update` and the warn-only `plugin-drift` doctor check."""
+"""Stdlib-only lookups shared by `plugins:update` and the legacy drift lookups."""
 
 from __future__ import annotations
 

@@ -6423,6 +6423,32 @@ def test_check_mise_lock_integrity_honors_os_arch_scopes(tmp_path: Path) -> None
     assert not any("platforms.linux-x64" in e for e in errs)
 
 
+def test_check_freshness_host_timeout_warns_but_keeps_repo_scope_failures(
+    monkeypatch, tmp_path
+) -> None:
+    import subprocess as sp
+
+    doc_mod = _load_task_module("doctor_checks")
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "python").write_text("")
+    calls: list[str] = []
+
+    def fake_run(argv, **_kw):
+        flag = "--source" if "--source" in argv else "--freshness-scope"
+        scope = argv[argv.index(flag) + 1]
+        calls.append(scope)
+        if scope == "host":
+            raise sp.TimeoutExpired(argv, 170)
+        item = {"severity": "fail", "name": "x", "source_kind": "freshness-allowlist"}
+        return sp.CompletedProcess(argv, 1, json.dumps({"items": [item]}), "")
+
+    monkeypatch.setattr(doc_mod.subprocess, "run", fake_run)
+    errors, note = doc_mod.check_freshness(tmp_path, "host")
+    assert calls == ["host", "repo", "claude-plugin-project"]
+    assert errors, "repo-scope FAIL must survive a host-probe timeout"
+    assert "WARN freshness (host)" in note and "cmd:deps-audit" in note
+
+
 def test_codex_daemon_guest_ignores_host_processes_under_pid_host(
     monkeypatch, tmp_path
 ) -> None:
