@@ -804,8 +804,11 @@ def _is_cap(action: ReclaimAction) -> bool:
 
 
 def _cap_lock_fd() -> int | None:
-    """Non-blocking fd on the `docker-build` lock, or None while a build holds it."""
-    fd = flock_exec.acquire(BUILD_LOCK, 0)
+    """Non-blocking fd on the `docker-build` lock, or None while a build holds it (or it cannot be taken)."""
+    try:
+        fd = flock_exec.acquire(BUILD_LOCK, 0)
+    except OSError:
+        return None
     return None if fd < 0 else fd
 
 

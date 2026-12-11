@@ -1165,3 +1165,72 @@ def test_host_check_helper_runs_or_skips(scope: str | None, rc: int, out: str) -
     # SKIP goes to stdout (shown by mise doctor); full scope prints nothing itself.
     assert proc.stdout == (f"{out} (DOTFILES_DOCTOR_SCOPE=repo)\n" if out else "")
     assert proc.stderr == ""
+
+
+def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
+    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "mise.log"
+    _make_stub(
+        bin_stub,
+        "mise",
+        f'printf "%s\\n" "$*" >> "{log}"\nexit 0',
+    )
+    home = tmp_path / "home"
+    (home / ".config" / "dotfiles-v2").mkdir(parents=True)
+    (home / ".config" / "dotfiles-v2" / "pc-env.sh").write_text("", encoding="utf-8")
+    (home / ".config" / "dotfiles-v2" / "vm-env.sh").write_text("", encoding="utf-8")
+    hour = (
+        subprocess.check_output(["date", "+%H"], text=True).strip().lstrip("0")
+    ) or "0"
+    task = MISE_TASKS_DIR / "maintenance" / "daily"
+
+    subprocess.run(
+        ["bash", str(task)],
+        env={
+            "HOME": str(home),
+            "PATH": f"{bin_stub}:/usr/bin:/bin",
+            "DOTFILES_MAINTENANCE_HOUR": hour,
+            "usage_scheduled": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run host:prune --apply" in lines
+    assert "run maintenance:agentsview-retention --apply" in lines
+
+
+def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
+    tmp_path: Path,
+) -> None:
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "mise.log"
+    _make_stub(bin_stub, "mise", f'printf "%s\\n" "$*" >> "{log}"\nexit 0')
+    home = tmp_path / "home"
+    (home / ".config" / "dotfiles-v2").mkdir(parents=True)
+    (home / ".config" / "dotfiles-v2" / "pc-env.sh").write_text("", encoding="utf-8")
+    (home / ".config" / "dotfiles-v2" / "vm-env.sh").write_text("", encoding="utf-8")
+    now = int(subprocess.check_output(["date", "+%H"], text=True).strip())
+    other = (now + 12) % 24
+    task = MISE_TASKS_DIR / "maintenance" / "daily"
+
+    proc = subprocess.run(
+        ["bash", str(task)],
+        env={
+            "HOME": str(home),
+            "PATH": f"{bin_stub}:/usr/bin:/bin",
+            "DOTFILES_MAINTENANCE_HOUR": str(other),
+            "usage_scheduled": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "SKIP: maintenance:daily --scheduled" in proc.stdout
+    assert not log.exists()

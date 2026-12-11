@@ -95,9 +95,11 @@ which for mise is always its `Run with --verbose` footer, so the 04:41 `mise cac
 decisions, 2026-12-01): BuildKit records past the age bound, Tart caches and the mise, uv and npm
 caches. The BuildKit size cap runs on an interactive `--apply`, because it can take recently
 used layers that the next large image build needs; a scheduled run enforces it only with
-`--enforce-cap` (the shipped schedule passes it), only when the data volume is at or above
+`--enforce-cap` (the Mac/VM schedule passes it), only when the data volume is at or above
 `disk_warn_percent`, and only when the cache is over the cap, under the `docker-build` lock that
-build sites hold, so a running build makes it skip instead of evicting warm layers. It removes no
+Mac build sites hold through `mac_build_guard`, so a running build makes it skip instead of evicting
+warm layers. The pc timer does not pass the flag: pc builds run from another HOME or inside dev
+containers and share no lock with pc's reclaim. It removes no
 container, image or volume of any kind, dangling images included. Its report lists the removal
 candidates an interactive `host:reclaim --apply` would take; for the full inventory and drift, run
 `fleet:status`. It exits 0 inside a dev container or on a machine that is not a fleet host (see

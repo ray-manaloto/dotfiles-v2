@@ -40,7 +40,10 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 fi
 
 mode=()
-[[ ${usage_apply:-false} == "true" ]] && mode=(--apply)
+# --scheduled is an applying run (it is the schedule's entry point), exactly like --apply.
+if [[ ${usage_apply:-false} == "true" || ${usage_scheduled:-false} == "true" ]]; then
+	mode=(--apply)
+fi
 rc=0
 # Both leaves run and the exit aggregates: one broken leaf never hides the other's work.
 mise run host:prune ${mode[@]+"${mode[@]}"} || rc=1

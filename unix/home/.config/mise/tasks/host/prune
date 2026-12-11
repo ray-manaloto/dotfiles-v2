@@ -142,8 +142,8 @@ def touches_kept(rows):
     return bool(kept)
 
 
+prune_blocked: list[str] = []
 if apply:
-    prune_blocked: list[str] = []
     for env in (os.environ, {**os.environ, "MISE_ENABLE_BACKENDS": ""}):
         mise = ["mise", "-C", str(home)]
         try:
@@ -199,16 +199,6 @@ if apply:
         subprocess.run([*mise, "prune", "--yes"], env=env, check=True)
     subprocess.run(["mise", "-C", str(home), "cache", "prune"], check=True)
     subprocess.run(["mise", "-C", str(home), "reshim", "--force"], check=True)
-    if prune_blocked and not allow_prune_skip:
-        for blocked in prune_blocked:
-            print(f"BLOCKED native tool prune: {blocked}", file=sys.stderr)
-        print(
-            "host:prune: mise prune is blocked; repair the stale receipts above "
-            "(`mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`) "
-            "or pass --allow-prune-skip",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
 
 
 def _load_ignored_prefixes() -> tuple[Path, ...]:
@@ -713,4 +703,16 @@ if config_local.is_file():
             print(f"WOULD BACK UP & REMOVE untracked {config_local} -> {backup_path}")
     elif in_worktree and not is_tracked:
         print(f"SKIP  {config_local}: migrated-env-only={only_migrated_env}, has_cf_id={has_cf_id}, fnox_ok={fnox_ok}")
+
+# The native prune failure is reported last, after every independent cleanup section ran.
+if prune_blocked and not allow_prune_skip:
+    for blocked in prune_blocked:
+        print(f"BLOCKED native tool prune: {blocked}", file=sys.stderr)
+    print(
+        "host:prune: mise prune is blocked; repair the stale receipts above "
+        "(`mise uninstall --all --yes <tool>@<version>` then `mise install <tool>@<version>`) "
+        "or pass --allow-prune-skip",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 PY

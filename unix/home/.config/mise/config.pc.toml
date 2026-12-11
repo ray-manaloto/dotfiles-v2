@@ -395,11 +395,13 @@ on_unit_active_sec = "10min"
 unit = "agents-secrets"
 
 # Daily disk reclaim with built-in prune tools, per the fleet registry (docs/fleet-registry.md). pc has
-# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes.
+# no pitchfork supervisor, so a systemd user timer runs it; `--scheduled` never removes volumes. The
+# size cap stays off here (no --enforce-cap): pc builds run from another HOME or inside dev containers
+# and share no docker-build lock with this timer's reclaim, so the cap could evict warm layers mid-build.
 [bootstrap.linux.systemd.units.host-reclaim]
 description = "Reclaim disk with built-in prune tools (host:reclaim --scheduled)"
 type = "oneshot"
-exec_start = "/usr/local/bin/mise run host:reclaim --scheduled --enforce-cap"
+exec_start = "/usr/local/bin/mise run host:reclaim --scheduled"
 working_directory = "~"
 environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
 start = false
