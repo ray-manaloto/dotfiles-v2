@@ -29,8 +29,9 @@ discarded context while a session sat idle (anthropics/claude-code#114902).
 Prescribed bounded read-only subagents (research and review seats that write findings to a file)
 set `autoCompactWindow: 200000` in their frontmatter. The field (v2.1.296+, minimum `100000`)
 only lowers the window: the subagent uses the lowest of the frontmatter value, its model's
-context window and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (400K here), so a worker compacts near 180K
-instead of ~367K (<https://code.claude.com/docs/en/sub-agents#auto-compaction>). Keep `inherit`
+context window and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (400K here), so a worker compacts well
+below the main thread's ~367K trigger
+(<https://code.claude.com/docs/en/sub-agents#auto-compaction>). Keep `inherit`
 (omit the field) for skill-dependent or long-document-writing agents, which re-read reference
 material after each compaction (anthropics/claude-code#113237); #97733 measures 250-300K as the
 cost-efficient band. The field is inert when the session itself runs as the agent (`--agent`) or
