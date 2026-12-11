@@ -101,6 +101,32 @@ EXPECTATIONS: tuple[tuple[str, bool, tuple[str, ...]], ...] = (
 
 
 DECLARATION = re.compile(r"^#(USAGE|MISE)([ \t]|$)")
+OUTPUT = re.compile(r"^\s*(?:echo|printf)\b")
+# A separator outside a quoted string is code, not output text.
+SEPARATOR = re.compile(r"[;|&]")
+
+
+def output_only(line: str) -> bool:
+    """True when a line only prints: starts with echo/printf and runs nothing after it."""
+    match = OUTPUT.match(line)
+    if match is None:
+        return False
+    rest = line[match.end() :]
+    in_quote = ""
+    i = 0
+    while i < len(rest):
+        ch = rest[i]
+        if in_quote:
+            if ch == "\\":
+                i += 1
+            elif ch == in_quote:
+                in_quote = ""
+        elif ch in "'\"":
+            in_quote = ch
+        elif SEPARATOR.match(ch):
+            return False
+        i += 1
+    return True
 
 
 def strip_trailing_comment(line: str, *, slash: bool = False) -> str:
@@ -226,12 +252,9 @@ def main(argv: list[str]) -> int:
                 if not line.lstrip().startswith("#") or DECLARATION.match(line)
             )
             # Echoed/inert text is not wiring: a quoted `echo "run env:zcode-login"` must not
-            # satisfy a delegation needle.
-            raw = "\n".join(
-                line
-                for line in raw.splitlines()
-                if not line.lstrip().startswith(("echo ", "printf "))
-            )
+            # satisfy a delegation needle. Only OUTPUT-ONLY lines are dropped: a line that
+            # prints and then runs a command (echo ...; mise ...) keeps its code.
+            raw = "\n".join(line for line in raw.splitlines() if not output_only(line))
         elif rel == "hk.pkl":
             raw = "\n".join(
                 strip_trailing_comment(line, slash=True)

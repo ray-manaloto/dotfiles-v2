@@ -508,6 +508,12 @@ def test_doctor_comment_stripper_cases() -> None:
     assert "needle" not in blocked and "multi" not in blocked
     kept = mod.strip_block_comments(['x "a /* kept */ b"'])[0]
     assert "kept" in kept
+    assert mod.output_only('echo "run env:zcode-login"')
+    assert mod.output_only("printf '%s' x")
+    assert not mod.output_only('echo "starting"; mise -C /workspace run env:smoke')
+    # A separator inside quotes is output text; a real && is code.
+    assert not mod.output_only('echo "a; b" && true')
+    assert mod.output_only('echo "a; b"')
     raw = mod.strip_block_comments(
         ['x = #"""', "a /* needle kept */ b", '"""#', "y = 1"]
     )

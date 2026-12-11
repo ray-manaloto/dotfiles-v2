@@ -179,9 +179,12 @@ metadata:
   and `ready:table`'s ctr-pc cell is green. Hypotheses that fail differently: a broken bind
   checkout fails at a different first error after recreate; a missing lease fails at the
   agent-secrets stage — read the first new error before re-trying.
-- **Bring a project guest up in pin order:** `container:up --project … --ref main` (or
-  `container:sync --project ray-manaloto/<repo> --ref main --sha <pin>` in place — never the bare
-  `container:sync --sha`, which defaults to the dotfiles-v2 container), then
+- **Bring a project guest up in pin order:** prefer the immutable pin:
+  `container:sync --project ray-manaloto/<repo> --ref main --sha <pin>` in place (never the bare
+  `container:sync --sha`, which defaults to the dotfiles-v2 container), or an immutable named ref.
+  `container:up --ref main` only when the local checkout's HEAD equals the fetched `origin/main`
+  commit (`tasks/container/up` refuses a ref whose commit differs from local HEAD; `pc:sync --sha`
+  moves only the remote checkout), otherwise verify and acknowledge the new commit first. Then
   `container:guest-smoke --dry-run`, then the
   `container:auth` flows, then live `container:guest-smoke`, then `doctor:guest-mcp-auth` and
   `ready:table`. Done when guest-smoke prints READY for the selected harnesses and
