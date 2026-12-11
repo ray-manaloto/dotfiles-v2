@@ -344,12 +344,16 @@ def _process_stdin_text(
     raw_stdin: str,
     inspector: Callable[[str], dict[str, Any] | None] = _inspect_terminal,
 ) -> dict[str, Any]:
+    # agy runs the tool call when a PreToolUse hook errors, so a payload the guard
+    # cannot read is denied rather than allowed (empty stdin has nothing to judge).
+    if not raw_stdin.strip():
+        return _allow()
     try:
         payload = json.loads(raw_stdin)
     except (json.JSONDecodeError, ValueError):
-        return _allow()
+        return _deny("Blocked by agy-hc-send-guard: hook payload is not valid JSON")
     if not isinstance(payload, dict):
-        return _allow()
+        return _deny("Blocked by agy-hc-send-guard: hook payload must be a JSON object")
     return _run_hook(payload, inspector=inspector)
 
 
@@ -582,7 +586,12 @@ def main() -> int:
         )
         return 0
 
-    result = _process_stdin_text(sys.stdin.read())
+    try:
+        result = _process_stdin_text(sys.stdin.read())
+    except Exception as exc:  # agy fails open on a crash, so deny instead
+        result = _deny(
+            f"Blocked by agy-hc-send-guard: guard error ({type(exc).__name__})"
+        )
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 

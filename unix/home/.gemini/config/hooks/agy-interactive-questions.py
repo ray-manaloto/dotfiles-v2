@@ -697,13 +697,23 @@ def _run_hook(payload: dict[str, Any]) -> dict[str, Any]:
     return {"decision": "continue", "reason": BLOCK_REASON}
 
 
+def _bad_payload(event: str, detail: str) -> dict[str, Any]:
+    if event == "pre-tool-use":
+        return _deny(f"Blocked by agy-interactive-questions: {detail}")
+    return {}
+
+
 def _process_stdin_text(raw_stdin: str, event: str = "auto") -> dict[str, Any]:
+    # PreToolUse fails closed (agy runs the tool call when the hook errors); Stop
+    # keeps {} so a bad payload cannot trap the session.
+    if not raw_stdin.strip():
+        return _allow() if event == "pre-tool-use" else {}
     try:
         payload = json.loads(raw_stdin)
     except (json.JSONDecodeError, ValueError):
-        return _allow() if event == "pre-tool-use" else {}
+        return _bad_payload(event, "hook payload is not valid JSON")
     if not isinstance(payload, dict):
-        return _allow() if event == "pre-tool-use" else {}
+        return _bad_payload(event, "hook payload must be a JSON object")
     if event == "pre-tool-use" or (
         event == "auto" and ("toolCall" in payload or "tool_input" in payload)
     ):
@@ -872,7 +882,12 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
         # 6. Non-NO_TOOL_CALL & malformed JSON -> {}
         assert _run_hook(base_payload(terminationReason="MAX_INVOCATIONS")) == {}
         assert _process_stdin_text("{not valid json") == {}
-        assert _process_stdin_text("{not valid json", event="pre-tool-use") == _allow()
+        assert (
+            _process_stdin_text("{not valid json", event="pre-tool-use").get("decision")
+            == "deny"
+        )
+        assert _process_stdin_text("[]", event="pre-tool-use").get("decision") == "deny"
+        assert _process_stdin_text("", event="pre-tool-use") == _allow()
         checks.append("non_idle_and_malformed_ignored")
 
         # 7. Inline backtick status report quoting `(Recommended)` / `Pros:` / `Cons:` -> {}
@@ -1199,7 +1214,10 @@ def main() -> int:
         )
         return 0
 
-    result = _process_stdin_text(sys.stdin.read(), event=args.event)
+    try:
+        result = _process_stdin_text(sys.stdin.read(), event=args.event)
+    except Exception as exc:  # agy fails open on a crash, so deny instead
+        result = _bad_payload(args.event, f"guard error ({type(exc).__name__})")
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 

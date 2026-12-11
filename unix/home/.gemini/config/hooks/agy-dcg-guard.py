@@ -104,7 +104,9 @@ def main() -> int:
             text=True,
             capture_output=True,
             env=sub_env,
-            timeout=10,
+            # Under the 10 s hook timeout in hooks.json, so a hung dcg ends in a deny
+            # here instead of agy killing the hook and running the command.
+            timeout=8,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -147,4 +149,8 @@ def main() -> int:
     return _allow()
 
 
-raise SystemExit(main())
+try:
+    _rc = main()
+except Exception as _exc:  # agy fails open on a crash, so deny instead
+    _rc = _deny(f"Blocked by agy-dcg-guard: guard error ({type(_exc).__name__})")
+raise SystemExit(_rc)
