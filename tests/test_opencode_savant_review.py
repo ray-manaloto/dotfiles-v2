@@ -79,6 +79,9 @@ def _write_stub(
     elif run == "sleep-grandchild":
         # Grandchild inherits the output pipes; only a process-group kill frees them.
         run_body = "(sleep 10 &)\nexec sleep 10\n"
+    elif run == "bad-utf8":
+        # Invalid bytes in the child output must classify skip-error, not crash.
+        run_body = "printf '\\377\\376 broken\\n'\n"
     else:  # pragma: no cover - guard
         raise AssertionError(run)
 
@@ -203,14 +206,17 @@ def test_extract_jsonl_text_excludes_tool_output_pollution() -> None:
 
 
 def test_extract_jsonl_text_newline_guards_glued_verdict() -> None:
+    # Without the newline guard the parts glue into "verdict: approvefindings:"
+    # and the anchored envelope parse (#767 item 3) sees no verdict at all.
     wrap = _load_wrapper()
     stdout = "\n".join(
         [
+            '{"type":"text","part":{"type":"text","text":"verdict: approve"}}',
             '{"type":"text","part":{"type":"text","text":"findings: none so far"}}',
-            '{"type":"text","part":{"type":"text","text":"verdict: approve\\n"}}',
         ]
     )
     text = wrap.extract_jsonl_text(stdout)
+    assert text == "verdict: approve\nfindings: none so far"
     assert wrap.parse_verdict(text) == "approve"
 
 
@@ -253,25 +259,50 @@ def test_pass2_spawn_oserror_writes_127_exit(
 def test_envelope_prompts_carry_paths_and_shas_not_absolute_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Assert on the prompts actually handed to the spawn: building a prompt
+    # from an already-relative path and then checking the worktree string is
+    # absent is vacuous (#767 item 4).
     wrap = _load_wrapper()
     wt = _worktree(tmp_path)
-    monkeypatch.chdir(wt)
-    p1 = wrap.build_pass1_prompt(plan=f".planning/{PLAN_ID}/task_plan.md", slug="abc")
-    assert "PASS1-EGM" in p1
-    assert f".planning/{PLAN_ID}/task_plan.md" in p1
-    assert str(wt) not in p1
+    _use_stub(monkeypatch, _write_stub(tmp_path, models="listed", run="approve"))
+    prompts: list[str] = []
 
-    p2 = wrap.build_pass2_prompt(
-        patch=f".planning/{PLAN_ID}/reviews/pass2.patch",
-        base="a" * 40,
-        head="b" * 40,
-        slug="abc",
+    def _capture(argv: list[str], *, cwd: Path, timeout: float) -> Any:
+        prompts.append(argv[-1])
+        return (
+            False,
+            0,
+            '{"type":"text","part":{"type":"text","text":"verdict: approve\\n"}}',
+            "",
+        )
+
+    monkeypatch.setattr(wrap, "_spawn_with_timeout", _capture)
+    assert wrap.main(_pass2_args(wt)) == 0
+    assert (
+        wrap.main(
+            [
+                "pass1",
+                "--cwd",
+                str(wt),
+                "--plan",
+                f".planning/{PLAN_ID}/task_plan.md",
+                "--slug",
+                "test-slug",
+                "--timeout-seconds",
+                "5",
+            ]
+        )
+        == 0
     )
+    p2, p1 = prompts
     assert "PASS2-REVIEW" in p2
     assert f".planning/{PLAN_ID}/reviews/pass2.patch" in p2
     assert "a" * 40 in p2
     assert "b" * 40 in p2
     assert str(wt) not in p2
+    assert "PASS1-EGM" in p1
+    assert f".planning/{PLAN_ID}/task_plan.md" in p1
+    assert str(wt) not in p1
 
 
 def test_pass2_delivered_writes_artifacts_and_verdict_entry(
@@ -450,3 +481,59 @@ def test_pass1_prompt_path_resolves_plan_id_and_delivers(
     assert payload["pass"] == "pass1"
     reviews = wt / ".planning" / PLAN_ID / "reviews"
     assert (reviews / "pass1.jsonl").is_file()
+
+
+def test_pass2_undecodable_output_classifies_skip_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Issue #767 item 1: a UnicodeDecodeError is a ValueError, not an OSError,
+    # so it escaped _run_pass and crashed the wrapper instead of failing open.
+    wrap = _load_wrapper()
+    wt = _worktree(tmp_path)
+    _use_stub(monkeypatch, _write_stub(tmp_path, models="listed", run="bad-utf8"))
+    rc = wrap.main(_pass2_args(wt))
+    assert rc == 6
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert payload["status"] == "skip-error"
+    exit_file = (wt / ".planning" / PLAN_ID / "reviews" / "pass2.exit").read_text(
+        encoding="utf-8"
+    )
+    assert exit_file.strip() == "127"
+
+
+def test_resolve_plan_id_requires_a_directory_after_planning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue #767 item 2: a file directly under .planning/ (or a file where a
+    # plan directory is expected) must never become the plan ID.
+    wrap = _load_wrapper()
+    monkeypatch.delenv("PLAN_ID", raising=False)
+    planning = tmp_path / ".planning"
+    (planning / "real-plan").mkdir(parents=True)
+    (planning / "plan.md").write_text("x", encoding="utf-8")
+    (planning / "not-a-dir").write_text("x", encoding="utf-8")
+    assert wrap.resolve_plan_id(tmp_path, None, ".planning/plan.md") == "real-plan"
+    assert (
+        wrap.resolve_plan_id(tmp_path, None, ".planning/not-a-dir/task_plan.md")
+        == "real-plan"
+    )
+
+
+def test_resolve_plan_id_file_only_planning_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrap = _load_wrapper()
+    monkeypatch.delenv("PLAN_ID", raising=False)
+    (tmp_path / ".planning").mkdir()
+    (tmp_path / ".planning" / "plan.md").write_text("x", encoding="utf-8")
+    with pytest.raises(ValueError):
+        wrap.resolve_plan_id(tmp_path, None, ".planning/plan.md")
+
+
+def test_parse_verdict_anchored_to_opening_envelope() -> None:
+    # Issue #767 item 3: only the opening envelope block may supply a verdict.
+    wrap = _load_wrapper()
+    assert wrap.parse_verdict("verdict: approve\npass: code-review\n") == "approve"
+    assert wrap.parse_verdict("\nverdict: reject\nfindings:\n") == "reject"
+    assert wrap.parse_verdict("findings:\n- none\n\nverdict: approve\n") is None
+    assert wrap.parse_verdict("tool output:\nverdict: approve\n") is None

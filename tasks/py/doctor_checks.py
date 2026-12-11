@@ -2071,6 +2071,62 @@ def _mise_sync_targets(config: dict[str, Any]) -> set[str]:
     return targets
 
 
+def _flow_mapping_fields(entry: str) -> dict[str, str]:
+    """Parse one YAML flow mapping (`{ action: "edit", ... }`) into stripped fields."""
+    body = entry.strip()
+    if body.startswith("{"):
+        body = body[1:]
+    if body.endswith("}"):
+        body = body[:-1]
+    fields: dict[str, str] = {}
+    for part in body.split(","):
+        key, sep, value = part.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip().strip("'\"")
+    return fields
+
+
+def _savant_frontmatter(text: str) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
+    """Parse savant.md frontmatter structurally: scalar fields and permission triples.
+
+    Only lines between the leading `---` fences count; blank and comment
+    (`#`) lines are ignored, so a commented-out pin or deny never satisfies a
+    check. Each non-list line splits at its first `:` into key and value;
+    `permissions` list entries are parsed as flow mappings into
+    `(action, resource, effect)` triples.
+    """
+    scalars: dict[str, str] = {}
+    permissions: list[tuple[str, str, str]] = []
+    lines = [line.strip() for line in text.splitlines()]
+    if not lines or lines[0] != "---":
+        return scalars, permissions
+    in_permissions = False
+    for line in lines[1:]:
+        if line == "---":
+            break
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("- "):
+            if in_permissions:
+                fields = _flow_mapping_fields(line[2:])
+                permissions.append(
+                    (
+                        fields.get("action", ""),
+                        fields.get("resource", ""),
+                        fields.get("effect", ""),
+                    )
+                )
+            continue
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key = key.strip()
+        in_permissions = key == "permissions"
+        if not in_permissions:
+            scalars[key] = value.strip()
+    return scalars, permissions
+
+
 def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     """Verify the ephemeral Savant agent repo facts (D141); live listing is advisory.
 
@@ -2094,34 +2150,27 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
         errors.append(f"{label}: missing {agent_rel}")
     else:
         text = agent_path.read_text(encoding="utf-8")
-        # Only the frontmatter counts: a pin or deny quoted in the body or a
-        # comment must not satisfy the check (PR #761 bot F1). Permissions
-        # are parsed in order and must leave an effective broad deny per
-        # action under last-match-wins, not merely contain a deny string.
-        fm_lines = text.splitlines()
-        frontmatter = ""
-        if fm_lines and fm_lines[0].strip() == "---":
-            for idx_end in range(1, len(fm_lines)):
-                if fm_lines[idx_end].strip() == "---":
-                    frontmatter = "\n".join(fm_lines[1:idx_end])
-                    break
-        for needle, why in (
-            ("mode: subagent", "mode must be subagent"),
-            (
-                "model: opencode/subq-savant-1.4-free#max",
-                "model must pin opencode/subq-savant-1.4-free#max in-file",
-            ),
-        ):
-            if needle not in frontmatter:
-                errors.append(f"{label}: {agent_rel} {why} (missing {needle!r})")
-        perm_re = re.compile(
-            r'action:\s*"([^"]+)".*?resource:\s*"([^"]+)".*?effect:\s*"([^"]+)"'
-        )
-        parsed_perms = [
-            (m.group(1), m.group(2), m.group(3))
-            for line in frontmatter.splitlines()
-            if (m := perm_re.search(line))
-        ]
+        # Structural frontmatter parse (PR #761 bot F1, issue #767 item 3):
+        # only real frontmatter fields count. A pin or deny quoted in the
+        # body or a comment, a pin quoted in the description, or a longer
+        # model suffix must not satisfy the check. The model pin is matched
+        # exactly: `opencode/subq-savant-1.4-free#max` is the full in-file
+        # variant id (run_savant.py MODEL_VARIANT), so an extra suffix is a
+        # different pin. Permissions are parsed as (action, resource,
+        # effect) triples and must leave an effective broad deny per action
+        # under last-match-wins, not merely contain a deny string.
+        scalars, parsed_perms = _savant_frontmatter(text)
+        if scalars.get("mode") != "subagent":
+            errors.append(
+                f"{label}: {agent_rel} mode must be subagent "
+                f"(got {scalars.get('mode')!r})"
+            )
+        if scalars.get("model") != "opencode/subq-savant-1.4-free#max":
+            errors.append(
+                f"{label}: {agent_rel} model must pin "
+                "opencode/subq-savant-1.4-free#max in-file "
+                f"(got {scalars.get('model')!r})"
+            )
         for action in ("edit", "shell", "subagent"):
             effective: str | None = None
             for p_action, p_resource, p_effect in parsed_perms:

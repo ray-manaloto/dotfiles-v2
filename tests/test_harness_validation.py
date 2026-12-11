@@ -732,3 +732,77 @@ def test_savant_agent_malformed_config_toml_is_an_error_not_a_crash(
     assert len(errors) == 1
     assert "unix/home/.config/mise/config.toml" in errors[0]
     assert "TOML" in errors[0]
+
+
+def _savant_agent_errors(
+    tmp_path: Path, monkeypatch: Any, agent_text: str
+) -> list[str]:
+    monkeypatch.setenv("CI", "1")  # skip live probes; repo facts only
+    repo = _savant_repo(tmp_path, _SAVANT_SYNC_CFG)
+    (repo / "unix/home/.config/opencode/agents/savant.md").write_text(
+        agent_text, encoding="utf-8"
+    )
+    errors, _, _ = _doctor().check_savant_agent(repo)
+    return errors
+
+
+def test_savant_agent_real_frontmatter_passes(tmp_path: Path, monkeypatch: Any) -> None:
+    assert _savant_agent_errors(tmp_path, monkeypatch, _SAVANT_AGENT) == []
+
+
+def test_savant_agent_commented_out_mode_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace("mode: subagent", "# mode: subagent")
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "mode must be subagent" in errors[0]
+
+
+def test_savant_agent_commented_out_model_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace(
+        "model: opencode/subq-savant-1.4-free#max",
+        "# model: opencode/subq-savant-1.4-free#max",
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "model must pin" in errors[0]
+
+
+def test_savant_agent_model_with_extra_suffix_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Exact pin equality: a longer variant id must not pass on the #max prefix.
+    agent = _SAVANT_AGENT.replace("#max", "#max-extra")
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "model must pin" in errors[0]
+
+
+def test_savant_agent_pin_text_only_in_description_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = _SAVANT_AGENT.replace(
+        "mode: subagent\nmodel: opencode/subq-savant-1.4-free#max\n",
+        'description: "mode: subagent model: opencode/subq-savant-1.4-free#max"\n',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 2
+    assert any("mode must be subagent" in error for error in errors)
+    assert any("model must pin" in error for error in errors)
+
+
+def test_savant_agent_commented_out_permission_deny_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Issue #767 item 3: a commented-out permission line must not satisfy the
+    # effective broad deny (structural parse, never a substring search).
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  # - { action: "edit", resource: "*", effect: "deny" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "broad edit deny" in errors[0]

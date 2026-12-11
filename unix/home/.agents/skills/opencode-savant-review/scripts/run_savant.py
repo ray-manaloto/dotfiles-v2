@@ -38,9 +38,7 @@ EXIT_TIMEOUT = 5
 EXIT_ERROR = 6
 
 _RATE_RE = re.compile(r"429|free usage limit|\brate\b", re.IGNORECASE)
-_VERDICT_RE = re.compile(
-    r"^verdict:\s*(approve|reject|unable)\b", re.MULTILINE | re.IGNORECASE
-)
+_VERDICT_LINE_RE = re.compile(r"^verdict:\s*(approve|reject|unable)\b", re.IGNORECASE)
 
 
 def _egm_skill_present(home: Path | None = None) -> bool:
@@ -152,9 +150,19 @@ def extract_jsonl_text(stdout: str) -> str:
 
 
 def parse_verdict(text: str) -> str | None:
-    """Return the envelope verdict (`approve`/`reject`/`unable`) or None."""
-    match = _VERDICT_RE.search(text)
-    return match.group(1).lower() if match else None
+    """Return the opening envelope's verdict (`approve`/`reject`/`unable`) or None.
+
+    The envelope must open the response: only its first non-empty line is
+    considered, so a verdict-like line later in the review body or pasted
+    tool output is never mistaken for the envelope (issue #767 item 3).
+    """
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        match = _VERDICT_LINE_RE.match(stripped)
+        return match.group(1).lower() if match else None
+    return None
 
 
 def classify_result(
@@ -212,8 +220,13 @@ def resolve_plan_id(worktree: Path, explicit: str | None, *rel_paths: str) -> st
         parts = PurePosixPath(rel).parts
         if ".planning" in parts:
             idx = parts.index(".planning")
-            if idx + 1 < len(parts) and parts[idx + 1]:
-                return parts[idx + 1]
+            # A plan ID needs a component after it that is a real
+            # directory: `.planning/plan.md` is a file, not a plan (issue
+            # #767 item 2).
+            if idx + 2 < len(parts) and parts[idx + 1]:
+                candidate = parts[idx + 1]
+                if (worktree / ".planning" / candidate).is_dir():
+                    return candidate
     from_env = os.environ.get("PLAN_ID", "").strip()
     if from_env:
         return from_env
@@ -394,6 +407,13 @@ def _run_pass(
         timed_out, returncode, stdout, stderr = _spawn_with_timeout(
             argv, cwd=worktree, timeout=timeout
         )
+    except UnicodeDecodeError as exc:
+        # A non-decodable byte in the child output is a ValueError, not an
+        # OSError: classify it as a fail-open skip instead of crashing
+        # (issue #767 item 1).
+        stdout = ""
+        stderr = f"savant output is not decodable text ({exc})"
+        returncode = 127
     except OSError as exc:
         stderr = str(exc)
         returncode = 127
