@@ -78,15 +78,21 @@ if [[ ${check_only} == "true" ]]; then
 		fi
 	done
 	if [[ ${have_source} == "true" && -z $(command -v rsync) ]]; then
-		echo "bootstrap:herdr-mods: rsync not found; skipping source drift comparison" >&2
+		echo "bootstrap:herdr-mods: rsync is required to compare the owned mods with ${src_mods}" >&2
+		exit 1
 	fi
-	if [[ ${have_source} == "true" && -n $(command -v rsync) ]]; then
+	if [[ ${have_source} == "true" ]]; then
 		drift=0
 		for name in ${owned_mods}; do
 			# -rn (no -t) so mtime-only changes are not drift; --checksum compares
 			# content. lib/{kit,ui-kit}.js are overwritten from the canonical kit
 			# after rsync, so they are compared against kit below instead.
-			changes="$(rsync -rn --checksum --delete --itemize-changes "${rsync_excludes[@]}" --exclude='lib/kit.js' --exclude='lib/ui-kit.js' "${src_mods}/${name}/" "${mods_dir}/${name}/" | grep -Ev '^\.d|^[.>]f\.\.[tT]\.* ' || true)"
+			if ! raw_changes="$(rsync -rn --checksum --delete --itemize-changes "${rsync_excludes[@]}" --exclude='lib/kit.js' --exclude='lib/ui-kit.js' "${src_mods}/${name}/" "${mods_dir}/${name}/")"; then
+				echo "bootstrap:herdr-mods: rsync comparison failed for ${name}" >&2
+				drift=1
+				continue
+			fi
+			changes="$(printf '%s\n' "${raw_changes}" | grep -Ev '^\.d|^[.>]f\.\.[tT]\.* ' || true)"
 			if [[ -n ${changes} ]]; then
 				echo "bootstrap:herdr-mods: ${name} differs from ${src_mods}/${name}" >&2
 				echo "${changes}" >&2

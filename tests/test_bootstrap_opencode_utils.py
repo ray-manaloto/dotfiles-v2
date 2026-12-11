@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 MISE_TASKS_DIR = ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
 HERDR_MODS_TASK = MISE_TASKS_DIR / "bootstrap" / "herdr-mods"
@@ -23,6 +25,11 @@ SESSION_TAKEOVER_FILES = (
     "enumerate.ts",
     "template.ts",
     "tools.ts",
+)
+
+requires_rsync = pytest.mark.skipif(
+    shutil.which("rsync") is None,
+    reason="bootstrap:herdr-mods sync needs rsync on PATH",
 )
 
 
@@ -123,6 +130,7 @@ def _herdr_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
     return home, herdr_home, src
 
 
+@requires_rsync
 def test_herdr_mods_bootstrap_syncs_owned_mods_and_kit(tmp_path: Path) -> None:
     home, herdr_home, src = _herdr_fixture(tmp_path)
     live_ul = herdr_home / "mods" / "usage-limits"
@@ -168,6 +176,7 @@ def test_herdr_mods_bootstrap_syncs_owned_mods_and_kit(tmp_path: Path) -> None:
     assert set(OWNED_MODS) | set(LOCAL_MODS) <= checked
 
 
+@requires_rsync
 def test_herdr_mods_check_is_read_only_and_honest(tmp_path: Path) -> None:
     home, herdr_home, src = _herdr_fixture(tmp_path)
     env = _probe_env(tmp_path, home, HERDR_MODS_SRC=str(src))
@@ -195,6 +204,7 @@ def test_herdr_mods_check_is_read_only_and_honest(tmp_path: Path) -> None:
     assert "missing" in missing.stderr
 
 
+@requires_rsync
 def test_herdr_mods_default_checkout_resolves_through_symlinked_config(
     tmp_path: Path,
 ) -> None:
