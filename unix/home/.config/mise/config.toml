@@ -287,6 +287,7 @@ exclude = ["*"]
 "~/.agents/skills/gcloud-cli" = { source = "gcloud-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gh-watch-run" = { source = "gh-watch-run", mode = "symlink", main_checkout = true }
 "~/.agents/skills/gwscli" = { source = "gwscli", mode = "symlink", main_checkout = true }
+"~/.agents/skills/opencode-add-model" = { source = "opencode-add-model", mode = "symlink", main_checkout = true }
 "~/.agents/skills/opencode-savant-review" = { source = "opencode-savant-review", mode = "symlink", main_checkout = true }
 "~/.agents/skills/kaggle-cli" = { source = "kaggle-cli", mode = "symlink", main_checkout = true }
 "~/.agents/skills/last30days-browser-fallback" = { source = "last30days-browser-fallback", mode = "symlink", main_checkout = true }
