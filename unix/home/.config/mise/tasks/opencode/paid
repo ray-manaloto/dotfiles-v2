@@ -1,0 +1,682 @@
+#!/usr/bin/env bash
+#MISE description="Launch OpenCode under the fnox opencode-paid profile, or restart its background service with a drain check, post-restart verification and a ledger entry"
+#USAGE flag "--restart" help="Restart the background service instead of opening the TUI"
+#USAGE flag "--yes" help="Skip the restart confirmation prompt"
+#USAGE flag "--dry-run" help="Validate and print the planned command without running it"
+#USAGE flag "--profile <name>" default="opencode-paid" help="fnox profile"
+set -euo pipefail
+
+cfg="${HOME}/.config/fnox/opencode-paid.toml"
+profile="${usage_profile:-opencode-paid}"
+opencode_bin="${HOME}/.opencode/bin/opencode"
+state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/opencode-launch"
+ledger="${state_dir}/launches.jsonl"
+restart_lock="${state_dir}/restart.lock"
+restart_reclaim_lock="${restart_lock}.reclaim"
+verify_timeout="${OPENCODE_PAID_VERIFY_TIMEOUT:-60}"
+fnox_cmd=(fnox --non-interactive -c "${cfg}" -P "${profile}" --no-defaults)
+
+die() {
+	printf 'opencode:paid: %s\n' "$1" >&2
+	exit "${2:-1}"
+}
+
+[[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
+[[ ${verify_timeout} =~ ^[0-9]+$ ]] || die "OPENCODE_PAID_VERIFY_TIMEOUT must be a whole number of seconds (got '${verify_timeout}')" 2
+# Bash reads a leading-zero number as octal (08/09 are arithmetic errors); force decimal.
+verify_timeout=$((10#${verify_timeout}))
+
+# Print every descendant pid of $1, depth-first (pgrep -P recursion).
+descendant_pids() {
+	local kid
+	while read -r kid; do
+		[[ -n ${kid} ]] || continue
+		printf '%s\n' "${kid}"
+		descendant_pids "${kid}" || true
+	done < <(pgrep -P "$1" 2>/dev/null || true)
+}
+
+# SIGTERM a pid and its whole descendant tree, SIGKILL after a short
+# bounded grace (1s at SECONDS granularity) whatever is still alive.
+# Real `fnox exec` spawns its command as a child instead of exec-ing
+# (verified live: the command pid differs from the fnox pid), and fnox
+# forwards TERM to that child — but a TERM-ignoring command would
+# survive a KILL of fnox alone (Stage 1 round 16 F18), so the timeout
+# and interrupt paths kill the tree, not just the direct child.
+# Descendants in a different process group are left alone: a daemon
+# the command started detached (setsid, e.g. Node detached:true) gets
+# its own group and must survive — for `service restart` that daemon
+# is the service, re-verified by pid under the next lock acquisition.
+# A same-group just-started daemon is indistinguishable from a
+# spawned command child and shares its fate (round 17 F21). pgrep
+# ships with procps on Linux (the same package as the `ps` this task
+# already depends on) and with macOS; warn rather than silently
+# degrade to direct-child-only when it is somehow absent (F22).
+# kill_tree <pid> [skip-self]: with skip-self=1 only the pid's
+# descendants are signalled (the interrupt handler uses it on $$).
+kill_tree() {
+	local target="$1" skip_self="${2:-0}" desc d grace_deadline any_alive target_pgid d_pgid filtered=""
+	if ! command -v pgrep >/dev/null 2>&1; then
+		printf 'opencode:paid: warning: pgrep not found; bounded-child cleanup will only signal the direct child\n' >&2
+	fi
+	desc="$(descendant_pids "${target}" || true)"
+	# Guarded reads: a descendant exiting mid-scan makes ps print
+	# nothing and read hit EOF — unguarded, set -e would kill the
+	# caller (observed rc1 under Linux CI timing, round 19 fallout).
+	read -r target_pgid < <(ps -o pgid= -p "${target}" 2>/dev/null || true) || target_pgid=""
+	target_pgid="${target_pgid//[[:space:]]/}"
+	if [[ -n ${target_pgid} ]]; then
+		while read -r d; do
+			[[ -n ${d} ]] || continue
+			read -r d_pgid < <(ps -o pgid= -p "${d}" 2>/dev/null || true) || d_pgid=""
+			d_pgid="${d_pgid//[[:space:]]/}"
+			if [[ ${d_pgid} == "${target_pgid}" ]]; then
+				filtered+="${d}"$'\n'
+			fi
+		done <<<"${desc}"
+		desc="${filtered}"
+	fi
+	while read -r d; do
+		[[ -n ${d} ]] || continue
+		kill -TERM "${d}" 2>/dev/null || true
+	done <<<"${desc}"
+	if [[ ${skip_self} != 1 ]]; then
+		kill -TERM "${target}" 2>/dev/null || true
+	fi
+	grace_deadline=$((SECONDS + 1))
+	while ((SECONDS < grace_deadline)); do
+		any_alive=false
+		if jobs -pr 2>/dev/null | grep -x "${target}" >/dev/null; then
+			any_alive=true
+		fi
+		while read -r d; do
+			[[ -n ${d} ]] || continue
+			if kill -0 "${d}" 2>/dev/null; then
+				any_alive=true
+			fi
+		done <<<"${desc}"
+		[[ ${any_alive} == true ]] || break
+		sleep 0.05
+	done
+	while read -r d; do
+		[[ -n ${d} ]] || continue
+		kill -KILL "${d}" 2>/dev/null || true
+	done <<<"${desc}"
+	if [[ ${skip_self} != 1 ]]; then
+		kill -KILL "${target}" 2>/dev/null || true
+	fi
+}
+
+# Run a command with a hard wall-clock bound: SIGTERM at the deadline, then
+# SIGKILL after a short bounded grace (1s at SECONDS granularity) if the
+# command ignores TERM, then reap it. Stdout goes to the given file, stderr
+# is discarded, and the command's exit status is returned — or 124 when the
+# bound fired, even if the command caught TERM and exited 0/1 within the
+# grace — so a hung probe cannot outlive budget + grace. SECONDS ticks
+# are aligned to shell start, so a plain SECONDS+budget deadline can fire up
+# to 1s early; the +1 makes the real bound at least budget seconds (at most
+# budget+1) instead of starving a fast probe that straddles a tick.
+# The child pid is published in bounded_child_pid for the INT/TERM
+# handler below (F17): a signal during the bounded wait kills and
+# reaps the child before the EXIT trap releases the restart lock.
+# It is also written to bounded_pidfile (F24): probes inside $(...)
+# subshells cannot publish the global to the main shell, and on a
+# group signal the subshell dies (caught traps reset there) and its
+# backgrounded probe is reparented — the file still names it. The
+# file is per-invocation ($$ is the main shell's pid even inside
+# subshells): a shared per-user name would let one run's interrupt
+# kill another run's probe, and concurrent runs would delete each
+# other's publication (round 19 F25).
+bounded_child_pid=""
+bounded_pidfile="${state_dir}/bounded-child.$$.pid"
+run_bounded() {
+	local budget="$1" out="$2"
+	shift 2
+	local probe rc=0 deadline
+	run_bounded_timed_out=0
+	"$@" >"${out}" 2>/dev/null &
+	probe=$!
+	bounded_child_pid="${probe}"
+	mkdir -p "${state_dir}" 2>/dev/null || true
+	printf '%s\n' "${probe}" >"${bounded_pidfile}" 2>/dev/null || true
+	deadline=$((SECONDS + budget + 1))
+	while jobs -pr 2>/dev/null | grep -x "${probe}" >/dev/null; do
+		if ((SECONDS >= deadline)); then
+			run_bounded_timed_out=1
+			kill_tree "${probe}"
+			break
+		fi
+		sleep 0.05
+	done
+	wait "${probe}" || rc=$?
+	bounded_child_pid=""
+	# Clear the pidfile only if it still names this probe (a later
+	# bounded call in a subshell may already have overwritten it).
+	if [[ "$(cat "${bounded_pidfile}" 2>/dev/null || true)" == "${probe}" ]]; then
+		rm -f "${bounded_pidfile}" 2>/dev/null || true
+	fi
+	if ((run_bounded_timed_out)); then
+		return 124
+	fi
+	return "${rc}"
+}
+
+# INT/TERM handler (F17): run_bounded backgrounds its child while the
+# shell sleeps in short polling steps, so unlike a foreground child
+# (whose completion bash waits for before running the trap) this trap
+# fires at once. Kill and reap the bounded child's whole tree first,
+# so the EXIT trap cannot release the restart lock while a restart or
+# probe the operator interrupted is still running underneath. No
+# ledger entry is written for an interrupted restart (F20, documented
+# in docs/harness-config.md): the daemon may already be stopped or
+# half-started, and the next invocation recaptures its baseline.
+# Probes inside $(...) subshells (service_url/info_pid/drain) cannot
+# publish bounded_child_pid to this shell, and caught traps are reset
+# in subshells: on a group signal the subshell dies while its
+# backgrounded probe (SIGINT ignored, deadline loop gone) is
+# reparented and would run unbounded (round 18 F24). The handler
+# therefore also kills the pidfile-recorded probe tree and every
+# same-process-group descendant of $$ before exiting.
+on_signal() {
+	local code="$1" recorded=""
+	trap - INT TERM
+	if [[ -f ${bounded_pidfile} ]]; then
+		recorded="$(cat "${bounded_pidfile}" 2>/dev/null || true)"
+		rm -f "${bounded_pidfile}" 2>/dev/null || true
+	fi
+	if [[ ${recorded} =~ ^[0-9]+$ && ${recorded} != "$$" ]]; then
+		kill_tree "${recorded}"
+	fi
+	kill_tree "$$" 1
+	if [[ -n ${bounded_child_pid} ]]; then
+		wait "${bounded_child_pid}" 2>/dev/null || true
+		bounded_child_pid=""
+	fi
+	exit "${code}"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+# URL of the registered background service, or empty when it is positively
+# stopped. `opencode api` starts a service when none is healthy, so every
+# probe below is gated on this non-starting discovery first.
+# A missing URL alone is NOT proof of stoppage: upstream `service status`
+# prints "stopped" whenever discovery finds nothing ready — no
+# registration at all, but equally a registered server that is unhealthy,
+# still starting, incompatible, or version-mismatched (discover requires
+# state "ready"). No URL therefore counts as stopped only when the
+# registration file (<state>/opencode/service.json, upstream's discovery
+# contract) is absent, or registers a pid that no longer exists (kill -0,
+# the same liveness upstream's own stop path uses). A live
+# registered pid, or a registration no pid can be read from, is unknown.
+# Discovery is itself bounded by the caller's remaining budget; unknown
+# discoveries (timeout, live registration, unreadable pid) return 124 so
+# fail-closed callers refuse instead of treating the service as idle.
+# Only the pid field is read from the registration; its password is never
+# touched or printed.
+service_url() {
+	local budget="${1:-${verify_timeout}}" out rc=0 status registration reg_pid
+	out="$(mktemp)"
+	run_bounded "${budget}" "${out}" "${opencode_bin}" service status || rc=$?
+	status="$(cat "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	if ((rc == 124)); then
+		return 124
+	fi
+	if [[ ${status} =~ https?://[^[:space:]]+ ]]; then
+		printf '%s\n' "${BASH_REMATCH[0]}"
+		return 0
+	fi
+	registration="${XDG_STATE_HOME:-${HOME}/.local/state}/opencode/service.json"
+	if [[ ! -e ${registration} && ! -L ${registration} ]]; then
+		return 0
+	fi
+	# A non-regular registration (e.g. a FIFO) would block jq's open
+	# forever; treat it as unreadable/unknown like a corrupt file.
+	[[ -f ${registration} ]] || return 124
+	reg_pid="$(jq -r '.pid // empty' "${registration}" 2>/dev/null || true)"
+	if [[ ${reg_pid} =~ ^[0-9]+$ ]] && ! kill -0 "${reg_pid}" 2>/dev/null; then
+		return 0
+	fi
+	return 124
+}
+
+# Probe /api/info with a hard wall-clock bound so a hung CLI cannot outlive
+# the budget. One deadline covers discovery and the probe alike: whichever
+# looks up the service first spends from the same budget the probe gets.
+# Remaining budget is floored at 1s (for a positive budget) so a deadline
+# straddling a SECONDS tick cannot starve a fast probe entirely; worst-case
+# overshoot is bounded by that floor plus each phase's +1s/grace allowance
+# in run_bounded, never an unbounded wait.
+# Never probes a stopped service: that would autostart it (see service_url).
+info_pid() {
+	local budget="$1" out rc=0 deadline remaining url
+	deadline=$((SECONDS + budget))
+	remaining=$((deadline - SECONDS))
+	if ((remaining < 1 && budget > 0)); then
+		remaining=1
+	fi
+	((remaining > 0)) || return 0
+	url="$(service_url "${remaining}")" || return 0
+	[[ -n ${url} ]] || return 0
+	remaining=$((deadline - SECONDS))
+	if ((remaining < 1 && budget > 0)); then
+		remaining=1
+	fi
+	((remaining > 0)) || return 0
+	out="$(mktemp)"
+	run_bounded "${remaining}" "${out}" "${opencode_bin}" api get /api/info || rc=$?
+	if ((rc == 0)); then
+		jq -r '.pid // empty' "${out}" 2>/dev/null || true
+	fi
+	rm -f "${out}"
+}
+
+# Presence of a non-empty MUSE_API_KEY in one process's environment, never printed.
+# Linux: /proc/<pid>/environ is authoritative (NUL-separated exact entries),
+# so an argv token cannot match. Elsewhere `ps eww` appends the environment
+# after argv with no delimiter (verified on macOS), so strip the argv prefix
+# reported by `ps -o command=` and match only the env suffix. When argv is
+# empty or absent from the eww output the environment cannot be separated
+# from argv, so fail closed (return 1): scanning the whole output could
+# match an argv token (OpenAI F3 on 278a4166). A present-but-unreadable
+# /proc entry likewise fails closed (no ps fallback).
+muse_key_for() {
+	local environ="/proc/$1/environ"
+	if [[ -f ${environ} ]]; then
+		local entry
+		while IFS= read -r entry || [[ -n ${entry:-} ]]; do
+			case "${entry}" in
+			MUSE_API_KEY=?*) return 0 ;;
+			esac
+		done < <(tr '\0' '\n' <"${environ}" 2>/dev/null)
+		return 1
+	fi
+	local ps_out cmd_out env_part ps_tmp
+	# Bounded like the other probes (self-sweep): a hung ps must fail
+	# closed within the bound, not hang verification forever.
+	ps_tmp="$(mktemp)"
+	run_bounded 5 "${ps_tmp}" ps eww -p "$1" || {
+		rm -f "${ps_tmp}"; return 1
+	}
+	ps_out="$(cat "${ps_tmp}" 2>/dev/null || true)"
+	run_bounded 5 "${ps_tmp}" ps -ww -o command= -p "$1" || {
+		rm -f "${ps_tmp}"; return 1
+	}
+	cmd_out="$(cat "${ps_tmp}" 2>/dev/null || true)"
+	rm -f "${ps_tmp}"
+	# Fail closed unless the sampled argv locates the env suffix: an empty
+	# or unmatched argv would turn a whole-output scan into an argv-token
+	# match (F3). /proc above is unchanged and authoritative on Linux.
+	[[ -n ${cmd_out} ]] || return 1
+	[[ ${ps_out} == *"${cmd_out}"* ]] || return 1
+	env_part="${ps_out#*"${cmd_out}"}"
+	[[ ${env_part} =~ (^|[[:space:]])MUSE_API_KEY=([^[:space:]]+) ]]
+}
+
+# Best-effort drain probe: report the sessions the server currently
+# shows. OpenCode has no server-side drain or pause-new-sessions
+# operation (checked against the documented API operation list and the
+# `opencode api`/`opencode service` surfaces: session creation stays
+# available throughout, and the only pause route pauses automations),
+# so this cannot stop a client from starting a session after the check;
+# the drain is best-effort, not a guarantee, and operators must not
+# start new sessions during a restart. A server that answers badly is
+# not proof of idleness: only a positively stopped service (see
+# service_url: no registration, or a dead registered pid) counts as
+# idle, and probing it with `api` would start it.
+active_sessions() {
+	local budget=5 deadline remaining url out rc=0 json count
+	# Bound the whole drain probe (discovery + /api/session/active) to a small
+	# fixed 5s: a healthy local daemon answers in well under a second, so 5s
+	# is generous headroom, and spending the full (default 60s) post-restart
+	# verification budget here would only delay the fail-closed refusal. Any
+	# timeout is an unknown state: return non-zero so drain refuses.
+	deadline=$((SECONDS + budget))
+	remaining=$((deadline - SECONDS))
+	((remaining > 0)) || return 1
+	url="$(service_url "${remaining}")" || return 1
+	if [[ -z ${url} ]]; then
+		printf '0\n'
+		return 0
+	fi
+	remaining=$((deadline - SECONDS))
+	((remaining > 0)) || return 1
+	out="$(mktemp)"
+	run_bounded "${remaining}" "${out}" "${opencode_bin}" api get /api/session/active || rc=$?
+	json="$(cat "${out}" 2>/dev/null || true)"
+	rm -f "${out}"
+	((rc == 0)) || return 1
+	# Require the documented shape; count everything not explicitly idle as busy.
+	count="$(printf '%s' "${json}" |
+		jq -er 'if (.data | type) == "object" then (.data | to_entries | map(select(.value.type != "idle")) | length) else error("unexpected response") end' 2>/dev/null)" || return 1
+	[[ ${count} =~ ^[0-9]+$ ]] || return 1
+	printf '%s\n' "${count}"
+}
+
+# Refuse (exit 2) when the drain probe observes a running session or
+# cannot prove the observed state. Best-effort only (see
+# active_sessions): a session started after this check can still be
+# interrupted by the restart.
+drain() {
+	local active=""
+	if ! active="$(active_sessions)"; then
+		die "refusing to restart: cannot read active sessions from the OpenCode server; confirm it is idle or stop it first" 2
+	fi
+	if ((active > 0)); then
+		die "refusing to restart: ${active} active OpenCode session(s); wait for them to finish (opencode api get /api/session/active)" 2
+	fi
+}
+
+# An empty baseline is acceptable only for a confirmed stopped service.
+# When a service is registered but /api/info gave no pid, wait_for_new_pid
+# would accept any later pid as "new" — an unchanged daemon already
+# carrying the key would pass as a successful restart. An unproven
+# discovery (service_url rc 124: timeout, a live registered pid with no
+# URL, or an unreadable registration) is not a confirmed stop either, so
+# it refuses on the same path. Used for the pre-prompt baseline and the
+# post-confirmation recapture alike, so both get identical rules.
+require_baseline_or_stopped() {
+	local baseline="$1" registered=""
+	if [[ -z ${baseline} ]]; then
+		if ! registered="$(service_url "${verify_timeout}")" || [[ -n ${registered} ]]; then
+			die "refusing to restart: service is registered but /api/info gave no baseline pid; confirm it is stopped or answering /api/info first" 2
+		fi
+	fi
+}
+
+# Serialize concurrent --restart invocations across the final drain,
+# restart, verification and ledger record: without this, a second
+# invocation's restart can replace the daemon between this invocation's
+# baseline capture and its new-pid check (OpenAI F1 on f55219a2). The
+# lock is an atomic mkdir inside the state dir (bash 3.2 has no flock
+# dependency here) recording the holder pid; it is acquired only after
+# the confirmation prompt, so an operator deciding is never holding it.
+# A dead holder pid is reclaimed only under a second atomic mkdir guard
+# (restart.lock.reclaim): the holder is re-read inside the guard and the
+# stale lock removed only while the guard is held, so a racing reclaimer
+# that already took a fresh live lock is never renamed aside or removed
+# (Stage 1 round 14 F16). A live or unrecorded holder refuses exit 2.
+# Pid reuse by an unrelated process reads as live and refuses too —
+# fail closed; the die messages name the manual recovery (remove the
+# lock directories when no restart is running). The EXIT trap releases
+# the lock (and the reclaim guard, if held) on every exit path, and
+# only removes the lock when its recorded pid is still ours — an empty
+# or foreign pid file is left in place rather than deleting a lock that
+# may now belong to another invocation. Bash does not run EXIT traps
+# in $(...) subshells, so probes under the lock cannot release it early.
+restart_lock_owned=false
+restart_reclaim_owned=false
+release_restart_lock() {
+	local recorded=""
+	# Per-invocation bounded-child pidfile (F25): never leave it for a
+	# future handler to misread as a live probe of this run.
+	rm -f "${bounded_pidfile}" 2>/dev/null || true
+	if [[ ${restart_reclaim_owned} == true ]]; then
+		restart_reclaim_owned=false
+		rmdir "${restart_reclaim_lock}" 2>/dev/null || true
+	fi
+	if [[ ${restart_lock_owned} == true ]]; then
+		restart_lock_owned=false
+		recorded="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
+		if [[ ${recorded} == "$$" ]]; then
+			rm -f "${restart_lock}/pid" 2>/dev/null || true
+			rmdir "${restart_lock}" 2>/dev/null || true
+		fi
+	fi
+}
+trap release_restart_lock EXIT
+# INT/TERM are handled by on_signal above (registered with run_bounded),
+# which reaps any bounded child before this EXIT trap can release.
+
+acquire_restart_lock() {
+	local holder="" holder_now="" attempt=0
+	mkdir -p "${state_dir}" 2>/dev/null ||
+		die "refusing to restart: cannot create state directory ${state_dir} for the restart lock ${restart_lock}; fix it or remove ${restart_lock} manually if no restart is running, then re-run" 2
+	while ((attempt < 3)); do
+		attempt=$((attempt + 1))
+		if mkdir "${restart_lock}" 2>/dev/null; then
+			restart_lock_owned=true
+			if ! printf '%s\n' "$$" >"${restart_lock}/pid"; then
+				release_restart_lock
+				die "refusing to restart: cannot record holder pid in restart lock ${restart_lock}; remove ${restart_lock} manually if no restart is running and re-run" 2
+			fi
+			return 0
+		fi
+		holder=""
+		[[ -f ${restart_lock}/pid ]] && holder="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
+		if [[ ${holder} =~ ^[0-9]+$ ]] && kill -0 "${holder}" 2>/dev/null; then
+			die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${holder}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
+		fi
+		if [[ ${holder} =~ ^[0-9]+$ ]]; then
+			# Dead holder: reclaim only under the reclaim guard. Another
+			# reclaimer holding the guard makes us retry, then refuse —
+			# the lock path is never renamed or removed by a contender
+			# that lost the guard race (F16). Inside the guard, re-read
+			# the holder: remove the lock only if it is still the dead
+			# pid decided on; a changed lock is left untouched (the EXIT
+			# trap releases the guard on the die paths). A missing lock
+			# means a previous reclaimer already cleaned it up.
+			if ! mkdir "${restart_reclaim_lock}" 2>/dev/null; then
+				continue
+			fi
+			restart_reclaim_owned=true
+			holder_now=""
+			[[ -f ${restart_lock}/pid ]] && holder_now="$(cat "${restart_lock}/pid" 2>/dev/null || true)"
+			if [[ ! -e ${restart_lock} && ! -L ${restart_lock} ]]; then
+				release_restart_lock
+				continue
+			fi
+			if [[ ${holder_now} == "${holder}" ]]; then
+				rm -f "${restart_lock}/pid" 2>/dev/null || true
+				rmdir "${restart_lock}" 2>/dev/null || true
+				release_restart_lock
+				continue
+			fi
+			if [[ ${holder_now} =~ ^[0-9]+$ ]] && kill -0 "${holder_now}" 2>/dev/null; then
+				die "refusing to restart: another opencode:paid restart holds ${restart_lock} (pid ${holder_now}); wait for it to finish, or if no restart is running remove ${restart_lock} manually and re-run" 2
+			fi
+			if [[ ${holder_now} =~ ^[0-9]+$ ]]; then
+				# A different dead holder: release the guard and retry.
+				release_restart_lock
+				continue
+			fi
+			die "refusing to restart: restart lock ${restart_lock} changed while reclaiming a stale lock (recorded pid '${holder_now:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
+		fi
+		die "refusing to restart: restart lock ${restart_lock} exists but records no live holder pid ('${holder:-none}'); if no restart is running remove ${restart_lock} manually and re-run" 2
+	done
+	die "refusing to restart: could not acquire restart lock ${restart_lock} (stale-lock reclaim contended or contended by a live holder); wait for the other restart to finish, or remove ${restart_lock} and ${restart_reclaim_lock} manually if no restart is running, and re-run" 2
+}
+
+# Wait for /api/info to answer with a pid different from the pre-restart one.
+# Only a pid observed before the deadline is accepted as success; a new pid
+# first seen after it is kept in `last` for diagnostics but reported as a
+# timeout (return 1) so the caller can never record it as a restart. On
+# timeout, print the last pid observed instead of spending a second budget.
+wait_for_new_pid() {
+	local deadline=$((SECONDS + verify_timeout)) pid remaining last=""
+	while :; do
+		remaining=$((deadline - SECONDS))
+		((remaining > 0)) || remaining=0
+		pid="$(info_pid "${remaining}")"
+		[[ -n ${pid} ]] && last="${pid}"
+		if [[ -n ${pid} && ${pid} != "${before:-}" ]] && ((SECONDS < deadline)); then
+			printf '%s\n' "${pid}"
+			return 0
+		fi
+		((SECONDS < deadline)) || break
+		sleep 1
+	done
+	if [[ -n ${last} ]]; then
+		printf '%s\n' "${last}"
+	fi
+	return 1
+}
+
+# 1. Validate: the profile config and every provider secret resolve. --strict turns warnings into
+# errors. fnox never prints values (same primitive as `mise run secret:doctor`).
+# Bounded like every other external probe (self-sweep, same class as the
+# restart timeout): a hung fnox must not hang the task forever. Output is
+# discarded by run_bounded; failures point at `secret:doctor`, which
+# reruns the check with its diagnostics.
+check_out="$(mktemp)"
+check_rc=0
+run_bounded "${verify_timeout}" "${check_out}" "${fnox_cmd[@]}" check --all --strict || check_rc=$?
+rm -f "${check_out}"
+if ((check_rc == 124 && run_bounded_timed_out)); then
+	die "fnox check timed out after ${verify_timeout}s for profile ${profile} (no values printed; see mise run secret:doctor)" 124
+fi
+if ((check_rc != 0)); then
+	die "fnox check failed for profile ${profile} (no values printed; see mise run secret:doctor)"
+fi
+
+if [[ ${usage_restart:-false} != true ]]; then
+	launch_cmd=("${fnox_cmd[@]}" proxy run -- "${opencode_bin}" --standalone)
+	if [[ ${usage_dry_run:-false} == true ]]; then
+		printf '%q ' "${launch_cmd[@]}"
+		printf '\n'
+		exit 0
+	fi
+	# exec discards the EXIT trap: remove the per-run pidfile first.
+	rm -f "${bounded_pidfile}" 2>/dev/null || true
+	exec "${launch_cmd[@]}"
+fi
+
+# 2. Restart under `fnox exec` (env-only): the detached daemon must not inherit a proxy that dies
+# with this short-lived client. No --standalone: the service is the background server.
+# --dry-run exits here, before any probe, so it cannot autostart a stopped service.
+restart_cmd=("${fnox_cmd[@]}" exec -- "${opencode_bin}" service restart)
+if [[ ${usage_dry_run:-false} == true ]]; then
+	printf '%q ' "${restart_cmd[@]}"
+	printf '\n'
+	exit 0
+fi
+
+# 3. Drain: refuse while the server reports running sessions; a restart ends them.
+drain
+
+before="$(info_pid "${verify_timeout}")"
+# Refuse before prompting or restarting when no baseline pid can be
+# proven (see require_baseline_or_stopped).
+require_baseline_or_stopped "${before}"
+if [[ ${usage_yes:-false} != true ]]; then
+	answer=""
+	read -r -p "Restarting the OpenCode service ends live sessions (pid ${before:-none}). Continue? [y/N] " answer || answer=""
+	case "${answer}" in
+	y | Y) ;;
+	*) die "restart cancelled" 1 ;;
+	esac
+fi
+
+# Serialize concurrent invocations, then recapture the baseline under the
+# lock (OpenAI F1 on f55219a2): the pre-prompt baseline is stale if another
+# invocation replaced the daemon while the prompt was open, and adopting
+# the replacement pid silently would let it satisfy the new-pid check
+# even if this invocation's restart changed nothing. Fail closed instead:
+# a changed (or newly unprovable) baseline refuses exit 2, records
+# nothing, and never invokes the restart; the operator re-runs to capture
+# a fresh baseline. The lock is held across the final drain, the restart,
+# verification and the ledger record below, released by the EXIT trap.
+acquire_restart_lock
+before2="$(info_pid "${verify_timeout}")"
+require_baseline_or_stopped "${before2}"
+if [[ ${before2} != "${before}" ]]; then
+	die "refusing to restart: service pid changed during confirmation (${before:-none} -> ${before2:-none}); re-run" 2
+fi
+
+# A session may start while the operator decides: re-check immediately
+# before the restart. The drain is best-effort (see active_sessions):
+# OpenCode offers no server-side drain or conditional restart that
+# blocks new sessions, so a client starting a session in the
+# milliseconds between this final check and the daemon stop can still
+# be interrupted; the confirmation + this immediate re-drain minimize
+# but cannot eliminate that window, and operators must not start new
+# sessions during a restart. Nothing between this drain and the
+# restart invocation except the rc capture (the restart output file is
+# created before the drain), keeping the window structurally minimal.
+restart_out="$(mktemp)"
+drain
+
+restart_rc=0
+# Bound the restart itself by the verification budget (OpenAI F2 on
+# 278a4166): a hung fnox/OpenCode client under the lock must be
+# TERM/KILLed and reaped by run_bounded within budget + grace, recorded
+# as restart-timeout below, instead of holding the lock forever and
+# blocking every later restart. The timed-out child cannot outlive the
+# lock release: run_bounded kills its descendant tree (fnox spawns the
+# command instead of exec-ing; see kill_tree) and reaps it first.
+run_bounded "${verify_timeout}" "${restart_out}" "${restart_cmd[@]}" || restart_rc=$?
+rm -f "${restart_out}"
+
+# 4. Verify the new server: /api/info answers with a new pid that carries MUSE_API_KEY. Presence
+# only: the ps output is never printed.
+after=""
+info_ok=false
+accepted=false
+muse_key=false
+if ((restart_rc == 0)); then
+	# wait_for_new_pid prints the new pid accepted inside the single
+	# verification deadline, or the last pid it observed (diagnostic only);
+	# no second budget is spent here. Only an accepted pid can record ok:
+	# info_ok additionally covers the unchanged-pid diagnostic, so a new
+	# pid first seen after the deadline reports info-unavailable.
+	wait_rc=0
+	after="$(wait_for_new_pid)" || wait_rc=$?
+	if ((wait_rc == 0)); then
+		accepted=true
+	fi
+	if [[ ${accepted} == true ]] || [[ -n ${after} && ${after} == "${before:-}" ]]; then
+		info_ok=true
+	fi
+	if [[ ${accepted} == true ]] && muse_key_for "${after}"; then
+		muse_key=true
+	fi
+fi
+
+record() {
+	local result="$1"
+	if ! mkdir -p "${state_dir}" 2>/dev/null ||
+		! jq -cn \
+			--arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+			--arg action restart \
+			--arg profile "${profile}" \
+			--arg env_mode exec \
+			--arg before "${before:-}" \
+			--arg after "${after:-}" \
+			--argjson muse_key "${muse_key}" \
+			--argjson info_ok "${info_ok}" \
+			--arg result "${result}" \
+			'{ts: $ts, action: $action, profile: $profile, env_mode: $env_mode, pid_before: $before, pid_after: $after, muse_key: $muse_key, info_ok: $info_ok, result: $result}' \
+			>>"${ledger}" 2>/dev/null; then
+		printf 'opencode:paid: warning: could not append to %s\n' "${ledger}" >&2
+	fi
+}
+
+# 5. Ledger: append-only JSONL, one object per attempted restart (timestamp, pid, profile,
+# verification results).
+if ((restart_rc == 124 && run_bounded_timed_out)); then
+	# after/info_ok/muse_key keep their defaults (verification was
+	# skipped); record before dying so the timeout is never silent and
+	# the EXIT trap then releases the lock for the next invocation.
+	record restart-timeout
+	die "opencode service restart timed out after ${verify_timeout}s" 124
+fi
+if ((restart_rc != 0)); then
+	record restart-failed
+	die "opencode service restart failed (exit ${restart_rc})" "${restart_rc}"
+fi
+if [[ ${info_ok} != true ]]; then
+	record info-unavailable
+	die "no answer from /api/info after restart within ${verify_timeout}s (pid before=${before:-none})"
+fi
+if [[ ${after} == "${before:-}" ]]; then
+	record pid-unchanged
+	die "restart did not produce a new server pid within ${verify_timeout}s (before=${before} after=${after})"
+fi
+if [[ ${muse_key} != true ]]; then
+	record muse-key-missing
+	die "server pid ${after} did not inherit MUSE_API_KEY; check the fnox ${profile} profile"
+fi
+record ok
+printf 'opencode:paid: restarted pid %s -> %s (MUSE_API_KEY present, /api/info ok)\n' "${before:-none}" "${after}"
+printf 'opencode:paid: env-mode secrets only; proxy-backed provider keys need the service supervised under fnox proxy\n'

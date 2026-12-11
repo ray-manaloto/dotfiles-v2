@@ -8,8 +8,9 @@ Shared cross-harness rules load from `~/.agents/AGENTS.md` via
   `opencode.json`.
 - Default free runs to zero-retention `opencode/deepseek-v4.1-flash-free`;
   treat HTTP 429 from the free tier as a rate-limit skip, not a failure.
-- Use the `opencode-paid` shell alias (scoped
-  `fnox -c ~/.config/fnox/opencode-paid.toml -P opencode-paid --no-defaults proxy run`)
-  for paid providers instead of exporting provider keys into the shell.
+- Use `mise run opencode:paid` (scoped `fnox -c ~/.config/fnox/opencode-paid.toml
+  -P opencode-paid --no-defaults`) for paid providers instead of exporting provider
+  keys into the shell; `--restart` restarts the background service and records a
+  ledger entry.
 - Skills are discovered natively from `~/.agents/skills/`; do not create
   per-harness skill mirrors under `~/.config/opencode/skills/`.

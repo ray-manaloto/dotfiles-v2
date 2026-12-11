@@ -229,9 +229,6 @@ command = "{{env.HOME}}/.local/bin/board"
 [wrappers.vb]
 command = "{{env.HOME}}/.local/bin/vb"
 
-[shell_alias]
-opencode-paid = "fnox --non-interactive -c ~/.config/fnox/opencode-paid.toml -P opencode-paid --no-defaults proxy run -- opencode --standalone"
-
 [dotfile_groups.gemini-hooks]
 root = ".gemini/config/hooks"
 target = "~/.gemini/config/hooks"

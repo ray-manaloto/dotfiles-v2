@@ -1,6 +1,7 @@
 #:schema https://fnox.jdx.dev/schema.json
-# Paid OpenCode proxy overlay; invoke via `opencode-paid` shell alias:
+# Paid OpenCode proxy overlay; invoke via `mise run opencode:paid`:
 # `fnox --non-interactive -c ~/.config/fnox/opencode-paid.toml -P opencode-paid --no-defaults proxy run -- opencode --standalone`
+# (`mise run opencode:paid --restart` restarts the background service under `fnox exec` instead.)
 
 # The host config comes first so its providers (Keychain, age, or pc's Doppler login) win over shared.toml.
 import = ["./config.toml", "./shared.toml"]
