@@ -8,17 +8,11 @@ agentsview_bin() {
 	local candidate=""
 	if command -v mise >/dev/null 2>&1; then
 		candidate="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
-		if [[ -z ${candidate} || ${candidate} == */command-wrappers/* || ${candidate} == */.local/bin/* || ! -x ${candidate} ]]; then
-			local fallback
-			fallback="$(mise which agentsview 2>/dev/null || true)"
-			if [[ -n ${fallback} && ${fallback} != */command-wrappers/* && ${fallback} != */.local/bin/* && -x ${fallback} ]]; then
-				candidate="${fallback}"
-			else
-				candidate=""
-			fi
+		if [[ ${candidate} == */command-wrappers/* || ${candidate} == */.local/bin/* || ! -x ${candidate} ]]; then
+			candidate=""
 		fi
 	fi
-	if [[ -z ${candidate} || ! -x ${candidate} ]] && command -v mise >/dev/null 2>&1; then
+	if [[ -z ${candidate} ]] && command -v mise >/dev/null 2>&1; then
 		# A cached install is not the pin: resolve only the version the config selects.
 		local pin
 		pin="$(mise current github:kenn-io/agentsview 2>/dev/null || true)"
@@ -31,8 +25,13 @@ agentsview_bin() {
 }
 
 # The full X.Y.Z token including a prerelease/build suffix, for comparing the installed
-# binary with the running daemon. An unparsable line yields nothing, and callers must
-# treat an empty key as "cannot compare", never as equality.
+# binary with the running daemon. A truncated suffix or an unparsable line yields nothing,
+# and callers treat an empty key as "cannot compare", never as equality.
 agentsview_version_key() {
-	grep -oE '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' <<<"${1:-}" | head -1 || true
+	local line=${1:-} token rest
+	token="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' <<<"${line}" | head -1 || true)"
+	[[ -n ${token} ]] || return 0
+	rest=${line#*"${token}"}
+	[[ ${rest:0:1} == [0-9A-Za-z._-] ]] && return 0
+	printf '%s\n' "${token}"
 }

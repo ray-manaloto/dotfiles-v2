@@ -339,3 +339,12 @@ def test_maintenance_exits_nonzero_when_the_restart_fails(tmp_path: Path) -> Non
     proc = _run(MAINTENANCE, env, apply="true")
     assert proc.returncode == 1
     assert "could not restart the daemon" in proc.stderr
+
+
+def test_upgrade_does_not_treat_a_truncated_suffix_as_equal(tmp_path: Path) -> None:
+    # "0.51.0-rc_1" truncates to "0.51.0-rc" under the token regex: not comparable to 0.51.0.
+    env = _env(tmp_path)
+    Path(env["FAKE_STATE"]).write_text("0.51.0-rc_1\n", encoding="utf-8")
+    proc = _run(UPGRADE, env)
+    assert proc.returncode == 1
+    assert "out of sync" in proc.stderr
