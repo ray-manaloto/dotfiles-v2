@@ -62,34 +62,60 @@ The session's remembered provider is not config, and a restart clears it.
 
 `mise run opencode:paid [--restart] [--yes] [--dry-run] [--profile <name>]` is the launch path for the
 paid `opencode-paid` fnox profile (`unix/home/.config/mise/tasks/opencode/paid`). It always runs
-`fnox check --all --strict` first (bounded by the same `OPENCODE_PAID_VERIFY_TIMEOUT` budget as
-below, a timeout exits 124) and never prints values. Without `--restart` it execs
-`fnox ... proxy run -- opencode --standalone` for the foreground TUI. With `--restart` it drains
-fail-closed (refuses while the server reports running sessions, and when
+`fnox check --all --strict` first (bounded by `OPENCODE_PAID_VERIFY_TIMEOUT`, default 60s, a timeout
+exits 124) and never prints values.
+
+The paid server is the pitchfork daemon `[daemons.opencode]` in
+`unix/home/.config/pitchfork/config.toml`: standalone `opencode serve` (upstream's supervised shape;
+clients kill and replace a `serve --service` that an external supervisor owns,
+anomalyco/opencode #65544, #54267) running under `fnox proxy run` so proxy-rule provider keys reach
+the daemon, listening on `127.0.0.1:49375` with a `ready_http` check on `/api/info` and
+`boot_start = true`. The daemon creates the shared client password in the 0600
+`${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/server-password` file
+(`OPENCODE_PASSWORD` is read by `opencode serve` and by `opencode --server` clients). The pitchfork
+supervisor runs at login on the Mac host and VM (`docs/mise-services.md`); pc has none, so the
+CLI-managed background service stays the restart path there.
+
+Without `--restart` the task opens the TUI: when the supervised server answers it connects as a
+client (`opencode --server http://127.0.0.1:49375`, password from the file, no fnox wrapper — the
+daemon holds the proxy); otherwise it execs `fnox ... proxy run -- opencode --standalone` for the
+foreground TUI as before.
+
+With `--restart` it drains
+fail-closed (refuses while either server reports running sessions, and when
 `opencode api get /api/session/active` cannot be read or has an unexpected shape; only a server that
 is not running counts as idle — positively stopped means no registration file
 (`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`) or a registered pid that no longer
 exists, because `service status` prints `stopped` for a registered-but-unhealthy server too, and a
 live registered pid with no URL is unknown and refuses; the drain probe itself is bounded by a 5s
-budget, discovery included (plus the bounded TERM/KILL grace), and a timeout is an unknown state
-that refuses), confirms (unless `--yes`), then under an atomic `restart.lock` mkdir in the state
-dir (held across the final drain re-check, the restart, verification and the ledger record; a
-live holder refuses exit 2 naming manual lock removal as recovery, a dead holder pid is
-reclaimed under an atomic reclaim guard) recaptures the baseline pid and refuses if it changed
-during confirmation, re-checks
-the drain immediately before the restart, restarts the background service with
-`fnox exec -- opencode service restart` (no `--standalone`), then polls `/api/info` for a new
-pid (discovery and each probe share the one remaining `OPENCODE_PAID_VERIFY_TIMEOUT`, default
-60s, deadline for this poll — spent once, with no second poll budget — and a probe that ignores
-SIGTERM at the deadline is SIGKILLed after a short grace; the restart command itself gets its
-own full `OPENCODE_PAID_VERIFY_TIMEOUT` budget before this poll starts (TERM the whole
-descendant tree — `fnox exec` spawns its command rather than exec-ing — grace, KILL, reap) and
-a timeout records `restart-timeout` and exits 124 instead of holding the restart lock forever,
+budget per server, discovery included (plus the bounded TERM/KILL grace), and a timeout is an
+unknown state that refuses), confirms (unless `--yes`), then under a kernel `flock`
+(`flock_exec.py`; held across the final drain re-check, the restart, verification and the ledger
+record, and released by the kernel on any exit, so a dead holder can never leave a stale lock;
+a second invocation refuses exit 2 while the lock is held) recaptures the baseline pid and refuses
+if it changed during confirmation, re-checks
+the drain immediately before the restart, and then either:
+
+- on a host where the pitchfork supervisor runs: stops the CLI-managed service first if it is still
+  running (the same drain and confirmation cover it; two servers must never compete for clients),
+  then restarts the supervised daemon with `pitchfork restart opencode` (bounded);
+- otherwise: restarts the background service with `fnox exec -- opencode service restart` (no
+  `--standalone`).
+
+Both then poll `/api/info` for a new
+pid (each probe is bounded by the one remaining `OPENCODE_PAID_VERIFY_TIMEOUT` deadline for this
+poll — spent once, with no second poll budget — and a probe that ignores SIGTERM at the deadline is
+SIGKILLed after a short grace; the restart command itself gets its own full
+`OPENCODE_PAID_VERIFY_TIMEOUT` budget before this poll starts (TERM the process group — same-group
+descendants go with it, a setsid-detached daemon survives — grace, KILL, reap) and
+a timeout records `restart-timeout` and exits 124 instead of holding the lock forever,
 so the worst case is roughly one budget for the restart plus one for the poll, after the
 already-bounded check) and checks that pid carries `MUSE_API_KEY` (presence
 via `/proc/<pid>/environ` on Linux, else `ps eww` with the argv prefix stripped, never printed;
 when argv is empty or cannot be located in the `ps eww` output verification fails closed rather
-than scanning the whole output, which could match an argv token). The drain is best-effort,
+than scanning the whole output, which could match an argv token; under supervision the key is
+fnox's proxy placeholder, so the check proves the daemon inherited the proxy environment, which is
+all a process env can show). The drain is best-effort,
 not a guarantee: OpenCode has no server-side drain or pause-new-sessions operation (the
 documented API operation list keeps session creation available throughout and has no
 drain/quiesce operation — the only pause route pauses automations — and `opencode service`
@@ -97,11 +123,10 @@ offers only start/restart/status/stop/get/set/unset), so a client that starts a 
 milliseconds between the final drain check and the daemon stop can still be interrupted. The
 confirmation prompt and the immediate re-drain minimize that window but cannot eliminate it,
 the restart invocation follows the final drain with nothing intervening but the exit-code
-capture, and operators must not start new sessions during a restart. A restart injects env-mode secrets only: `fnox exec` cannot deliver the
-proxy-rule provider keys, so those need the background service itself supervised under
-`fnox proxy run` (pitchfork/launchd). Every completed attempt at a restart appends one JSON object to
+capture, and operators must not start new sessions during a restart. Every completed attempt at a restart appends one JSON object to
 `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/opencode-launch/launches.jsonl` (`ts`, `action`,
-`profile`, `env_mode`, `pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
+`profile`, `env_mode` (`exec` for the background service, `proxy` for the supervised daemon),
+`pid_before`, `pid_after`, `muse_key`, `info_ok`, `result`; `result` is `ok`,
 `restart-failed`, `restart-timeout`, `info-unavailable`, `pid-unchanged` or `muse-key-missing`); a failed ledger write
 only warns, and an interrupt (SIGINT/SIGTERM) during the restart exits 130/143 without a ledger
 entry — the daemon may already be stopped or half-started then, and the next invocation
@@ -112,7 +137,8 @@ registered pid that no longer exists) counts as idle without an
 one. The pre-restart pid probe is likewise skipped when no service is registered, and a registered
 service whose pre-restart `/api/info` gives no baseline pid — before the prompt or on the
 post-confirmation recapture — refuses before any restart (an empty baseline is accepted only
-for a positively stopped service).
+for a positively stopped service, and the supervised daemon gets the same rule: a running
+daemon with no readable `/api/info` refuses).
 
 OpenCode's Meta provider (`providers.meta`) uses the native v2 provider shape
 (<https://opencode.ai/docs/providers#custom>): `package =
