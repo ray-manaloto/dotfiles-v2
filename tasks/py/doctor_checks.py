@@ -348,6 +348,20 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 fpath = uv_dir / required_file
                 if not fpath.is_file():
                     errors.append(f"Missing {fpath.relative_to(resolved_root)}")
+        elif any(
+            (
+                tool_name == "cargo:https://github.com/0xMassi/webclaw"
+                and str(e.get("backend", "")) == tool_name
+            )
+            or (tool_name == "rust" and str(e.get("backend", "")) == "core:rust")
+            for e in matching
+        ):
+            # The webclaw cargo Git source builds in place and core:rust installs
+            # via rustup-init; mise records only version+options for both, with no
+            # per-platform downloads to pin. Scoped to those exact configured
+            # tools with matching lock backends; version parity above still
+            # applies and mise-lock-fresh catches drift from `mise lock`.
+            pass
         elif not (
             re.fullmatch(r"pypi:[\w.-]+/[\w.-]+#subdirectory=.+", tool_name)
             and re.fullmatch(r"[0-9a-f]{40}", want_ver or "")
