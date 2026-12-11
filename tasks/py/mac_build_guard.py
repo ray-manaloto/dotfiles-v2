@@ -11,7 +11,8 @@
 
 Free space comes from `gate_slot.disk_reading()` (#463's mac-disk-guard reader: `statvfs` of the
 `/System/Volumes/Data` volume on macOS, `f_bavail` bytes). Exit status: the build's own on success or
-build failure, 73 when the guard refused or aborted, 64 on usage errors.
+build failure, 73 when the guard refused or aborted, 75 when the docker-build lock stayed busy (a
+cache prune was running; nothing started), 64 on usage errors.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from typing import Any, NoReturn
 GIB = 1 << 30
 EX_DISK = 73  # gate_slot's EX_DISK_FULL
 EX_USAGE = 64
+EX_TEMPFAIL = 75  # the docker-build lock stayed busy: retry, nothing was started
 START_GIB = 40.0
 ABORT_GIB = 25.0
 INTERVAL_S = 10.0
@@ -51,28 +53,34 @@ def _build_lock_path() -> Path:
     return state / "dotfiles-v2" / "docker-build.lock"
 
 
-def acquire_build_lock(wait: float) -> int | None:
-    """Take the docker-build lock, waiting up to *wait* seconds; None when still busy.
+def acquire_build_lock(wait: float) -> tuple[int | None, str]:
+    """Take a shared docker-build lock, waiting up to *wait* seconds.
 
-    The fd stays open for the life of the build; the kernel releases it when this process ends.
+    Returns ``(fd, "")`` on success and ``(None, reason)`` otherwise. The lock is shared, so
+    concurrent builds never wait for each other; the exclusive holder is the size-cap prune in
+    fleet/reclaim.py. The fd stays open for the life of the build; the kernel releases it when
+    this process ends.
     """
     path = _build_lock_path()
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
-        return None
+    except OSError as exc:
+        return None, f"cannot open {path}: {exc}"
     deadline = time.monotonic() + max(wait, 0.0)
     while True:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             if time.monotonic() >= deadline:
                 os.close(fd)
-                return None
+                return None, f"busy after {wait:g}s (a cache prune holds it)"
             time.sleep(min(0.2, max(deadline - time.monotonic(), 0.0)))
+        except OSError as exc:
+            os.close(fd)
+            return None, f"cannot lock {path}: {exc}"
         else:
-            return fd
+            return fd, ""
 
 
 @cache
@@ -170,13 +178,18 @@ def run(
     # never outlive its disk guard. `exec` keeps the build in the foreground: a non-interactive shell's
     # async jobs ignore SIGINT, which must still reach buildx so it cancels its solve.
     keeper = f'(while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done; kill -KILL 0) & exec "$@"'
-    # Held for the whole build: the scheduled BuildKit cap prune in fleet/reclaim.py takes the same
-    # lock non-blocking and skips while a build runs.
-    lock_fd = acquire_build_lock(lock_wait)
+    # Held for the whole build: the scheduled BuildKit cap prune in fleet/reclaim.py takes the
+    # same lock exclusively and skips while any build runs.
+    lock_fd, lock_problem = acquire_build_lock(lock_wait)
     if lock_fd is None:
+        if lock_problem.startswith("busy"):
+            say(
+                f"docker-build lock {lock_problem}; not starting the build while a cache prune "
+                "can evict the layers it needs (retry shortly)"
+            )
+            return EX_TEMPFAIL
         say(
-            f"docker-build lock is busy after {lock_wait:g}s; starting the build anyway "
-            "(the lock only orders cache pruning)"
+            f"docker-build lock unavailable ({lock_problem}); starting the build without it"
         )
 
     class Stop(Exception):

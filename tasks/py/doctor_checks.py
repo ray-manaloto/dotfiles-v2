@@ -1636,10 +1636,14 @@ MISE_PRUNE_WARN_BYTES = 5 * 1024**3
 
 
 def mise_installs_dir() -> Path:
-    """The live mise tool installs root: $MISE_DATA_DIR/installs, else ~/.local/share/mise/installs."""
+    """The live mise tool installs root, in mise's own precedence: $MISE_DATA_DIR,
+    $XDG_DATA_HOME/mise, then ~/.local/share/mise."""
     data = os.environ.get("MISE_DATA_DIR", "").strip()
     if data:
         return Path(data).expanduser() / "installs"
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg:
+        return Path(xdg).expanduser() / "mise" / "installs"
     return Path.home() / ".local" / "share" / "mise" / "installs"
 
 
@@ -1745,10 +1749,20 @@ def mise_prune_health(
                 f"mise-prune-health:   {tool}@{version}: mise uninstall --all --yes {tool}@{version} "
                 f"&& mise install {tool}@{version}"
             )
+    elif stale:
+        # A receipt the repair grouping cannot name (e.g. one under installs/python) still blocks
+        # every prune, so it is reported on its own instead of relying on mise's error text.
+        named = ", ".join(str(receipt) for receipt, _target in stale[:3])
+        more = " ..." if len(stale) > 3 else ""
+        errors.append(
+            f"mise-prune-health: {len(stale)} stale uv receipt(s) point at unknown Python installs and block "
+            f"`mise prune`: {named}{more}; repair the owning tool with `mise uninstall --all --yes <tool>@<version>` "
+            "then `mise install <tool>@<version>`"
+        )
     rc, out, err = prunable
     if rc != 0:
         detail = mise_prune_error(err) or f"`mise ls --prunable --json` exited {rc}"
-        if not stale:
+        if not repairs:
             errors.append(f"mise-prune-health: {detail}")
         return errors, warnings, ""
     try:

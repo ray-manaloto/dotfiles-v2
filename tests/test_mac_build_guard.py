@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib.util
 import os
 import platform
@@ -98,19 +99,31 @@ def _load_guard():
     return mod
 
 
-def test_build_lock_is_exclusive_and_released(tmp_path: Path, monkeypatch) -> None:
-    """A build holds docker-build so the scheduled cap prune skips; the kernel releases it on close."""
+def test_build_lock_is_shared_and_released(tmp_path: Path, monkeypatch) -> None:
+    """Builds hold a shared docker-build lock, so only the exclusive cap prune excludes them."""
     mod = _load_guard()
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    first = mod.acquire_build_lock(0)
-    assert first is not None
-    assert (tmp_path / "state" / "dotfiles-v2" / "docker-build.lock").is_file()
-    # A second open file description conflicts even inside one process.
-    assert mod.acquire_build_lock(0) is None
-    os.close(first)
-    second = mod.acquire_build_lock(0)
-    assert second is not None
-    os.close(second)
+    lock_path = tmp_path / "state" / "dotfiles-v2" / "docker-build.lock"
+    first, reason = mod.acquire_build_lock(0)
+    assert first is not None and reason == ""
+    try:
+        assert lock_path.is_file()
+        # A second build takes the lock too: builds never wait for each other.
+        second, reason = mod.acquire_build_lock(0)
+        assert second is not None and reason == ""
+        os.close(second)
+        # The size-cap prune asks for the exclusive lock and is refused while a build holds it.
+        probe = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+    finally:
+        os.close(first)
+    released, reason = mod.acquire_build_lock(0)
+    assert released is not None and reason == ""
+    os.close(released)
 
 
 @pytest.mark.parametrize("free_gib", ["39", "39.9"])
@@ -588,3 +601,20 @@ def test_imported_main_and_run_restore_mask_and_drop_cleanup_signal(
     assert res.returncode == 0, (
         f"rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}"
     )
+
+
+def test_build_refuses_when_the_cap_prune_holds_the_lock(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The exclusive cap prune wins: the build waits briefly, then starts nothing (exit 75)."""
+    mod = _load_guard()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    lock_path = tmp_path / "state" / "dotfiles-v2" / "docker-build.lock"
+    lock_path.parent.mkdir(parents=True)
+    holder = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    try:
+        assert mod.run(["true"], reader=lambda: 100 * mod.GIB, lock_wait=0.2) == 75
+    finally:
+        os.close(holder)
+    assert mod.run(["true"], reader=lambda: 100 * mod.GIB, lock_wait=0.2) == 0

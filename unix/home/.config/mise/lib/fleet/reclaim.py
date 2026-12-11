@@ -803,13 +803,15 @@ def _is_cap(action: ReclaimAction) -> bool:
     )
 
 
-def _cap_lock_fd() -> int | None:
-    """Non-blocking fd on the `docker-build` lock, or None while a build holds it (or it cannot be taken)."""
+def _cap_lock_fd() -> tuple[int | None, str]:
+    """(fd, "") on the `docker-build` lock, or (None, reason) while a build holds it or it cannot be taken."""
     try:
         fd = flock_exec.acquire(BUILD_LOCK, 0)
-    except OSError:
-        return None
-    return None if fd < 0 else fd
+    except OSError as exc:
+        return None, f"cannot take the {BUILD_LOCK} lock: {exc}"
+    if fd < 0:
+        return None, f"{BUILD_LOCK} lock is busy (a build is running)"
+    return fd, ""
 
 
 def apply_actions(
@@ -818,14 +820,14 @@ def apply_actions(
     now: datetime | None = None,
     *,
     free: Callable[[], int | None] | None = None,
-    build_lock: Callable[[], int | None] | None = None,
+    build_lock: Callable[[], tuple[int | None, str]] | None = None,
 ) -> list[ReclaimAction]:
     """Run every planned action in order; a failure is recorded and the rest still run.
 
     *free* returns the data volume's free bytes; when given, each action that runs records the change
     across it as `freed_bytes`. The size-cap action runs only while it can take the `docker-build`
-    lock (*build_lock* returns the fd, or None when a build holds it): a busy lock skips it, it is
-    never a failure, and the next run retries.
+    lock (*build_lock* returns the fd and an empty reason, or None and why not): an unavailable lock
+    skips it, it is never a failure, and the next run retries.
     """
     now = now or datetime.now(UTC)
     done: list[ReclaimAction] = []
@@ -837,13 +839,13 @@ def apply_actions(
             continue
         lock_fd = None
         if _is_cap(action):
-            lock_fd = (build_lock or _cap_lock_fd)()
+            lock_fd, lock_reason = (build_lock or _cap_lock_fd)()
             if lock_fd is None:
                 done.append(
                     action.model_copy(
                         update={
                             "status": ReclaimStatus.SKIPPED,
-                            "note": f"{BUILD_LOCK} lock is busy (a build is running); the cap prune is retried on the next run",
+                            "note": f"{lock_reason}; the cap prune is retried on the next run",
                         }
                     )
                 )

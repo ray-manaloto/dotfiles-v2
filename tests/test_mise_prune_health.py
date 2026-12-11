@@ -138,3 +138,34 @@ def test_health_rejects_invalid_prunable_output() -> None:
         stale=[], prunable=(0, json.dumps([1, 2]), "")
     )
     assert errors and "expected a mapping of tool to rows" in errors[0]
+
+
+def test_health_reports_stale_python_receipt_without_a_repair_group(
+    tmp_path: Path,
+) -> None:
+    """A stale receipt the repair grouping cannot name still fails the check (never a silent pass)."""
+    installs = tmp_path / "installs"
+    stale = [(_receipt(installs, "python", "3.15.3~uv~aa", "/x"), "/x")]
+    assert DOC.receipt_repairs(stale) == []
+    errors, _warnings, _msg = DOC.mise_prune_health(
+        stale=stale, prunable=(1, "", "mise ERROR cannot safely prune: x\n")
+    )
+    assert any("stale uv receipt(s)" in error for error in errors)
+    assert any("cannot safely prune" in error for error in errors)
+    # Even a probe that unexpectedly succeeds cannot hide the stale receipt.
+    errors, _warnings, _msg = DOC.mise_prune_health(
+        stale=stale, prunable=(0, json.dumps({"tool": []}), "")
+    )
+    assert errors and "stale uv receipt(s)" in errors[0]
+
+
+def test_installs_root_follows_mise_precedence(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "data"))
+    assert DOC.mise_installs_dir() == tmp_path / "data" / "installs"
+    monkeypatch.delenv("MISE_DATA_DIR")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert DOC.mise_installs_dir() == tmp_path / "xdg" / "mise" / "installs"
+    monkeypatch.delenv("XDG_DATA_HOME")
+    assert DOC.mise_installs_dir() == (
+        Path.home() / ".local" / "share" / "mise" / "installs"
+    )

@@ -906,7 +906,9 @@ def test_cap_flag_off_on_schedule_is_the_2026_12_01_contract(
 def test_cap_apply_skips_when_the_build_lock_is_busy(registry, monkeypatch) -> None:
     _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
     runner = FakeRunner({"": (0, "", "")})
-    done = reclaim.apply_actions(actions, runner, build_lock=lambda: None)
+    done = reclaim.apply_actions(
+        actions, runner, build_lock=lambda: (None, "docker-build lock is busy (test)")
+    )
     cap = next(a for a in done if "--max-used-space" in a.argv)
     assert cap.status is ReclaimStatus.SKIPPED and "lock is busy" in (cap.note or "")
     assert not any("--max-used-space" in c for c in runner.calls)
@@ -916,7 +918,7 @@ def test_cap_apply_runs_under_the_build_lock(registry, monkeypatch, tmp_path) ->
     _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
     fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
     runner = FakeRunner({"": (0, "", "")})
-    done = reclaim.apply_actions(actions, runner, build_lock=lambda: fd)
+    done = reclaim.apply_actions(actions, runner, build_lock=lambda: (fd, ""))
     cap = next(a for a in done if "--max-used-space" in a.argv)
     assert cap.status is ReclaimStatus.APPLIED
     assert any("--max-used-space" in c for c in runner.calls)
