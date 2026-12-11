@@ -1167,38 +1167,52 @@ def test_host_check_helper_runs_or_skips(scope: str | None, rc: int, out: str) -
     assert proc.stderr == ""
 
 
-def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
-    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+def _daily_env(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A stub PATH for maintenance:daily: logged mise, Darwin uname, sysctl 0 (a Mac fleet host)."""
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
     log = tmp_path / "mise.log"
-    _make_stub(
-        bin_stub,
-        "mise",
-        f'printf "%s\\n" "$*" >> "{log}"\nexit 0',
-    )
+    _make_stub(bin_stub, "mise", f'printf "%s\\n" "$*" >> "{log}"\nexit 0')
+    _make_stub(bin_stub, "uname", "echo Darwin")
+    _make_stub(bin_stub, "sysctl", "echo 0")
     home = tmp_path / "home"
-    (home / ".config" / "dotfiles-v2").mkdir(parents=True)
-    (home / ".config" / "dotfiles-v2" / "pc-env.sh").write_text("", encoding="utf-8")
-    (home / ".config" / "dotfiles-v2" / "vm-env.sh").write_text("", encoding="utf-8")
-    hour = (
-        subprocess.check_output(["date", "+%H"], text=True).strip().lstrip("0")
-    ) or "0"
-    task = MISE_TASKS_DIR / "maintenance" / "daily"
+    home.mkdir()
+    return bin_stub, home, log
 
-    subprocess.run(
-        ["bash", str(task)],
+
+def _run_daily(
+    bin_stub: Path, home: Path, extra_env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "maintenance" / "daily")],
         env={
             "HOME": str(home),
             "PATH": f"{bin_stub}:/usr/bin:/bin",
-            "DOTFILES_MAINTENANCE_HOUR": hour,
             "usage_scheduled": "true",
+            **extra_env,
         },
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
 
+
+def _current_hour() -> int:
+    return int(subprocess.check_output(["date", "+%H"], text=True).strip())
+
+
+def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
+    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    proc = None
+    # Two tries: the hour can tick between reading it and the task's own `date`.
+    for _ in range(2):
+        proc = _run_daily(
+            bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
+        )
+        if "!= configured" not in proc.stdout:
+            break
+    assert proc is not None and "!= configured" not in proc.stdout, proc.stdout
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
     assert "run maintenance:agentsview-retention --apply" in lines
@@ -1207,30 +1221,9 @@ def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None
 def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
     tmp_path: Path,
 ) -> None:
-    bin_stub = tmp_path / "bin"
-    bin_stub.mkdir()
-    log = tmp_path / "mise.log"
-    _make_stub(bin_stub, "mise", f'printf "%s\\n" "$*" >> "{log}"\nexit 0')
-    home = tmp_path / "home"
-    (home / ".config" / "dotfiles-v2").mkdir(parents=True)
-    (home / ".config" / "dotfiles-v2" / "pc-env.sh").write_text("", encoding="utf-8")
-    (home / ".config" / "dotfiles-v2" / "vm-env.sh").write_text("", encoding="utf-8")
-    now = int(subprocess.check_output(["date", "+%H"], text=True).strip())
-    other = (now + 12) % 24
-    task = MISE_TASKS_DIR / "maintenance" / "daily"
-
-    proc = subprocess.run(
-        ["bash", str(task)],
-        env={
-            "HOME": str(home),
-            "PATH": f"{bin_stub}:/usr/bin:/bin",
-            "DOTFILES_MAINTENANCE_HOUR": str(other),
-            "usage_scheduled": "true",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
+    bin_stub, home, log = _daily_env(tmp_path)
+    other = (_current_hour() + 12) % 24
+    proc = _run_daily(bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(other)})
     assert "SKIP: maintenance:daily --scheduled" in proc.stdout
+    assert "!= configured" in proc.stdout
     assert not log.exists()
