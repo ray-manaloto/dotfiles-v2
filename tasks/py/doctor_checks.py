@@ -11195,6 +11195,7 @@ MIXED_ADVISORY_CHECKS: tuple[str, ...] = (
     "codex-doctor",
     "agy-plugin-validate",
     "claude-marketplace-validate",
+    "mise-prune-health",
 )
 ADVISORY_TIMEOUT_EXIT = 124
 ADVISORY_KILL_GRACE_SECONDS = 5

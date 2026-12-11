@@ -386,6 +386,22 @@ def cap_skip_reason(
     return None
 
 
+def cap_decision(
+    target: Target, runner: Runner, retention: FleetRetention, disk
+) -> str | None:
+    """`cap_skip_reason` from a fresh disk reading, probing the cache only when disk warrants it.
+
+    `docker buildx du` can take its 120 s timeout, and the scheduled call runs while holding the
+    exclusive `docker-build` lock, so a low disk reading (or none) must reject before the probe.
+    """
+    reason = cap_skip_reason(retention, disk, None)
+    if reason is not None and (
+        disk is None or disk.used_percent < retention.disk_warn_percent
+    ):
+        return reason
+    return cap_skip_reason(retention, disk, build_cache_bytes(target, runner))
+
+
 def _cap_lock(target: Target) -> str | None:
     """The lock the cap must hold on this host, or None where no build site shares it.
 
@@ -442,15 +458,15 @@ def _cap_action(
             skip=True,
             lock=lock,
         )
-    cache_bytes = None if disk is None else build_cache_bytes(target, runner)
-    reason = cap_skip_reason(r, disk, cache_bytes)
+    reason = cap_decision(target, runner, r, disk)
     if reason:
         return _action(
             ReclaimSource.DOCKER_BUILD_CACHE, argv, note=reason, skip=True, lock=lock
         )
+    cache_bytes = build_cache_bytes(target, runner)
     assert (
         cache_bytes is not None
-    )  # cap_skip_reason returned None: disk and cache are known
+    )  # cap_decision returned None: disk and cache are known
     note = (
         f"size cap: {cache_bytes / 1024**3:.1f} GiB over the {r.build_cache_max_used_gb} GiB cap "
         f"at {disk.used_percent}% disk"

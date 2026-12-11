@@ -78,6 +78,11 @@ def test_receipt_scan_treats_any_non_list_shape_as_unreadable(tmp_path: Path) ->
     assert dict(stale) == {receipt: "<unreadable>" for receipt in receipts}
 
 
+def test_check_is_registered_as_a_mixed_advisory() -> None:
+    """Its WARN backlog must reach doctor:matrix, which replays only registered advisories."""
+    assert "mise-prune-health" in DOC.MIXED_ADVISORY_CHECKS
+
+
 def test_receipt_repairs_groups_variants_by_tool_and_version(tmp_path: Path) -> None:
     installs = tmp_path / "installs"
     stale = [

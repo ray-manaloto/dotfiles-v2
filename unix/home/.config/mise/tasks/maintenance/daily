@@ -10,10 +10,18 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 	fleet_host=false
 	case "$(uname -s)" in
 	Darwin)
-		vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null || true)"
-		if [[ ${vmm} != "1" ]] || [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
-			fleet_host=true
+		if ! vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null)"; then
+			echo "maintenance:daily: kern.hv_vmm_present probe failed; refusing to guess the host identity" >&2
+			exit 1
 		fi
+		case "${vmm}" in
+		0) fleet_host=true ;;
+		1) [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]] && fleet_host=true ;;
+		*)
+			echo "maintenance:daily: unexpected kern.hv_vmm_present='${vmm}'; refusing to guess the host identity" >&2
+			exit 1
+			;;
+		esac
 		;;
 	Linux)
 		if [[ ! -e /.dockerenv && ! -e /run/.containerenv && -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then

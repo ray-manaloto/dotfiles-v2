@@ -398,9 +398,7 @@ def _scheduled_cap_gate(
             disk = core.read_disk(target, runner, retention, **kw)
         except RuntimeError:
             return "size cap skipped: disk use unknown"
-        return reclaim.cap_skip_reason(
-            retention, disk, reclaim.build_cache_bytes(target, runner)
-        )
+        return reclaim.cap_decision(target, runner, retention, disk)
 
     return gate
 

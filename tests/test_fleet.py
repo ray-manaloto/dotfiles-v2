@@ -996,6 +996,21 @@ def test_cap_decision_skips_when_disk_fell_below_warn_after_the_prune(
     assert "cache size unknown" in (reclaim.cap_skip_reason(r, hot, None) or "")
 
 
+def test_cap_decision_probes_the_cache_only_when_disk_warrants(registry) -> None:
+    """A low disk reading rejects before `docker buildx du`, whose 120s probe runs under the lock."""
+    r = registry.retention
+    target = core.Target(FleetHost.MAC, [], local=True)
+    runner = FakeRunner({"buildx du": (0, "Total: 50GB\n", "")})
+    cool = core._reading("/x", 1000, 800, 200, r)
+    reason = reclaim.cap_decision(target, runner, r, cool)
+    assert reason and "waits for disk" in reason
+    assert runner.calls == []
+    hot = core._reading("/x", 1000, 850, 150, r)
+    reason = reclaim.cap_decision(target, runner, r, hot)
+    assert reason and "under the 80 GiB cap" in reason
+    assert any("buildx du" in " ".join(c) for c in runner.calls)
+
+
 def test_scheduled_cap_rechecks_disk_after_the_age_prune(
     registry, monkeypatch, tmp_path
 ) -> None:

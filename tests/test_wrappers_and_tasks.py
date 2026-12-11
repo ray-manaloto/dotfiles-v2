@@ -1205,6 +1205,82 @@ def _current_hour() -> int:
     return int(subprocess.check_output(["date", "+%H"], text=True).strip())
 
 
+@pytest.mark.parametrize(
+    ("sysctl_body", "message"),
+    [("exit 1", "probe failed"), ("echo 2", "unexpected kern.hv_vmm_present")],
+)
+def test_maintenance_daily_scheduled_refuses_an_unprovable_darwin_identity(
+    tmp_path: Path, sysctl_body: str, message: str
+) -> None:
+    """A failed or odd identity probe fails the run; it never silently counts as a fleet host."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    _make_stub(bin_stub, "sysctl", sysctl_body)
+    proc = _run_daily(
+        bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
+    )
+    assert proc.returncode == 1
+    assert message in proc.stderr
+    assert not log.exists()
+
+
+def test_agentsview_retention_dry_run_wins_over_apply(tmp_path: Path) -> None:
+    """--apply --dry-run is a preview: the archive is never pruned or compacted."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "agentsview.log"
+    av = _make_stub(bin_stub, "agentsview", f'printf "%s\\n" "$*" >> "{log}"\n')
+    _make_stub(bin_stub, "mise", f'echo "{av}"')
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
+        env={
+            "HOME": str(home),
+            "PATH": f"{bin_stub}:/usr/bin:/bin",
+            "usage_apply": "true",
+            "usage_dry_run": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    runs = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith(("session prune", "db compact"))
+    ]
+    assert runs and all("--dry-run" in line for line in runs)
+    assert not any("--yes" in line for line in runs)
+
+
+def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
+    tmp_path: Path,
+) -> None:
+    """The fan-out branch drops --enforce-cap, so it must reject it before dispatch."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "mise.log"
+    _make_stub(bin_stub, "mise", f'printf "%s\\n" "$*" >> "{log}"\nexit 0')
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "host" / "reclaim")],
+        env={
+            "HOME": str(home),
+            "PATH": f"{bin_stub}:/usr/bin:/bin",
+            "usage_target": "all",
+            "usage_enforce_cap": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2, proc.stderr
+    assert "--enforce-cap needs --scheduled" in proc.stderr
+    assert not log.exists()  # rejected before the fan-out
+
+
 def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
     """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
     bin_stub, home, log = _daily_env(tmp_path)

@@ -56,7 +56,9 @@ echo "cutoff: sessions ended before ${cutoff} (${days}-day retention)"
 # `agentsview source sync`; it reconciles to the remote manifest and is never named or pruned here.
 prune=("${agentsview_bin}" session prune --before "${cutoff}")
 compact=("${agentsview_bin}" db compact)
-if [[ ${usage_apply:-false} == "true" ]]; then
+# --dry-run is explicit and wins over --apply (the same rule as maintenance:daily):
+# a run asking for a preview never prunes or compacts.
+if [[ ${usage_apply:-false} == "true" && ${usage_dry_run:-false} != "true" ]]; then
 	prune+=(--yes)
 	compact+=(--yes)
 else

@@ -58,6 +58,10 @@ if [[ ${usage_target:-host} == "all" ]]; then
 		echo "host:reclaim: --scheduled runs only on the local host (--target host)" >&2
 		exit 2
 	fi
+	if [[ ${usage_enforce_cap:-false} == "true" ]]; then
+		echo "host:reclaim: --enforce-cap needs --scheduled (an interactive --apply already enforces the cap)" >&2
+		exit 2
+	fi
 	if [[ ${usage_json:-false} == "true" ]]; then
 		echo "host:reclaim: --json needs one target (host, mac, pc or vm); run one leaf per target for JSON" >&2
 		exit 2
