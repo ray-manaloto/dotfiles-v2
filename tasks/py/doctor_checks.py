@@ -4222,6 +4222,14 @@ def _renovate_glob_match(path: str, pattern: str) -> bool:
     return match(0, 0)
 
 
+def _renovate_ignores(path: str, patterns: list[str]) -> bool:
+    """Mirror Renovate's ignore: a pattern ignores by plain substring or by minimatch glob."""
+    return any(
+        path.find(pattern) >= 0 or _renovate_glob_match(path, pattern)
+        for pattern in patterns
+    )
+
+
 def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
     """Renovate never manages a doctor canary.
 
@@ -4244,7 +4252,7 @@ def check_renovate_canary_ignores(repo_root: Path) -> list[str]:
     errors: list[str] = []
     for tree in sorted(p for p in canaries.iterdir() if p.is_dir()):
         sample = f"tests/fixtures/doctor-canaries/{tree.name}/tree/example.yml"
-        if not any(_renovate_glob_match(sample, pattern) for pattern in patterns):
+        if not _renovate_ignores(sample, patterns):
             errors.append(
                 f"{label}: tests/fixtures/doctor-canaries/{tree.name} is not covered by ignorePaths"
                 f" ({', '.join(patterns) or 'empty'})"

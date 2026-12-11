@@ -41,5 +41,13 @@ def test_renovate_ignore_paths_skips_comments() -> None:
     assert doctor._renovate_ignore_paths(text) == ["vendor/**"]
 
 
+def test_renovate_ignores_matches_plain_substring_like_renovate() -> None:
+    # Renovate ignores on `file.includes(ignorePath) || minimatch(ignorePath).match(file)`.
+    path = "tests/fixtures/doctor-canaries/x/tree/a.yml"
+    assert doctor._renovate_ignores(path, ["tests/fixtures/doctor-canaries/"]) is True
+    assert doctor._renovate_ignores(path, ["tests/fixtures/doctor-canaries/*"]) is False
+    assert doctor._renovate_ignores(path, ["vendor/**"]) is False
+
+
 def test_renovate_ignore_paths_none_when_absent() -> None:
     assert doctor._renovate_ignore_paths("{ extends: [] }") is None

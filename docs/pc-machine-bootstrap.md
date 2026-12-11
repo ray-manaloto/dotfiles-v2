@@ -582,7 +582,8 @@ The schedules are mise-declared systemd user timers <!-- env-policy: ok the supe
 
 `/etc/gha-runner/Dockerfile` is tracked at `unix/home/.config/mise/assets/pc/gha-runner.Dockerfile`
 and Renovate bumps its `RUNNER_VERSION`, `MISE_VERSION`, `SCCACHE_VERSION` and `UV_VERSION`
-(`deps:bulk` carries them). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
+(`deps:bulk` carries the regex-managed pins: `RUNNER_VERSION`, `SCCACHE_VERSION`, `UV_VERSION`;
+Renovate's dockerfile manager owns `MISE_VERSION` with its digest). A just-in-time runner cannot turn off self-update: `--disableupdate` is a
 configure-time flag and JIT configuration has no such field, so the pinned `RUNNER_VERSION` is what keeps
 runners current.
 

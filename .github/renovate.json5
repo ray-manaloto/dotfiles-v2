@@ -125,10 +125,10 @@
     },
     // The FROM ARGs carry a version and the image digest. One manager must own each, or a
     // version bump leaves the old digest behind:
-    // - RUNNER_VERSION is owned by the regex manager below (docker datasource; the optional
-    //   digest is replaced with the version when the image resolves, and tasks/py/deps_bulk_pins
-    //   skips a group that did not match). Its dockerfile-manager dep is disabled by the
-    //   packageRules entry after the managers.
+    // - RUNNER_VERSION is owned by the regex manager below (docker datasource). Its digest
+    //   group is optional: a Dockerfile without a digest still matches, the resolved update
+    //   writes `@<digest>`, and tasks/py/deps_bulk_pins skips the group when it is absent.
+    //   The dockerfile manager's dep for that image is disabled by the packageRules entry.
     // - MISE_VERSION is owned by the built-in dockerfile manager (jdxcode/mise is in the
     //   preset's mise group by package name, so it still ships with the mise bump).
     {
