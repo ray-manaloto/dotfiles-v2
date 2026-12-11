@@ -19,6 +19,25 @@ walks the governed live files and fails on any key that nothing here renders.
 | `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | every target |
 | Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
 
+### Claude Code compaction
+
+Autocompaction stays on as a safety net at the D127 400K window, and idle compaction is off:
+`assets/claude/settings-common.json` sets `idleCompaction: false` (Boolean, default `true`;
+<https://code.claude.com/docs/en/settings-reference#idlecompaction>) because idle auto-compaction
+discarded context while a session sat idle (anthropics/claude-code#114902).
+
+Prescribed bounded read-only subagents (research and review seats that write findings to a file)
+set `autoCompactWindow: 200000` in their frontmatter. The field (v2.1.296+, minimum `100000`)
+only lowers the window: the subagent uses the lowest of the frontmatter value, its model's
+context window and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (400K here), so a worker compacts well
+below the main thread's ~367K trigger
+(<https://code.claude.com/docs/en/sub-agents#auto-compaction>). Keep `inherit`
+(omit the field) for skill-dependent or long-document-writing agents, which re-read reference
+material after each compaction (anthropics/claude-code#113237); #97733 measures 250-300K as the
+cost-efficient band. The field is inert when the session itself runs as the agent (`--agent`) or
+on a 200K-window model. No agent definitions are managed here yet; this is the convention for
+the agents we add.
+
 ## Other harnesses
 
 The drift check governs Claude first; G32-4 adds these files to `assets/harness-config.json`.
@@ -30,6 +49,9 @@ The drift check governs Claude first; G32-4 adds these files to `assets/harness-
 | OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/opencode/` |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `config.toml` |
 | zcode | `~/.zcode/AGENTS.md` | `assets/agents/zcode-AGENTS.md.tera` |
+
+Codex auto-compaction stays at its documented default: no `model_auto_compact_token_limit` is
+managed (<https://developers.openai.com/codex/config-reference>: "unset uses model defaults").
 
 OpenCode plugins are declared in opencode.json's v2 `plugins` array (for example
 `graphify-opencode@1.1.1`) and mirrored in `assets/reviewer-plugins.json`;
