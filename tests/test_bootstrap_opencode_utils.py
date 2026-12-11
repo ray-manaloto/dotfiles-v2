@@ -50,9 +50,15 @@ def _probe_env(tmp_path: Path, home: Path, **extra: str) -> dict[str, str]:
         "herdr-app",
         'printf "%s\\n" "$*" >> "$HOME/herdr-app-calls.log"\necho "check passed: $1"\n',
     )
+    # Keep the rsync requires_rsync checks sees on PATH inside the subprocess too.
+    dirs = [str(bin_dir), str(Path(sys.executable).parent)]
+    rsync = shutil.which("rsync")
+    if rsync:
+        dirs.append(str(Path(rsync).parent))
+    dirs += ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     return {
         "HOME": str(home),
-        "PATH": f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": ":".join(dict.fromkeys(dirs)),
         **extra,
     }
 
