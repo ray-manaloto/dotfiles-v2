@@ -7,6 +7,7 @@ min_version = "2026.12.6"
 locked = true
 
 [tool_alias]
+chrome-headless-shell = "http:chrome-headless-shell"
 # Upstream aqua:firebase/firebase-tools ships an x86_64-only macOS binary and lacks linux-arm64;
 # alias the canonical short name to npm:firebase-tools so all three platforms run natively on Node.
 firebase = "npm:firebase-tools"
@@ -40,7 +41,22 @@ fd = "10.5.2"
 firebase = "15.39.0"
 fnox = { version = "1.52.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.75.0"
-"github:0xMassi/webclaw" = { version = "0.7.7", minimum_release_age = "0s" }
+# webclaw is source-built with the browser feature: upstream prebuilt release assets are plain
+# `cargo build --release` without `--features`, so they lack `browser` and `webclaw --version`
+# prints no `+browser` marker. `+browser` is required because opencode-utils capture_mode=browser
+# forces `--render always`, and without the feature single-URL render hard-errors while
+# crawl/batch silently degrade to HTTP-only. MANUAL BUMP: deps:audit (auditor.py) and Renovate
+# do not see `cargo:` pins, so bump the tag by hand and relock all three locks.
+# No install_env RUSTFLAGS: the 2026-12-10 scratch smoke built and rendered without
+# `--cfg reqwest_unstable` (upstream CI/release set it; not needed at v0.7.7).
+# depends makes install ordering explicit: without it a cold install runs cargo
+# before rust exists and mise exits 1 even though the retry succeeds.
+"cargo:https://github.com/0xMassi/webclaw" = { version = "tag:v0.7.7", crate = "webclaw-cli", features = [
+  "browser",
+], locked = true, depends = [
+  "cmake",
+  "rust",
+], minimum_release_age = "0s" }
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
@@ -118,6 +134,9 @@ rclone = "1.76.1"
 ripgrep = "16.0.0"
 ruff = "0.17.6"
 rumdl = "0.4.1"
+# mise sets RUSTUP_TOOLCHAIN from this pin, overriding a project's rust-toolchain.toml
+# host-wide (project [tools] rust still wins); profile minimal = rustc+rust-std+cargo.
+rust = { version = "1.100.1", profile = "minimal" }
 sccache = "0.21.0"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
@@ -136,6 +155,35 @@ zoxide = "0.11.0"
 [tools.gcloud]
 version = "595.0.0"
 os = ["linux", "macos/arm64"]
+
+# Keep the explicit backend in the tool key; lock checks match that identity.
+# rename_exe = "chrome" is load-bearing: chromey PATH-searches `chrome`, never
+# `chrome-headless-shell`, so the renamed exe is what webclaw discovers in guests.
+# Bump procedure: version_list_url resolves the CfT Stable channel only (not
+# Beta/Dev/Canary), so `mise outdated` signals when Stable moves past the pin;
+# bump the version by hand (URLs are {{ version }}-templated) and relock.
+[tools."http:chrome-headless-shell"]
+version = "159.0.8154.59"
+version_list_url = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json"
+version_json_path = ".channels.Stable.version"
+
+[tools."http:chrome-headless-shell".platforms.linux-x64]
+url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/linux64/chrome-headless-shell-linux64.zip"
+format = "zip"
+strip_components = 1
+rename_exe = "chrome"
+
+[tools."http:chrome-headless-shell".platforms.linux-arm64]
+url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/linux-arm64/chrome-headless-shell-linux-arm64.zip"
+format = "zip"
+strip_components = 1
+rename_exe = "chrome"
+
+[tools."http:chrome-headless-shell".platforms.macos-arm64]
+url = "https://storage.googleapis.com/chrome-for-testing-public/{{ version }}/mac-arm64/chrome-headless-shell-mac-arm64.zip"
+format = "zip"
+strip_components = 1
+rename_exe = "chrome"
 
 [vars]
 last30days_config_dir = "{{ [xdg_config_home, 'last30days'] | join_path }}"
@@ -285,6 +333,7 @@ exclude = ["*"]
 "~/.config/git/config" = { main_checkout = true }
 "~/.config/git/ignore" = { main_checkout = true }
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
+"~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json" = { main_checkout = true }
 "~/.config/opencode/agents/savant.md" = { main_checkout = true }
 "~/.config/pitchfork/config.toml" = { main_checkout = true }
@@ -718,6 +767,7 @@ download_cache_max_size = "10GiB"
 enable_backends = [
   "core",
   "aqua",
+  "cargo",
   "github",
   "http",
   "npm",

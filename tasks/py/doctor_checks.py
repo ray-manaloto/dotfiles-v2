@@ -348,6 +348,20 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
                 fpath = uv_dir / required_file
                 if not fpath.is_file():
                     errors.append(f"Missing {fpath.relative_to(resolved_root)}")
+        elif any(
+            (
+                tool_name == "cargo:https://github.com/0xMassi/webclaw"
+                and str(e.get("backend", "")) == tool_name
+            )
+            or (tool_name == "rust" and str(e.get("backend", "")) == "core:rust")
+            for e in matching
+        ):
+            # The webclaw cargo Git source builds in place and core:rust installs
+            # via rustup-init; mise records only version+options for both, with no
+            # per-platform downloads to pin. Scoped to those exact configured
+            # tools with matching lock backends; version parity above still
+            # applies and mise-lock-fresh catches drift from `mise lock`.
+            pass
         elif not (
             re.fullmatch(r"pypi:[\w.-]+/[\w.-]+#subdirectory=.+", tool_name)
             and re.fullmatch(r"[0-9a-f]{40}", want_ver or "")
@@ -1997,7 +2011,7 @@ def _run_instructions(body: str) -> list[str]:
 
 # Renovate-managed values are masked before hashing, so a routine bump does not trip
 # apt-mirror-pin's review gate: a mise CalVer (`version: YYYY.N.N` in a jdx/mise-action step)
-# and an action's commit SHA with its version comment (D144). Every other byte stays pinned.
+# and an action's commit SHA with its version comment (D145). Every other byte stays pinned.
 # Renovate cannot recompute this digest (it is no datasource value, and the Mend-hosted app
 # runs no postUpgradeTasks).
 _DIGEST_MASKS = (
@@ -2006,7 +2020,7 @@ _DIGEST_MASKS = (
         re.compile(r"^(\s+version:\s*)[0-9]{4}\.[0-9]+\.[0-9]+$"),
         r"\1<mise-calver>",
     ),
-    # A Renovate action bump (D144): the commit SHA and its version comment change, while the action
+    # A Renovate action bump (D145): the commit SHA and its version comment change, while the action
     # itself stays pinned, so swapping in another action or a branch/tag ref still trips the pin.
     (
         re.compile(

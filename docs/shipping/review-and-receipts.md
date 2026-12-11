@@ -162,6 +162,9 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         test that verifies the change. `--print-template` emits `TODO` for both, and the guard refuses a `TODO`. A report with no
         `verification_altitude` draws a stderr warning (migration message pointing at `--print-template`) so in-flight
         PRs keep shipping; follow-up 2026-12-11: flip it to required once the merge queue drains.
+        The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
+        must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
+        set of the project's reduction plan is never dropped.
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
