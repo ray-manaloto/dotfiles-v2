@@ -84,17 +84,31 @@ def scan(path: Path) -> list[int]:
     return sorted({start[0] for start, _ in sites})
 
 
+def is_python(path: Path) -> bool:
+    """A `.py` file or an extensionless script with a Python shebang (dotfiles-sanctioned, agent-send)."""
+    if path.suffix == ".py":
+        return True
+    try:
+        with path.open("rb") as handle:
+            first = handle.readline(200)
+    except OSError:
+        return False
+    return first.startswith(b"#!") and b"python" in first
+
+
 def tracked_python_files() -> list[Path]:
     out = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.py"], check=True, capture_output=True
+        ["git", "ls-files", "-z"], check=True, capture_output=True
     ).stdout
-    return [Path(p) for p in out.decode().split("\0") if p]
+    return [Path(p) for p in out.decode().split("\0") if p and is_python(Path(p))]
 
 
 def main(argv: list[str]) -> int:
     paths = [Path(a) for a in argv] or tracked_python_files()
     bad = 0
     for path in paths:
+        if not is_python(path):
+            continue
         for line_no in scan(path):
             bad += 1
             sys.stderr.write(

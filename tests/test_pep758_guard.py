@@ -66,3 +66,27 @@ def test_main_fails_on_unparenthesized_and_passes_on_parenthesized(
     good.write_text(PAREN, encoding="utf-8")
     assert pep758_guard.main([str(bad)]) == 1
     assert pep758_guard.main([str(good)]) == 0
+
+
+def test_is_python_accepts_py_extension(tmp_path: Path) -> None:
+    path = tmp_path / "x.py"
+    path.write_text("", encoding="utf-8")
+    assert pep758_guard.is_python(path)
+
+
+def test_is_python_accepts_extensionless_python_shebang(tmp_path: Path) -> None:
+    path = tmp_path / "launcher"
+    path.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    assert pep758_guard.is_python(path)
+
+
+def test_is_python_rejects_shell_script(tmp_path: Path) -> None:
+    path = tmp_path / "hook"
+    path.write_text("#!/bin/sh\nexcept A, B\n", encoding="utf-8")
+    assert not pep758_guard.is_python(path)
+
+
+def test_main_skips_non_python_file(tmp_path: Path) -> None:
+    path = tmp_path / "run"
+    path.write_text("#!/bin/sh\nexcept A, B\n", encoding="utf-8")
+    assert pep758_guard.main([str(path)]) == 0

@@ -622,6 +622,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
+        "tasks/py/pep758_guard.py",
         "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
@@ -637,8 +638,19 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   }
   // PEP 758: `except A, B:` parses only on Python >= 3.14 while lanes run 3.9-3.13 (#759), and the
   // formatter re-writes the parens away for any file whose ruff target is >= py314. Keep tuples parenthesized.
+  // The extensionless entries are Python scripts (shebang) the ruff glob never sees; the guard skips
+  // any non-Python file hk passes from these globs.
   ["pep758"] = new Step {
-    glob = List("**/*.py")
+    glob =
+      List(
+        "**/*.py",
+        "libexec/*/*",
+        "tasks/container/hostkey",
+        "tasks/doctor/*",
+        "tasks/offload/oracle/keys",
+        "unix/home/.local/bin/*",
+        "unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream",
+      )
     check = "python3 -I -B tasks/py/pep758_guard.py {{ files }}"
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
