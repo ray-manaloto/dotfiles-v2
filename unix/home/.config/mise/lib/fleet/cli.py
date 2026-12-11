@@ -491,7 +491,7 @@ def run_remote_leaf(
     )
     try:
         resp = HostReclaimResponse.model_validate(orjson.loads(last))
-    except orjson.JSONDecodeError, ValueError:
+    except (orjson.JSONDecodeError, ValueError):
         detail = (err or out).strip().splitlines()
         return [], [
             _err(

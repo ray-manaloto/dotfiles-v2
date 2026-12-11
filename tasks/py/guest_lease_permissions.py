@@ -226,7 +226,7 @@ def http_status(url: str, token: str) -> int:
             return resp.status
     except urllib.error.HTTPError as exc:
         return exc.code
-    except urllib.error.URLError, TimeoutError:
+    except (urllib.error.URLError, TimeoutError):
         return 0
 
 

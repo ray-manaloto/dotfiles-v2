@@ -147,7 +147,7 @@ def _connect_ro(db_path: Path) -> sqlite3.Connection | None:
         conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row
         return conn
-    except OSError, sqlite3.Error:
+    except (OSError, sqlite3.Error):
         return None
 
 
@@ -528,7 +528,7 @@ class CodexAdapter(BaseAdapter):
                 cand = payload.get("session_id") if isinstance(payload, dict) else None
                 if isinstance(cand, str) and UUID_RE.fullmatch(cand):
                     root_id = cand
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 pass
             resolved.add(root_id or match[2])
         return next(iter(resolved)) if len(resolved) == 1 else None

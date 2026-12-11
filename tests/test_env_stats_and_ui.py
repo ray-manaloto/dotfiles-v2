@@ -450,7 +450,7 @@ def _cleanup_herdr_check_orphans(caller_pid: int, started_at_ns: int) -> None:
                         timeout=5.0,
                         check=False,
                     )
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             pass
 
 

@@ -130,7 +130,7 @@ def write_json(path: Path, data: object) -> None:
 def read_json(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -145,7 +145,7 @@ def git(root: Path, *args: str) -> str | None:
             timeout=30,
             stdin=subprocess.DEVNULL,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
     return res.stdout.strip() if res.returncode == 0 else None
 
@@ -535,7 +535,7 @@ def probe(argv: list[str]) -> str | None:
             stdin=subprocess.DEVNULL,
             timeout=15,
         ).strip()
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return None
 
 
@@ -663,7 +663,7 @@ def image_matches(
             == ""
             and git(root, "diff", "--quiet", old, sha, "--", *paths) == ""
         )
-    except KeyError, TypeError, ValueError, AttributeError:
+    except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
 
@@ -1018,7 +1018,7 @@ def drift_only(res: dict) -> bool:
         return False
     try:
         text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
-    except KeyError, OSError:
+    except (KeyError, OSError):
         return False
     rows = [ln for ln in text.splitlines() if ln.startswith("FAIL ")]
     return bool(rows) and all(
@@ -1143,7 +1143,7 @@ def _pgid_alive(pgid: int) -> bool:
         return False
     try:
         os.killpg(pgid, 0)
-    except ProcessLookupError, PermissionError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
@@ -1681,7 +1681,7 @@ def ci_state(root: Path, sha: str, ref: str = "main") -> tuple[str, str]:
         runs = (
             json.loads(proc.stdout)["workflow_runs"] if proc.returncode == 0 else None
         )
-    except OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError:
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         runs = None
     if runs is None:
         return "unknown", "gh api failed or returned no workflow_runs"
@@ -2065,7 +2065,7 @@ def warn_lines(root: Path) -> list[str]:
                 data.get("ssh_logins") or 0
             )
             since = float(data.get("since_unix") or now)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             sessions, since = 0, now
         if key in PENDING_KEYS.values():
             retry = "the next lock-step run retries it once no session is live"

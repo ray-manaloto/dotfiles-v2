@@ -711,7 +711,7 @@ def _sidecar_paths_named_by_kept_locks(root, changed, restored, candidates):
 
     try:
         refs = deps_bulk_sidecars._lock_refs(Path(root) / config_relative)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         # An unreadable kept lock may name any trial graph, so keep them all.
         return sidecar_paths
     directories = [
@@ -831,7 +831,7 @@ def _row_owned_paths(root, row):
                 continue
             try:
                 document = tomllib.loads(lock_path.read_text(encoding="utf-8"))
-            except OSError, tomllib.TOMLDecodeError, ValueError, TypeError:
+            except (OSError, tomllib.TOMLDecodeError, ValueError, TypeError):
                 continue
             tools = document.get("tools", {})
             if isinstance(tools, dict) and name in tools:
@@ -1171,9 +1171,9 @@ def release_reference(item, delta_url=None):
         for tag in dict.fromkeys([version, "v" + version.removeprefix("v")]):
             try:
                 release = pins.gh(f"repos/{repo}/releases/tags/{quote(tag, safe='')}")
-            except KeyboardInterrupt, InterruptedError:
+            except (KeyboardInterrupt, InterruptedError):
                 raise
-            except OSError, subprocess.SubprocessError, ValueError:
+            except (OSError, subprocess.SubprocessError, ValueError):
                 continue
             if isinstance(release, dict) and release.get("tag_name") == tag:
                 exact = f"https://github.com/{repo}/releases/tag/{quote(tag, safe='')}"
@@ -1270,7 +1270,7 @@ def pr_body(root, rows):
                             and release.get("version") == row["new"]
                         ):
                             delta_url = policy.safe_url(release.get("url"))
-            except subprocess.CalledProcessError, KeyError, ValueError:
+            except (subprocess.CalledProcessError, KeyError, ValueError):
                 print(
                     f"Release delta unavailable for {row['name']}; using discovery link.",
                     file=sys.stderr,

@@ -139,7 +139,7 @@ def read_trust_changed_ns(
         value = data.get("trust_changed_at_ns")
     except FileNotFoundError:
         return None
-    except OSError, ValueError, AttributeError:
+    except (OSError, ValueError, AttributeError):
         if strict:
             raise SessionScanError(
                 f"trust-change marker {path.name} is unreadable"

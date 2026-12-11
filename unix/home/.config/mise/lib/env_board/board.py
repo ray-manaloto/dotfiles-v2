@@ -74,7 +74,7 @@ def fmt_until(reset_iso: str | None, now: datetime) -> str:
         return "?"
     try:
         seconds = int((_aware(reset) - _aware(now)).total_seconds())
-    except OverflowError, ValueError:
+    except (OverflowError, ValueError):
         return "?"
     if seconds <= 0:
         return "now"
@@ -100,7 +100,7 @@ def fmt_ago(moment_iso: str | None, now: datetime) -> str:
         return "?"
     try:
         seconds = int((_aware(now) - _aware(moment)).total_seconds())
-    except OverflowError, ValueError:
+    except (OverflowError, ValueError):
         return "?"
     if seconds < 60:
         return "just now"
@@ -158,7 +158,7 @@ def fmt_epoch(reset_iso: str) -> float:
         return _aware(
             datetime.fromisoformat(reset_iso.replace("Z", "+00:00"))
         ).timestamp()
-    except ValueError, OverflowError, OSError:
+    except (ValueError, OverflowError, OSError):
         return float("inf")
 
 

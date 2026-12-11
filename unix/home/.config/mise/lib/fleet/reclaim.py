@@ -828,7 +828,7 @@ def _measure(free: Callable[[], int | None] | None) -> int | None:
         return None
     try:
         return free()
-    except OSError, RuntimeError:
+    except (OSError, RuntimeError):
         return None
 
 

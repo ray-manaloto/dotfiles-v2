@@ -328,7 +328,7 @@ def _clone_location(marketplace: str, runner: Runner) -> Path:
         for row in rows:
             if isinstance(row, dict) and row.get("name") == marketplace:
                 return Path(str(row["installLocation"]))
-    except ValueError, KeyError, TypeError:
+    except (ValueError, KeyError, TypeError):
         pass
     raise LookupFailure(
         f"cannot locate the {marketplace} marketplace clone",

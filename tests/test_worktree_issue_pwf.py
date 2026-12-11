@@ -42,7 +42,7 @@ def _clean_git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
             text=True,
             stderr=subprocess.DEVNULL,
         ).splitlines()
-    except OSError, subprocess.CalledProcessError:
+    except (OSError, subprocess.CalledProcessError):
         local_vars = [
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             "GIT_CONFIG",

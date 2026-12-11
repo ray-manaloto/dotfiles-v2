@@ -62,7 +62,7 @@ def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], lis
     if cwd:
         try:
             Path(cwd).stat()
-        except FileNotFoundError, NotADirectoryError:
+        except (FileNotFoundError, NotADirectoryError):
             errors.append("working directory disappeared; close the landed tab")
         except OSError:
             errors.append("working directory could not be inspected; check access")
@@ -175,7 +175,7 @@ def _when(epoch: object) -> str:
         return "unknown"
     try:
         return datetime.fromtimestamp(epoch, tz=UTC).strftime("%Y-%m-%dT%H:%MZ")
-    except OverflowError, OSError, ValueError:
+    except (OverflowError, OSError, ValueError):
         return "unknown"
 
 
@@ -215,7 +215,7 @@ def probed_quota(deadline: Deadline) -> tuple[list[str], list[str]]:
             and isinstance(row.get("harness"), str)
             and isinstance(row.get("quota"), dict)
         }
-    except OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError:
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return [], [
             "agy and codex quota unavailable; inspect mise run env:quota --json"
         ]
@@ -271,7 +271,7 @@ def claude_quota(now: float | None = None) -> tuple[list[str], list[str]]:
             "claude quota unknown: ~/.cache/claude-usage.json missing; "
             "open a subscriber Claude session with the managed statusline"
         ]
-    except OSError, ValueError, TypeError:
+    except (OSError, ValueError, TypeError):
         return [], ["claude quota unreadable: ~/.cache/claude-usage.json is malformed"]
     rows: list[str] = []
     warnings: list[str] = []
@@ -390,7 +390,7 @@ def check() -> tuple[list[str], list[str], list[str], str]:
         count += 1
         try:
             screen = _read("hc", "read", address, timeout=timeout)
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             screen = ""
         if not screen.strip():
             errors.append(f"{label}: screen unavailable; inspect hc read")

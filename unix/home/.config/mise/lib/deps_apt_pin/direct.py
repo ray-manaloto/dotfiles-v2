@@ -565,7 +565,7 @@ def resolve_direct(
             # Read only to classify pins of an unasked group; an unreadable one stays unknown.
             try:
                 other[name] = read_index(src, wanted, get)
-            except AptPinIndexError, OSError, ValueError, lzma.LZMAError, EOFError:
+            except (AptPinIndexError, OSError, ValueError, lzma.LZMAError, EOFError):
                 skipped.add(name)
             continue
         try:

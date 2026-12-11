@@ -52,7 +52,7 @@ def find_scripts(home: Path) -> Path:
         pkg = current / rel["skill_pkg_rel"] / "scripts"
         if (pkg / "phase-status.sh").is_file():
             return pkg
-    except OSError, ValueError, KeyError:
+    except (OSError, ValueError, KeyError):
         pass
     for base in (
         home / ".codex/plugins/cache/planning-with-files/planning-with-files",
