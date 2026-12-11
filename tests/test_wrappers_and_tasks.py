@@ -272,7 +272,11 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     keep_file.write_text("#compdef mise\n", encoding="utf-8")
 
     fnox_log = tmp_path / "fnox.log"
-    _make_stub(bin_stub, "mise", 'if [ "$1" = "registry" ]; then exit 0; fi; exit 0')
+    _make_stub(
+        bin_stub,
+        "mise",
+        'if [ "$1" = "registry" ]; then exit 0; fi; case "$*" in *"ls --prunable --json"*) echo "{}";; esac; exit 0',
+    )
     _make_stub(
         bin_stub,
         "fnox",
@@ -435,7 +439,11 @@ def test_host_prune_removes_dangling_unix_home_symlinks_in_local_bin(
     dangling_custom = local_bin / "custom-missing"
     dangling_custom.symlink_to(tmp_path / "other" / "bin" / "custom-missing")
 
-    _make_stub(bin_stub, "mise", 'if [ "$1" = "registry" ]; then exit 0; fi; exit 0')
+    _make_stub(
+        bin_stub,
+        "mise",
+        'if [ "$1" = "registry" ]; then exit 0; fi; case "$*" in *"ls --prunable --json"*) echo "{}";; esac; exit 0',
+    )
     prune_task = MISE_TASKS_DIR / "host" / "prune"
     env = {
         "HOME": str(fake_home),
@@ -1157,3 +1165,167 @@ def test_host_check_helper_runs_or_skips(scope: str | None, rc: int, out: str) -
     # SKIP goes to stdout (shown by mise doctor); full scope prints nothing itself.
     assert proc.stdout == (f"{out} (DOTFILES_DOCTOR_SCOPE=repo)\n" if out else "")
     assert proc.stderr == ""
+
+
+def _daily_env(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A stub PATH for maintenance:daily: logged mise, Darwin uname, sysctl 0 (a Mac fleet host)."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "mise.log"
+    _make_stub(bin_stub, "mise", f'printf "%s\\n" "$*" >> "{log}"\nexit 0')
+    _make_stub(bin_stub, "uname", "echo Darwin")
+    _make_stub(bin_stub, "sysctl", "echo 0")
+    home = tmp_path / "home"
+    home.mkdir()
+    return bin_stub, home, log
+
+
+def _run_daily(
+    bin_stub: Path, home: Path, extra_env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_stub}:/usr/bin:/bin",
+        "usage_scheduled": "true",
+    }
+    if "TZ" in os.environ:
+        # _current_hour() reads the hour in the test process's timezone; the task must see the same.
+        env["TZ"] = os.environ["TZ"]
+    env.update(extra_env)
+    return subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "maintenance" / "daily")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _current_hour() -> int:
+    return int(subprocess.check_output(["date", "+%H"], text=True).strip())
+
+
+@pytest.mark.parametrize(
+    ("sysctl_body", "message"),
+    [("exit 1", "probe failed"), ("echo 2", "unexpected kern.hv_vmm_present")],
+)
+def test_maintenance_daily_scheduled_refuses_an_unprovable_darwin_identity(
+    tmp_path: Path, sysctl_body: str, message: str
+) -> None:
+    """A failed or odd identity probe fails the run; it never silently counts as a fleet host."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    _make_stub(bin_stub, "sysctl", sysctl_body)
+    proc = _run_daily(
+        bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
+    )
+    assert proc.returncode == 1
+    assert message in proc.stderr
+    assert not log.exists()
+
+
+def test_agentsview_retention_dry_run_wins_over_apply(tmp_path: Path) -> None:
+    """--apply --dry-run is a preview: the archive is never pruned or compacted."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "agentsview.log"
+    av = _make_stub(bin_stub, "agentsview", f'printf "%s\\n" "$*" >> "{log}"\n')
+    _make_stub(bin_stub, "mise", f'echo "{av}"')
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
+        env={
+            "HOME": str(home),
+            "PATH": f"{bin_stub}:/usr/bin:/bin",
+            "usage_apply": "true",
+            "usage_dry_run": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    runs = [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if line.startswith(("session prune", "db compact"))
+    ]
+    assert runs and all("--dry-run" in line for line in runs)
+    assert not any("--yes" in line for line in runs)
+
+
+def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
+    tmp_path: Path,
+) -> None:
+    """The fan-out branch drops --enforce-cap, so it must reject it before dispatch."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    log = tmp_path / "mise.log"
+    _make_stub(bin_stub, "mise", f'printf "%s\\n" "$*" >> "{log}"\nexit 0')
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "host" / "reclaim")],
+        env={
+            "HOME": str(home),
+            "PATH": f"{bin_stub}:/usr/bin:/bin",
+            "usage_target": "all",
+            "usage_enforce_cap": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2, proc.stderr
+    assert "--enforce-cap needs --scheduled" in proc.stderr
+    assert not log.exists()  # rejected before the fan-out
+
+
+def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
+    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    proc = None
+    # Two tries: the hour can tick between reading it and the task's own `date`.
+    for _ in range(2):
+        proc = _run_daily(
+            bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
+        )
+        if "!= configured" not in proc.stdout:
+            break
+    assert proc is not None and "!= configured" not in proc.stdout, proc.stdout
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run host:prune --apply" in lines
+    assert "run maintenance:agentsview-retention --apply" in lines
+
+
+def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
+    tmp_path: Path,
+) -> None:
+    bin_stub, home, log = _daily_env(tmp_path)
+    other = (_current_hour() + 12) % 24
+    proc = _run_daily(bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(other)})
+    assert "SKIP: maintenance:daily --scheduled" in proc.stdout
+    assert "!= configured" in proc.stdout
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
+def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
+    tmp_path: Path, flag: str
+) -> None:
+    """--dry-run is explicit: with --scheduled or --apply it still previews both leaves."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    proc = _run_daily(
+        bin_stub,
+        home,
+        {
+            flag: "true",
+            "usage_dry_run": "true",
+            "DOTFILES_MAINTENANCE_HOUR": str(_current_hour()),
+        },
+    )
+    assert "!= configured" not in proc.stdout, proc.stdout
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run host:prune" in lines
+    assert "run maintenance:agentsview-retention" in lines
+    assert not any("--apply" in line for line in lines), lines

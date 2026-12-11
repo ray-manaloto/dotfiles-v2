@@ -13,7 +13,11 @@ import cyclopts
 import orjson
 
 from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
-from dotfiles_py.generated.fleet_registry_schema import FleetHost, FleetRegistry
+from dotfiles_py.generated.fleet_registry_schema import (
+    FleetHost,
+    FleetRegistry,
+    FleetRetention,
+)
 from dotfiles_py.generated.fleet_status_schema import (
     FleetDiskLevel,
     FleetDrift,
@@ -379,6 +383,27 @@ def status(
 # ---------------------------------------------------------------- host:reclaim
 
 
+def _scheduled_cap_gate(
+    target: core.Target,
+    runner: core.Runner,
+    retention: FleetRetention,
+    usage: Callable | None,
+) -> Callable[[reclaim.ReclaimAction], str | None]:
+    """Re-decide the scheduled BuildKit cap right before it runs: the earlier prunes may have
+    freed enough disk (or the cache may have shrunk) that the cap is no longer warranted."""
+    kw = {"usage": usage} if usage else {}
+
+    def gate(_action: reclaim.ReclaimAction) -> str | None:
+        try:
+            disk = core.read_disk(target, runner, retention, **kw)
+        except RuntimeError:
+            return "size cap skipped: disk use unknown"
+        reason, _cache_bytes = reclaim.cap_decision(target, runner, retention, disk)
+        return reason
+
+    return gate
+
+
 def run_local_leaf(
     registry: FleetRegistry,
     target: core.Target,
@@ -387,6 +412,7 @@ def run_local_leaf(
     apply: bool,
     include_volumes: bool,
     scheduled: bool = False,
+    enforce_cap: bool = False,
     usage: Callable | None = None,
 ) -> tuple[HostReclaimTargetReport, list[FleetErrorEntry]]:
     errors: list[FleetErrorEntry] = []
@@ -406,6 +432,8 @@ def run_local_leaf(
             core.utcnow(),
             include_volumes=include_volumes,
             scheduled=scheduled,
+            disk=before,
+            enforce_cap=enforce_cap,
         )
     except RuntimeError as exc:
         errors.append(
@@ -418,7 +446,12 @@ def run_local_leaf(
         def free() -> int:
             return core.read_disk(target, runner, registry.retention, **kw).free_bytes
 
-        actions = reclaim.apply_actions(actions, runner, free=free)
+        cap_gate = (
+            _scheduled_cap_gate(target, runner, registry.retention, usage)
+            if scheduled and enforce_cap
+            else None
+        )
+        actions = reclaim.apply_actions(actions, runner, free=free, cap_gate=cap_gate)
         try:
             after = core.read_disk(target, runner, registry.retention, **kw)
         except RuntimeError as exc:
@@ -510,6 +543,7 @@ def collect_reclaim(
     apply: bool,
     include_volumes: bool,
     scheduled: bool = False,
+    enforce_cap: bool = False,
     ssh_host: str = "pc",
     usage: Callable | None = None,
 ) -> HostReclaimResponse:
@@ -530,6 +564,7 @@ def collect_reclaim(
                 apply=apply,
                 include_volumes=include_volumes,
                 scheduled=scheduled,
+                enforce_cap=enforce_cap,
                 usage=usage,
             )
             return [report], errors
@@ -621,6 +656,7 @@ def reclaim_cmd(
     host: str = "pc",
     apply: bool = False,
     scheduled: bool = False,
+    enforce_cap: bool = False,
     include_volumes: bool = False,
     json_out: Annotated[bool, cyclopts.Parameter(name="--json", negative="")] = False,
     registry: Path | None = None,
@@ -632,6 +668,11 @@ def reclaim_cmd(
         level=logging.WARNING,
         file_level=logging.INFO,
     )
+    if enforce_cap and not scheduled:
+        sys.stderr.write(
+            "host:reclaim: --enforce-cap needs --scheduled (an interactive --apply already enforces the cap)\n"
+        )
+        return 2
     if scheduled and include_volumes:
         sys.stderr.write(
             "host:reclaim: --scheduled never removes volumes; drop --include-volumes\n"
@@ -689,6 +730,7 @@ def reclaim_cmd(
         apply=apply or scheduled,
         include_volumes=include_volumes,
         scheduled=scheduled,
+        enforce_cap=enforce_cap,
         ssh_host=host,
     )
     get_logger("fleet.reclaim").info("host_reclaim", response=resp)

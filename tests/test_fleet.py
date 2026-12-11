@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 from collections import namedtuple
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -837,6 +839,234 @@ def test_scheduled_build_cache_keeps_the_age_bound_only(registry, monkeypatch) -
     runner = FakeRunner({"": (0, "", "")})
     reclaim.apply_actions(actions, runner)
     assert not any("--max-used-space" in c for c in runner.calls)
+
+
+def _scheduled_cache_plan(
+    registry,
+    monkeypatch,
+    *,
+    disk_percent: int = 85,
+    du: tuple[int, str, str] = (0, "Total: 100GB\n", ""),
+    enforce_cap: bool = True,
+):
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    target = core.Target(FleetHost.MAC, [], local=True)
+    runner = FakeRunner(mac_docker_table(**{"buildx du": du}))
+    disk = core.read_disk(
+        target,
+        FakeRunner({}),
+        registry.retention,
+        usage=lambda _p: Usage(100, disk_percent, 100 - disk_percent),
+    )
+    actions = reclaim.plan(
+        registry,
+        target,
+        runner,
+        NOW,
+        scheduled=True,
+        disk=disk,
+        enforce_cap=enforce_cap,
+    )
+    cap = by_source(actions, ReclaimSource.DOCKER_BUILD_CACHE)[1]
+    return cap, actions, runner
+
+
+def test_cap_enforced_on_schedule_only_at_warn_with_cache_over_cap(
+    registry, monkeypatch
+) -> None:
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch)
+    assert cap.status is ReclaimStatus.PLANNED
+    assert cap.argv[-2:] == ["--max-used-space", "80gb"]
+    assert "over the 80 GiB cap" in (cap.note or "")
+
+
+def test_cap_waits_below_warn_under_cap_and_when_du_is_unknown(
+    registry, monkeypatch
+) -> None:
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch, disk_percent=84)
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "waits for disk >= 85%" in (cap.note or "")
+    cap, _, _ = _scheduled_cache_plan(
+        registry, monkeypatch, du=(0, "Total: 50GB\n", "")
+    )
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "under the 80 GiB cap" in (cap.note or "")
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch, du=(1, "", "boom"))
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "cache size unknown" in (cap.note or "")
+
+
+def test_cap_flag_off_on_schedule_is_the_2026_12_01_contract(
+    registry, monkeypatch
+) -> None:
+    cap, _, _ = _scheduled_cache_plan(registry, monkeypatch, enforce_cap=False)
+    assert cap.status is ReclaimStatus.SKIPPED
+    assert "--enforce-cap" in (cap.note or "")
+
+
+def test_cap_apply_skips_when_the_build_lock_is_busy(registry, monkeypatch) -> None:
+    _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
+    runner = FakeRunner({"": (0, "", "")})
+    done = reclaim.apply_actions(
+        actions, runner, build_lock=lambda: (None, "docker-build lock is busy (test)")
+    )
+    cap = next(a for a in done if "--max-used-space" in a.argv)
+    assert cap.status is ReclaimStatus.SKIPPED and "lock is busy" in (cap.note or "")
+    assert not any("--max-used-space" in c for c in runner.calls)
+
+
+def test_cap_apply_runs_under_the_build_lock(registry, monkeypatch, tmp_path) -> None:
+    _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
+    fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        runner = FakeRunner({"": (0, "", "")})
+        done = reclaim.apply_actions(actions, runner, build_lock=lambda: (fd, ""))
+        cap = next(a for a in done if "--max-used-space" in a.argv)
+        assert cap.status is ReclaimStatus.APPLIED
+        assert any("--max-used-space" in c for c in runner.calls)
+        with pytest.raises(OSError):
+            os.fstat(fd)  # the lock fd is closed once the action ends
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _cap(registry, host: FleetHost, runner):
+    return reclaim._cap_action(
+        registry,
+        core.Target(host, [], local=True),
+        runner,
+        scheduled=False,
+        disk=None,
+        enforce_cap=False,
+    )
+
+
+def test_cap_lock_requirement_follows_the_build_host(registry, monkeypatch) -> None:
+    """Only the Mac/VM build sites hold the docker-build lock; pc builds share none."""
+    monkeypatch.setattr(reclaim.shutil, "which", lambda t: f"/bin/{t}")
+    runner = FakeRunner(mac_docker_table())
+    for host, needs_lock in (
+        (FleetHost.PC, False),
+        (FleetHost.MAC, True),
+        (FleetHost.VM, True),
+    ):
+        cap = _cap(registry, host, runner)
+        assert bool(cap.lock) is needs_lock, host
+
+
+def test_pc_interactive_cap_runs_without_the_mac_build_lock(registry) -> None:
+    """No pc build site holds the Mac's docker-build lock, so a busy lock must not skip pc's cap."""
+    runner = FakeRunner({"": (0, "", "")})
+    cap = _cap(registry, FleetHost.PC, runner)
+    (done,) = reclaim.apply_actions(
+        [cap], runner, build_lock=lambda: (None, "docker-build lock is busy (test)")
+    )
+    assert done.status is ReclaimStatus.APPLIED
+    assert any("--max-used-space" in c for c in runner.calls)
+
+
+def test_mac_cap_still_skips_while_a_build_holds_the_lock(registry) -> None:
+    runner = FakeRunner({"": (0, "", "")})
+    cap = _cap(registry, FleetHost.MAC, runner)
+    (done,) = reclaim.apply_actions(
+        [cap], runner, build_lock=lambda: (None, "docker-build lock is busy (test)")
+    )
+    assert done.status is ReclaimStatus.SKIPPED
+    assert "lock is busy" in (done.note or "")
+    assert runner.calls == []
+
+
+def test_cap_decision_skips_when_disk_fell_below_warn_after_the_prune(
+    registry,
+) -> None:
+    """The decision is re-runnable: the age prune can free enough disk that the cap is moot."""
+    r = registry.retention
+    reading = core._reading
+    hot = reading("/x", 1000, 850, 150, r)  # 85% used
+    cool = reading("/x", 1000, 800, 200, r)  # 80% used
+    over_cap = (r.build_cache_max_used_gb + 10) * 1024**3
+    assert reclaim.cap_skip_reason(r, hot, over_cap) is None
+    reason = reclaim.cap_skip_reason(r, cool, over_cap)
+    assert reason and f"waits for disk >= {r.disk_warn_percent}%" in reason
+    assert "under the 80 GiB cap" in (
+        reclaim.cap_skip_reason(r, hot, r.build_cache_max_used_gb * 1024**3) or ""
+    )
+    assert "disk use unknown" in (reclaim.cap_skip_reason(r, None, over_cap) or "")
+    assert "cache size unknown" in (reclaim.cap_skip_reason(r, hot, None) or "")
+
+
+def test_cap_decision_probes_the_cache_only_when_disk_warrants(registry) -> None:
+    """A low disk reading rejects before `docker buildx du`, whose 120s probe runs under the lock."""
+    r = registry.retention
+    target = core.Target(FleetHost.MAC, [], local=True)
+    runner = FakeRunner({"buildx du": (0, "Total: 50GB\n", "")})
+    cool = core._reading("/x", 1000, 800, 200, r)
+    reason, cache = reclaim.cap_decision(target, runner, r, cool)
+    assert reason and "waits for disk" in reason and cache is None
+    assert runner.calls == []
+    hot = core._reading("/x", 1000, 850, 150, r)
+    reason, cache = reclaim.cap_decision(target, runner, r, hot)
+    assert reason and "under the 80 GiB cap" in reason
+    assert cache == 50_000_000_000
+    assert sum("buildx du" in " ".join(c) for c in runner.calls) == 1
+
+
+def test_scheduled_cap_probes_the_cache_once(registry, monkeypatch) -> None:
+    """The planned cap reuses the size cap_decision measured; a second probe could fail and crash."""
+    cap, _, runner = _scheduled_cache_plan(registry, monkeypatch)
+    assert cap.status is ReclaimStatus.PLANNED
+    assert sum("buildx du" in " ".join(c) for c in runner.calls) == 1
+
+
+def test_scheduled_cap_rechecks_disk_after_the_age_prune(
+    registry, monkeypatch, tmp_path
+) -> None:
+    """The cap decision runs at apply time, after the earlier actions and under the lock."""
+    _, actions, _ = _scheduled_cache_plan(registry, monkeypatch)
+    fd = os.open(tmp_path / "docker-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        runner = FakeRunner({"": (0, "", "")})
+        calls: list[str] = []
+
+        def gate(_action) -> str | None:
+            calls.append("gate")
+            os.fstat(fd)  # raises if the lock is not held while the decision runs
+            return "size cap waits for disk >= 85% (now 80%)"
+
+        done = reclaim.apply_actions(
+            actions, runner, build_lock=lambda: (fd, ""), cap_gate=gate
+        )
+        cap = next(a for a in done if "--max-used-space" in a.argv)
+        assert cap.status is ReclaimStatus.SKIPPED and "waits for disk" in (
+            cap.note or ""
+        )
+        assert calls == ["gate"]
+        assert any("until=168h" in c for c in runner.calls)  # the age prune ran first
+        assert not any("--max-used-space" in c for c in runner.calls)
+        with pytest.raises(OSError):
+            os.fstat(fd)  # the skipped cap still releases the lock
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def test_enforce_cap_needs_scheduled(capsys) -> None:
+    assert cli.reclaim_main(["--enforce-cap"]) == 2
+    assert "--enforce-cap needs --scheduled" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("122.8GB", 122_800_000_000),
+        ("1.5GiB", 1_610_612_736),
+        ("512kB", 512_000),
+        ("junk", None),
+    ],
+)
+def test_parse_du_size(raw, expected) -> None:
+    assert reclaim._parse_du_size(raw) == expected
 
 
 def test_container_gone_between_listing_and_inspect_keeps_the_plan(

@@ -1,0 +1,1 @@
+mise uninstall --all --yes pypi:gersemi@0.29.2
