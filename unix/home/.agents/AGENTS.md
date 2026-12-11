@@ -139,7 +139,7 @@ instead of a background popup:
 `herdr-app do tab.new --space <id> --name <name> --folder <dir> --argv '["codex", "--no-daemon", "<task>"]'`.
 Always pass `--no-daemon` for watched Herdr Codex tabs, and use scoped
 `fnox -c ~/.config/fnox/<profile>.toml -P <profile> --no-defaults proxy run` (or
-`opencode-paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
+`mise run opencode:paid`) instead of whole-harness wrappers. Pass an initial prompt when opening a
 Claude tab (`--task` or final `--argv` element), verify delivery with
 `hc read <t>`. Pass the tab name to Claude as `--name <tab-name>` so
 `ListAgents` shows its delivery name. Use the tab name as the session title
