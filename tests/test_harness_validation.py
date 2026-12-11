@@ -647,8 +647,16 @@ mode: subagent
 model: opencode/subq-savant-1.4-free#max
 permissions:
   - { action: "edit", resource: "*", effect: "deny" }
-  - { action: "shell", resource: "*", effect: "deny" }
   - { action: "subagent", resource: "*", effect: "deny" }
+  - { action: "question", resource: "*", effect: "deny" }
+  - { action: "shell", resource: "*", effect: "deny" }
+  - { action: "read", resource: "*", effect: "allow" }
+  - { action: "grep", resource: "*", effect: "allow" }
+  - { action: "glob", resource: "*", effect: "allow" }
+  - { action: "webfetch", resource: "*", effect: "allow" }
+  - { action: "websearch", resource: "*", effect: "allow" }
+  - { action: "skill", resource: "*", effect: "allow" }
+  - { action: "external_directory", resource: "~/.agents/**", effect: "allow" }
 ---
 """
 
@@ -807,14 +815,15 @@ def test_savant_agent_commented_out_permission_deny_fails(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     # Issue #767 item 3: a commented-out permission line must not satisfy the
-    # effective broad deny (structural parse, never a substring search).
+    # exact contract (structural parse, never a substring search).
     agent = _SAVANT_AGENT.replace(
         '  - { action: "edit", resource: "*", effect: "deny" }',
         '  # - { action: "edit", resource: "*", effect: "deny" }',
     )
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
     assert len(errors) == 1
-    assert "broad edit deny" in errors[0]
+    assert "missing permission rule" in errors[0]
+    assert "'edit'" in errors[0]
 
 
 def test_savant_agent_settings_inside_block_scalar_description_fail(
@@ -834,11 +843,10 @@ description: |
 ---
 """
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
-    assert len(errors) == 5
+    assert len(errors) == 3  # mode, model and one permission-contract diff
     assert any("mode must be subagent" in error for error in errors)
     assert any("model must pin" in error for error in errors)
-    for action in ("edit", "shell", "subagent"):
-        assert any(f"broad {action} deny" in error for error in errors)
+    assert any("missing permission rule" in error for error in errors)
 
 
 def test_savant_agent_settings_inside_folded_block_scalar_fail(
@@ -851,7 +859,7 @@ description: >-
 ---
 """
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
-    assert len(errors) == 5  # mode, model and the three broad denies
+    assert len(errors) == 3  # mode, model and one permission-contract diff
     assert any("mode must be subagent" in error for error in errors)
     assert any("model must pin" in error for error in errors)
 
@@ -871,7 +879,7 @@ metadata:
 ---
 """
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
-    assert len(errors) == 5
+    assert len(errors) == 3
 
 
 def test_savant_agent_top_level_settings_after_block_scalar_still_count(
@@ -887,50 +895,143 @@ mode: subagent
 model: opencode/subq-savant-1.4-free#max
 permissions:
   - { action: "edit", resource: "*", effect: "deny" }
-  - { action: "shell", resource: "*", effect: "deny" }
   - { action: "subagent", resource: "*", effect: "deny" }
+  - { action: "question", resource: "*", effect: "deny" }
+  - { action: "shell", resource: "*", effect: "deny" }
+  - { action: "read", resource: "*", effect: "allow" }
+  - { action: "grep", resource: "*", effect: "allow" }
+  - { action: "glob", resource: "*", effect: "allow" }
+  - { action: "webfetch", resource: "*", effect: "allow" }
+  - { action: "websearch", resource: "*", effect: "allow" }
+  - { action: "skill", resource: "*", effect: "allow" }
+  - { action: "external_directory", resource: "~/.agents/**", effect: "allow" }
 ---
 """
     assert _savant_agent_errors(tmp_path, monkeypatch, agent) == []
 
 
-def test_savant_agent_resource_specific_allow_after_broad_deny_fails(
+def test_savant_agent_extra_allow_after_catch_all_fails(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # PR #761 F2: OpenCode V2 applies the last matching rule, so a later
-    # resource-specific allow reopens part of a broad deny.
+    # F1: overlapping globs (allow src/* then deny src/?) still leave
+    # src/main.py allowed; the exact contract rejects any extra rule.
     agent = _SAVANT_AGENT.replace(
         '  - { action: "edit", resource: "*", effect: "deny" }',
         '  - { action: "edit", resource: "*", effect: "deny" }\n'
-        '  - { action: "edit", resource: "docs/**", effect: "allow" }',
+        '  - { action: "edit", resource: "src/*", effect: "allow" }\n'
+        '  - { action: "edit", resource: "src/?", effect: "deny" }',
     )
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
     assert len(errors) == 1
-    assert "broad edit deny" in errors[0]
+    assert "unexpected permission rule" in errors[0]
+    assert "'edit', 'src/*', 'allow'" in errors[0]
 
 
-def test_savant_agent_broad_deny_after_allow_passes(
+def test_savant_agent_missing_deny_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "shell", resource: "*", effect: "deny" }\n', ""
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "missing permission rule" in errors[0]
+    assert "'shell'" in errors[0]
+
+
+def test_savant_agent_reordered_permissions_fail(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # Control: the later broad deny is the last matching rule everywhere.
+    # Order is semantic under last-match-wins, so the contract compares it.
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "read", resource: "*", effect: "allow" }\n'
+        '  - { action: "grep", resource: "*", effect: "allow" }',
+        '  - { action: "grep", resource: "*", effect: "allow" }\n'
+        '  - { action: "read", resource: "*", effect: "allow" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 2  # a move shows as one unexpected and one missing rule
+    assert any("unexpected permission rule" in error for error in errors)
+    assert any("missing permission rule" in error for error in errors)
+    assert all("grep" in error for error in errors)
+
+
+def test_savant_agent_changed_effect_fails(tmp_path: Path, monkeypatch: Any) -> None:
     agent = _SAVANT_AGENT.replace(
         '  - { action: "edit", resource: "*", effect: "deny" }',
-        '  - { action: "edit", resource: "*", effect: "allow" }\n'
+        '  - { action: "edit", resource: "*", effect: "allow" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "changed permission rule" in errors[0]
+    assert "'allow'" in errors[0]
+
+
+def test_savant_agent_changed_resource_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    agent = _SAVANT_AGENT.replace(
         '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  - { action: "edit", resource: "docs/**", effect: "deny" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "changed permission rule" in errors[0]
+    assert "'docs/**'" in errors[0]
+
+
+def test_savant_agent_block_style_permissions_pass(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # YAML block mappings are the same rules as the flow style.
+    permissions = "\n".join(
+        f'  - action: "{action}"\n    resource: "{resource}"\n    effect: "{effect}"'
+        for action, resource, effect in _savant_expected_permissions()
+    )
+    agent = (
+        "---\nmode: subagent\nmodel: opencode/subq-savant-1.4-free#max\n"
+        f"permissions:\n{permissions}\n---\n"
     )
     assert _savant_agent_errors(tmp_path, monkeypatch, agent) == []
 
 
-def test_savant_agent_specific_allow_before_broad_deny_passes(
+def test_savant_agent_permissions_non_list_fails(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # Control: a specific allow before the broad deny is overridden by it.
-    agent = _SAVANT_AGENT.replace(
-        '  - { action: "edit", resource: "*", effect: "deny" }',
-        '  - { action: "edit", resource: "docs/**", effect: "allow" }\n'
-        '  - { action: "edit", resource: "*", effect: "deny" }',
+    agent = """---
+mode: subagent
+model: opencode/subq-savant-1.4-free#max
+permissions: deny
+---
+"""
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "permissions must be a list" in errors[0]
+
+
+def test_savant_agent_malformed_yaml_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    agent = _SAVANT_AGENT.replace("mode: subagent", "mode: [unclosed")
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "not valid YAML" in errors[0]
+
+
+def _savant_expected_permissions() -> tuple[tuple[str, str, str], ...]:
+    return _doctor()._SAVANT_EXPECTED_PERMISSIONS
+
+
+def test_savant_agent_expected_contract_is_self_consistent() -> None:
+    mod = _doctor()
+    assert mod._savant_contract_violations() == []
+    assert len(mod._SAVANT_EXPECTED_PERMISSIONS) == 11
+
+
+def test_savant_agent_contract_guard_rejects_reopened_action() -> None:
+    # The guard is a plain list scan, and it must be able to fail.
+    mod = _doctor()
+    unsafe = (
+        ("edit", "*", "deny"),
+        ("edit", "src/*", "allow"),
+        ("edit", "src/?", "deny"),
     )
-    assert _savant_agent_errors(tmp_path, monkeypatch, agent) == []
+    violations = mod._savant_contract_violations(unsafe)
+    assert any("edit" in violation for violation in violations)
 
 
 def _savant_probe(stdout: str = "", returncode: int = 0) -> Any:
@@ -942,6 +1043,22 @@ def _savant_probe(stdout: str = "", returncode: int = 0) -> Any:
 def _savant_debug_agents(*permissions: dict[str, str]) -> Any:
     return _savant_probe(
         json.dumps([{"name": "savant", "permissions": list(permissions)}])
+    )
+
+
+def _savant_expected_debug_agents() -> Any:
+    return _savant_probe(
+        json.dumps(
+            [
+                {
+                    "name": "savant",
+                    "permissions": [
+                        {"action": action, "resource": resource, "effect": effect}
+                        for action, resource, effect in _savant_expected_permissions()
+                    ],
+                }
+            ]
+        )
     )
 
 
@@ -973,11 +1090,12 @@ def _savant_live(
     return errors, warnings, calls
 
 
-def test_savant_agent_models_failure_still_validates_resolved_permissions(
+def test_savant_agent_models_failure_still_probes_resolved_permissions(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     # PR #761 F3: a failed `opencode models` listing is advisory; the
-    # `opencode debug agents` permission probe must still run and report.
+    # `opencode debug agents` permission probe must still run and report
+    # contract drift as a warning.
     errors, warnings, calls = _savant_live(
         tmp_path,
         monkeypatch,
@@ -986,12 +1104,16 @@ def test_savant_agent_models_failure_still_validates_resolved_permissions(
             {"action": "edit", "resource": "*", "effect": "allow"}
         ),
     )
+    assert errors == []
     assert any("opencode models" in warning for warning in warnings)
-    assert any("broad edit deny" in error for error in errors)
+    assert any(
+        "daemon-resolved" in warning and "permission rule" in warning
+        for warning in warnings
+    )
     assert ["models"] in calls and ["debug", "agents"] in calls
 
 
-def test_savant_agent_models_timeout_still_validates_resolved_permissions(
+def test_savant_agent_models_timeout_still_probes_resolved_permissions(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     errors, warnings, calls = _savant_live(
@@ -1002,8 +1124,9 @@ def test_savant_agent_models_timeout_still_validates_resolved_permissions(
             {"action": "edit", "resource": "*", "effect": "allow"}
         ),
     )
+    assert errors == []
     assert any("live model probe failed" in warning for warning in warnings)
-    assert any("broad edit deny" in error for error in errors)
+    assert any("daemon-resolved" in warning for warning in warnings)
     assert ["debug", "agents"] in calls
 
 
@@ -1015,11 +1138,7 @@ def test_savant_agent_models_undecodable_output_is_advisory(
         tmp_path,
         monkeypatch,
         models=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
-        debug_agents=_savant_debug_agents(
-            {"action": "edit", "resource": "*", "effect": "deny"},
-            {"action": "shell", "resource": "*", "effect": "deny"},
-            {"action": "subagent", "resource": "*", "effect": "deny"},
-        ),
+        debug_agents=_savant_expected_debug_agents(),
     )
     assert errors == []
     assert any("live model probe failed" in warning for warning in warnings)
@@ -1033,23 +1152,19 @@ def test_savant_agent_models_failure_with_clean_agent_is_advisory(
         tmp_path,
         monkeypatch,
         models=_savant_probe("", returncode=1),
-        debug_agents=_savant_debug_agents(
-            {"action": "edit", "resource": "*", "effect": "deny"},
-            {"action": "shell", "resource": "*", "effect": "deny"},
-            {"action": "subagent", "resource": "*", "effect": "deny"},
-        ),
+        debug_agents=_savant_expected_debug_agents(),
     )
     assert errors == []
     assert any("opencode models" in warning for warning in warnings)
+    assert not any("daemon-resolved" in warning for warning in warnings)
     assert ["models"] in calls and ["debug", "agents"] in calls
 
 
-def test_savant_agent_non_list_resolved_permissions_is_a_schema_error(
+def test_savant_agent_non_list_resolved_permissions_is_advisory(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    # F5: a truthy non-iterable permissions value must report schema drift,
-    # not raise TypeError out of the check.
-    errors, _, _ = _savant_live(
+    # A truthy non-iterable permissions value must warn, not raise TypeError.
+    errors, warnings, _ = _savant_live(
         tmp_path,
         monkeypatch,
         models=_savant_probe("opencode/subq-savant-1.4-free\n"),
@@ -1057,34 +1172,11 @@ def test_savant_agent_non_list_resolved_permissions_is_a_schema_error(
             json.dumps([{"name": "savant", "permissions": True}])
         ),
     )
-    assert any("permissions" in error and "not a list" in error for error in errors)
-
-
-def test_savant_agent_single_resource_deny_is_not_a_broad_deny(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    # F1: a resource-specific deny without a catch-all must not pass.
-    agent = _SAVANT_AGENT.replace(
-        '  - { action: "edit", resource: "*", effect: "deny" }',
-        '  - { action: "edit", resource: "docs/**", effect: "deny" }',
+    assert errors == []
+    assert any(
+        "daemon-resolved" in warning and "not comparable" in warning
+        for warning in warnings
     )
-    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
-    assert len(errors) == 1
-    assert "broad edit deny" in errors[0]
-    assert "effective: None" in errors[0]
-
-
-def test_savant_agent_quoted_comma_resource_is_not_a_broad_deny(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    # F2: "*,backup" is a narrow glob, never the catch-all "*".
-    agent = _SAVANT_AGENT.replace(
-        '  - { action: "edit", resource: "*", effect: "deny" }',
-        '  - { action: "edit", resource: "*,backup", effect: "deny" }',
-    )
-    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
-    assert len(errors) == 1
-    assert "broad edit deny" in errors[0]
 
 
 def test_savant_frontmatter_preserves_quoted_comma_resource() -> None:
@@ -1175,3 +1267,17 @@ def test_savant_agent_strict_fallback_rejects_inline_permissions(
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
     assert len(errors) == 1
     assert "strict fallback" in errors[0]
+
+
+def test_savant_agent_strict_fallback_rejects_mixed_permissions_indentation(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # 17d164e9 F2: sibling list items must share one indentation level; mixed
+    # indentation is malformed YAML that OpenCode cannot load.
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "shell", resource: "*", effect: "deny" }',
+        '    - { action: "shell", resource: "*", effect: "deny" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent, yaml_importable=False)
+    assert len(errors) == 1
+    assert "indentation" in errors[0]

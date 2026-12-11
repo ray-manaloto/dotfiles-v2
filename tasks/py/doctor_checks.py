@@ -2209,6 +2209,7 @@ def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
     """
     mapping: dict[str, Any] = {}
     in_permissions = False
+    sequence_indent: int | None = None
     for number, line in enumerate(body.splitlines(), start=1):
         content = line.strip()
         if not content or content.startswith("#"):
@@ -2216,20 +2217,25 @@ def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
         indent = len(line) - len(line.lstrip(" \t"))
         if "\t" in line[:indent]:
             raise _StrictFrontmatterError(f"line {number}: tab indentation")
-        if indent:
-            if not (in_permissions and content.startswith("- ")):
-                raise _StrictFrontmatterError(
-                    f"line {number}: nested structure is unsupported"
-                )
-            mapping["permissions"].append(_strict_flow_mapping(content[2:]))
-            continue
         if content.startswith("- "):
             if not in_permissions:
                 raise _StrictFrontmatterError(
-                    f"line {number}: top-level sequence is unsupported"
+                    f"line {number}: sequence outside permissions is unsupported"
+                )
+            if sequence_indent is None:
+                sequence_indent = indent
+            elif indent != sequence_indent:
+                # 17d164e9 F2: sibling items share one indentation level.
+                raise _StrictFrontmatterError(
+                    f"line {number}: inconsistent permissions indentation "
+                    f"({indent} != {sequence_indent})"
                 )
             mapping["permissions"].append(_strict_flow_mapping(content[2:]))
             continue
+        if indent:
+            raise _StrictFrontmatterError(
+                f"line {number}: nested structure is unsupported"
+            )
         key, sep, value = content.partition(":")
         if not sep:
             raise _StrictFrontmatterError(f"line {number}: expected key: value")
@@ -2239,6 +2245,7 @@ def _strict_frontmatter_mapping(body: str) -> dict[str, Any]:
         if key in mapping:
             raise _StrictFrontmatterError(f"line {number}: duplicate key {key!r}")
         in_permissions = key == "permissions"
+        sequence_indent = None
         if in_permissions:
             if value.strip():
                 raise _StrictFrontmatterError(
@@ -2319,67 +2326,105 @@ def _savant_permission_rules(
     return rules, None
 
 
-def _savant_resource_matches(pattern: str, resource: str) -> bool:
-    """True when a permission resource glob matches the requested resource."""
-    if pattern in ("*", "**"):
-        return True
-    return pattern == resource or fnmatch.fnmatchcase(resource, pattern)
+_SAVANT_PROTECTED_ACTIONS = ("edit", "shell", "subagent")
+
+# Exact permission contract for savant.md (D141 read-only advisory agent): the
+# intentional, effective set in file order. Order is semantic because OpenCode
+# applies the last matching rule, so the check compares this list exactly; any
+# change to savant.md permissions must update this constant in the same PR
+# (deliberate and reviewable, no silent reopen possible).
+_SAVANT_EXPECTED_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
+    ("edit", "*", "deny"),
+    ("subagent", "*", "deny"),
+    ("question", "*", "deny"),
+    ("shell", "*", "deny"),
+    ("read", "*", "allow"),
+    ("grep", "*", "allow"),
+    ("glob", "*", "allow"),
+    ("webfetch", "*", "allow"),
+    ("websearch", "*", "allow"),
+    ("skill", "*", "allow"),
+    ("external_directory", "~/.agents/**", "allow"),
+)
 
 
-def _savant_effective_permission(
-    rules: Sequence[tuple[str, str, str]], action: str, resource: str
-) -> str | None:
-    """Effective effect for one (action, resource): OpenCode V2 last match wins."""
-    effective: str | None = None
-    for rule_action, rule_resource, rule_effect in rules:
-        if rule_action == action and _savant_resource_matches(rule_resource, resource):
-            effective = rule_effect
-    return effective
+def _savant_contract_violations(
+    expected: Sequence[tuple[str, str, str]] = _SAVANT_EXPECTED_PERMISSIONS,
+) -> list[str]:
+    """Self-check the expected contract: one catch-all deny last, no protected allow.
 
-
-def _savant_effective_broad_effect(
-    rules: Sequence[tuple[str, str, str]], action: str
-) -> str | None:
-    """Effective effect for a protected action over the whole resource space.
-
-    A catch-all (`*`/`**`) rule is required first: without one, resource-
-    specific rules leave the rest of the space unconstrained, so a single
-    specific deny must never read as a broad deny (PR #761 F1). OpenCode V2
-    then applies the last matching rule, resource-specific ones included, so
-    no later rule may reopen any resource named for the action: a later
-    specific allow reopens its resources, and a later specific deny cannot
-    re-close the rest after a broad allow (PR #761 F2). Returns None when the
-    action has no catch-all rule.
+    A plain list scan, no glob math: the safety property of the contract stays
+    verifiable even though the check no longer re-derives wildcard semantics
+    (the overlapping-glob case cannot hide because the list is exact).
     """
-    broad = _savant_effective_permission(rules, action, "*")
-    if broad != "deny":
-        return broad
-    for resource in sorted(
-        {
-            rule_resource
-            for rule_action, rule_resource, _ in rules
-            if rule_action == action and rule_resource not in ("*", "**")
-        }
-    ):
-        effect = _savant_effective_permission(rules, action, resource)
+    violations: list[str] = []
+    for action in _SAVANT_PROTECTED_ACTIONS:
+        rules = [
+            (resource, effect)
+            for rule_action, resource, effect in expected
+            if rule_action == action
+        ]
+        if any(effect == "allow" for _, effect in rules):
+            violations.append(
+                f"{action}: the contract must not allow a protected action"
+            )
+        catch_all = [
+            (index, effect)
+            for index, (resource, effect) in enumerate(rules)
+            if resource in ("*", "**")
+        ]
+        if len(catch_all) != 1:
+            violations.append(
+                f"{action}: expected exactly one catch-all rule, found {len(catch_all)}"
+            )
+            continue
+        index, effect = catch_all[0]
         if effect != "deny":
-            return effect
-    return "deny"
+            violations.append(f"{action}: the catch-all rule must deny, not {effect!r}")
+        elif index != len(rules) - 1:
+            violations.append(
+                f"{action}: the catch-all deny must be the last rule for the action"
+            )
+    return violations
+
+
+def _savant_permission_drift(
+    rules: Sequence[tuple[str, str, str]],
+    expected: Sequence[tuple[str, str, str]] = _SAVANT_EXPECTED_PERMISSIONS,
+) -> list[str]:
+    """Named diff lines between parsed permission rules and the exact contract."""
+    lines: list[str] = []
+    matcher = difflib.SequenceMatcher(a=list(expected), b=list(rules), autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "delete":
+            lines.append(f"missing permission rule(s): {list(expected[i1:i2])}")
+        elif tag == "insert":
+            lines.append(f"unexpected permission rule(s): {list(rules[j1:j2])}")
+        else:
+            lines.append(
+                f"changed permission rule(s): expected {list(expected[i1:i2])}, "
+                f"got {list(rules[j1:j2])}"
+            )
+    return lines
 
 
 def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
-    """Verify the ephemeral Savant agent repo facts (D141); live listing is advisory.
+    """Verify the ephemeral Savant agent repo facts (D141); live probes are advisory.
 
     Repo-file facts always run (CI and repo scope included): the `savant`
     agent file exists with its subagent mode, in-file `#max` model pin and
-    edit/shell/subagent denies; the `opencode-savant-review` skill and
-    wrapper exist; config.toml carries both sync entries and no retired
-    herdr entry. The live `opencode models` listing is probed only outside
-    CI/repo scope and reported as a warning, never an error: retirement
-    must not block (D136/D141 fail-open) and skip classification is the
-    wrapper probe's job. When the daemon resolves a synced `savant`
-    agent, its resolved edit/shell/subagent denies are an error if
-    missing (schema-drift detection); absence from the daemon warns only.
+    its permission list exactly equal to `_SAVANT_EXPECTED_PERMISSIONS`
+    (whose self-check requires a catch-all deny per protected action); the
+    `opencode-savant-review` skill and wrapper exist; config.toml carries
+    both sync entries and no retired herdr entry. The live `opencode models`
+    listing is probed only outside CI/repo scope and reported as a warning,
+    never an error: retirement must not block (D136/D141 fail-open) and skip
+    classification is the wrapper probe's job. When the daemon resolves a
+    synced `savant` agent, its resolved permission list is compared to the
+    same contract and any drift is a warning, never an error (the committed
+    file is the hard gate); absence from the daemon warns only.
     """
     label = "savant-agent"
     errors: list[str] = []
@@ -2391,19 +2436,21 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     else:
         text = agent_path.read_text(encoding="utf-8")
         # Frontmatter is parsed as YAML (PyYAML when importable, a strict
-        # rejecting fallback otherwise), so only real top-level keys count: a
-        # pin or deny quoted in the body, a comment, a pin inside the
-        # description, a block scalar or a longer model suffix must not
-        # satisfy the check. The model pin is matched exactly:
-        # `opencode/subq-savant-1.4-free#max` is the full in-file variant id
-        # (run_savant.py MODEL_VARIANT). Permissions must leave a catch-all
-        # deny per action under last-match-wins (PR #761 F1/F2), not merely
-        # contain a deny anywhere.
+        # rejecting fallback otherwise), then the permission list is compared
+        # to the exact contract: order included, because last-match-wins makes
+        # it semantic, so an overlapping-glob reopen cannot hide (PR #761 F1).
+        # The contract itself is scanned for a catch-all deny per protected
+        # action. A pin or deny quoted in the body, a comment, a pin inside the
+        # description or a longer model suffix still cannot satisfy a check.
         mapping, fm_errors = _savant_frontmatter(text)
         errors.extend(f"{label}: {agent_rel} {err}" for err in fm_errors)
         rules, rules_error = _savant_permission_rules(mapping)
         if rules_error is not None:
             errors.append(f"{label}: {agent_rel} {rules_error}")
+        for violation in _savant_contract_violations():
+            errors.append(
+                f"{label}: internal permission contract is unsafe ({violation})"
+            )
         if not fm_errors:
             if mapping.get("mode") != "subagent":
                 errors.append(
@@ -2417,14 +2464,8 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
                     f"(got {mapping.get('model')!r})"
                 )
             if rules_error is None:
-                for action in ("edit", "shell", "subagent"):
-                    effective = _savant_effective_broad_effect(rules, action)
-                    if effective != "deny":
-                        errors.append(
-                            f"{label}: {agent_rel} lacks an effective broad "
-                            f"{action} deny in frontmatter permissions "
-                            f"(effective: {effective!r})"
-                        )
+                for line in _savant_permission_drift(rules):
+                    errors.append(f"{label}: {agent_rel} {line}")
     for rel in (
         "unix/home/.agents/skills/opencode-savant-review/SKILL.md",
         "unix/home/.agents/skills/opencode-savant-review/scripts/run_savant.py",
@@ -2515,11 +2556,12 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
                 msg = "repo facts verified; model not listed live (see WARN)"
             else:
                 msg = "agent file and sync entries verified; model listed live"
-    # Permission-resolution probe (live only): when the daemon can resolve
-    # the synced `savant` agent, its edit/shell/subagent denies must be
-    # present in the resolved permissions, so an OpenCode schema change
-    # that silently drops the block is detected here, not by a stray write.
-    # Absence from the daemon list (not yet synced, stale daemon) warns only.
+    # Permission-resolution probe (live only, advisory): when the daemon can
+    # resolve the synced `savant` agent, its resolved permission list is
+    # compared to the exact contract and any drift is warned, so an OpenCode
+    # schema change that silently drops the block is visible without failing
+    # the check. Absence from the daemon list (not yet synced, stale daemon)
+    # warns only.
     try:
         dbg = subprocess.run(
             [binary, "debug", "agents"],
@@ -2557,33 +2599,27 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             "(not synced yet or daemon stale); permission resolution unprobed"
         )
         return errors, warnings, msg
-    # Same last-match-wins evaluator as the repo check: a later broad allow
-    # overrides an earlier narrow deny and a later resource-specific allow
-    # reopens part of a broad deny (Stage 1 F9 on d57bcb04, PR #761 F2).
-    raw_perms = savant.get("permissions")
-    if raw_perms is None:
-        raw_perms = []
-    if not isinstance(raw_perms, list):
-        # F5: a truthy non-iterable value must report schema drift, not raise.
-        errors.append(
-            f"{label}: daemon-resolved savant agent permissions is not a list "
-            f"(got {type(raw_perms).__name__})"
-        )
-        raw_perms = []
-    perms = [
-        (str(perm.get("action")), str(perm.get("resource")), str(perm.get("effect")))
-        for perm in raw_perms
-        if isinstance(perm, dict)
-    ]
-    for action in ("edit", "shell", "subagent"):
-        effective = _savant_effective_broad_effect(perms, action)
-        if effective != "deny":
-            errors.append(
-                f"{label}: daemon-resolved savant agent lacks an effective "
-                f"broad {action} deny (effective: {effective!r})"
+    # Exact-contract probe (live only, advisory): compare the daemon-resolved
+    # permission list to the same contract the repo check enforces. Drift is a
+    # warning, never an error: the daemon may be stale or normalize shapes,
+    # and the committed file check is the hard gate. No early return past it.
+    resolved = savant.get("permissions")
+    if isinstance(resolved, list) and all(isinstance(perm, dict) for perm in resolved):
+        resolved_rules = [
+            (
+                str(perm.get("action")),
+                str(perm.get("resource")),
+                str(perm.get("effect")),
             )
-    if errors:
-        return errors, warnings, ""
+            for perm in resolved
+        ]
+        for line in _savant_permission_drift(resolved_rules):
+            warnings.append(f"{label}: daemon-resolved savant agent {line} (advisory)")
+    else:
+        warnings.append(
+            f"{label}: daemon-resolved savant permissions not comparable "
+            f"({type(resolved).__name__}); contract unprobed"
+        )
     return errors, warnings, msg
 
 
