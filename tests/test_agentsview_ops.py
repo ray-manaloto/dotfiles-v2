@@ -309,6 +309,7 @@ def test_maintenance_aborts_when_a_failed_stop_leaves_the_daemon(
     assert proc.returncode == 1
     assert "unverified after a failed stop" in proc.stderr
     assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
+    assert not any("daemon start" in call for call in _calls(env))
 
 
 def test_maintenance_fails_closed_on_a_status_inspection_error(tmp_path: Path) -> None:
@@ -329,6 +330,7 @@ def test_maintenance_aborts_when_the_post_stop_check_fails(tmp_path: Path) -> No
     assert proc.returncode == 1
     assert "unverified after a failed stop" in proc.stderr
     assert not any("maintenance:agentsview-retention" in call for call in _calls(env))
+    assert not any("daemon start" in call for call in _calls(env))
 
 
 def test_maintenance_exits_nonzero_when_the_restart_fails(tmp_path: Path) -> None:
@@ -348,3 +350,24 @@ def test_upgrade_does_not_treat_a_truncated_suffix_as_equal(tmp_path: Path) -> N
     proc = _run(UPGRADE, env)
     assert proc.returncode == 1
     assert "out of sync" in proc.stderr
+
+
+def test_maintenance_trashes_a_mirror_whose_name_has_a_newline(tmp_path: Path) -> None:
+    env = _env(tmp_path)
+    mirror = Path(env["HOME"]) / ".agentsview/remote-mirrors/mac\ndead"
+    mirror.mkdir(parents=True)
+    old = mirror / "sessions.db"
+    old.write_text("x", encoding="utf-8")
+    stale = 40 * 24 * 3600
+    os.utime(old, (old.stat().st_atime - stale, old.stat().st_mtime - stale))
+    fake_gio = Path(env["PATH"].split(os.pathsep)[0]) / "gio"
+    # NUL-delimited: the mirror path itself contains a newline.
+    fake_gio.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\0" "$2" >>"${FAKE_LOG:?}.gio"\n',
+        encoding="utf-8",
+    )
+    fake_gio.chmod(0o755)
+    proc = _run(MAINTENANCE, env, mirrors="true", apply="true")
+    assert proc.returncode == 0, proc.stderr
+    recorded = Path(env["FAKE_LOG"] + ".gio").read_bytes().split(b"\0")
+    assert str(mirror).encode() in recorded, recorded

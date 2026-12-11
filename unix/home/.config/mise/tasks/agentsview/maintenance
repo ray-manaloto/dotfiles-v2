@@ -28,33 +28,56 @@ bin="$(agentsview_bin)" || {
 	exit 0
 }
 
-mirror_candidates() {
-	local dir tmp
+# Iterates directory entries directly (no command-substitution round trip), so a mirror
+# directory whose name contains a newline is trashed as the exact path that was scanned.
+prune_mirrors() {
+	local dir tmp found="false" rc=0
 	tmp="$(mktemp)"
 	for dir in "${HOME}/.agentsview/remote-mirrors"/*/; do
 		[[ -d ${dir} ]] || continue
-		# A failed scan must never make a live mirror look stale.
 		if ! find "${dir}" -type f -newermt "-${mirror_days} days" >"${tmp}" 2>/dev/null; then
 			echo "mirrors: cannot scan ${dir}; leaving it" >&2
 			continue
 		fi
-		if [[ ! -s ${tmp} ]]; then
-			printf '%s\n' "${dir%/}"
+		[[ -s ${tmp} ]] && continue
+		found="true"
+		if [[ ${apply} != "true" ]]; then
+			echo "mirrors: would move ${dir%/} to the Trash"
+		elif command -v gio >/dev/null 2>&1; then
+			gio trash "${dir%/}"
+			echo "mirrors: moved ${dir%/} to the Trash"
+		else
+			# Soft delete only: never fall back to an unlink.
+			echo "mirrors: gio is unavailable, so ${dir%/} was not deleted" >&2
+			rc=1
 		fi
 	done
 	rm -f "${tmp}"
+	[[ ${found} == "true" ]] || echo "mirrors: no remote-mirror copy is stale (older than ${mirror_days} days)"
+	return "${rc}"
 }
 
 archive_before="$(du -sh "${HOME}/.agentsview" 2>/dev/null | cut -f1 || true)"
 restart="false"
 restore_daemon() {
 	local status=$?
-	if [[ ${restart} == "true" ]] && [[ -z "$(sed -n 's/^ *pid: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)" ]]; then
-		if "${bin}" daemon start; then
-			echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+	local rc=0 out pid
+	if [[ ${restart} == "true" ]]; then
+		out="$("${bin}" daemon status 2>&1)" || rc=$?
+		pid="$(sed -n 's/^ *pid: *//p' <<<"${out}" | head -1)"
+		if [[ -n ${pid} ]]; then
+			:
+		elif ((rc == 0)) || grep -qiE 'no agentsview daemon|not running' <<<"${out}"; then
+			if "${bin}" daemon start; then
+				echo "daemon restarted: $(sed -n 's/^ *version: *//p' <<<"$("${bin}" daemon status 2>&1 || true)" | head -1)"
+			else
+				# A failed restart must not be masked by the status the body had before the trap.
+				echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
+				exit 1
+			fi
 		else
-			# A failed restart must not be masked by the status the body had before the trap.
-			echo "agentsview:maintenance: could not restart the daemon; start it by hand" >&2
+			# Unknown state: never start a daemon on a failed inspection.
+			echo "agentsview:maintenance: daemon state unknown after a failed inspection; not starting it" >&2
 			exit 1
 		fi
 	fi
@@ -100,23 +123,7 @@ fi
 
 mirror_failed="false"
 if [[ ${usage_mirrors:-false} == "true" ]]; then
-	candidates="$(mirror_candidates)"
-	if [[ -z ${candidates} ]]; then
-		echo "mirrors: no remote-mirror copy is stale (older than ${mirror_days} days)"
-	else
-		while IFS= read -r dir; do
-			if [[ ${apply} != "true" ]]; then
-				echo "mirrors: would move ${dir} to the Trash"
-			elif command -v gio >/dev/null 2>&1; then
-				gio trash "${dir}"
-				echo "mirrors: moved ${dir} to the Trash"
-			else
-				# Soft delete only: never fall back to an unlink.
-				echo "mirrors: gio is unavailable, so ${dir} was not deleted" >&2
-				mirror_failed="true"
-			fi
-		done <<<"${candidates}"
-	fi
+	prune_mirrors || mirror_failed="true"
 fi
 
 if [[ ${apply} == "true" ]]; then
