@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Sync pc Hub agentsview and board client env/token files across host, pc, mac, and vm"
+#MISE description="Sync pc Hub agentsview and board client env/token files across host, pc, mac, vm, and project guests"
 #USAGE flag "--target <target>" default="all" help="Environment to sync: host, pc, mac, vm, project, or all"
 #USAGE flag "--project <project>" help="Also sync this project guest on pc (owner/repo)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
@@ -10,6 +10,18 @@ set -euo pipefail
 target="${usage_target:-all}"
 host="${usage_host:-pc}"
 project="${usage_project:-}"
+if [[ -n ${project} ]]; then
+	[[ ${project} =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || {
+		echo "hub:sync-clients: --project must be owner/repo, got '${project}'" >&2
+		exit 2
+	}
+	# Guest names are lowercase and GitHub names are case-insensitive.
+	project="$(printf '%s' "${project}" | tr '[:upper:]' '[:lower:]')"
+fi
+if [[ ${target} == "project" && -z ${project} ]]; then
+	echo "hub:sync-clients: --target project needs --project <owner/repo>" >&2
+	exit 2
+fi
 # pc is the only board host, so the board env is always synced; --include-board is kept
 # for older callers and is a no-op.
 include_board=true
@@ -72,13 +84,14 @@ EOF
 }
 
 sync_container() {
-	local label="$1" container_name="$2"
-	shift 2
+	local label="$1" container_name="$2" required="$3"
+	shift 3
 	local -a dcmd=("$@")
 	local running
 	running="$("${dcmd[@]}" container inspect --format '{{.State.Running}}' "${container_name}" 2>/dev/null || echo false)"
 	if [[ ${running} != "true" ]]; then
 		echo "SKIP  ${label} (container ${container_name} is not running)"
+		[[ ${required} == "true" ]] && return 1
 		return 0
 	fi
 	# shellcheck disable=SC2016
@@ -170,14 +183,14 @@ ENV
 
 case "${target}" in
 host) sync_local_host ;;
-pc) sync_container "pc" dotfiles-v2 env "DOCKER_HOST=ssh://${host}" docker ;;
-mac) sync_container "mac" dotfiles-v2 env -u DOCKER_HOST docker --context desktop-linux ;;
+pc) sync_container "pc" dotfiles-v2 false env "DOCKER_HOST=ssh://${host}" docker ;;
+mac) sync_container "mac" dotfiles-v2 false env -u DOCKER_HOST docker --context desktop-linux ;;
 vm) sync_vm ;;
 project) ;;
 all)
 	sync_local_host
-	sync_container "pc" dotfiles-v2 env "DOCKER_HOST=ssh://${host}" docker
-	sync_container "mac" dotfiles-v2 env -u DOCKER_HOST docker --context desktop-linux
+	sync_container "pc" dotfiles-v2 false env "DOCKER_HOST=ssh://${host}" docker
+	sync_container "mac" dotfiles-v2 false env -u DOCKER_HOST docker --context desktop-linux
 	sync_vm
 	;;
 *)
@@ -186,5 +199,5 @@ all)
 	;;
 esac
 if [[ -n ${project} ]]; then
-	sync_container "project:${project}" "proj-${project##*/}" env "DOCKER_HOST=ssh://${host}" docker
+	sync_container "project:${project}" "proj-${project##*/}" true env "DOCKER_HOST=ssh://${host}" docker
 fi
