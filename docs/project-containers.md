@@ -179,10 +179,43 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   `gh auth setup-git` would only replace it.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
-- **agy:** Its login is per volume: sign in once inside the guest. Its private `~/.gemini/antigravity-cli` directory, including conversation databases,
-  settings, and `brain/` artifacts, lives in the project's labelled `-agy` volume, so no login seed is copied in.
+- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
+  only when the guest has none or the seed changed, and the guest's refreshed copy, conversation databases,
+  settings, and `brain/` artifacts then live on the project's labelled `-agy` volume.
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
+
+## Harness acceptance for every project guest
+
+Lease mounts automate `gh`/git, the Claude inference token, and the agy seed. The remaining
+logins are the owner's, once per guest, persisted on that guest's volumes; credentials are never
+copied in. `container:guest-smoke` proves each harness inside the guest (it runs `env:smoke` there,
+quota-gated, so a Mac-side run proves nothing about the guest), and `container:auth` relays each
+owner-browser flow. Run them in this order, pinning the guest to a stated dotfiles ref:
+
+```sh
+mise run container:up --project ray-manaloto/<repo> --ref main        # or: mise run container:sync --project ray-manaloto/<repo> --ref main --sha <pin>
+mise run container:guest-smoke --project ray-manaloto/<repo> --harness claude,codex,agy,opencode,zcode --dry-run
+mise run container:auth --project ray-manaloto/<repo> --flow codex            # device-auth: approve at the printed URL/code
+mise run container:auth --project ray-manaloto/<repo> --flow zcode            # Z.AI OAuth (env:zcode-login --project)
+mise run container:auth --project ray-manaloto/<repo> --flow claude-mcp --server plugin:coderabbit:coderabbit
+mise run container:auth --project ray-manaloto/<repo> --flow claude-mcp --server plugin:graphify:graphify
+mise run container:auth --project ray-manaloto/<repo> --flow opencode-graphify
+mise run container:guest-smoke --project ray-manaloto/<repo> --harness claude,codex,agy,opencode,zcode
+mise run doctor:guest-mcp-auth --guest proj-<repo>
+mise run ready:table
+```
+
+Done when `container:guest-smoke` prints READY, `doctor:guest-mcp-auth` passes for the guest, and the
+guest's `ready:table` cells are green. Two known edges: the Claude Remote Control full login stays
+the human step in "First-run trust" above (`container:rc` prints it; `env -u CLAUDE_CODE_OAUTH_TOKEN
+~/.local/bin/claude auth status` in the guest shows whether it already exists on the `-claude`
+volume), and hermes is explicitly guest-excluded for now: it installs on the Mac host by a git method
+(`~/.local/share/hermes-cli.noindex`, `mise run hermes:install`), and no hermes binary, volume, or
+Nous login exists for a guest yet, so `env:smoke` there reports SKIP_MISSING (binary not found) — the
+`guest-harness-tasks` doctor check pins this exclusion sentence. Select
+`--harness claude,codex,agy,opencode,zcode` for acceptance until a guest install exists.
+<!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
 ## Shipping and landing from a container or VM (G32-0)
 

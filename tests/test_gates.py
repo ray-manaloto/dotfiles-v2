@@ -5876,8 +5876,16 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
     fake_bin = tmp_path / "original-bin"
     fake_bin.mkdir()
     python_stub = fake_bin / "python3"
-    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    # A bare `python3` fallback must NOT satisfy the test: only the mise-resolved interpreter
+    # (mise_python below) can print the asserted line.
     python_stub.write_text(
+        f"#!{sys.executable}\nraise SystemExit('bare python3 must not be used')\n",
+        encoding="utf-8",
+    )
+    python_stub.chmod(0o755)
+    original_path = f"{fake_bin}:{os.environ['PATH']}"
+    mise_python = fake_bin / "python-mise"
+    mise_python.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
         f"if os.environ.get('PATH') != {original_path!r}: raise SystemExit(1)\n"
@@ -5889,7 +5897,22 @@ def test_pr_ship_gates_restores_git_environment_at_callback_boundary(tmp_path) -
         "sys.stdout.write('callback environment restored\\n')\n",
         encoding="utf-8",
     )
-    python_stub.chmod(0o755)
+    mise_python.chmod(0o755)
+    mise_stub = fake_bin / "mise"
+    repo_root = str(Path(__file__).resolve().parents[1])
+    mise_stub.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        f"root = {repo_root!r}\n"
+        "ok = any(args[i] == '-C' and args[i + 1] == root for i in range(len(args) - 1))\n"
+        "if ok and 'which' in args and 'python' in args:\n"
+        f"    print({str(mise_python)!r})\n"
+        "else:\n"
+        "    raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    mise_stub.chmod(0o755)
     adapter_path = str(tmp_path / "adapter")
     env = os.environ.copy()
     env.update(

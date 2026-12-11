@@ -467,7 +467,7 @@ def mise_lock_envs(cfg_dir: Path) -> list[str]:
         env = config.name[len("config.") : -len(".toml")]
         try:
             tools = tomllib.loads(config.read_text(encoding="utf-8")).get("tools")
-        except OSError, tomllib.TOMLDecodeError:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             tools = {}
         if tools:
             envs.add(env)
@@ -2055,7 +2055,7 @@ def check_hub_managed_paths(repo_root: Path) -> list[str]:
     for cfg in sorted((repo_root / "unix/home/.config/mise").glob("config*.toml")):
         try:
             data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-        except OSError, tomllib.TOMLDecodeError, UnicodeDecodeError:
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
             errors.append(
                 f"hub-managed-paths: cannot parse {cfg.relative_to(repo_root)}"
             )
@@ -2074,7 +2074,7 @@ def check_hub_managed_paths(repo_root: Path) -> list[str]:
     for script in sorted(p for p in hub_dir.rglob("*") if p.is_file()):
         try:
             lines = script.read_text(encoding="utf-8").splitlines()
-        except OSError, UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError):
             errors.append(
                 f"hub-managed-paths: cannot read {script.relative_to(repo_root)}"
             )
@@ -3741,7 +3741,7 @@ def check_main_checkout_on_main(repo_root: Path) -> tuple[list[str], str]:
                 timeout=30,
                 env=env,
             )
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             return None
         return p.stdout.strip() if p.returncode == 0 else None
 
@@ -4511,7 +4511,7 @@ def _check_flag_fetch_env(
     for sh_file in sorted(f for f in shell_files if f.is_file()):
         try:
             lines = sh_file.read_text(encoding="utf-8").splitlines()
-        except OSError, UnicodeDecodeError:
+        except (OSError, UnicodeDecodeError):
             continue
         names = {name for line in lines for name in _shell_startup_flag_names(line)}
         for name in sorted(names):
@@ -4736,7 +4736,7 @@ def _check_bootstrap_file_parents(
     for cfg_file in config_paths:
         try:
             data = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             continue  # reported by the caller
         boot = data.get("bootstrap")
         if not isinstance(boot, dict):
@@ -7267,7 +7267,7 @@ def _agentsview_server_pids(ps_rows: str, records: list[Path]) -> dict[int, str]
         try:
             meta = json.loads(record.read_text(encoding="utf-8")).get("metadata") or {}
             created = int(meta["create_time"]) / 1000
-        except OSError, ValueError, TypeError, KeyError, AttributeError:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
         if started is not None and abs(started - created) <= 2:
             servers.setdefault(int(pid_text), f"record {record.name}")
@@ -7770,7 +7770,7 @@ def check_agents_config_links(home: Path | None = None) -> tuple[list[str], str]
         """Append an error when `p` is a symlink whose target is missing (or cannot be inspected)."""
         try:
             p.stat()
-        except FileNotFoundError, NotADirectoryError:
+        except (FileNotFoundError, NotADirectoryError):
             errors.append(
                 f"agents-config-links: {p} is a dangling symlink "
                 f"(target {os.readlink(p)}); the canonical file is ~/.agents/AGENTS.md. "
@@ -8433,7 +8433,7 @@ def _guest_mcp_expected_errors(
             ),
             None,
         )
-    except OSError, SyntaxError, ValueError:
+    except (OSError, SyntaxError, ValueError):
         return [
             f"mcp-policy: cannot read EXPECTED from tasks/doctor/guest-mcp-auth; fix with `{repo_fix}`"
         ]
@@ -8460,7 +8460,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
     """Compare enabled MCP and plugin names against the repository policy."""
     try:
         rules = _mcp_policy_rules(repo_root / _MCP_POLICY_PATH)
-    except OSError, ValueError, KeyError, TypeError:
+    except (OSError, ValueError, KeyError, TypeError):
         return [
             f"mcp-policy: invalid policy; fix with `${{EDITOR:-vi}} {_MCP_POLICY_PATH}`"
         ], ""
@@ -8508,7 +8508,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
                     for kind, name in names
                     if kind != "plugin" or name in active_plugins
                 ]
-        except OSError, ValueError, AttributeError, KeyError, TypeError:
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
             errors.append(
                 f"mcp-policy: cannot read declarations in {label}; fix with `${{EDITOR:-vi}} {label}`"
             )
@@ -9149,7 +9149,7 @@ def _plugin_harness_bin(repo_root: Path) -> Callable[[str], str | None]:
         resolver = lib._bin
         home = Path.home()
         return lambda name: resolver(name, home)
-    except ImportError, AttributeError, OSError, SyntaxError:
+    except (ImportError, AttributeError, OSError, SyntaxError):
         return shutil.which
 
 
@@ -9980,7 +9980,7 @@ def _on_first_parent_chain(repo: Path, branch: str, ref: str) -> bool:
             check=False,
             timeout=15,
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return True
     if (
         tip.returncode
@@ -10003,7 +10003,7 @@ def _git_ok(repo: Path, *args: str) -> bool:
             ).returncode
             == 0
         )
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -10178,7 +10178,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
     for path in paths:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError):
             found.setdefault("unreadable-config", []).append(
                 path.relative_to(mise_dir).as_posix()
             )
@@ -10186,7 +10186,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         where = path.relative_to(mise_dir).as_posix()
         try:
             _collect_mise_kinds(data, where, found)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             # A wrong TOML type (e.g. `services = 1`) is reported, never read as "no services".
             found.setdefault("unreadable-config", []).append(
                 path.relative_to(mise_dir).as_posix()
@@ -10196,7 +10196,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
         pf_data = tomllib.loads(pitchfork.read_text(encoding="utf-8"))
     except FileNotFoundError:
         pf_data = {}  # the optional pitchfork config may be absent
-    except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValueError):
         pf_data = {}
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     try:
@@ -10207,7 +10207,7 @@ def _declared_service_kinds(repo_root: Path) -> dict[str, list[str]]:
                 found.setdefault("pitchfork", []).append(
                     f"pitchfork/config.toml:{name}"
                 )
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         found.setdefault("unreadable-config", []).append("pitchfork/config.toml")
     return found
 
@@ -10221,7 +10221,7 @@ def check_native_status_coverage(
     declared = _declared_service_kinds(repo_root)
     try:
         doc = (repo_root / SERVICE_COVERAGE_DOC).read_text(encoding="utf-8")
-    except OSError, UnicodeDecodeError:
+    except (OSError, UnicodeDecodeError):
         doc = ""
     warnings: list[str] = []
     for bad in declared.pop("unreadable-config", []):
@@ -10401,7 +10401,7 @@ def _dns_system_servers() -> list[str]:
                 check=False,
                 stdin=subprocess.DEVNULL,
             ).stdout
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             text = ""
     else:
         try:
@@ -10437,7 +10437,7 @@ def _load_top_worktrees(family: str) -> list[str]:
             check=False,
             stdin=subprocess.DEVNULL,
         ).stdout
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError):
         return []
     rows: list[tuple[float, str]] = []
     for line in listing.splitlines():
@@ -10463,7 +10463,7 @@ def _load_top_worktrees(family: str) -> list[str]:
                 check=False,
                 stdin=subprocess.DEVNULL,
             ).stdout
-        except OSError, subprocess.SubprocessError:
+        except (OSError, subprocess.SubprocessError):
             continue
         for field in cwd.splitlines():
             if field.startswith("n"):
