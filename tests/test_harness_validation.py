@@ -806,3 +806,230 @@ def test_savant_agent_commented_out_permission_deny_fails(
     errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
     assert len(errors) == 1
     assert "broad edit deny" in errors[0]
+
+
+def test_savant_agent_settings_inside_block_scalar_description_fail(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # PR #761 F1: a block scalar's continuation lines are description text,
+    # not top-level settings; OpenCode never receives them as mode/model or
+    # permissions, so they must not satisfy the check.
+    agent = """---
+description: |
+  mode: subagent
+  model: opencode/subq-savant-1.4-free#max
+  permissions:
+    - { action: "edit", resource: "*", effect: "deny" }
+    - { action: "shell", resource: "*", effect: "deny" }
+    - { action: "subagent", resource: "*", effect: "deny" }
+---
+"""
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 5
+    assert any("mode must be subagent" in error for error in errors)
+    assert any("model must pin" in error for error in errors)
+    for action in ("edit", "shell", "subagent"):
+        assert any(f"broad {action} deny" in error for error in errors)
+
+
+def test_savant_agent_settings_inside_folded_block_scalar_fail(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    agent = """---
+description: >-
+  mode: subagent
+  model: opencode/subq-savant-1.4-free#max
+---
+"""
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 5  # mode, model and the three broad denies
+    assert any("mode must be subagent" in error for error in errors)
+    assert any("model must pin" in error for error in errors)
+
+
+def test_savant_agent_nested_mapping_settings_do_not_count(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Indented keys belong to a nested mapping, not the frontmatter root.
+    agent = """---
+metadata:
+  mode: subagent
+  model: opencode/subq-savant-1.4-free#max
+  permissions:
+    - { action: "edit", resource: "*", effect: "deny" }
+    - { action: "shell", resource: "*", effect: "deny" }
+    - { action: "subagent", resource: "*", effect: "deny" }
+---
+"""
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 5
+
+
+def test_savant_agent_top_level_settings_after_block_scalar_still_count(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Control: the block scalar ends at the dedent, so real top-level entries
+    # after it are still parsed.
+    agent = """---
+description: |
+  advisory reviewer
+  mode: subagent is only mentioned here
+mode: subagent
+model: opencode/subq-savant-1.4-free#max
+permissions:
+  - { action: "edit", resource: "*", effect: "deny" }
+  - { action: "shell", resource: "*", effect: "deny" }
+  - { action: "subagent", resource: "*", effect: "deny" }
+---
+"""
+    assert _savant_agent_errors(tmp_path, monkeypatch, agent) == []
+
+
+def test_savant_agent_resource_specific_allow_after_broad_deny_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # PR #761 F2: OpenCode V2 applies the last matching rule, so a later
+    # resource-specific allow reopens part of a broad deny.
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  - { action: "edit", resource: "*", effect: "deny" }\n'
+        '  - { action: "edit", resource: "docs/**", effect: "allow" }',
+    )
+    errors = _savant_agent_errors(tmp_path, monkeypatch, agent)
+    assert len(errors) == 1
+    assert "broad edit deny" in errors[0]
+
+
+def test_savant_agent_broad_deny_after_allow_passes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Control: the later broad deny is the last matching rule everywhere.
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  - { action: "edit", resource: "*", effect: "allow" }\n'
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+    )
+    assert _savant_agent_errors(tmp_path, monkeypatch, agent) == []
+
+
+def test_savant_agent_specific_allow_before_broad_deny_passes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Control: a specific allow before the broad deny is overridden by it.
+    agent = _SAVANT_AGENT.replace(
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+        '  - { action: "edit", resource: "docs/**", effect: "allow" }\n'
+        '  - { action: "edit", resource: "*", effect: "deny" }',
+    )
+    assert _savant_agent_errors(tmp_path, monkeypatch, agent) == []
+
+
+def _savant_probe(stdout: str = "", returncode: int = 0) -> Any:
+    proc = _Proc(stdout)
+    proc.returncode = returncode
+    return proc
+
+
+def _savant_debug_agents(*permissions: dict[str, str]) -> Any:
+    return _savant_probe(
+        json.dumps([{"name": "savant", "permissions": list(permissions)}])
+    )
+
+
+def _savant_live(
+    tmp_path: Path, monkeypatch: Any, *, models: Any, debug_agents: Any
+) -> tuple[list[str], list[str], list[list[str]]]:
+    """Run check_savant_agent's live probes with stubbed subprocess results."""
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    repo = _savant_repo(tmp_path, _SAVANT_SYNC_CFG)
+    mod = _doctor()
+    monkeypatch.setattr(mod.shutil, "which", lambda _: "/bin/opencode")
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str], **_kwargs: Any) -> Any:
+        calls.append(argv[1:])
+        if argv[1:] == ["models"]:
+            if isinstance(models, BaseException):
+                raise models
+            return models
+        if argv[1:] == ["debug", "agents"]:
+            if isinstance(debug_agents, BaseException):
+                raise debug_agents
+            return debug_agents
+        raise AssertionError(f"unexpected probe {argv}")
+
+    monkeypatch.setattr(mod.subprocess, "run", runner)
+    errors, warnings, _ = mod.check_savant_agent(repo)
+    return errors, warnings, calls
+
+
+def test_savant_agent_models_failure_still_validates_resolved_permissions(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # PR #761 F3: a failed `opencode models` listing is advisory; the
+    # `opencode debug agents` permission probe must still run and report.
+    errors, warnings, calls = _savant_live(
+        tmp_path,
+        monkeypatch,
+        models=_savant_probe("", returncode=1),
+        debug_agents=_savant_debug_agents(
+            {"action": "edit", "resource": "*", "effect": "allow"}
+        ),
+    )
+    assert any("opencode models" in warning for warning in warnings)
+    assert any("broad edit deny" in error for error in errors)
+    assert ["models"] in calls and ["debug", "agents"] in calls
+
+
+def test_savant_agent_models_timeout_still_validates_resolved_permissions(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    errors, warnings, calls = _savant_live(
+        tmp_path,
+        monkeypatch,
+        models=subprocess.TimeoutExpired("opencode", 30),
+        debug_agents=_savant_debug_agents(
+            {"action": "edit", "resource": "*", "effect": "allow"}
+        ),
+    )
+    assert any("live model probe failed" in warning for warning in warnings)
+    assert any("broad edit deny" in error for error in errors)
+    assert ["debug", "agents"] in calls
+
+
+def test_savant_agent_models_undecodable_output_is_advisory(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # Sweep: undecodable probe output must warn, not crash the check.
+    errors, warnings, calls = _savant_live(
+        tmp_path,
+        monkeypatch,
+        models=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+        debug_agents=_savant_debug_agents(
+            {"action": "edit", "resource": "*", "effect": "deny"},
+            {"action": "shell", "resource": "*", "effect": "deny"},
+            {"action": "subagent", "resource": "*", "effect": "deny"},
+        ),
+    )
+    assert errors == []
+    assert any("live model probe failed" in warning for warning in warnings)
+    assert ["debug", "agents"] in calls
+
+
+def test_savant_agent_models_failure_with_clean_agent_is_advisory(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    errors, warnings, calls = _savant_live(
+        tmp_path,
+        monkeypatch,
+        models=_savant_probe("", returncode=1),
+        debug_agents=_savant_debug_agents(
+            {"action": "edit", "resource": "*", "effect": "deny"},
+            {"action": "shell", "resource": "*", "effect": "deny"},
+            {"action": "subagent", "resource": "*", "effect": "deny"},
+        ),
+    )
+    assert errors == []
+    assert any("opencode models" in warning for warning in warnings)
+    assert ["models"] in calls and ["debug", "agents"] in calls

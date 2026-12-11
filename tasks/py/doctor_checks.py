@@ -2086,45 +2086,139 @@ def _flow_mapping_fields(entry: str) -> dict[str, str]:
     return fields
 
 
-def _savant_frontmatter(text: str) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
-    """Parse savant.md frontmatter structurally: scalar fields and permission triples.
+def _yaml_block_scalar_header(value: str) -> bool:
+    """True when a YAML value starts a block scalar (`|`/`>` with indicators)."""
+    token = value.split("#", 1)[0].strip()
+    return re.fullmatch(r"[|>][0-9+-]{0,2}", token) is not None
 
-    Only lines between the leading `---` fences count; blank and comment
-    (`#`) lines are ignored, so a commented-out pin or deny never satisfies a
-    check. Each non-list line splits at its first `:` into key and value;
-    `permissions` list entries are parsed as flow mappings into
-    `(action, resource, effect)` triples.
+
+def _permission_triple(entry: str) -> tuple[str, str, str]:
+    """Parse one flow-mapping permission entry into (action, resource, effect)."""
+    fields = _flow_mapping_fields(entry)
+    return (
+        fields.get("action", ""),
+        fields.get("resource", ""),
+        fields.get("effect", ""),
+    )
+
+
+def _savant_frontmatter(text: str) -> tuple[dict[str, str], list[tuple[str, str, str]]]:
+    """Parse savant.md frontmatter structurally: top-level scalars and permission triples.
+
+    Only lines between the leading `---` fences count, and only true top-level
+    entries are read: a line is top-level when its indentation equals the
+    fence's base indentation and it does not continue a block scalar
+    (`key: |` / `key: >`) or a nested mapping/list. Without that, a multiline
+    description containing `mode: subagent` or a model pin would satisfy a
+    check OpenCode never receives (PR #761 F1). Blank lines never end a block
+    scalar, and comment (`#`) lines are ignored. Each top-level `key: value`
+    splits at its first `:`; list entries under a top-level `permissions` key
+    are parsed into `(action, resource, effect)` triples.
     """
     scalars: dict[str, str] = {}
     permissions: list[tuple[str, str, str]] = []
-    lines = [line.strip() for line in text.splitlines()]
-    if not lines or lines[0] != "---":
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if start is None or lines[start].strip() != "---":
         return scalars, permissions
+    base = len(lines[start]) - len(lines[start].lstrip(" \t"))
     in_permissions = False
-    for line in lines[1:]:
-        if line == "---":
+    permissions_indent: int | None = None
+    block_scalar = False
+    for line in lines[start + 1 :]:
+        content = line.strip()
+        if block_scalar:
+            if not content:
+                continue
+            if len(line) - len(line.lstrip(" \t")) > base:
+                continue  # block-scalar continuation, never a top-level entry
+            block_scalar = False
+        if not content or content.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if indent > base:
+            # Nested mapping/list content. Only direct entries of the
+            # top-level permissions list count; a `permissions:` mapping is
+            # not the list OpenCode reads.
+            if in_permissions and content.startswith("- "):
+                if permissions_indent is None:
+                    permissions_indent = indent
+                if indent == permissions_indent:
+                    permissions.append(_permission_triple(content[2:]))
+            elif in_permissions and permissions_indent is None:
+                in_permissions = False
+            continue
+        if content == "---":
             break
-        if not line or line.startswith("#"):
+        if content.startswith("- "):
+            # Same-indent sequence form: `permissions:` then `- {...}`.
+            if in_permissions and permissions_indent in (None, indent):
+                permissions_indent = indent
+                permissions.append(_permission_triple(content[2:]))
             continue
-        if line.startswith("- "):
-            if in_permissions:
-                fields = _flow_mapping_fields(line[2:])
-                permissions.append(
-                    (
-                        fields.get("action", ""),
-                        fields.get("resource", ""),
-                        fields.get("effect", ""),
-                    )
-                )
-            continue
-        key, sep, value = line.partition(":")
+        key, sep, value = content.partition(":")
         if not sep:
+            in_permissions = False
             continue
         key = key.strip()
+        value = value.strip()
         in_permissions = key == "permissions"
-        if not in_permissions:
-            scalars[key] = value.strip()
+        permissions_indent = None
+        if in_permissions:
+            continue
+        scalars[key] = value
+        block_scalar = _yaml_block_scalar_header(value)
     return scalars, permissions
+
+
+def _savant_resource_matches(pattern: str, resource: str) -> bool:
+    """True when a permission resource glob matches the requested resource."""
+    if pattern in ("*", "**"):
+        return True
+    return pattern == resource or fnmatch.fnmatchcase(resource, pattern)
+
+
+def _savant_effective_permission(
+    rules: Sequence[tuple[str, str, str]], action: str, resource: str
+) -> str | None:
+    """Effective effect for one (action, resource): OpenCode V2 last match wins."""
+    effective: str | None = None
+    for rule_action, rule_resource, rule_effect in rules:
+        if rule_action == action and _savant_resource_matches(rule_resource, resource):
+            effective = rule_effect
+    return effective
+
+
+def _savant_effective_broad_effect(
+    rules: Sequence[tuple[str, str, str]], action: str
+) -> str | None:
+    """Effective effect for a protected action over the whole resource space.
+
+    OpenCode V2 applies the last matching rule, resource-specific ones
+    included, so a broad (`*`/`**`) deny is only effective when no later rule
+    reopens part of the space. Probe the broad space and every specific
+    resource named for the action: a later specific allow reopens its
+    resources, and a later specific deny cannot re-close the rest after a
+    broad allow (PR #761 F2). Returns None when no rule matches the action.
+    """
+    probes = ["*"]
+    probes += sorted(
+        {
+            resource
+            for rule_action, resource, _ in rules
+            if rule_action == action and resource not in ("*", "**")
+        }
+    )
+    effects = [
+        effect
+        for probe in probes
+        if (effect := _savant_effective_permission(rules, action, probe)) is not None
+    ]
+    if not effects:
+        return None
+    if all(effect == "deny" for effect in effects):
+        return "deny"
+    return next(effect for effect in effects if effect != "deny")
 
 
 def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
@@ -2150,15 +2244,15 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
         errors.append(f"{label}: missing {agent_rel}")
     else:
         text = agent_path.read_text(encoding="utf-8")
-        # Structural frontmatter parse (PR #761 bot F1, issue #767 item 3):
-        # only real frontmatter fields count. A pin or deny quoted in the
-        # body or a comment, a pin quoted in the description, or a longer
-        # model suffix must not satisfy the check. The model pin is matched
-        # exactly: `opencode/subq-savant-1.4-free#max` is the full in-file
-        # variant id (run_savant.py MODEL_VARIANT), so an extra suffix is a
-        # different pin. Permissions are parsed as (action, resource,
-        # effect) triples and must leave an effective broad deny per action
-        # under last-match-wins, not merely contain a deny string.
+        # Structural frontmatter parse (PR #761 bot F1, issue #767 item 3,
+        # PR #761 F1): only true top-level entries count. A pin or deny quoted
+        # in the body, a comment, a pin quoted in the description, a
+        # block-scalar continuation line, or a longer model suffix must not
+        # satisfy the check. The model pin is matched exactly:
+        # `opencode/subq-savant-1.4-free#max` is the full in-file variant id
+        # (run_savant.py MODEL_VARIANT), so an extra suffix is a different
+        # pin. Permissions must leave an effective broad deny per action
+        # under last-match-wins (PR #761 F2), not merely contain a deny.
         scalars, parsed_perms = _savant_frontmatter(text)
         if scalars.get("mode") != "subagent":
             errors.append(
@@ -2172,10 +2266,7 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
                 f"(got {scalars.get('model')!r})"
             )
         for action in ("edit", "shell", "subagent"):
-            effective: str | None = None
-            for p_action, p_resource, p_effect in parsed_perms:
-                if p_action == action and p_resource in ("*", "**"):
-                    effective = p_effect
+            effective = _savant_effective_broad_effect(parsed_perms, action)
             if effective != "deny":
                 errors.append(
                     f"{label}: {agent_rel} lacks an effective broad {action} "
@@ -2237,6 +2328,11 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
     # Shared 45s deadline for both live probes: the mise task timeout is
     # 60s, so two independent 30s timeouts could overrun it (PR #761 F2).
     live_deadline = time.monotonic() + 45
+    msg = "agent file and sync entries verified"
+    # A failed model listing is advisory only (retirement must not block and
+    # the wrapper owns skip classification), so never return here: the
+    # permission probe below is what catches an OpenCode schema change and
+    # must still run when the listing fails or times out (PR #761 F3).
     try:
         proc = subprocess.run(
             [binary, "models"],
@@ -2246,23 +2342,26 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             stdin=subprocess.DEVNULL,
             timeout=max(1.0, live_deadline - time.monotonic()),
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         warnings.append(f"{label}: live model probe failed ({exc})")
-        return errors, warnings, "repo facts verified; live model probe inconclusive"
-    if proc.returncode != 0:
-        warnings.append(
-            f"{label}: `opencode models` exited {proc.returncode}; live probe inconclusive"
-        )
-        return errors, warnings, "repo facts verified; live model probe inconclusive"
-    listed = [line.strip() for line in proc.stdout.splitlines()]
-    if "opencode/subq-savant-1.4-free" not in listed:
-        warnings.append(
-            f"{label}: opencode/subq-savant-1.4-free not listed "
-            "(retired? the wrapper skips fail-open)"
-        )
-        msg = "repo facts verified; model not listed live (see WARN)"
+        msg = "repo facts verified; live model probe inconclusive"
     else:
-        msg = "agent file and sync entries verified; model listed live"
+        if proc.returncode != 0:
+            warnings.append(
+                f"{label}: `opencode models` exited {proc.returncode}; "
+                "live probe inconclusive"
+            )
+            msg = "repo facts verified; live model probe inconclusive"
+        else:
+            listed = [line.strip() for line in proc.stdout.splitlines()]
+            if "opencode/subq-savant-1.4-free" not in listed:
+                warnings.append(
+                    f"{label}: opencode/subq-savant-1.4-free not listed "
+                    "(retired? the wrapper skips fail-open)"
+                )
+                msg = "repo facts verified; model not listed live (see WARN)"
+            else:
+                msg = "agent file and sync entries verified; model listed live"
     # Permission-resolution probe (live only): when the daemon can resolve
     # the synced `savant` agent, its edit/shell/subagent denies must be
     # present in the resolved permissions, so an OpenCode schema change
@@ -2277,7 +2376,7 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             stdin=subprocess.DEVNULL,
             timeout=max(1.0, live_deadline - time.monotonic()),
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
         warnings.append(f"{label}: `opencode debug agents` failed ({exc})")
         return errors, warnings, msg
     if dbg.returncode != 0:
@@ -2305,18 +2404,16 @@ def check_savant_agent(repo_root: Path) -> tuple[list[str], list[str], str]:
             "(not synced yet or daemon stale); permission resolution unprobed"
         )
         return errors, warnings, msg
-    # Last match wins for a broad (`*`/`**`) resource: a later broad allow
-    # overrides an earlier narrow deny, so check the effective broad rule
-    # per action, not mere presence of any deny (Stage 1 F9 on d57bcb04).
-    perms = [p for p in (savant.get("permissions") or []) if isinstance(p, dict)]
+    # Same last-match-wins evaluator as the repo check: a later broad allow
+    # overrides an earlier narrow deny and a later resource-specific allow
+    # reopens part of a broad deny (Stage 1 F9 on d57bcb04, PR #761 F2).
+    perms = [
+        (str(perm.get("action")), str(perm.get("resource")), str(perm.get("effect")))
+        for perm in (savant.get("permissions") or [])
+        if isinstance(perm, dict)
+    ]
     for action in ("edit", "shell", "subagent"):
-        effective: object = None
-        for perm in perms:
-            if perm.get("action") == action and str(perm.get("resource")) in (
-                "*",
-                "**",
-            ):
-                effective = perm.get("effect")
+        effective = _savant_effective_broad_effect(perms, action)
         if effective != "deny":
             errors.append(
                 f"{label}: daemon-resolved savant agent lacks an effective "
