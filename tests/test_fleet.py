@@ -1002,13 +1002,21 @@ def test_cap_decision_probes_the_cache_only_when_disk_warrants(registry) -> None
     target = core.Target(FleetHost.MAC, [], local=True)
     runner = FakeRunner({"buildx du": (0, "Total: 50GB\n", "")})
     cool = core._reading("/x", 1000, 800, 200, r)
-    reason = reclaim.cap_decision(target, runner, r, cool)
-    assert reason and "waits for disk" in reason
+    reason, cache = reclaim.cap_decision(target, runner, r, cool)
+    assert reason and "waits for disk" in reason and cache is None
     assert runner.calls == []
     hot = core._reading("/x", 1000, 850, 150, r)
-    reason = reclaim.cap_decision(target, runner, r, hot)
+    reason, cache = reclaim.cap_decision(target, runner, r, hot)
     assert reason and "under the 80 GiB cap" in reason
-    assert any("buildx du" in " ".join(c) for c in runner.calls)
+    assert cache == 50_000_000_000
+    assert sum("buildx du" in " ".join(c) for c in runner.calls) == 1
+
+
+def test_scheduled_cap_probes_the_cache_once(registry, monkeypatch) -> None:
+    """The planned cap reuses the size cap_decision measured; a second probe could fail and crash."""
+    cap, _, runner = _scheduled_cache_plan(registry, monkeypatch)
+    assert cap.status is ReclaimStatus.PLANNED
+    assert sum("buildx du" in " ".join(c) for c in runner.calls) == 1
 
 
 def test_scheduled_cap_rechecks_disk_after_the_age_prune(

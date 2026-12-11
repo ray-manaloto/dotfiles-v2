@@ -388,18 +388,21 @@ def cap_skip_reason(
 
 def cap_decision(
     target: Target, runner: Runner, retention: FleetRetention, disk
-) -> str | None:
-    """`cap_skip_reason` from a fresh disk reading, probing the cache only when disk warrants it.
+) -> tuple[str | None, int | None]:
+    """`(cap_skip_reason, cache bytes)` from a fresh disk reading; the cache is probed once, and
+    only when disk pressure warrants it.
 
     `docker buildx du` can take its 120 s timeout, and the scheduled call runs while holding the
     exclusive `docker-build` lock, so a low disk reading (or none) must reject before the probe.
+    The measured size is returned so the caller never probes a second time.
     """
     reason = cap_skip_reason(retention, disk, None)
     if reason is not None and (
         disk is None or disk.used_percent < retention.disk_warn_percent
     ):
-        return reason
-    return cap_skip_reason(retention, disk, build_cache_bytes(target, runner))
+        return reason, None
+    cache_bytes = build_cache_bytes(target, runner)
+    return cap_skip_reason(retention, disk, cache_bytes), cache_bytes
 
 
 def _cap_lock(target: Target) -> str | None:
@@ -458,15 +461,15 @@ def _cap_action(
             skip=True,
             lock=lock,
         )
-    reason = cap_decision(target, runner, r, disk)
-    if reason:
+    reason, cache_bytes = cap_decision(target, runner, r, disk)
+    if reason or cache_bytes is None:
         return _action(
-            ReclaimSource.DOCKER_BUILD_CACHE, argv, note=reason, skip=True, lock=lock
+            ReclaimSource.DOCKER_BUILD_CACHE,
+            argv,
+            note=reason or "size cap skipped: cache size unknown",
+            skip=True,
+            lock=lock,
         )
-    cache_bytes = build_cache_bytes(target, runner)
-    assert (
-        cache_bytes is not None
-    )  # cap_decision returned None: disk and cache are known
     note = (
         f"size cap: {cache_bytes / 1024**3:.1f} GiB over the {r.build_cache_max_used_gb} GiB cap "
         f"at {disk.used_percent}% disk"
