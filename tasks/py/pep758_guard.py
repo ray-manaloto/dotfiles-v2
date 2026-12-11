@@ -6,9 +6,10 @@
 ruff target is >= py314. Write the parenthesized tuple instead; it is valid on
 every Python.
 
-Scans the files given as arguments (hk passes its selection), or every tracked
-`*.py` file when run without arguments. Runtime constructs stay 3.9-safe because
-the hook can run under `/usr/bin/python3` (#112).
+Scans the files given as arguments, or every tracked Python file (`.py`, or an
+extensionless script with a Python shebang) when run without arguments.
+Runtime constructs stay 3.9-safe because the hook can run under
+`/usr/bin/python3` (#112); the py39 ruff pin and the py39-compat hk step enforce it.
 """
 
 from __future__ import annotations
