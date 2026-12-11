@@ -3626,6 +3626,50 @@ def test_mise_lock_integrity_accepts_cargo_and_core_rust_without_platforms(
     assert any(f"version mismatch for {cargo_tool}" in e for e in errors), errors
 
 
+@pytest.mark.parametrize(
+    "tool_line,lock_text,tool_name,want_ver",
+    [
+        (
+            '"cargo:https://example.com/other" = { version = "tag:v1", crate = "other" }',
+            '[[tools."cargo:https://example.com/other"]]\nversion = "tag:v1"\nbackend = "cargo:https://example.com/other"\n',
+            "cargo:https://example.com/other",
+            "tag:v1",
+        ),
+        (
+            '"cargo:https://github.com/0xMassi/webclaw" = { version = "tag:v0.7.7", crate = "webclaw-cli" }',
+            '[[tools."cargo:https://github.com/0xMassi/webclaw"]]\nversion = "tag:v0.7.7"\nbackend = "github:0xMassi/webclaw"\n',
+            "cargo:https://github.com/0xMassi/webclaw",
+            "tag:v0.7.7",
+        ),
+        (
+            'rust = { version = "1.100.1", profile = "minimal" }',
+            '[[tools.rust]]\nversion = "1.100.1"\nbackend = "core:python"\n',
+            "rust",
+            "1.100.1",
+        ),
+    ],
+)
+def test_mise_lock_integrity_cargo_exemption_is_narrow(
+    monkeypatch, tmp_path, tool_line, lock_text, tool_name, want_ver
+) -> None:
+    """Only the exact configured webclaw cargo / core:rust tools skip platform records."""
+    doc_mod = _load_task_module("doctor_checks")
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    mise_dir = tmp_path / "unix" / "home" / ".config" / "mise"
+    mise_dir.mkdir(parents=True)
+    (mise_dir / "config.toml").write_text(
+        f'[tools]\n{tool_line}\n[settings]\nlockfile_platforms = ["linux-x64"]\n',
+        encoding="utf-8",
+    )
+    lock = mise_dir / "mise.lock"
+    lock.write_text(lock_text, encoding="utf-8")
+    lock.chmod(0o644)
+    errors = doc_mod.check_mise_lock_integrity(tmp_path)
+    assert errors == [
+        f"mise.lock missing platforms.linux-x64 for {tool_name} ({want_ver})"
+    ], errors
+
+
 def test_config_hygiene_allows_backend_for_tools_not_in_registry(
     monkeypatch, tmp_path
 ) -> None:
